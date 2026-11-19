@@ -10,7 +10,7 @@
  * @see https://uno.place/docs/api
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
 import type {
   CommandResult,
   InstanceSizeClass,
@@ -31,10 +31,11 @@ import {
   isTransient,
   type UnoBox,
   type UnoClientOptions,
+  type UnoVolume,
 } from './client.js'
 
 export { UnoClient, UnoError, DEFAULT_BASE_URL } from './client.js'
-export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest } from './client.js'
+export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest, UnoVolume } from './client.js'
 
 export interface UnoConfig extends UnoClientOptions {
   /**
@@ -52,6 +53,8 @@ export interface UnoConfig extends UnoClientOptions {
   diskGb?: number
   /** How long `create` waits for the machine to boot, in ms. Default 120 000. */
   readyTimeoutMs?: number
+  /** Size of a new volume in GB when `volume.create` does not say. Default 4. */
+  volumeGb?: number
 }
 
 export interface UnoSandbox {
@@ -216,6 +219,9 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
               name,
               region: (options?.region as string | undefined) ?? config.region ?? process.env.UNO_REGION,
               comment: marker,
+              ...(isUnifiedVolumeMounts(options?.volumes)
+                ? { volumes: options.volumes.map(m => ({ volume: volumeKey(m.volume), mount_path: m.mountPath })) }
+                : {}),
             },
             options?.signal,
             // The server holds create until the machine is ready, so a new
@@ -468,8 +474,59 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         knownSnapshots(client).delete(String(id))
       },
     },
+
+    // Volumes: an ext4 disk on the server, attached to one machine at a time
+    // as a second disk and mounted at `mountPath`. It outlives the machine; a
+    // machine with volumes is created where its volumes are.
+    volume: {
+      create: async (config: ConfigWithClient, options) => {
+        const sizeGb = options.sizeBytes ? Math.max(1, Math.ceil(options.sizeBytes / 2 ** 30)) : (config.volumeGb ?? 4)
+        const v = await getClient(config).createVolume({
+          name: options.name,
+          size_gb: sizeGb,
+          region: config.region ?? process.env.UNO_REGION ?? undefined,
+        })
+        return toVolume(v)
+      },
+      get: async (config: ConfigWithClient, idOrName: string) => {
+        const v = await findVolume(getClient(config), idOrName)
+        return v ? toVolume(v) : null
+      },
+      list: async (config: ConfigWithClient, options) => {
+        const all = (await getClient(config).listVolumes()).map(toVolume)
+        return options?.limit ? all.slice(0, options.limit) : all
+      },
+      delete: async (config: ConfigWithClient, idOrName: string) => {
+        const client = getClient(config)
+        const v = await findVolume(client, idOrName)
+        if (!v) return
+        // A machine destroyed a moment ago may still hold the volume.
+        await withVolumeSettle(() => client.deleteVolume(v.id), { deadlineMs: 60_000, intervalMs: 1_000 })
+      },
+    },
   },
 })
+
+/** What the API takes for a volume: its id when known, else its name. */
+function volumeKey(volume: Parameters<typeof resolveVolumeRef>[0]): string {
+  const ref = resolveVolumeRef(volume)
+  const key = ref.id ?? ref.name
+  if (!key) throw new Error('Uno volume: id or name is required')
+  return String(key)
+}
+
+function toVolume(v: UnoVolume) {
+  return { id: String(v.id), name: v.name, native: v }
+}
+
+/** Volume by id (digits) or by name. */
+async function findVolume(client: UnoClient, idOrName: string): Promise<UnoVolume | null> {
+  if (/^\d+$/.test(idOrName)) {
+    const v = await client.getVolume(idOrName)
+    if (v) return v
+  }
+  return (await client.listVolumes()).find(v => v.name === idOrName) ?? null
+}
 
 /** Name prefix of the sleeping machines that hold snapshots. */
 const SNAPSHOT_PREFIX = 'computesdk-snapshot-'

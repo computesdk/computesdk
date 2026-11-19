@@ -57,6 +57,8 @@ interface UnoConfig {
   diskGb?: number
   /** How long create() waits for the machine to boot. Default 120 000 ms. */
   readyTimeoutMs?: number
+  /** Size of a new volume when volume.create() gives no sizeBytes. Default 4 GB. */
+  volumeGb?: number
 }
 ```
 
@@ -80,7 +82,8 @@ interface UnoConfig {
 | pause / resume | ✅ paused in memory, resumed in milliseconds: memory and running processes survive |
 | snapshots: create, list, delete, `create({ snapshotId })`, fork | ✅ disk only (see below) |
 | getUrl | port 80 only, at `https://<name>.uno4.dev` |
-| live output streaming, templates API, volumes | not yet |
+| volumes: create, get, list, delete, `create({ volumes })` | ✅ one machine at a time (see below) |
+| live output streaming, templates API | not yet |
 
 ## Pause and snapshots
 
@@ -88,6 +91,14 @@ interface UnoConfig {
 - `snapshot.create(instanceId)` flushes the machine's writes to disk, copies the disk copy-on-write (the source is paused for milliseconds and keeps running) and leaves the copy stopped, without booting it. The snapshot is that stopped machine: it is named `computesdk-snapshot-…`, its id is the machine id, and it uses no CPU or RAM. `instances.list()` does not show it; `snapshot.list()` does.
 - `instances.create({ snapshotId })` boots a new machine from a copy of the snapshot's disk, with the snapshot's shape; many instances can come from one snapshot. A live machine's id works as `snapshotId` too: that forks its current disk.
 - Snapshots keep the disk, not memory: processes do not survive, and `/tmp` is emptied when an instance boots from the snapshot. Delete snapshots you no longer need with `snapshot.delete(id)`; each counts as a machine on your account while it exists.
+
+## Volumes
+
+- `volume.create({ name, sizeBytes? })` makes a disk that lives apart from machines: deleting a machine keeps the volume and its data. Its size counts toward your plan's disk.
+- `instances.create({ volumes: [{ volume, mountPath }] })` attaches it as a second disk, formatted ext4 and mounted at `mountPath` (for example `/data`), owned by user `uno`. The machine is created on the server where the volume is, and boots from its disk instead of a warm snapshot: about a second longer.
+- A volume is attached to one machine at a time; a second machine asking for it gets `VOLUME_IN_USE`. Once the machine is destroyed, the volume is free for the next one.
+- A machine with a volume can be paused and resumed. Snapshots and forks of such a machine are refused with `VOLUME_ATTACHED`: they would copy memory that has the volume mounted.
+- `volume.delete(idOrName)` waits while a just-destroyed machine still lets go of the volume.
 
 ## Links
 

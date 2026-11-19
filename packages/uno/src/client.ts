@@ -68,6 +68,21 @@ export interface UnoCreateBoxRequest {
   region?: string
   ssh_key?: string
   comment?: string
+  /** Volumes to attach: the machine is created where the volumes are. */
+  volumes?: { volume: string; mount_path: string }[]
+}
+
+/** A volume as returned by `GET /api/v1/volumes/{id}`. */
+export interface UnoVolume {
+  id: number
+  name: string
+  size_gb: number
+  region: string
+  status: 'creating' | 'ready' | 'error' | 'deleting'
+  /** The machine it is attached to, if any. */
+  box_id: number | null
+  mount_path: string | null
+  created_at: string
 }
 
 /** A run as returned by `POST /boxes/{id}/run` (200) or `GET /boxes/{id}/runs/{rid}`. */
@@ -292,6 +307,36 @@ export class UnoClient {
     const created = body.boxes?.[0]
     if (!created) throw new UnoError(`Uno API cloned no box from ${id}`, 502, 'BAD_RESPONSE', body as Record<string, unknown>)
     return created
+  }
+
+  /** Create a volume: a disk that outlives the machines it is attached to. */
+  async createVolume(req: { name: string; size_gb: number; region?: string }, signal?: AbortSignal): Promise<UnoVolume> {
+    return (await this.request<UnoVolume>('POST', '/api/v1/volumes', req, { accept: [201, 200], signal, timeoutMs: CREATE_TIMEOUT_MS })).body
+  }
+
+  /** A volume by id; `null` when there is none. */
+  async getVolume(id: string | number): Promise<UnoVolume | null> {
+    const { status, body } = await this.request<UnoVolume>('GET', `/api/v1/volumes/${encodeURIComponent(String(id))}`, undefined, {
+      accept: [200, 404],
+    })
+    return status === 404 ? null : body
+  }
+
+  async listVolumes(): Promise<UnoVolume[]> {
+    const { body } = await this.request<{ volumes?: UnoVolume[] }>('GET', '/api/v1/volumes')
+    return body.volumes ?? []
+  }
+
+  /**
+   * Delete a volume; one that is already gone is not an error. The API waits
+   * for the server to let go of a volume whose machine was deleted a moment
+   * ago, and answers 409 VOLUME_IN_USE only while a live machine holds it.
+   */
+  async deleteVolume(id: string | number): Promise<void> {
+    await this.request('DELETE', `/api/v1/volumes/${encodeURIComponent(String(id))}`, undefined, {
+      accept: [200, 204, 404],
+      timeoutMs: CREATE_TIMEOUT_MS,
+    })
   }
 
   /** The box named exactly `name`, created at or after `since` (ms epoch), if any. */
