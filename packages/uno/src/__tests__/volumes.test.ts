@@ -40,6 +40,23 @@ describe('volumes', () => {
     expect(calls[0]).toMatchObject({ method: 'POST', url: `${api}/api/v1/volumes`, body: { name: 'bench-vol-x', size_gb: 4 } })
   })
 
+  it('falls back to the plan region when the requested region is unavailable', async () => {
+    const calls = mockFetch([
+      () => [400, { error: 'REGION_UNAVAILABLE', message: 'This region is not available on your plan' }],
+      () => [201, vol()],
+    ])
+    const v = await uno({ apiKey: 'k', baseUrl: api, region: 'us' }).volume!.create({ name: 'bench-vol-x' })
+    expect(v).toMatchObject({ id: '7' })
+    expect(calls[0].body).toMatchObject({ region: 'us' })
+    expect(calls[1].body.region).toBeUndefined()
+  })
+
+  it('does not retry other volume errors', async () => {
+    const calls = mockFetch([() => [409, { error: 'VOLUME_NAME_TAKEN' }]])
+    await expect(uno({ apiKey: 'k', baseUrl: api, region: 'us' }).volume!.create({ name: 'x' })).rejects.toThrow(/VOLUME_NAME_TAKEN/)
+    expect(calls).toHaveLength(1)
+  })
+
   it('rounds sizeBytes up to whole GB', async () => {
     const calls = mockFetch([() => [201, vol({ size_gb: 2 })]])
     await uno({ apiKey: 'k', baseUrl: api }).volume!.create({ name: 'v', sizeBytes: 1.5 * 2 ** 30 })

@@ -481,11 +481,18 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
     volume: {
       create: async (config: ConfigWithClient, options) => {
         const sizeGb = options.sizeBytes ? Math.max(1, Math.ceil(options.sizeBytes / 2 ** 30)) : (config.volumeGb ?? 4)
-        const v = await getClient(config).createVolume({
-          name: options.name,
-          size_gb: sizeGb,
-          region: config.region ?? process.env.UNO_REGION ?? undefined,
-        })
+        const client = getClient(config)
+        const region = config.region ?? process.env.UNO_REGION ?? undefined
+        let v: UnoVolume
+        try {
+          v = await client.createVolume({ name: options.name, size_gb: sizeGb, region })
+        } catch (err) {
+          // Machines asked for a region the plan lacks (or one with no free
+          // capacity) fall back to the plan's region; a volume does the same,
+          // and the machine that mounts it is placed next to it.
+          if (!region || !/REGION_(UNAVAILABLE|FULL)/.test(String((err as Error)?.message ?? err))) throw err
+          v = await client.createVolume({ name: options.name, size_gb: sizeGb })
+        }
         return toVolume(v)
       },
       get: async (config: ConfigWithClient, idOrName: string) => {
