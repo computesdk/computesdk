@@ -1,12 +1,14 @@
 import { posix } from 'node:path';
 import type { FileEntry } from 'computesdk';
-import type { FileChangeInput, WriteFilesResponse } from 'pethost/sandboxes';
+import type { File, FileChangeInput, WriteFilesResponse } from 'pethost/sandboxes';
 import { isCode } from './client';
 import type { PethostSandbox } from './client';
 
 const MIB = 1024 * 1024;
+/** The first read is small: it tells the file's size, so a large file costs 64 KiB more, not 1 MiB. */
+const READ_FIRST_BYTES = 64 * 1024;
 /** ReadFile answers at most 1 MiB; a larger file comes whole through a download link. */
-const READ_CHUNK_BYTES = MIB;
+const READ_INLINE_BYTES = MIB;
 /** WriteFiles takes up to 17 MiB a call; past this, a file goes through an upload link. */
 const WRITE_INLINE_BYTES = 8 * MIB;
 
@@ -22,16 +24,30 @@ async function transfer(url: string, init: RequestInit, what: string): Promise<R
   return response;
 }
 
-export async function readFile(sandbox: PethostSandbox, path: string): Promise<string> {
-  const file = await sandbox.client.readFile({ sandboxId: sandbox.sandboxId, path, lengthBytes: BigInt(READ_CHUNK_BYTES) });
-  if (file.sizeBytes > BigInt(READ_CHUNK_BYTES)) {
-    const link = await sandbox.client.createLink({ sandboxId: sandbox.sandboxId, downloadPath: path });
-    const response = await transfer(link.url, {}, `download of ${path}`);
-    return new TextDecoder().decode(await response.arrayBuffer());
-  }
+function read(sandbox: PethostSandbox, path: string, length: number): Promise<File> {
+  return sandbox.client.readFile({ sandboxId: sandbox.sandboxId, path, lengthBytes: BigInt(length) });
+}
+
+function textOf(file: File): string {
   if (file.content === 'text') return file.text;
   if (file.content === 'data') return new TextDecoder().decode(file.data);
   return '';
+}
+
+async function download(sandbox: PethostSandbox, path: string): Promise<string> {
+  const link = await sandbox.client.createLink({ sandboxId: sandbox.sandboxId, downloadPath: path });
+  const response = await transfer(link.url, {}, `download of ${path}`);
+  return new TextDecoder().decode(await response.arrayBuffer());
+}
+
+export async function readFile(sandbox: PethostSandbox, path: string): Promise<string> {
+  const first = await read(sandbox, path, READ_FIRST_BYTES);
+  const size = Number(first.sizeBytes);
+  if (size <= READ_FIRST_BYTES) return textOf(first);
+  // Read again whole, not from where the first read ended: its text is decoded, so its length
+  // in bytes need not be what was read.
+  if (size <= READ_INLINE_BYTES) return textOf(await read(sandbox, path, size));
+  return download(sandbox, path);
 }
 
 export async function writeFile(sandbox: PethostSandbox, path: string, content: string): Promise<void> {

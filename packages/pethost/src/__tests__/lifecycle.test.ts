@@ -17,7 +17,7 @@ async function sandbox(options?: Record<string, unknown>): Promise<ProviderInsta
 
 afterAll(async () => {
   await Promise.all(made.map(s => s.destroy().catch(() => {})));
-  for (const id of templates) await provider.snapshot.delete(id).catch(() => {});
+  for (const id of templates) await provider.template.delete(id).catch(() => {});
 }, 120_000);
 
 describe('pethost lifecycle', () => {
@@ -56,6 +56,36 @@ describe('pethost lifecycle', () => {
     expect(slow.stderr).toBe('end\n');
     expect(slow.exitCode).toBe(4);
   }, 90_000);
+
+  it.skipIf(!live)('reads a file whole at every size', async () => {
+    const created = await sandbox();
+    const files = {
+      small: 'héllo',
+      // 100,001 bytes: past the first read of 64 KiB, so read again whole.
+      medium: `a${'é'.repeat(50_000)}`,
+      // 2 MiB: past what one read answers, so through the download link.
+      large: 'z'.repeat(2 * 1024 * 1024),
+    };
+    for (const [name, text] of Object.entries(files)) {
+      await created.filesystem.writeFile(`/home/user/${name}.txt`, text);
+      expect(await created.filesystem.readFile(`/home/user/${name}.txt`)).toBe(text);
+    }
+  }, 90_000);
+
+  it.skipIf(!live)('refuses to delete a snapshot whose name has other versions', async () => {
+    const source = await sandbox();
+    const name = testName();
+    templates.push(name);
+    const first = await provider.snapshot.create(source.instanceId, { name });
+    await provider.snapshot.waitUntilReady!(first.id, { timeoutMs: 300_000 });
+    const second = await provider.snapshot.create(source.instanceId, { name });
+    await provider.snapshot.waitUntilReady!(second.id, { timeoutMs: 300_000 });
+
+    await expect(provider.snapshot.delete(first.id)).rejects.toThrow(/more than one/);
+    expect((await provider.snapshot.list()).map(s => s.id)).toContain(second.id);
+    await provider.template.delete(name);
+    expect((await provider.snapshot.list()).map(s => s.metadata.name)).not.toContain(name);
+  }, 400_000);
 
   it.skipIf(!live)('serves a port privately with its token, and publicly on request', async () => {
     const created = await sandbox();

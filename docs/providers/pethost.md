@@ -116,7 +116,7 @@ Every port has an HTTPS address, `https://<port>-<sandbox id>.<server>`.
 ## Pause and templates
 
 - `pause()` keeps the sandbox's memory and processes, and `resume()` continues where it was. Any command, file call or request to a port also wakes a paused sandbox, so `getById` wakes one too: the factory reads the egress pointer through the file API. A sandbox idle for 5 minutes pauses by itself, and after 30 minutes it stops, keeping its disk. Change the timers in `settings.lifecycle`.
-- `snapshot.create(sandboxId)` and `template.create({ name, sandboxId })` save the sandbox's disk and settings as a template version, `name@version`, while the sandbox runs on. Start new sandboxes from it with `snapshotId` or `templateId`, as many as you need. A new version is saving until it is uploaded, seconds for a small one: call `snapshot.waitUntilReady(id)` before you start from it. It does not keep memory or processes. `snapshot.delete(id)` and `template.delete(id)` delete every version of the name.
+- `snapshot.create(sandboxId)` and `template.create({ name, sandboxId })` save the sandbox's disk and settings as a template version, `name@version`, while the sandbox runs on. Start new sandboxes from it with `snapshotId` or `templateId`, as many as you need. A new version is saving until it is uploaded, seconds for a small one: call `snapshot.waitUntilReady(id)` before you start from it. It does not keep memory or processes. `template.delete(id)` deletes every version of the name: Pethost deletes a name whole. `snapshot.delete(id)` deletes a snapshot whose version is its name's only one, as every name `snapshot.create` gives is, and refuses one that has other versions.
 
 ## Region
 

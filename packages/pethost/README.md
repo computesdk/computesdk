@@ -74,7 +74,7 @@ Use `sandbox.getInstance().client`, the [`pethost`](https://www.npmjs.com/packag
 - A sandbox idle for 5 minutes pauses, and after 30 minutes it stops, keeping its disk. Any command, file call or request to a port wakes a paused one; `getById` wakes one too, since the factory reads its egress pointer through the file API. Change the timers in `settings.lifecycle`.
 - A foreground command that runs past 10 seconds is followed through the command stream. Pethost keeps the newest 64 KiB of a command's output for a late reader, so pass `onStdout`/`onStderr` when a command writes more than that in its first seconds.
 - Templates keep files and settings, not memory; a new version is ready to start from after `snapshot.waitUntilReady(id)`.
-- `snapshot.delete(id)` and `template.delete(id)` delete every version of the id's name.
+- `template.delete(id)` deletes every version of the id's name: Pethost deletes a name whole. `snapshot.delete(id)` deletes a snapshot whose version is its name's only one, as every name `snapshot.create` gives is, and refuses one that has other versions.
 - Sandboxes run in one region, in the EU. `regionClass` names US areas, so with `regionMode: 'only'` a create fails before it starts, and without it the sandbox runs in the EU.
 
 ## Billing

@@ -77,6 +77,22 @@ async function listAll(api: Sandboxes, limit?: number): Promise<Template[]> {
   return limit === undefined ? templates : templates.slice(0, limit);
 }
 
+/**
+ * Pethost deletes a name with all its versions, so a snapshot is deleted only while its version
+ * is its name's one version, and refused when others would go with it. The names create gives
+ * are unique, so those always are.
+ */
+async function deleteSnapshot(api: Sandboxes, id: string): Promise<void> {
+  const name = nameOf(id);
+  const { templates } = await api.listTemplates({ name, pageSize: 2 });
+  if (templates.length > 1) {
+    throw new Error(`Pethost deletes a template's name with all its versions, and ${name} has more than one, so ${id} is not deleted alone. template.delete('${name}') deletes them all.`);
+  }
+  const [only] = templates;
+  if (!only || (id.includes('@') && `${only.name}@${only.version}` !== id)) return;
+  await deleteByName(api, id);
+}
+
 async function deleteByName(api: Sandboxes, id: string): Promise<void> {
   try {
     await api.deleteTemplate({ name: nameOf(id) });
@@ -110,7 +126,7 @@ export const snapshotMethods = {
     const templates = (await listAll(client(config))).filter(template => !template.builtIn && (!prefix || template.name.startsWith(prefix)));
     return templates.slice(0, options?.limit ?? templates.length).map(snapshotInfo);
   },
-  delete: (config: PethostConfig, id: string): Promise<void> => deleteByName(client(config), id),
+  delete: (config: PethostConfig, id: string): Promise<void> => deleteSnapshot(client(config), id),
   capabilities: snapshotCapabilities,
   waitUntilReady,
 };
