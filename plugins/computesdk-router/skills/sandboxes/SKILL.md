@@ -37,4 +37,5 @@ ComputeSDK places cloud sandboxes through the ComputeSDK gateway. All usage bill
 ## Spend and settings
 
 - `sandboxes_get_costs` — the org's running and settled spend, by provider. Open to any member.
-- `sandboxes_get_settings` — placement settings (provider order, sizes, warm pool). Owners/admins only; read-only here, changes are made in the dashboard or `compute sandboxes settings`.
+- `sandboxes_get_settings` — placement settings (provider order, sizes, warm pool). Owners/admins only.
+- `sandboxes_update_settings` — changes those settings (owners/admins). It overwrites the stored values: it first describes the change, and applies it only with `confirm: true` after the user agrees.
