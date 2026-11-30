@@ -1,4 +1,4 @@
-import { Arker, ArkerError, type VM } from '@arker-ai/sdk';
+import { Arker, ArkerError, VM } from '@arker-ai/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { arker } from '../index';
 
@@ -157,6 +157,50 @@ describe('Arker keep-awake (mock)', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(vm.createSession).not.toHaveBeenCalled();
     await sandbox.resume!();
+    await vi.waitFor(() => expect(holdCalls(vm)).toHaveLength(1));
+  });
+
+  it('sends nothing for a hold still starting when its sandbox is destroyed', async () => {
+    let started!: (value: unknown) => void;
+    const { vm } = mockVm({ session: () => new Promise((resolve) => { started = resolve; }) });
+    const del = vi.spyOn(VM.prototype, 'delete').mockResolvedValue({ deleted: true } as never);
+    const sandbox = await arker({ apiKey: 'ark_test' }).instances.create();
+    await sandbox.runCommand('true');
+    await vi.waitFor(() => expect(vm.createSession).toHaveBeenCalledTimes(1));
+    await sandbox.destroy();
+    started({ session_id: 'sess-awake' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(del).toHaveBeenCalledTimes(1);
+    expect(holdCalls(vm)).toHaveLength(0);
+    expect(vm.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it('starts the hold after all when the delete fails and the sandbox lives on', async () => {
+    const { vm } = mockVm();
+    vi.spyOn(VM.prototype, 'delete').mockRejectedValue(new ArkerError('unavailable', 'try again', 503));
+    const sandbox = await arker({ apiKey: 'ark_test' }).instances.create();
+    await expect(sandbox.destroy()).rejects.toThrow();
+    await sandbox.runCommand('true');
+    await vi.waitFor(() => expect(holdCalls(vm)).toHaveLength(1));
+  });
+
+  it('starts a hold a destroy stopped once the delete fails and the sandbox lives on', async () => {
+    let started!: (value: unknown) => void;
+    let failDelete!: (err: Error) => void;
+    const { vm } = mockVm({ session: () => new Promise((resolve) => { started = resolve; }) });
+    vm.createSession.mockImplementationOnce(() => new Promise((resolve) => { started = resolve; }));
+    vi.spyOn(VM.prototype, 'delete').mockImplementation(() => new Promise((_, reject) => { failDelete = reject; }));
+    const sandbox = await arker({ apiKey: 'ark_test' }).instances.create();
+    await sandbox.runCommand('true');
+    await vi.waitFor(() => expect(vm.createSession).toHaveBeenCalledTimes(1));
+    const destroyed = sandbox.destroy();
+    started({ session_id: 'sess-stopped' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    failDelete(new ArkerError('unavailable', 'try again', 503));
+    await expect(destroyed).rejects.toThrow();
+    expect(holdCalls(vm)).toHaveLength(0);
+    vm.createSession.mockResolvedValue({ session_id: 'sess-awake' });
+    await sandbox.runCommand('true');
     await vi.waitFor(() => expect(holdCalls(vm)).toHaveLength(1));
   });
 
