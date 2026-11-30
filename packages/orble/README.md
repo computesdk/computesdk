@@ -57,6 +57,12 @@ run them as the box's own user, from `/home/agent`, where SSH logins and agents 
 `'root'` or `'agent'`, overrides it. A command may run for up to 10 minutes; each output stream comes back as its last
 64 KiB. `readFile` and `writeFile` stream the whole file in one request, up to 4 GiB.
 
+`getUrl({ port })` shares the port as an Orble token port and returns its address with `?orble_preview_token=<token>`,
+so the URL opens for whoever holds it in a browser: Orble trades the query token for a cookie with a redirect. HTTP
+clients without a cookie jar should send the token as an `X-Orble-Preview-Token` header to the bare address instead,
+and a token port can't be returned as a `ws`/`wss` URL. `getUrl({ port, public: true })` opens it to anyone. Both need
+an account that has added credit, and an account can share at most 20 ports this way.
+
 ## Snapshots and pause
 
 ```typescript
