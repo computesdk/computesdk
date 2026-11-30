@@ -15,8 +15,8 @@ function mockVm(opts: { createSession?: () => Promise<{ session_id: string }> } 
     createSession: vi.fn(opts.createSession ?? (async () => ({ session_id: `sess-${++sessions}` }))),
     run: vi.fn((command: string, options?: { session_id?: string }) =>
       new Promise((resolve, reject) => {
-        // Commands arrive in a subshell; record what the caller ran.
-        const ran = command.replace(/^\(\n([\s\S]*)\n\)$/, '$1');
+        // Commands arrive wrapped for a plain stdout; record what the caller ran.
+        const ran = command.match(/\n\(\n(?:__csdk_save\(\).*\ntrap __csdk_save EXIT\n)?([\s\S]*?)(?:\n__csdk_s=\$\?.*)?\n\) > "\$__csdk_f"/)?.[1] ?? command;
         running.push({
           command: ran,
           session: options?.session_id,
@@ -155,8 +155,20 @@ describe('Arker command sessions (mock)', () => {
     await settle();
     running.forEach((r) => r.finish());
     await Promise.all([first, second]);
-    // Commands in turn keep the default session's state, as before.
-    expect(vm.run.mock.calls[0][0]).toBe('cd /src');
-    expect(vm.run.mock.calls[1][0]).toBe("(\nexport A='1'; cd '/work' && { make\n}\n)");
+    expect(running.map((r) => r.command)).toEqual(['cd /src', "export A='1'; cd '/work' && { make\n}"]);
+    // Commands in turn keep the default session's state, as before; a borrowed session's is left as it was.
+    expect(vm.run.mock.calls[0][0]).toContain('export -p');
+    expect(vm.run.mock.calls[1][0]).not.toContain('export -p');
+  });
+
+  it('never sends a bare exit word, which would make Arker run the command where its cd and export are lost', async () => {
+    const { vm, running } = mockVm();
+    const sandbox = await arker(config).instances.create();
+    const first = sandbox.runCommand('true');
+    const second = sandbox.runCommand('true');
+    await settle();
+    running.forEach((r) => r.finish());
+    await Promise.all([first, second]);
+    for (const [command] of vm.run.mock.calls) expect(command.split(/\s+/)).not.toContain('exit');
   });
 });

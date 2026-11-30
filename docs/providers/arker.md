@@ -91,7 +91,7 @@ interface ArkerConfig {
 ### Supported Operations
 
 - **Sandbox lifecycle** — `create` (fork from a golden image), `getById`, `list`, `destroy`
-- **Command execution** — `runCommand` with `cwd`, `env`, `timeout`, and `background` options; commands issued at the same time run concurrently. Commands in turn share one shell, so a `cd` carries into the next; while another command or a watched process runs, pass `cwd` and `env` instead. Node.js and Python are preinstalled on the default `ubuntu-small` golden
+- **Command execution** — `runCommand` with `cwd`, `env`, `timeout`, and `background` options; commands issued at the same time run concurrently. Commands in turn share one shell, so a `cd` or `export` carries into the next; while another command or a watched process runs, pass `cwd` and `env` instead. A command's stdout is not a terminal, so tools print plain output rather than colours or progress bars, and `exit` or a `set -e` failure ends only that command. Node.js and Python are preinstalled on the default `ubuntu-small` golden
 - **Filesystem** — `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove` (persistent per-VM filesystem)
 - **OCI images** — `create({ image: 'ubuntu:24.04' })` boots a rootfs Arker converts from a public registry image
 - **Volumes** — `volume.create/get/list/delete` on Arker filesystems; mount with `create({ volumes })` or `attachVolume`, unmount with `detachVolume`. Volumes mount read-write, at absolute paths (not `/`, at most 256 bytes) without whitespace, backslashes or `..`, and can be mounted on several sandboxes at once; detach a volume everywhere before deleting it

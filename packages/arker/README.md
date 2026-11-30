@@ -144,7 +144,10 @@ Commands that run at the same time run concurrently: Arker runs one command at
 a time per session, so a command that starts while another is still running
 gets a session of its own, starting in the sandbox's starting directory.
 Commands run one after another share one shell, so a `cd` or `export` carries
-into the next command. While another command or a watched process
+into the next command. A command's stdout is not a terminal, as on other
+providers, so tools print plain output rather than colours or progress bars;
+each command runs in a subshell of the session's shell, so `exit` or a `set -e`
+failure ends only that command. While another command or a watched process
 (`startProcess` with output callbacks, or a streaming `runCommand`) is running,
 don't rely on that: pass `cwd` and `env` instead.
 
