@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
 import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
 
-import type { Filesystem, Mount, PatchVmRequest, PolicyDoc, PolicyEntry, ResourcesInput, RunOptions, SyncWriteResponse } from '@arker-ai/sdk';
+import type { Filesystem, Mount, PatchVmRequest, PolicyDoc, PolicyEntry, ResourcesInput, RunOptions, ScheduleRule, SyncWriteResponse } from '@arker-ai/sdk';
 import type {
   CommandResult,
   InstanceInfo,
@@ -133,6 +133,22 @@ export interface ArkerSnapshot {
 
 /** Id of the schedule rule `pause` writes to suspend a VM. */
 const PAUSE_RULE = 'computesdk-pause';
+/** Id of the schedule rule that deletes a sandbox once its `timeout` has passed. */
+const LIFETIME_RULE = 'computesdk-lifetime';
+/** Longest lifetime Arker schedules: its `after_created` limit of 30 days. */
+const MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The lifetime rule a new VM gets: it deletes the VM `timeoutMs` after its
+ * creation, as Arker counts it, even while it is suspended or no process of
+ * the caller's is left. `null` removes one a fork would inherit. A timeout
+ * longer than Arker schedules gets none, so the sandbox lives until it is
+ * destroyed rather than being deleted before its time.
+ */
+const lifetimeRule = (timeoutMs: number | undefined): ScheduleRule | null =>
+  timeoutMs && timeoutMs <= MAX_LIFETIME_MS
+    ? { type: 'schedule', after_created: Math.max(1, Math.ceil(timeoutMs / 1000)), action: 'delete' }
+    : null;
 /** How long `pause` waits for the suspend to take effect. */
 const PAUSE_TIMEOUT_MS = 60_000;
 
@@ -575,17 +591,28 @@ export const arker = defineProvider<VM, ArkerConfig>({
           volumes.map(async ({ volume, mountPath }) => ({ id: await filesystemId(client, volume), mountPath })),
         );
 
+        const requestedMs = options?.timeout;
+        const timeoutMs = typeof requestedMs === 'number' && Number.isFinite(requestedMs) && requestedMs >= 0 ? requestedMs : undefined;
+        // A fork of a snapshot, or of a VM of yours named as the source, may
+        // carry that VM's runs and rules. Images and public goldens carry none.
+        const mayInherit = !!options?.snapshotId || (!options?.image && !PUBLIC_GOLDENS.has(source));
+        // A sandbox lives for its `timeout` and no longer, as on providers that
+        // end one then; without one it lives until it is destroyed. The rule is
+        // written with the fork, so no request is added and none can be lost.
+        const lifetime = lifetimeRule(timeoutMs);
+        const policies = lifetime || mayInherit ? { policies: { rules: { [LIFETIME_RULE]: lifetime } } } : {};
+
         let vm: VM;
         try {
           // SDK 1.x takes a single options object keyed by the wire schema
           // (`source_vm_id` / `source_vm_name` / `image`); the old
           // `fork(name, opts)` overload is gone.
-          const placed = { name, ...(platforms?.length ? { platforms } : {}), ...(resources ? { resources } : {}) };
+          const placed = { name, ...(platforms?.length ? { platforms } : {}), ...(resources ? { resources } : {}), ...policies };
           // An OCI `image` boots a rootfs Arker converts from that image. A
           // first conversion can outlast a gateway timeout; with a key, the
           // SDK's retry gets back the VM it built instead of leaving it behind.
           vm = options?.snapshotId
-            ? await client.fork({ source_vm_id: options.snapshotId, name, ...(resources ? { resources } : {}) })
+            ? await client.fork({ source_vm_id: options.snapshotId, name, ...(resources ? { resources } : {}), ...policies })
             : options?.image
               ? await client.fork({ image: options.image, ...placed, idempotency: true })
               : await client.fork({ source_vm_name: source, ...placed });
@@ -611,19 +638,16 @@ export const arker = defineProvider<VM, ArkerConfig>({
           }
         }
 
-        // Both run in the background: a fork of a VM that may carry a hold
-        // (a snapshot, or a VM of yours named as the source) ends the one it
-        // inherited at once, and a new hold starts after the first command
-        // (`startHold`). Images and public goldens carry no runs.
-        const mayInherit = options?.snapshotId || (!options?.image && !PUBLIC_GOLDENS.has(source));
+        // Both run in the background: a fork that may carry a hold ends the
+        // one it inherited at once, and a new hold starts after the first
+        // command (`startHold`).
         if (mayInherit) queueKeepAwake(vm.id, () => endInheritedHold(vm));
         if (config.keepAwake ?? true) {
           const now = Date.now();
           pruneHoldsToStart(now);
-          const requestedMs = options?.timeout;
-          const timeoutMs = typeof requestedMs === 'number' && Number.isFinite(requestedMs) && requestedMs >= 0 ? requestedMs : DEFAULT_KEEP_AWAKE_MS;
-          holdsToStart.set(vm.id, { createdAt: now, timeoutMs, attempts: 0 });
-          keepAwakeMs.set(vm.id, timeoutMs);
+          const holdMs = timeoutMs ?? DEFAULT_KEEP_AWAKE_MS;
+          holdsToStart.set(vm.id, { createdAt: now, timeoutMs: holdMs, attempts: 0 });
+          keepAwakeMs.set(vm.id, holdMs);
         }
 
         return { instance: vm, instanceId: vm.id };
@@ -976,7 +1000,13 @@ export const arker = defineProvider<VM, ArkerConfig>({
       create: async (config: ArkerConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<ArkerSnapshot> => {
         const client = makeClient(config);
         const name = `${SNAPSHOT_PREFIX}${options?.name ? `${options.name}-` : ''}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-        const vm = await client.vm(instanceId).fork({ name, description: `snapshot of ${instanceId}` });
+        // A snapshot outlives the sandbox it was taken from, so it drops the
+        // sandbox's lifetime; a restore gets one from its own `timeout`.
+        const vm = await client.vm(instanceId).fork({
+          name,
+          description: `snapshot of ${instanceId}`,
+          policies: { rules: { [LIFETIME_RULE]: null } },
+        });
         return {
           id: vm.id,
           provider: 'arker',

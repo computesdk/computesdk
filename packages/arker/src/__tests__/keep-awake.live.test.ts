@@ -42,24 +42,24 @@ describe.skipIf(!live)('Arker keep-awake (live)', () => {
     }
   }, 120_000);
 
-  it('ends the hold at the sandbox timeout, after which the VM pauses between commands', async () => {
+  it('holds the sandbox for its timeout, after which it is gone and its snapshot is not', async () => {
     const sandbox = await provider.instances.create({ timeout: 15_000 });
+    let snapshotId: string | undefined;
     try {
       await sandbox.runCommand('true');
       const vm = sandbox.getInstance() as VM;
-      const holds = async () => {
-        const live = await Promise.all((['pending', 'running'] as const).map((state) => vm.listRuns({ state })));
-        return live.flatMap(({ runs }) => runs).filter((r) => r.command?.startsWith(': computesdk-keep-awake')).length;
-      };
-      await sleep(5_000);
-      expect(await holds()).toBe(1);
-      await sleep(20_000);
-      expect(await holds()).toBe(0);
-      const deadline = Date.now() + 30_000;
-      while ((await vm.refresh()).state !== 'idle' && Date.now() < deadline) await sleep(1_000);
-      expect((await vm.refresh()).state).toBe('idle');
+      await sleep(2_000);
+      const live = await Promise.all((['pending', 'running'] as const).map((state) => vm.listRuns({ state })));
+      expect(live.flatMap(({ runs }) => runs).filter((r) => r.command?.startsWith(': computesdk-keep-awake'))).toHaveLength(1);
+      const snapshot = await provider.snapshot!.create(sandbox.instanceId);
+      snapshotId = snapshot.id;
+      const deadline = Date.now() + 90_000;
+      while ((await provider.instances.getById(sandbox.instanceId)) && Date.now() < deadline) await sleep(2_000);
+      expect(await provider.instances.getById(sandbox.instanceId)).toBeNull();
+      expect(await provider.instances.getById(snapshot.id)).not.toBeNull();
     } finally {
+      if (snapshotId) await provider.snapshot!.delete(snapshotId).catch(() => {});
       await sandbox.destroy().catch(() => {});
     }
-  }, 120_000);
+  }, 150_000);
 });

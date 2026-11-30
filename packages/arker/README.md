@@ -132,8 +132,14 @@ A background process (`nohup ... &`, `startProcess`) keeps running between
 commands while the sandbox is kept awake: from the sandbox's first command, one
 long-lived run in a session of its own holds the VM, billed as compute time,
 until its `timeout` has passed since create (5 minutes by default, no limit at
-`timeout: 0`). When the window ends the sandbox is not deleted: it pauses
-between commands again. The hold starts in the process that created the
+`timeout: 0`). A sandbox created with a `timeout` lives that long: Arker deletes
+it then, even if the process that created it has exited. One created without a
+`timeout`, or with `timeout: 0`, lives until it is destroyed, pausing between
+commands once its window ends. Snapshots do not inherit a sandbox's lifetime;
+a restore lives for its own `timeout`, but a fork made another way (the Arker
+SDK or CLI) keeps the lifetime it inherited, counted from its own creation.
+Arker schedules lifetimes of up to 30 days; a longer `timeout` leaves the
+sandbox until it is destroyed. The hold starts in the process that created the
 sandbox; a sandbox commanded only from another process (through `getById`) is
 not held. `getInfo().timeout` reports the window. A fork copies a held
 sandbox's runs, hold included: sandboxes this adapter creates from it end the
