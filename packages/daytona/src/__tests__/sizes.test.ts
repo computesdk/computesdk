@@ -130,4 +130,11 @@ describe('daytona v2 create options', () => {
     await provider().instances.create({ volumes: [{ volume: { id: 'vol-a' }, mountPath: '/data', readOnly: true }] } as any);
     expect(mocks.create.mock.calls[0][1].volumes).toEqual([{ volumeId: 'vol-a', mountPath: '/data', readOnly: true }]);
   });
+
+  it('sends a standard region as the v2 region option', async () => {
+    await provider().instances.create({ regionClass: 'us' } as any);
+    const params = mocks.create.mock.calls[0][1];
+    expect(params.region).toBe('us');
+    expect(params.target).toBeUndefined();
+  });
 });

@@ -65,10 +65,10 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
  */
 export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
   name: 'daytona',
-  // https://www.daytona.io/docs/en/regions: the shared US region is `us`, with no area within it.
+  // https://www.daytona.com/docs/regions: v2's United States region is `us`.
   regions: {
     support: () => ({ placement: 'selectable', regions: { us: ['us'] } }),
-    nativeOptions: region => ({ target: region }),
+    nativeOptions: region => ({ region }),
   },
   sizes: (config, profile, options) => {
     const native = options as Record<string, unknown> | undefined;
