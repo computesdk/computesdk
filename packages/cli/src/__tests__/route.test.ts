@@ -122,9 +122,12 @@ describe('compute sandboxes route', () => {
     expect(sandboxes.helpInformation()).not.toMatch(/\bquote\b/);
   });
 
-  it('--region-class / --region-only become the quote\'s regionClass and regionMode', async () => {
+  it('--region areas become the quote\'s region and regionMode; a provider id names that provider', async () => {
     get.mockResolvedValue({ quote: { ...base, ok: false, providerOrder: [], reason: 'no_capacity' } });
-    await run(['route', '--region-class', 'us-west,us-east', '--region-only', '--json']).catch(() => undefined);
-    expect(get).toHaveBeenCalledWith('/api/v1/sandboxes/quote', expect.objectContaining({ regionClass: 'us-west,us-east', regionMode: 'only' }));
+    await run(['route', '--region', 'us-west,us-east', '--region-only', '--json']).catch(() => undefined);
+    expect(get).toHaveBeenLastCalledWith('/api/v1/sandboxes/quote', expect.objectContaining({ region: 'us-west,us-east', regionMode: 'only' }));
+    await run(['route', '--provider', 'vercel', '--region', 'sfo1', '--json']).catch(() => undefined);
+    expect(get).toHaveBeenLastCalledWith('/api/v1/sandboxes/quote', expect.objectContaining({ provider: 'vercel', region: 'sfo1', only: undefined }));
   });
+
 });

@@ -64,8 +64,8 @@ compute actions vault ls|set|get|rm [<name>] [--repo owner/repo] [--kind secret|
 compute sandboxes create [--order market,blaxel,vercel] [--size small|medium|large|xlarge|2xlarge|3xlarge]
     [--label] [--image] [--snapshot-id] [--cpus] [--memory-mb] [--disk-mb] [--timeout-ms]
     [--max-price <usd>/<unit>] [--order-type market|limit|--market] [--secret <name>...]
-    [--region-class us-west,us-east] [--region-only]   # standard areas: us, us-east, us-central, us-south, us-west
-compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region] [--region-class] [--region-only] [--timeout-ms]
+    [--region us-west,us-east] [--region-only]   # standard areas: us, us-east, us-central, us-south, us-west; or --provider vercel --region sfo1
+compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region] [--region-only] [--timeout-ms]
     [--order-type|--market] [--max-price <usd>/<unit>]
 compute sandboxes list|get|destroy
 compute sandboxes settings [--json]                     # org sandbox routing policy

@@ -465,7 +465,8 @@ function addCreateFlags(c: Command): Command {
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
     .option('--size <size>', 'platform size: small (1 vCPU/2 GiB), medium, large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB); default medium')
-    .option('--region-class <areas>', REGION_CLASS_HELP)
+    .option('--region <regions>', REGION_HELP)
+    .addOption(new Option('--region-class <areas>').hideHelp())
     .option('--region-only', REGION_ONLY_HELP)
     .option('--label <label>', 'label for the sandbox')
     .option('--image <image>', 'container image to boot')
@@ -484,35 +485,65 @@ function addCreateFlags(c: Command): Command {
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; label?: string; image?: string; snapshotId?: string;
   size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string;
-  regionClass?: string; regionOnly?: boolean;
+  region?: string; regionClass?: string; regionOnly?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   secret?: string[];
 }
 
-const REGION_CLASS_HELP = 'standard areas to prefer, in order: us, us-east, us-central, us-south, us-west (e.g. us-west,us-east); default: your router\'s region rules';
-const REGION_ONLY_HELP = 'place only in the --region-class areas; fail if none fits';
+const REGION_HELP = 'standard areas to prefer, in order: us, us-east, us-central, us-south, us-west (e.g. us-west,us-east); with one --provider, also its own region id (e.g. sfo1); default: your router\'s region rules';
+const REGION_ONLY_HELP = 'place only in the --region areas; fail if none fits';
+const REGION_AREAS = ['us', 'us-east', 'us-central', 'us-south', 'us-west'];
+
+type RegionOpts = { region?: string; regionClass?: string; regionOnly?: boolean; provider?: string };
 
 /**
- * `--region-class us-west,us-east` (+ `--region-only`) → the API's `regionClass`
- * list and `regionMode`. Neither flag → no region fields, so the router's rules apply.
+ * `--region us-west,us-east` (+ `--region-only`) → the API's `region` areas and
+ * `regionMode`. `--region sfo1` with one `--provider vercel` → that provider's
+ * own region id, so `provider` names it exactly. `--region-class` is the old
+ * name. No flag → no region fields, so the router's rules apply.
  */
-function regionFields(opts: { regionClass?: string; regionOnly?: boolean }): { regionClass?: string[]; regionMode?: 'only' } {
-  if (opts.regionClass === undefined) {
-    if (opts.regionOnly) throw new Error('--region-only needs --region-class.');
+function regionFields(opts: RegionOpts): { region?: string[] | string; regionMode?: 'only'; provider?: string } {
+  if (opts.region !== undefined && opts.regionClass !== undefined) throw new Error('--region-class is the old name of --region; pass one.');
+  const raw = opts.region ?? opts.regionClass;
+  if (raw === undefined) {
+    if (opts.regionOnly) throw new Error('--region-only needs --region.');
     return {};
   }
-  const areas = opts.regionClass.split(',').map((area) => area.trim()).filter(Boolean);
-  if (areas.length === 0) throw new Error(`--region-class "${opts.regionClass}" names no areas.`);
-  return { regionClass: areas, ...(opts.regionOnly ? { regionMode: 'only' as const } : {}) };
+  const regions = raw.split(',').map((region) => region.trim()).filter(Boolean);
+  if (regions.length === 0) throw new Error(`--region "${raw}" names no regions.`);
+  if (regions.every((region) => REGION_AREAS.includes(region))) {
+    return { region: regions, ...(opts.regionOnly ? { regionMode: 'only' as const } : {}) };
+  }
+  const areas = REGION_AREAS.join(', ');
+  if (regions.length > 1) throw new Error(`A --region list takes standard areas only: ${areas}.`);
+  const providers = opts.provider === undefined ? [] : providerNames(opts.provider);
+  if (providers.length !== 1) {
+    throw new Error(`--region ${regions[0]} isn't a standard area (${areas}); a provider's own region id needs exactly one --provider.`);
+  }
+  if (opts.regionOnly) throw new Error('--region-only applies to standard areas, not a provider\'s own region id.');
+  return { region: regions[0], provider: providers[0] };
 }
 
-/** The same fields as `GET /api/v1/sandboxes/quote` query params. */
-function regionParams(opts: { regionClass?: string; regionOnly?: boolean }): { regionClass?: string; regionMode?: string } {
+/**
+ * The same fields as `GET /api/v1/sandboxes/quote` query params. A provider's
+ * own region id names that provider exactly (`provider`, with `--byok`/`--managed`
+ * as its `credentialSource`) instead of narrowing the router (`only`).
+ */
+function regionParams(opts: RegionOpts & { byok?: boolean; managed?: boolean }): Record<string, string | undefined> {
   const fields = regionFields(opts);
+  const mode = accountMode(opts);
   return {
-    ...(fields.regionClass === undefined ? {} : { regionClass: fields.regionClass.join(',') }),
+    only: opts.provider === undefined || fields.provider !== undefined ? undefined : providerNames(opts.provider).join(','),
+    byok: fields.provider === undefined ? mode : undefined,
+    ...(fields.provider === undefined ? {} : { provider: fields.provider, credentialSource: credentialSource(mode) }),
+    ...(fields.region === undefined ? {} : { region: Array.isArray(fields.region) ? fields.region.join(',') : fields.region }),
     ...(fields.regionMode === undefined ? {} : { regionMode: fields.regionMode }),
   };
+}
+
+/** `--byok` / `--managed` for one exact provider: its key, or the house account. */
+function credentialSource(mode: 'only' | 'off' | undefined): 'byok' | 'house' | undefined {
+  return mode === 'only' ? 'byok' : mode === 'off' ? 'house' : undefined;
 }
 
 /** `--provider daytona,e2b` → ['daytona', 'e2b']; empty is a usage error. */
@@ -538,15 +569,19 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   if (opts.provider && opts.order) {
     throw new Error('--provider narrows your router; --order skips it. Pass one.');
   }
-  if (opts.provider) body.only = providerNames(opts.provider);
+  const { provider, ...region } = regionFields(opts);
+  if (provider !== undefined && opts.order) throw new Error('--order skips --provider; a provider\'s own --region id needs --provider.');
+  if (provider !== undefined) body.provider = provider;
+  else if (opts.provider) body.only = providerNames(opts.provider);
   const mode = accountMode(opts);
   if (mode !== undefined) {
     if (opts.order) throw new Error('--byok/--managed apply to your router; --order skips it.');
-    body.byok = mode;
+    if (provider === undefined) body.byok = mode;
+    else body.credentialSource = credentialSource(mode);
   }
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
   if (opts.size) body.size = opts.size;
-  Object.assign(body, regionFields(opts));
+  Object.assign(body, region);
   if (opts.label) body.label = opts.label;
   if (opts.image) body.image = opts.image;
   if (opts.snapshotId) body.snapshotId = opts.snapshotId;
@@ -768,15 +803,12 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
 async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: CreateFlagOpts): Promise<void> {
   // --order and the market flags don't walk the router the quote describes.
   if (opts.order || opts.market || opts.orderType || opts.maxPrice) return;
-  const mode = accountMode(opts);
   const params: Record<string, string | undefined> = {
     size: opts.size,
     cpus: opts.cpus,
     memoryMb: opts.memoryMb,
     ephemeralDiskMb: opts.diskMb,
     timeoutMs: opts.timeoutMs,
-    only: opts.provider === undefined ? undefined : providerNames(opts.provider).join(','),
-    byok: mode,
     ...regionParams(opts),
   };
   let quote: SandboxQuoteWire;
@@ -910,8 +942,8 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--cpus <n>', 'CPU cores (raw resources instead of --size)')
       .option('--memory-mb <n>', 'memory in MB')
       .option('--disk-mb <n>', 'ephemeral disk in MB')
-      .option('--region <region>', 'pin the placement region')
-      .option('--region-class <areas>', REGION_CLASS_HELP)
+      .option('--region <regions>', REGION_HELP)
+      .addOption(new Option('--region-class <areas>').hideHelp())
       .option('--region-only', REGION_ONLY_HELP)
       .option('--timeout-ms <ms>', 'sandbox timeout in ms; a managed account holds credit for it')
       .addOption(new Option('--order-type <type>').hideHelp())
@@ -929,12 +961,9 @@ function registerSandboxOperations(cmd: Command): void {
         const c = await client(opts);
         const params: Record<string, string | undefined> = {
           size: opts.size,
-          only: opts.provider === undefined ? undefined : providerNames(opts.provider).join(','),
-          byok: accountMode(opts),
           cpus: opts.cpus,
           memoryMb: opts.memoryMb,
           ephemeralDiskMb: opts.diskMb,
-          region: opts.region,
           ...regionParams(opts),
           timeoutMs: opts.timeoutMs,
           orderType: opts.market ? 'market' : opts.orderType,

@@ -287,20 +287,33 @@ describe('quiet and verbose output', () => {
     }
   });
 
-  it('create --region-class sends the ordered areas, --region-only the strict mode', async () => {
+  it('create --region sends ordered areas or, with one --provider, its own region id', async () => {
     post.mockResolvedValue({ sandbox });
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const create = (...args: string[]) => buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', ...args], { from: 'user' });
     try {
-      await buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', '--region-class', 'us-west, us-east'], { from: 'user' });
-      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { regionClass: ['us-west', 'us-east'] });
-      await buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', '--provider', 'vercel', '--region-class', 'us-west', '--region-only'], { from: 'user' });
-      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['vercel'], regionClass: ['us-west'], regionMode: 'only' });
+      await create('--region', 'us-west, us-east');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west', 'us-east'] });
+      await create('--provider', 'vercel', '--region', 'us-west', '--region-only');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['vercel'], region: ['us-west'], regionMode: 'only' });
+      await create('--provider', 'vercel', '--region', 'sfo1');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { provider: 'vercel', region: 'sfo1' });
+      await create('--provider', 'vercel', '--region', 'sfo1', '--managed');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { provider: 'vercel', credentialSource: 'house', region: 'sfo1' });
+      await create('--region-class', 'us-east');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-east'] });
+      post.mockClear();
+      for (const args of [['--region', 'sfo1'], ['--provider', 'vercel,e2b', '--region', 'sfo1'], ['--provider', 'vercel', '--region', 'sfo1', '--region-only'], ['--region-only']]) {
+        await create(...args).catch(() => undefined);
+      }
+      expect(post).not.toHaveBeenCalled();
     } finally {
       out.mockRestore();
       err.mockRestore();
     }
   });
+
 
   it('create --managed / --byok override the router mode for one create; --order stays hidden', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
