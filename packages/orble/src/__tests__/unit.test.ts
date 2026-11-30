@@ -111,6 +111,13 @@ describe('orble provider', () => {
     expect(calls[1]).toMatchObject({ url: 'https://orble.example/v1/boxes/k7f2/ports/3000', method: 'PUT', body: { access: 'token' } });
   });
 
+  it('refuses a WebSocket URL for a token port without sharing it', async () => {
+    const calls = mockFetch([{ body: box }]);
+    const instance = await orble(config).instances.create({ size: 'm' } as any);
+    await expect(instance.getUrl({ port: 3000, protocol: 'wss' } as any)).rejects.toThrow('WebSocket');
+    expect(calls).toHaveLength(1);
+  });
+
   it('fails a token URL when Orble returns no token', async () => {
     mockFetch([{ body: box }, { body: { url: 'https://3000-k7f2.orble.dev' } }]);
     const instance = await orble(config).instances.create({ size: 'm' } as any);

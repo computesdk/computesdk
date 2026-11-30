@@ -329,6 +329,9 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
       // Shares the port at its own https address: public with `public: true`, otherwise a token port whose URL
       // carries the token, so it opens for whoever holds the URL.
       getUrl: async (sandbox: OrbleSandbox, options: { port: number; protocol?: string; public?: boolean }): Promise<string> => {
+        const ws = options.protocol === 'ws' || options.protocol === 'wss';
+        // Orble redeems a query token with a redirect, which a WebSocket handshake can't follow.
+        if (ws && !options.public) throw new Error(`Orble token ports can't be opened as WebSocket URLs; pass public: true or open the https URL in a browser`);
         const data = await request<{ url: string; token?: string }>(sandbox, 'PUT', boxPath(sandbox.id, `/ports/${options.port}`), {
           access: options.public ? 'public' : 'token',
         });
@@ -340,7 +343,7 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
           signed.searchParams.set('orble_preview_token', data.token);
           url = signed.toString();
         }
-        return options.protocol === 'ws' || options.protocol === 'wss' ? url.replace(/^https/, 'wss') : url;
+        return ws ? url.replace(/^https/, 'wss') : url;
       },
 
       // Suspend keeps the box's memory and running programs; resume (or any command) wakes it where it was.
