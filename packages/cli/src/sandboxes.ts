@@ -515,8 +515,9 @@ function regionFields(opts: RegionOpts): { region?: string[] | string; regionMod
   }
   const regions = raw.split(',').map((region) => region.trim()).filter(Boolean);
   if (regions.length === 0) throw new Error(`--region "${raw}" names no regions.`);
-  if (regions.every((region) => REGION_AREAS.includes(region))) {
-    return { region: regions, ...(mode === undefined ? {} : { regionMode: mode }) };
+  const lowered = regions.map((region) => region.toLowerCase());
+  if (lowered.every((area) => REGION_AREAS.includes(area))) {
+    return { region: lowered, ...(mode === undefined ? {} : { regionMode: mode }) };
   }
   const areas = REGION_AREAS.join(', ');
   if (regions.length > 1) throw new Error(`A --region list takes standard areas only: ${areas}.`);
@@ -574,7 +575,6 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
     throw new Error('--provider narrows your router; --order skips it. Pass one.');
   }
   const { provider, ...region } = regionFields(opts);
-  if (provider !== undefined && opts.order) throw new Error('--order skips --provider; a provider\'s own --region id needs --provider.');
   if (provider !== undefined) body.provider = provider;
   else if (opts.provider) body.only = providerNames(opts.provider);
   const mode = accountMode(opts);

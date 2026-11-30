@@ -295,6 +295,8 @@ describe('quiet and verbose output', () => {
     try {
       await create('--region', 'us-west, us-east');
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west', 'us-east'] });
+      await create('--region', 'US-West');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west'] });
       await create('--provider', 'vercel', '--region', 'us-west', '--region-only');
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['vercel'], region: ['us-west'], regionMode: 'only' });
       await create('--region', 'us-west', '--region-prefer');
