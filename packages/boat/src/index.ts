@@ -67,6 +67,9 @@ function client(config: BoatConfig): BoatApi {
   }));
 }
 
+const LIFECYCLE_TIMEOUT_MS = 300_000;
+const LIFECYCLE_POLL_MS = 500;
+
 function seconds(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('Boat timeout must be a positive number of milliseconds.');
   return Math.ceil(ms / 1000);
@@ -86,6 +89,33 @@ async function waitUntilReady(api: BoatApi, sandboxId: string, timeoutMs: number
     if (['archived', 'archiving', 'error', 'cancelled'].includes(state)) throw new Error(`Boat sandbox ${sandboxId} entered terminal state ${state}.`);
     if (Date.now() >= deadline) throw new Error(`Timed out waiting for Boat sandbox ${sandboxId} to become ready.`);
     await new Promise(resolve => setTimeout(resolve, Math.min(2000, deadline - Date.now())));
+  }
+}
+
+/** Stop the sandbox and wait until its disk is saved. A refused stop throws; Boat keeps the sandbox running. */
+async function stopAndWait({ api, id: sandboxId }: BoatSandbox): Promise<void> {
+  const deadline = Date.now() + LIFECYCLE_TIMEOUT_MS;
+  await api.stop({ sandboxId });
+  for (;;) {
+    const { state, stop } = (await api.get({ sandboxId })).sandbox;
+    if (state === 'archived') return;
+    if (stop?.status === 'failing') throw new Error(`Boat could not stop sandbox ${sandboxId}: ${stop.error ?? 'unknown error'}`);
+    if (['error', 'cancelled'].includes(state)) throw new Error(`Boat sandbox ${sandboxId} entered terminal state ${state}.`);
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for Boat sandbox ${sandboxId} to stop.`);
+    await new Promise(resolve => setTimeout(resolve, LIFECYCLE_POLL_MS));
+  }
+}
+
+/** Resume a stopped sandbox under the same id and wait until it takes commands. */
+async function resumeAndWait({ api, id: sandboxId }: BoatSandbox): Promise<void> {
+  const deadline = Date.now() + LIFECYCLE_TIMEOUT_MS;
+  await api.resume({ sandboxId });
+  for (;;) {
+    const { state } = (await api.get({ sandboxId })).sandbox;
+    if (['ready', 'idle', 'running'].includes(state)) return;
+    if (['error', 'cancelled'].includes(state)) throw new Error(`Boat sandbox ${sandboxId} entered terminal state ${state}.`);
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for Boat sandbox ${sandboxId} to resume.`);
+    await new Promise(resolve => setTimeout(resolve, LIFECYCLE_POLL_MS));
   }
 }
 
@@ -237,6 +267,11 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
         remove: async (sandbox, path) => { await checked(sandbox, `rm -rf -- "${escapeShellArg(path)}"`); },
       },
       getInstance: sandbox => sandbox,
+      // Pause is Boat's stop: the whole disk is saved and the machine is released, so
+      // files survive and running processes do not. Resume wakes the same sandbox id.
+      pause: stopAndWait,
+      resume: resumeAndWait,
+      pauseCapabilities: { memory: false },
     },
     snapshot: {
       create: (config, sandboxId, options) => saveSnapshot(client(config), config, sandboxId, options),
