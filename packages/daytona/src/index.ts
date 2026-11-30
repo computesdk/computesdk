@@ -177,7 +177,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             ephemeral,
             // v0 auto-stop/delete/archive intervals; v2 rejects them.
             autoStopInterval,
-            autoDeleteInterval: _autoDeleteInterval,
+            autoDeleteInterval,
             autoArchiveInterval: _autoArchiveInterval,
             lifecyclePolicy,
             ...providerOptions
@@ -214,22 +214,24 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             createOptions.labels = labels;
           }
 
-          // v2 deletes a sandbox once its lifetime elapses (300s by default).
-          const policy: Record<string, unknown> = {
-            ...(timeout && { timeoutSeconds: Math.ceil(timeout / 1000) }),
-            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
-              idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: 'delete',
-            }),
-            ...lifecyclePolicy,
-          };
-          if (Object.keys(policy).length > 0) createOptions.lifecyclePolicy = policy;
-
           // Linux pause/resume needs a persistent sandbox; attached volumes block pause.
           const snapshot = snapshotId || nativeSnapshot;
           const mountsVolumes = Array.isArray(volumes) ? volumes.length > 0 : volumes !== undefined;
           if (!snapshot && createOptions.persistent === undefined) {
             createOptions.persistent = !ephemeral && !mountsVolumes;
           }
+
+          // The lifetime ends a sandbox after 300s by default (a persistent one pauses).
+          // v0 auto-stop kept the disk, so a persistent sandbox stops unless v0 auto-delete was 0.
+          const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'stop' : 'delete';
+          const policy: Record<string, unknown> = {
+            ...(timeout && { timeoutSeconds: Math.ceil(timeout / 1000) }),
+            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
+              idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: idleAction,
+            }),
+            ...lifecyclePolicy,
+          };
+          if (Object.keys(policy).length > 0) createOptions.lifecyclePolicy = policy;
 
           // v2 snapshots (memory + disk) boot through createFromSnapshot;
           // templates are registered v2 images, the successor of v0 snapshots.
