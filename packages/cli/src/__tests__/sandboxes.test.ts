@@ -287,6 +287,21 @@ describe('quiet and verbose output', () => {
     }
   });
 
+  it('create --region-class sends the ordered areas, --region-only the strict mode', async () => {
+    post.mockResolvedValue({ sandbox });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', '--region-class', 'us-west, us-east'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { regionClass: ['us-west', 'us-east'] });
+      await buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', '--provider', 'vercel', '--region-class', 'us-west', '--region-only'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['vercel'], regionClass: ['us-west'], regionMode: 'only' });
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
   it('create --managed / --byok override the router mode for one create; --order stays hidden', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
