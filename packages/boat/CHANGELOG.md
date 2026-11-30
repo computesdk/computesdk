@@ -1,5 +1,19 @@
 # @computesdk/boat
 
+## 1.0.11
+
+### Patch Changes
+
+- 4ca00d6: Boat instances support `pause()` and `resume()`: a stop that saves the disk, then a resume of the same sandbox id. Processes and memory are not preserved (`pauseCapabilities: { memory: false }`).
+- 34124e2: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1179.0 -> 3.1181.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1179.0 -> 3.1181.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1179.0 -> 3.1181.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1179.0 -> 3.1181.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.14.0 -> ^1.14.1
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.668 -> 1.0.721
+
 ## 1.0.10
 
 ### Patch Changes

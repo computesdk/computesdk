@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/kubi",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Kubi provider for ComputeSDK - always-on Linux desktops in their own VM, for AI agents",
   "author": "Kubi",
   "license": "MIT",
