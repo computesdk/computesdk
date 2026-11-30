@@ -32,7 +32,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "@boatdev/sdk": "^1.14.0"
+    "@boatdev/sdk": "^1.14.1"
   },
   "keywords": [
     "computesdk",
