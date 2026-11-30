@@ -104,6 +104,19 @@ describe('orble provider', () => {
     expect(calls[1]).toMatchObject({ url: 'https://orble.example/v1/boxes/k7f2/ports/3000', method: 'PUT', body: { access: 'public' } });
   });
 
+  it('shares a port by token by default and puts the token in the URL', async () => {
+    const calls = mockFetch([{ body: box }, { body: { url: 'https://3000-k7f2.orble.dev', token: 'tok/en+1' } }]);
+    const instance = await orble(config).instances.create({ size: 'm' } as any);
+    expect(await instance.getUrl({ port: 3000 } as any)).toBe('https://3000-k7f2.orble.dev/?orble_preview_token=tok%2Fen%2B1');
+    expect(calls[1]).toMatchObject({ url: 'https://orble.example/v1/boxes/k7f2/ports/3000', method: 'PUT', body: { access: 'token' } });
+  });
+
+  it('fails a token URL when Orble returns no token', async () => {
+    mockFetch([{ body: box }, { body: { url: 'https://3000-k7f2.orble.dev' } }]);
+    const instance = await orble(config).instances.create({ size: 'm' } as any);
+    await expect(instance.getUrl({ port: 3000 } as any)).rejects.toThrow('no token');
+  });
+
   it('sends a background command detached and quoted', async () => {
     const calls = mockFetch([{ body: box }, { body: { exit_code: 0, stdout: '', stderr: '' } }]);
     const instance = await orble(config).instances.create({ size: 's' } as any);

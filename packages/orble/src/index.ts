@@ -326,13 +326,21 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
         };
       },
 
-      // Shares the port at its own https address: private (Orble sign-in) by default, public with `public: true`.
+      // Shares the port at its own https address: public with `public: true`, otherwise a token port whose URL
+      // carries the token, so it opens for whoever holds the URL.
       getUrl: async (sandbox: OrbleSandbox, options: { port: number; protocol?: string; public?: boolean }): Promise<string> => {
-        const data = await request<{ url: string }>(sandbox, 'PUT', boxPath(sandbox.id, `/ports/${options.port}`), {
-          access: options.public ? 'public' : 'private',
+        const data = await request<{ url: string; token?: string }>(sandbox, 'PUT', boxPath(sandbox.id, `/ports/${options.port}`), {
+          access: options.public ? 'public' : 'token',
         });
         if (!data?.url) throw new Error(`Orble box ${sandbox.id} not found`);
-        return options.protocol === 'ws' || options.protocol === 'wss' ? data.url.replace(/^https/, 'wss') : data.url;
+        let url = data.url;
+        if (!options.public) {
+          if (!data.token) throw new Error(`Orble returned no token for port ${options.port} of box ${sandbox.id}`);
+          const signed = new URL(url);
+          signed.searchParams.set('orble_preview_token', data.token);
+          url = signed.toString();
+        }
+        return options.protocol === 'ws' || options.protocol === 'wss' ? url.replace(/^https/, 'wss') : url;
       },
 
       // Suspend keeps the box's memory and running programs; resume (or any command) wakes it where it was.
