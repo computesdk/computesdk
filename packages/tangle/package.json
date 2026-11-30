@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/tangle",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Tangle sandbox adapter for ComputeSDK. Run commands and work with files in isolated Linux sandboxes.",
   "author": "Tangle",
   "license": "MIT",
@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@tangle-network/sandbox": "1.0.619",
+    "@tangle-network/sandbox": "1.0.721",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

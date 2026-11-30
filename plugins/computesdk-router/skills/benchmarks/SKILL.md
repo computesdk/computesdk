@@ -3,11 +3,11 @@ name: benchmarks
 description: Read ComputeSDK benchmark results — list benchmarks, runs and per-provider results, reliability and uptime, per-iteration latencies and worker logs. Use when the user asks how sandbox providers compare, how a benchmark run went, or for a provider's reliability.
 ---
 
-# ComputeSDK benchmarks (read-only)
+# ComputeSDK benchmarks
 
-Benchmarks measure sandbox providers on speed and reliability. In chat they are
-read-only: creating, archiving, pausing and re-running benchmarks happens in the
-dashboard or the `compute bench` CLI.
+Benchmarks measure sandbox providers on speed and reliability. This skill covers
+reading their results. Creating, archiving, pausing and re-running benchmarks
+are done in the ComputeSDK dashboard or with the `compute bench` CLI.
 
 ## Workflow
 
