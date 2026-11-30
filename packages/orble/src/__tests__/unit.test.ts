@@ -53,6 +53,13 @@ describe('orble provider', () => {
     expect(ORBLE_SIZES.xs).toEqual({ size: 'micro', vcpus: 1, memoryMiB: 2048 });
   });
 
+  it('keeps a box awake when asked, in the create request', async () => {
+    const calls = mockFetch([{ body: { ...box, keep_awake: true } }]);
+    await orble(config).instances.create({ size: 's', keepAwake: true } as any);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: 'POST', body: { size: 's', keep_awake: true } });
+  });
+
   it('creates a micro box through the native size', async () => {
     const calls = mockFetch([{ body: { ...box, vcpus: 1, mem_mib: 2048 } }]);
     await orble(config).instances.create({ size: 'micro' } as any);
