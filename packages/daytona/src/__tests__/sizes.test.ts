@@ -148,6 +148,29 @@ describe('daytona v2 create options', () => {
     expect(params).not.toHaveProperty('ephemeral');
   });
 
+  it('creates persistent sandboxes so they can pause', async () => {
+    await provider().instances.create({} as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(true);
+  });
+
+  it('creates non-persistent sandboxes for ephemeral or volume-mounted creates', async () => {
+    await provider().instances.create({ ephemeral: true } as any);
+    await provider().instances.create({ volumes: [{ volume: { id: 'v-1' }, mountPath: '/data' }] } as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(false);
+    expect(mocks.create.mock.calls[1][1].persistent).toBe(false);
+  });
+
+  it('keeps an explicit native persistent option', async () => {
+    await provider().instances.create({ ephemeral: true, persistent: true } as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(true);
+  });
+
+  it('does not send persistent when restoring a snapshot', async () => {
+    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap' });
+    await provider().instances.create({ snapshotId: 'snap-1' } as any);
+    expect(mocks.createFromSnapshot.mock.calls[0][1]).not.toHaveProperty('persistent');
+  });
+
   it('returns a snapshot only once v2 reports it ready', async () => {
     const createSnapshot = vi.fn().mockResolvedValue({ id: 'snap-1', status: 'pending' });
     mocks.get.mockResolvedValue({ createSnapshot });

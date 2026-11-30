@@ -38,6 +38,9 @@ const DAYTONA_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>
   lg: 40,
 });
 
+/** Pause/resume can outlast the SDK's default wait. */
+const LIFECYCLE_TIMEOUT_S = 300;
+
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -135,7 +138,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             snapshot: nativeSnapshot,
             // Handled by the instance factory; v2 rejects unknown create keys.
             signal: _signal,
-            ephemeral: _ephemeral,
+            ephemeral,
             ...providerOptions
           } = (options || {}) as CreateInstanceOptions & Record<string, any>;
 
@@ -172,10 +175,15 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
 
           if (timeout) createOptions.waitSeconds = Math.ceil(timeout / 1000);
 
+          // Linux pause/resume needs a persistent sandbox; attached volumes block pause.
+          const snapshot = snapshotId || nativeSnapshot;
+          if (!snapshot && createOptions.persistent === undefined) {
+            createOptions.persistent = !ephemeral && volumes === undefined;
+          }
+
           // v2 snapshots (memory + disk) boot through createFromSnapshot;
           // templates are registered v2 images, the successor of v0 snapshots.
           // A native `image` is a registry ref (as on v0), which v2 only boots via a build.
-          const snapshot = snapshotId || nativeSnapshot;
           const session = snapshot
             ? await d.createFromSnapshot(snapshot, createOptions as any)
             : nativeImage && !templateId
@@ -317,7 +325,14 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
 
       getInstance: (sandbox: DaytonaSandbox): DaytonaSandbox => sandbox,
 
-      // Daytona v2 Linux sandboxes are ephemeral: no stop/start or pause/resume.
+      // Persistent v2 sandboxes pause with their memory, so running processes survive.
+      pause: async (sandbox: DaytonaSandbox): Promise<void> => {
+        await sandbox.pause({ timeoutSeconds: LIFECYCLE_TIMEOUT_S });
+      },
+      resume: async (sandbox: DaytonaSandbox): Promise<void> => {
+        await sandbox.resume({ timeoutSeconds: LIFECYCLE_TIMEOUT_S });
+      },
+      pauseCapabilities: { memory: true },
     },
 
     // v2 snapshots capture memory and disk of a running sandbox.
