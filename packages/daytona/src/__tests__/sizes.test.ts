@@ -9,13 +9,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 //   them where the SDK does not read them;
 // - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 128 GiB) is refused;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources.
-const mocks = vi.hoisted(() => ({ create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), snapshotGet: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), snapshotGet: vi.fn(), snapshotDelete: vi.fn(),
+}));
+const errors = vi.hoisted(() => ({
+  AuthenticationError: class extends Error {},
+  ConflictError: class extends Error {},
+  LimitExceededError: class extends Error {
+    constructor(message: string, readonly limit?: string, readonly current?: number, readonly max?: number) { super(message); }
+  },
+}));
 
 vi.mock('@daytona/sdk', () => ({
   Daytona: class {
     v2 = {
       create: mocks.create, createFromSnapshot: mocks.createFromSnapshot, createFromBuild: mocks.createFromBuild,
-      get: mocks.get, snapshots: { get: mocks.snapshotGet },
+      get: mocks.get, snapshots: { get: mocks.snapshotGet, delete: mocks.snapshotDelete },
     };
   },
 }));
@@ -23,6 +32,7 @@ vi.mock('@daytona/sdk', () => ({
 vi.mock('@daytona/sdk/v2', () => ({
   ImageBuilder: { fromRegistry: (ref: string) => ({ registryRef: ref }) },
   NotFoundError: class extends Error {},
+  ...errors,
   Sandbox: class {},
 }));
 
@@ -185,4 +195,80 @@ describe('daytona v2 create options', () => {
     mocks.snapshotGet.mockResolvedValue({ id: 'snap-2', status: 'failed', createdAt: '2026-01-01T00:00:00Z' });
     await expect((provider() as any).snapshot.create('sb-1')).rejects.toThrow(/failed/);
   });
+
+  it('maps timeout to the v2 lifetime and autoStopInterval to an idle delete', async () => {
+    await provider().instances.create({ timeout: 600_000, autoStopInterval: 15, autoDeleteInterval: 0, autoArchiveInterval: 0 } as any);
+    const params = mocks.create.mock.calls[0][1];
+    expect(params.lifecyclePolicy).toEqual({ timeoutSeconds: 600, idleExpirySeconds: 900, onIdleTimeout: 'delete' });
+    expect(params).not.toHaveProperty('waitSeconds');
+    expect(params).not.toHaveProperty('autoStopInterval');
+    expect(params).not.toHaveProperty('autoDeleteInterval');
+    expect(params).not.toHaveProperty('autoArchiveInterval');
+  });
+
+  it('refuses create-only options on a snapshot restore', async () => {
+    await expect(provider().instances.create({ snapshotId: 'snap-1', envs: { A: '1' } } as any)).rejects.toThrow(/does not accept: env/);
+    expect(mocks.createFromSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('reports organization limits with their counts', async () => {
+    mocks.create.mockRejectedValue(new errors.LimitExceededError('organization limit reached', 'max_concurrent_vms', 100, 100));
+    await expect(provider().instances.create({} as any)).rejects.toThrow(/max_concurrent_vms: 100 of 100/);
+  });
+
+  it('does not report an unrelated error mentioning "limit" as a quota error', async () => {
+    mocks.create.mockRejectedValue(new Error('memory limit must be a number'));
+    await expect(provider().instances.create({} as any)).rejects.toThrow(/Failed to create Daytona sandbox: memory limit/);
+  });
+
+  it('prefixes reserved snapshot names', async () => {
+    const createSnapshot = vi.fn().mockResolvedValue({ id: 's1' });
+    mocks.get.mockResolvedValue({ createSnapshot });
+    mocks.snapshotGet.mockResolvedValue({ id: 's1', status: 'ready', createdAt: '2026-01-01T00:00:00Z' });
+    await (provider() as any).snapshot.create('sb-1', { name: 'snap-123' });
+    expect(createSnapshot).toHaveBeenCalledWith('cs-snap-123');
+  });
+
+  it('retries snapshot delete while restored sandboxes are still deleting', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.snapshotDelete.mockRejectedValueOnce(new errors.ConflictError('409')).mockResolvedValueOnce(undefined);
+      const done = (provider() as any).snapshot.delete('s1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await done;
+      expect(mocks.snapshotDelete).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+
+describe('daytona v2 sandbox calls', () => {
+  const exec = vi.fn();
+  const readText = vi.fn();
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.create.mockResolvedValue({ id: 'sb-test', exec, fs: { readText } });
+  });
+
+  it('kills a command server-side at its timeout and reports exit 124', async () => {
+    exec.mockResolvedValue({ stdout: '', stderr: '', reason: 'timed_out' });
+    const sandbox: any = await provider().instances.create({} as any);
+    const result = await sandbox.runCommand('sleep 60', { timeout: 2000 });
+    expect(exec).toHaveBeenCalledWith('sleep 60', expect.objectContaining({ executionTimeoutSeconds: 2 }));
+    expect(exec.mock.calls[0][1]).not.toHaveProperty('timeoutSeconds');
+    expect(result.exitCode).toBe(124);
+  });
+
+  it('resolves relative file paths against the working directory', async () => {
+    exec.mockResolvedValue({ stdout: '/home/daytona\n', stderr: '', exitCode: 0, reason: 'exited' });
+    readText.mockResolvedValue('hi');
+    const sandbox: any = await provider().instances.create({} as any);
+    await sandbox.filesystem.readFile('notes/a.txt');
+    await sandbox.filesystem.readFile('/etc/hostname');
+    expect(readText).toHaveBeenNthCalledWith(1, '/home/daytona/notes/a.txt');
+    expect(readText).toHaveBeenNthCalledWith(2, '/etc/hostname');
+  });
+});
+

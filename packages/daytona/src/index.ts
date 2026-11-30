@@ -4,10 +4,12 @@
 
 import { Daytona } from '@daytona/sdk';
 import type { DaytonaV2Client } from '@daytona/sdk';
-import { ImageBuilder, NotFoundError, Sandbox as DaytonaSandbox } from '@daytona/sdk/v2';
+import {
+  AuthenticationError, ConflictError, ImageBuilder, LimitExceededError, NotFoundError, Sandbox as DaytonaSandbox,
+} from '@daytona/sdk/v2';
 import type { CreateSandboxOptions } from '@daytona/sdk/v2';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, InstanceSizeClass,
@@ -21,7 +23,7 @@ export interface DaytonaConfig {
   apiKey?: string;
   /** Default runtime environment (e.g. 'python', 'node'); unused on Daytona v2, which boots images */
   runtime?: string;
-  /** Sandbox create wait in milliseconds */
+  /** Sandbox lifetime in milliseconds (v2 `lifecyclePolicy.timeoutSeconds`) */
   timeout?: number;
   /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
   sizeImage?: string;
@@ -40,6 +42,37 @@ const DAYTONA_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>
 
 /** Pause/resume can outlast the SDK's default wait. */
 const LIFECYCLE_TIMEOUT_S = 300;
+
+/** v2's default and maximum sandbox lifetime (https://www.daytona.com/docs/linux-sandboxes). */
+const DEFAULT_LIFETIME_S = 300;
+const MAX_LIFETIME_S = 86_400;
+
+/** Options `createFromSnapshot` accepts; the restore keeps the snapshot's resources, env and volumes. */
+const SNAPSHOT_CREATE_KEYS = new Set([
+  'name', 'labels', 'ports', 'lifecyclePolicy', 'region', 'waitSeconds', 'createTimeoutSeconds', 'idempotencyKey', 'autoDelete',
+]);
+
+/** v2 reserves these resource-ID prefixes for names. */
+const RESERVED_NAME_RE = /^(img|snap|sbx|vol|fn)[-_]/i;
+
+/** How long a snapshot delete retries while restored sandboxes are still being deleted. */
+const SNAPSHOT_DELETE_DEADLINE_MS = 120_000;
+
+const workDirs = new WeakMap<DaytonaSandbox, Promise<string>>();
+
+/** v2 file APIs take absolute paths only; resolve relative ones against the sandbox's working directory, as v0 did. */
+async function absolutePath(sandbox: DaytonaSandbox, path: string): Promise<string> {
+  if (path.startsWith('/')) return path;
+  let workDir = workDirs.get(sandbox);
+  if (!workDir) {
+    workDir = sandbox.exec('pwd').then((r) => r.stdout.trim() || '/');
+    workDir.catch(() => workDirs.delete(sandbox));
+    workDirs.set(sandbox, workDir);
+  }
+  const base = await workDir;
+  const rel = path.replace(/^\.\/?/, '');
+  return rel ? `${base.replace(/\/$/, '')}/${rel}` : base;
+}
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -139,6 +172,11 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             // Handled by the instance factory; v2 rejects unknown create keys.
             signal: _signal,
             ephemeral,
+            // v0 auto-stop/delete/archive intervals; v2 rejects them.
+            autoStopInterval,
+            autoDeleteInterval: _autoDeleteInterval,
+            autoArchiveInterval: _autoArchiveInterval,
+            lifecyclePolicy,
             ...providerOptions
           } = (options || {}) as CreateInstanceOptions & Record<string, any>;
 
@@ -173,7 +211,15 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             createOptions.labels = labels;
           }
 
-          if (timeout) createOptions.waitSeconds = Math.ceil(timeout / 1000);
+          // v2 deletes a sandbox once its lifetime elapses (300s by default).
+          const policy: Record<string, unknown> = {
+            ...(timeout && { timeoutSeconds: Math.ceil(timeout / 1000) }),
+            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
+              idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: 'delete',
+            }),
+            ...lifecyclePolicy,
+          };
+          if (Object.keys(policy).length > 0) createOptions.lifecyclePolicy = policy;
 
           // Linux pause/resume needs a persistent sandbox; attached volumes block pause.
           const snapshot = snapshotId || nativeSnapshot;
@@ -184,6 +230,12 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           // v2 snapshots (memory + disk) boot through createFromSnapshot;
           // templates are registered v2 images, the successor of v0 snapshots.
           // A native `image` is a registry ref (as on v0), which v2 only boots via a build.
+          if (snapshot) {
+            const rejected = Object.keys(createOptions).filter((k) => !SNAPSHOT_CREATE_KEYS.has(k));
+            if (rejected.length > 0) {
+              throw new Error(`a snapshot restore keeps the snapshot's settings and does not accept: ${rejected.join(', ')}`);
+            }
+          }
           const session = snapshot
             ? await d.createFromSnapshot(snapshot, createOptions as any)
             : nativeImage && !templateId
@@ -192,13 +244,13 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
 
           return { instance: session, instanceId: session.id };
         } catch (error) {
-          if (error instanceof Error) {
-            if (error.message.includes('unauthorized') || error.message.includes('API key')) {
-              throw new Error(`Daytona authentication failed. Please check your DAYTONA_API_KEY environment variable (${error.message})`);
-            }
-            if (error.message.includes('quota') || error.message.includes('limit')) {
-              throw new Error(`Daytona quota exceeded. Please check your usage at https://daytona.io/`);
-            }
+          if (error instanceof AuthenticationError) {
+            throw new Error(`Daytona authentication failed. Please check your DAYTONA_API_KEY environment variable (${error.message})`);
+          }
+          if (error instanceof LimitExceededError) {
+            const { limit, current, max } = error as LimitExceededError & { limit?: string; current?: number; max?: number };
+            const detail = limit ? ` (${limit}: ${current ?? '?'} of ${max ?? '?'})` : '';
+            throw new Error(`Daytona organization limit reached${detail}: ${error.message}`);
           }
           throw new Error(`Failed to create Daytona sandbox: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -242,8 +294,17 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           const result = await sandbox.exec(fullCommand, {
             ...(options?.cwd && { cwd: options.cwd }),
             ...(env && { env }),
-            ...(options?.timeout !== undefined && { timeoutSeconds: Math.max(1, Math.ceil(options.timeout / 1000)) }),
+            // Server-side deadline: the sandbox kills the process tree, as v0 did.
+            ...(options?.timeout !== undefined && { executionTimeoutSeconds: Math.max(1, Math.ceil(options.timeout / 1000)) }),
           });
+          if (result.reason === 'timed_out') {
+            return {
+              stdout: result.stdout,
+              stderr: result.stderr || `Command timed out after ${options?.timeout}ms`,
+              exitCode: TIMEOUT_EXIT_CODE,
+              durationMs: Date.now() - startTime,
+            };
+          }
           return {
             stdout: result.stdout,
             stderr: result.stderr,
@@ -285,19 +346,19 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       filesystem: {
         readFile: async (sandbox: DaytonaSandbox, path: string): Promise<string> => {
           try {
-            return await sandbox.fs.readText(path);
+            return await sandbox.fs.readText(await absolutePath(sandbox, path));
           } catch (error) {
             throw new Error(`File not found or cannot be read: ${path} (${errorText(error)})`);
           }
         },
         writeFile: async (sandbox: DaytonaSandbox, path: string, content: string): Promise<void> => {
-          await sandbox.fs.writeText(path, content);
+          await sandbox.fs.writeText(await absolutePath(sandbox, path), content);
         },
         mkdir: async (sandbox: DaytonaSandbox, path: string): Promise<void> => {
-          await sandbox.fs.mkdir(path, { mode: '755' });
+          await sandbox.fs.mkdir(await absolutePath(sandbox, path), { mode: '755' });
         },
         readdir: async (sandbox: DaytonaSandbox, path: string): Promise<FileEntry[]> => {
-          const files = await sandbox.fs.list(path);
+          const files = await sandbox.fs.list(await absolutePath(sandbox, path));
           return files.items.map((f) => ({
             name: f.name,
             type: f.isDir ? 'directory' as const : 'file' as const,
@@ -307,7 +368,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         },
         exists: async (sandbox: DaytonaSandbox, path: string): Promise<boolean> => {
           try {
-            await sandbox.fs.stat(path);
+            await sandbox.fs.stat(await absolutePath(sandbox, path));
             return true;
           } catch (error) {
             if (isNotFound(error)) return false;
@@ -316,7 +377,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         },
         remove: async (sandbox: DaytonaSandbox, path: string): Promise<void> => {
           try {
-            await sandbox.fs.remove(path, { recursive: true });
+            await sandbox.fs.remove(await absolutePath(sandbox, path), { recursive: true });
           } catch (error) {
             if (!isNotFound(error)) throw error;
           }
@@ -333,6 +394,8 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         await sandbox.resume({ timeoutSeconds: LIFECYCLE_TIMEOUT_S });
       },
       pauseCapabilities: { memory: true },
+
+      lifetime: { defaultMs: DEFAULT_LIFETIME_S * 1000, maxMs: MAX_LIFETIME_S * 1000 },
     },
 
     // v2 snapshots capture memory and disk of a running sandbox.
@@ -340,7 +403,8 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
       create: async (config: DaytonaConfig, sandboxId: string, options?: { name?: string }) => {
         try {
-          const name = options?.name || `snapshot-${Date.now()}`;
+          const requested = options?.name || `snapshot-${Date.now()}`;
+          const name = RESERVED_NAME_RE.test(requested) ? `cs-${requested}` : requested;
           const sandbox = await client(config).get(sandboxId);
           const captured = await sandbox.createSnapshot(name);
           // Capture is queued; restore needs a ready snapshot.
@@ -362,7 +426,20 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         } catch { return []; }
       },
       delete: async (config: DaytonaConfig, snapshotId: string) => {
-        try { await client(config).snapshots.delete(snapshotId); } catch { /* ignore */ }
+        const deadline = Date.now() + SNAPSHOT_DELETE_DEADLINE_MS;
+        for (;;) {
+          try {
+            await client(config).snapshots.delete(snapshotId);
+            return;
+          } catch (error) {
+            if (isNotFound(error)) return;
+            // 409 while sandboxes restored from it are still being deleted.
+            if (!(error instanceof ConflictError) || Date.now() >= deadline) {
+              throw new Error(`Failed to delete Daytona snapshot ${snapshotId}: ${errorText(error)}`);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+          }
+        }
       }
     },
 

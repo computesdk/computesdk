@@ -41,7 +41,7 @@ interface DaytonaConfig {
   apiKey?: string;
   /** Unused on Daytona v2, which boots sandboxes from images */
   runtime?: string;
-  /** Sandbox create wait in milliseconds */
+  /** Sandbox lifetime in milliseconds (Daytona v2 default: 5 minutes, max: 24 hours) */
   timeout?: number;
   /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
   sizeImage?: string;
