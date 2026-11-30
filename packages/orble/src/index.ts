@@ -205,6 +205,8 @@ function createBody(options: CreateInstanceOptions = {}): Record<string, unknown
   const from = options.snapshotId ?? options.templateId;
   if (from) body.from = from;
   if (options.name) body.name = options.name;
+  // Orble sets it before create returns, and deletes the box if that fails.
+  if (options.keepAwake === true) body.keep_awake = true;
   return body;
 }
 
