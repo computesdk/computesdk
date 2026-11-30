@@ -206,6 +206,11 @@ describe('daytona v2 create options', () => {
     expect(params).not.toHaveProperty('autoArchiveInterval');
   });
 
+  it('keeps an empty volume list persistent', async () => {
+    await provider().instances.create({ volumes: [] } as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(true);
+  });
+
   it('refuses create-only options on a snapshot restore', async () => {
     await expect(provider().instances.create({ snapshotId: 'snap-1', envs: { A: '1' } } as any)).rejects.toThrow(/does not accept: env/);
     expect(mocks.createFromSnapshot).not.toHaveBeenCalled();

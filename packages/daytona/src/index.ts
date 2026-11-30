@@ -226,8 +226,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
 
           // Linux pause/resume needs a persistent sandbox; attached volumes block pause.
           const snapshot = snapshotId || nativeSnapshot;
+          const mountsVolumes = Array.isArray(volumes) ? volumes.length > 0 : volumes !== undefined;
           if (!snapshot && createOptions.persistent === undefined) {
-            createOptions.persistent = !ephemeral && volumes === undefined;
+            createOptions.persistent = !ephemeral && !mountsVolumes;
           }
 
           // v2 snapshots (memory + disk) boot through createFromSnapshot;
