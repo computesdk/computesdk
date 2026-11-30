@@ -206,10 +206,10 @@ describe('daytona v2 create options', () => {
     expect(params).not.toHaveProperty('autoArchiveInterval');
   });
 
-  it('stops a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
+  it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);
-    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'stop' });
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'pause' });
     expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'delete' });
   });
 

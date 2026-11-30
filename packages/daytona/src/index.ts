@@ -222,8 +222,8 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           }
 
           // The lifetime ends a sandbox after 300s by default (a persistent one pauses).
-          // v0 auto-stop kept the disk, so a persistent sandbox stops unless v0 auto-delete was 0.
-          const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'stop' : 'delete';
+          // v0 auto-stop kept the disk; a persistent sandbox pauses (resumable via resume()) unless v0 auto-delete was 0.
+          const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'pause' : 'delete';
           const policy: Record<string, unknown> = {
             ...(timeout && { timeoutSeconds: Math.ceil(timeout / 1000) }),
             ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
