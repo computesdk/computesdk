@@ -1,5 +1,11 @@
 # @computesdk/modal
 
+## 1.9.39
+
+### Patch Changes
+
+- c0afa6b: Fix Modal VM size classes to expose the requested guest vCPU count with active CPU billing.
+
 ## 1.9.38
 
 ### Patch Changes

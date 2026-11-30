@@ -1,5 +1,12 @@
 # @computesdk/createos-sandbox
 
+## 0.1.37
+
+### Patch Changes
+
+- 5b47639: Create reusable full snapshots and restore independent sandboxes from their snapshot IDs.
+- 5b47639: Update `@nodeops-createos/sandbox` to 0.8.5 to use larger HTTP/2 receive windows for buffered responses.
+
 ## 0.1.36
 
 ### Patch Changes

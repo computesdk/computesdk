@@ -1,5 +1,18 @@
 # @computesdk/workbench
 
+## 33.0.48
+
+### Patch Changes
+
+- Updated dependencies [4ca00d6]
+- Updated dependencies [c0afa6b]
+- Updated dependencies [34124e2]
+- Updated dependencies [16f4b88]
+- Updated dependencies [f2bbb44]
+  - @computesdk/boat@1.0.11
+  - @computesdk/modal@1.9.39
+  - @computesdk/tenki@0.1.32
+
 ## 33.0.47
 
 ### Patch Changes

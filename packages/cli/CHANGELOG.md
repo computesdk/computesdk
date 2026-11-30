@@ -1,5 +1,11 @@
 # @computesdk/cli
 
+## 2.6.23
+
+### Patch Changes
+
+- 27e07f6: `compute sandboxes create`, `run`, `new` and `route` take `--region-class <areas>` (standard areas in preference order, e.g. `us-west,us-east`) and `--region-only` (strict: fail if no listed area fits), matching the API's and MCP's `regionClass` and `regionMode`.
+
 ## 2.6.22
 
 ### Patch Changes
