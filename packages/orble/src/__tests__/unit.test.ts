@@ -53,23 +53,11 @@ describe('orble provider', () => {
     expect(ORBLE_SIZES.xs).toEqual({ size: 'micro', vcpus: 1, memoryMiB: 2048 });
   });
 
-  it('keeps a box awake when asked, after creating it', async () => {
-    const calls = mockFetch([{ body: box }, { body: { ...box, keep_awake: true } }]);
+  it('keeps a box awake when asked, in the create request', async () => {
+    const calls = mockFetch([{ body: { ...box, keep_awake: true } }]);
     await orble(config).instances.create({ size: 's', keepAwake: true } as any);
-    expect(calls[0]).toMatchObject({ method: 'POST', body: { size: 's' } });
-    expect(calls[1]).toMatchObject({ url: 'https://orble.example/v1/boxes/k7f2', method: 'PATCH', body: { keep_awake: true } });
-  });
-
-  it('deletes the box when keeping it awake fails', async () => {
-    const calls = mockFetch([{ body: box }, { status: 500, raw: 'boom' }, { body: {} }]);
-    await expect(orble(config).instances.create({ keepAwake: true } as any)).rejects.toThrow();
-    expect(calls[2]).toMatchObject({ url: 'https://orble.example/v1/boxes/k7f2', method: 'DELETE' });
-  });
-
-  it('fails create when the box is gone before it is kept awake', async () => {
-    const calls = mockFetch([{ body: box }, { status: 404, raw: '' }, { body: {} }]);
-    await expect(orble(config).instances.create({ keepAwake: true } as any)).rejects.toThrow('not found');
-    expect(calls[2]).toMatchObject({ method: 'DELETE' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: 'POST', body: { size: 's', keep_awake: true } });
   });
 
   it('creates a micro box through the native size', async () => {
