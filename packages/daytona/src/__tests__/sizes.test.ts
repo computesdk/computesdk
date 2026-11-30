@@ -125,4 +125,9 @@ describe('daytona v2 create options', () => {
     await provider().instances.create({ ports: [3000, 8080] } as any);
     expect(mocks.create.mock.calls[0][1].ports).toEqual([{ port: 3000 }, { port: 8080 }]);
   });
+
+  it('keeps readOnly on unified volume mounts', async () => {
+    await provider().instances.create({ volumes: [{ volume: { id: 'vol-a' }, mountPath: '/data', readOnly: true }] } as any);
+    expect(mocks.create.mock.calls[0][1].volumes).toEqual([{ volumeId: 'vol-a', mountPath: '/data', readOnly: true }]);
+  });
 });

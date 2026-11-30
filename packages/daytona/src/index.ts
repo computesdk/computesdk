@@ -147,6 +147,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
                 ? unifiedVolumes.map((m: any) => ({
                   volumeId: resolveVolumeRef(m.volume).id ?? resolveVolumeRef(m.volume).name,
                   mountPath: m.mountPath,
+                  ...(m.readOnly !== undefined && { readOnly: m.readOnly }),
                 }))
                 : volumes,
             }),
