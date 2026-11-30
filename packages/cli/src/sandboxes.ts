@@ -465,6 +465,8 @@ function addCreateFlags(c: Command): Command {
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
     .option('--size <size>', 'platform size: small (1 vCPU/2 GiB), medium, large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB); default medium')
+    .option('--region-class <areas>', REGION_CLASS_HELP)
+    .option('--region-only', REGION_ONLY_HELP)
     .option('--label <label>', 'label for the sandbox')
     .option('--image <image>', 'container image to boot')
     .option('--snapshot-id <id>', 'provider snapshot to resume')
@@ -482,8 +484,35 @@ function addCreateFlags(c: Command): Command {
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; label?: string; image?: string; snapshotId?: string;
   size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string;
+  regionClass?: string; regionOnly?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   secret?: string[];
+}
+
+const REGION_CLASS_HELP = 'standard areas to prefer, in order: us, us-east, us-central, us-south, us-west (e.g. us-west,us-east); default: your router\'s region rules';
+const REGION_ONLY_HELP = 'place only in the --region-class areas; fail if none fits';
+
+/**
+ * `--region-class us-west,us-east` (+ `--region-only`) → the API's `regionClass`
+ * list and `regionMode`. Neither flag → no region fields, so the router's rules apply.
+ */
+function regionFields(opts: { regionClass?: string; regionOnly?: boolean }): { regionClass?: string[]; regionMode?: 'only' } {
+  if (opts.regionClass === undefined) {
+    if (opts.regionOnly) throw new Error('--region-only needs --region-class.');
+    return {};
+  }
+  const areas = opts.regionClass.split(',').map((area) => area.trim()).filter(Boolean);
+  if (areas.length === 0) throw new Error(`--region-class "${opts.regionClass}" names no areas.`);
+  return { regionClass: areas, ...(opts.regionOnly ? { regionMode: 'only' as const } : {}) };
+}
+
+/** The same fields as `GET /api/v1/sandboxes/quote` query params. */
+function regionParams(opts: { regionClass?: string; regionOnly?: boolean }): { regionClass?: string; regionMode?: string } {
+  const fields = regionFields(opts);
+  return {
+    ...(fields.regionClass === undefined ? {} : { regionClass: fields.regionClass.join(',') }),
+    ...(fields.regionMode === undefined ? {} : { regionMode: fields.regionMode }),
+  };
 }
 
 /** `--provider daytona,e2b` → ['daytona', 'e2b']; empty is a usage error. */
@@ -517,6 +546,7 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   }
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
   if (opts.size) body.size = opts.size;
+  Object.assign(body, regionFields(opts));
   if (opts.label) body.label = opts.label;
   if (opts.image) body.image = opts.image;
   if (opts.snapshotId) body.snapshotId = opts.snapshotId;
@@ -747,6 +777,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
     timeoutMs: opts.timeoutMs,
     only: opts.provider === undefined ? undefined : providerNames(opts.provider).join(','),
     byok: mode,
+    ...regionParams(opts),
   };
   let quote: SandboxQuoteWire;
   try {
@@ -880,6 +911,8 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--memory-mb <n>', 'memory in MB')
       .option('--disk-mb <n>', 'ephemeral disk in MB')
       .option('--region <region>', 'pin the placement region')
+      .option('--region-class <areas>', REGION_CLASS_HELP)
+      .option('--region-only', REGION_ONLY_HELP)
       .option('--timeout-ms <ms>', 'sandbox timeout in ms; a managed account holds credit for it')
       .addOption(new Option('--order-type <type>').hideHelp())
       .addOption(new Option('--market').hideHelp())
@@ -889,7 +922,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--json', 'print the raw response');
     command.action(async (opts: CommonOpts & {
       size?: string; provider?: string; byok?: boolean; managed?: boolean; cpus?: string; memoryMb?: string; diskMb?: string;
-      region?: string; timeoutMs?: string; orderType?: string; market?: boolean;
+      region?: string; regionClass?: string; regionOnly?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
       maxPrice?: string; maxPricePer?: string;
     }) => {
       try {
@@ -902,6 +935,7 @@ function registerSandboxOperations(cmd: Command): void {
           memoryMb: opts.memoryMb,
           ephemeralDiskMb: opts.diskMb,
           region: opts.region,
+          ...regionParams(opts),
           timeoutMs: opts.timeoutMs,
           orderType: opts.market ? 'market' : opts.orderType,
         };
