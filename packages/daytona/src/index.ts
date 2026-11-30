@@ -69,9 +69,12 @@ async function absolutePath(sandbox: DaytonaSandbox, path: string): Promise<stri
     workDir.catch(() => workDirs.delete(sandbox));
     workDirs.set(sandbox, workDir);
   }
-  const base = await workDir;
-  const rel = path.replace(/^\.\/?/, '');
-  return rel ? `${base.replace(/\/$/, '')}/${rel}` : base;
+  const parts: string[] = [];
+  for (const part of `${await workDir}/${path}`.split('/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  return `/${parts.join('/')}`;
 }
 
 function shellQuote(value: string): string {

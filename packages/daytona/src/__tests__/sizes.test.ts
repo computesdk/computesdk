@@ -267,8 +267,12 @@ describe('daytona v2 sandbox calls', () => {
     const sandbox: any = await provider().instances.create({} as any);
     await sandbox.filesystem.readFile('notes/a.txt');
     await sandbox.filesystem.readFile('/etc/hostname');
-    expect(readText).toHaveBeenNthCalledWith(1, '/home/daytona/notes/a.txt');
-    expect(readText).toHaveBeenNthCalledWith(2, '/etc/hostname');
+    await sandbox.filesystem.readFile('.env');
+    await sandbox.filesystem.readFile('./a/../b.txt');
+    await sandbox.filesystem.readFile('../shared/c.txt');
+    expect(readText.mock.calls.map((c) => c[0])).toEqual([
+      '/home/daytona/notes/a.txt', '/etc/hostname', '/home/daytona/.env', '/home/daytona/b.txt', '/home/shared/c.txt',
+    ]);
   });
 });
 
