@@ -297,6 +297,8 @@ describe('quiet and verbose output', () => {
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west', 'us-east'] });
       await create('--provider', 'vercel', '--region', 'us-west', '--region-only');
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['vercel'], region: ['us-west'], regionMode: 'only' });
+      await create('--region', 'us-west', '--region-prefer');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west'], regionMode: 'prefer' });
       await create('--provider', 'vercel', '--region', 'sfo1');
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { provider: 'vercel', region: 'sfo1' });
       await create('--provider', 'vercel', '--region', 'sfo1', '--managed');
@@ -304,7 +306,7 @@ describe('quiet and verbose output', () => {
       await create('--region-class', 'us-east');
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-east'] });
       post.mockClear();
-      for (const args of [['--region', 'sfo1'], ['--provider', 'vercel,e2b', '--region', 'sfo1'], ['--provider', 'vercel', '--region', 'sfo1', '--region-only'], ['--region-only']]) {
+      for (const args of [['--region', 'sfo1'], ['--provider', 'vercel,e2b', '--region', 'sfo1'], ['--provider', 'vercel', '--region', 'sfo1', '--region-only'], ['--provider', 'vercel', '--region', 'sfo1', '--region-prefer'], ['--region-only'], ['--region-prefer'], ['--region', 'us-west', '--region-only', '--region-prefer']]) {
         await create(...args).catch(() => undefined);
       }
       expect(post).not.toHaveBeenCalled();
