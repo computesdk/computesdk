@@ -137,4 +137,11 @@ describe('daytona v2 create options', () => {
     expect(params.region).toBe('us');
     expect(params.target).toBeUndefined();
   });
+
+  it('does not forward signal or ephemeral to v2 create', async () => {
+    await provider().instances.create({ signal: new AbortController().signal, ephemeral: true } as any);
+    const params = mocks.create.mock.calls[0][1];
+    expect(params).not.toHaveProperty('signal');
+    expect(params).not.toHaveProperty('ephemeral');
+  });
 });

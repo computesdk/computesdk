@@ -133,6 +133,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             language: _language,
             image: nativeImage,
             snapshot: nativeSnapshot,
+            // Handled by the instance factory; v2 rejects unknown create keys.
+            signal: _signal,
+            ephemeral: _ephemeral,
             ...providerOptions
           } = (options || {}) as CreateInstanceOptions & Record<string, any>;
 
