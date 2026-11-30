@@ -9,11 +9,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 //   them where the SDK does not read them;
 // - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 128 GiB) is refused;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources.
-const mocks = vi.hoisted(() => ({ create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn() }));
+const mocks = vi.hoisted(() => ({ create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), snapshotGet: vi.fn() }));
 
 vi.mock('@daytona/sdk', () => ({
   Daytona: class {
-    v2 = { create: mocks.create, createFromSnapshot: mocks.createFromSnapshot, createFromBuild: mocks.createFromBuild };
+    v2 = {
+      create: mocks.create, createFromSnapshot: mocks.createFromSnapshot, createFromBuild: mocks.createFromBuild,
+      get: mocks.get, snapshots: { get: mocks.snapshotGet },
+    };
   },
 }));
 
@@ -143,5 +146,20 @@ describe('daytona v2 create options', () => {
     const params = mocks.create.mock.calls[0][1];
     expect(params).not.toHaveProperty('signal');
     expect(params).not.toHaveProperty('ephemeral');
+  });
+
+  it('returns a snapshot only once v2 reports it ready', async () => {
+    const createSnapshot = vi.fn().mockResolvedValue({ id: 'snap-1', status: 'pending' });
+    mocks.get.mockResolvedValue({ createSnapshot });
+    mocks.snapshotGet.mockResolvedValue({ id: 'snap-1', name: 'n', status: 'ready', createdAt: '2026-01-01T00:00:00Z' });
+    const snapshot: any = await (provider() as any).snapshot.create('sb-1', { name: 'n' });
+    expect(mocks.snapshotGet).toHaveBeenCalledWith('snap-1', expect.objectContaining({ wait: 'ready' }));
+    expect(snapshot.metadata.status).toBe('ready');
+  });
+
+  it('fails snapshot create when capture does not become ready', async () => {
+    mocks.get.mockResolvedValue({ createSnapshot: vi.fn().mockResolvedValue({ id: 'snap-2' }) });
+    mocks.snapshotGet.mockResolvedValue({ id: 'snap-2', status: 'failed', createdAt: '2026-01-01T00:00:00Z' });
+    await expect((provider() as any).snapshot.create('sb-1')).rejects.toThrow(/failed/);
   });
 });

@@ -327,7 +327,12 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         try {
           const name = options?.name || `snapshot-${Date.now()}`;
           const sandbox = await client(config).get(sandboxId);
-          const snapshot = await sandbox.createSnapshot(name);
+          const captured = await sandbox.createSnapshot(name);
+          // Capture is queued; restore needs a ready snapshot.
+          const snapshot = await client(config).snapshots.get(captured.id, { wait: 'ready', timeoutSeconds: 1200 });
+          if (snapshot.status !== 'ready') {
+            throw new Error(`snapshot ${snapshot.id} is ${snapshot.status}`);
+          }
           return { id: snapshot.id, provider: 'daytona', createdAt: new Date(snapshot.createdAt), metadata: { name: snapshot.name, status: snapshot.status } };
         } catch (error) {
           throw new Error(`Failed to create Daytona snapshot: ${errorText(error)}`);
