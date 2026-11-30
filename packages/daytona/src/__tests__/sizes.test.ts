@@ -3,22 +3,37 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // Ways the Daytona sizeClass mapping can fail:
 // - wrong shape: a class sends CPU/RAM/disk other than its profile, or in the
 //   wrong unit (Daytona takes vCPU and GiB, not MiB);
-// - silent default boot: resources are sent without an image, so Daytona boots
-//   the default snapshot (1 vCPU / 1 GiB / 3 GiB) and ignores them; or a
-//   snapshot/template source wins over the requested size;
+// - snapshot source wins: a v2 snapshot (memory + disk) fixes the size, so a
+//   sized create from one must be refused;
 // - dropped field: the create path drops `resources` or `image`, or flattens
 //   them where the SDK does not read them;
-// - wrong refusal: a class above Daytona's 4 vCPU / 8 GiB sandbox limit is
-//   accepted, or a class Daytona offers is refused;
+// - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 128 GiB) is refused;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources.
-const mocks = vi.hoisted(() => ({ create: vi.fn() }));
-
-vi.mock('@daytonaio/sdk', () => ({
-  DaytonaNotFoundError: class extends Error {},
-  Sandbox: class {},
-  Daytona: class {
-    create = mocks.create;
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), snapshotGet: vi.fn(), snapshotDelete: vi.fn(),
+}));
+const errors = vi.hoisted(() => ({
+  AuthenticationError: class extends Error {},
+  ConflictError: class extends Error {},
+  LimitExceededError: class extends Error {
+    constructor(message: string, readonly limit?: string, readonly current?: number, readonly max?: number) { super(message); }
   },
+}));
+
+vi.mock('@daytona/sdk', () => ({
+  Daytona: class {
+    v2 = {
+      create: mocks.create, createFromSnapshot: mocks.createFromSnapshot, createFromBuild: mocks.createFromBuild,
+      get: mocks.get, snapshots: { get: mocks.snapshotGet, delete: mocks.snapshotDelete },
+    };
+  },
+}));
+
+vi.mock('@daytona/sdk/v2', () => ({
+  ImageBuilder: { fromRegistry: (ref: string) => ({ registryRef: ref }) },
+  NotFoundError: class extends Error {},
+  ...errors,
+  Sandbox: class {},
 }));
 
 import { daytona } from '../index';
@@ -30,6 +45,7 @@ describe('daytona sizeClass', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.create.mockResolvedValue({ id: 'sb-test' });
+    mocks.createFromBuild.mockResolvedValue({ id: 'sb-build' });
   });
 
   it.each([
@@ -42,45 +58,50 @@ describe('daytona sizeClass', () => {
     const support = p.sizes.resolve(sizeClass);
     expect(support.status).toBe('supported');
     if (support.status !== 'supported') return;
-    expect(support.nativeOptions).toEqual({ image: 'node:22', resources });
+    expect(support.nativeOptions).toEqual({ resources });
     expect(support.resolved).toEqual(resolved);
 
     const result = await p.instances.create({ sizeClass });
     expect(result.sizing).toMatchObject({ requested: { sizeClass }, resolved });
     expect(mocks.create).toHaveBeenCalledTimes(1);
-    const [params] = mocks.create.mock.calls[0];
+    const [image, params] = mocks.create.mock.calls[0];
+    expect(image).toBeUndefined();
     expect(params.resources).toEqual(resources);
-    expect(params.image).toBe('node:22');
+    expect(params.image).toBeUndefined();
     expect(params.snapshot).toBeUndefined();
     expect(params.sizeClass).toBeUndefined();
   });
 
-  it('keeps a caller image and the sizeImage override', async () => {
-    await provider().instances.create({ sizeClass: 'md', image: 'python:3.12' });
-    expect(mocks.create.mock.calls[0][0]).toMatchObject({
-      image: 'python:3.12', resources: { cpu: 2, memory: 4, disk: 20 },
-    });
+  it('keeps a caller image, a template image and the sizeImage override', async () => {
+    // Registry refs are not v2 create sources; they boot through a registry build.
+    await provider().instances.create({ sizeClass: 'md', image: 'python:3.12' } as any);
+    expect(mocks.createFromBuild.mock.calls[0][0]).toEqual({ registryRef: 'python:3.12' });
+    expect(mocks.createFromBuild.mock.calls[0][1]).toMatchObject({ resources: { cpu: 2, memory: 4, disk: 20 } });
 
     await daytona({ apiKey: 'test-key', sizeImage: 'ubuntu:24.04' }).instances.create({ sizeClass: 'sm' });
-    expect(mocks.create.mock.calls[1][0]).toMatchObject({
-      image: 'ubuntu:24.04', resources: { cpu: 1, memory: 2, disk: 10 },
-    });
+    expect(mocks.createFromBuild.mock.calls[1][0]).toEqual({ registryRef: 'ubuntu:24.04' });
+    expect(mocks.createFromBuild.mock.calls[1][1]).toMatchObject({ resources: { cpu: 1, memory: 2, disk: 10 } });
+    expect(mocks.createFromBuild.mock.calls[1][1].image).toBeUndefined();
+
+    await provider().instances.create({ sizeClass: 'md', templateId: 'img-a' });
+    expect(mocks.create.mock.calls[0][0]).toBe('img-a');
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({ resources: { cpu: 2, memory: 4, disk: 20 } });
   });
 
-  it.each(['xl', '2xl', '3xl'] as const)('refuses %s above the sandbox limit without creating', async sizeClass => {
-    const p = provider();
-    const support = p.sizes.resolve(sizeClass);
-    expect(support).toMatchObject({ status: 'unsupported', reason: expect.stringMatching(/4 vCPU.*8 GiB/) });
-    await expect(p.instances.create({ sizeClass })).rejects.toMatchObject({ code: 'unsupported' });
-    expect(mocks.create).not.toHaveBeenCalled();
-  });
+  it.each([['xl', 8, 16], ['2xl', 16, 32], ['3xl', 32, 64]] as const)(
+    'accepts %s within the v2 sandbox limit', async (sizeClass, cpu, memory) => {
+      const support = provider().sizes.resolve(sizeClass);
+      expect(support).toMatchObject({ status: 'supported', nativeOptions: { resources: { cpu, memory } } });
+    },
+  );
 
-  it.each([{ templateId: 'snap-a' }, { snapshotId: 'snap-a' }, { snapshot: 'snap-a' }])(
+  it.each([{ snapshotId: 'snap-a' }, { snapshot: 'snap-a' }])(
     'refuses a snapshot source that fixes resources (%j)', async source => {
       const support = provider().sizes.resolve('md', source as any);
       expect(support).toMatchObject({ status: 'unsupported', reason: expect.stringMatching(/snapshot/) });
       await expect(provider().instances.create({ sizeClass: 'md', ...source } as any)).rejects.toThrow(/snapshot/);
       expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.createFromSnapshot).not.toHaveBeenCalled();
     },
   );
 
@@ -93,10 +114,177 @@ describe('daytona sizeClass', () => {
   );
 
   it('leaves non-sized creates unchanged', async () => {
-    await provider().instances.create({ templateId: 'snap-a' });
-    const [params] = mocks.create.mock.calls[0];
-    expect(params.snapshot).toBe('snap-a');
+    await provider().instances.create({ templateId: 'img-a' });
+    const [image, params] = mocks.create.mock.calls[0];
+    expect(image).toBe('img-a');
     expect(params.resources).toBeUndefined();
-    expect(params.image).toBeUndefined();
+
+    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap' });
+    await provider().instances.create({ snapshotId: 'snap-a' });
+    const [snapshot, snapParams] = mocks.createFromSnapshot.mock.calls[0];
+    expect(snapshot).toBe('snap-a');
+    expect(snapParams.resources).toBeUndefined();
   });
 });
+
+describe('daytona v2 create options', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.create.mockResolvedValue({ id: 'sb-test' });
+    mocks.createFromBuild.mockResolvedValue({ id: 'sb-build' });
+  });
+
+  it('maps port numbers to v2 PortMapping objects', async () => {
+    await provider().instances.create({ ports: [3000, 8080] } as any);
+    expect(mocks.create.mock.calls[0][1].ports).toEqual([{ port: 3000 }, { port: 8080 }]);
+  });
+
+  it('keeps readOnly on unified volume mounts', async () => {
+    await provider().instances.create({ volumes: [{ volume: { id: 'vol-a' }, mountPath: '/data', readOnly: true }] } as any);
+    expect(mocks.create.mock.calls[0][1].volumes).toEqual([{ volumeId: 'vol-a', mountPath: '/data', readOnly: true }]);
+  });
+
+  it('sends a standard region as the v2 region option', async () => {
+    await provider().instances.create({ regionClass: 'us' } as any);
+    const params = mocks.create.mock.calls[0][1];
+    expect(params.region).toBe('us');
+    expect(params.target).toBeUndefined();
+  });
+
+  it('does not forward signal or ephemeral to v2 create', async () => {
+    await provider().instances.create({ signal: new AbortController().signal, ephemeral: true } as any);
+    const params = mocks.create.mock.calls[0][1];
+    expect(params).not.toHaveProperty('signal');
+    expect(params).not.toHaveProperty('ephemeral');
+  });
+
+  it('creates persistent sandboxes so they can pause', async () => {
+    await provider().instances.create({} as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(true);
+  });
+
+  it('creates non-persistent sandboxes for ephemeral or volume-mounted creates', async () => {
+    await provider().instances.create({ ephemeral: true } as any);
+    await provider().instances.create({ volumes: [{ volume: { id: 'v-1' }, mountPath: '/data' }] } as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(false);
+    expect(mocks.create.mock.calls[1][1].persistent).toBe(false);
+  });
+
+  it('keeps an explicit native persistent option', async () => {
+    await provider().instances.create({ ephemeral: true, persistent: true } as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(true);
+  });
+
+  it('does not send persistent when restoring a snapshot', async () => {
+    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap' });
+    await provider().instances.create({ snapshotId: 'snap-1' } as any);
+    expect(mocks.createFromSnapshot.mock.calls[0][1]).not.toHaveProperty('persistent');
+  });
+
+  it('returns a snapshot only once v2 reports it ready', async () => {
+    const createSnapshot = vi.fn().mockResolvedValue({ id: 'snap-1', status: 'pending' });
+    mocks.get.mockResolvedValue({ createSnapshot });
+    mocks.snapshotGet.mockResolvedValue({ id: 'snap-1', name: 'n', status: 'ready', createdAt: '2026-01-01T00:00:00Z' });
+    const snapshot: any = await (provider() as any).snapshot.create('sb-1', { name: 'n' });
+    expect(mocks.snapshotGet).toHaveBeenCalledWith('snap-1', expect.objectContaining({ wait: 'ready' }));
+    expect(snapshot.metadata.status).toBe('ready');
+  });
+
+  it('fails snapshot create when capture does not become ready', async () => {
+    mocks.get.mockResolvedValue({ createSnapshot: vi.fn().mockResolvedValue({ id: 'snap-2' }) });
+    mocks.snapshotGet.mockResolvedValue({ id: 'snap-2', status: 'failed', createdAt: '2026-01-01T00:00:00Z' });
+    await expect((provider() as any).snapshot.create('sb-1')).rejects.toThrow(/failed/);
+  });
+
+  it('maps timeout to the v2 lifetime and autoStopInterval to an idle delete', async () => {
+    await provider().instances.create({ timeout: 600_000, autoStopInterval: 15, autoDeleteInterval: 0, autoArchiveInterval: 0 } as any);
+    const params = mocks.create.mock.calls[0][1];
+    expect(params.lifecyclePolicy).toEqual({ timeoutSeconds: 600, idleExpirySeconds: 900, onIdleTimeout: 'delete' });
+    expect(params).not.toHaveProperty('waitSeconds');
+    expect(params).not.toHaveProperty('autoStopInterval');
+    expect(params).not.toHaveProperty('autoDeleteInterval');
+    expect(params).not.toHaveProperty('autoArchiveInterval');
+  });
+
+  it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
+    await provider().instances.create({ autoStopInterval: 5 } as any);
+    await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'pause' });
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'delete' });
+  });
+
+  it('keeps an empty volume list persistent', async () => {
+    await provider().instances.create({ volumes: [] } as any);
+    expect(mocks.create.mock.calls[0][1].persistent).toBe(true);
+  });
+
+  it('refuses create-only options on a snapshot restore', async () => {
+    await expect(provider().instances.create({ snapshotId: 'snap-1', envs: { A: '1' } } as any)).rejects.toThrow(/does not accept: env/);
+    expect(mocks.createFromSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('reports organization limits with their counts', async () => {
+    mocks.create.mockRejectedValue(new errors.LimitExceededError('organization limit reached', 'max_concurrent_vms', 100, 100));
+    await expect(provider().instances.create({} as any)).rejects.toThrow(/max_concurrent_vms: 100 of 100/);
+  });
+
+  it('does not report an unrelated error mentioning "limit" as a quota error', async () => {
+    mocks.create.mockRejectedValue(new Error('memory limit must be a number'));
+    await expect(provider().instances.create({} as any)).rejects.toThrow(/Failed to create Daytona sandbox: memory limit/);
+  });
+
+  it('prefixes reserved snapshot names', async () => {
+    const createSnapshot = vi.fn().mockResolvedValue({ id: 's1' });
+    mocks.get.mockResolvedValue({ createSnapshot });
+    mocks.snapshotGet.mockResolvedValue({ id: 's1', status: 'ready', createdAt: '2026-01-01T00:00:00Z' });
+    await (provider() as any).snapshot.create('sb-1', { name: 'snap-123' });
+    expect(createSnapshot).toHaveBeenCalledWith('cs-snap-123');
+  });
+
+  it('retries snapshot delete while restored sandboxes are still deleting', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.snapshotDelete.mockRejectedValueOnce(new errors.ConflictError('409')).mockResolvedValueOnce(undefined);
+      const done = (provider() as any).snapshot.delete('s1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await done;
+      expect(mocks.snapshotDelete).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('daytona v2 sandbox calls', () => {
+  const exec = vi.fn();
+  const readText = vi.fn();
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.create.mockResolvedValue({ id: 'sb-test', exec, fs: { readText } });
+  });
+
+  it('kills a command server-side at its timeout and reports exit 124', async () => {
+    exec.mockResolvedValue({ stdout: '', stderr: '', reason: 'timed_out' });
+    const sandbox: any = await provider().instances.create({} as any);
+    const result = await sandbox.runCommand('sleep 60', { timeout: 2000 });
+    expect(exec).toHaveBeenCalledWith('sleep 60', expect.objectContaining({ executionTimeoutSeconds: 2 }));
+    expect(exec.mock.calls[0][1]).not.toHaveProperty('timeoutSeconds');
+    expect(result.exitCode).toBe(124);
+  });
+
+  it('resolves relative file paths against the working directory', async () => {
+    exec.mockResolvedValue({ stdout: '/home/daytona\n', stderr: '', exitCode: 0, reason: 'exited' });
+    readText.mockResolvedValue('hi');
+    const sandbox: any = await provider().instances.create({} as any);
+    await sandbox.filesystem.readFile('notes/a.txt');
+    await sandbox.filesystem.readFile('/etc/hostname');
+    await sandbox.filesystem.readFile('.env');
+    await sandbox.filesystem.readFile('./a/../b.txt');
+    await sandbox.filesystem.readFile('../shared/c.txt');
+    expect(readText.mock.calls.map((c) => c[0])).toEqual([
+      '/home/daytona/notes/a.txt', '/etc/hostname', '/home/daytona/.env', '/home/daytona/b.txt', '/home/shared/c.txt',
+    ]);
+  });
+});
+
