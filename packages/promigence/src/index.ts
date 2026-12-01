@@ -504,6 +504,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
       getById: async (config: PromigenceConfig, instanceId: string) => {
         const client = clientFor(config);
         try {
+          // `Sandbox.connect` answers for an ended sandbox too: its record remains.
+          const rec = await client.sandboxes.get(instanceId);
+          if (rec.state === 'ended') return null;
           const sandbox = await Sandbox.connect(instanceId, { client });
           return { instance: { sandbox, client, config }, instanceId: sandbox.sandboxId };
         } catch (e) {

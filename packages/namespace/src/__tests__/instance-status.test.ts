@@ -48,6 +48,15 @@ describe('namespace instance lifecycle status', () => {
     },
   );
 
+  it('getById returns null for an ERROR instance Namespace already destroyed', async () => {
+    mockFetch(() => ({
+      metadata: { instanceId: 'inst-1', status: 'ERROR', destroyedAt: '2026-12-01T16:53:25.937014150Z' },
+      extendedMetadata: { commandServiceEndpoint: 'https://cmd.example.com' },
+    }));
+    const provider = namespace({ token: 'ns_test' });
+    expect(await provider.sandbox.getById('inst-1')).toBeNull();
+  });
+
   it('list skips destroying and destroyed instances', async () => {
     mockFetch(() => ({
       instances: [
