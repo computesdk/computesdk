@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/agentcore",
-  "version": "0.1.33",
+  "version": "0.1.34",
   "description": "Deprecated AWS Bedrock AgentCore adapter for ComputeSDK. Use @computesdk/aws/agentcore.",
   "author": "ComputeSDK",
   "license": "MIT",

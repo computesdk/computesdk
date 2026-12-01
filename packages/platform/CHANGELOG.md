@@ -1,5 +1,12 @@
 # @computesdk/platform
 
+## 0.2.15
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+
 ## 0.2.14
 
 ### Patch Changes

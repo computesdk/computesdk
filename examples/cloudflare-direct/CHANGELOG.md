@@ -1,5 +1,11 @@
 # @computesdk/example-cloudflare-direct
 
+## 0.0.34
+
+### Patch Changes
+
+- @computesdk/cloudflare@2.1.24
+
 ## 0.0.33
 
 ### Patch Changes
