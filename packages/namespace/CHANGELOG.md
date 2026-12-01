@@ -1,5 +1,11 @@
 # @computesdk/namespace
 
+## 1.6.52
+
+### Patch Changes
+
+- 948e0ea: `getById` returns null for a sandbox the provider has already torn down but still answers lookups for: a Namespace instance with `destroyedAt` set (a box that failed during boot stays `ERROR`), a Run Cloud sandbox in `destroyed`/`interrupted`/`failed`, and a Promigence sandbox in `ended`.
+
 ## 1.6.51
 
 ### Patch Changes

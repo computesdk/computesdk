@@ -1,5 +1,11 @@
 # @computesdk/run-cloud
 
+## 1.0.27
+
+### Patch Changes
+
+- 948e0ea: `getById` returns null for a sandbox the provider has already torn down but still answers lookups for: a Namespace instance with `destroyedAt` set (a box that failed during boot stays `ERROR`), a Run Cloud sandbox in `destroyed`/`interrupted`/`failed`, and a Promigence sandbox in `ended`.
+
 ## 1.0.26
 
 ### Patch Changes
