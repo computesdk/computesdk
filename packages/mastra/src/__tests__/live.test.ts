@@ -35,6 +35,11 @@ describe.skipIf(!apiKey)('ComputeSDKSandbox (live)', () => {
     expect(await server.kill()).toBe(true);
     expect((await server.wait()).killed).toBe(true);
 
+    const cat = await sandbox.processes.spawn('cat');
+    await cat.sendStdin('piped\n');
+    await cat.closeStdin!();
+    expect((await cat.wait()).stdout).toBe('piped\n');
+
     const id = sandbox.sandboxId!;
     await sandbox._stop();
     const attached = new ComputeSDKSandbox({ apiKey, sandboxId: id });

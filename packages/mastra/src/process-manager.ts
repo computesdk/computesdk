@@ -114,7 +114,7 @@ export class ComputeSDKProcessManager extends SandboxProcessManager<ComputeSDKSa
     const native = await this.sandbox.instance.startProcess(command, {
       ...(cwd !== undefined && { cwd }),
       ...(Object.keys(env).length > 0 && { env }),
-      ...(options.stdinMode === 'pipe' && { stdin: true }),
+      stdin: options.stdinMode !== 'ignore',
       onStdout: chunk => handle.deliver('stdout', chunk),
       onStderr: chunk => handle.deliver('stderr', chunk),
     });
