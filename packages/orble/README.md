@@ -63,6 +63,9 @@ clients without a cookie jar should send the token as an `X-Orble-Preview-Token`
 and a token port can't be returned as a `ws`/`wss` URL. `getUrl({ port, public: true })` opens it to anyone. Both need
 an account that has added credit, and an account can share at most 20 ports this way.
 
+`getUrl({ port, newToken: true })` gives a token port a new token and returns its new URL. URLs and cookies from the old
+token stop working at once; WebSocket connections already open stay up. It throws if the port isn't shared by token.
+
 ## Snapshots and pause
 
 ```typescript
