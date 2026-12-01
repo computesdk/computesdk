@@ -10,7 +10,7 @@ Promigence provider for ComputeSDK - production-grade sandboxes for AI agents, w
 npm install @computesdk/promigence
 ```
 
-It needs Node.js 20 or later.
+It needs Node.js 22 or later.
 
 ## Setup
 

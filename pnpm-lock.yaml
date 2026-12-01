@@ -2519,8 +2519,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@promigence/sdk':
-        specifier: 0.1.0-beta.15
-        version: 0.1.0-beta.15
+        specifier: 0.1.0-beta.26
+        version: 0.1.0-beta.26
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -5913,9 +5913,9 @@ packages:
     peerDependencies:
       '@opentelemetry/api': ^1.8
 
-  '@promigence/sdk@0.1.0-beta.15':
-    resolution: {integrity: sha512-u7ew7WtMNjgNVPASxo41N70cu7det6UdwTHjcco2UxSRn3OfmkiyCdMQcCXIvZJ6pM5o76OFPNK43W2GoyoH3w==}
-    engines: {node: '>=20'}
+  '@promigence/sdk@0.1.0-beta.26':
+    resolution: {integrity: sha512-6Eu9QQcNW7D2ENqtdIg4++AjuF1WkuWUxdZOPk/+PgYGkjzav+u3b1J8qwqelPyC0pmFkL1GveYr/4nr8GcbrA==}
+    engines: {node: '>=22'}
 
   '@protobufjs/aspromise@1.1.2':
     resolution: {integrity: sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==}
@@ -13278,7 +13278,7 @@ snapshots:
       - supports-color
     optional: true
 
-  '@promigence/sdk@0.1.0-beta.15': {}
+  '@promigence/sdk@0.1.0-beta.26': {}
 
   '@protobufjs/aspromise@1.1.2': {}
 
