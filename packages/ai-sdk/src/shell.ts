@@ -39,50 +39,43 @@ export function fromBase64(text: string): Uint8Array {
 }
 
 /**
- * Runs `command` with the platform's buffered command API, or as a killable
- * process when `abortSignal` is set. Commands over the
+ * Runs `command` with the platform's buffered command API. Commands over the
  * platform's size limit are staged as a script in the sandbox and sourced.
+ * With an `abortSignal`, the command's shell records its PID so an abort can
+ * kill it and its children.
  */
 export async function runShell(
   sandbox: InstanceInterface,
   command: string,
   options: { cwd?: string; env?: Record<string, string>; abortSignal?: AbortSignal } = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  options.abortSignal?.throwIfAborted();
+  const signal = options.abortSignal;
+  signal?.throwIfAborted();
+  const scratch = scratchPath();
+  const pidFile = `${scratch}.pid`;
+  if (signal !== undefined) command = `echo $$ > ${quote(pidFile)}; ${command}`;
   let script: string | undefined;
   if (Buffer.byteLength(command) > COMMAND_LENGTH_LIMIT_BYTES) {
-    script = scratchPath();
+    script = `${scratch}.sh`;
     await sandbox.filesystem.writeFile(script, command);
     command = `. ${quote(script)}`;
   }
-  const runOptions = {
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {}),
+  const onAbort = () => {
+    const kill = `p="$(cat ${quote(pidFile)} 2>/dev/null)" && [ -n "$p" ] && { pkill -KILL -P "$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; }; true`;
+    void sandbox.runCommand(kill).catch(() => {});
   };
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    const signal = options.abortSignal;
-    if (signal === undefined) {
-      const result = await sandbox.runCommand(command, runOptions);
-      return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-    }
-    // A buffered command cannot be cancelled, so abortable runs use a process the abort can kill.
-    const handle = await sandbox.startProcess(command, runOptions);
-    const onAbort = () => void handle.kill('SIGKILL').catch(() => {});
-    signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      if (signal.aborted) onAbort();
-      const result = await handle.wait().catch((error: unknown) => {
-        signal.throwIfAborted();
-        throw error;
-      });
-      signal.throwIfAborted();
-      return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
+    const result = await sandbox.runCommand(command, {
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.env !== undefined ? { env: options.env } : {}),
+    });
+    signal?.throwIfAborted();
+    return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
   } finally {
-    if (script !== undefined) {
-      await sandbox.runCommand(`rm -f -- ${quote(script)}`).catch(() => {});
+    signal?.removeEventListener('abort', onAbort);
+    if (signal !== undefined || script !== undefined) {
+      await sandbox.runCommand(`rm -f -- ${quote(pidFile)} ${quote(`${scratch}.sh`)}`).catch(() => {});
     }
   }
 }

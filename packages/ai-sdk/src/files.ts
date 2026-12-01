@@ -33,7 +33,7 @@ export async function readBytes(
       `if [ "$s" -le ${INLINE_READ_LIMIT_BYTES} ]; then base64 < ${p} | tr -d '\\n'; ` +
       `else base64 < ${p} | tr -d '\\n' | split -b ${BASE64_CHUNK_CHARS} -a 6 - ${quote(scratch)}.part. ` +
       `|| exit ${DENIED_EXIT}; ls ${quote(scratch)}.part.* | wc -l; fi`,
-    {},
+    { abortSignal },
   );
   if (result.exitCode === NOT_FOUND_EXIT) return null;
   if (result.exitCode === IS_DIRECTORY_EXIT) {
@@ -91,7 +91,7 @@ export async function writeBytes(
       install +
         `printf '%s' '${encoded}' | base64 -d > "$tmp" || { rm -f -- "$tmp"; exit ${DENIED_EXIT}; }; ` +
         finish,
-      {},
+      { abortSignal },
     );
   } else {
     const scratch = scratchPath();
@@ -108,7 +108,7 @@ export async function writeBytes(
         install +
           `cat -- ${quote(scratch)}.part.* | base64 -d > "$tmp" || { rm -f -- "$tmp"; exit ${DENIED_EXIT}; }; ` +
           finish,
-        {},
+        { abortSignal },
       );
     } finally {
       await sandbox.runCommand(`rm -f -- ${quote(scratch)}.part.*`).catch(() => {});
