@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/microsandbox",
-  "version": "0.1.36",
+  "version": "0.1.37",
   "description": "Microsandbox adapter for ComputeSDK. Run code in microVM sandboxes on local or cloud backends.",
   "license": "MIT",
   "main": "./dist/index.js",

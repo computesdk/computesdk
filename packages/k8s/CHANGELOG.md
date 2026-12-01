@@ -1,5 +1,13 @@
 # @computesdk/k8s
 
+## 0.2.32
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 0.2.31
 
 ### Patch Changes

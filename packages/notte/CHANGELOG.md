@@ -1,5 +1,13 @@
 # @computesdk/notte
 
+## 0.3.34
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 0.3.33
 
 ### Patch Changes

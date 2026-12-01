@@ -1,5 +1,13 @@
 # @computesdk/groundbox
 
+## 1.1.2
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 1.1.1
 
 ### Patch Changes

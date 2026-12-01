@@ -1,5 +1,13 @@
 # @computesdk/archil
 
+## 0.4.41
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 0.4.40
 
 ### Patch Changes

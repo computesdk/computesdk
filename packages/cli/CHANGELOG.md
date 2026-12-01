@@ -1,5 +1,13 @@
 # @computesdk/cli
 
+## 2.7.1
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/platform@0.2.14
+
 ## 2.7.0
 
 ### Minor Changes

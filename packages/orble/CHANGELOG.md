@@ -1,5 +1,14 @@
 # @computesdk/orble
 
+## 1.0.4
+
+### Patch Changes
+
+- bdbea1c: `getUrl({ port, newToken: true })` replaces a token port's token and returns the new URL, so URLs handed out before stop working. Orble supports it and throws for a port that isn't shared by token; other providers and the gateway throw instead of returning the old URL. Providers opt in with `replacesUrlTokens: true`.
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 1.0.3
 
 ### Patch Changes

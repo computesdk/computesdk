@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/agentuity",
-  "version": "0.0.39",
+  "version": "0.0.40",
   "description": "Agentuity sandbox adapter for ComputeSDK. Run code, work with files, and manage snapshots and checkpoints.",
   "author": "Garrison",
   "license": "MIT",
