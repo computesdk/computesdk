@@ -2,8 +2,7 @@
 {
   "kind": "sandbox",
   "version": 1,
-  "website": "https://www.computesdk.com",
-  "aliases": ["computesdk", "compute"]
+  "website": "https://www.computesdk.com"
 }
 ---
 
