@@ -326,6 +326,8 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
         };
       },
 
+      replacesUrlTokens: true,
+
       // Shares the port at its own https address: public with `public: true`, otherwise a token port whose URL
       // carries the token, so it opens for whoever holds the URL. `newToken: true` replaces an existing token port's
       // token, so URLs handed out before stop working; it doesn't share a port that isn't shared by token yet.

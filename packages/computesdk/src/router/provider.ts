@@ -496,7 +496,8 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         return toInfo(res.sandbox, inst.createTimeout);
       },
 
-      getUrl: async (inst: PlatformInstance, options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> => {
+      getUrl: async (inst: PlatformInstance, options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }): Promise<string> => {
+        if (options.newToken) throw new Error("The ComputeSDK gateway can't replace a port URL's token");
         try {
           // `public: true` creates a permanent unauthenticated port URL
           // (provider-side feature, e.g. Agent37 public ports); the default

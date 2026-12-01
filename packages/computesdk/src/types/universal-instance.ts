@@ -577,8 +577,12 @@ export interface Instance {
   /** Get information about the instance */
   getInfo(): Promise<InstanceInfo>;
 
-  /** Get URL for accessing the instance on a specific port */
-  getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string>;
+  /**
+   * Get URL for accessing the instance on a specific port. `newToken: true`
+   * gives an already token-protected port a new token, so URLs handed out
+   * before stop working; providers that can't do that throw.
+   */
+  getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }): Promise<string>;
 
   /** Destroy the instance and clean up resources */
   destroy(): Promise<void>;
