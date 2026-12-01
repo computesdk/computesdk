@@ -1,17 +1,17 @@
 {
-  "startedAt": "2026-12-01T21:57:21.541Z",
-  "finishedAt": "2026-12-01T22:00:09.399Z",
+  "startedAt": "2026-12-01T23:04:00.065Z",
+  "finishedAt": "2026-12-01T23:05:47.831Z",
   "flue": "0.5",
   "provider": "buddy",
-  "instanceId": "f8c254c7-068c-4cd4-8923-c5c77426a9a2",
+  "instanceId": "ab0321e7-5435-44ef-a4ae-af0ae74ad00f",
   "longExecSeconds": 0,
   "passed": false,
   "checks": [
     {
       "name": "create through the router (no provider named)",
       "ok": true,
-      "ms": 2895,
-      "detail": "buddy f8c254c7-068c-4cd4-8923-c5c77426a9a2"
+      "ms": 2497,
+      "detail": "buddy ab0321e7-5435-44ef-a4ae-af0ae74ad00f"
     },
     {
       "name": "cwd is the instance default, absolute",
@@ -22,68 +22,74 @@
     {
       "name": "exec, one request: stdout, stderr and exit code stay separate",
       "ok": false,
-      "ms": 725,
+      "ms": 446,
       "detail": "Error: stdout \"out\\nerr\\n\""
     },
     {
       "name": "exec, background process (no timeout): stdout, stderr and exit code",
       "ok": true,
-      "ms": 1815,
+      "ms": 1373,
       "detail": ""
     },
     {
       "name": "exec forwards cwd and env",
       "ok": true,
-      "ms": 1109,
+      "ms": 1004,
       "detail": ""
     },
     {
       "name": "mkdir recursive, then text round trip on a path with spaces, quotes and a dash",
       "ok": true,
-      "ms": 2129,
+      "ms": 1734,
       "detail": ""
     },
     {
       "name": "binary round trip, 6 MB of random bytes (chunked both ways)",
       "ok": true,
-      "ms": 119156,
+      "ms": 60933,
       "detail": "6291456 bytes"
+    },
+    {
+      "name": "chunked write through a symlink keeps the link and the target mode",
+      "ok": true,
+      "ms": 6743,
+      "detail": ""
     },
     {
       "name": "stat: file, directory and symlink",
       "ok": true,
-      "ms": 2049,
+      "ms": 1730,
       "detail": ""
     },
     {
       "name": "readdir and exists",
       "ok": true,
-      "ms": 17602,
+      "ms": 11553,
       "detail": ""
     },
     {
       "name": "readFile of a missing path rejects with its own error",
       "ok": true,
-      "ms": 1235,
+      "ms": 1051,
       "detail": "ENOENT: no such file or directory, open '/buddy/flue e2e/it's -dashed/missing'"
     },
     {
       "name": "rm: force on a missing path, then recursive",
       "ok": true,
-      "ms": 1388,
+      "ms": 1273,
       "detail": ""
     },
     {
       "name": "abort releases the caller and kills the background process",
       "ok": true,
-      "ms": 11507,
-      "detail": "released in 741 ms"
+      "ms": 11351,
+      "detail": "released in 782 ms"
     },
     {
       "name": "instance destroyed under a running exec rejects with SandboxDiedError",
       "ok": true,
-      "ms": 5770,
-      "detail": "detected 768 ms after destroy"
+      "ms": 5645,
+      "detail": "detected 643 ms after destroy"
     }
   ]
 }

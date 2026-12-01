@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@flue/runtime": "^2.3.1",
-    "computesdk": "workspace:*"
+    "computesdk": "^4.1.27"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

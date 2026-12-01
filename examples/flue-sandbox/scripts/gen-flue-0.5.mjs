@@ -4,7 +4,7 @@
 // `SandboxDiedError` of its own. Every replacement must match exactly once;
 // a change to the 2.x file that breaks one fails here, loudly.
 //
-//   pnpm gen:flue05
+//   pnpm generate
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 
 const SOURCE = new URL('../src/sandboxes/computesdk.ts', import.meta.url);

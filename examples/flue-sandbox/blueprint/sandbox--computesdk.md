@@ -334,15 +334,21 @@ class ComputeSdkSandboxDriver implements SandboxDriver {
 		// shared /tmp may not be writable through a provider's files API (E2B).
 		const slash = path.lastIndexOf('/');
 		const part = `${path.slice(0, slash + 1)}.${path.slice(slash + 1)}.flue-upload-${Math.random().toString(36).slice(2)}`;
+		// Assembled in full beside the target before the target is touched, so a
+		// failure partway (or a sandbox that dies) leaves the existing file as it
+		// was. `cat >` rather than `mv` writes through a symlink and keeps the
+		// target's mode, as an in-place write would.
+		const staged = `${part}.data`;
 		try {
-			await this.shOk('writeFile', `: > ${shellQuote(path)}`);
+			await this.shOk('writeFile', `: > ${shellQuote(staged)}`);
 			for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
 				const chunk = bytes.subarray(offset, offset + CHUNK_BYTES).toString('base64');
 				await this.guarded('writeFile', this.instance.filesystem.writeFile(part, chunk));
-				await this.shOk('writeFile', `base64 -d ${shellQuote(part)} >> ${shellQuote(path)}`);
+				await this.shOk('writeFile', `base64 -d ${shellQuote(part)} >> ${shellQuote(staged)}`);
 			}
+			await this.shOk('writeFile', `cat ${shellQuote(staged)} > ${shellQuote(path)}`);
 		} finally {
-			await this.sh('writeFile', `rm -f -- ${shellQuote(part)}`).catch(() => undefined);
+			await this.sh('writeFile', `rm -f -- ${shellQuote(part)} ${shellQuote(staged)}`).catch(() => undefined);
 		}
 	}
 
@@ -416,7 +422,8 @@ class ComputeSdkSandboxDriver implements SandboxDriver {
 			// An instance that keeps no shell state between commands can't run the
 			// process tier; one request, with that provider's own limit, is all there is.
 			if (!(error instanceof ShellProcessUnsupportedError)) throw error;
-			const result = await this.instance.runCommand(command, { cwd, env });
+			// The caller's deadline still holds; the provider's own request cap may be lower.
+			const result = await this.instance.runCommand(command, { cwd, env, timeout: timeoutMs });
 			return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
 		}
 

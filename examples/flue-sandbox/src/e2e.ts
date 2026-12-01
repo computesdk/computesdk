@@ -111,6 +111,21 @@ async function driverChecks(sandbox: Sandbox): Promise<void> {
 		return `${bytes.length} bytes`;
 	});
 
+	await check('chunked write through a symlink keeps the link and the target mode', async () => {
+		const target = `${dir}/target.bin`;
+		const link = `${dir}/target-link`;
+		await sandbox.exec(`printf old > ${JSON.stringify(target)} && chmod 640 ${JSON.stringify(target)} && ln -sf ${JSON.stringify(target)} ${JSON.stringify(link)}`, { timeoutMs: 30_000 });
+		const bytes = new Uint8Array(randomBytes(4 * 1024 * 1024));
+		await sandbox.writeFile(link, bytes);
+		const after = (await sandbox.exec(`stat -c '%a' ${JSON.stringify(target)}; test -L ${JSON.stringify(link)} && echo link; sha256sum ${JSON.stringify(target)} | cut -d' ' -f1; ls -A ${JSON.stringify(dir)} | grep -c flue-upload || true`, { timeoutMs: 30_000 })).stdout.trim().split('\n');
+		assert(after[0] === '640', `mode ${after[0]}`);
+		assert(after[1] === 'link', 'symlink was replaced');
+		assert(after[2] === sha(bytes), 'target content differs');
+		assert(after[3] === '0', `${after[3]} staging file(s) left behind`);
+		await sandbox.rm(link);
+		await sandbox.rm(target);
+	});
+
 	await check('stat: file, directory and symlink', async () => {
 		await sandbox.exec(`ln -sf ${JSON.stringify(text)} ${JSON.stringify(`${dir}/link`)}`, { timeoutMs: 30_000 });
 		const file = await sandbox.stat(text);

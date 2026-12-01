@@ -16,8 +16,11 @@ Edit only `src/sandboxes/computesdk.ts`; `pnpm generate` rewrites the other two 
 
 ## Run the end-to-end check
 
+The example sits outside the pnpm workspace with its own lockfile, against the published `computesdk`: Flue's
+dependency tree would otherwise re-resolve shared provider peers across the whole workspace.
+
 ```bash
-pnpm install
+pnpm install --ignore-workspace
 COMPUTE_API_KEY=... pnpm e2e              # or rely on a stored `compute login`; the router picks the provider
 E2E_PROVIDER=sail pnpm e2e                # pin one provider to reproduce a provider-specific failure
 LONG_EXEC_SECONDS=320 pnpm e2e            # also prove an exec longer than one request (about 5.5 minutes)
@@ -74,15 +77,18 @@ running the check across providers.
 11. **A symlink reports as its target.** `stat` reads the link itself.
 12. **`rm` of a missing path with `force`** fails. It succeeds, as `rm -f` does.
 13. **An aborted `exec` leaves the process running.** The adapter kills the background process.
-14. **Providers cap one command's output, and cut it differently** — Sail keeps the last 1 MiB, Buddy the first
+14. **A chunked write fails partway** and leaves the target empty or partial. Chunks are assembled into a staging file
+    beside the target, which is copied in (`cat >`, so a symlink is written through and the mode kept) only once
+    every chunk has landed.
+15. **Providers cap one command's output, and cut it differently** — Sail keeps the last 1 MiB, Buddy the first
     ~100 KB. A short base64 reply is never trusted: it is dropped, the chunk shrinks to fit, and the range is read again.
-15. **A provider's files API can't write to `/tmp`** (E2B: permission denied). Upload chunks are staged beside the
+16. **A provider's files API can't write to `/tmp`** (E2B: permission denied). Upload chunks are staged beside the
     target file instead.
-16. **A provider's directory listing answers a file's path** (Isorun's `ls -la`), so the platform's files API reports
+17. **A provider's directory listing answers a file's path** (Isorun's `ls -la`), so the platform's files API reports
     every file as a directory. `readFile` reads a regular file through the shell when the files API refuses it.
-17. **A destroy fails a call a moment before the platform records the instance gone.** An infrastructure-shaped
+18. **A destroy fails a call a moment before the platform records the instance gone.** An infrastructure-shaped
     failure gets up to three probes, a second apart, before it is reported as an ordinary error.
-18. **The probe is slow while a large upload is in flight** (over 10 s on E2B). A false death kills a healthy run, so
+19. **The probe is slow while a large upload is in flight** (over 10 s on E2B). A false death kills a healthy run, so
     the silence bound is 30 s; a control plane that is truly gone fails the in-flight call anyway.
 
 ## Known limits
