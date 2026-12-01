@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 128 GiB) is refused;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources.
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), snapshotGet: vi.fn(), snapshotDelete: vi.fn(),
+  create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), delete: vi.fn(), snapshotGet: vi.fn(), snapshotDelete: vi.fn(),
 }));
 const errors = vi.hoisted(() => ({
   AuthenticationError: class extends Error {},
@@ -24,7 +24,7 @@ vi.mock('@daytona/sdk', () => ({
   Daytona: class {
     v2 = {
       create: mocks.create, createFromSnapshot: mocks.createFromSnapshot, createFromBuild: mocks.createFromBuild,
-      get: mocks.get, snapshots: { get: mocks.snapshotGet, delete: mocks.snapshotDelete },
+      get: mocks.get, delete: mocks.delete, snapshots: { get: mocks.snapshotGet, delete: mocks.snapshotDelete },
     };
   },
 }));
@@ -44,8 +44,8 @@ const provider = () => daytona({ apiKey: 'test-key' });
 describe('daytona sizeClass', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.create.mockResolvedValue({ id: 'sb-test' });
-    mocks.createFromBuild.mockResolvedValue({ id: 'sb-build' });
+    mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started' });
+    mocks.createFromBuild.mockResolvedValue({ id: 'sb-build', state: 'started' });
   });
 
   it.each([
@@ -119,7 +119,7 @@ describe('daytona sizeClass', () => {
     expect(image).toBe('img-a');
     expect(params.resources).toBeUndefined();
 
-    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap' });
+    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap', state: 'started' });
     await provider().instances.create({ snapshotId: 'snap-a' });
     const [snapshot, snapParams] = mocks.createFromSnapshot.mock.calls[0];
     expect(snapshot).toBe('snap-a');
@@ -130,8 +130,39 @@ describe('daytona sizeClass', () => {
 describe('daytona v2 create options', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.create.mockResolvedValue({ id: 'sb-test' });
-    mocks.createFromBuild.mockResolvedValue({ id: 'sb-build' });
+    mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started' });
+    mocks.createFromBuild.mockResolvedValue({ id: 'sb-build', state: 'started' });
+  });
+
+  it('rejects and cleans up an anonymous sandbox that is still creating', async () => {
+    mocks.create.mockResolvedValue({ id: 'sb-pending', state: 'creating', refreshData: vi.fn().mockResolvedValue(undefined) });
+    mocks.delete.mockResolvedValue(undefined);
+
+    await expect(provider().instances.create()).rejects.toThrow('sandbox sb-pending was still creating');
+    expect(mocks.delete).toHaveBeenCalledWith('sb-pending');
+  });
+
+  it.each([{ name: 'existing' }, { idempotencyKey: 'existing' }])('keeps a paused sandbox returned for %j', async (options) => {
+    mocks.create.mockResolvedValue({ id: 'sb-existing', state: 'paused' });
+
+    await expect(provider().instances.create(options)).resolves.toMatchObject({ instanceId: 'sb-existing' });
+    expect(mocks.delete).not.toHaveBeenCalled();
+  });
+
+  it('does not delete a keyed sandbox that is still creating', async () => {
+    mocks.create.mockResolvedValue({ id: 'sb-pending', state: 'creating', refreshData: vi.fn().mockResolvedValue(undefined) });
+
+    await expect(provider().instances.create({ idempotencyKey: 'existing' })).rejects.toThrow('sandbox sb-pending was still creating');
+    expect(mocks.delete).not.toHaveBeenCalled();
+  });
+
+  it('does not wait or clean up an asynchronous create', async () => {
+    const refreshData = vi.fn();
+    mocks.create.mockResolvedValue({ id: 'sb-pending', state: 'creating', refreshData });
+
+    await expect(provider().instances.create({ waitSeconds: 0 })).resolves.toMatchObject({ instanceId: 'sb-pending' });
+    expect(refreshData).not.toHaveBeenCalled();
+    expect(mocks.delete).not.toHaveBeenCalled();
   });
 
   it('maps port numbers to v2 PortMapping objects', async () => {
@@ -176,7 +207,7 @@ describe('daytona v2 create options', () => {
   });
 
   it('does not send persistent when restoring a snapshot', async () => {
-    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap' });
+    mocks.createFromSnapshot.mockResolvedValue({ id: 'sb-snap', state: 'started' });
     await provider().instances.create({ snapshotId: 'snap-1' } as any);
     expect(mocks.createFromSnapshot.mock.calls[0][1]).not.toHaveProperty('persistent');
   });
@@ -261,7 +292,7 @@ describe('daytona v2 sandbox calls', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.create.mockResolvedValue({ id: 'sb-test', exec, fs: { readText } });
+    mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started', exec, fs: { readText } });
   });
 
   it('kills a command server-side at its timeout and reports exit 124', async () => {
@@ -287,4 +318,3 @@ describe('daytona v2 sandbox calls', () => {
     ]);
   });
 });
-

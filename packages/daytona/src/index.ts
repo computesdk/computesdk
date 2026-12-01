@@ -248,6 +248,18 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
               ? await d.createFromBuild(ImageBuilder.fromRegistry(nativeImage), createOptions as any)
               : await d.create(templateId || undefined, createOptions as CreateSandboxOptions);
 
+          // Named or keyed creates can return an existing sandbox.
+          const mayExist = Boolean(createOptions.name || createOptions.idempotencyKey);
+          const usable = () => session.state === 'started' ||
+            (mayExist && (session.state === 'paused' || session.state === 'stopped'));
+          if (createOptions.waitSeconds !== 0 && !usable()) {
+            await session.refreshData().catch(() => {});
+            if (!usable()) {
+              if (!mayExist) await d.delete(session.id).catch(() => {});
+              throw new Error(`sandbox ${session.id} was still ${session.state} when the create wait ended`);
+            }
+          }
+
           return { instance: session, instanceId: session.id };
         } catch (error) {
           if (error instanceof AuthenticationError) {
