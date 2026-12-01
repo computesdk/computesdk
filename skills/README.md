@@ -6,13 +6,14 @@ List the skills published from this monorepo.
 npx skills add computesdk/computesdk --list
 ```
 
-Install the skills that match your workflow.
+Start with `sandbox-router` to implement hosted routing in TypeScript, the CLI
+or REST. Use `computesdk` for a direct integration with a vendor or local adapter.
 
 | Skill | Use it for |
 | --- | --- |
 | `sandbox-router` | Hosted sandboxes, provider discovery and account selection through the TypeScript SDK, CLI, REST or MCP |
 | `computesdk` | TypeScript applications using direct vendor or local adapters |
-| `e2b-sandbox`, `docker-sandbox` and other provider skills | A specific adapter's setup and the Router command where supported |
+| `e2b-sandbox`, `docker-sandbox` and other provider skills | Hosted Router usage where supported and direct adapter setup |
 | `compute-sandboxes-cli` | CLI commands for hosted sandboxes, processes, files, previews and snapshots |
 | `compute-actions-cli` | CLI commands for hosted Actions CI |
 

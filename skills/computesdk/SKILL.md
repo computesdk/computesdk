@@ -7,7 +7,8 @@ description: Build sandbox applications in TypeScript with direct ComputeSDK pro
 
 Use a direct adapter when your application owns the vendor account or runs
 sandboxes locally. Each adapter defines its own credentials, infrastructure
-prerequisites and supported features.
+prerequisites and supported features. For hosted routing with an organization
+API key, start with the `sandbox-router` skill.
 
 ## Pick a provider
 
@@ -55,6 +56,3 @@ placement across explicitly configured adapters inside your application.
   reconnecting to an existing instance and provider-native options.
 - Destroy the instance when finished. If create times out, inspect existing
   instances where supported before retrying, to avoid creating duplicates.
-
-Use the `sandbox-router` skill when ComputeSDK should handle routing,
-organization credentials or managed compute.

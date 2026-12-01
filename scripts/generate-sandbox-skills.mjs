@@ -79,24 +79,39 @@ for (const entry of readdirSync(packages, { withFileTypes: true })) {
     const routerId = routerIds[id] ?? id;
     const routerName = routerNames.get(routerId);
     const title = routerName ?? `\`${importPath}\``;
-    const useCase = routerName ? ` or ${routerName} on the ComputeSDK Sandbox Router` : ' in a direct SDK integration';
+    const useCase = routerName
+      ? `${routerName} on the ComputeSDK Sandbox Router or ${importPath} in a direct SDK integration`
+      : `${importPath} in a direct SDK integration`;
     const doc = [
       '---',
       `name: ${name}`,
-      `description: ${JSON.stringify(`${description.trim().replace(/\.$/, '')}. Use for ${importPath}${useCase}.`)}`,
+      `description: ${JSON.stringify(`${description.trim().replace(/\.$/, '')}. Use for ${useCase}.`)}`,
       '---',
       '',
       marker,
       `# ${title} sandboxes`,
       '',
-      '## Direct SDK',
+    ];
+    if (routerName) doc.push(
+      '## Hosted Sandbox Router',
+      '',
+      `Run \`compute sandboxes run --provider ${routerId} -- echo hello\` to select ${routerName}, run a command and destroy the sandbox.`,
+      'Check `compute sandboxes options --json` for current offers and connected',
+      'keys. Add `--managed` or `--byok` to require that account mode.',
+      '',
+      `In TypeScript, pass \`providerOrder: ['${routerId}']\` to \`compute.instances.create()\` to use the organization's connected key for this provider.`,
+      'Use the `sandbox-router` skill for the full TypeScript example, REST and MCP.',
+      '',
+    );
+    doc.push(
+      routerName ? '## Alternative: direct SDK' : '## Direct SDK',
       '',
       `1. Run \`npm install computesdk ${pkg.name}\`.`,
       `2. Read the [adapter README](${readme}) for prerequisites, credentials, the provider factory, example code and limitations.`,
       `3. Import the factory from \`${importPath}\`. Use \`compute({ provider: adapter })\` from \`computesdk\` for a scoped client, or follow the provider's factory example.`,
       '4. Create with `client.instances.create()`, run the workload, and destroy the sandbox when finished.',
       '',
-    ];
+    );
     if (example) doc.push(
       'Example from the adapter README. Configure the provider as described there before running it.',
       '',
@@ -106,14 +121,6 @@ for (const entry of readdirSync(packages, { withFileTypes: true })) {
       '',
     );
     doc.push('Use the `computesdk` skill for the common direct SDK workflow.', '');
-    if (routerName) doc.push(
-      '## Sandbox Router',
-      '',
-      `Use \`compute new ${routerId}\` to select ${routerName} with the organization's account mode.`,
-      'Check `compute sandboxes options --json` for current offers and connected',
-      'keys. Use the `sandbox-router` skill for SDK, CLI, REST and MCP usage.',
-      '',
-    );
     const path = join(skills, name, 'SKILL.md');
     if (expected.has(path)) throw new Error(`Duplicate skill name: ${name}`);
     expected.set(path, doc.join('\n'));
