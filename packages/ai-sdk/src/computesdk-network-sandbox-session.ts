@@ -17,6 +17,7 @@ export class ComputeSDKNetworkSandboxSession
 {
   readonly id: string;
   readonly defaultWorkingDirectory: string;
+  readonly #native: InstanceInterface;
   private exposedPorts: ReadonlyArray<number>;
   private readonly ownsLifecycle: boolean;
   private stopped?: Promise<void>;
@@ -28,6 +29,7 @@ export class ComputeSDKNetworkSandboxSession
     ownsLifecycle?: boolean;
   }) {
     super(input.sandbox);
+    this.#native = input.sandbox;
     this.id = input.sandbox.instanceId;
     this.defaultWorkingDirectory = input.defaultWorkingDirectory;
     this.exposedPorts = [...(input.ports ?? [])];
@@ -36,7 +38,7 @@ export class ComputeSDKNetworkSandboxSession
 
   /** The underlying ComputeSDK sandbox. */
   get computeSandbox(): InstanceInterface {
-    return this.sandbox;
+    return this.#native;
   }
 
   get ports(): ReadonlyArray<number> {
@@ -48,14 +50,14 @@ export class ComputeSDKNetworkSandboxSession
   };
 
   restricted(): SandboxSession {
-    return new ComputeSDKSandboxSession(this.sandbox);
+    return new ComputeSDKSandboxSession(this.#native);
   }
 
   getPortEndpoint = async (options: {
     port: number;
     protocol?: 'http' | 'https' | 'ws';
   }): Promise<HarnessV1PortEndpoint> => {
-    const url = new URL(await this.sandbox.getUrl({ port: options.port }));
+    const url = new URL(await this.#native.getUrl({ port: options.port }));
     if (options.protocol === 'ws') {
       url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
     } else if (options.protocol === 'http' || options.protocol === 'https') {
@@ -71,7 +73,7 @@ export class ComputeSDKNetworkSandboxSession
 
   stop = async (): Promise<void> => {
     if (!this.ownsLifecycle) return;
-    this.stopped ??= this.sandbox.destroy();
+    this.stopped ??= this.#native.destroy();
     await this.stopped;
   };
 

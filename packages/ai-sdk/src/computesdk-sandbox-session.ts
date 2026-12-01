@@ -26,11 +26,16 @@ import { IS_DIRECTORY_EXIT, NOT_FOUND_EXIT, quote, runShell } from './shell';
 
 /** A ComputeSDK sandbox as an AI SDK `Experimental_SandboxSession`. */
 export class ComputeSDKSandboxSession implements SandboxSession {
-  constructor(protected readonly sandbox: InstanceInterface) {}
+  // ES private so tools holding a restricted session cannot reach the sandbox (and delete it).
+  readonly #sandbox: InstanceInterface;
+
+  constructor(sandbox: InstanceInterface) {
+    this.#sandbox = sandbox;
+  }
 
   get description(): string {
     return [
-      `ComputeSDK sandbox ${this.sandbox.instanceId} (provider: ${this.sandbox.provider}), a remote Linux environment.`,
+      `ComputeSDK sandbox ${this.#sandbox.instanceId} (provider: ${this.#sandbox.provider}), a remote Linux environment.`,
       'Commands run in a POSIX shell; files written here are visible to later commands.',
     ].join('\n');
   }
@@ -42,7 +47,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
     stdoutLength?: number;
     stderrLength?: number;
   }> {
-    const result = await runShell(this.sandbox, command, { cwd: workingDirectory, env, abortSignal });
+    const result = await runShell(this.#sandbox, command, { cwd: workingDirectory, env, abortSignal });
     if (maxOutputLength === undefined) return result;
     const stdout = createTextOutputCapture({ maxLength: maxOutputLength });
     const stderr = createTextOutputCapture({ maxLength: maxOutputLength });
@@ -70,7 +75,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
     abortSignal?.throwIfAborted();
     const stdout = new OutputStream();
     const stderr = new OutputStream();
-    const handle = await this.sandbox.startProcess(command, {
+    const handle = await this.#sandbox.startProcess(command, {
       ...(workingDirectory !== undefined ? { cwd: workingDirectory } : {}),
       ...(env !== undefined ? { env } : {}),
       ...(stdin === true ? { stdin: true } : {}),
@@ -85,7 +90,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
   }
 
   async readFile({ path, abortSignal }: ReadFileOptions): Promise<ReadableStream<Uint8Array> | null> {
-    const bytes = await readBytes(this.sandbox, path, abortSignal);
+    const bytes = await readBytes(this.#sandbox, path, abortSignal);
     if (bytes == null) return null;
     return new ReadableStream<Uint8Array>({
       start(controller) {
@@ -96,7 +101,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
   }
 
   async readBinaryFile({ path, abortSignal }: ReadBinaryFileOptions): Promise<Uint8Array | null> {
-    return readBytes(this.sandbox, path, abortSignal);
+    return readBytes(this.#sandbox, path, abortSignal);
   }
 
   async readTextFile({
@@ -106,7 +111,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
     startLine,
     endLine,
   }: ReadTextFileOptions): Promise<string | null> {
-    const bytes = await readBytes(this.sandbox, path, abortSignal);
+    const bytes = await readBytes(this.#sandbox, path, abortSignal);
     if (bytes == null) return null;
     const text = new TextDecoder(encoding ?? 'utf-8').decode(bytes);
     return extractLines({ text, startLine, endLine });
@@ -114,24 +119,24 @@ export class ComputeSDKSandboxSession implements SandboxSession {
 
   async writeFile({ path, content, abortSignal }: WriteFileOptions): Promise<void> {
     const bytes = new Uint8Array(await new Response(content).arrayBuffer());
-    await writeBytes(this.sandbox, path, bytes, abortSignal);
+    await writeBytes(this.#sandbox, path, bytes, abortSignal);
   }
 
   async writeBinaryFile({ path, content, abortSignal }: WriteBinaryFileOptions): Promise<void> {
-    await writeBytes(this.sandbox, path, content, abortSignal);
+    await writeBytes(this.#sandbox, path, content, abortSignal);
   }
 
   async writeTextFile({ path, content, abortSignal, encoding }: WriteTextFileOptions): Promise<void> {
     if (encoding !== undefined && !/^utf-?8$/i.test(encoding)) {
       throw new Error(`Unsupported text encoding for writes: ${encoding}. Use writeBinaryFile instead.`);
     }
-    await writeBytes(this.sandbox, path, new TextEncoder().encode(content), abortSignal);
+    await writeBytes(this.#sandbox, path, new TextEncoder().encode(content), abortSignal);
   }
 
   async stat({ path, abortSignal }: StatOptions): Promise<SandboxFileStat | null> {
     const p = quote(path);
     const result = await runShell(
-      this.sandbox,
+      this.#sandbox,
       `if [ -d ${p} ]; then echo directory 0; elif [ -f ${p} ]; then echo file $(wc -c < ${p}); ` +
         `elif [ -e ${p} ] || [ -L ${p} ]; then echo other 0; else exit ${NOT_FOUND_EXIT}; fi`,
       { abortSignal },
@@ -148,7 +153,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
     const p = quote(path);
     // NUL-separated `type name` records, so names containing newlines survive.
     const result = await runShell(
-      this.sandbox,
+      this.#sandbox,
       `[ -e ${p} ] || exit ${NOT_FOUND_EXIT}; [ -d ${p} ] || exit ${IS_DIRECTORY_EXIT}; cd -- ${p} || exit 1; ` +
         `for f in * .[!.]* ..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; ` +
         `if [ -L "$f" ]; then t=symlink; elif [ -d "$f" ]; then t=directory; elif [ -f "$f" ]; then t=file; else t=other; fi; ` +
@@ -177,7 +182,7 @@ export class ComputeSDKSandboxSession implements SandboxSession {
   async deleteFile({ path, abortSignal }: DeleteFileOptions): Promise<boolean> {
     const p = quote(path);
     const result = await runShell(
-      this.sandbox,
+      this.#sandbox,
       `[ -e ${p} ] || [ -L ${p} ] || exit ${NOT_FOUND_EXIT}; ` +
         `[ -d ${p} ] && [ ! -L ${p} ] && exit ${IS_DIRECTORY_EXIT}; rm -f -- ${p}`,
       { abortSignal },
