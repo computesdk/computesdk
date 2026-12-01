@@ -10,7 +10,6 @@ jobs:
     runs-on: namespace-profile-default
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       code: ${{ steps.plan.outputs.code }}
       providers: ${{ steps.plan.outputs.providers }}
@@ -18,6 +17,8 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        fetch-depth: 0
+        persist-credentials: false
         sparse-checkout: scripts
 
     - uses: actions/setup-node@v4
@@ -26,15 +27,16 @@ jobs:
 
     - name: Decide which jobs this PR needs
       id: plan
+      shell: bash
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: node scripts/ci-changes.mjs | tee -a "$GITHUB_OUTPUT"
 
   test:
     runs-on: namespace-profile-default
     needs: changes
-    # Docs-only PRs skip CI.
+    # Docs-only PRs skip the build and test jobs.
     if: needs.changes.outputs.code == 'true'
     env:
       AWS_LAMBDA_ROLE_ARN: ${{ secrets.AWS_LAMBDA_ROLE_ARN }}
@@ -44,8 +46,10 @@ jobs:
     steps:
     - name: Check for Changeset Release
       id: skip_check
+      env:
+        REF_NAME: ${{ github.head_ref || github.ref_name }}
       run: |
-        if [[ "${{ github.head_ref || github.ref_name }}" == "changeset-release/"* ]]; then
+        if [[ "$REF_NAME" == "changeset-release/"* ]]; then
           echo "skip=true" >> $GITHUB_OUTPUT
           echo "Skipping tests for Changeset Release PR"
         else
