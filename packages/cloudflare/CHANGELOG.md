@@ -1,5 +1,55 @@
 # @computesdk/cloudflare
 
+## 2.1.22
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 2.1.21
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 2.1.20
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 2.1.19
+
+### Patch Changes
+
+- 9f8807b: Map standard sizes `xs` through `lg` to exact Cloudflare custom instance types (`vcpu`/`memoryMib`/`diskMb`); `xl` and larger are `unsupported` past the 4 vCPU / 12 GiB per-instance limit.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 2.1.18
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 2.1.17
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 2.1.16
 
 ### Patch Changes

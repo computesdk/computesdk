@@ -1,5 +1,61 @@
 # @computesdk/upstash
 
+## 0.3.39
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.3.38
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.3.37
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.3.36
+
+### Patch Changes
+
+- bf79cbb: Update `@upstash/box` to 0.8.1.
+
+## 0.3.35
+
+### Patch Changes
+
+- e0910fc: Add the `sizeClass` resolver: `md`, `lg` and `xl` boot the Upstash Box `small`, `medium` and `large` sizes (with each tier's fixed disk in `resolved.diskMiB`) on every create path; `xs`, `sm`, `2xl` and `3xl` are `unsupported`.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.3.34
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.3.33
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 0.3.32
 
 ### Patch Changes

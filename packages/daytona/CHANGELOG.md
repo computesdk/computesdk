@@ -1,5 +1,62 @@
 # @computesdk/daytona
 
+## 1.7.62
+
+### Patch Changes
+
+- 24f990a: Move the Daytona provider to `@daytona/sdk` 2.4 and the Daytona v2 platform API. Templates map to v2 images, snapshots to v2 memory+disk snapshots, and a registry `image` boots through a v2 registry build. Sandboxes are created `persistent` so pause/resume keeps memory and processes; `ephemeral: true` or mounted volumes create a non-persistent sandbox, which cannot pause. `timeout` sets the v2 sandbox lifetime, command timeouts are enforced in the sandbox, and relative file paths resolve against the working directory.
+
+## 1.7.61
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.7.60
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.7.59
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 1.7.58
+
+### Patch Changes
+
+- 056bbef: Support `sizeClass` on Daytona: `xs`, `sm`, `md` and `lg` boot an image with the exact standard CPU/RAM (plus the platform disk for `sm`–`lg`); `xl` and larger are refused above Daytona's 4 vCPU / 8 GiB sandbox limit. Add the `sizeImage` config option.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 1.7.57
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 1.7.56
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 1.7.55
 
 ### Patch Changes

@@ -1,5 +1,44 @@
 # @computesdk/cloud-run
 
+## 0.1.37
+
+### Patch Changes
+
+- @computesdk/gcp@0.1.21
+
+## 0.1.36
+
+### Patch Changes
+
+- @computesdk/gcp@0.1.20
+
+## 0.1.35
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - @computesdk/gcp@0.1.19
+
+## 0.1.34
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - @computesdk/gcp@0.1.18
+
+## 0.1.33
+
+### Patch Changes
+
+- @computesdk/gcp@0.1.17
+
+## 0.1.32
+
+### Patch Changes
+
+- @computesdk/gcp@0.1.16
+
 ## 0.1.31
 
 ### Patch Changes

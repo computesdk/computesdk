@@ -1,5 +1,48 @@
 # create-compute
 
+## 0.2.36
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+
+## 0.2.35
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+
+## 0.2.34
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+
+## 0.2.33
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+
+## 0.2.32
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+
+## 0.2.31
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+
 ## 0.2.30
 
 ### Patch Changes

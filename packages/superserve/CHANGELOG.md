@@ -1,5 +1,62 @@
 # @computesdk/superserve
 
+## 0.2.31
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.2.30
+
+### Patch Changes
+
+- aab16ea: Handle asynchronous Superserve volume deletion and apply the remaining deletion budget to native requests.
+
+## 0.2.29
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.2.28
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- d429c66: Add persistent volume management and create-time or runtime mounts through Superserve SDK 0.13.0.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.2.27
+
+### Patch Changes
+
+- 5ba717c: Add a `sizeClass` resolver: `xs`–`2xl` boot per-size templates (`md` is the built-in `superserve/base`, the others `csdk-node22-<vcpus>cpu-<GiB>gb` team templates, overridable with `sizeTemplates`). `3xl` is `unsupported` (Superserve lists at most 16 vCPU / 64 GiB). Native `vcpu`/`memoryMib`/`diskMib` with `sizeClass` is a conflict; a missing size template fails with setup guidance.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.2.26
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.2.25
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 0.2.24
 
 ### Patch Changes

@@ -1,5 +1,55 @@
 # @computesdk/notte
 
+## 0.3.33
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.3.32
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.3.31
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.3.30
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.3.29
+
+### Patch Changes
+
+- 3a632b9: Map `keepAlive: true` to Notte's idle timeout. Notte has no keep-alive flag; a disconnected session stays open until `idle_timeout_minutes` elapses, and the API default is 3 minutes, so `keepAlive` was silently dropped and keep-alive sessions closed 3 minutes after the client went idle. `keepAlive: true` now sets `idle_timeout_minutes` to the session's max duration (15 minutes by default, or the explicit `timeout`), capped at Notte's 30-minute limit.
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.3.28
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 0.3.27
 
 ### Patch Changes

@@ -50,6 +50,8 @@ import { withVolumeSettle } from './utils.js';
 import { ShellFileSystem } from './shell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
+import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
+import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
 
 type DaemonStreamState = {
   token: string;
@@ -327,7 +329,7 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
    */
   startProcess?: (instance: TInstance, command: string, options: StartProcessOptions) => Promise<ProcessHandle>;
   getInfo: (instance: TInstance) => Promise<InstanceInfo>;
-  getUrl: (instance: TInstance, options: { port: number; protocol?: string }) => Promise<string>;
+  getUrl: (instance: TInstance, options: { port: number; protocol?: string; public?: boolean; label?: string }) => Promise<string>;
 
   /**
    * Optional runtime volume attach. Providers that support attaching a volume
@@ -411,6 +413,8 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
   name: string;
   /** Pure local standard-size capability and native request resolution. */
   sizes?: InstanceSizeResolver<TConfig>;
+  /** Pure local standard-region placement and native request resolution. */
+  regions?: RegionResolver<TConfig>;
   methods: {
     /** Instance lifecycle methods (canonical key). */
     instances?: InstanceMethods<TInstance, TConfig>;
@@ -473,6 +477,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   /** Set at create when `CreateInstanceOptions.egress` was passed. */
   egress?: InstanceEgressInfo;
   sizing?: InstanceSizeMetadata;
+  /** Set at create when `CreateInstanceOptions.regionClass` was resolved locally. */
+  regionPlacement?: RegionPlacement;
   /** Present only when the provider implements runtime attach. */
   readonly attachVolume?: (volume: string | Volume, mountPath: string) => Promise<void>;
   /** Present only when the provider implements runtime detach. */
@@ -1073,7 +1079,7 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     return await this.methods.getInfo(this.instance);
   }
 
-  async getUrl(options: { port: number; protocol?: string }): Promise<string> {
+  async getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> {
     return await this.methods.getUrl(this.instance, options);
   }
 
@@ -1119,7 +1125,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     private config: TConfig,
     private providerName: string,
     private methods: InstanceMethods<TInstance, TConfig>,
-    private providerInstance: Provider & { readonly sizes: InstanceSizeManager },
+    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager },
     private runtimeMode: 'shell' | 'daemond' = 'shell'
   ) {
     if (methods.pause && methods.resume) {
@@ -1154,11 +1160,25 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
       if (resolution.status !== 'supported') {
         throw new InstanceSizeError(resolution.status, resolution.reason, resolution);
       }
-      sizing = Object.freeze({ requested: resolution.requested, resolved: resolution.resolved, provenance: resolution.provenance });
+      sizing = Object.freeze({
+        requested: resolution.requested, resolved: resolution.resolved, provenance: resolution.provenance,
+        ...(resolution.belowStandard === undefined ? {} : {
+          belowStandard: resolution.belowStandard,
+          ...(resolution.memoryShortfallMiB === undefined ? {} : { memoryShortfallMiB: resolution.memoryShortfallMiB }),
+        }),
+      });
       const { sizeClass: _sizeClass, ...legacyOptions } = options;
       options = applyInstanceSizePatch(legacyOptions, resolution.nativeOptions);
       // sizeClass is SDK-only, even if a custom resolver accidentally includes it.
       delete options.sizeClass;
+    }
+    let regionPlacement: RegionPlacement | undefined;
+    const regionRequest = getRegionRequest(options);
+    if (regionRequest && !this.providerInstance.regions.routed) {
+      const resolved = resolveRegionRequest(this.providerInstance.regions, regionRequest, options);
+      regionPlacement = resolved.placement;
+      const { regionClass: _regionClass, regionMode: _regionMode, ...nativeRequest } = options!;
+      options = applyRegionPatch(nativeRequest, resolved.nativeOptions);
     }
 
     const signal = options?.signal;
@@ -1188,6 +1208,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
 
     const instance = this.wrap(result);
     if (sizing) Object.defineProperty(instance, 'sizing', { value: sizing, enumerable: true, writable: false });
+    if (regionPlacement) Object.defineProperty(instance, 'regionPlacement', { value: regionPlacement, enumerable: true, writable: false });
 
     if (options?.egress && typeof options.egress === 'object' && !Array.isArray(options.egress)) {
       throwIfAborted(signal);
@@ -1338,6 +1359,7 @@ class GeneratedVolumeManager<TVolume extends Volume, TConfig> implements Provide
 class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extends Volume = Volume> implements Provider<TInstance, TTemplate, TSnapshot, TVolume> {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
   readonly instances: ProviderInstanceManager<TInstance>;
   /** @deprecated Use `instances`. Always the same manager object. */
   readonly sandbox: ProviderInstanceManager<TInstance>;
@@ -1350,6 +1372,8 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
     this.name = providerConfig.name;
     this.sizes = createInstanceSizeManager(config, providerConfig.sizes);
     Object.defineProperty(this, 'sizes', { writable: false, configurable: false });
+    this.regions = createRegionManager(config, providerConfig.regions);
+    Object.defineProperty(this, 'regions', { writable: false, configurable: false });
 
     const instanceMethods = providerConfig.methods.instances ?? providerConfig.methods.sandbox;
     if (!instanceMethods) {

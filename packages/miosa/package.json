@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/miosa",
-  "version": "1.2.10",
-  "description": "MIOSA provider for ComputeSDK - hardware-isolated Firecracker microVM sandboxes with snapshots, persistent graduation, and white-label infrastructure",
+  "version": "1.2.16",
+  "description": "MIOSA sandbox adapter for ComputeSDK. Run code in Firecracker microVMs with snapshots.",
   "author": "MIOSA",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -42,7 +42,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@miosa/sdk": "^3.7.14",
+    "@miosa/sdk": "^3.9.0",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

@@ -1,5 +1,63 @@
 # @computesdk/archil
 
+## 0.4.40
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.4.39
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.4.38
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.4.37
+
+### Patch Changes
+
+- 2daa588: Resolve relative paths from `/` for `filesystem.readFile` and `filesystem.writeFile` on persistent VMs, as `mkdir`, `readdir`, `exists` and `remove` already do. The Archil SDK rejects relative paths, so these calls failed outright.
+
+## 0.4.36
+
+### Patch Changes
+
+- eaec2cd: Add the `3xl` standard size (32 vCPU / 64 GiB). Size mappings can now record the provider's listed shape in `resolved` (including `diskMiB`). vCPU picks the size: a shape needs at least the size's vCPU and fewer than the next size's. Memory is a floor with a 10% tolerance (`INSTANCE_SIZE_MEMORY_TOLERANCE`): extra RAM is allowed, and RAM below the size needs `belowStandard` with the provider limit and is recorded as `memoryShortfallMiB`. Archil `3xl` is now supported (32 vCPU / 64 GiB); Namespace maps `xs` to its 1x2 minimum shape and `3xl` to 32x64.
+- ea30b6e: Archil `sizeClass` now maps `xs` (1 vCPU / 1 GiB), `2xl` (16 vCPU / 32 GiB) and `3xl` (32 vCPU / 64 GiB) in addition to `sm`–`xl`, using exact `vcpus`/`memoryMiB`. `3xl` maps to 32 vCPU / 64 GiB, Archil's maximum.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.4.35
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.4.34
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 0.4.33
 
 ### Patch Changes

@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/cocoonstack",
-  "version": "1.0.3",
-  "description": "Cocoon Stack provider for ComputeSDK - self-hosted microVM sandboxes served from warm pools by sandboxd",
+  "version": "1.0.9",
+  "description": "Cocoon Stack sandbox adapter for ComputeSDK. Run code in self-hosted microVMs managed by sandboxd.",
   "author": "CMGS",
   "license": "MIT",
   "main": "./dist/index.js",

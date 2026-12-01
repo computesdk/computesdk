@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/boat",
-  "version": "1.0.3",
-  "description": "Boat provider for ComputeSDK - Ubuntu cloud sandboxes with streaming, named snapshots, signed file transfers, and preview URLs",
+  "version": "1.0.11",
+  "description": "Boat sandbox adapter for ComputeSDK. Run commands in Ubuntu sandboxes with snapshots, file transfers, and preview URLs.",
   "author": "Dao Hoang Son",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -32,7 +32,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "@boatdev/sdk": "^1.9.9"
+    "@boatdev/sdk": "^1.14.1"
   },
   "keywords": [
     "computesdk",
@@ -51,7 +51,7 @@
     "url": "https://github.com/computesdk/computesdk.git",
     "directory": "packages/boat"
   },
-  "homepage": "https://www.computesdk.com",
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/boat#readme",
   "bugs": {
     "url": "https://github.com/computesdk/computesdk/issues"
   },

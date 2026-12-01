@@ -1,5 +1,66 @@
 # @computesdk/cli
 
+## 2.6.23
+
+### Patch Changes
+
+- 27e07f6: `compute sandboxes create`, `run`, `new` and `route` take `--region-class <areas>` (standard areas in preference order, e.g. `us-west,us-east`) and `--region-only` (strict: fail if no listed area fits), matching the API's and MCP's `regionClass` and `regionMode`.
+
+## 2.6.22
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/platform@0.2.13
+
+## 2.6.21
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/platform@0.2.12
+
+## 2.6.20
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/platform@0.2.11
+
+## 2.6.19
+
+### Patch Changes
+
+- 9099e19: `--size` help now lists `3xlarge` as 32 vCPU / 64 GiB, matching the platform's sizes.
+
+## 2.6.18
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/platform@0.2.10
+
+## 2.6.17
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/platform@0.2.9
+
+## 2.6.16
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/platform@0.2.8
+
 ## 2.6.15
 
 ### Patch Changes

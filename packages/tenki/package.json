@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/tenki",
-  "version": "0.1.25",
-  "description": "Luxor provider for ComputeSDK - microVM sandboxes with native filesystem, preview URLs, snapshots, and SSH",
+  "version": "0.1.32",
+  "description": "Luxor sandbox adapter for ComputeSDK. Run code in microVMs with snapshots, preview URLs, and SSH.",
   "author": "Luxor <support@luxor.ai>",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -18,7 +18,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "build": "tsup",
@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@luxorai/sandbox": "^1.5.2",
+    "@luxorai/sandbox": "^1.6.0",
     "computesdk": "workspace:*"
   },
   "keywords": [

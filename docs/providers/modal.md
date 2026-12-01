@@ -69,6 +69,36 @@ console.log(result.stdout); // "Hello from Modal!"
 await sandbox.destroy();
 ```
 
+### Standard sizes
+
+`sizeClass` sets the guest vCPU count and memory for Modal VMs. The CPU
+request is 0.125 physical cores, the Modal Sandbox default, and CPU can burst
+up to the limit. Modal uses the whole-core limit to size the VM's guest vCPUs.
+
+```typescript
+const sandbox = await compute.instances.create({ sizeClass: 'md' });
+```
+
+| `sizeClass` | VM guest vCPUs / `cpuLimit` (cores) | `memoryMiB` / `memoryLimitMiB` |
+| --- | ---: | ---: |
+| `xs` | 1 | 1024 |
+| `sm` | 1 | 2048 |
+| `md` | 2 | 4096 |
+| `lg` | 4 | 8192 |
+| `xl` | 8 | 16384 |
+| `2xl` | 16 | 32768 |
+| `3xl` | 32 | 65536 |
+
+For gVisor, including GPU Sandboxes by default, the CPU request and limit
+both use half the tier's vCPU count in physical cores.
+
+Sandbox disk cannot be resized: the VM runtime's root filesystem is a fixed
+512 GiB, reported as `resolved.diskMiB: 524288`. Sizes apply to the default
+image, `templateId`, and `snapshotId` creates. `sizeClass` cannot be combined
+with `cpu`, `cpuLimit`, `memory`, `memoryMiB`, or `memoryLimitMiB`, and a
+`experimentalOptions.vm_sidecar_memory_reserve_mib` reserve is `unsupported`
+because it boots the main VM below the size.
+
 ### Configuration Options
 
 ```typescript

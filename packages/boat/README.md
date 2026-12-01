@@ -55,6 +55,7 @@ try {
 - Foreground commands with reconnecting output streams, optional timeouts, and remote cleanup; background commands
 - Interactive processes through the shared daemon API
 - Filesystem access, with signed binary transfers under `/home/user` and `/tmp` (`readBoatFile`, `writeBoatFile`)
+- Pause and resume of the same sandbox through `instance.pause()` and `instance.resume()`: the disk survives, running processes do not
 - Named snapshots and templates through `provider.snapshot` and `provider.template`
 - Token-protected HTTPS preview URLs, with typed controls through `getBoatUrl`
 
@@ -94,3 +95,7 @@ Credentialed runs create multiple small billable sandboxes. Shared suite hooks c
 ## License
 
 MIT
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

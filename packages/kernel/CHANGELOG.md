@@ -1,5 +1,61 @@
 # @computesdk/kernel
 
+## 0.2.38
+
+### Patch Changes
+
+- b69d156: Map `proxies` to a Kernel proxy instead of ignoring it. `proxies: true` attaches a US residential proxy, matching what `proxies: true` means for the other browser providers, and a typed `ProxyConfig` (`residential`, `isp` or `datacenter`, with an optional country, plus state and city for residential) attaches that type. A config with `domainPattern` is not attached, since a Kernel proxy covers the whole session. The adapter reuses the org's proxy with the same name (`computesdk-residential-us`, for example) and creates it on first use. If the proxy can't be found or created, the session keeps Kernel's default egress and the adapter logs a warning. Custom proxies are still ignored with a warning.
+
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.2.36
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.2.35
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.2.34
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.2.33
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.2.32
+
+### Patch Changes
+
+- 87d73cc: Map `keepAlive: true` to Kernel's inactivity timeout. Kernel has no keep-alive flag; a disconnected browser stays in standby until `timeout_seconds` elapses, and the API default is 60 s, so `keepAlive` was silently dropped and keep-alive sessions were deleted a minute after the client disconnected. Without an explicit `timeout`, `keepAlive: true` now sets `timeout_seconds` to 3600. An explicit `timeout` still wins. Standby browsers incur no usage charges.
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
 ## 0.2.31
 
 ### Patch Changes

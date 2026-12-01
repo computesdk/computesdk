@@ -7,12 +7,24 @@
 import { randomUUID } from 'node:crypto';
 import {
   AuthenticationError,
+  ConflictError,
+  NotFoundError,
+  ServerError,
   Sandbox as SuperserveSandbox,
   Snapshot as SuperserveSnapshot,
   Template as SuperserveTemplate,
+  Volume as SuperserveVolume,
+  resolveConfig,
 } from '@superserve/sdk';
-import type { SnapshotInfo, TemplateCreateOptions, TemplateInfo } from '@superserve/sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import type {
+  ResolvedConfig,
+  SnapshotInfo,
+  TemplateCreateOptions,
+  TemplateInfo,
+  VolumeCreateOptions,
+  VolumeInfo,
+} from '@superserve/sdk';
+import { defineProvider, escapeShellArg, InstanceSizeError, INSTANCE_SIZE_PROFILES } from '@computesdk/provider';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 
@@ -20,9 +32,12 @@ import type {
   CommandResult,
   CreateInstanceOptions,
   CreateTemplateOptions,
+  CreateVolumeOptions,
   FileEntry,
+  InstanceSizeClass,
   RunCommandOptions,
   InstanceInfo,
+  Volume,
 } from '@computesdk/provider';
 
 export interface SuperserveConfig {
@@ -32,6 +47,44 @@ export interface SuperserveConfig {
   baseUrl?: string;
   /** Default auto-pause timeout in milliseconds. */
   timeout?: number;
+  /** Template to boot per standard `sizeClass`; defaults to {@link SUPERSERVE_SIZE_TEMPLATES}. */
+  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+}
+
+/**
+ * Superserve fixes vCPU, memory and disk when a template is built, so each
+ * standard size boots its own template. `superserve/base` (2 vCPU / 4 GiB /
+ * 8 GiB disk) is built in to every team; the others are team templates
+ * built by `scripts/provider-setup.mjs superserve`. The largest listed plan
+ * (Pro) caps a sandbox at 16 vCPU / 64 GiB, so `3xl` has no default.
+ */
+export const SUPERSERVE_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
+  xs: 'csdk-node22-1cpu-1gb',
+  sm: 'csdk-node22-1cpu-2gb',
+  md: 'superserve/base',
+  lg: 'csdk-node22-4cpu-8gb',
+  xl: 'csdk-node22-8cpu-16gb',
+  '2xl': 'csdk-node22-16cpu-32gb',
+});
+
+/** Disk the built-in templates fix; team templates take theirs from the build. */
+const BUILT_IN_TEMPLATE_DISK_MIB: Readonly<Record<string, number>> = Object.freeze({ 'superserve/base': 8192 });
+
+/** Native selectors that pick or size the VM; `Sandbox.create` drops the sizing ones silently. */
+const SOURCE_OPTIONS = ['templateId', 'snapshotId', 'sandboxId', 'fromTemplate', 'fromSnapshot'] as const;
+const NATIVE_SIZE_OPTIONS = ['vcpu', 'vcpuCount', 'memoryMib', 'memoryMaxMib', 'diskMib'] as const;
+
+function sizeTemplateOf(config: SuperserveConfig, sizeClass: InstanceSizeClass): string | undefined {
+  const name = config.sizeTemplates?.[sizeClass] ?? SUPERSERVE_SIZE_TEMPLATES[sizeClass];
+  return typeof name === 'string' && name.trim() ? name : undefined;
+}
+
+/** A create that failed because a standard-size template was never built on this team. */
+function missingSizeTemplate(config: SuperserveConfig, templateId: unknown, error: unknown): string | undefined {
+  if (typeof templateId !== 'string' || !(error instanceof NotFoundError)) return undefined;
+  const sizeClass = (Object.keys(INSTANCE_SIZE_PROFILES) as InstanceSizeClass[]).find(c => sizeTemplateOf(config, c) === templateId);
+  if (!sizeClass) return undefined;
+  return `Superserve size template '${templateId}' (sizeClass ${sizeClass}) is not built on this Superserve team; run \`node scripts/provider-setup.mjs superserve\` (provider-setup.yml) or point \`sizeTemplates.${sizeClass}\` at an existing template`;
 }
 
 function resolveApiKey(config: SuperserveConfig): string {
@@ -66,6 +119,104 @@ const FALLBACK_WORKDIR = '/';
 /** Cached `pwd` probes: relative filesystem paths resolve against the cwd a
  *  `runCommand` exec would use, so `writeFile('a.txt')` and `cat a.txt` agree. */
 const workdirs = new WeakMap<SuperserveSandbox, Promise<string>>();
+const volumeConnections = new WeakMap<SuperserveSandbox, ResolvedConfig>();
+
+function volumeReference(volume: string | Volume): string {
+  const reference = typeof volume === 'string' ? volume : volume?.id || volume?.name;
+  if (typeof reference !== 'string' || !reference.trim()) {
+    throw new Error('A Superserve volume reference must contain an id or name.');
+  }
+  return reference;
+}
+
+function volumeConnection(sandbox: SuperserveSandbox): ResolvedConfig {
+  const connection = volumeConnections.get(sandbox);
+  if (!connection) throw new Error('The Superserve sandbox has no captured volume connection.');
+  return connection;
+}
+
+function sameSandboxId(left: string, right: string): boolean {
+  const pattern = /^(?:sb-([A-Za-z0-9]+)-)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+  const a = pattern.exec(left);
+  const b = pattern.exec(right);
+  if (!a || !b) return left === right;
+  return a[2].toLowerCase() === b[2].toLowerCase() &&
+    (a[1] === undefined || b[1] === undefined || a[1] === b[1]);
+}
+
+function toVolume(info: VolumeInfo): Volume {
+  return {
+    id: info.id,
+    name: info.name,
+    sizeBytes: info.capacityBytes,
+    usedBytes: info.usedBytes,
+    region: info.region,
+    status: info.status,
+    createdAt: info.createdAt,
+  };
+}
+
+async function deleteVolume(connection: ResolvedConfig, idOrName: string): Promise<void> {
+  let volume: SuperserveVolume;
+  try {
+    volume = await SuperserveVolume.connect(idOrName, connection);
+  } catch (error) {
+    if (error instanceof NotFoundError) return;
+    throw error;
+  }
+  // Names can be reused while closing leases settle. Resolve once so retries
+  // and attachment checks stay bound to the original volume.
+  const deadline = Date.now() + 120_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000);
+  let lastError: unknown;
+  const requireTime = () => {
+    const remaining = deadline - Date.now();
+    if (controller.signal.aborted || remaining <= 0) {
+      throw lastError ?? new Error('Timed out waiting for Superserve volume deletion.');
+    }
+    return remaining;
+  };
+  try {
+    for (;;) {
+      requireTime();
+      try {
+        // The instance method forwards request timeouts; the static shortcut does not.
+        await volume.delete({ signal: controller.signal, timeoutMs: requireTime() });
+        return;
+      } catch (error) {
+        requireTime();
+        lastError = error;
+        try {
+          if (error instanceof ConflictError && error.code === 'volume_conflict') {
+            const attachments = await volume.listAttachments({ signal: controller.signal, timeoutMs: requireTime() });
+            const closing = attachments.filter((attachment) => attachment.status !== 'revoked');
+            // Never wait for an active mount or hide an unrelated conflict.
+            if (!closing.length || closing.some((attachment) =>
+              attachment.status !== 'detaching' && attachment.status !== 'revoking')) throw error;
+          } else if (error instanceof ServerError && error.statusCode === 503 && error.code === 'volume_unavailable') {
+            // Cleanup advances in batches; a fresh deleting state is retryable,
+            // but it is not confirmation that the original volume is gone.
+            const current = await volume.getInfo({ signal: controller.signal, timeoutMs: requireTime() });
+            if (current.status !== 'deleting') throw error;
+          } else {
+            throw error;
+          }
+        } catch (lookupError) {
+          if (lookupError instanceof NotFoundError) return;
+          throw lookupError;
+        }
+        requireTime();
+        await new Promise((resolve) => setTimeout(resolve, Math.min(3_000, deadline - Date.now())));
+      }
+    }
+  } catch (error) {
+    if (controller.signal.aborted || Date.now() >= deadline) throw lastError ?? error;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function workdirOf(sandbox: SuperserveSandbox, runCommand: CommandRunner): Promise<string> {
   let probe = workdirs.get(sandbox);
@@ -176,6 +327,8 @@ function toSnapshot(info: SnapshotInfo) {
 /** Superserve sizes sandboxes at the template: vCPU, memory and disk are set
  *  here and every sandbox created from it inherits them. */
 export type SuperserveTemplateCreateOptions = CreateTemplateOptions & Partial<Omit<TemplateCreateOptions, 'apiKey' | 'baseUrl' | 'name'>>;
+export type SuperserveVolumeCreateOptions = CreateVolumeOptions &
+  Pick<VolumeCreateOptions, 'idempotencyKey' | 'timeoutMs' | 'signal'>;
 
 function toTemplate(info: TemplateInfo) {
   return {
@@ -188,6 +341,30 @@ function toTemplate(info: TemplateInfo) {
 
 export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
   name: 'superserve',
+  sizes: (config, profile, options) => {
+    const opts = options as Record<string, unknown> | undefined;
+    const nativeSize = NATIVE_SIZE_OPTIONS.find(key => opts?.[key] !== undefined);
+    if (nativeSize) {
+      throw new InstanceSizeError('conflict', `cannot combine sizeClass with native Superserve ${nativeSize}; Superserve sizes sandboxes by template`);
+    }
+    const source = SOURCE_OPTIONS.find(key => opts?.[key] !== undefined);
+    if (source) {
+      return { status: 'unsupported', reason: `A Superserve template or snapshot fixes CPU and memory; drop ${source} to boot the standard size template.` };
+    }
+    const templateId = sizeTemplateOf(config, profile.sizeClass);
+    if (!templateId) {
+      return {
+        status: 'unsupported',
+        reason: `Superserve lists at most 16 vCPU / 64 GiB per sandbox (Pro plan); ${profile.sizeClass} needs ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GiB. Set sizeTemplates.${profile.sizeClass} to a custom-size template to use it.`,
+      };
+    }
+    const diskMiB = BUILT_IN_TEMPLATE_DISK_MIB[templateId];
+    return {
+      status: 'supported',
+      nativeOptions: { templateId },
+      ...(diskMiB === undefined ? {} : { resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB } }),
+    };
+  },
   methods: {
     instances: {
       create: async (config: SuperserveConfig, options?: CreateInstanceOptions) => {
@@ -201,6 +378,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
           metadata,
           templateId,
           snapshotId,
+          volumes,
           namespace: _namespace,
           directory: _directory,
           ...providerOptions
@@ -210,7 +388,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         const timeoutSeconds = ttMs !== undefined ? Math.max(1, Math.ceil(ttMs / 1000)) : undefined;
 
         try {
-          const sandbox = await SuperserveSandbox.create({
+          const createOptions = {
             apiKey,
             baseUrl,
             name: name ?? generateSandboxName(),
@@ -220,9 +398,22 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
             ...(metadata ? { metadata: metadata as Record<string, string> } : {}),
             ...(envs ? { envVars: envs } : {}),
             ...providerOptions,
-          });
+            ...(volumes !== undefined ? {
+              volumes: volumes.map((mount) => ({
+                ...mount,
+                volume: mount.volume instanceof SuperserveVolume
+                  ? mount.volume
+                  : volumeReference(mount.volume),
+              })),
+            } : {}),
+          };
+          const connection = resolveConfig(createOptions);
+          const sandbox = await SuperserveSandbox.create(createOptions);
+          volumeConnections.set(sandbox, connection);
           return { instance: sandbox, instanceId: sandbox.id };
         } catch (error) {
+          const notBuilt = missingSizeTemplate(config, templateId, error);
+          if (notBuilt) throw Object.assign(new Error(notBuilt), { status: 404, cause: error });
           rethrowFriendly(error, 'Failed to create Superserve sandbox');
         }
       },
@@ -231,7 +422,9 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);
         try {
-          const sandbox = await SuperserveSandbox.connect(sandboxId, { apiKey, baseUrl });
+          const connection = resolveConfig({ apiKey, baseUrl });
+          const sandbox = await SuperserveSandbox.connect(sandboxId, connection);
+          volumeConnections.set(sandbox, connection);
           return { instance: sandbox, instanceId: sandbox.id };
         } catch {
           return null;
@@ -242,10 +435,14 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);
         try {
-          const infos = await SuperserveSandbox.list({ apiKey, baseUrl });
+          const connection = resolveConfig({ apiKey, baseUrl });
+          const infos = await SuperserveSandbox.list(connection);
           // No per-item connect() — that would POST /activate and resume paused sandboxes.
-          return infos.map((info) => ({ instance: info as unknown as SuperserveSandbox, instanceId: info.id,
-          }));
+          return infos.map((info) => {
+            const instance = info as unknown as SuperserveSandbox;
+            volumeConnections.set(instance, connection);
+            return { instance, instanceId: info.id };
+          });
         } catch {
           return [];
         }
@@ -260,6 +457,24 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
 
       runCommand,
       streamCommand: runCommand,
+
+      attachVolume: async (sandbox, volume, mountPath) => {
+        const native = await SuperserveVolume.connect(volumeReference(volume), volumeConnection(sandbox));
+        await native.attach(sandbox.id, { mountPath });
+      },
+
+      detachVolume: async (sandbox, volume, mountPath) => {
+        const native = await SuperserveVolume.connect(volumeReference(volume), volumeConnection(sandbox));
+        const attachments = (await native.listAttachments()).filter((attachment) =>
+          attachment.volumeId === native.id &&
+          sameSandboxId(attachment.sandboxId, sandbox.id) &&
+          attachment.status !== 'revoked' &&
+          (mountPath === undefined || attachment.mountPath === mountPath));
+        if (attachments.length > 1) {
+          throw new Error('Multiple matching Superserve attachments; provide their mount path to detach one.');
+        }
+        if (attachments[0]) await native.detach(attachments[0].id);
+      },
 
       getInfo: async (sandbox: SuperserveSandbox): Promise<InstanceInfo> => {
         const info = await sandbox.getInfo();
@@ -405,6 +620,39 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);
         await SuperserveSnapshot.deleteById(snapshotId, { apiKey, baseUrl });
+      },
+    },
+
+    volume: {
+      create: async (config: SuperserveConfig, options: SuperserveVolumeCreateOptions) => {
+        const connection = resolveConfig({ apiKey: resolveApiKey(config), baseUrl: resolveBaseUrl(config) });
+        const volume = await SuperserveVolume.create({
+          ...connection,
+          name: options.name,
+          ...(options.sizeBytes !== undefined ? { capacityBytes: options.sizeBytes } : {}),
+          idempotencyKey: options.idempotencyKey,
+          timeoutMs: options.timeoutMs,
+          signal: options.signal,
+        });
+        return toVolume(volume);
+      },
+      get: async (config: SuperserveConfig, idOrName: string) => {
+        const connection = resolveConfig({ apiKey: resolveApiKey(config), baseUrl: resolveBaseUrl(config) });
+        try {
+          return toVolume(await SuperserveVolume.connect(idOrName, connection));
+        } catch (error) {
+          if (error instanceof NotFoundError) return null;
+          throw error;
+        }
+      },
+      list: async (config: SuperserveConfig, options?: { limit?: number }) => {
+        const connection = resolveConfig({ apiKey: resolveApiKey(config), baseUrl: resolveBaseUrl(config) });
+        const volumes = await SuperserveVolume.list({ ...connection, limit: options?.limit });
+        return volumes.map(toVolume);
+      },
+      delete: async (config: SuperserveConfig, idOrName: string) => {
+        const connection = resolveConfig({ apiKey: resolveApiKey(config), baseUrl: resolveBaseUrl(config) });
+        await deleteVolume(connection, idOrName);
       },
     },
 

@@ -1,5 +1,48 @@
 # @computesdk/platform
 
+## 0.2.13
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+
+## 0.2.12
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+
+## 0.2.11
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+
+## 0.2.10
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+
+## 0.2.9
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+
+## 0.2.8
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+
 ## 0.2.7
 
 ### Patch Changes

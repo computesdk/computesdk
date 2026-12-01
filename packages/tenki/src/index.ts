@@ -14,7 +14,8 @@
  *   await sandbox.destroy();
  */
 
-import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
+import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from "@computesdk/provider";
+import type { InstanceSizeResolver } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry } from "computesdk";
 import {
   LuxorSandbox,
@@ -121,6 +122,29 @@ function rememberSession(session: Session, config: LuxorConfig): Session {
   if (!observedAt.has(session)) observedAt.set(session, new Date());
   sessionConfig.set(session, config);
   return session;
+}
+
+/**
+ * Sessions this process created or fetched by id, keyed by credentials and id.
+ * sandbox.destroy() passes only the id, so destroy closes the held Session in
+ * one TerminateSession round trip instead of a GetSession first, which also
+ * releases that Session's data-plane connection and credential renewal. Held
+ * weakly so sandboxes that are never destroyed here can still be collected.
+ */
+const heldSessions = new Map<string, WeakRef<Session>>();
+const heldSessionCleanup = new FinalizationRegistry<string>((key) => {
+  if (!heldSessions.get(key)?.deref()) heldSessions.delete(key);
+});
+
+function heldSessionKey(config: LuxorConfig, sandboxId: string): string {
+  return `${clientKey(config)}::${sandboxId}`;
+}
+
+function holdSession(session: Session, config: LuxorConfig): Session {
+  const key = heldSessionKey(config, session.id);
+  heldSessions.set(key, new WeakRef(session));
+  heldSessionCleanup.register(session, key);
+  return rememberSession(session, config);
 }
 
 function mapStatus(state: SessionState): InstanceInfo["status"] {
@@ -318,6 +342,49 @@ function basename(path: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Standard sizes
+// ---------------------------------------------------------------------------
+
+/**
+ * Luxor takes arbitrary per-create `cpuCores` (1-128) and even `memoryMb`
+ * (128-524288), so every standard size maps to its exact profile. Starter
+ * caps machines at 4 cores / 8 GB and Team at 16 / 64 GB; Enterprise lists
+ * larger machines. The root disk mirrors the benchmarks platform's presets.
+ */
+const SIZE_DISK_GB: Partial<Record<string, number>> = { sm: 5, md: 10, lg: 20, xl: 40 };
+
+const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, options) => {
+  const native = options as Record<string, unknown> | undefined;
+  for (const field of ["cpuCores", "memoryMb"]) {
+    if (native?.[field] !== undefined) {
+      throw new InstanceSizeError("conflict", `cannot combine sizeClass with ${field}`);
+    }
+  }
+  if (options?.snapshotId) {
+    return {
+      status: "unknown",
+      reason: "A Luxor snapshot restore resumes its source VM's memory; Luxor does not document restoring it at a different CPU/RAM size.",
+    };
+  }
+  const { vcpus, memoryMiB } = profile;
+  const callerDisk = native?.diskSizeGb;
+  if (callerDisk !== undefined && (typeof callerDisk !== "number" || !Number.isSafeInteger(callerDisk) || callerDisk <= 0)) {
+    throw new InstanceSizeError("invalid", "diskSizeGb must be a positive integer number of GiB");
+  }
+  const sizeDisk = SIZE_DISK_GB[profile.sizeClass];
+  const disk = (callerDisk as number | undefined) ?? sizeDisk ?? config.diskSizeGb;
+  return {
+    status: "supported",
+    nativeOptions: {
+      cpuCores: vcpus,
+      memoryMb: memoryMiB,
+      ...(callerDisk === undefined && sizeDisk !== undefined ? { diskSizeGb: sizeDisk } : {}),
+    },
+    ...(disk === undefined ? {} : { resolved: { vcpus, memoryMiB, diskMiB: disk * 1024 } }),
+  };
+};
+
+// ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
 
@@ -325,19 +392,20 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
   // Keep the provider id stable: benchmark history, platform credentials, and
   // routing keys still use "tenki" for the same Luxor service.
   name: "tenki",
+  sizes: luxorSizes,
   methods: {
     instances: {
       create: async (config, options) => {
         const client = getClient(config);
         const session = await client.createAndWait(toCreateOptions(config, options));
-        return { instance: rememberSession(session, config), instanceId: session.id };
+        return { instance: holdSession(session, config), instanceId: session.id };
       },
 
       getById: async (config, sandboxId) => {
         const client = getClient(config);
         try {
           const session = await client.get(sandboxId);
-          return { instance: rememberSession(session, config), instanceId: session.id };
+          return { instance: holdSession(session, config), instanceId: session.id };
         } catch (err) {
           if (isMissingSession(err)) return null;
           throw err;
@@ -352,14 +420,15 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
       },
 
       destroy: async (config, sandboxId) => {
-        const client = getClient(config);
+        const key = heldSessionKey(config, sandboxId);
+        const held = heldSessions.get(key)?.deref();
         try {
-          const session = await client.get(sandboxId);
-          await session.close();
+          await (held ?? (await getClient(config).get(sandboxId))).close();
         } catch (err) {
-          if (isMissingSession(err)) return; // already gone
-          throw err;
+          if (!isMissingSession(err)) throw err; // a held Session stays for a retry
         }
+        // Closed or already gone; keep an entry a concurrent getById replaced.
+        if (heldSessions.get(key)?.deref() === held) heldSessions.delete(key);
       },
 
       runCommand: (sandbox, command, options) => runShell(sandbox, command, options),

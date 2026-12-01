@@ -7,7 +7,30 @@
 // --verify boots each template, checks `nproc` and memory, then destroys the
 // instance it created. Run `pnpm build` first.
 
+import { readFileSync } from 'node:fs';
+
 const NODE = 'node:22';
+
+// Superserve size tiers bake Debian coreutils rebuilt with OpenSSL so
+// sha256sum uses the SHA-NI path (~4x) — the sandbox-cpu benchmark hashes
+// through dd|sha256sum. The bases are pinned to the Bookworm/amd64 digests
+// the recipe was validated against; revalidate the recipe if they move.
+const SUPERSERVE_BASE_FULL = 'node:22@sha256:69c6e263db01e9946c7743bbbe9f7b1ba0df384d27ec09e08e5832d6acd3daf3';
+const SUPERSERVE_BASE_SLIM = 'node:22-slim@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc';
+const COREUTILS_RECIPE = readFileSync(new URL('./superserve-coreutils-build.sh', import.meta.url), 'utf8');
+const COREUTILS_VERSION = '9.1-1+0superserve.openssl1';
+
+// API run steps execute under /bin/sh; the helper forces bash via a heredoc.
+function coreutilsBuildStep(recipe) {
+  const delimiter = 'SUPERSERVE_NATIVE_COREUTILS_RECIPE';
+  if (recipe.split('\n').includes(delimiter)) throw new Error('Recipe delimiter collision');
+  return { run: "bash -s <<'" + delimiter + "'\n" + recipe + '\n' + delimiter };
+}
+
+const coreutilsSteps = [
+  coreutilsBuildStep(COREUTILS_RECIPE),
+  { run: `dpkg-query -W coreutils | grep -qF '${COREUTILS_VERSION}' && ldd /usr/bin/sha256sum | grep -q libcrypto.so.3` },
+];
 
 // Shapes are vCPU / MiB. Names stay stable: callers boot them by name.
 const SHAPES = [
@@ -16,27 +39,34 @@ const SHAPES = [
   { name: 'csdk-node22-4cpu-8gb', vcpu: 4, memoryMib: 8192 },
   { name: 'csdk-node22-8cpu-16gb', vcpu: 8, memoryMib: 16384 },
 ];
+// Extra standard-size shapes (sizeClass xs / 2xl) for adapters that boot them by template.
+const XS_SHAPE = { name: 'csdk-node22-1cpu-1gb', vcpu: 1, memoryMib: 1024 };
+const XXL_SHAPE = { name: 'csdk-node22-16cpu-32gb', vcpu: 16, memoryMib: 32768 };
 
 const PROVIDERS = {
-  // Sandboxes inherit the template's shape and cannot override it. The
-  // built-in `superserve/node-22` already is 2 vCPU / 4 GiB.
+  // Sandboxes inherit the template's shape and cannot override it. Every
+  // size tier bakes the OpenSSL coreutils build so sha256sum uses SHA-NI;
+  // medium is our own slim-based template (built-in superserve/node-22
+  // can't carry the recipe).
   superserve: {
     load: async () => (await import('../packages/superserve/dist/index.mjs')).superserve({}),
     templates: [
-      ...SHAPES.filter((s) => s.vcpu !== 2),
+      ...[XS_SHAPE, ...SHAPES, XXL_SHAPE].map((s) => ({ ...s, from: s.vcpu === 2 ? SUPERSERVE_BASE_SLIM : SUPERSERVE_BASE_FULL, steps: coreutilsSteps })),
       // node:22 doesn't fit a 1 GiB disk (image_too_large), so small boxes keep the default disk.
       { name: 'csdk-node22-1cpu-256mb', vcpu: 1, memoryMib: 256 },
     ],
     exists: (t, name) => t.name === name,
     create: (p, s) => p.template.create({
-      name: s.name, from: NODE, vcpu: s.vcpu, memoryMib: s.memoryMib, diskMib: s.diskMib ?? 10240,
+      name: s.name, from: s.from ?? NODE, vcpu: s.vcpu, memoryMib: s.memoryMib, diskMib: s.diskMib ?? 10240,
+      ...(s.steps ? { steps: s.steps } : {}),
     }),
     boot: (s) => ({ templateId: s.name }),
   },
   // E2B-compatible: CPU and memory are set when the template is built.
   novita: {
     load: async () => (await import('../packages/novita/dist/index.mjs')).novita({}),
-    templates: SHAPES,
+    // Novita caps a sandbox at 8 vCPU / 8 GiB, so no 8cpu-16gb.
+    templates: [XS_SHAPE, ...SHAPES.filter((s) => s.memoryMib <= 8192)],
     exists: (t, name) => t.name === name || t.alias === name || (t.aliases ?? []).includes(name),
     create: (p, s) => p.template.create({
       name: s.name, image: NODE, build: { cpuCount: s.vcpu, memoryMB: s.memoryMib },
@@ -55,11 +85,30 @@ const PROVIDERS = {
     }),
     boot: (s) => ({ sizeClass: { 1: 'sm', 2: 'md', 4: 'lg', 8: 'xl' }[s.vcpu] }),
   },
+  // CPU and memory are fixed at template build; `sizeClass` boots the
+  // platform `base-*` templates by name. Setup is a no-op where they exist.
+  gravixlayer: {
+    load: async () => (await import('../packages/gravixlayer/dist/index.mjs')).gravixlayer({}),
+    templates: [
+      { name: 'base-xsmall', sizeClass: 'xs', vcpu: 1, memoryMib: 1024 },
+      { name: 'base-small', sizeClass: 'sm', vcpu: 1, memoryMib: 2048 },
+      { name: 'base-medium', sizeClass: 'md', vcpu: 2, memoryMib: 4096 },
+      { name: 'base-large', sizeClass: 'lg', vcpu: 4, memoryMib: 8192 },
+      { name: 'base-xlarge', sizeClass: 'xl', vcpu: 8, memoryMib: 16384 },
+      { name: 'base-2xlarge', sizeClass: '2xl', vcpu: 16, memoryMib: 32768 },
+    ],
+    exists: (t, name) => t.name === name,
+    create: (p, s) => p.template.create({
+      name: s.name, fromImage: NODE, vcpu: s.vcpu, memoryMb: s.memoryMib,
+    }),
+    boot: (s) => ({ sizeClass: s.sizeClass }),
+  },
   // Create only accepts the smaller shapes; 8 vCPU / 16 GiB exists only as a
   // built environment, which instances restore at its captured shape.
   mosaic: {
     load: async () => (await import('../packages/mosaic/dist/index.mjs')).mosaic({}),
-    templates: SHAPES.filter((s) => s.vcpu === 8),
+    // xs is below Mosaic's stock templates; 8cpu-16gb stays for existing callers (sizeClass xl now boots `base`).
+    templates: [XS_SHAPE, ...SHAPES.filter((s) => s.vcpu === 8)],
     exists: (t, name) => t.id === name || t.metadata?.name === name,
     create: (p, s) => p.template.create({ name: s.name, image: NODE, vcpu: s.vcpu, memoryMb: s.memoryMib }),
     boot: (s) => ({ templateId: s.name }),

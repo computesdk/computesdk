@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/isorun",
-  "version": "0.1.24",
-  "description": "Isorun provider for ComputeSDK — isolated Linux VM sandboxes for running untrusted and AI-generated code",
+  "version": "0.1.30",
+  "description": "Isorun sandbox adapter for ComputeSDK. Run agent code in isolated Linux VMs.",
   "author": "Isorun <hello@isorun.ai>",
   "license": "MIT",
   "engines": {
@@ -47,12 +47,12 @@
     "url": "https://github.com/computesdk/computesdk.git",
     "directory": "packages/isorun"
   },
-  "homepage": "https://www.computesdk.com",
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/isorun#readme",
   "bugs": {
     "url": "https://github.com/computesdk/computesdk/issues"
   },
   "dependencies": {
-    "isorun": "^1.0.0",
+    "isorun": "^1.0.3",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

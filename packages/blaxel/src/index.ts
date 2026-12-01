@@ -6,17 +6,18 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, initialize, listImages, settings } from '@blaxel/core';
-import type { Image as BlaxelImage } from '@blaxel/core';
-import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings } from '@blaxel/core';
+import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
+import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
 
-import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, CreateTemplateOptions, ListTemplatesOptions } from '@computesdk/provider';
+import type { CommandResult, InstanceInfo, CreateInstanceOptions, InstanceSizeClass, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, CreateTemplateOptions, ListTemplatesOptions } from '@computesdk/provider';
 
 /**
  * Blaxel rejects sandboxes with a ttl under 5 minutes
- * (`ttl 120s is too short: the minimum is 5m`). Any timeout below the floor
- * is raised to it — the platform's own destroy still ends the box early, so
- * billing stays on actual use.
+ * (`ttl 120s is too short: the minimum is 5m`). A ttl below the floor (a
+ * preview's, or one passed through provider options) is raised to it; a
+ * sandbox `timeout` below it is sent as an absolute `expires` date instead
+ * (see toBlaxelLifetime).
  */
 export const BLAXEL_MIN_TTL_SECONDS = 300;
 
@@ -28,6 +29,42 @@ function toBlaxelTtl(timeoutMs: number | undefined, what: string): string | unde
 		`blaxel: ${what} ttl ${seconds}s is below the 5m provider minimum — raised to ${BLAXEL_MIN_TTL_SECONDS}s`
 	);
 	return `${BLAXEL_MIN_TTL_SECONDS}s`;
+}
+
+/**
+ * The lifetime of a new sandbox. A timeout of 5 minutes or more is a ttl. A
+ * shorter one is sent as an absolute `expires` date, which Blaxel accepts at
+ * any distance, so the sandbox ends when the caller asked rather than at the
+ * 5m ttl floor. A timeout of zero or less keeps the 5m ttl floor, since an
+ * expires date at or before now would end the sandbox at once.
+ */
+function toBlaxelLifetime(timeoutMs: number | undefined): { ttl?: string; expires?: Date } {
+	if (timeoutMs === undefined) return {};
+	if (timeoutMs <= 0 || Math.ceil(timeoutMs / 1000) >= BLAXEL_MIN_TTL_SECONDS) return { ttl: toBlaxelTtl(timeoutMs, 'sandbox') };
+	return { expires: new Date(Date.now() + timeoutMs) };
+}
+
+/**
+ * The sandbox a create's volume is still mounted on, when Blaxel refused the
+ * create with VOLUME_ALREADY_ATTACHED and that sandbox is not going away.
+ * Blaxel frees the volume of a deleted sandbox once it is TERMINATED (or
+ * gone), so only a holder that is DELETING releases it within the settle
+ * window; a holder in any other state keeps it until it is deleted, and
+ * retrying the create cannot help.
+ */
+const VOLUME_HOLDER_RE = /VOLUME_ALREADY_ATTACHED[\s\S]*?attached to sandbox:([A-Za-z0-9._-]+)/;
+const VOLUME_RELEASING_STATUSES = new Set(['DELETING', 'TERMINATED']);
+
+async function liveVolumeHolder(errorDetail: string): Promise<string | undefined> {
+	const holder = VOLUME_HOLDER_RE.exec(errorDetail)?.[1];
+	if (!holder) return undefined;
+	try {
+		const status = String((await SandboxInstance.get(holder))?.status ?? '').toUpperCase();
+		return status && !VOLUME_RELEASING_STATUSES.has(status) ? holder : undefined;
+	} catch {
+		// Gone or unreadable: the next attempt may find the volume free.
+		return undefined;
+	}
 }
 
 /**
@@ -127,10 +164,49 @@ function withBlaxelInstance<T>(sandbox: SandboxInstance, fn: () => Promise<T>): 
 }
 
 /**
+ * Standard sizes as Blaxel `memory` (MB). Blaxel takes no CPU field: the API
+ * reference allocates cores = memory / 2048. vCPU picks the class, so xs takes
+ * the first 1-core shape (2048 MB, extra RAM); 1024 MB would be only 0.5 core.
+ */
+export const BLAXEL_SIZE_MEMORY: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
+	xs: 2048,
+	sm: 2048,
+	md: 4096,
+	lg: 8192,
+});
+
+const BLAXEL_UNMAPPED_SIZES: Readonly<Partial<Record<InstanceSizeClass, { status: 'unsupported' | 'unknown'; reason: string }>>> = Object.freeze({
+	...Object.fromEntries((['xl', '2xl', '3xl'] as const).map(sizeClass => [sizeClass, {
+		status: 'unknown' as const,
+		reason: 'Blaxel documents conflicting CPU for 16 GB and up (API reference: memory / 2048 cores; Sandboxes overview: 16 GB = 6 cores), so this size is not verified.',
+	}])),
+});
+
+/**
  * Create a Blaxel provider instance using the factory pattern
  */
 export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 	name: 'blaxel',
+	// https://docs.blaxel.ai/Infrastructure/Regions
+	regions: {
+		support: (_config, options) => options?.sandboxId !== undefined || options?.snapshotId !== undefined
+			? { placement: 'unknown', regions: {}, reason: 'An existing Blaxel sandbox or snapshot fork keeps its own region; drop sandboxId/snapshotId to place by regionClass.' }
+			: { placement: 'selectable', regions: { 'us-east': ['us-was-1'], 'us-west': ['us-pdx-1'] } },
+		nativeOptions: region => ({ region }),
+	},
+	sizes: (_config, profile, options) => {
+		if ((options as { memory?: unknown } | undefined)?.memory !== undefined) {
+			throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Blaxel memory');
+		}
+		if (options?.snapshotId !== undefined || options?.sandboxId !== undefined) {
+			return { status: 'unsupported', reason: 'A Blaxel snapshot fork or existing sandbox keeps its own memory; drop snapshotId/sandboxId to create a sized sandbox.' };
+		}
+		const memory = BLAXEL_SIZE_MEMORY[profile.sizeClass];
+		if (memory === undefined) {
+			return BLAXEL_UNMAPPED_SIZES[profile.sizeClass] ?? { status: 'unknown', reason: 'No verified Blaxel memory for this standard size.' };
+		}
+		return { status: 'supported', nativeOptions: { memory }, resolved: { vcpus: memory / 2048, memoryMiB: memory } };
+	},
 	methods: {
 		instances: {
 			// Collection operations (map to compute.sandbox.*)
@@ -179,8 +255,8 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 					}
 				}
 				const memory = config.memory;
-				const region = config.region;
-				const ttl = toBlaxelTtl(optTimeout, 'sandbox');
+				const region = (providerOptions as { region?: string }).region ?? config.region;
+				const lifetime = toBlaxelLifetime(optTimeout);
 
 			return withBlaxelConfig(config, async () => {
 			try {
@@ -215,18 +291,19 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 					}
 				} else {
 					// A `ttl` inside providerOptions would spread over the clamped
-					// value — lift it out and apply the same 5m floor.
+					// value — lift it out and apply the same 5m floor. It replaces
+					// the timeout's lifetime, an `expires` date included.
 					const { ttl: optionTtl, ...restProviderOptions } = providerOptions;
-					const effectiveTtl = optionTtl === undefined
-						? ttl
-						: (toBlaxelTtl(parseBlaxelTtl(optionTtl), 'sandbox') ?? (optionTtl as string));
+					const effectiveLifetime = optionTtl === undefined
+						? lifetime
+						: { ttl: toBlaxelTtl(parseBlaxelTtl(optionTtl), 'sandbox') ?? (optionTtl as string) };
 					// Create new Blaxel sandbox
 					sandbox = await SandboxInstance.createIfNotExists({
 						image,
 						memory,
 						envs: Object.entries(envs || {}).map(([name, value]) => ({ name, value: value as string })),
 						...(metadata?.labels && { labels: metadata.labels }),
-						ttl: effectiveTtl,
+						...effectiveLifetime,
 						ports: config.ports?.map(port => ({ target: port, protocol: 'HTTP' })),
 						...(region && { region }),
 						...(unifiedVolumes && {
@@ -262,6 +339,16 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 					if (errorDetail.includes('quota') || errorDetail.includes('limit')) {
 						throw new Error(
 							`Blaxel quota exceeded: ${errorDetail}`
+						);
+					}
+					// A volume mounted on a sandbox that keeps running stays
+					// attached: fail now instead of retrying for the whole
+					// volume settle window.
+					const holder = await liveVolumeHolder(errorDetail);
+					if (holder) {
+						throw Object.assign(
+							new Error(`Failed to create Blaxel sandbox: ${errorDetail} (sandbox ${holder} still holds the volume; a Blaxel volume mounts on one sandbox at a time)`),
+							{ volumeHeld: true },
 						);
 					}
 					throw new Error(
@@ -469,6 +556,22 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 					})
 			},
 
+			// A Blaxel sandbox in standby keeps its memory, processes and files,
+			// and the next request wakes it. pause() asks for a standby through
+			// the sandbox's documented POST /standby, then waits for the control
+			// plane to record a standby that started after the call: the call
+			// answers 202 before the standby happens, and the platform can ignore
+			// it in documented cases (for example right after start), while the
+			// sandbox still goes to standby by itself once idle. resume() sends a
+			// request and waits for the answer. pause() holds the config gate only
+			// for each request, never across the waits between them.
+			pause: async (sandbox: SandboxInstance): Promise<void> => waitForStandby(sandbox),
+			resume: async (sandbox: SandboxInstance): Promise<void> =>
+				withBlaxelInstance(sandbox, async () => {
+					await sandbox.fs.ls('/');
+				}),
+			pauseCapabilities: { memory: true },
+
 			// Provider-specific typed getInstance method
 			getInstance: (sandbox: SandboxInstance): SandboxInstance => {
 				return sandbox;
@@ -543,10 +646,13 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 			list: async (config: BlaxelConfig, options?: ListTemplatesOptions): Promise<BlaxelTemplateInfo[]> =>
 				withBlaxelConfig(config, async () => {
 					if (options?.limit === 0) return [];
-					const { data } = await listImages({ throwOnError: true });
-					const templates = (data ?? [])
-						.filter(image => image.metadata?.resourceType === SANDBOX_IMAGE_TYPE)
-						.flatMap(toTemplateInfos);
+					const templates: BlaxelTemplateInfo[] = [];
+					// One image at a time: every tag request must finish inside this config's gate.
+					for (const image of await listAllImages()) {
+						if (image.metadata?.resourceType !== SANDBOX_IMAGE_TYPE || !image.metadata.name) continue;
+						templates.push(...toTemplateInfos(image, await listAllTags(image.metadata.name, image.metadata.sourceWorkspace)));
+						if (options?.limit !== undefined && templates.length >= options.limit) break;
+					}
 					return options?.limit === undefined ? templates : templates.slice(0, options.limit);
 				}),
 
@@ -588,6 +694,70 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 		}
 	}
 });
+
+// Well under the 120 s that callers such as benchmark harnesses give a whole
+// pause step, so a missing standby surfaces as this error, not their timeout.
+const STANDBY_TIMEOUT_MS = 60_000;
+const STANDBY_POLL_MS = 500;
+
+/**
+ * Asks the sandbox for a standby, then polls the control plane (not the
+ * sandbox, which a request would wake) until it records a standby that
+ * started after the call. The first read gives the sandbox's last activity
+ * (`lastUsedAt`); a standby counts only once
+ * `lastUsedAt` has moved past it, so a standby recorded before the call, or a
+ * state read that lags the sandbox, is not taken for this pause. Only server
+ * timestamps are compared: `lastUsedAt` has whole-second precision, so a
+ * comparison with the local clock could miss a fresh standby. Each poll
+ * enters the config gate under the sandbox's own config and leaves it before
+ * the sleep, so calls under another config are not held up for the whole wait.
+ */
+async function waitForStandby(sandbox: SandboxInstance): Promise<void> {
+	const name = sandbox.metadata?.name;
+	if (!name) throw new Error('Cannot pause a Blaxel sandbox that has no name');
+	const deadline = Date.now() + STANDBY_TIMEOUT_MS;
+	let baseline: number | undefined;
+	let first = true;
+	let state: string | undefined;
+	while (Date.now() < deadline) {
+		const { data, error } = await withBlaxelInstance(sandbox, () => getSandbox({ path: { sandboxName: name } }));
+		if (error !== undefined) throw new Error(`Failed to pause Blaxel sandbox ${name}: ${describeError(error)}`);
+		state = data?.state;
+		const lastUsedAt = parseTime(data?.lastUsedAt);
+		if (first) {
+			first = false;
+			baseline = lastUsedAt;
+			await requestStandby(sandbox);
+		} else if (state === 'STANDBY' && lastUsedAt !== undefined && (baseline === undefined || lastUsedAt > baseline)) {
+			return;
+		}
+		await new Promise((resolve) => setTimeout(resolve, STANDBY_POLL_MS));
+	}
+	throw new Error(`Blaxel sandbox ${name} did not reach standby within ${STANDBY_TIMEOUT_MS / 1000} s (state ${state ?? 'unknown'})`);
+}
+
+/**
+ * Asks the sandbox to go to standby now through its documented POST /standby
+ * (https://docs.blaxel.ai/api-reference/system/put-the-sandbox-in-standby).
+ * Best effort: a 202 only means the request was accepted, and the platform
+ * can ignore it in the cases that page lists (for example right after start),
+ * so the caller still waits for the control plane to record the standby. A
+ * failed call only means the sandbox goes to standby by itself once idle.
+ */
+async function requestStandby(sandbox: SandboxInstance): Promise<void> {
+	try {
+		await withBlaxelInstance(sandbox, () =>
+			sandbox.system.client.post({ baseUrl: sandbox.system.url, url: '/standby' }),
+		);
+	} catch {
+		// Non-fatal: see above.
+	}
+}
+
+function parseTime(value: string | undefined): number | undefined {
+	const time = value ? Date.parse(value) : NaN;
+	return Number.isNaN(time) ? undefined : time;
+}
 
 /**
  * Map a Blaxel workspace snapshot to the provider-agnostic snapshot shape.
@@ -647,7 +817,9 @@ async function buildBlaxelTemplate(options: BlaxelCreateTemplateOptions): Promis
 		throw new Error(`Failed to read the Blaxel template ${name}: ${describeError(before.error)}`);
 	}
 	const lastEventBefore = latestEventTime(before.data);
-	const tagsBefore = new Set((before.data?.spec?.tags ?? []).map(tag => tag.name));
+	const tagsBefore = new Set(
+		(before.data === undefined ? [] : await listAllTags(name)).map(tag => tag.name),
+	);
 
 	await settings.authenticate();
 	const created = await fetch(`${settings.baseUrl}/images?upload=true`, {
@@ -692,7 +864,7 @@ async function buildBlaxelTemplate(options: BlaxelCreateTemplateOptions): Promis
 		// it does. A tag the image already had counts only once no new tag has
 		// shown up for TEMPLATE_TAG_SETTLE_MS after the build result, since an
 		// identical build reuses its tag without saying so.
-		const tags = data?.spec?.tags ?? [];
+		const tags = data === undefined || !result ? [] : await listAllTags(name);
 		if (result && builtSeenAt === undefined) builtSeenAt = Date.now();
 		const settled = builtSeenAt !== undefined && Date.now() - builtSeenAt >= TEMPLATE_TAG_SETTLE_MS;
 		const tag = tags.find(t => t.name && !tagsBefore.has(t.name)) ?? (settled ? newestTag(tags) : undefined);
@@ -714,7 +886,34 @@ async function buildBlaxelTemplate(options: BlaxelCreateTemplateOptions): Promis
 }
 
 type BlaxelImageEvent = NonNullable<NonNullable<BlaxelImage['metadata']['events']>[number]>;
-type BlaxelImageTag = NonNullable<BlaxelImage['spec']['tags']>[number];
+
+/** Page the image catalog until the cursor runs out. */
+async function listAllImages(): Promise<BlaxelImage[]> {
+	const images: BlaxelImage[] = [];
+	let cursor: string | undefined;
+	do {
+		const { data } = await listImages({ query: { cursor }, throwOnError: true });
+		images.push(...(data?.data ?? []));
+		cursor = data?.meta?.hasMore ? data.meta.nextCursor : undefined;
+	} while (cursor);
+	return images;
+}
+
+/** All tags of one image — the catalog lists them off the image summary. */
+async function listAllTags(imageName: string, sourceWorkspace?: string): Promise<BlaxelImageTag[]> {
+	const tags: BlaxelImageTag[] = [];
+	let cursor: string | undefined;
+	do {
+		const { data } = await listImageTags({
+			path: { resourceType: SANDBOX_IMAGE_TYPE, imageName },
+			query: { cursor, sourceWorkspace: sourceWorkspace || undefined },
+			throwOnError: true,
+		});
+		tags.push(...(data?.data ?? []));
+		cursor = data?.meta?.hasMore ? data.meta.nextCursor : undefined;
+	} while (cursor);
+	return tags;
+}
 
 function eventTime(event: BlaxelImageEvent): number {
 	return Date.parse(event.time ?? '') || 0;
@@ -770,10 +969,10 @@ function crc32(bytes: Uint8Array): number {
 }
 
 /** One template per tag of a registry image. */
-function toTemplateInfos(image: BlaxelImage): BlaxelTemplateInfo[] {
+function toTemplateInfos(image: BlaxelImage, tags: BlaxelImageTag[]): BlaxelTemplateInfo[] {
 	const name = image.metadata?.name;
 	if (!name) return [];
-	return (image.spec?.tags ?? [])
+	return tags
 		.filter(tag => tag.name)
 		.map(tag => ({
 			id: `${SANDBOX_IMAGE_TYPE}/${name}:${tag.name}`,

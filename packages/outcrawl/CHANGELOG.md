@@ -1,0 +1,29 @@
+# @computesdk/outcrawl
+
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.1.1
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.1.0
+
+### Minor Changes
+
+- 74f4eb3: Add `@computesdk/outcrawl`, a browser provider for Outcrawl (CDP browser sessions).
+
+### Patch Changes
+
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29

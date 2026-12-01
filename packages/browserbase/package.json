@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/browserbase",
-  "version": "0.3.31",
-  "description": "Browserbase browser provider for ComputeSDK - cloud browser sessions with stealth mode, proxies, and session replay",
+  "version": "0.3.37",
+  "description": "Browserbase adapter for ComputeSDK. Create cloud browser sessions and connect over CDP.",
   "author": "Garrison",
   "license": "MIT",
   "type": "module",
@@ -29,7 +29,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@browserbasehq/sdk": "^2.0.0",
+    "@browserbasehq/sdk": "^2.29.0",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
     "dotenv": "^16.0.0",
@@ -51,7 +51,7 @@
     "url": "https://github.com/computesdk/computesdk.git",
     "directory": "packages/browserbase"
   },
-  "homepage": "https://www.computesdk.com",
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/browserbase#readme",
   "bugs": {
     "url": "https://github.com/computesdk/computesdk/issues"
   },
