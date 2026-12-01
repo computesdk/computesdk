@@ -248,12 +248,14 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
               ? await d.createFromBuild(ImageBuilder.fromRegistry(nativeImage), createOptions as any)
               : await d.create(templateId || undefined, createOptions as CreateSandboxOptions);
 
-          // The SDK hands back a sandbox its create wait gave up on; every command on it 404s.
-          const started = () => session.state === 'started';
-          if (createOptions.waitSeconds !== 0 && !started()) {
+          // Named or keyed creates can return an existing sandbox.
+          const mayExist = Boolean(createOptions.name || createOptions.idempotencyKey);
+          const usable = () => session.state === 'started' ||
+            (mayExist && (session.state === 'paused' || session.state === 'stopped'));
+          if (createOptions.waitSeconds !== 0 && !usable()) {
             await session.refreshData().catch(() => {});
-            if (!started()) {
-              await d.delete(session.id).catch(() => {});
+            if (!usable()) {
+              if (!mayExist) await d.delete(session.id).catch(() => {});
               throw new Error(`sandbox ${session.id} was still ${session.state} when the create wait ended`);
             }
           }
