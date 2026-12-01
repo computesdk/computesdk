@@ -1,0 +1,65 @@
+{
+  "name": "@computesdk/ai-sdk",
+  "version": "0.0.0",
+  "description": "ComputeSDK sandbox sessions for the Vercel AI SDK harness. Run HarnessAgent sandboxes on any ComputeSDK provider.",
+  "author": "ComputeSDK",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "clean": "rimraf dist",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "computesdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "@ai-sdk/harness": ">=1.0.199 <2.0.0",
+    "@ai-sdk/provider-utils": ">=5.0.87 <6.0.0"
+  },
+  "devDependencies": {
+    "@ai-sdk/harness": "1.0.199",
+    "@ai-sdk/provider-utils": "5.0.87",
+    "@types/node": "^22.0.0",
+    "eslint": "^8.37.0",
+    "rimraf": "^5.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "computesdk",
+    "ai-sdk",
+    "vercel",
+    "harness",
+    "sandbox",
+    "agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/computesdk/computesdk.git",
+    "directory": "packages/ai-sdk"
+  },
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/ai-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/computesdk/computesdk/issues"
+  }
+}

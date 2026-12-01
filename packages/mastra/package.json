@@ -1,0 +1,62 @@
+{
+  "name": "@computesdk/mastra",
+  "version": "0.0.0",
+  "description": "ComputeSDK workspace sandbox for Mastra. Run Mastra agent commands and processes on any ComputeSDK provider.",
+  "author": "ComputeSDK",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "clean": "rimraf dist",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "computesdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "@mastra/core": ">=1.80.0-0 <2.0.0-0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "eslint": "^8.37.0",
+    "rimraf": "^5.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0",
+    "@mastra/core": "1.86.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "keywords": [
+    "computesdk",
+    "mastra",
+    "workspace",
+    "sandbox",
+    "agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/computesdk/computesdk.git",
+    "directory": "packages/mastra"
+  },
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/mastra#readme",
+  "bugs": {
+    "url": "https://github.com/computesdk/computesdk/issues"
+  }
+}
