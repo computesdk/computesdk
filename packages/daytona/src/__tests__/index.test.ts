@@ -12,6 +12,7 @@ runProviderTestSuite({
   supportsProcesses: true,
   expectProcessRuntime: live ? { streaming: 'shell', processes: 'shell' } : undefined,
   skipIntegration: !live,
+  failFastOnCreateError: true,
   supportsPauseResume: true,
   supportsSnapshots: true,
   // Filesystem snapshots take ~5-8 minutes to become active.
