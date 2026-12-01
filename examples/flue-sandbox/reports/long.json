@@ -1,0 +1,101 @@
+{
+  "startedAt": "2026-12-01T22:18:10.909Z",
+  "finishedAt": "2026-12-01T22:24:19.962Z",
+  "flue": "2",
+  "provider": "superserve",
+  "instanceId": "e35048d5-96f0-4dad-aed2-1a3c71a69f7d",
+  "longExecSeconds": 320,
+  "passed": true,
+  "checks": [
+    {
+      "name": "create through the router (no provider named)",
+      "ok": true,
+      "ms": 2597,
+      "detail": "superserve e35048d5-96f0-4dad-aed2-1a3c71a69f7d"
+    },
+    {
+      "name": "cwd is the instance default, absolute",
+      "ok": true,
+      "ms": 0,
+      "detail": "/home/user"
+    },
+    {
+      "name": "exec, one request: stdout, stderr and exit code stay separate",
+      "ok": true,
+      "ms": 259,
+      "detail": ""
+    },
+    {
+      "name": "exec, background process (no timeout): stdout, stderr and exit code",
+      "ok": true,
+      "ms": 1213,
+      "detail": ""
+    },
+    {
+      "name": "exec forwards cwd and env",
+      "ok": true,
+      "ms": 687,
+      "detail": ""
+    },
+    {
+      "name": "mkdir recursive, then text round trip on a path with spaces, quotes and a dash",
+      "ok": true,
+      "ms": 1200,
+      "detail": ""
+    },
+    {
+      "name": "binary round trip, 6 MB of random bytes (chunked both ways)",
+      "ok": true,
+      "ms": 18338,
+      "detail": "6291456 bytes"
+    },
+    {
+      "name": "stat: file, directory and symlink",
+      "ok": true,
+      "ms": 1023,
+      "detail": ""
+    },
+    {
+      "name": "readdir and exists",
+      "ok": true,
+      "ms": 988,
+      "detail": ""
+    },
+    {
+      "name": "readFile of a missing path rejects with its own error",
+      "ok": true,
+      "ms": 3674,
+      "detail": "ENOENT: no such file or directory, open '/home/user/flue e2e/it's -dashed/missing'"
+    },
+    {
+      "name": "rm: force on a missing path, then recursive",
+      "ok": true,
+      "ms": 746,
+      "detail": ""
+    },
+    {
+      "name": "abort releases the caller and kills the background process",
+      "ok": true,
+      "ms": 10485,
+      "detail": "released in 1 ms"
+    },
+    {
+      "name": "caller timeout over one request kills the process with exit 124",
+      "ok": true,
+      "ms": 286151,
+      "detail": ""
+    },
+    {
+      "name": "exec longer than one request (320 s, no timeout)",
+      "ok": true,
+      "ms": 320750,
+      "detail": ""
+    },
+    {
+      "name": "instance destroyed under a running exec rejects with SandboxDiedError",
+      "ok": true,
+      "ms": 6763,
+      "detail": "detected 1758 ms after destroy"
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "startedAt": "2026-12-01T21:46:42.080Z",
+  "finishedAt": "2026-12-01T21:48:24.878Z",
+  "provider": "modal",
+  "instanceId": "7e1b827c-2b2d-4693-aa71-b54894581130",
+  "longExecSeconds": 0,
+  "passed": true,
+  "checks": [
+    {
+      "name": "create pinned to modal",
+      "ok": true,
+      "ms": 2594,
+      "detail": "modal 7e1b827c-2b2d-4693-aa71-b54894581130"
+    },
+    {
+      "name": "cwd is the instance default, absolute",
+      "ok": true,
+      "ms": 0,
+      "detail": "/"
+    },
+    {
+      "name": "exec, one request: stdout, stderr and exit code stay separate",
+      "ok": true,
+      "ms": 706,
+      "detail": ""
+    },
+    {
+      "name": "exec, background process (no timeout): stdout, stderr and exit code",
+      "ok": true,
+      "ms": 2218,
+      "detail": ""
+    },
+    {
+      "name": "exec forwards cwd and env",
+      "ok": true,
+      "ms": 1414,
+      "detail": ""
+    },
+    {
+      "name": "mkdir recursive, then text round trip on a path with spaces, quotes and a dash",
+      "ok": true,
+      "ms": 2532,
+      "detail": ""
+    },
+    {
+      "name": "binary round trip, 6 MB of random bytes (chunked both ways)",
+      "ok": true,
+      "ms": 65830,
+      "detail": "6291456 bytes"
+    },
+    {
+      "name": "stat: file, directory and symlink",
+      "ok": true,
+      "ms": 2882,
+      "detail": ""
+    },
+    {
+      "name": "readdir and exists",
+      "ok": true,
+      "ms": 2170,
+      "detail": ""
+    },
+    {
+      "name": "readFile of a missing path rejects with its own error",
+      "ok": true,
+      "ms": 1763,
+      "detail": "ENOENT: no such file or directory, open '/flue e2e/it's -dashed/missing'"
+    },
+    {
+      "name": "rm: force on a missing path, then recursive",
+      "ok": true,
+      "ms": 1986,
+      "detail": ""
+    },
+    {
+      "name": "abort releases the caller and kills the background process",
+      "ok": true,
+      "ms": 11094,
+      "detail": "released in 1 ms"
+    },
+    {
+      "name": "instance destroyed under a running exec rejects with SandboxDiedError",
+      "ok": true,
+      "ms": 6923,
+      "detail": "detected 1920 ms after destroy"
+    }
+  ]
+}

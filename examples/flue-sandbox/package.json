@@ -1,0 +1,23 @@
+{
+  "name": "@computesdk/example-flue-sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Flue sandbox adapter backed by the ComputeSDK router (Flue 2.x blueprint and a Flue 0.5 connector), with an end-to-end check",
+  "type": "module",
+  "scripts": {
+    "e2e": "tsx src/e2e.ts",
+    "e2e:flue05": "FLUE_VARIANT=0.5 tsx src/e2e.ts",
+    "generate": "node scripts/gen-flue-0.5.mjs && node scripts/gen-blueprint.mjs",
+    "typecheck": "pnpm generate && tsc --noEmit"
+  },
+  "dependencies": {
+    "@flue/runtime": "^2.3.1",
+    "computesdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "@flue/sdk": "0.5.3"
+  }
+}

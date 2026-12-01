@@ -1,0 +1,89 @@
+{
+  "startedAt": "2026-12-01T21:57:21.541Z",
+  "finishedAt": "2026-12-01T22:00:09.399Z",
+  "flue": "0.5",
+  "provider": "buddy",
+  "instanceId": "f8c254c7-068c-4cd4-8923-c5c77426a9a2",
+  "longExecSeconds": 0,
+  "passed": false,
+  "checks": [
+    {
+      "name": "create through the router (no provider named)",
+      "ok": true,
+      "ms": 2895,
+      "detail": "buddy f8c254c7-068c-4cd4-8923-c5c77426a9a2"
+    },
+    {
+      "name": "cwd is the instance default, absolute",
+      "ok": true,
+      "ms": 0,
+      "detail": "/buddy"
+    },
+    {
+      "name": "exec, one request: stdout, stderr and exit code stay separate",
+      "ok": false,
+      "ms": 725,
+      "detail": "Error: stdout \"out\\nerr\\n\""
+    },
+    {
+      "name": "exec, background process (no timeout): stdout, stderr and exit code",
+      "ok": true,
+      "ms": 1815,
+      "detail": ""
+    },
+    {
+      "name": "exec forwards cwd and env",
+      "ok": true,
+      "ms": 1109,
+      "detail": ""
+    },
+    {
+      "name": "mkdir recursive, then text round trip on a path with spaces, quotes and a dash",
+      "ok": true,
+      "ms": 2129,
+      "detail": ""
+    },
+    {
+      "name": "binary round trip, 6 MB of random bytes (chunked both ways)",
+      "ok": true,
+      "ms": 119156,
+      "detail": "6291456 bytes"
+    },
+    {
+      "name": "stat: file, directory and symlink",
+      "ok": true,
+      "ms": 2049,
+      "detail": ""
+    },
+    {
+      "name": "readdir and exists",
+      "ok": true,
+      "ms": 17602,
+      "detail": ""
+    },
+    {
+      "name": "readFile of a missing path rejects with its own error",
+      "ok": true,
+      "ms": 1235,
+      "detail": "ENOENT: no such file or directory, open '/buddy/flue e2e/it's -dashed/missing'"
+    },
+    {
+      "name": "rm: force on a missing path, then recursive",
+      "ok": true,
+      "ms": 1388,
+      "detail": ""
+    },
+    {
+      "name": "abort releases the caller and kills the background process",
+      "ok": true,
+      "ms": 11507,
+      "detail": "released in 741 ms"
+    },
+    {
+      "name": "instance destroyed under a running exec rejects with SandboxDiedError",
+      "ok": true,
+      "ms": 5770,
+      "detail": "detected 768 ms after destroy"
+    }
+  ]
+}

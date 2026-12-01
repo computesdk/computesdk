@@ -1,0 +1,88 @@
+{
+  "startedAt": "2026-12-01T21:51:20.310Z",
+  "finishedAt": "2026-12-01T21:52:18.577Z",
+  "provider": "sail",
+  "instanceId": "9549396c-99e6-4717-9c1f-371088cbc26c",
+  "longExecSeconds": 0,
+  "passed": true,
+  "checks": [
+    {
+      "name": "create through the router (no provider named)",
+      "ok": true,
+      "ms": 3022,
+      "detail": "sail 9549396c-99e6-4717-9c1f-371088cbc26c"
+    },
+    {
+      "name": "cwd is the instance default, absolute",
+      "ok": true,
+      "ms": 0,
+      "detail": "/"
+    },
+    {
+      "name": "exec, one request: stdout, stderr and exit code stay separate",
+      "ok": true,
+      "ms": 449,
+      "detail": ""
+    },
+    {
+      "name": "exec, background process (no timeout): stdout, stderr and exit code",
+      "ok": true,
+      "ms": 1284,
+      "detail": ""
+    },
+    {
+      "name": "exec forwards cwd and env",
+      "ok": true,
+      "ms": 906,
+      "detail": ""
+    },
+    {
+      "name": "mkdir recursive, then text round trip on a path with spaces, quotes and a dash",
+      "ok": true,
+      "ms": 1341,
+      "detail": ""
+    },
+    {
+      "name": "binary round trip, 6 MB of random bytes (chunked both ways)",
+      "ok": true,
+      "ms": 28221,
+      "detail": "6291456 bytes"
+    },
+    {
+      "name": "stat: file, directory and symlink",
+      "ok": true,
+      "ms": 1391,
+      "detail": ""
+    },
+    {
+      "name": "readdir and exists",
+      "ok": true,
+      "ms": 1304,
+      "detail": ""
+    },
+    {
+      "name": "readFile of a missing path rejects with its own error",
+      "ok": true,
+      "ms": 1124,
+      "detail": "ENOENT: no such file or directory, open '/flue e2e/it's -dashed/missing'"
+    },
+    {
+      "name": "rm: force on a missing path, then recursive",
+      "ok": true,
+      "ms": 1026,
+      "detail": ""
+    },
+    {
+      "name": "abort releases the caller and kills the background process",
+      "ok": true,
+      "ms": 10583,
+      "detail": "released in 2 ms"
+    },
+    {
+      "name": "instance destroyed under a running exec rejects with SandboxDiedError",
+      "ok": true,
+      "ms": 7249,
+      "detail": "detected 2246 ms after destroy"
+    }
+  ]
+}
