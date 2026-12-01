@@ -465,6 +465,41 @@ describe("miosa provider", () => {
       expect(content).toBe("data");
     });
 
+    it("readFile should fall back to GET /fs/read on 404/405 from older control planes", async () => {
+      const sandbox = await createSandbox();
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404))
+        .mockResolvedValueOnce(
+          jsonResponse({ path: "/legacy.txt", content: "from-legacy" }),
+        );
+
+      const content = await sandbox.filesystem.readFile("/legacy.txt");
+      expect(content).toBe("from-legacy");
+      const urls = fetchMock.mock.calls.map(([url]) => String(url));
+      expect(urls.slice(-2)).toEqual([
+        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/download?path=%2Flegacy.txt`,
+        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/read?path=%2Flegacy.txt`,
+      ]);
+    });
+
+    it("readFile should parse structured JSON error code and message from /fs/download failures", async () => {
+      const sandbox = await createSandbox();
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: "PERMISSION_DENIED", message: "cannot read /etc/shadow" } },
+          403,
+        ),
+      );
+
+      const err = (await sandbox.filesystem
+        .readFile("/etc/shadow")
+        .catch((e: unknown) => e)) as Error & { status?: number; code?: string };
+      expect(err.name).toBe("MiosaApiError");
+      expect(err.status).toBe(403);
+      expect(err.code).toBe("PERMISSION_DENIED");
+      expect(err.message).toContain("cannot read /etc/shadow");
+    });
+
     it("writeFile should POST /fs/write for small payloads (<=1 MiB)", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(jsonResponse({ success: true }, 201));
@@ -491,6 +526,40 @@ describe("miosa provider", () => {
       );
       expect(req.init.method).toBe("POST");
       expect(req.init.body).toBeInstanceOf(FormData);
+    });
+
+    it("writeFile should fall back to POST /fs/write when /fs/upload answers 404/405", async () => {
+      const sandbox = await createSandbox();
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404))
+        .mockResolvedValueOnce(jsonResponse({ success: true }, 201));
+
+      const bigPayload = "y".repeat(1024 * 1024 + 16);
+      await sandbox.filesystem.writeFile("/workspace/big.bin", bigPayload);
+      const urls = fetchMock.mock.calls.map(([url]) => String(url));
+      expect(urls.slice(-2)).toEqual([
+        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/upload`,
+        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/write`,
+      ]);
+    });
+
+    it("writeFile should parse structured JSON error code and message from /fs/upload failures", async () => {
+      const sandbox = await createSandbox();
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: "PAYLOAD_TOO_LARGE", message: "exceeds limit" } },
+          413,
+        ),
+      );
+
+      const bigPayload = "z".repeat(1024 * 1024 + 16);
+      const err = (await sandbox.filesystem
+        .writeFile("/workspace/big.bin", bigPayload)
+        .catch((e: unknown) => e)) as Error & { status?: number; code?: string };
+      expect(err.name).toBe("MiosaApiError");
+      expect(err.status).toBe(413);
+      expect(err.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(err.message).toContain("exceeds limit");
     });
 
     it("mkdir should POST /fs/mkdir with recursive=true", async () => {
@@ -692,6 +761,54 @@ describe("miosa provider", () => {
       const req = lastRequest(fetchMock);
       expect(req.url).toBe(`${DEFAULT_BASE_URL}/snapshots/snap-99`);
       expect(req.init.method).toBe("DELETE");
+    });
+
+    it("delete should fall through to legacy sandbox-scoped delete when DELETE /snapshots/:id returns 404", async () => {
+      const provider = miosa({ apiKey: API_KEY });
+      // Seed snapshot ownership via list()
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ data: [{ id: "snap-legacy-1", sandbox_id: "sb-legacy" }] }),
+      );
+      await provider.snapshot!.list({ sandboxId: "sb-legacy" });
+
+      // Older control plane 404s on account-wide DELETE /snapshots/:id, then accepts legacy route
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+      await provider.snapshot!.delete("snap-legacy-1");
+      const calls = fetchMock.mock.calls.slice(-2).map(([url, init]) => ({
+        url: String(url),
+        method: (init as RequestInit | undefined)?.method,
+      }));
+      expect(calls).toEqual([
+        { url: `${DEFAULT_BASE_URL}/snapshots/snap-legacy-1`, method: "DELETE" },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/sb-legacy/snapshots/snap-legacy-1`,
+          method: "DELETE",
+        },
+      ]);
+    });
+
+    it("delete should reject malformed snapshot IDs before sending any request", async () => {
+      const provider = miosa({ apiKey: API_KEY });
+      for (const badId of [
+        "",
+        ".",
+        "..",
+        "../volumes/vol-1",
+        "snap/123",
+        "snap\\123",
+        "snap-1?force=1",
+        "snap-1#frag",
+        "%2e%2e",
+        "snap 1",
+      ]) {
+        await expect(provider.snapshot!.delete(badId)).rejects.toThrow(
+          /Invalid MIOSA snapshot id/,
+        );
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("list should require a sandboxId scope", async () => {

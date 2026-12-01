@@ -74,10 +74,11 @@ export interface MiosaConfig {
    */
   lazyCreate?: boolean;
   /**
-   * Sandbox runtime, sent as MIOSA's `runtime_profile`. `firecracker`
-   * (profile `standard`) is the runtime with pause/resume, snapshots and
-   * fork; `soma` is the lighter default runtime, which has none of them.
-   * Unset leaves the choice to MIOSA. `MIOSA_RUNTIME` sets it per process.
+   * Sandbox runtime, sent as MIOSA's `runtime_profile`. `soma` (the default
+   * runtime) supports fast launches and instant XFS reflink COW snapshots on
+   * the account API (`runnerMode: false`); `firecracker` (profile `standard`)
+   * additionally supports in-place pause/resume and fork. Unset leaves the
+   * choice to MIOSA. `MIOSA_RUNTIME` sets it per process.
    */
   runtime?: MiosaRuntime;
 }
@@ -1559,9 +1560,9 @@ async function waitForSnapshotReady(
 function regionalSnapshotError(sandboxId: string): Error {
   return new Error(
     `MIOSA cannot snapshot sandbox ${sandboxId}: the account API does not ` +
-      `own it. Snapshots live on the account API and are unavailable to ` +
-      `sandboxes created on the regional endpoint — recreate the sandbox ` +
-      `with runnerMode: false (or MIOSA_RUNNER_MODE=0) to snapshot it.`,
+      `own it. SOMA and Firecracker snapshots live on the account API and are ` +
+      `unavailable to sandboxes created on the regional endpoint — recreate ` +
+      `the sandbox with runnerMode: false (or MIOSA_RUNNER_MODE=0) to snapshot it.`,
   );
 }
 
@@ -1579,6 +1580,67 @@ function snapshotNotFoundError(error: unknown, sandboxId: string): MiosaApiError
     status,
     code,
   );
+}
+
+function buildMiosaApiError(
+  method: string,
+  path: string,
+  status: number,
+  text: string,
+  parsed?: unknown,
+): MiosaApiError {
+  let body = parsed;
+  if (body === undefined && text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
+  }
+  const errorBody = body as
+    | {
+        code?: string;
+        message?: string;
+        error?: string | { code?: string; message?: string; details?: unknown };
+      }
+    | undefined;
+  const nestedError =
+    typeof errorBody?.error === "object" ? errorBody.error : undefined;
+  const code = nestedError?.code ?? errorBody?.code;
+  const message =
+    nestedError?.message ??
+    errorBody?.message ??
+    (typeof errorBody?.error === "string" ? errorBody.error : undefined) ??
+    (body === undefined && text ? text : undefined);
+  const details = nestedError?.details;
+  return new MiosaApiError(
+    `MIOSA API ${method} ${path} failed with ${status}${code ? ` (${code})` : ""}${
+      message ? `: ${message}` : ""
+    }${details === undefined ? "" : `: ${JSON.stringify(details)}`}`,
+    status,
+    code,
+  );
+}
+
+/**
+ * Validates a caller-supplied snapshot identifier before interpolating it into
+ * an authenticated account-API path. Rejects empty strings, path separators,
+ * query/fragment/percent characters, dot segments, and whitespace so malformed
+ * input cannot traverse or rewrite the target endpoint.
+ */
+function validateSnapshotId(snapshotId: string): string {
+  if (
+    !snapshotId ||
+    snapshotId === "." ||
+    snapshotId === ".." ||
+    snapshotId.includes("..") ||
+    /[/\\?#%\s]/.test(snapshotId)
+  ) {
+    throw new Error(
+      `Invalid MIOSA snapshot id: ${JSON.stringify(snapshotId)}`,
+    );
+  }
+  return snapshotId;
 }
 
 async function miosaRequest<T>(
@@ -1610,28 +1672,7 @@ async function miosaRequest<T>(
   }
 
   if (!response.ok) {
-    const errorBody = parsed as
-      | {
-          code?: string;
-          message?: string;
-          error?: string | { code?: string; message?: string; details?: unknown };
-        }
-      | undefined;
-    const nestedError =
-      typeof errorBody?.error === "object" ? errorBody.error : undefined;
-    const code = nestedError?.code ?? errorBody?.code;
-    const message =
-      nestedError?.message ??
-      errorBody?.message ??
-      (typeof errorBody?.error === "string" ? errorBody.error : undefined);
-    const details = nestedError?.details;
-    throw new MiosaApiError(
-      `MIOSA API ${method} ${path} failed with ${response.status}${code ? ` (${code})` : ""}${
-        message ? `: ${message}` : ""
-      }${details === undefined ? "" : `: ${JSON.stringify(details)}`}`,
-      response.status,
-      code,
-    );
+    throw buildMiosaApiError(method, path, response.status, text, parsed);
   }
 
   return parsed as T;
@@ -2174,12 +2215,6 @@ const createMiosaProvider = defineProvider<
         if (options?.name !== undefined) body.name = options.name;
         if (options?.envs !== undefined) body.env = options.envs;
         if (options?.metadata !== undefined) body.metadata = options.metadata;
-        // SOMA natively supports live XFS reflink snapshots and post-destroy COW
-        // restores; never force a legacy Firecracker runtime override on snapshot flows.
-        if (body.runtime === "firecracker" || body.runtime_profile === "firecracker") {
-          delete body.runtime;
-          delete body.runtime_profile;
-        }
 
         if (lazyCreateEnabled(config, auth)) {
           const sandbox = withLifecycle(newLazySandbox(auth, body));
@@ -2465,19 +2500,26 @@ const createMiosaProvider = defineProvider<
               );
             },
             async () => {
-              const response = await fetch(
-                `${sandbox.baseUrl}/sandboxes/${sandbox.record.id}/fs/download?path=${encodeURIComponent(path)}`,
-                {
-                  method: "GET",
-                  headers: { authorization: `Bearer ${sandbox.apiKey}` },
-                },
+              const downloadPath = `/sandboxes/${sandbox.record.id}/fs/download?path=${encodeURIComponent(path)}`;
+              const response = await sendMiosaRequest(
+                `${sandbox.baseUrl}${downloadPath}`,
+                "GET",
+                { authorization: `Bearer ${sandbox.apiKey}` },
               );
               if (!response.ok) {
+                if (response.status === 404 || response.status === 405) {
+                  // Fall back to legacy JSON GET /fs/read on older control planes
+                  // that do not route /fs/download (and preserve 404 semantics for
+                  // missing files / booting sandboxes).
+                  const fallback = await miosaRequest<{ content: string }>(
+                    sandbox,
+                    "GET",
+                    `/sandboxes/${sandbox.record.id}/fs/read?path=${encodeURIComponent(path)}`,
+                  );
+                  return fallback.content;
+                }
                 const text = await response.text().catch(() => "");
-                throw new MiosaApiError(
-                  `MIOSA API GET /sandboxes/${sandbox.record.id}/fs/download failed with ${response.status}${text ? `: ${text}` : ""}`,
-                  response.status,
-                );
+                throw buildMiosaApiError("GET", downloadPath, response.status, text);
               }
               return response.text();
             },
@@ -2505,26 +2547,26 @@ const createMiosaProvider = defineProvider<
             async () => {
               const STREAMING_THRESHOLD_BYTES = 1024 * 1024;
               if (Buffer.byteLength(content, "utf8") > STREAMING_THRESHOLD_BYTES) {
+                const uploadPath = `/sandboxes/${sandbox.record.id}/fs/upload`;
                 const form = new FormData();
                 const filename = path.split("/").pop() || "upload.bin";
                 form.append("path", path);
                 form.append("file", new Blob([content]), filename);
                 const response = await fetch(
-                  `${sandbox.baseUrl}/sandboxes/${sandbox.record.id}/fs/upload`,
+                  `${sandbox.baseUrl}${uploadPath}`,
                   {
                     method: "POST",
                     headers: { authorization: `Bearer ${sandbox.apiKey}` },
                     body: form,
                   },
                 );
-                if (!response.ok) {
+                if (response.ok) return;
+                if (response.status !== 404 && response.status !== 405) {
                   const text = await response.text().catch(() => "");
-                  throw new MiosaApiError(
-                    `MIOSA API POST /sandboxes/${sandbox.record.id}/fs/upload failed with ${response.status}${text ? `: ${text}` : ""}`,
-                    response.status,
-                  );
+                  throw buildMiosaApiError("POST", uploadPath, response.status, text);
                 }
-                return;
+                // Fall back to legacy JSON POST /fs/write on older control planes
+                // without /fs/upload.
               }
               await miosaRequest<unknown>(
                 sandbox,
@@ -2658,8 +2700,8 @@ const createMiosaProvider = defineProvider<
     // request; an unrecorded id's 404 gets the same remedy appended while
     // keeping its NOT_FOUND status (the sandbox may simply be missing).
     snapshot: {
-      // Native SOMA XFS reflink snapshots (live rootfs + post-destroy COW
-      // restores) and Firecracker checkpoints: POST /sandboxes/:id/snapshots
+      // Native SOMA XFS reflink COW snapshots (and Firecracker checkpoints)
+      // on the account API (runnerMode: false): POST /sandboxes/:id/snapshots
       capabilities: {
         scope: "rootfs",
         memory: true,
@@ -2733,20 +2775,30 @@ const createMiosaProvider = defineProvider<
         config: MiosaConfig,
         snapshotId: string,
       ): Promise<void> => {
+        const validSnapshotId = validateSnapshotId(snapshotId);
+        const encodedSnapshotId = encodeURIComponent(validSnapshotId);
         const auth = resolveAuth(config);
-        const indexKey = snapshotIndexKey(auth, snapshotId);
+        const indexKey = snapshotIndexKey(auth, validSnapshotId);
         // Prefer the account-wide DELETE /snapshots/:id route (works even after
         // the source sandbox has been destroyed, and discards SOMA checkpoints).
         try {
-          await miosaRequest(auth, "DELETE", `/snapshots/${snapshotId}`);
+          await miosaRequest(auth, "DELETE", `/snapshots/${encodedSnapshotId}`);
           snapshotSandboxIndex.delete(indexKey);
           return;
         } catch (error) {
-          if (error instanceof MiosaApiError && error.status === 404) {
-            snapshotSandboxIndex.delete(indexKey);
-            return;
+          // A 404 is ambiguous (route missing on older control planes vs. snapshot
+          // already gone); fall through on 404/405/501 so the legacy sandbox-scoped
+          // path can resolve and delete it (or return idempotent success if absent).
+          if (
+            !(
+              error instanceof MiosaApiError &&
+              (error.status === 404 ||
+                error.status === 405 ||
+                error.status === 501)
+            )
+          ) {
+            throw error;
           }
-          // Fall through to legacy sandbox-scoped delete on older control planes.
         }
         let sandboxId = snapshotSandboxIndex.get(indexKey);
         let scanCapped = false;
@@ -2800,7 +2852,7 @@ const createMiosaProvider = defineProvider<
           await miosaRequest(
             auth,
             "DELETE",
-            `/sandboxes/${sandboxId}/snapshots/${snapshotId}`,
+            `/sandboxes/${encodeURIComponent(sandboxId)}/snapshots/${encodedSnapshotId}`,
           );
           snapshotSandboxIndex.delete(indexKey);
         } catch (error) {
