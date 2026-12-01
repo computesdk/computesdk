@@ -1,5 +1,14 @@
 # @computesdk/promigence
 
+## 1.0.22
+
+### Patch Changes
+
+- e70d79b: Update `@promigence/sdk` from 0.1.0-beta.15 to 0.1.0-beta.26. That SDK needs Node.js 22, so the adapter now does too.
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
 ## 1.0.21
 
 ### Patch Changes

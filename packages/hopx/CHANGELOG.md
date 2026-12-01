@@ -1,5 +1,13 @@
 # @computesdk/hopx
 
+## 0.2.57
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
 ## 0.2.56
 
 ### Patch Changes

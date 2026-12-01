@@ -1,5 +1,13 @@
 # @computesdk/gcp
 
+## 0.1.23
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
 ## 0.1.22
 
 ### Patch Changes

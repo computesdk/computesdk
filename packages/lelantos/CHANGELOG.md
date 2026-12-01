@@ -1,5 +1,13 @@
 # @computesdk/lelantos
 
+## 0.2.32
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
 ## 0.2.31
 
 ### Patch Changes

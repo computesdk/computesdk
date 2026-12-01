@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/just-bash",
-  "version": "0.4.43",
+  "version": "0.4.44",
   "description": "Local just-bash adapter for ComputeSDK. Run Bash commands against a virtual filesystem.",
   "author": "ComputeSDK",
   "license": "MIT",

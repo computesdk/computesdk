@@ -1,5 +1,13 @@
 # @computesdk/tangle
 
+## 1.1.5
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
 ## 1.1.4
 
 ### Patch Changes

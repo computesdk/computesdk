@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/sail",
-  "version": "1.0.32",
+  "version": "1.0.33",
   "description": "Sail sandbox adapter for ComputeSDK. Run commands, work with files, and publish ports from Firecracker microVMs.",
   "author": "Sail Research",
   "license": "MIT",

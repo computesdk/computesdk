@@ -1,5 +1,12 @@
 # computesdk
 
+## 4.1.27
+
+### Patch Changes
+
+- eeeb0f4: Declare documented US sandbox placement and accept native region selection for MIOSA, Railway, Sail and Uno. Discover regional account placement from the configured key, domain or endpoint where supported. Use E2B's configured deployment domain for sandbox, snapshot, template and volume operations.
+  - daemond@0.1.10
+
 ## 4.1.26
 
 ### Patch Changes

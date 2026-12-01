@@ -1,5 +1,13 @@
 # @computesdk/lizard
 
+## 1.0.20
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
 ## 1.0.19
 
 ### Patch Changes
