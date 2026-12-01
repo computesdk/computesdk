@@ -28,6 +28,18 @@ layout:
 
 Every Uno machine is a full Linux microVM on Firecracker, not a container: systemd, `apt`, passwordless `sudo` and a real disk. It boots from a warm snapshot in seconds. Machines in the **US region run on High-end servers**, on our fastest processors.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Uno:
+
+```bash
+compute new uno
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Uno key.
+
+To call Uno directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation
 
 ```bash

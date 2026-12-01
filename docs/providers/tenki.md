@@ -26,6 +26,20 @@ layout:
 
 Luxor provider for ComputeSDK - microVM sandboxes with native filesystem, preview URLs, snapshots, and SSH. Tenki Cloud is now Luxor; the `tenki` export remains as a compatibility alias.
 
+## Start with the router
+
+The fastest way to try Luxor is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create tenki
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Luxor. You do not need a local Luxor SDK. If you already have the CLI, run `compute new luxor` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Luxor key.
+
+To call Luxor directly from your own code with your own credentials, use the adapter package below.
+
 ## Standard sizes
 
 `sizeClass` supports every standard size (`xs` through `3xl`) through per-create `cpuCores` / `memoryMb`, at the exact profile. Luxor accepts 1-128 cores and 128-524288 MiB (even) per create; Starter workspaces cap machines at 4 cores / 8 GB and Team at 16 cores / 64 GB, and Enterprise offers larger machines, so `2xl` needs Team or Enterprise and `3xl` needs Enterprise. `sm`, `md`, `lg` and `xl` also set the root disk (`diskSizeGb` 5, 10, 20 and 40 GiB, reported as `resolved.diskMiB`); `xs`, `2xl` and `3xl` keep the provider default (5 GiB, or the config `diskSizeGb`). A per-create `diskSizeGb` wins over the size's disk. `sizeClass` overrides config `cpuCores` / `memoryMb`; passing `cpuCores` or `memoryMb` with it is a `conflict`. `templateId` (image) works with `sizeClass`; a `snapshotId` restore is `unknown`, because Luxor does not document restoring a memory snapshot at another size. See [Sandbox sizes](../reference/sizes.md).

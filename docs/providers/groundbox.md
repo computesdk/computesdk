@@ -26,6 +26,18 @@ layout:
 
 [Groundbox](https://groundbox.dev) provider for ComputeSDK - Firecracker VM sandboxes with streaming commands, files, preview URLs, pause and resume, snapshots, templates and volumes.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Groundbox:
+
+```bash
+compute new groundbox
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Groundbox key.
+
+To call Groundbox directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash

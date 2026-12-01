@@ -26,6 +26,18 @@ layout:
 
 [Briq](https://briq.cloud) provider for ComputeSDK - sandboxes on microVMs with commands, files, previews and interactive processes.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Briq:
+
+```bash
+compute new briq
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Briq key.
+
+To call Briq directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash

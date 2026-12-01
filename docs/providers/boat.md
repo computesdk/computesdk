@@ -24,6 +24,18 @@ layout:
 
 Boat provider for ComputeSDK, using the official `@boatdev/sdk`. Supports Ubuntu cloud sandboxes, shell commands, native output streaming, background commands, UTF-8 and binary file transfers, named snapshots/templates, interactive processes through the shared daemon, and HTTPS preview URLs.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Boat:
+
+```bash
+compute new boat
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Boat key.
+
+To call Boat directly from your own code with your own credentials, use the adapter package below.
+
 ## Install and authenticate
 
 ```bash

@@ -27,6 +27,20 @@ layout:
 
 [Agent37](https://www.agent37.com) provider for ComputeSDK - persistent Linux sandboxes for AI agents, with signed URLs for any port and an optional Performance type whose cores are held for it.
 
+## Start with the router
+
+The fastest way to try Agent37 is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create agent37
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Agent37. You do not need a local Agent37 SDK. If you already have the CLI, run `compute new agent37` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Agent37 key.
+
+To call Agent37 directly from your own code with your own credentials, use the adapter package below.
+
 ## Sizes
 
 `instances.create({ sizeClass: 'md' })` requests 2 vCPU/4096 MiB; `lg` requests 4 vCPU/8192 MiB. Other standard tiers are `unsupported` (the vendor has a 4-vCPU ceiling). Native 4-vCPU/16- or 32-GiB shapes are not standard `xl`/`2xl`. See [Sandbox sizes](../reference/sizes.md) for conflicts and type restrictions.

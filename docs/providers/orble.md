@@ -26,6 +26,18 @@ layout:
 
 [Orble](https://orble.tech) provider for ComputeSDK - Linux VMs ("boxes") with root and Docker inside. Idle boxes suspend with their memory and wake on the next command.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Orble:
+
+```bash
+compute new orble
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Orble key.
+
+To call Orble directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash

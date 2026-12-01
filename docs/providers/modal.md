@@ -31,6 +31,20 @@ tags:
 
 Modal provider for ComputeSDK - Execute code with GPU support for machine learning workloads.
 
+## Start with the router
+
+The fastest way to try Modal is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create modal
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Modal. You do not need a local Modal SDK. If you already have the CLI, run `compute new modal` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Modal key.
+
+To call Modal directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Snapshots capture rootfs without memory and leave the source running. Restore with `snapshotId`; running processes do not continue from the captured image.

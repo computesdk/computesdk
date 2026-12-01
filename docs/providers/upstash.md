@@ -31,6 +31,20 @@ tags:
 
 Upstash provider for ComputeSDK
 
+## Start with the router
+
+The fastest way to try Upstash is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create upstash
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Upstash. You do not need a local Upstash SDK. If you already have the CLI, run `compute new upstash` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Upstash key.
+
+To call Upstash directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Create a persistent Box with `{ ephemeral: false }` to use `pause()`/`resume()`. These preserve the filesystem, not memory or running processes. Snapshot capabilities likewise declare rootfs-only capture with the source kept. EphemeralBox is not a pausable persistent Box.

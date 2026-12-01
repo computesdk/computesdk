@@ -28,6 +28,20 @@ layout:
 sandboxes for running agent and developer workloads. They can live forever and bill only for active 
 CPU, memory, and disk usage.
 
+## Start with the router
+
+The fastest way to try Sail is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create sail
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Sail. You do not need a local Sail SDK. If you already have the CLI, run `compute new sail` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Sail key.
+
+To call Sail directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` preserve memory and processes. `snapshot.create()` uses a checkpoint, preserves rootfs (including `/tmp`) and memory, and leaves the source running. `instances.create({ snapshotId })` starts a new Sailbox from that checkpoint.

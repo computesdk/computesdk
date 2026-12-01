@@ -31,6 +31,20 @@ tags:
 
 CodeSandbox provider for ComputeSDK - Execute code in CodeSandbox development environments.
 
+## Start with the router
+
+The fastest way to try CodeSandbox is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create codesandbox
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to CodeSandbox. You do not need a local CodeSandbox SDK. If you already have the CLI, run `compute new codesandbox` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own CodeSandbox key.
+
+To call CodeSandbox directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` preserve memory and processes. Snapshot capabilities declare `scope: 'rootfs'`, `memory: true`, `source: 'kept'`, `fork: true`, and `readiness: 'immediate'`. A snapshot can restore into multiple independent instances using `snapshotId`; capture keeps the source running. See [snapshot cleanup](../reference/compute.md#restore-and-fork).

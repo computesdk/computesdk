@@ -31,6 +31,20 @@ tags:
 
 Daytona provider for ComputeSDK - Execute code in Daytona development workspaces.
 
+## Start with the router
+
+The fastest way to try Daytona is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create daytona
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Daytona. You do not need a local Daytona SDK. If you already have the CLI, run `compute new daytona` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Daytona key.
+
+To call Daytona directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` perform a stop/start and do not preserve running processes or memory. Snapshots capture the rootfs without memory and keep the source. Restore with `snapshotId`; disk preservation is not process suspension.
