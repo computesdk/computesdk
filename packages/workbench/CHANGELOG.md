@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 33.0.51
+
+### Patch Changes
+
+- Updated dependencies [948e0ea]
+  - @computesdk/namespace@1.6.52
+
 ## 33.0.50
 
 ### Patch Changes
