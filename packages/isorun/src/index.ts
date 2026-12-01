@@ -386,8 +386,10 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
 
         readdir: async (sandbox: Sandbox, path: string, runCommand: FsRunCommand): Promise<FileEntry[]> => {
           // ls -la, not find -printf: BusyBox images (Alpine) lack -printf
-          const r = await runCommand(sandbox, `ls -la "${escapeShellArg(path)}"`)
-          if (r.exitCode !== 0) throw new Error(r.stderr || `Cannot read directory: ${path}`)
+          // ls succeeds on a plain file, so reject non-directories first; the trailing slash lists a symlinked directory's contents.
+          const q = `"${escapeShellArg(path)}"`
+          const r = await runCommand(sandbox, `test -d ${q} || { echo "Not a directory" >&2; exit 1; }; ls -la ${q}/`)
+          if (r.exitCode !== 0) throw new Error(`Cannot read directory ${path}: ${r.stderr.trim() || `exit code ${r.exitCode}`}`)
           const entries: FileEntry[] = []
           for (const line of r.stdout.split('\n')) {
             if (!line.trim() || line.startsWith('total ')) continue

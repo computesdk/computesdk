@@ -337,7 +337,8 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
           const result = await mustSucceed(
             run,
             sandbox,
-            `find ${shellPath(path)} -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\n'`,
+            // find lists nothing for a plain file, so reject non-directories first; the trailing slash follows a symlinked directory.
+            `test -d ${shellPath(path)} || { echo "Not a directory" >&2; exit 1; }; find ${shellPath(`${path}/`)} -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\n'`,
             `list ${path}`,
           );
           return result.stdout
