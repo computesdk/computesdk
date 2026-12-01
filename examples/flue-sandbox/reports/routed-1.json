@@ -1,0 +1,95 @@
+{
+  "startedAt": "2026-12-01T23:02:47.381Z",
+  "finishedAt": "2026-12-01T23:03:59.221Z",
+  "flue": "2",
+  "provider": "superserve",
+  "instanceId": "5c53b7d9-2a04-4c47-ab65-308748debfbb",
+  "longExecSeconds": 0,
+  "passed": true,
+  "checks": [
+    {
+      "name": "create through the router (no provider named)",
+      "ok": true,
+      "ms": 5689,
+      "detail": "superserve 5c53b7d9-2a04-4c47-ab65-308748debfbb"
+    },
+    {
+      "name": "cwd is the instance default, absolute",
+      "ok": true,
+      "ms": 0,
+      "detail": "/home/user"
+    },
+    {
+      "name": "exec, one request: stdout, stderr and exit code stay separate",
+      "ok": true,
+      "ms": 880,
+      "detail": ""
+    },
+    {
+      "name": "exec, background process (no timeout): stdout, stderr and exit code",
+      "ok": true,
+      "ms": 908,
+      "detail": ""
+    },
+    {
+      "name": "exec forwards cwd and env",
+      "ok": true,
+      "ms": 655,
+      "detail": ""
+    },
+    {
+      "name": "mkdir recursive, then text round trip on a path with spaces, quotes and a dash",
+      "ok": true,
+      "ms": 8041,
+      "detail": ""
+    },
+    {
+      "name": "binary round trip, 6 MB of random bytes (chunked both ways)",
+      "ok": true,
+      "ms": 19983,
+      "detail": "6291456 bytes"
+    },
+    {
+      "name": "chunked write through a symlink keeps the link and the target mode",
+      "ok": true,
+      "ms": 6089,
+      "detail": ""
+    },
+    {
+      "name": "stat: file, directory and symlink",
+      "ok": true,
+      "ms": 1265,
+      "detail": ""
+    },
+    {
+      "name": "readdir and exists",
+      "ok": true,
+      "ms": 1438,
+      "detail": ""
+    },
+    {
+      "name": "readFile of a missing path rejects with its own error",
+      "ok": true,
+      "ms": 1038,
+      "detail": "ENOENT: no such file or directory, open '/home/user/flue e2e/it's -dashed/missing'"
+    },
+    {
+      "name": "rm: force on a missing path, then recursive",
+      "ok": true,
+      "ms": 789,
+      "detail": ""
+    },
+    {
+      "name": "abort releases the caller and kills the background process",
+      "ok": true,
+      "ms": 10498,
+      "detail": "released in 1 ms"
+    },
+    {
+      "name": "instance destroyed under a running exec rejects with SandboxDiedError",
+      "ok": true,
+      "ms": 10624,
+      "detail": "detected 5621 ms after destroy"
+    }
+  ]
+}
