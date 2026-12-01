@@ -104,7 +104,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
   regions: {
     support: (config, options) => {
       const native = options as { domain?: unknown; apiUrl?: unknown } | undefined;
-      if (native?.apiUrl || (!config.domain && process.env.E2B_API_URL)) {
+      if (native?.apiUrl || (!config.domain && !native?.domain && process.env.E2B_API_URL)) {
         return { placement: 'per-account', regions: {}, reason: 'An E2B apiUrl override does not say which region it serves.' };
       }
       const domain = (typeof native?.domain === 'string' && native.domain) || config.domain || process.env.E2B_DOMAIN || 'e2b.app';
