@@ -1,7 +1,7 @@
 ---
 description: >-
-  givemeanode for ComputeSDK - very fast microVM sandboxes, from any
-  digest-pinned container image or from givemeanode's curated images, with
+  SFCompute (formerly GiveMeANode) for ComputeSDK - very fast microVM sandboxes,
+  from any digest-pinned container image or from SFCompute's curated images, with
   templates and snapshots for starting many at once.
 layout:
   width: default
@@ -23,10 +23,25 @@ layout:
     visible: true
 ---
 
-# givemeanode
+# SFCompute (formerly GiveMeANode)
 
-[givemeanode](https://givemeanode.com) provider for ComputeSDK. Very fast
-microVM sandboxes.
+[SFCompute](https://givemeanode.com) provider for ComputeSDK. Very fast
+microVM sandboxes. GiveMeANode is now SFCompute; the `@computesdk/givemeanode`
+package, the `givemeanode` export, the `GMN_*` variables and the `gman` CLI keep
+the original name, and the router accepts `givemeanode` as an alias for
+`sfcompute`.
+
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to SFCompute:
+
+```bash
+compute new sfcompute
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own SFCompute key.
+
+To call SFCompute directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 
@@ -38,10 +53,10 @@ Snapshot capabilities declare whole-rootfs and memory preservation with the sour
 npm install @computesdk/givemeanode
 ```
 
-Add your givemeanode credentials to a `.env` file:
+Add your SFCompute credentials to a `.env` file:
 
 ```bash
-GMN_TOKEN=your_givemeanode_service_token
+GMN_TOKEN=your_sfcompute_service_token
 # Optional. Defaults to us-west-2 - set this to the endpoint nearest your
 # workload.
 GMN_API_HOST=https://api.use1.givemeanode.com
@@ -88,12 +103,12 @@ await sandbox.destroy()
 
 ## Standard sizes
 
-`sizeClass` picks one of givemeanode's listed instance types
+`sizeClass` picks one of SFCompute's listed instance types
 ([Sizes](https://givemeanode.com/docs#sandbox-sizes)) through the native
 `size` field. Each class takes the smallest type that meets both its vCPU and
 RAM; `sandbox.sizing.resolved` reports the type's real shape.
 
-| `sizeClass` | givemeanode `size` | Resolved shape |
+| `sizeClass` | SFCompute `size` | Resolved shape |
 |---|---|---|
 | `sm` | `sandbox-sm` | 1 vCPU / 2 GiB |
 | `lg` | `sandbox-md` | 4 vCPU / 8 GiB |
@@ -117,7 +132,7 @@ console.log(sandbox.sizing.resolved) // { vcpus: 8, memoryMiB: 32768 }
   `vcpus`, `resources` or a memory field (`InstanceSizeError('conflict')`).
   A `ramGib` in the provider config is ignored for a sized create.
 - Your account's `sandbox_vcpus` limit starts at 4, so `xl` and `2xl` need a
-  limit raise from givemeanode.
+  limit raise from SFCompute.
 
 ## Container images
 
@@ -152,7 +167,7 @@ const b = await compute.instances.create({ templateId: template.id })
   shares the result, so starting N sandboxes from one image does not
   prepare it N times.
 
-givemeanode's curated images are also available by name: `sbx-base` (the
+SFCompute's curated images are also available by name: `sbx-base` (the
 default: python3, node 24, git, curl, a compiler), `sbx-min`, `sbx-task`.
 Anything containing `@sha256:` is treated as a container image; anything
 else as a curated name.
@@ -160,7 +175,7 @@ else as a curated name.
 ## The signed credential
 
 Authenticating a request costs a round trip that presenting a signed
-credential does not. givemeanode hands one back on the response to any
+credential does not. SFCompute hands one back on the response to any
 request made with your token, and this provider presents it automatically:
 nothing to configure, nothing new to store, and a fallback to the ordinary
 token on any failure.

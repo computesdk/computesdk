@@ -26,6 +26,20 @@ layout:
 
 [Promigence](https://www.promigence.ai) provider for ComputeSDK - production-grade sandboxes for AI agents, with filesystem and streaming output, and a spend cap on every sandbox.
 
+## Start with the router
+
+The fastest way to try Promigence is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create promigence
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Promigence. You do not need a local Promigence SDK. If you already have the CLI, run `compute new promigence` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Promigence key.
+
+To call Promigence directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` preserve memory. `snapshot.create()` now captures a running sandbox's rootfs and memory while keeping the source running, and reports ended background execs in `metadata.backgroundExecsKilled`. This exception matters even though `capabilities.memory` is `true`: do not assume every background exec survives capture. Restore with `snapshotId`.

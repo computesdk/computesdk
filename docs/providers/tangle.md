@@ -26,6 +26,18 @@ layout:
 
 [Tangle Sandbox](https://sandbox.tangle.tools) provider for ComputeSDK - isolated Linux sandboxes with command execution, filesystem access and port URLs, built on the `@tangle-network/sandbox` SDK.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Tangle:
+
+```bash
+compute new tangle
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Tangle key.
+
+To call Tangle directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 Requires Node.js 20.19 or newer.

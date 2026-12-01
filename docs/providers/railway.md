@@ -26,6 +26,18 @@ layout:
 
 Railway provider for ComputeSDK — run commands in [Railway Sandboxes](https://docs.railway.com/sandboxes), ephemeral compute environments backed by the Railway platform.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Railway:
+
+```bash
+compute new railway
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Railway key.
+
+To call Railway directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Snapshot capabilities declare rootfs-only capture (`memory: false`) with the source kept. Restore with `snapshotId`; running processes are not preserved.

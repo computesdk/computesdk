@@ -26,6 +26,20 @@ layout:
 
 [GravixLayer](https://gravixlayer.ai) provider for ComputeSDK — cloud runtimes with a native filesystem API, live command streaming, port publishing, templates, and snapshots.
 
+## Start with the router
+
+The fastest way to try GravixLayer is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create gravixlayer
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to GravixLayer. You do not need a local GravixLayer SDK. If you already have the CLI, run `compute new gravixlayer` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own GravixLayer key.
+
+To call GravixLayer directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` preserve memory and processes. Snapshot capabilities declare rootfs and memory preservation with the source kept. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).

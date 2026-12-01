@@ -31,6 +31,20 @@ tags:
 
 Runloop provider for ComputeSDK
 
+## Start with the router
+
+The fastest way to try Runloop is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create runloop
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Runloop. You do not need a local Runloop SDK. If you already have the CLI, run `compute new runloop` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Runloop key.
+
+To call Runloop directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash

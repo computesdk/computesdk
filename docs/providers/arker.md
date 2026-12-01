@@ -27,6 +27,20 @@ layout:
 Arker provider for ComputeSDK — sandboxed VMs with persistent per-VM filesystems.
 
 
+## Start with the router
+
+The fastest way to try Arker is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create arker
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Arker. You do not need a local Arker SDK. If you already have the CLI, run `compute new arker` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Arker key.
+
+To call Arker directly from your own code with your own credentials, use the adapter package below.
+
 ## Sizes and lifecycle
 
 `sizeClass` sizes each fork via `resources.vcpu` and `resources.memory_mib`. Unpinned creates support all six tiers by selecting the smallest fitting `ubuntu-coding` golden; pinned sources retain their own bounds, and snapshot restores and `image` creates have an `unknown` standard mapping, so `sizeClass` is refused with them. See [Sandbox sizes](../reference/sizes.md).
