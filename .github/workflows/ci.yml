@@ -6,8 +6,36 @@ on:
     types: [opened, synchronize, reopened]
 
 jobs:
+  changes:
+    runs-on: namespace-profile-default
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.plan.outputs.code }}
+      providers: ${{ steps.plan.outputs.providers }}
+      computesdk: ${{ steps.plan.outputs.computesdk }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        sparse-checkout: scripts
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Decide which jobs this PR needs
+      id: plan
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: node scripts/ci-changes.mjs | tee -a "$GITHUB_OUTPUT"
+
   test:
     runs-on: namespace-profile-default
+    needs: changes
+    # Docs-only PRs skip CI.
+    if: needs.changes.outputs.code == 'true'
     env:
       AWS_LAMBDA_ROLE_ARN: ${{ secrets.AWS_LAMBDA_ROLE_ARN }}
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -81,13 +109,13 @@ jobs:
 
   provider-integration-tests:
     runs-on: namespace-profile-default
-    needs: test  # Only run if basic tests pass
-    # Run on all pull requests (but skip for changeset releases)
-    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'changeset-release/')
+    needs: [changes, test]  # Only run if basic tests pass
+    # Only the providers whose package (or shared code) changed; skip for changeset releases.
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'changeset-release/') && needs.changes.outputs.providers != '[]'
 
     strategy:
       matrix:
-        provider: [e2b, vercel, daytona, modal, archil, blaxel]
+        provider: ${{ fromJSON(needs.changes.outputs.providers) }}
       fail-fast: false
     
     steps:
@@ -197,12 +225,12 @@ jobs:
 
   computesdk-integration-tests:
     runs-on: namespace-profile-default
-    needs: test
-    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'changeset-release/')
+    needs: [changes, test]
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'changeset-release/') && needs.changes.outputs.computesdk != '[]'
 
     strategy:
       matrix:
-        provider: [e2b, vercel, daytona, modal, archil, blaxel, platform]
+        provider: ${{ fromJSON(needs.changes.outputs.computesdk) }}
       fail-fast: false
 
     steps:
