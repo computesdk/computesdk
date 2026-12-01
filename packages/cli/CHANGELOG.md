@@ -1,5 +1,11 @@
 # @computesdk/cli
 
+## 2.7.0
+
+### Minor Changes
+
+- d34915b: `compute sandboxes create`, `run` and `route` take `--strategy <computesdk|cheapest|custom>` to order managed accounts for one create, and `--ignore <providers>` to never place on those providers.
+
 ## 2.6.24
 
 ### Patch Changes
