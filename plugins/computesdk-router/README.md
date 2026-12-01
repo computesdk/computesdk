@@ -1,7 +1,7 @@
 # ComputeSDK Router
 
 Give your AI agent a real place to run code. ComputeSDK Router connects your
-agent (Claude, ChatGPT, Cursor or another MCP client) to your
+agent (Claude, ChatGPT, Cursor, Devin or another MCP client) to your
 ComputeSDK organization so it can create cloud sandboxes, run commands and
 long-running processes, read and write files, and share a preview URL for a
 server it starts. Each sandbox is placed across sandbox providers (such as
