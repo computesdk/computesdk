@@ -1,5 +1,11 @@
 # @computesdk/daytona
 
+## 1.7.64
+
+### Patch Changes
+
+- 5aed93e: `create` reports a provisioning failure when Daytona has not started a new sandbox by the end of the create wait, instead of returning a sandbox whose commands fail with `404 unknown sandbox`. Anonymous creates attempt cleanup; named or keyed requests never delete a sandbox they may have reused.
+
 ## 1.7.63
 
 ### Patch Changes

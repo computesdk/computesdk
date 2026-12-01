@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 33.0.52
+
+### Patch Changes
+
+- Updated dependencies [5aed93e]
+  - @computesdk/daytona@1.7.64
+
 ## 33.0.51
 
 ### Patch Changes
