@@ -42,7 +42,7 @@ describe.skipIf(!apiKey)('ComputeSDK sandbox session (live)', () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 3_000);
     await expect(
-      session.run({ command: 'sleep 6; touch /tmp/after-abort', abortSignal: controller.signal }),
+      session.run({ command: 'sh -c "sh -c \'sleep 6; touch /tmp/after-abort\'"', abortSignal: controller.signal }),
     ).rejects.toThrow();
     const signalled = await session.run({ command: 'echo ok', abortSignal: new AbortController().signal });
     expect(signalled).toMatchObject({ exitCode: 0, stdout: 'ok\n' });

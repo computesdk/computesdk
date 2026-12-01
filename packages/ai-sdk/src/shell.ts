@@ -42,7 +42,7 @@ export function fromBase64(text: string): Uint8Array {
  * Runs `command` with the platform's buffered command API. Commands over the
  * platform's size limit are staged as a script in the sandbox and sourced.
  * With an `abortSignal`, the command's shell records its PID so an abort can
- * kill it and its children.
+ * kill it and all of its descendants.
  */
 export async function runShell(
   sandbox: InstanceInterface,
@@ -53,15 +53,24 @@ export async function runShell(
   signal?.throwIfAborted();
   const scratch = scratchPath();
   const pidFile = `${scratch}.pid`;
-  if (signal !== undefined) command = `echo $$ > ${quote(pidFile)}; ${command}`;
+  const cancelFile = `${scratch}.cancel`;
+  // The PID is written before the cancel check, and the abort marks cancel before reading the PID,
+  // so an abort either finds the PID or the command sees the mark and exits.
+  if (signal !== undefined) {
+    command = `echo $$ > ${quote(pidFile)}; [ -e ${quote(cancelFile)} ] && exit 130; ${command}`;
+  }
   let script: string | undefined;
   if (Buffer.byteLength(command) > COMMAND_LENGTH_LIMIT_BYTES) {
     script = `${scratch}.sh`;
     await sandbox.filesystem.writeFile(script, command);
     command = `. ${quote(script)}`;
+    signal?.throwIfAborted();
   }
   const onAbort = () => {
-    const kill = `p="$(cat ${quote(pidFile)} 2>/dev/null)" && [ -n "$p" ] && { pkill -KILL -P "$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; }; true`;
+    const kill =
+      `: > ${quote(cancelFile)}; ` +
+      `k() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1" 2>/dev/null); do k "$c"; done; kill -KILL "$1" 2>/dev/null; }; ` +
+      `p="$(cat ${quote(pidFile)} 2>/dev/null)" && [ -n "$p" ] && k "$p"; true`;
     void sandbox.runCommand(kill).catch(() => {});
   };
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -75,7 +84,7 @@ export async function runShell(
   } finally {
     signal?.removeEventListener('abort', onAbort);
     if (signal !== undefined || script !== undefined) {
-      await sandbox.runCommand(`rm -f -- ${quote(pidFile)} ${quote(`${scratch}.sh`)}`).catch(() => {});
+      await sandbox.runCommand(`rm -f -- ${quote(pidFile)} ${quote(cancelFile)} ${quote(`${scratch}.sh`)}`).catch(() => {});
     }
   }
 }
