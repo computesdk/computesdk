@@ -113,7 +113,7 @@ describe('compute sandboxes settings', () => {
     );
     expect(get).toHaveBeenCalledWith('/api/v1/sandboxes/routing');
     expect(get).toHaveBeenCalledWith('/api/v1/sandboxes/settings');
-    expect(out).toMatch(/Routing\s+ComputeSDK \(recommended\)/);
+    expect(out).toMatch(/Routing\s+Auto \(recommended\)/);
     expect(out).toContain('daytona → e2b');
     expect(out).toMatch(/BYOK\s+first/);
     expect(out).toContain('tensorlake → blaxel');
@@ -307,7 +307,7 @@ describe('compute actions settings', () => {
     );
     expect(get).toHaveBeenCalledWith('/api/v1/actions/routing');
     expect(get).toHaveBeenCalledWith('/api/v1/actions/settings');
-    expect(out).toContain('ComputeSDK (recommended)');
+    expect(out).toContain('Auto (recommended)');
     expect(out).toContain('warm pool');
     expect(out).toContain('snapshot pool');
   });
