@@ -235,6 +235,7 @@ async function createThroughAPI(
       input: {
         environmentId: requireEnvironmentId(client),
         ...(options?.snapshotId ? { template: { name: options.snapshotId } } : {}),
+        ...(options?.region === undefined ? {} : { region: options.region }),
         ...(resources === undefined ? {} : { resources }),
         ...(options?.envs ? { variables: options.envs } : {}),
         ...(options?.idleTimeoutMinutes !== undefined
@@ -391,6 +392,12 @@ async function withFilesRetry<T>(operation: () => Promise<T>): Promise<T> {
 
 export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
   name: 'railway',
+  regions: {
+    support: (_config, options) => options?.snapshotId
+      ? { placement: 'unknown', regions: {}, reason: 'Railway checkpoint restores run in their source region.' }
+      : { placement: 'selectable', regions: { 'us-west': ['us-west2'], 'us-east': ['us-east4-eqdc4a'] } },
+    nativeOptions: region => ({ region }),
+  },
   // `resources` takes arbitrary vCPU / decimal-GB values on fresh and checkpoint
   // creates alike, up to the plan maximum, so each size maps to its exact profile.
   sizes: (_config, profile, options) => {
@@ -412,7 +419,7 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
         const client = resolveClientOptions(config);
 
         try {
-          if (options?.snapshotId || options?.resources !== undefined) {
+          if (options?.snapshotId || options?.resources !== undefined || options?.region !== undefined) {
             const sandbox = await createThroughAPI(client, options);
             return { instance: sandbox, instanceId: sandbox.id };
           }

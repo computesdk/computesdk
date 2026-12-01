@@ -167,6 +167,12 @@ const DISK_FIELDS = ['diskMiB', 'diskMb'] as const
 
 export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
   name: 'uno',
+  regions: {
+    support: (_config, options) => options?.snapshotId
+      ? { placement: 'unknown', regions: {}, reason: 'An Uno clone from a snapshot does not accept a region.' }
+      : { placement: 'selectable', regions: { us: ['us'] } },
+    nativeOptions: region => ({ region }),
+  },
   // POST /api/v1/boxes takes vcpu / ram_mb / disk_gb as plain integers, so every
   // standard size is its exact profile. Plan quotas (one machine: Small 1 vCPU /
   // 1 GiB … Max 32 vCPU / 48 GiB; Enterprise: any) are the account's, not the API's.
@@ -208,7 +214,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
               ram_mb: pickRamMb(options, config.ramMb ?? 2048),
               disk_gb: pickDiskGb(options, config.diskGb ?? 10),
               name,
-              region: config.region ?? process.env.UNO_REGION ?? undefined,
+              region: (options?.region as string | undefined) ?? config.region ?? process.env.UNO_REGION,
               comment: marker,
             },
             options?.signal,

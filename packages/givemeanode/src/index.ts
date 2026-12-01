@@ -166,6 +166,14 @@ const provider = defineProvider<
   GivemeanodeSnapshot
 >({
   name: 'givemeanode',
+  regions: {
+    support: config => ({
+      placement: 'per-account',
+      regions: (config.baseUrl ?? process.env.GMN_API_HOST)?.replace(/\/+$/, '') === 'https://api.use1.givemeanode.com'
+        ? { 'us-east': ['use1'] }
+        : {},
+    }),
+  },
   sizes: (_config, profile, options) => {
     const native = options as (CreateInstanceOptions & { ramGib?: unknown; ram_gib?: unknown }) | undefined
     if (native?.ramGib !== undefined || native?.ram_gib !== undefined) {

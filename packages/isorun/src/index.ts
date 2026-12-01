@@ -119,6 +119,12 @@ export interface IsorunSnapshot {
 
 export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSnapshot>({
   name: 'isorun',
+  regions: {
+    support: config => {
+      const key = config.apiKey ?? process.env.ISORUN_API_KEY;
+      return { placement: 'per-account', regions: key?.startsWith('isorun_live_us_') ? { us: ['us'] } : {} };
+    },
+  },
   sizes: (_config, profile, options) => {
     if (options?.vcpus !== undefined || options?.memMiB !== undefined) {
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Isorun vcpus/memMiB')

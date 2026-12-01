@@ -1439,7 +1439,7 @@ function splitProcessRuntime<TConfig>(rawConfig: TConfig & ProcessRuntimeOptions
  */
 export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnapshot = any, TVolume extends Volume = Volume>(
   providerConfig: ProviderConfig<TInstance, TConfig, TTemplate, TSnapshot, TVolume>
-): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager } {
+): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager } {
   return (config: TConfig & ProcessRuntimeOptions) => {
     return new GeneratedProvider(config, providerConfig);
   };

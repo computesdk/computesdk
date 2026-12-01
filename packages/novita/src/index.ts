@@ -3,7 +3,7 @@ import type { BuildOptions, SandboxOpts, SnapshotInfo, TemplateClass, TemplateIn
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult, CreateTemplateOptions, Provider, ProviderTemplateManager,
-  RunCommandOptions, InstanceInfo, InstanceSizeClass, InstanceSizeManager,
+  RunCommandOptions, InstanceInfo, InstanceSizeClass, InstanceSizeManager, RegionManager,
 } from '@computesdk/provider';
 
 export type NovitaSandbox = Awaited<ReturnType<Novita['sandbox']['create']>>;
@@ -11,6 +11,8 @@ export type NovitaSandbox = Awaited<ReturnType<Novita['sandbox']['create']>>;
 export interface NovitaConfig {
   /** Falls back to NOVITA_API_KEY. */
   apiKey?: string;
+  /** Sandbox API domain, such as us-phx-1.sandbox.novita.ai. */
+  domain?: string;
   /** Default sandbox lifetime in milliseconds (default: 300000). */
   timeout?: number;
   /** Template to boot per standard `sizeClass`; defaults to {@link NOVITA_SIZE_TEMPLATES}. Only those sizes are honored. */
@@ -76,6 +78,7 @@ export interface NovitaTemplate extends Partial<TemplateInfo> {
 export interface NovitaProvider extends Provider<NovitaSandbox, NovitaTemplate, NovitaSnapshot> {
   template: ProviderTemplateManager<NovitaTemplate, NovitaCreateTemplateOptions>;
   readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
 }
 
 function client(config: NovitaConfig): Novita {
@@ -83,7 +86,7 @@ function client(config: NovitaConfig): Novita {
   if (!apiKey) {
     throw new Error("Missing Novita API key. Provide 'apiKey' in config or set NOVITA_API_KEY.");
   }
-  return new Novita({ apiKey });
+  return new Novita({ apiKey, domain: config.domain });
 }
 
 async function collectPages<T>(
@@ -149,6 +152,18 @@ function snapshotInfo(snapshot: SnapshotInfo): NovitaSnapshot {
 
 const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaTemplate, NovitaSnapshot>({
   name: 'novita',
+  regions: {
+    support: config => {
+      const domain = config.domain ?? process.env.NOVITA_DOMAIN ?? 'us-phx-1.sandbox.novita.ai';
+      if (domain === 'us-phx-1.sandbox.novita.ai') {
+        return { placement: 'per-account', regions: { 'us-west': ['us-phx-1'] } };
+      }
+      if (domain === 'sandbox.novita.ai') {
+        return { placement: 'per-account', regions: { 'us-east': ['us-va-1'] } };
+      }
+      return { placement: 'per-account', regions: {} };
+    },
+  },
   sizes: (config, profile, options) => {
     const conflict = (['cpuCount', 'memoryMB', 'build'] as const).find(key => (options as Record<string, unknown> | undefined)?.[key] !== undefined);
     if (conflict) throw new InstanceSizeError('conflict', `cannot combine sizeClass with native Novita ${conflict}`);
@@ -373,5 +388,5 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
 export function novita(config: NovitaConfig): NovitaProvider {
   const provider = createNovitaProvider(config);
   // This factory always registers the template manager above.
-  return { ...provider, template: provider.template! };
+  return { ...provider, regions: provider.regions, template: provider.template! };
 }
