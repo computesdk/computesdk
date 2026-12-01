@@ -2094,7 +2094,7 @@ const createMiosaProvider = defineProvider<
 >({
   name: "miosa",
   regions: {
-    support: (config, options) => (config.baseUrl && config.baseUrl.replace(/\/+$/, "") !== DEFAULT_BASE_URL) || options?.snapshotId
+    support: (config, options) => !usesDefaultAccountApi(config) || options?.snapshotId
       ? { placement: "unknown", regions: {}, reason: "This MIOSA deployment or snapshot has its own placement." }
       : { placement: "selectable", regions: { "us-west": ["us-west"], "us-east": ["us-east", "us-mia"] } },
     nativeOptions: region => ({ region }),
