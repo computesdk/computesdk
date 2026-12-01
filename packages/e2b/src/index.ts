@@ -159,7 +159,8 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
           const createOpts: Record<string, any> = {
-            ...connectionOptions(config), timeoutMs: timeout, envs, metadata, ...providerOptions,
+            ...connectionOptions({ ...config, domain: (providerOptions as { domain?: string }).domain ?? config.domain }),
+            timeoutMs: timeout, envs, metadata, ...providerOptions,
             // Unified mounts → e2b's [{name, path}] wire shape.
             ...(unifiedVolumes && {
               volumeMounts: unifiedVolumes.map((m: any) => ({
