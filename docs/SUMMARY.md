@@ -28,6 +28,15 @@
 * [Preview an application](guides/previews.md)
 * [Sandbox lifecycle](guides/lifecycle.md)
 
+## Agent guides
+
+* [Overview](guides/agents/README.md "Overview")
+* [Fix a failing test with Claude](guides/agents/claude-bug-fixer.md)
+* [Analyze data with the Vercel AI SDK](guides/agents/vercel-ai-sdk-data-analyst.md)
+* [Answer questions about a repo with the OpenAI Agents SDK](guides/agents/openai-agents-repo-qa.md)
+* [Run Claude Code headlessly](guides/agents/claude-code-headless.md)
+* [Build an app with a live preview](guides/agents/app-builder-live-preview.md)
+
 ## Agent frameworks
 
 * [LangChain Deep Agents](frameworks/deep-agents.md)
