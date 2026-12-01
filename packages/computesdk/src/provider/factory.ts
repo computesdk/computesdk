@@ -329,7 +329,13 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
    */
   startProcess?: (instance: TInstance, command: string, options: StartProcessOptions) => Promise<ProcessHandle>;
   getInfo: (instance: TInstance) => Promise<InstanceInfo>;
-  getUrl: (instance: TInstance, options: { port: number; protocol?: string; public?: boolean; label?: string }) => Promise<string>;
+  getUrl: (instance: TInstance, options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }) => Promise<string>;
+  /**
+   * Set when `getUrl` handles `newToken: true` (gives a token port a new
+   * token). Without it, `instance.getUrl({ newToken: true })` throws instead of
+   * returning a URL whose old token still works.
+   */
+  replacesUrlTokens?: boolean;
 
   /**
    * Optional runtime volume attach. Providers that support attaching a volume
@@ -1079,7 +1085,10 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     return await this.methods.getInfo(this.instance);
   }
 
-  async getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> {
+  async getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }): Promise<string> {
+    if (options.newToken && !this.methods.replacesUrlTokens) {
+      throw new Error(`Provider '${this.provider}' can't replace a port URL's token`);
+    }
     return await this.methods.getUrl(this.instance, options);
   }
 

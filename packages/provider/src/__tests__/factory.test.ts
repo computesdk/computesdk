@@ -170,6 +170,29 @@ describe('Factory', () => {
       )
     })
 
+    it('passes newToken only to a provider that replaces URL tokens', async () => {
+      const methods = (replacesUrlTokens?: boolean) => ({
+        create: vi.fn().mockResolvedValue({ sandbox: { id: 'test-789', status: 'running' }, sandboxId: 'test-789' }),
+        getById: vi.fn().mockResolvedValue(null),
+        list: vi.fn().mockResolvedValue([]),
+        destroy: vi.fn().mockResolvedValue(undefined),
+        runCommand: vi.fn(),
+        getInfo: vi.fn(),
+        getUrl: vi.fn().mockResolvedValue('https://test-789-3000.mock.dev/?token=new'),
+        ...(replacesUrlTokens ? { replacesUrlTokens } : {}),
+      })
+
+      const plain = methods()
+      const plainSandbox = await defineProvider({ name: 'mock', methods: { sandbox: plain } })({ apiKey: 'k' }).sandbox.create()
+      await expect(plainSandbox.getUrl({ port: 3000, newToken: true })).rejects.toThrow("can't replace a port URL's token")
+      expect(plain.getUrl).not.toHaveBeenCalled()
+
+      const tokens = methods(true)
+      const tokenSandbox = await defineProvider({ name: 'mock', methods: { sandbox: tokens } })({ apiKey: 'k' }).sandbox.create()
+      expect(await tokenSandbox.getUrl({ port: 3000, newToken: true })).toBe('https://test-789-3000.mock.dev/?token=new')
+      expect(tokens.getUrl).toHaveBeenCalledWith({ id: 'test-789', status: 'running' }, { port: 3000, newToken: true })
+    })
+
     it('should run command through daemon transport when callbacks are provided', async () => {
       const methods = {
         create: vi.fn().mockResolvedValue({

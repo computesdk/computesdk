@@ -118,6 +118,26 @@ describe('orble provider', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('replaces a token port\'s token with newToken', async () => {
+    const calls = mockFetch([{ body: box }, { body: { url: 'https://3000-k7f2.orble.dev', token: 'tok2' } }]);
+    const instance = await orble(config).instances.create({ size: 'm' } as any);
+    expect(await instance.getUrl({ port: 3000, newToken: true })).toBe('https://3000-k7f2.orble.dev/?orble_preview_token=tok2');
+    expect(calls[1]).toMatchObject({ url: 'https://orble.example/v1/boxes/k7f2/ports/3000/token', method: 'POST' });
+  });
+
+  it('fails newToken for a port that is not shared by token', async () => {
+    mockFetch([{ body: box }, { status: 404, body: { error: "port 3000 isn't shared by token" } }]);
+    const instance = await orble(config).instances.create({ size: 'm' } as any);
+    await expect(instance.getUrl({ port: 3000, newToken: true })).rejects.toThrow('has no token port 3000');
+  });
+
+  it('refuses newToken on a public port without calling Orble', async () => {
+    const calls = mockFetch([{ body: box }]);
+    const instance = await orble(config).instances.create({ size: 'm' } as any);
+    await expect(instance.getUrl({ port: 3000, public: true, newToken: true })).rejects.toThrow('no token');
+    expect(calls).toHaveLength(1);
+  });
+
   it('fails a token URL when Orble returns no token', async () => {
     mockFetch([{ body: box }, { body: { url: 'https://3000-k7f2.orble.dev' } }]);
     const instance = await orble(config).instances.create({ size: 'm' } as any);

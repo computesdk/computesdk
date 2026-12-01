@@ -326,16 +326,26 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
         };
       },
 
+      replacesUrlTokens: true,
+
       // Shares the port at its own https address: public with `public: true`, otherwise a token port whose URL
-      // carries the token, so it opens for whoever holds the URL.
-      getUrl: async (sandbox: OrbleSandbox, options: { port: number; protocol?: string; public?: boolean }): Promise<string> => {
+      // carries the token, so it opens for whoever holds the URL. `newToken: true` replaces an existing token port's
+      // token, so URLs handed out before stop working; it doesn't share a port that isn't shared by token yet.
+      getUrl: async (
+        sandbox: OrbleSandbox,
+        options: { port: number; protocol?: string; public?: boolean; newToken?: boolean },
+      ): Promise<string> => {
         const ws = options.protocol === 'ws' || options.protocol === 'wss';
         // Orble redeems a query token with a redirect, which a WebSocket handshake can't follow.
         if (ws && !options.public) throw new Error(`Orble token ports can't be opened as WebSocket URLs; pass public: true or open the https URL in a browser`);
-        const data = await request<{ url: string; token?: string }>(sandbox, 'PUT', boxPath(sandbox.id, `/ports/${options.port}`), {
-          access: options.public ? 'public' : 'token',
-        });
-        if (!data?.url) throw new Error(`Orble box ${sandbox.id} not found`);
+        if (options.newToken && options.public) throw new Error(`A public Orble port has no token to replace`);
+        const port = boxPath(sandbox.id, `/ports/${options.port}`);
+        const data = options.newToken
+          ? await request<{ url: string; token?: string }>(sandbox, 'POST', `${port}/token`, {})
+          : await request<{ url: string; token?: string }>(sandbox, 'PUT', port, { access: options.public ? 'public' : 'token' });
+        if (!data?.url) {
+          throw new Error(options.newToken ? `Orble box ${sandbox.id} has no token port ${options.port}` : `Orble box ${sandbox.id} not found`);
+        }
         let url = data.url;
         if (!options.public) {
           if (!data.token) throw new Error(`Orble returned no token for port ${options.port} of box ${sandbox.id}`);
