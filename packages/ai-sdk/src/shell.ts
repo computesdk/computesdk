@@ -39,7 +39,8 @@ export function fromBase64(text: string): Uint8Array {
 }
 
 /**
- * Runs `command` with the platform's buffered command API. Commands over the
+ * Runs `command` with the platform's buffered command API, or as a killable
+ * process when `abortSignal` is set. Commands over the
  * platform's size limit are staged as a script in the sandbox and sourced.
  */
 export async function runShell(
@@ -54,13 +55,31 @@ export async function runShell(
     await sandbox.filesystem.writeFile(script, command);
     command = `. ${quote(script)}`;
   }
+  const runOptions = {
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
+  };
   try {
-    const result = await sandbox.runCommand(command, {
-      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-      ...(options.env !== undefined ? { env: options.env } : {}),
-    });
-    options.abortSignal?.throwIfAborted();
-    return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+    const signal = options.abortSignal;
+    if (signal === undefined) {
+      const result = await sandbox.runCommand(command, runOptions);
+      return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+    }
+    // A buffered command cannot be cancelled, so abortable runs use a process the abort can kill.
+    const handle = await sandbox.startProcess(command, runOptions);
+    const onAbort = () => void handle.kill('SIGKILL').catch(() => {});
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      if (signal.aborted) onAbort();
+      const result = await handle.wait().catch((error: unknown) => {
+        signal.throwIfAborted();
+        throw error;
+      });
+      signal.throwIfAborted();
+      return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   } finally {
     if (script !== undefined) {
       await sandbox.runCommand(`rm -f -- ${quote(script)}`).catch(() => {});

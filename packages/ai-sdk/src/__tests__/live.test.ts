@@ -39,6 +39,18 @@ describe.skipIf(!apiKey)('ComputeSDK sandbox session (live)', () => {
     expect(capped.stdoutLength).toBe(10);
     expect(capped.stdout.length).toBeLessThanOrEqual(10);
 
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 3_000);
+    await expect(
+      session.run({ command: 'sleep 6; touch /tmp/after-abort', abortSignal: controller.signal }),
+    ).rejects.toThrow();
+    const signalled = await session.run({ command: 'echo ok', abortSignal: new AbortController().signal });
+    expect(signalled).toMatchObject({ exitCode: 0, stdout: 'ok\n' });
+    expect((await session.run({ command: 'sleep 6; test -e /tmp/after-abort' })).exitCode).toBe(1);
+
+    const restricted = session.restricted() as unknown as Record<string, unknown>;
+    expect(Object.values(restricted).some(v => typeof v === 'object' && v !== null && 'destroy' in v)).toBe(false);
+
     const big = 'x'.repeat(70 * 1024);
     expect((await session.run({ command: `printf '%s' '${big}' | wc -c` })).stdout.trim()).toBe(String(big.length));
 
