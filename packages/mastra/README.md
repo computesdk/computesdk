@@ -8,7 +8,7 @@ A [Mastra](https://mastra.ai) workspace sandbox backed by [ComputeSDK](https://c
 npm i @computesdk/mastra @mastra/core
 ```
 
-Set `COMPUTESDK_API_KEY`, or pass `apiKey`. Requires `@mastra/core` 1.80 or later.
+Set `COMPUTE_API_KEY`, or pass `apiKey`. Requires `@mastra/core` 1.80 or later.
 
 ## Usage
 

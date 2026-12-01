@@ -10,7 +10,7 @@ Sandbox sessions for the [AI SDK](https://ai-sdk.dev) harness, backed by [Comput
 npm i @computesdk/ai-sdk @ai-sdk/harness @ai-sdk/provider-utils
 ```
 
-Set `COMPUTESDK_API_KEY`, or pass `apiKey`. Requires Node 22+.
+Set `COMPUTE_API_KEY`, or pass `apiKey`. Requires Node 22+.
 
 ## Usage
 
