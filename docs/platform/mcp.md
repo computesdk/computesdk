@@ -91,7 +91,7 @@ Billing, top-ups and org membership are managed on the platform, not through ass
 
 ## Tools
 
-Assistants connected with OAuth see 75 tools. Each one is a **read** (looks things up and changes nothing), a **write** (changes something you can undo), or a **sensitive write**. A sensitive write spends money or compute, can't be undone, runs code, makes something public, or changes org-wide settings. Every tool also publishes `readOnlyHint` and `destructiveHint` annotations, and its full input schema, in `tools/list`.
+Assistants connected with OAuth see 76 tools. Each one is a **read** (looks things up and changes nothing), a **write** (changes something you can undo), or a **sensitive write**. A sensitive write spends money or compute, can't be undone, runs code, makes something public, or changes org-wide settings. Every tool also publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` annotations, and its full input schema, in `tools/list`. `openWorldHint` is false for tools that only read or change your ComputeSDK records, such as benchmark results, run logs and settings, and true for tools that reach a sandbox, a compute provider or GitHub.
 
 | Tool | Type | Permission | What it does |
 |---|---|---|---|
@@ -161,6 +161,7 @@ Assistants connected with OAuth see 75 tools. Each one is a **read** (looks thin
 | `benchmarks_list_org_runs` | Read | `benchmarks:read` | The org's run feed: the latest runs across every benchmark it can see, newest first, each with its benchmark, participants, submitter, status and progress. |
 | `benchmarks_list_run_days` | Read | `benchmarks:read` | How many feed runs each local day holds, newest first: the run feed's timeline. |
 | `benchmarks_list_runs_for_day` | Read | `benchmarks:read` | One page (150 runs) of a local day's feed runs, newest first. |
+| `benchmarks_list_exclusions` | Read | `benchmarks:read` | The org's participant exclusions: time windows where one participant's results don't count, for every benchmark the org owns or only the listed ones. |
 | `benchmarks_get_reliability_cards` | Read | `benchmarks:read` | A live card per reliability benchmark the org can see: trailing-24 h uptime, current status per participant, the check strip and the last check time, plus `mutedCount`. |
 | `benchmarks_get_activity` | Read | `benchmarks:read` | Runs per UTC day over the last `days` days, zero-filled: the org dashboard's activity chart. |
 | `benchmarks_get_matrix` | Read | `benchmarks:read` | A matrix index benchmark's newest dataset (the dashboard's results grid): the spec and the merged dataset of the newest non-archived run that uploaded one. |
