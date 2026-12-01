@@ -67,7 +67,7 @@ Settings changes, provider keys and repo controls also need you to be an org own
 **Sandboxes**
 
 - See what you can run on and what each size costs (`sandboxes_get_options`), and price one create (`get_quote`).
-- Create a sandbox (`create_sandbox`), on the router's choice or a provider you name, on your own keys or ComputeSDK's managed accounts. For one create or quote, `strategy` picks the router's order (`computesdk`, `cheapest` or your saved `custom` order), `only` limits it to some providers and `ignore` skips some.
+- Create a sandbox (`create_sandbox`), on the router's choice or a provider you name, on your own keys or ComputeSDK's managed accounts. For one create or quote, `strategy` picks the router's order (`auto`, `cheapest` or your saved `custom` order), `only` limits it to some providers and `ignore` skips some.
 - Run commands (`run_command`), start long-running processes (`start_process`, `process_status`, `wait_process`, `kill_process`, `write_process_stdin`), and work with files (`write_file`, `read_file`, `make_directory`, `remove_path`).
 - Get a public preview URL for a port a server listens on (`sandbox_url`).
 - List, inspect and destroy sandboxes (`list_sandboxes`, `get_sandbox`, `destroy_sandbox`), and see spend (`sandboxes_get_costs`).

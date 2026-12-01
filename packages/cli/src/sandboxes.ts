@@ -462,7 +462,7 @@ function addCreateFlags(c: Command): Command {
     .option('--provider <names>', 'place only on these providers, through your router (its BYOK mode and order), e.g. daytona or daytona,e2b')
     .option('--byok', 'use only your own keys for this create')
     .option('--managed', 'use only ComputeSDK managed accounts for this create')
-    .option('--strategy <strategy>', 'order managed accounts for this create: computesdk (recommended), cheapest, or custom (your saved order)')
+    .option('--strategy <strategy>', 'order managed accounts for this create: auto (recommended), cheapest, or custom (your saved order)')
     .option('--ignore <names>', 'never place on these providers for this create, e.g. e2b or e2b,modal')
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
@@ -560,13 +560,15 @@ function providerNames(value: string, flag = '--provider'): string[] {
   return names;
 }
 
-const STRATEGIES = ['computesdk', 'cheapest', 'custom'] as const;
+const STRATEGIES = ['auto', 'cheapest', 'custom'] as const;
+/** `auto`'s old name, still accepted. */
+const LEGACY_STRATEGY = 'computesdk';
 
 /** `--strategy` and `--ignore`: one-off router overrides, checked before any request. */
 function routerOverrides(opts: RegionOpts & { strategy?: string; ignore?: string; order?: string; byok?: boolean }): { strategy?: string; ignore?: string[] } {
   const out: { strategy?: string; ignore?: string[] } = {};
   if (opts.strategy !== undefined) {
-    if (!(STRATEGIES as readonly string[]).includes(opts.strategy)) {
+    if (opts.strategy !== LEGACY_STRATEGY && !(STRATEGIES as readonly string[]).includes(opts.strategy)) {
       throw new Error(`--strategy must be one of ${STRATEGIES.join(', ')}`);
     }
     out.strategy = opts.strategy;
@@ -677,7 +679,7 @@ export function listQuery(opts: ListOpts): Record<string, string | undefined> {
 interface SandboxOptionsWire {
   byokMode: 'off' | 'first' | 'fallback' | 'only';
   /** How managed rows are ordered, and the size that order is for (absent from older servers). */
-  strategy?: 'computesdk' | 'cheapest' | 'custom';
+  strategy?: 'auto' | 'computesdk' | 'cheapest' | 'custom';
   size?: string;
   options: Array<
     | { account: 'managed'; provider: string; sizes: { name: string; label: string; rate: { usd: number; per: string } | null }[] }
@@ -686,7 +688,8 @@ interface SandboxOptionsWire {
 }
 
 const STRATEGY_LINE: Record<NonNullable<SandboxOptionsWire['strategy']>, string> = {
-  computesdk: "ComputeSDK's recommended order",
+  auto: "ComputeSDK's order (Sandboxes: weekly composite score)",
+  computesdk: "ComputeSDK's order (Sandboxes: weekly composite score)",
   cheapest: 'cheapest first',
   custom: 'your own order',
 };
@@ -740,7 +743,7 @@ function printSandboxOptions(o: SandboxOptionsWire): void {
   console.log(`Router: ${BYOK_MODE_LINE[o.byokMode]} (BYOK ${o.byokMode}).`);
   if (o.strategy !== undefined && o.byokMode !== 'only') {
     const size = o.strategy === 'cheapest' && o.size !== undefined ? ` at ${o.size}` : '';
-    console.log(`Managed accounts: ${STRATEGY_LINE[o.strategy]}${size} — change with compute sandboxes settings set --routing <computesdk|cheapest|providers>.`);
+    console.log(`Managed accounts: ${STRATEGY_LINE[o.strategy]}${size} — change with compute sandboxes settings set --routing <auto|cheapest|providers>.`);
   }
   if (first !== null) console.log(pc.dim(`A plain \`compute new\` lands on ${first}. Pick one: compute new --${first} --size <size>`));
 }
@@ -973,7 +976,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--provider <names>', 'only these providers, through your router (e.g. daytona)')
       .option('--byok', 'only your own keys')
       .option('--managed', 'only ComputeSDK managed accounts')
-      .option('--strategy <strategy>', 'order managed accounts: computesdk (recommended), cheapest, or custom (your saved order)')
+      .option('--strategy <strategy>', 'order managed accounts: auto (recommended), cheapest, or custom (your saved order)')
       .option('--ignore <names>', 'never these providers (e.g. e2b)')
       .option('--cpus <n>', 'CPU cores (raw resources instead of --size)')
       .option('--memory-mb <n>', 'memory in MB')

@@ -68,7 +68,7 @@ const ACTIONS_SETTINGS = {
 };
 
 const ROUTING = {
-  strategy: 'computesdk',
+  strategy: 'auto',
   routing: 'default',
   size: 'medium',
   managed: ['daytona', 'e2b'],
@@ -203,7 +203,7 @@ describe('compute sandboxes settings set', () => {
     expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { byok: 'only' });
   });
 
-  it.each(['computesdk', 'cheapest'])('--routing %s picks a strategy', async (strategy) => {
+  it.each(['auto', 'computesdk', 'cheapest'])('--routing %s picks a strategy', async (strategy) => {
     await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--routing', strategy], { from: 'user' });
     expect(patch).toHaveBeenLastCalledWith('/api/v1/sandboxes/routing', { routing: strategy });
   });
