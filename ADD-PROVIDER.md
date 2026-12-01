@@ -19,6 +19,7 @@ these paths:
 | `docs/SUMMARY.md` | The one nav line linking your docs page (§7) |
 | `.changeset/<slug>.md` | Your changeset (§8) |
 | `README.md` (root) | Your row in the provider table and package list |
+| `skills/<provider>-sandbox/SKILL.md` | Generated agent skill for your adapter |
 
 **Do not touch** anything else -- in particular:
 
@@ -31,6 +32,9 @@ these paths:
   produces for your own package.
 
 A PR that changes core alongside a new provider will be asked to split into two.
+
+After writing the package README, run `node scripts/generate-sandbox-skills.mjs`
+and include your adapter's generated skill. See [the skills catalog](skills/README.md).
 
 ## 1. Scaffold the Package
 

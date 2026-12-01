@@ -17,7 +17,7 @@ column uses a verified ComputeSDK npm starter where one is published; otherwise,
 [install the CLI](../getting-started/installation.md#cli) and use `compute new`.
 All commands create remote sandboxes and can incur compute charges.
 
-<!-- Registry reviewed 2026-11-17: benchmarks-platform@67cf00fa,
+<!-- Registry reviewed 2026-12-01: GET /api/v1/providers and
      lib/providers/{sandbox-builders,registry-extra,endpoint-providers}.ts.
      npm starters verified against package repository metadata. -->
 
@@ -41,7 +41,7 @@ start setup and create a sandbox on that provider.
 | Freestyle | `freestyle` | `npm create freestyle` |
 | GravixLayer | `gravixlayer` | `npm create gravixlayer` |
 | Isorun | `isorun` | `npm create isorun` |
-| Luxor (Tenki) | `tenki` | `npm create tenki` |
+| Luxor (formerly Tenki) | `luxor` | `npm create tenki` |
 | Microsandbox | `microsandbox` | `npm create microsandbox` |
 | MIOSA | `miosa` | `npm create miosa` |
 | Modal | `modal` | `npm create modal` |
@@ -66,20 +66,27 @@ then run the command for your provider.
 | Provider | Router ID | Command |
 | --- | --- | --- |
 | AWS EC2 | `aws-ec2` | `compute new aws-ec2` |
+| Boat | `boat` | `compute new boat` |
+| Briq | `briq` | `compute new briq` |
 | ComputeSDK managed compute | `computesdk` | `compute new computesdk` |
 | CreateOS | `createos-sandbox` | `compute new createos-sandbox` |
-| GiveMeANode | `givemeanode` | `compute new givemeanode` |
 | Google Cloud Run | `cloud-run` | `compute new cloud-run` |
+| Groundbox | `groundbox` | `compute new groundbox` |
 | Leap0 | `leap0` | `compute new leap0` |
 | Lightning | `lightning` | `compute new lightning` |
+| Orble | `orble` | `compute new orble` |
 | Railway | `railway` | `compute new railway` |
 | Run.cloud | `run-cloud` | `compute new run-cloud` |
 | Sandbox0 | `sandbox0` | `compute new sandbox0` |
+| SFCompute (formerly GiveMeANode) | `sfcompute` | `compute new sfcompute` |
+| Styne | `styne` | `compute new styne` |
+| Tangle | `tangle` | `compute new tangle` |
 | Uno | `uno` | `compute new uno` |
 
 For CLI usage, every row also accepts `compute new <router-id>`. Leave out the
-ID with `compute new` to let ComputeSDK choose. Luxor retains the router ID
-`tenki`. The ComputeSDK-managed row represents ComputeSDK's own capacity.
+ID with `compute new` to let ComputeSDK choose. `tenki` and `givemeanode` are
+aliases for `luxor` and `sfcompute` respectively. The ComputeSDK-managed row
+represents ComputeSDK's own capacity.
 
 ## Start with a provider
 
@@ -101,11 +108,13 @@ ComputeSDK's Cloudflare starter is `npm create cloudflare-sandbox`.
 
 ```bash
 compute sandboxes options
+compute byok list
 compute sandboxes route --provider modal --size small
 ```
 
 `options` shows your available managed capacity, sizes and rates, and connected
-provider readiness. `route` previews placement without creating a sandbox.
+provider readiness. `byok list` also includes BYOK providers without a key.
+`route` previews placement without creating a sandbox.
 Being listed in the catalog or benchmarks does not guarantee capacity or grant
 access to a provider account. See [routing](../guides/routing.md).
 

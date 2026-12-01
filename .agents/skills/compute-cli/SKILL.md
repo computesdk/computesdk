@@ -1,6 +1,8 @@
 ---
 name: compute-cli
-description: Reference for the `compute` CLI published from this repo as @computesdk/cli — command groups (sandboxes, actions, market, providers, bench), one shared login, and how to test changes end-to-end. Full user-facing guides live in computesdk/sandbox-skills (`compute-sandboxes-cli`, `compute-actions-cli`); keep them in sync when the CLI surface changes.
+description: Reference for the `compute` CLI published from this repo as @computesdk/cli — command groups (sandboxes, actions, market, providers, bench), one shared login, and how to test changes end-to-end. Keep the user-facing guides (`compute-sandboxes-cli`, `compute-actions-cli`) in sync when the CLI surface changes.
+metadata:
+  internal: "true"
 ---
 
 # compute CLI (`@computesdk/cli`, bin: `compute`)
@@ -26,7 +28,7 @@ npm i -g @computesdk/cli                # or install once
 - `compute market <sub>` — sell side of the compute market (asks/bids/fills, provider credential, settlements). `sell --use-case actions|sandbox` (default `actions`) posts into one lane — the principal must be approved for it or the API returns `market_lane_not_approved` (403); sandbox listings take a platform size (`small`–`3xlarge`) as `--size`. `sell --price` needs a unit — `--price 0.12/hour` or `--price 0.12 --per hour` (same rule as `--max-price`). `book --use-case` filters the book to one lane (default: both); `listings` prints each listing's lane column. `status` shows the principal's approved lanes (`useCases`).
 - `compute bench <args>` — full bench CLI folded in (run/check/auth/org/benchmarks/runs/run-again/run-again-status/results/iterations/artifacts/logs/export); dispatched pre-commander to `@benchsdk/runner`'s `run()`.
 
-`--json` machine-readable output is available throughout the actions/sandboxes/market surface. Full command references: `compute-sandboxes-cli` and `compute-actions-cli` skills in https://github.com/computesdk/sandbox-skills.
+`--json` machine-readable output is available throughout the actions/sandboxes/market surface. See the `compute-sandboxes-cli` and `compute-actions-cli` skills under `skills/` for the full command references.
 
 ## Auth
 

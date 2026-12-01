@@ -13,6 +13,10 @@ The ComputeSDK Platform has a remote [Model Context Protocol](https://modelconte
 
 Nothing runs on your computer: every tool call goes to this server, and commands run inside cloud sandboxes.
 
+The standalone Sandbox Router skill is available with
+`npx skills add computesdk/computesdk --skill computesdk-router`.
+See the connection instructions below to enable the MCP tools.
+
 ## Connect
 
 ### Claude
