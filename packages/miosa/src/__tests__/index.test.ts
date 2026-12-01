@@ -131,6 +131,13 @@ describe("miosa provider", () => {
       expect(requestBody(fetchMock).snapshot_id).toBe("snap-123");
     });
 
+    it("should forward image option for OCI launches", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      const provider = miosa({ apiKey: API_KEY });
+      await provider.sandbox.create({ image: "ubuntu:24.04" });
+      expect(requestBody(fetchMock).image).toBe("ubuntu:24.04");
+    });
+
     it("should send runtime as runtime_profile", async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
       const provider = miosa({ apiKey: API_KEY, runtime: "firecracker" });
@@ -442,20 +449,23 @@ describe("miosa provider", () => {
       return provider.sandbox.create();
     }
 
-    it("readFile should GET /fs/read with encoded path", async () => {
+    it("readFile should stream GET /fs/download with encoded path", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(
-        jsonResponse({ path: "/a b.txt", content: "data" }),
+        new Response("data", {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
       );
 
       const content = await sandbox.filesystem.readFile("/a b.txt");
       expect(lastRequest(fetchMock).url).toBe(
-        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/read?path=${encodeURIComponent("/a b.txt")}`,
+        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/download?path=${encodeURIComponent("/a b.txt")}`,
       );
       expect(content).toBe("data");
     });
 
-    it("writeFile should POST /fs/write with path and content", async () => {
+    it("writeFile should POST /fs/write for small payloads (<=1 MiB)", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(jsonResponse({ success: true }, 201));
 
@@ -467,6 +477,20 @@ describe("miosa provider", () => {
         path: "/workspace/app.js",
         content: "console.log(1)",
       });
+    });
+
+    it("writeFile should stream multipart POST /fs/upload for large payloads (>1 MiB)", async () => {
+      const sandbox = await createSandbox();
+      fetchMock.mockResolvedValueOnce(jsonResponse({ success: true }, 201));
+
+      const bigPayload = "x".repeat(1024 * 1024 + 16);
+      await sandbox.filesystem.writeFile("/workspace/big.bin", bigPayload);
+      const req = lastRequest(fetchMock);
+      expect(req.url).toBe(
+        `${DEFAULT_BASE_URL}/sandboxes/${sandbox.sandboxId}/fs/upload`,
+      );
+      expect(req.init.method).toBe("POST");
+      expect(req.init.body).toBeInstanceOf(FormData);
     });
 
     it("mkdir should POST /fs/mkdir with recursive=true", async () => {
@@ -652,14 +676,22 @@ describe("miosa provider", () => {
       await expect(provider.snapshot!.create("sb-1")).rejects.toThrow(/failed: disk full/);
     });
 
-    it("should declare rootfs snapshots on the firecracker runtime", () => {
+    it("should declare native SOMA rootfs snapshots without a firecracker override", () => {
       const provider = miosa({ apiKey: API_KEY });
       expect(provider.snapshot?.capabilities).toEqual({
         scope: "rootfs",
         memory: true,
         destroysSource: false,
-        createOptions: { runtime: "firecracker" },
       });
+    });
+
+    it("delete should prefer account-wide DELETE /snapshots/:id", async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const provider = miosa({ apiKey: API_KEY });
+      await provider.snapshot!.delete("snap-99");
+      const req = lastRequest(fetchMock);
+      expect(req.url).toBe(`${DEFAULT_BASE_URL}/snapshots/snap-99`);
+      expect(req.init.method).toBe("DELETE");
     });
 
     it("list should require a sandboxId scope", async () => {

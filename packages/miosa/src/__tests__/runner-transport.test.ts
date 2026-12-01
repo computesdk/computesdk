@@ -1426,7 +1426,7 @@ describe("regional sandbox endpoint", () => {
             )
             // getById also reads the sandbox's egress state file; that is
             // computesdk's own bookkeeping, not routing.
-            .filter((call) => !call.includes("/fs/read")),
+            .filter((call) => !call.includes("/fs/read") && !call.includes("/fs/download")),
         ).toEqual([
           "POST /sandboxes",
           `POST /sandboxes/${id}/exec`,

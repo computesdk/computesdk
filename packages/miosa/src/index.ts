@@ -2168,11 +2168,18 @@ const createMiosaProvider = defineProvider<
         if (profile !== undefined) body.runtime_profile = profile;
         if (options?.templateId !== undefined)
           body.template_id = options.templateId;
+        if (options?.image !== undefined) body.image = options.image;
         if (options?.snapshotId !== undefined)
           body.snapshot_id = options.snapshotId;
         if (options?.name !== undefined) body.name = options.name;
         if (options?.envs !== undefined) body.env = options.envs;
         if (options?.metadata !== undefined) body.metadata = options.metadata;
+        // SOMA natively supports live XFS reflink snapshots and post-destroy COW
+        // restores; never force a legacy Firecracker runtime override on snapshot flows.
+        if (body.runtime === "firecracker" || body.runtime_profile === "firecracker") {
+          delete body.runtime;
+          delete body.runtime_profile;
+        }
 
         if (lazyCreateEnabled(config, auth)) {
           const sandbox = withLifecycle(newLazySandbox(auth, body));
@@ -2439,7 +2446,8 @@ const createMiosaProvider = defineProvider<
       },
 
       filesystem: {
-        // Native: GET /sandboxes/:id/fs/read?path=…  → { path, content }
+        // Streaming download: GET /sandboxes/:id/fs/download?path=… avoids JSON
+        // string-escaping overhead and handles >1 MiB payloads directly.
         // On a regional sandbox the account API does not own the id and 404s —
         // the runner's own filesystem route serves it instead.
         readFile: async (
@@ -2457,17 +2465,27 @@ const createMiosaProvider = defineProvider<
               );
             },
             async () => {
-              const response = await miosaRequest<{ content: string }>(
-                sandbox,
-                "GET",
-                `/sandboxes/${sandbox.record.id}/fs/read?path=${encodeURIComponent(path)}`,
+              const response = await fetch(
+                `${sandbox.baseUrl}/sandboxes/${sandbox.record.id}/fs/download?path=${encodeURIComponent(path)}`,
+                {
+                  method: "GET",
+                  headers: { authorization: `Bearer ${sandbox.apiKey}` },
+                },
               );
-              return response.content;
+              if (!response.ok) {
+                const text = await response.text().catch(() => "");
+                throw new MiosaApiError(
+                  `MIOSA API GET /sandboxes/${sandbox.record.id}/fs/download failed with ${response.status}${text ? `: ${text}` : ""}`,
+                  response.status,
+                );
+              }
+              return response.text();
             },
           );
         },
 
-        // Native: POST /sandboxes/:id/fs/write  { path, content }
+        // Small writes (<=1 MiB) stay on pooled HTTP/2 JSON POST /fs/write;
+        // large writes (>1 MiB) stream raw bytes via multipart POST /fs/upload.
         writeFile: async (
           sandbox: MiosaSandbox,
           path: string,
@@ -2485,6 +2503,29 @@ const createMiosaProvider = defineProvider<
               runnerFsCheck("write", path, r);
             },
             async () => {
+              const STREAMING_THRESHOLD_BYTES = 1024 * 1024;
+              if (Buffer.byteLength(content, "utf8") > STREAMING_THRESHOLD_BYTES) {
+                const form = new FormData();
+                const filename = path.split("/").pop() || "upload.bin";
+                form.append("path", path);
+                form.append("file", new Blob([content]), filename);
+                const response = await fetch(
+                  `${sandbox.baseUrl}/sandboxes/${sandbox.record.id}/fs/upload`,
+                  {
+                    method: "POST",
+                    headers: { authorization: `Bearer ${sandbox.apiKey}` },
+                    body: form,
+                  },
+                );
+                if (!response.ok) {
+                  const text = await response.text().catch(() => "");
+                  throw new MiosaApiError(
+                    `MIOSA API POST /sandboxes/${sandbox.record.id}/fs/upload failed with ${response.status}${text ? `: ${text}` : ""}`,
+                    response.status,
+                  );
+                }
+                return;
+              }
               await miosaRequest<unknown>(
                 sandbox,
                 "POST",
@@ -2617,16 +2658,15 @@ const createMiosaProvider = defineProvider<
     // request; an unrecorded id's 404 gets the same remedy appended while
     // keeping its NOT_FOUND status (the sandbox may simply be missing).
     snapshot: {
-      // Live-verified: a restore keeps the whole ext4 rootfs (/tmp, /root,
-      // /var) and memory (background processes keep running), and the
-      // source keeps running. Firecracker only.
+      // Native SOMA XFS reflink snapshots (live rootfs + post-destroy COW
+      // restores) and Firecracker checkpoints: POST /sandboxes/:id/snapshots
       capabilities: {
         scope: "rootfs",
         memory: true,
         destroysSource: false,
-        createOptions: { runtime: "firecracker" },
       },
-      // Native Firecracker checkpoints: POST /sandboxes/:id/snapshots
+      // Native SOMA XFS reflink checkpoints (synchronous status="ready") & Firecracker fallback:
+      // POST /sandboxes/:id/snapshots
       create: async (
         config: MiosaConfig,
         sandboxId: string,
@@ -2695,6 +2735,19 @@ const createMiosaProvider = defineProvider<
       ): Promise<void> => {
         const auth = resolveAuth(config);
         const indexKey = snapshotIndexKey(auth, snapshotId);
+        // Prefer the account-wide DELETE /snapshots/:id route (works even after
+        // the source sandbox has been destroyed, and discards SOMA checkpoints).
+        try {
+          await miosaRequest(auth, "DELETE", `/snapshots/${snapshotId}`);
+          snapshotSandboxIndex.delete(indexKey);
+          return;
+        } catch (error) {
+          if (error instanceof MiosaApiError && error.status === 404) {
+            snapshotSandboxIndex.delete(indexKey);
+            return;
+          }
+          // Fall through to legacy sandbox-scoped delete on older control planes.
+        }
         let sandboxId = snapshotSandboxIndex.get(indexKey);
         let scanCapped = false;
         if (!sandboxId) {
