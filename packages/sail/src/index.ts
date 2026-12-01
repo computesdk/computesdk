@@ -276,8 +276,8 @@ function lifetimeSeconds(timeout: number | undefined): number | undefined {
 /** Reject options that Sail cannot honor without changing their meaning. */
 function validateCreateOptions(options: CreateInstanceOptions | undefined): void {
   const supported = new Set([
-    'envs', 'image', 'memoryGib', 'name', 'provider', 'signal', 'size', 'snapshotId', 'timeout', 'vcpuCount',
-    'volumes',
+    'envs', 'image', 'memoryGib', 'name', 'provider', 'region', 'signal', 'size', 'snapshotId', 'timeout',
+    'vcpuCount', 'volumes',
   ]);
   const unsupported = Object.keys(options ?? {}).filter(
     (key) => options?.[key] !== undefined && !supported.has(key),
@@ -294,8 +294,9 @@ function validateCreateOptions(options: CreateInstanceOptions | undefined): void
   }
   if (options?.snapshotId !== undefined &&
       (options.image !== undefined || options.envs !== undefined || options.volumes !== undefined ||
-       options.size !== undefined || options.vcpuCount !== undefined || options.memoryGib !== undefined)) {
-    throw new Error('Sail restores the checkpoint environment and resources; image, envs, volumes, size, vcpuCount, and memoryGib cannot be combined with snapshotId.');
+       options.size !== undefined || options.vcpuCount !== undefined || options.memoryGib !== undefined ||
+       options.region !== undefined)) {
+    throw new Error('Sail restores the checkpoint environment, resources and region; image, envs, volumes, size, vcpuCount, memoryGib, and region cannot be combined with snapshotId.');
   }
   if (options?.volumes !== undefined) {
     if (!Array.isArray(options.volumes)) throw new Error('Sail volumes must be an array of volume mounts.');
