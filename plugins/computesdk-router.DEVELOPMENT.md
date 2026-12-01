@@ -31,7 +31,7 @@ client-side.
 - `skills/providers/` — BYOK provider keys, status and rates (no key values
   ever pass through chat).
 - `skills/benchmarks/` — read-only benchmark results and reliability.
-- SDK code-generation guidance is not part of this plugin: it described reading an API key from the environment, which the Claude directory holds as a credential read (MCP_FORWARDS_CREDENTIAL_ENV). It lives in the sandbox-skills repo instead.
+- Standalone SDK code-generation guidance lives in the root [skills catalog](../skills/README.md). Keep it outside the plugin package because the Claude directory treats examples that read API keys from the environment as credential reads (MCP_FORWARDS_CREDENTIAL_ENV).
 - `assets/` — `icon.png` (64px composer icon), `logo.png` and `logo-dark.png`
   (320px). Final art; no screenshots (the plugin ships no UI).
 

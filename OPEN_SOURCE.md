@@ -4,6 +4,10 @@ This guide covers applications that call provider APIs directly and contributors
 
 Direct adapter availability does not imply hosted platform availability.
 
+Install the direct SDK agent skill with
+`npx skills add computesdk/computesdk --skill computesdk`.
+Use `--list` to find skills for individual adapters.
+
 ## Features
 
 - 🧪 **Public benchmarks** - Compare sandbox providers and explore the workloads, results, and methodology ([ComputeSDK Benchmarks](https://www.computesdk.com/benchmarks))
@@ -36,7 +40,6 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **CodeSandbox** | `CSB_API_KEY` | Collaborative development |
 | **CreateOS** | `CREATEOS_SANDBOX_API_KEY`, `CREATEOS_SANDBOX_BASE_URL` | VM sandboxes with pause/resume/fork snapshots |
 | **Daytona** | `DAYTONA_API_KEY` | Development workspaces |
-| **Declaw** | `DECLAW_API_KEY` | Isolated cloud sandboxes |
 | **E2B** | `E2B_API_KEY` | Data science, Python/Node.js, interactive terminals |
 | **EC2 Firecrab** | `EC2_FIRECRAB_MICRO_NETWORK_ID` (+ `EC2_FIRECRAB_API_URL`, `EC2_FIRECRAB_TEMPLATE`, `EC2_FIRECRAB_SSH_PROXY_COMMAND`) | Self-hosted Firecracker microVMs on EC2 |
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |

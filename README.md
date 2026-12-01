@@ -37,6 +37,20 @@
 
 [Open the dashboard](https://platform.computesdk.com) · [Read the docs](https://docs.computesdk.com)
 
+## Install agent skills
+
+```bash
+npx skills add computesdk/computesdk --list
+npx skills add computesdk/computesdk --skill sandbox-router
+npx skills add computesdk/computesdk --skill computesdk
+```
+
+Start with `sandbox-router` for a hosted TypeScript integration or to use
+the Router through the CLI, REST or MCP. For a direct adapter integration,
+install `computesdk`. Provider skills such as `e2b-sandbox` show both
+workflows where supported.
+See [all skill installation options](skills/README.md).
+
 ## Start on a provider
 
 Create a sandbox on a specific provider through ComputeSDK:

@@ -41,6 +41,10 @@ jobs:
       with:
         node-version: '22'
         cache: 'pnpm'
+
+    - name: Check generated sandbox skills
+      if: steps.skip_check.outputs.skip != 'true'
+      run: node scripts/generate-sandbox-skills.mjs --check
     
     - name: Install dependencies
       if: steps.skip_check.outputs.skip != 'true'
