@@ -433,6 +433,12 @@ function toExecOptions(options?: RunCommandOptions) {
 
 export const sail = defineProvider<Sailbox, SailConfig>({
   name: PROVIDER,
+  regions: {
+    support: (_config, options) => options?.snapshotId
+      ? { placement: 'unknown', regions: {}, reason: 'A Sail checkpoint restore does not accept a region.' }
+      : { placement: 'selectable', regions: { 'us-west': ['us-west'], 'us-east': ['us-east'] } },
+    nativeOptions: region => ({ region }),
+  },
   sizes: (_config, profile, options) => {
     const field = ['vcpuCount', 'memoryGib', 'memoryLimitGib'].find((key) => options?.[key] !== undefined);
     if (field) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${field}`);
@@ -479,6 +485,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
           ? undefined
           : await volumeMounts(client, options.volumes);
         if (options?.signal?.aborted) throw abortError(options.signal);
+        const region = options?.region ?? config.region;
         const creation = Sailbox.create({
           app,
           name,
@@ -486,7 +493,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
           image: options?.image !== undefined
             ? Image.fromRegistry(options.image, { architecture: 'amd64' })
             : config.image ?? Image.devbox('amd64'),
-          ...(config.region === undefined ? {} : { region: config.region }),
+          ...(region === undefined ? {} : { region }),
           ...(options?.size === undefined ? {} : { size: options.size as SailboxSize }),
           ...(options?.vcpuCount === undefined ? {} : { vcpuCount: options.vcpuCount }),
           ...(options?.memoryGib === undefined ? {} : { memoryLimitGib: options.memoryGib }),

@@ -341,6 +341,19 @@ function toTemplate(info: TemplateInfo) {
 
 export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
   name: 'superserve',
+  regions: {
+    support: config => {
+      const key = config.apiKey || process.env.SUPERSERVE_API_KEY;
+      const endpoint = resolveBaseUrl(config)?.replace(/\/+$/, '');
+      if (endpoint && endpoint !== 'https://api.superserve.ai' && endpoint !== 'https://api-usw.superserve.ai') {
+        return { placement: 'per-account', regions: {} };
+      }
+      if (endpoint === 'https://api-usw.superserve.ai' || (!endpoint && key?.startsWith('ss_live_usw_'))) {
+        return { placement: 'per-account', regions: { 'us-west': ['usw'] } };
+      }
+      return { placement: 'per-account', regions: { 'us-east': ['use'] } };
+    },
+  },
   sizes: (config, profile, options) => {
     const opts = options as Record<string, unknown> | undefined;
     const nativeSize = NATIVE_SIZE_OPTIONS.find(key => opts?.[key] !== undefined);

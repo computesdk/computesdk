@@ -30,6 +30,7 @@ import * as fs from './filesystem.js';
 import { createSnapshot, deleteSnapshot, listSnapshots } from './snapshots.js';
 import {
   PROVIDER,
+  apiUrlForRegion,
   applyProtocol,
   endpointMatchesPort,
   endpointPublicUrl,
@@ -101,6 +102,14 @@ export const BUDDY_SIZE_PRESETS: Readonly<Partial<Record<InstanceSizeClass, Budd
 
 export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapshot>({
   name: PROVIDER,
+  regions: {
+    support: config => ({
+      placement: 'per-account',
+      regions: (config.apiUrl?.replace(/\/+$/, '') ?? apiUrlForRegion(config.region ?? 'US')) === apiUrlForRegion('US')
+        ? { us: ['US'] }
+        : {},
+    }),
+  },
 
   // The framework rejects `sizeClass` combined with `resources`, `cpu`, `cpus`,
   // `vcpus`, `memory`, `memoryMb`, `memoryMiB` or `memMiB` before this runs.

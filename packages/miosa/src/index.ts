@@ -2093,6 +2093,12 @@ const createMiosaProvider = defineProvider<
   MiosaSnapshotRecord
 >({
   name: "miosa",
+  regions: {
+    support: (config, options) => (config.baseUrl && config.baseUrl.replace(/\/+$/, "") !== DEFAULT_BASE_URL) || options?.snapshotId
+      ? { placement: "unknown", regions: {}, reason: "This MIOSA deployment or snapshot has its own placement." }
+      : { placement: "selectable", regions: { "us-west": ["us-west"], "us-east": ["us-east", "us-mia"] } },
+    nativeOptions: region => ({ region }),
+  },
   sizes: (_config, profile, options) => {
     const field = MIOSA_RESOURCE_FIELDS.find(
       (key) => (options as Record<string, unknown> | undefined)?.[key] !== undefined,
@@ -2119,7 +2125,10 @@ const createMiosaProvider = defineProvider<
   methods: {
     instances: {
       create: async (config: MiosaConfig, options?: CreateInstanceOptions) => {
-        const auth = resolveAuth(config);
+        // A VM region is a placement parameter on the account API. The
+        // runner endpoint selects transport and uses its own placement.
+        const region = options?.region;
+        const auth = resolveAuth(region === undefined ? config : { ...config, runnerMode: false });
         const timeoutMs =
           options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
 
@@ -2136,6 +2145,7 @@ const createMiosaProvider = defineProvider<
           persistent: false,
           timeout_sec: Math.ceil(timeoutMs / 1000),
         };
+        if (region !== undefined) body.region = region;
         // Map ComputeSDK's provider-agnostic resource hints (vcpus / memory
         // in MB) onto MIOSA's size contracts. MIOSA sizes are fixed shapes,
         // so pick the smallest size that satisfies both requested dimensions
