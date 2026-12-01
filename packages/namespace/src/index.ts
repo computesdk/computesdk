@@ -65,9 +65,15 @@ function instanceStatus(
   return undefined;
 }
 
+/**
+ * An instance Namespace has torn down. A box that failed during boot is left
+ * in `ERROR` with `destroyedAt` set rather than moving to `DESTROYED`, and
+ * DescribeInstance keeps answering for it.
+ */
 function isGoneInstance(
-  metadata: { status?: string | number } | undefined,
+  metadata: { status?: string | number; destroyedAt?: string } | undefined,
 ): boolean {
+  if (metadata?.destroyedAt) return true;
   return metadata?.status !== undefined && GONE_INSTANCE_STATUSES.has(metadata.status);
 }
 
