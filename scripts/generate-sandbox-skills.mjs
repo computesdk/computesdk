@@ -26,7 +26,7 @@ if (catalogRows.length === 0) throw new Error('No Router providers found in docs
 const routerNames = new Map(catalogRows.map(([, name, id]) => [id, name]));
 
 const expected = new Map();
-expected.set(join(skills, 'computesdk-router', 'references', 'providers.md'), [
+expected.set(join(skills, 'sandbox-router', 'references', 'providers.md'), [
   marker,
   '# Sandbox Router providers',
   '',
@@ -111,7 +111,7 @@ for (const entry of readdirSync(packages, { withFileTypes: true })) {
       '',
       `Use \`compute new ${routerId}\` to select ${routerName} with the organization's account mode.`,
       'Check `compute sandboxes options --json` for current offers and connected',
-      'keys. Use the `computesdk-router` skill for SDK, CLI, REST and MCP usage.',
+      'keys. Use the `sandbox-router` skill for SDK, CLI, REST and MCP usage.',
       '',
     );
     const path = join(skills, name, 'SKILL.md');

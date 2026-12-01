@@ -1,5 +1,5 @@
 ---
-name: computesdk-router
+name: sandbox-router
 description: Use the hosted ComputeSDK Sandbox Router through the TypeScript SDK, compute CLI, REST API or MCP. Discover sandbox providers, choose managed or bring-your-own-key capacity, preview placement and run commands in routed sandboxes.
 ---
 

@@ -32,4 +32,4 @@ Use the `computesdk` skill for the common direct SDK workflow.
 
 Use `compute new sfcompute` to select SFCompute (formerly GiveMeANode) with the organization's account mode.
 Check `compute sandboxes options --json` for current offers and connected
-keys. Use the `computesdk-router` skill for SDK, CLI, REST and MCP usage.
+keys. Use the `sandbox-router` skill for SDK, CLI, REST and MCP usage.

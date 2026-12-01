@@ -141,4 +141,4 @@ Most commands take `[id]` **optional**: resolution order is explicit `<id>` arg 
 - [CLI reference](https://github.com/computesdk/computesdk/blob/main/docs/platform/cli.md)
 - [Routing guide](https://github.com/computesdk/computesdk/blob/main/docs/guides/routing.md)
 - [REST API](https://github.com/computesdk/computesdk/blob/main/docs/platform/api-reference.md#sandboxes)
-- Use the `computesdk-router` skill for TypeScript SDK, REST and MCP workflows.
+- Use the `sandbox-router` skill for TypeScript SDK, REST and MCP workflows.

@@ -1,6 +1,6 @@
 ---
 name: computesdk
-description: Build sandbox applications in TypeScript with direct ComputeSDK provider adapters. Use for local sandboxes, provider credentials and SDK integrations that call a vendor directly. Use computesdk-router for org-managed placement.
+description: Build sandbox applications in TypeScript with direct ComputeSDK provider adapters. Use for local sandboxes, provider credentials and SDK integrations that call a vendor directly. Use sandbox-router for org-managed placement.
 ---
 
 # ComputeSDK direct sandbox SDK
@@ -56,5 +56,5 @@ placement across explicitly configured adapters inside your application.
 - Destroy the instance when finished. If create times out, inspect existing
   instances where supported before retrying, to avoid creating duplicates.
 
-Use the `computesdk-router` skill when ComputeSDK should handle routing,
+Use the `sandbox-router` skill when ComputeSDK should handle routing,
 organization credentials or managed compute.

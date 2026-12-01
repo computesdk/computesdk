@@ -37,4 +37,4 @@ Use the `computesdk` skill for the common direct SDK workflow.
 
 Use `compute new cloud-run` to select Google Cloud Run with the organization's account mode.
 Check `compute sandboxes options --json` for current offers and connected
-keys. Use the `computesdk-router` skill for SDK, CLI, REST and MCP usage.
+keys. Use the `sandbox-router` skill for SDK, CLI, REST and MCP usage.

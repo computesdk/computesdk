@@ -10,14 +10,14 @@ Install the skills that match your workflow.
 
 | Skill | Use it for |
 | --- | --- |
-| `computesdk-router` | Hosted sandboxes, provider discovery and account selection through the TypeScript SDK, CLI, REST or MCP |
+| `sandbox-router` | Hosted sandboxes, provider discovery and account selection through the TypeScript SDK, CLI, REST or MCP |
 | `computesdk` | TypeScript applications using direct vendor or local adapters |
 | `e2b-sandbox`, `docker-sandbox` and other provider skills | A specific adapter's setup and the Router command where supported |
 | `compute-sandboxes-cli` | CLI commands for hosted sandboxes, processes, files, previews and snapshots |
 | `compute-actions-cli` | CLI commands for hosted Actions CI |
 
 ```bash
-npx skills add computesdk/computesdk --skill computesdk-router
+npx skills add computesdk/computesdk --skill sandbox-router
 npx skills add computesdk/computesdk --skill computesdk --skill e2b-sandbox
 ```
 
