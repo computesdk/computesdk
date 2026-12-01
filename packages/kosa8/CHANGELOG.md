@@ -1,5 +1,13 @@
 # @computesdk/kosa8
 
+## 1.0.12
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 1.0.11
 
 ### Patch Changes

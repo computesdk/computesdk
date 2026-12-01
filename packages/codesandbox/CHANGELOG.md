@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.80
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 1.5.79
 
 ### Patch Changes

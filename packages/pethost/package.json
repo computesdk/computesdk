@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/pethost",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Pethost provider for ComputeSDK - Firecracker microVM sandboxes with native commands, files, port URLs, pause with memory kept and templates",
   "author": "Pethost <support@pethost.dev>",
   "license": "MIT",

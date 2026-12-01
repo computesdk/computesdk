@@ -1,5 +1,13 @@
 # @computesdk/microsandbox
 
+## 0.1.37
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
 ## 0.1.36
 
 ### Patch Changes

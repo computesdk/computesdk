@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/isorun",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "Isorun sandbox adapter for ComputeSDK. Run agent code in isolated Linux VMs.",
   "author": "Isorun <hello@isorun.ai>",
   "license": "MIT",
