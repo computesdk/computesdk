@@ -1,5 +1,11 @@
 # @computesdk/agent37
 
+## 0.1.17
+
+### Patch Changes
+
+- 5465092: `filesystem.readdir` now fails with "Not a directory" when the path is a file or missing, instead of returning the file's own `ls` line (Isorun) or an empty list (Agent37). It also lists a symlinked directory's contents rather than the link itself.
+
 ## 0.1.16
 
 ### Patch Changes

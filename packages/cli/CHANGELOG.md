@@ -1,5 +1,11 @@
 # @computesdk/cli
 
+## 2.7.3
+
+### Patch Changes
+
+- 76ebcb7: Managed routing strategy `computesdk` is now `auto` (`--routing auto`, `--strategy auto`); `computesdk` is still accepted, and both display as Auto.
+
 ## 2.7.2
 
 ### Patch Changes
