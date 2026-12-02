@@ -49,6 +49,18 @@
         "logoDark": "./assets/logo-dark.png",
         "screenshots": []
       }
+    },
+    "ai.capy": {
+      "displayName": "ComputeSDK",
+      "icon": "assets/icon.png",
+      "recipes": {
+        "computesdk": {
+          "auth": {
+            "registration": "discover"
+          },
+          "connection": "member"
+        }
+      }
     }
   }
 }
