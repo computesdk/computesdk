@@ -153,6 +153,67 @@ const exposesPort = (rule: PolicyEntry, port: number): boolean =>
 /** Single-quote a string for `sh -c`, escaping any embedded single quotes. */
 const singleQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/**
+ * Run `command` with a stdout that is not a terminal, as `runCommand` is on
+ * other providers. Arker gives a command its session's terminal as stdout, so
+ * tools that check (`[ -t 1 ]`, isatty) print colours and progress bars, and
+ * line formats change. The command runs in a subshell whose output goes to a
+ * temporary file the shell prints once the subshell ends, however it ends
+ * (`exit` and `set -e` included). With `keepState`, the subshell's working
+ * directory and exported environment (`unset` and `export -n` included) carry
+ * into the session's shell, as they would for a command run there directly.
+ *
+ * Programs are run through `command -p`, so a `PATH` a command exported, or an
+ * alias or function of the same name, cannot stop the next command. The text
+ * never holds a bare `exit` word: Arker runs a command that does in a subshell
+ * of its own, which would keep the state from reaching the session's shell.
+ */
+function withPlainStdout(command: string, keepState: boolean): string {
+  // Nothing touches a file unless mktemp made one: an empty name would turn
+  // the cleanup into dotfiles of the working directory.
+  const lines = [`if __csdk_f=$(command -p mktemp); then`];
+  if (keepState) {
+    lines.push(
+      `compgen -e > "$__csdk_f.before"`,
+      `(`,
+      `__csdk_save() { [ -n "\${__csdk_saved-}" ] && return; __csdk_saved=1; builtin pwd > "$__csdk_f.cwd"; compgen -e > "$__csdk_f.names"; compgen -v > "$__csdk_f.vars"; export -p > "$__csdk_f.env"; }`,
+      // The trap covers `exit` and `set -e`; the save after the command
+      // covers a command that sets an EXIT trap of its own. One saves.
+      `trap __csdk_save EXIT`,
+      command,
+      `__csdk_s=$?; __csdk_save; (exit "$__csdk_s")`,
+    );
+  } else {
+    lines.push(`(`, command);
+  }
+  lines.push(`) > "$__csdk_f"; __csdk_rc=$?`, `command -p cat "$__csdk_f"`);
+  if (keepState) {
+    lines.push(
+      `if [ -s "$__csdk_f.names" ]; then`,
+      `  read -r __csdk_cwd < "$__csdk_f.cwd"; builtin cd -- "$__csdk_cwd" 2>/dev/null; __csdk_cd=$?`,
+      `  declare -A __csdk_exported=() __csdk_set=()`,
+      `  mapfile -t __csdk_names < "$__csdk_f.names"; for __csdk_v in "\${__csdk_names[@]}"; do __csdk_exported[$__csdk_v]=1; done`,
+      `  mapfile -t __csdk_names < "$__csdk_f.vars"; for __csdk_v in "\${__csdk_names[@]}"; do __csdk_set[$__csdk_v]=1; done`,
+      `  mapfile -t __csdk_names < "$__csdk_f.before"`,
+      `  for __csdk_v in "\${__csdk_names[@]}"; do`,
+      `    [ -n "\${__csdk_exported[$__csdk_v]-}" ] && continue`,
+      `    if [ -n "\${__csdk_set[$__csdk_v]-}" ]; then export -n "$__csdk_v"; else unset "$__csdk_v"; fi`,
+      `  done`,
+      `  . "$__csdk_f.env" 2>/dev/null`,
+      // A directory the command removed stays where the shell was; the
+      // environment file set PWD to the removed one.
+      `  [ "$__csdk_cd" = 0 ] || builtin cd -P . 2>/dev/null`,
+      `fi`,
+    );
+  }
+  lines.push(
+    `command -p rm -f "$__csdk_f" "$__csdk_f.before" "$__csdk_f.cwd" "$__csdk_f.names" "$__csdk_f.vars" "$__csdk_f.env"`,
+    `else __csdk_rc=$?; fi`,
+    `eval "unset __csdk_f __csdk_cwd __csdk_cd __csdk_exported __csdk_set __csdk_names __csdk_v __csdk_rc; (exit $__csdk_rc)"`,
+  );
+  return lines.join('\n');
+}
+
 /** Leads the hold's command, so a restore can find the copy it inherits. */
 const KEEP_AWAKE_MARK = ': computesdk-keep-awake';
 const KEEP_AWAKE_COMMAND = `${KEEP_AWAKE_MARK}; while :; do sleep 3600 || exit; done`;
@@ -700,15 +761,13 @@ export const arker = defineProvider<VM, ArkerConfig>({
         // A command starts a paused VM, so the sandbox is no longer paused.
         pausedVms.delete(sandbox.id);
         const session = await takeSession(sandbox);
-        if (session) {
-          runOptions.session_id = session;
-          // Arker keeps a session's working directory and exported variables
-          // between runs. Commands in turn share the default session, so a
-          // `cd` carries into the next one; a command that ran alongside
-          // another runs in a subshell, so the session it borrowed starts the
-          // next concurrent command afresh instead of where this one left it.
-          if (!options?.background) fullCommand = `(\n${fullCommand}\n)`;
-        }
+        if (session) runOptions.session_id = session;
+        // Arker keeps a session's working directory and exported variables
+        // between runs. Commands in turn share the default session, so a `cd`
+        // carries into the next one; a command that ran alongside another
+        // leaves the session it borrowed as it found it, for the next
+        // concurrent command. A background command's output goes nowhere.
+        if (!options?.background) fullCommand = withPlainStdout(fullCommand, session === undefined);
 
         const run = sandbox.run(fullCommand, runOptions);
         // The run's `timeout` is a server-side kill bound, so an over-running command

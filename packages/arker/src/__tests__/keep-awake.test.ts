@@ -39,7 +39,7 @@ describe('Arker keep-awake (mock)', () => {
     expect((await sandbox.runCommand('nohup worker &')).exitCode).toBe(0);
     await sandbox.runCommand('echo again');
     await vi.waitFor(() => expect(holdCalls(vm)).toHaveLength(1));
-    expect(vm.run.mock.calls[0][0]).toBe('nohup worker &');
+    expect(vm.run.mock.calls[0][0]).toContain('\nnohup worker &\n');
     expect(holdCalls(vm)[0][1]).toEqual({ session_id: 'sess-awake', time_to_background: 0, idempotencyKey: expect.any(String), timeout: 300 });
     expect(vm.createSession).toHaveBeenCalledTimes(1);
     expect(vm.listRuns).not.toHaveBeenCalled();
