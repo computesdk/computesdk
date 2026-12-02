@@ -45,6 +45,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
 | **Groundbox** | `GROUNDBOX_API_KEY` | Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes |
+| **Heaven** | `HEAVEN_API_KEY`, `HEAVEN_POOL` | Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports, snapshots and pause with memory kept |
 | **HopX** | `HOPX_API_KEY` | Fast ephemeral sandboxes |
 | **Isorun** | `ISORUN_API_KEY` | Code execution with snapshot support |
 | **kosa8** | `KOSA8_API_KEY` | Sandboxes that each run in their own microVM with its own kernel, per-second billing, sleep and wake |
@@ -280,6 +281,7 @@ npm install @computesdk/freestyle        # Freestyle provider
 npm install @computesdk/givemeanode      # givemeanode provider
 npm install @computesdk/gravixlayer      # GravixLayer provider
 npm install @computesdk/groundbox        # Groundbox provider
+npm install @computesdk/heaven           # Heaven provider
 npm install @computesdk/hopx             # HopX provider
 npm install @computesdk/isorun           # Isorun provider
 npm install @computesdk/kosa8            # kosa8 microVM sandboxes
@@ -341,6 +343,7 @@ See individual provider READMEs for details:
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
 - **[@computesdk/groundbox](./packages/groundbox)** - Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes
+- **[@computesdk/heaven](./packages/heaven)** - Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports and pause with memory kept
 - **[@computesdk/hopx](./packages/hopx)** - Fast ephemeral sandboxes
 - **[@computesdk/isorun](./packages/isorun)** - Code execution with snapshot support
 - **[@computesdk/kosa8](./packages/kosa8)** - Sandboxes that each run in their own microVM with its own kernel, with sleep and wake
