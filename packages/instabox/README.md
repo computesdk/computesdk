@@ -47,8 +47,9 @@ await machine.destroy();
 - Commands with `cwd`, `env` and a timeout of up to 10 minutes; `background: true` starts a detached job with no time limit.
 - Streamed output (`onStdout` / `onStderr`).
 - Native file API: read, write, list, exists and remove. Relative paths start at `/data/home`.
-- `getUrl({ port })` publishes a public URL; `public: false` makes the port private and returns a URL with its
-  token. InstaBox shows a private port's token only once, so ask again with `newToken: true`.
+- `getUrl({ port })` publishes a public URL for a new port; a port that is already published keeps its access.
+  `public: true` makes it public, and `public: false` makes it private and returns a URL with its token.
+  InstaBox shows a private port's token only once, so ask again with `newToken: true`.
 - `pause()` keeps memory and running programs; `resume()` brings them back.
 - Snapshots save the system disk and `/data` (not memory). Start new machines from one with `snapshotId`.
 

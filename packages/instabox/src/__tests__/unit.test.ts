@@ -99,6 +99,14 @@ describe('instances', () => {
     expect(infoStatus('error')).toBe('error');
   });
 
+  it('lists machines, skipping ones deleted meanwhile and throwing other errors', async () => {
+    Sandbox.list.mockResolvedValue([{ sandboxId: 'm_abc', state: 'running' }, { sandboxId: 'm_gone', state: 'running' }]);
+    Sandbox.connect.mockResolvedValueOnce(sandbox).mockRejectedValueOnce(new sdk.InstaboxError('not_found'));
+    expect((await provider.instances.list()).map((s) => s.instanceId)).toEqual(['m_abc']);
+    Sandbox.connect.mockRejectedValueOnce(new sdk.InstaboxError('rate_limited')).mockResolvedValueOnce(sandbox);
+    await expect(provider.instances.list()).rejects.toThrow('rate_limited');
+  });
+
   it('destroys through Sandbox.kill', async () => {
     await provider.instances.destroy('m_abc');
     expect(Sandbox.kill).toHaveBeenCalledWith('m_abc', conn);
@@ -123,18 +131,27 @@ describe('commands', () => {
 });
 
 describe('ports', () => {
-  it('publishes public ports by default', async () => {
-    sandbox.ports.publish.mockResolvedValue({ url: 'https://3000-m_abc.instabox.app' });
+  it("keeps a port's access unless public is given", async () => {
+    sandbox.ports.publish.mockResolvedValue({ url: 'https://3000-m_abc.instabox.app', access: 'public' });
     const instance = (await provider.instances.create())!;
     expect(await instance.getUrl({ port: 3000, protocol: 'wss' })).toBe('wss://3000-m_abc.instabox.app');
-    expect(sandbox.ports.publish).toHaveBeenCalledWith(3000, { access: 'public' });
+    expect(sandbox.ports.publish).toHaveBeenLastCalledWith(3000, {});
+    await instance.getUrl({ port: 3000, public: true });
+    expect(sandbox.ports.publish).toHaveBeenLastCalledWith(3000, { access: 'public' });
+  });
+
+  it('does not make an existing private port public', async () => {
+    sandbox.ports.publish.mockResolvedValue({ url: 'https://u', access: 'private' });
+    const instance = (await provider.instances.create())!;
+    await expect(instance.getUrl({ port: 8080 })).rejects.toThrow(/newToken/);
+    expect(sandbox.ports.publish).toHaveBeenCalledWith(8080, {});
   });
 
   it('returns the token URL of a private port and asks for newToken once it is gone', async () => {
     const instance = (await provider.instances.create())!;
-    sandbox.ports.publish.mockResolvedValueOnce({ url: 'https://u', tokenUrl: 'https://u?t=1' });
+    sandbox.ports.publish.mockResolvedValueOnce({ url: 'https://u', access: 'private', tokenUrl: 'https://u?t=1' });
     expect(await instance.getUrl({ port: 8080, public: false })).toBe('https://u?t=1');
-    sandbox.ports.publish.mockResolvedValueOnce({ url: 'https://u' });
+    sandbox.ports.publish.mockResolvedValueOnce({ url: 'https://u', access: 'private' });
     await expect(instance.getUrl({ port: 8080, public: false })).rejects.toThrow(/newToken/);
   });
 });
@@ -159,5 +176,8 @@ describe('snapshots', () => {
     Sandbox.getSnapshot.mockResolvedValueOnce(snap).mockResolvedValueOnce({ ...snap, status: 'ready' });
     await provider.snapshot!.waitUntilReady!('sn_1', { timeoutMs: 10_000 });
     expect(Sandbox.getSnapshot).toHaveBeenCalledTimes(2);
+
+    Sandbox.getSnapshot.mockResolvedValueOnce({ ...snap, status: 'failed' });
+    await expect(provider.snapshot!.waitUntilReady!('sn_1')).rejects.toThrow(/failed/);
   });
 });

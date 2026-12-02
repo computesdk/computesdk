@@ -176,7 +176,15 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       list: async (config: InstaboxConfig) => {
         const rows = await Sandbox.list(connection(config));
         const live = rows.filter((row) => row.state !== 'deleting' && row.state !== 'deleted');
-        const sandboxes = await Promise.all(live.map((row) => connect(config, row.sandboxId).catch(() => null)));
+        // A machine deleted between the list and the connect is skipped; any other error is thrown.
+        const sandboxes = await Promise.all(
+          live.map((row) =>
+            connect(config, row.sandboxId).catch((error) => {
+              if (isNotFound(error)) return null;
+              throw error;
+            }),
+          ),
+        );
         return sandboxes.filter((s): s is Sandbox => s !== null).map((s) => ({ instance: s, instanceId: s.sandboxId }));
       },
 
@@ -210,18 +218,22 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
 
       replacesUrlTokens: true,
 
-      // Publishes the port at `https://<port>-<id>.<domain>`: public by default, as InstaBox does, or private with
-      // `public: false`, whose URL carries the port's token. InstaBox returns a private port's token only when it is
-      // created or rotated, so a port that is already private needs `newToken: true` to get a URL again.
+      // Publishes the port at `https://<port>-<id>.<domain>`. `public: true` makes it public; `public: false` makes it
+      // private, with the port's token in the URL. Without `public`, a new port is public and an existing one keeps
+      // its access, as InstaBox does. InstaBox returns a private port's token only when it is created or rotated, so a
+      // port that is already private needs `newToken: true` to get a URL again.
       getUrl: async (
         sandbox: Sandbox,
         options: { port: number; protocol?: string; public?: boolean; newToken?: boolean },
       ): Promise<string> => {
         if (options.newToken && options.public) throw new Error('A public InstaBox port has no token to replace');
-        const access = options.public === false || options.newToken ? 'private' : 'public';
-        const port = await sandbox.ports.publish(options.port, { access, ...(options.newToken && { rotateToken: true }) });
+        const access = options.public === true ? 'public' : options.public === false || options.newToken ? 'private' : undefined;
+        const port = await sandbox.ports.publish(options.port, {
+          ...(access && { access }),
+          ...(options.newToken && { rotateToken: true }),
+        });
         let url = port.url;
-        if (access === 'private') {
+        if (port.access === 'private') {
           if (!port.tokenUrl) {
             throw new Error(
               `InstaBox port ${options.port} of ${sandbox.sandboxId} is already private and its token is only returned once; ` +
@@ -287,7 +299,9 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
         const deadline = Date.now() + (options?.timeoutMs ?? SNAPSHOT_READY_TIMEOUT_MS);
         for (let delay = 500; ; delay = Math.min(delay * 1.5, 5000)) {
           const snapshot = await Sandbox.getSnapshot(snapshotId, connection(config));
-          if (snapshot.status !== 'pending') return;
+          const status = snapshot.status ?? 'ready';
+          if (status === 'ready') return;
+          if (status !== 'pending') throw new Error(`InstaBox snapshot ${snapshotId} is ${status}, not ready`);
           if (Date.now() + delay > deadline) throw new Error(`InstaBox snapshot ${snapshotId} is not ready yet`);
           await new Promise((resolve) => setTimeout(resolve, delay));
         }

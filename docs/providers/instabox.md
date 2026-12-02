@@ -69,9 +69,9 @@ with no time limit. Streaming uses InstaBox's live output.
 
 The filesystem uses InstaBox's file API. Relative paths start at `/data/home`.
 
-`getUrl({ port })` publishes a public `https` URL. With `public: false` the port is private and the URL
-carries its token; InstaBox shows the token only once, so a second call needs `newToken: true`, which
-replaces the old token.
+`getUrl({ port })` publishes a new port as a public `https` URL; a port that is already published keeps its
+access. `public: true` makes it public. With `public: false` the port is private and the URL carries its token;
+InstaBox shows the token only once, so a second call needs `newToken: true`, which replaces the old token.
 
 ## Snapshots, pause and templates
 
