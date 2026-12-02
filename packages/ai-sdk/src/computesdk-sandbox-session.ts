@@ -206,6 +206,9 @@ class OutputStream {
     start: controller => {
       this.controller = controller;
     },
+    cancel: () => {
+      this.closed = true;
+    },
   });
 
   push(chunk: string): void {
@@ -244,7 +247,14 @@ function createSandboxProcess(
     await handle.kill();
   };
   if (abortSignal) {
-    abortSignal.addEventListener('abort', () => void kill().catch(() => {}), { once: true });
+    const onAbort = () => void kill().catch(() => {});
+    if (abortSignal.aborted) onAbort();
+    else {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+      void wait()
+        .finally(() => abortSignal.removeEventListener('abort', onAbort))
+        .catch(() => {});
+    }
   }
   const process: SandboxProcess = {
     ...(handle.pid != null ? { pid: handle.pid } : {}),

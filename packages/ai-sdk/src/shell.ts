@@ -18,18 +18,6 @@ export function scratchPath(): string {
   return `/tmp/.computesdk-${crypto.randomUUID()}`;
 }
 
-export function exportEnv(env: Record<string, string> | undefined): string {
-  if (!env) return '';
-  return Object.entries(env)
-    .map(([key, value]) => {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-        throw new Error(`Invalid environment variable name: ${key}`);
-      }
-      return `export ${key}=${quote(value)}; `;
-    })
-    .join('');
-}
-
 export function toBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 }
@@ -57,7 +45,9 @@ export async function runShell(
   // The PID is written before the cancel check, and the abort marks cancel before reading the PID,
   // so an abort either finds the PID or the command sees the mark and exits.
   if (signal !== undefined) {
-    command = `echo $$ > ${quote(pidFile)}; [ -e ${quote(cancelFile)} ] && exit 130; ${command}`;
+    command =
+      `echo $$ > ${quote(pidFile)}; trap 'rm -f -- ${quote(pidFile)}' EXIT; ` +
+      `[ -e ${quote(cancelFile)} ] && exit 130; ${command}`;
   }
   let script: string | undefined;
   if (Buffer.byteLength(command) > COMMAND_LENGTH_LIMIT_BYTES) {
@@ -69,7 +59,7 @@ export async function runShell(
   const onAbort = () => {
     const kill =
       `: > ${quote(cancelFile)}; ` +
-      `k() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1" 2>/dev/null); do k "$c"; done; kill -KILL "$1" 2>/dev/null; }; ` +
+      `k() { kill -STOP "$1" 2>/dev/null; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || pgrep -P "$1" 2>/dev/null); do k "$c"; done; kill -KILL "$1" 2>/dev/null; }; ` +
       `p="$(cat ${quote(pidFile)} 2>/dev/null)" && [ -n "$p" ] && k "$p"; true`;
     void sandbox.runCommand(kill).catch(() => {});
   };
@@ -83,7 +73,8 @@ export async function runShell(
     return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
   } finally {
     signal?.removeEventListener('abort', onAbort);
-    if (signal !== undefined || script !== undefined) {
+    // The shell removes its own PID file on exit; only a staged script or a killed shell leaves files behind.
+    if (script !== undefined || signal?.aborted) {
       await sandbox.runCommand(`rm -f -- ${quote(pidFile)} ${quote(cancelFile)} ${quote(`${scratch}.sh`)}`).catch(() => {});
     }
   }

@@ -100,6 +100,15 @@ describe.skipIf(!apiKey)('ComputeSDK sandbox session (live)', () => {
     ]);
     expect({ stdout, stderr, exit }).toEqual({ stdout: 'out\n', stderr: 'err\n', exit: { exitCode: 3 } });
 
+    const chatty = await session.spawn({ command: 'for i in 1 2 3; do echo $i; sleep 1; done; exit 5' });
+    await chatty.stdout.cancel();
+    expect((await chatty.wait()).exitCode).toBe(5);
+
+    const spawnAbort = new AbortController();
+    const starting = session.spawn({ command: 'sleep 600', abortSignal: spawnAbort.signal });
+    spawnAbort.abort();
+    expect((await (await starting).wait()).exitCode).not.toBe(0);
+
     const sleeper = await session.spawn({ command: 'sleep 600' });
     await sleeper.kill();
     expect((await sleeper.wait()).exitCode).not.toBe(0);

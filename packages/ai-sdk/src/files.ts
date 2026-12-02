@@ -84,14 +84,16 @@ export async function writeBytes(
     `[ -e "$t" ] && chmod --reference="$t" "$tmp" 2>/dev/null; ` +
     `mv -f -- "$tmp" "$t" || { rm -f -- "$tmp"; exit ${DENIED_EXIT}; }`;
 
+  // The install command runs without the signal: killing it mid-write would leave the temp file behind.
   let result;
   if (encoded.length + 2048 <= COMMAND_LENGTH_LIMIT_BYTES) {
+    abortSignal?.throwIfAborted();
     result = await runShell(
       sandbox,
       install +
         `printf '%s' '${encoded}' | base64 -d > "$tmp" || { rm -f -- "$tmp"; exit ${DENIED_EXIT}; }; ` +
         finish,
-      { abortSignal },
+      {},
     );
   } else {
     const scratch = scratchPath();
@@ -103,12 +105,13 @@ export async function writeBytes(
           encoded.slice(start, start + BASE64_CHUNK_CHARS),
         );
       }
+      abortSignal?.throwIfAborted();
       result = await runShell(
         sandbox,
         install +
           `cat -- ${quote(scratch)}.part.* | base64 -d > "$tmp" || { rm -f -- "$tmp"; exit ${DENIED_EXIT}; }; ` +
           finish,
-        { abortSignal },
+        {},
       );
     } finally {
       await sandbox.runCommand(`rm -f -- ${quote(scratch)}.part.*`).catch(() => {});

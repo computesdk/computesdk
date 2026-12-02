@@ -43,6 +43,13 @@ class ComputeSDKProcessHandle extends ProcessHandle {
     else this.emitStderr(chunk);
   }
 
+  /** Records an exit seen by the process watcher, so `list()` is right without a `wait()`. */
+  markExited(exitCode: number | null): void {
+    if (this._exitCode !== undefined) return;
+    this._exitCode = this.killed ? KILLED_EXIT_CODE : (exitCode ?? KILLED_EXIT_CODE);
+    clearTimeout(this.timer);
+  }
+
   get exitCode(): number | undefined {
     return this._exitCode;
   }
@@ -117,6 +124,7 @@ export class ComputeSDKProcessManager extends SandboxProcessManager<ComputeSDKSa
       stdin: options.stdinMode !== 'ignore',
       onStdout: chunk => handle.deliver('stdout', chunk),
       onStderr: chunk => handle.deliver('stderr', chunk),
+      onExit: ({ exitCode }) => handle.markExited(exitCode),
     });
     handle.attach(native, options.timeout ?? this.sandbox.defaultTimeout);
     this._tracked.set(pid, handle);

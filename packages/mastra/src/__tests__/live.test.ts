@@ -40,6 +40,15 @@ describe.skipIf(!apiKey)('ComputeSDKSandbox (live)', () => {
     await cat.closeStdin!();
     expect((await cat.wait()).stdout).toBe('piped\n');
 
+    const quick = await sandbox.processes.spawn('exit 3');
+    const deadline = Date.now() + 30_000;
+    let info = (await sandbox.processes.list()).find(p => p.pid === quick.pid);
+    while (info?.running && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      info = (await sandbox.processes.list()).find(p => p.pid === quick.pid);
+    }
+    expect(info).toMatchObject({ running: false, exitCode: 3 });
+
     const id = sandbox.sandboxId!;
     await sandbox._stop();
     const attached = new ComputeSDKSandbox({ apiKey, sandboxId: id });
