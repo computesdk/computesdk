@@ -26,7 +26,7 @@ from deepagents import create_deep_agent
 from computesdk.deepagents import ComputeSDKSandbox
 
 with ComputeSDKSandbox.create(provider="e2b", timeout=900) as backend:
-    agent = create_deep_agent(model="anthropic:claude-sonnet-4-5", backend=backend)
+    agent = create_deep_agent(model="anthropic:claude-sonnet-5-5", backend=backend)
     result = agent.invoke(
         {"messages": [{"role": "user", "content": "Write and run a script that prints the kernel version"}]}
     )
@@ -69,7 +69,7 @@ or by an earlier run. It leaves the sandbox running when the `with` block exits.
 
 ```python
 with ComputeSDKSandbox.attach("<sandbox-id>") as backend:
-    agent = create_deep_agent(model="anthropic:claude-sonnet-4-5", backend=backend)
+    agent = create_deep_agent(model="anthropic:claude-sonnet-5-5", backend=backend)
 ```
 
 `backend.id` is the sandbox ID to pass to a later `attach()`.
