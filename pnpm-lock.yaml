@@ -1446,8 +1446,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       gravixlayer:
-        specifier: ^0.1.55
-        version: 0.1.55(@opentelemetry/api@1.10.0)
+        specifier: 0.1.57
+        version: 0.1.57(@opentelemetry/api@1.10.0)
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -8135,8 +8135,8 @@ packages:
     resolution: {integrity: sha512-Chq1s4CY7jmh8gO2qvLIJyfCDIN+EHLFW/9iShnp1z8FjBQMoodWP1kDC36VAMXXIvAjj4ARa7ntfAV2BrjsbA==}
     engines: {node: ^12.22.0 || ^14.16.0 || ^16.0.0 || >=17.0.0}
 
-  gravixlayer@0.1.55:
-    resolution: {integrity: sha512-As4rDPFZxMFXAaD67/9kWOy62A5G+F5Ad1VVA0oPu0WSpAskiK1lE876jHCzViElt3aRmj9C0beBqbTMRp4kQw==}
+  gravixlayer@0.1.57:
+    resolution: {integrity: sha512-HXEiJhIyk5hAWm7bcXLkOsmRE2vEH0S0uRnp6zf3nuAPCreAxs7s+X7t5XdAX5inEtsbkKDbQe5y43aG28tTzA==}
     engines: {node: '>=20'}
     peerDependencies:
       '@opentelemetry/api': ^1.0.0
@@ -16112,7 +16112,7 @@ snapshots:
 
   graphql@16.14.2: {}
 
-  gravixlayer@0.1.55(@opentelemetry/api@1.10.0):
+  gravixlayer@0.1.57(@opentelemetry/api@1.10.0):
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
