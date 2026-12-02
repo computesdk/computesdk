@@ -91,7 +91,22 @@ await sandbox.destroy();
 interface E2BConfig {
   /** E2B API key - if not provided, will use E2B_API_KEY env var */
   apiKey?: string;
+  /** Deployment domain - if not provided, will use E2B_DOMAIN env var, then e2b.app */
+  domain?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
+  /** Team template to boot per sizeClass; defaults to the csdk-node22-* names */
+  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
 }
 ```
+
+### Other E2B deployments
+
+The adapter talks to the E2B deployment that `domain` (or `E2B_DOMAIN`) names, at `https://api.<domain>`. Use it for E2B's self-hosted infrastructure, or for services that serve E2B's API, such as [LumiCloud](https://lumicloud.ai) (`lumicloud.dev`):
+
+```bash
+E2B_DOMAIN=lumicloud.dev
+E2B_API_KEY=your_api_key_for_that_deployment
+```
+
+The key comes from that deployment, not from E2B. `sizeClass` boots the `csdk-node22-*` templates of that deployment, so they must exist there (or map other names with `sizeTemplates`).
