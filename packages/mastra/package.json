@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/mastra",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "ComputeSDK workspace sandbox for Mastra. Run Mastra agent commands and processes on any ComputeSDK provider.",
   "author": "ComputeSDK",
   "license": "MIT",
