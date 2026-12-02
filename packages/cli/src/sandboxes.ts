@@ -63,6 +63,8 @@ export type {
 import type {
   PathView,
   SandboxDetail,
+  SandboxPlan,
+  SandboxPlanResponse,
   SandboxProcess,
   SandboxProcessStatus,
   SandboxSnapshot,
@@ -186,13 +188,19 @@ function walkEntry(entry: string): string {
   return `${entry} (BYOK)`;
 }
 
-/** Why a quote can't place, in the caller's terms. */
-function quoteRefusal(q: SandboxQuoteWire): string {
+/** Why a quote or dry-run plan can't place, in the caller's terms. */
+function quoteRefusal(q: { reason?: string; requiredHoldUsd?: number; creditBalanceUsd: number }): string {
   switch (q.reason) {
     case 'insufficient_credits':
       return `not enough ComputeSDK credit for the hold (need ${usdAmount(q.requiredHoldUsd)}, have ${usdAmount(q.creditBalanceUsd)})`;
     case 'no_provider_configured':
       return 'nothing in the router can place this size: no live managed account prices it, and no BYOK key covers it';
+    case 'no_market_capacity':
+      return 'no market seller has capacity at this size and price (no_market_capacity)';
+    case 'api_key_spend_limit':
+      return "this API key's spend limit doesn't cover the hold (api_key_spend_limit)";
+    case 'provider_resources_unavailable':
+      return "the provider can't supply the requested resources (provider_resources_unavailable)";
     default:
       return q.reason ?? 'nothing in the router can place it';
   }
@@ -225,6 +233,58 @@ function printQuote(q: SandboxQuoteWire, timeoutMs?: string): void {
     }
   }
   row('Tries', q.providerOrder.map(walkEntry).join(' → ') || '—');
+}
+
+const PLAN_ACCOUNT: Record<SandboxPlan['walk'][number]['account'], string> = {
+  'own-key': 'BYOK',
+  house: 'managed',
+  market: 'market',
+};
+
+/**
+ * A dry-run create's plan: where it would land and how it's billed, the
+ * router's walk with each entry's verdict, cooling providers, warm-pool
+ * eligibility and any idempotent replay. Says outright that nothing was created.
+ */
+function printPlan(plan: SandboxPlan, timeoutMs?: string): void {
+  const row = (label: string, value: string) => console.log(`${label.padEnd(10)} ${value}`);
+  if (!plan.ok || !plan.placement) {
+    row('Would land', pc.red(`nowhere — ${quoteRefusal(plan)}`));
+    if (plan.reason === 'insufficient_credits' && plan.topUpPath) row('Top up', plan.topUpPath);
+  } else {
+    const p = plan.placement;
+    const provider = p.box?.provider ?? p.provider;
+    const region = p.region ? ` (${p.region})` : '';
+    row('Would land', `${provider}${region} · ${placementLane(p.source)} · ${p.size ?? p.box?.sizeName ?? 'custom size'}`);
+    row('Rate', plan.rate ? formatUsdPer(plan.rate) : '—');
+    if (p.source === 'own-key') {
+      row('Billing', `billed by ${provider} to your account`);
+    } else if (plan.requiredHoldUsd !== undefined) {
+      const timeout = timeoutMs !== undefined ? ` for ${timeoutMs}ms` : ' for the timeout';
+      row('Billing', `from your ComputeSDK credit: ${usdAmount(plan.requiredHoldUsd)} held${timeout} of your ${usdAmount(plan.creditBalanceUsd)} balance`);
+    } else {
+      row('Billing', `from your ComputeSDK credit (balance ${usdAmount(plan.creditBalanceUsd)})`);
+    }
+    if (plan.estimatedCostUsd !== undefined) row('Estimate', usdAmount(plan.estimatedCostUsd));
+  }
+  if (plan.maxPrice) row('Max price', `${formatUsdPer(plan.maxPrice)} (${plan.orderType} order)`);
+  if (plan.walk.length > 0) {
+    console.log('Walk');
+    const width = Math.max(...plan.walk.map((w) => w.entry.length));
+    for (const w of plan.walk) {
+      const verdict = w.verdict === 'places' ? pc.green(w.verdict) : w.verdict === 'skipped' ? pc.dim(w.verdict) : pc.yellow(w.verdict);
+      const region = w.region ? ` ${w.region}` : '';
+      console.log(`  ${w.entry.padEnd(width)}  ${(PLAN_ACCOUNT[w.account] ?? w.account).padEnd(7)}  ${verdict}${region}${w.reason ? pc.dim(` — ${w.reason}`) : ''}`);
+    }
+  } else {
+    row('Tries', plan.providerOrder.map(walkEntry).join(' → ') || '—');
+  }
+  if (plan.cooling.length > 0) row('Cooling', plan.cooling.join(', '));
+  row('Pool', plan.pool.eligible ? `eligible (${plan.pool.banked} banked)` : 'not eligible');
+  if (plan.replay) {
+    row('Replay', `this idempotency key already created ${plan.replay.sandboxId} (${plan.replay.status}); a create would return it`);
+  }
+  console.log(pc.dim('Dry run: nothing was created.'));
 }
 
 function printProcess(p: SandboxProcess | SandboxProcessStatus): void {
@@ -762,6 +822,7 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
     .option('--no-browser', 'print the sign-in URL instead of opening a browser')
     .option('-q, --quiet', 'print only the new instance ID')
     .option('--verbose', 'print the full instance details')
+    .option('--dry-run', 'run every create check and print where it would land and what it would cost, creating nothing (exit 1 if it could not place)')
     .option('--api-key <key>', 'platform API key (or COMPUTE_API_KEY)')
     .option('--base-url <url>', 'platform base URL')
     .option('--allow-untrusted-host', 'allow non-computesdk.com base URLs')
@@ -774,7 +835,7 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
   command
     .action(async (...args: unknown[]) => {
       const operands = providerShorthand ? (args[0] as string[]) : [];
-      const opts = args[providerShorthand ? 1 : 0] as QuietOpts & CreateFlagOpts & { use?: boolean; list?: boolean };
+      const opts = args[providerShorthand ? 1 : 0] as QuietOpts & CreateFlagOpts & { use?: boolean; list?: boolean; dryRun?: boolean };
       try {
         if (opts.list) {
           if (operands.length > 0) throw new Error('--list shows every option; drop the provider names.');
@@ -790,6 +851,14 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
           opts.provider = named.join(',');
         }
         const body = buildCreateBody(opts);
+        if (opts.dryRun) {
+          if (opts.quiet) throw new Error('--dry-run prints a plan; drop --quiet (use --json for scripts).');
+          const c = await creationClient(opts);
+          const res = await c.post<SandboxPlanResponse>('/api/v1/sandboxes', { ...body, dryRun: true });
+          output(opts, res.plan, (plan) => printPlan(plan, opts.timeoutMs));
+          if (!res.plan.ok) process.exitCode = 1;
+          return;
+        }
         const c = await creationClient(opts);
         if (!opts.json && !opts.quiet) await previewPlacement(c, opts);
         const res = await c.post<{ sandbox: SandboxDetail }>('/api/v1/sandboxes', body);

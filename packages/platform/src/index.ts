@@ -48,4 +48,8 @@ export type {
   SandboxProcessStatus,
   SandboxSnapshot,
   SandboxSummary,
+  SandboxPlan,
+  SandboxPlanRate,
+  SandboxPlanResponse,
+  SandboxPlanWalkEntry,
 } from './types.js';

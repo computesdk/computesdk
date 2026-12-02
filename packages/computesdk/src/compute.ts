@@ -5,6 +5,7 @@
  */
 
 import { platform } from './router/provider';
+import type { SandboxPlan } from './router/types';
 
 import { assertInstanceSizeSupported, hasInstanceSizeRequest, validateInstanceSizeOptions } from './sizes';
 import { assertRegionSupported, getRegionRequest, isRegionManager } from './regions';
@@ -44,6 +45,7 @@ interface ProviderInstanceManager {
   getById(instanceId: string): Promise<InstanceInterface | null>;
   list?(): Promise<InstanceInterface[]>;
   destroy(instanceId: string): Promise<void>;
+  plan?(options?: CreateInstanceOptions): Promise<SandboxPlan>;
 }
 
 interface ProviderSnapshotManager {
@@ -353,6 +355,28 @@ class ComputeManager {
   instances = {
     create: async (options?: CreateInstanceOptions): Promise<InstanceInterface> => {
       return this.createWithFallback(options);
+    },
+
+    /**
+     * Dry-run `create` with the same options: every create check runs and
+     * the plan says where it would place and what it would cost; nothing is
+     * created. Goes to the named provider, else the first configured one
+     * that supports planning (the ComputeSDK platform router).
+     */
+    plan: async (options?: CreateInstanceOptions): Promise<SandboxPlan> => {
+      if (hasInstanceSizeRequest(options)) validateInstanceSizeOptions(options!);
+      const { provider: providerName, kind: _kind, ...providerOptions } = options || {};
+      const provider = providerName
+        ? this.getProviderByName(providerName)
+        : this.getProviders().find((p) => typeof getInstanceManager(p)?.plan === 'function');
+      const manager = provider ? getInstanceManager(provider) : undefined;
+      if (!provider || !manager?.plan) {
+        const subject = providerName ? `Provider "${providerName}" does not support` : 'No configured provider supports';
+        throw new Error(`${subject} plan(); dry-run creates go through the ComputeSDK platform router.`);
+      }
+      assertInstanceSizeSupported(provider, providerOptions);
+      assertRegionSupported(provider, providerOptions);
+      return manager.plan(providerOptions);
     },
 
     getById: async (instanceId: string): Promise<InstanceInterface | null> => {

@@ -26,6 +26,8 @@ import type {
   CommandResult as PlatformCommandResult,
   PathView,
   SandboxDetail,
+  SandboxPlan,
+  SandboxPlanResponse,
   SandboxSummary,
 } from './types.js';
 
@@ -381,6 +383,19 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           // provider would boot a second one.
           if (Date.now() >= deadline) throw outcomeUnknown(key);
         }
+      },
+
+      plan: async (config: PlatformConfig, options?: CreateInstanceOptions): Promise<SandboxPlan> => {
+        const client = await resolveClient(config);
+        const body = buildCreateBody(config, options);
+        // The minted key would never match a row; only a caller's own key can report a replay.
+        if ((options as PlatformCreateOptions | undefined)?.idempotencyKey === undefined) delete body.idempotencyKey;
+        // A dry run creates nothing, so network retries are safe here.
+        const res = await request(
+          () => client.post<SandboxPlanResponse>(SANDBOXES, { ...body, dryRun: true }, { signal: options?.signal }),
+          true,
+        );
+        return res.plan;
       },
 
       getById: async (config: PlatformConfig, instanceId: string) => {

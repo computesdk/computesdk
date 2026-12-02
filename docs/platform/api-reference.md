@@ -83,6 +83,8 @@ All paths below are relative to `/api/v1`. See [hosted sandboxes](sandboxes.md) 
 
 A REST create may narrow the saved router with `only` (a nonempty array of provider names without regions) and override its account mode with `byok` (`off`, `first`, `fallback`, `only`). Neither may accompany `provider` or `providerOrder`. A quote accepts comma-separated `only` names and the same mode override. These REST fields are distinct from the typed SDK create options.
 
+A create with `"dryRun": true` runs every create check and creates nothing. It answers 200 with `{ dryRun: true, plan }`: `ok` (with a typed `reason` when false), `placement`, `rate`, `estimatedCostUsd`, `requiredHoldUsd`, `creditBalanceUsd`, `providerOrder`, `walk` (each entry's `verdict` and `reason`), `cooling`, `pool` and, when the `idempotencyKey` already names a sandbox, `replay`. Invalid input and typed 402/409 errors are the same as a real create. The SDK exposes this as `compute.instances.plan()` and the CLI as `--dry-run`.
+
 ## Routing
 
 Sandboxes and Actions have separate saved routers. `GET`/`PATCH /sandboxes/routing` and `GET`/`PATCH /actions/routing` use the same contract. Both methods accept an org API key or an owner/admin user credential; OAuth credentials also need the product's read scope for GET or write scope for PATCH, plus `org:admin`.

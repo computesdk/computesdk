@@ -107,3 +107,60 @@ export interface SandboxSnapshot {
   createdAt: string;
   deletedAt: string | null;
 }
+
+/** The `{ usd, per }` price unit the platform quotes rates in. */
+export interface SandboxPlanRate {
+  usd: number;
+  per: 'second' | 'minute' | 'hour';
+}
+
+/** One router walk entry in a dry-run plan, with what the router decided for it. */
+export interface SandboxPlanWalkEntry {
+  entry: string;
+  provider: string;
+  region: string | null;
+  account: 'own-key' | 'house' | 'market';
+  verdict: 'places' | 'fallback' | 'skipped';
+  reason?: string;
+}
+
+/**
+ * `plan` — POST /api/v1/sandboxes with `dryRun: true`: every create check
+ * ran, nothing was created.
+ */
+export interface SandboxPlan {
+  ok: boolean;
+  /** Typed refusal code when `ok` is false, e.g. `insufficient_credits`, `no_market_capacity`. */
+  reason?: string;
+  providerOrder: string[];
+  orderType: 'market' | 'limit';
+  placement?: {
+    source: 'market' | 'own-key' | 'house';
+    provider: string;
+    region: string | null;
+    size: string | null;
+    box?: {
+      provider: string;
+      sizeName: string | null;
+      resources?: { cpus: number | null; memoryMb: number | null; ephemeralDiskMb: number | null };
+    };
+  };
+  rate?: SandboxPlanRate;
+  estimatedCostUsd?: number;
+  requiredHoldUsd?: number;
+  creditBalanceUsd: number;
+  topUpPath?: string;
+  maxPrice?: SandboxPlanRate;
+  walk: SandboxPlanWalkEntry[];
+  /** Providers the router is currently cooling down after failures. */
+  cooling: string[];
+  pool: { eligible: boolean; banked: number };
+  /** Set when the request's idempotencyKey already names a sandbox. */
+  replay?: { sandboxId: string; status: string };
+}
+
+/** The dry-run response body. */
+export interface SandboxPlanResponse {
+  dryRun: true;
+  plan: SandboxPlan;
+}
