@@ -5,9 +5,12 @@
 
 export { platform, settleDryRunResponse } from './provider.js';
 export type {
+  PlatformByokMode,
   PlatformConfig,
   PlatformCreateOptions,
+  PlatformRouterOptions,
   PlatformSize,
+  PlatformStrategy,
 } from './provider.js';
 
 export {

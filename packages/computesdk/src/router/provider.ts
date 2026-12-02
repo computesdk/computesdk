@@ -33,6 +33,33 @@ import type {
 
 export type PlatformSize = 'small' | 'medium' | 'large' | 'xlarge' | '2xlarge' | '3xlarge';
 
+/**
+ * How the router orders managed accounts: `auto` (ComputeSDK's order, by
+ * weekly composite score), `cheapest` (by price at the requested size), or
+ * `custom` (the org's saved order).
+ */
+export type PlatformStrategy = 'auto' | 'cheapest' | 'custom';
+
+/**
+ * Whose account pays: `off` managed accounts only, `first` your own keys then
+ * managed, `fallback` managed then your own keys, `only` your own keys only.
+ * With `only: ['e2b']` this picks the account on that one provider.
+ */
+export type PlatformByokMode = 'off' | 'first' | 'fallback' | 'only';
+
+/**
+ * Per-create router overrides. The org's saved routing settings apply to
+ * whatever is left out; an org with `lockOverrides` refuses them.
+ */
+export interface PlatformRouterOptions {
+  strategy?: PlatformStrategy;
+  byok?: PlatformByokMode;
+  /** Narrow the router to these providers (names, no regions). */
+  only?: string[];
+  /** Never place on these providers. */
+  ignore?: string[];
+}
+
 export interface PlatformConfig {
   /** An org API key or an OAuth access token; both are sent as Bearer. */
   apiKey?: string;
@@ -47,17 +74,19 @@ export interface PlatformConfig {
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
     orderType?: 'market' | 'limit';
+    /** Walk exactly these entries, skipping the router. A call's router options replace it. */
     providerOrder?: string[];
-  };
+  } & PlatformRouterOptions;
   /** fetch override, for tests and proxies. */
   fetch?: typeof fetch;
 }
 
 /** Platform-specific create options, alongside the universal ones. */
-export interface PlatformCreateOptions extends CreateInstanceOptions {
+export interface PlatformCreateOptions extends CreateInstanceOptions, PlatformRouterOptions {
   size?: PlatformSize;
   maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
   orderType?: 'market' | 'limit';
+  /** Walk exactly these entries, skipping the router; not with strategy/byok/only/ignore. */
   providerOrder?: string[];
   /** Org vault secret names to inject, up to 100. */
   secrets?: string[];
@@ -175,7 +204,67 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
+  'strategy', 'byok', 'only', 'ignore',
 ]);
+
+const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
+const BYOK_MODES: ReadonlySet<string> = new Set(['off', 'first', 'fallback', 'only']);
+const ROUTER_KEYS = ['strategy', 'byok', 'only', 'ignore'] as const;
+
+function hasRouterOptions(opts: PlatformRouterOptions | undefined): boolean {
+  return !!opts && ROUTER_KEYS.some((key) => opts[key] !== undefined);
+}
+
+function providerNames(value: unknown, field: 'only' | 'ignore'): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+    throw invalidArgument(`${field} must be a non-empty array of provider names`);
+  }
+  return [...new Set(value.map((entry: string) => entry.trim()))];
+}
+
+/**
+ * Router overrides vs. `providerOrder`: one or the other. A call's
+ * `providerOrder` drops the defaults' router options; a call's router options
+ * merge field by field over the defaults' and drop `defaults.providerOrder`.
+ */
+function applyRouting(body: Record<string, unknown>, opts: PlatformCreateOptions, defaults: PlatformConfig['defaults']): void {
+  const callRouter = hasRouterOptions(opts);
+  if (callRouter && opts.providerOrder !== undefined) {
+    throw invalidArgument("providerOrder skips the router; it can't accompany strategy, byok, only or ignore");
+  }
+  if (hasRouterOptions(defaults) && defaults?.providerOrder !== undefined) {
+    throw invalidArgument("defaults.providerOrder skips the router; it can't accompany strategy, byok, only or ignore");
+  }
+  let source: PlatformRouterOptions & { providerOrder?: string[] };
+  if (opts.providerOrder !== undefined) source = { providerOrder: opts.providerOrder };
+  else if (callRouter) {
+    source = {};
+    for (const key of ROUTER_KEYS) {
+      const value = opts[key] ?? defaults?.[key];
+      if (value !== undefined) (source as Record<string, unknown>)[key] = value;
+    }
+  } else source = defaults ?? {};
+
+  if (source.providerOrder !== undefined) {
+    body.providerOrder = source.providerOrder;
+    return;
+  }
+  if (source.strategy !== undefined) {
+    if (!STRATEGIES.has(source.strategy)) throw invalidArgument('strategy must be "auto", "cheapest" or "custom"');
+    body.strategy = source.strategy;
+  }
+  if (source.byok !== undefined) {
+    if (!BYOK_MODES.has(source.byok)) throw invalidArgument('byok must be "off", "first", "fallback" or "only"');
+    body.byok = source.byok;
+  }
+  const only = source.only === undefined ? undefined : providerNames(source.only, 'only');
+  const ignore = source.ignore === undefined ? undefined : providerNames(source.ignore, 'ignore');
+  if (only && ignore && only.every((name) => ignore.includes(name))) {
+    throw invalidArgument('ignore removes every provider in only');
+  }
+  if (only) body.only = only;
+  if (ignore) body.ignore = ignore;
+}
 
 const VALID_SIZES: ReadonlySet<string> = new Set(['small', 'medium', 'large', 'xlarge', '2xlarge', '3xlarge']);
 
@@ -211,8 +300,7 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   if (maxPrice) body.maxPrice = maxPrice;
   const orderType = opts.orderType ?? config.defaults?.orderType;
   if (orderType) body.orderType = orderType;
-  const providerOrder = opts.providerOrder ?? config.defaults?.providerOrder;
-  if (providerOrder) body.providerOrder = providerOrder;
+  applyRouting(body, opts, config.defaults);
   const regionRequest = getRegionRequest(opts);
   if (regionRequest) {
     body.regionClass = regionRequest.requested;
