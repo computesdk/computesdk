@@ -1591,6 +1591,43 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/instabox:
+    dependencies:
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      '@insforge/instabox-sdk':
+        specifier: ^0.11.0
+        version: 0.11.0
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
   packages/isorun:
     dependencies:
       '@computesdk/provider':
@@ -5168,6 +5205,10 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       ink: '>=5'
+
+  '@insforge/instabox-sdk@0.11.0':
+    resolution: {integrity: sha512-1Ncjn9Z/EcCn/3xcTdj6RjDlQVSTOvclEQWX5jfxi7j0Z+wbL9BC00lhFoFpkgz2Lo4W11ya7tRQ+fgEsiLt3w==}
+    engines: {node: '>=18'}
 
   '@isaacs/cliui@8.0.2':
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
@@ -12505,6 +12546,8 @@ snapshots:
       deepmerge: 4.3.1
       figures: 6.1.0
       ink: 6.2.1(bufferutil@4.1.0)(react@18.3.1)(utf-8-validate@6.0.6)
+
+  '@insforge/instabox-sdk@0.11.0': {}
 
   '@isaacs/cliui@8.0.2':
     dependencies:

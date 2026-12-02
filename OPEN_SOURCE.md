@@ -46,6 +46,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
 | **Groundbox** | `GROUNDBOX_API_KEY` | Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes |
 | **HopX** | `HOPX_API_KEY` | Fast ephemeral sandboxes |
+| **InstaBox** | `INSTABOX_API_KEY` | Firecracker Linux machines with pause/resume, disk snapshots, and public or private port URLs |
 | **Isorun** | `ISORUN_API_KEY` | Code execution with snapshot support |
 | **kosa8** | `KOSA8_API_KEY` | Sandboxes that each run in their own microVM with its own kernel, per-second billing, sleep and wake |
 | **Lightning** | `LIGHTNING_API_KEY` | Cloud sandboxes for command execution and filesystem access |
@@ -281,6 +282,7 @@ npm install @computesdk/givemeanode      # givemeanode provider
 npm install @computesdk/gravixlayer      # GravixLayer provider
 npm install @computesdk/groundbox        # Groundbox provider
 npm install @computesdk/hopx             # HopX provider
+npm install @computesdk/instabox         # InstaBox provider
 npm install @computesdk/isorun           # Isorun provider
 npm install @computesdk/kosa8            # kosa8 microVM sandboxes
 npm install @computesdk/lightning        # Lightning AI provider
@@ -342,6 +344,7 @@ See individual provider READMEs for details:
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
 - **[@computesdk/groundbox](./packages/groundbox)** - Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes
 - **[@computesdk/hopx](./packages/hopx)** - Fast ephemeral sandboxes
+- **[@computesdk/instabox](./packages/instabox)** - Firecracker Linux machines with pause/resume, disk snapshots, and public or private port URLs
 - **[@computesdk/isorun](./packages/isorun)** - Code execution with snapshot support
 - **[@computesdk/kosa8](./packages/kosa8)** - Sandboxes that each run in their own microVM with its own kernel, with sleep and wake
 - **[@computesdk/lightning](./packages/lightning)** - Lightning AI cloud sandboxes for command execution and filesystem access

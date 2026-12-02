@@ -63,6 +63,7 @@
   * [GravixLayer](providers/gravixlayer.md)
   * [Groundbox](providers/groundbox.md)
   * [HopX](providers/hopx.md)
+  * [InstaBox](providers/instabox.md)
   * [Isorun](providers/isorun.md)
   * [Just Bash](providers/just-bash.md)
   * [kosa8](providers/kosa8.md)
