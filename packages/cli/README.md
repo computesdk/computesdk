@@ -23,6 +23,7 @@ CLI 2.6.14 includes the onboarding and sync commands below. For other installati
 
 ```bash
 compute sandboxes route         # preview placement and price without creating
+compute new --dry-run           # run every create check and print the plan; creates nothing
 compute new                     # sign in if needed, create and select a sandbox
 compute exec echo hello         # run on the selected sandbox
 compute list                    # see your sandboxes
@@ -42,6 +43,29 @@ Use `compute use <id>` to change the selection, or `compute new --no-use` to lea
 it alone. A new sandbox bills until its timeout or destruction; `compute run`
 cleans up after its command finishes (unless you use `--keep` or `--detach`).
 
+## Dry-run a create
+
+```bash
+compute new e2b --size large --dry-run          # where it would land and what it costs
+compute sandboxes create --managed --dry-run --json
+```
+
+`--dry-run` on `compute new` and `compute instances create` sends the same
+create request with `dryRun: true`. The platform runs every create check
+(credit hold, spend limits, router walk, market capacity) and creates nothing.
+The CLI prints where the sandbox would land (provider, managed/BYOK/market,
+size), the rate, the estimated cost, the credit hold against your balance, each
+router walk entry with its verdict (`places`, `fallback`, `skipped`) and reason,
+cooling providers, warm-pool eligibility, and whether an idempotency key would
+replay an existing sandbox. Under the `auto` and `cheapest` strategies each
+create picks a managed account by weight, so the walk shows the ranking and a
+`Spread` line gives each managed account's chance of being tried first and its rate
+(`compute quote` prints it too). `--json` prints the plan object. The command exits 1
+when the plan cannot place (`ok: false`, with a `reason` code such as
+`insufficient_credits` or `no_market_capacity`). Invalid input and API errors fail
+as they would on a real create. `--dry-run` cannot combine with `--quiet`.
+If the server does not support dry runs yet and creates a real sandbox, the CLI
+destroys it, reports `dry_run_unsupported`, and exits 1.
 ## Bring your project
 
 Keep the provider first, then add a local directory:

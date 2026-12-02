@@ -18,6 +18,7 @@ Install `computesdk`. The exported `compute` singleton uses the ComputeSDK route
 | Export or method | Purpose |
 | --- | --- |
 | `compute.instances.create(options)` | Create a sandbox |
+| `compute.instances.plan(options)` | Dry-run a create: where it would place and what it would cost, creating nothing |
 | `compute.instances.getById(id)` | Reconnect to an existing sandbox |
 | `compute.instances.list()` | List running sandboxes |
 | `compute.instances.destroy(id)` | Destroy a sandbox |
@@ -66,6 +67,38 @@ Use either `size` or raw resources. Compatibility spellings include
 not imply that every provider offers the same resources, snapshots or images.
 Provider-specific direct-adapter `sizeClass` values are separate from router sizes.
 
+## Dry-run a create
+
+`compute.instances.plan(options)` takes the same options as `create()` and
+sends the create with `dryRun: true`. Every create check runs; nothing is
+created and nothing bills. It resolves with a `SandboxPlan`:
+
+```typescript
+import { compute, type SandboxPlan } from 'computesdk';
+
+const plan: SandboxPlan = await compute.instances.plan({ size: 'large', timeout: 600000 });
+if (!plan.ok) throw new Error(`cannot place: ${plan.reason}`);
+console.log(plan.placement?.provider, plan.rate, plan.requiredHoldUsd, plan.creditBalanceUsd);
+for (const step of plan.walk) console.log(step.entry, step.verdict, step.reason ?? '');
+```
+
+| Field | Meaning |
+| --- | --- |
+| `ok`, `reason` | Whether the create would place; when not, a typed code such as `insufficient_credits`, `no_market_capacity`, `no_provider_configured`, `api_key_spend_limit` or `provider_resources_unavailable` |
+| `placement` | `source` (`house`, `own-key` or `market`), `provider`, `region`, `size` and the resolved `box` |
+| `rate`, `estimatedCostUsd`, `maxPrice`, `orderType` | Price per unit, estimated cost for the timeout, the cap and the order type |
+| `requiredHoldUsd`, `creditBalanceUsd`, `topUpPath` | Credit hold a managed placement needs, the balance, and where to top up |
+| `providerOrder`, `walk` | The router order and each entry's `verdict` (`places`, `fallback` or `skipped`) with its `reason` |
+| `cooling`, `pool` | Providers cooling down after failures; warm-pool `eligible` and `banked` count |
+| `houseSpread` | Under the `auto` and `cheapest` strategies, each create picks a managed account by weight. `walk` and `placement` show the ranking, and `houseSpread.accounts[].share` is each account's chance of being tried first. Absent when create walks the order shown |
+| `replay` | Set when your `idempotencyKey` already names a sandbox: `{ sandboxId, status }` |
+
+A plan that cannot place resolves with `ok: false`; it does not throw. Invalid
+options and API errors (400, 402, 409) reject exactly as `create()` does. Only
+the ComputeSDK router supports `plan()`; with explicit direct providers it
+rejects. `compute.sandbox.plan` is the same method. If the server does not
+support dry runs yet and creates a real sandbox instead, `plan()` destroys it and
+rejects with a `PlatformClientError` whose code is `dry_run_unsupported`.
 ## Command options
 
 `runCommand(command, options?)` returns `stdout`, `stderr` and `exitCode`.

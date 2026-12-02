@@ -52,6 +52,7 @@ import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions,
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
+import type { SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
   token: string;
@@ -303,6 +304,12 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   getById: (config: TConfig, instanceId: string) => Promise<InstanceLifecycleResult<TInstance> | null>;
   list: (config: TConfig) => Promise<InstanceLifecycleResult<TInstance>[]>;
   destroy: (config: TConfig, instanceId: string) => Promise<void>;
+  /**
+   * Optional dry run of `create`: runs the provider's create checks with the
+   * same options and reports where it would place, creating nothing. Only
+   * the ComputeSDK platform router implements it.
+   */
+  plan?: (config: TConfig, options?: CreateInstanceOptions) => Promise<SandboxPlan>;
 
   // Instance operations
   runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
@@ -1130,6 +1137,7 @@ function abortPromise(signal?: AbortSignal): Promise<never> {
 class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceManager<TInstance> {
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
+  readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
   constructor(
     private config: TConfig,
     private providerName: string,
@@ -1142,6 +1150,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     }
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
+    }
+    const plan = methods.plan;
+    if (plan) {
+      this.plan = async (options?: CreateInstanceOptions) => {
+        return plan(this.config, this.prepareCreate(options).options);
+      };
     }
   }
 
@@ -1159,7 +1173,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     );
   }
 
-  async create(options?: CreateInstanceOptions): Promise<ProviderInstance<TInstance>> {
+  /** Size and region resolution shared by `create` and `plan`, so a plan sees the options create would send. */
+  private prepareCreate(options?: CreateInstanceOptions): {
+    options?: CreateInstanceOptions;
+    sizing?: InstanceSizeMetadata;
+    regionPlacement?: RegionPlacement;
+  } {
     const standardRequest = hasInstanceSizeRequest(options);
     if (standardRequest) validateInstanceSizeOptions(options!);
     throwIfAborted(options?.signal);
@@ -1189,7 +1208,11 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
       const { regionClass: _regionClass, regionMode: _regionMode, ...nativeRequest } = options!;
       options = applyRegionPatch(nativeRequest, resolved.nativeOptions);
     }
+    return { options, sizing, regionPlacement };
+  }
 
+  async create(rawOptions?: CreateInstanceOptions): Promise<ProviderInstance<TInstance>> {
+    const { options, sizing, regionPlacement } = this.prepareCreate(rawOptions);
     const signal = options?.signal;
     const runCreate = () => this.methods.create(this.config, options).then(normalizeInstanceResult);
     // Create-time volume mounts hit the same detach-settle race as

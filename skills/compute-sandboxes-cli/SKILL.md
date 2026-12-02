@@ -49,6 +49,7 @@ compute sandboxes create [--order market,blaxel,vercel] [--size small|medium|lar
     [--order-type market|limit | --market] [--secret <vaultName>...]
     [--region us-west,us-east] [--region-prefer]
     # compact one-liner by default; -q prints only the ID, --verbose the details
+    # --dry-run: run every create check, print the plan (walk verdicts, hold vs balance); creates nothing, exit 1 if it can't place
 compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region <regions>] [--region-prefer]
     [--timeout-ms <ms>] [--order-type <t>|--market] [--max-price <usd>/<unit>]
     # dry-run of a create: provider/box, rate, caps, balance, ok or a reason code

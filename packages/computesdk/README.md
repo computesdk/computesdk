@@ -33,6 +33,7 @@ The router follows your organization's saved routing configuration. Sandboxes ke
 ## API
 
 - `compute.instances.create(options)` creates a sandbox.
+- `compute.instances.plan(options)` dry-runs a create with the same options: placement, rate, hold, balance and the router walk. Nothing is created.
 - `compute.instances.getById(id)` reconnects to an existing sandbox.
 - `compute.instances.list()` lists running sandboxes.
 - `compute.instances.destroy(id)` destroys a sandbox.

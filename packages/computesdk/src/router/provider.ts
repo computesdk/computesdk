@@ -26,6 +26,8 @@ import type {
   CommandResult as PlatformCommandResult,
   PathView,
   SandboxDetail,
+  SandboxPlan,
+  SandboxPlanResponse,
   SandboxSummary,
 } from './types.js';
 
@@ -383,6 +385,19 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         }
       },
 
+      plan: async (config: PlatformConfig, options?: CreateInstanceOptions): Promise<SandboxPlan> => {
+        const client = await resolveClient(config);
+        const body = buildCreateBody(config, options);
+        // The minted key would never match a row; only a caller's own key can report a replay.
+        if ((options as PlatformCreateOptions | undefined)?.idempotencyKey === undefined) delete body.idempotencyKey;
+        // A dry run creates nothing, so network retries are safe here.
+        const res = await request(
+          () => client.post<unknown>(SANDBOXES, { ...body, dryRun: true }, { signal: options?.signal }),
+          true,
+        );
+        return settleDryRunResponse(res, (id) => destroySandbox(client, id));
+      },
+
       getById: async (config: PlatformConfig, instanceId: string) => {
         const client = await resolveClient(config);
         try {
@@ -421,13 +436,7 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
       },
 
       destroy: async (config: PlatformConfig, instanceId: string) => {
-        const client = await resolveClient(config);
-        try {
-          await request(() => client.del(`${SANDBOXES}/${instanceId}`), true);
-        } catch (error) {
-          // Destroy is idempotent: a missing row is already gone.
-          if (!(error instanceof PlatformApiError && error.status === 404)) throw error;
-        }
+        await destroySandbox(await resolveClient(config), instanceId);
       },
 
       runCommand: async (inst: PlatformInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
@@ -619,6 +628,44 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
   },
 });
 
+async function destroySandbox(client: PlatformClient, instanceId: string): Promise<void> {
+  try {
+    await request(() => client.del(`${SANDBOXES}/${instanceId}`), true);
+  } catch (error) {
+    // Destroy is idempotent: a missing row is already gone.
+    if (!(error instanceof PlatformApiError && error.status === 404)) throw error;
+  }
+}
+
+/**
+ * Reads a dry-run create response. A server that predates `dryRun` ignores
+ * the field and creates a real sandbox; that sandbox is destroyed (awaited,
+ * best effort) and the call fails with `dry_run_unsupported` instead of
+ * handing back a create as if it were a plan.
+ */
+export async function settleDryRunResponse(
+  res: unknown,
+  destroy: (sandboxId: string) => Promise<unknown>,
+): Promise<SandboxPlan> {
+  const body = (res && typeof res === 'object' ? res : {}) as Partial<SandboxPlanResponse> & { sandbox?: { id?: unknown } };
+  if (body.dryRun === true && body.plan && typeof body.plan === 'object') return body.plan;
+  const id = body.sandbox && typeof body.sandbox.id === 'string' ? body.sandbox.id : undefined;
+  if (id === undefined) {
+    const error = new PlatformClientError('dry_run_unsupported', 'This server does not support dry runs: it answered without a plan.');
+    error.fallback = false;
+    throw error;
+  }
+  let outcome: string;
+  try {
+    await destroy(id);
+    outcome = 'was destroyed';
+  } catch (destroyError) {
+    outcome = `could not be destroyed: ${destroyError instanceof Error ? destroyError.message : String(destroyError)}`;
+  }
+  const error = new PlatformClientError('dry_run_unsupported', `This server does not support dry runs; the sandbox it created (${id}) ${outcome}`);
+  error.fallback = false;
+  throw error;
+}
 function outcomeUnknown(key: string): PlatformClientError {
   const err = new PlatformClientError(
     'create_outcome_unknown',

@@ -67,6 +67,7 @@ compute sandboxes create [--order market,blaxel,vercel] [--size small|medium|lar
     [--label] [--image] [--snapshot-id] [--cpus] [--memory-mb] [--disk-mb] [--timeout-ms]
     [--max-price <usd>/<unit>] [--order-type market|limit|--market] [--secret <name>...]
     [--region us-west,us-east] [--region-prefer]   # standard areas: us, us-east, us-central, us-south, us-west (strict unless --region-prefer); or --provider vercel --region sfo1
+    [--dry-run]   # POST with dryRun: true: prints the plan (placement, rate, hold/balance, walk verdicts, cooling, pool, replay); creates nothing; exit 1 when plan.ok is false; --json prints the plan
 compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region] [--region-prefer] [--timeout-ms]
     [--order-type|--market] [--max-price <usd>/<unit>]
 compute sandboxes list|get|destroy

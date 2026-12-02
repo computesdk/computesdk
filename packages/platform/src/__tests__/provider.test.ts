@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { platform } from '../index.js';
 import { PlatformApiError, PlatformClientError } from '../client.js';
-import type { SandboxDetail } from '../types.js';
+import type { SandboxDetail, SandboxPlan } from '../types.js';
 
 const ENV = [
   'COMPUTE_API_KEY',
@@ -682,5 +682,111 @@ describe('signal propagation', () => {
     const controller = new AbortController();
     await provider.sandbox.create({ signal: controller.signal } as never);
     expect(calls[0].signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe('plan (dry-run create)', () => {
+  const plan: SandboxPlan = {
+    ok: true,
+    providerOrder: ['managed/e2b'],
+    orderType: 'limit',
+    placement: { source: 'house', provider: 'e2b', region: null, size: 'large' },
+    rate: { usd: 0.2, per: 'hour' },
+    estimatedCostUsd: 0.1,
+    requiredHoldUsd: 0.1,
+    creditBalanceUsd: 10,
+    walk: [{ entry: 'managed/e2b', provider: 'e2b', region: null, account: 'house', verdict: 'places' }],
+    cooling: [],
+    pool: { eligible: false, banked: 0 },
+  };
+
+  it('posts the create body with dryRun: true and returns the typed plan', async () => {
+    const { fetchImpl, calls } = mockFetch(() => json({ dryRun: true, plan }));
+    const provider = platform(config(fetchImpl));
+    const options = { size: 'large', providerOrder: ['e2b'], label: 'box', timeout: 60_000, secrets: ['GH_TOKEN'] } as const;
+    const result = await provider.instances.plan!({ ...options, providerOrder: [...options.providerOrder], secrets: [...options.secrets] });
+    expect(result).toEqual(plan);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('https://platform.computesdk.com/api/v1/sandboxes');
+    expect(calls[0].body).toEqual({
+      size: 'large', providerOrder: ['e2b'], label: 'box', timeoutMs: 60_000, secrets: ['GH_TOKEN'], dryRun: true,
+    });
+
+    // Same fields as a real create, minus the minted idempotency key.
+    const created = mockFetch(() => json({ sandbox: detail() }, 201));
+    await platform(config(created.fetchImpl)).instances.create({ size: 'large', providerOrder: ['e2b'], label: 'box', timeout: 60_000, secrets: ['GH_TOKEN'] } as never);
+    const { idempotencyKey: _key, ...createBody } = created.calls[0].body!;
+    const { dryRun: _dryRun, ...planBody } = calls[0].body!;
+    expect(planBody).toEqual(createBody);
+  });
+
+  it("forwards a caller's idempotencyKey so the plan can report a replay", async () => {
+    const replayed = { ...plan, replay: { sandboxId: 'sb_1', status: 'running' } };
+    const { fetchImpl, calls } = mockFetch(() => json({ dryRun: true, plan: replayed }));
+    const result = await platform(config(fetchImpl)).sandbox.plan!({ idempotencyKey: 'job-42' } as never);
+    expect(calls[0].body).toEqual({ idempotencyKey: 'job-42', dryRun: true });
+    expect(result.replay).toEqual({ sandboxId: 'sb_1', status: 'running' });
+  });
+
+  it('returns ok: false plans rather than throwing', async () => {
+    const refused = { ...plan, ok: false, reason: 'no_market_capacity', placement: undefined };
+    const { fetchImpl } = mockFetch(() => json({ dryRun: true, plan: refused }));
+    await expect(platform(config(fetchImpl)).instances.plan!()).resolves.toMatchObject({ ok: false, reason: 'no_market_capacity' });
+  });
+
+  it('surfaces API errors exactly like create', async () => {
+    for (const [status, body] of [
+      [402, { error: 'Not enough credit', code: 'insufficient_credits' }],
+      [400, { error: 'size must be one of small/medium', code: 'invalid_request' }],
+    ] as const) {
+      const { fetchImpl, calls } = mockFetch(() => json(body, status));
+      const error = await platform(config(fetchImpl)).instances.plan!({ size: 'small' } as never).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(PlatformApiError);
+      expect(error).toMatchObject({ status });
+      const created = await platform(config(mockFetch(() => json(body, status)).fetchImpl)).instances.create({ size: 'small' } as never).catch((e: unknown) => e);
+      expect((error as PlatformApiError).code).toBe((created as PlatformApiError).code);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it('rejects invalid options before any request, as create does', async () => {
+    const { fetchImpl, calls } = mockFetch(() => json({ dryRun: true, plan }));
+    await expect(platform(config(fetchImpl)).instances.plan!({ size: 'huge' } as never)).rejects.toBeInstanceOf(PlatformClientError);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('plan on a server without dry runs', () => {
+  it('destroys the sandbox the server created and fails with dry_run_unsupported', async () => {
+    const { fetchImpl, calls } = mockFetch((call) =>
+      call.method === 'DELETE' ? json({ sandbox: detail({ status: 'destroyed' }) }) : json({ sandbox: detail() }, 201));
+    const error = await platform(config(fetchImpl)).instances.plan!({ size: 'small' } as never).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PlatformClientError);
+    expect(error).toMatchObject({
+      code: 'dry_run_unsupported',
+      message: 'This server does not support dry runs; the sandbox it created (sb_1) was destroyed',
+    });
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      'POST /api/v1/sandboxes',
+      'DELETE /api/v1/sandboxes/sb_1',
+    ]);
+  });
+
+  it('says so when the created sandbox could not be destroyed', async () => {
+    const { fetchImpl, calls } = mockFetch((call) =>
+      call.method === 'DELETE' ? json({ error: 'Forbidden' }, 403) : json({ sandbox: detail() }, 200));
+    const error = await platform(config(fetchImpl)).instances.plan!().catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'dry_run_unsupported',
+      message: 'This server does not support dry runs; the sandbox it created (sb_1) could not be destroyed: Forbidden',
+    });
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+  });
+
+  it('fails without a DELETE when the answer is neither a plan nor a sandbox', async () => {
+    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
+    await expect(platform(config(fetchImpl)).instances.plan!()).rejects.toMatchObject({ code: 'dry_run_unsupported' });
+    expect(calls).toHaveLength(1);
   });
 });

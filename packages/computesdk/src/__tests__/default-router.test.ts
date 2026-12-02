@@ -103,3 +103,41 @@ describe('built-in router', () => {
     expect(() => compute({ providers: [] })).toThrow('No provider instance configured');
   });
 });
+
+describe('built-in router plan', () => {
+  const plan = {
+    ok: true, providerOrder: ['managed/modal'], orderType: 'limit',
+    placement: { source: 'house', provider: 'modal', region: null, size: 'small' },
+    creditBalanceUsd: 5, walk: [], cooling: [], pool: { eligible: true, banked: 1 },
+  };
+
+  it('compute.sandbox.plan dry-runs a create through the router', async () => {
+    vi.stubEnv('COMPUTE_API_KEY', 'csdk_test');
+    const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => json({ dryRun: true, plan }));
+    vi.stubGlobal('fetch', fetcher);
+    const { compute } = await import('../compute');
+    expect(compute.sandbox.plan).toBe(compute.instances.plan);
+    await expect(compute.sandbox.plan({ size: 'small' })).resolves.toEqual(plan);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(String(fetcher.mock.calls[0][0])).toBe('https://platform.computesdk.com/api/v1/sandboxes');
+    expect(fetcher.mock.calls[0][1]?.method).toBe('POST');
+    expect(JSON.parse(fetcher.mock.calls[0][1]?.body as string)).toEqual({ size: 'small', dryRun: true });
+  });
+
+  it('keeps router error identity', async () => {
+    vi.stubEnv('COMPUTE_API_KEY', 'csdk_test');
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: 'No credit', code: 'insufficient_credits' }, 402)));
+    const { compute } = await import('../compute');
+    const { PlatformApiError } = await import('../router/client');
+    const error = await compute.instances.plan().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PlatformApiError);
+    expect(error).toMatchObject({ status: 402, code: 'insufficient_credits' });
+  });
+
+  it('refuses providers that cannot plan', async () => {
+    const { compute } = await import('../compute');
+    compute.setConfig({ provider: { name: 'direct', instances: { create: vi.fn(), getById: vi.fn(), destroy: vi.fn() } } });
+    await expect(compute.instances.plan()).rejects.toThrow('No configured provider supports plan()');
+    await expect(compute.instances.plan({ provider: 'direct' })).rejects.toThrow('Provider "direct" does not support plan()');
+  });
+});
