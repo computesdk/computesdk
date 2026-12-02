@@ -245,6 +245,8 @@ const keepAwakeSetup = new Map<string, Promise<void>>();
 const pausedVms = new Set<string>();
 /** The keep-awake window of each sandbox this process created, in ms (`0`: no limit), for `getInfo`. */
 const keepAwakeMs = new Map<string, number>();
+/** Sandboxes this process is destroying, by VM id. */
+const destroying = new Set<string>();
 
 /** Record keep-awake work for a VM, after whatever is already under way for it. */
 function queueKeepAwake(vmId: string, work: () => Promise<void>): void {
@@ -270,12 +272,19 @@ function startHold(vm: VM): void {
   const left = pending.timeoutMs && pending.timeoutMs - (Date.now() - pending.createdAt);
   if (pending.timeoutMs && left <= 0) return;
   queueKeepAwake(vm.id, () =>
-    holdAwake(vm, left).catch((err) => {
-      if (!isNotFound(err) && keepAwakeMs.has(vm.id) && pending.attempts + 1 < MAX_HOLD_ATTEMPTS) {
-        holdsToStart.set(vm.id, { ...pending, attempts: pending.attempts + 1 });
-      }
-      throw err;
-    }),
+    holdAwake(vm, left).then(
+      (started) => {
+        // One a destroy stopped starts after the next command if the delete
+        // fails; a sandbox that was deleted is no longer tracked.
+        if (!started && keepAwakeMs.has(vm.id)) holdsToStart.set(vm.id, pending);
+      },
+      (err) => {
+        if (!isNotFound(err) && keepAwakeMs.has(vm.id) && pending.attempts + 1 < MAX_HOLD_ATTEMPTS) {
+          holdsToStart.set(vm.id, { ...pending, attempts: pending.attempts + 1 });
+        }
+        throw err;
+      },
+    ),
   );
 }
 
@@ -294,8 +303,12 @@ function pruneHoldsToStart(now: number): void {
  * and is killed at `timeoutMs`, after which the VM pauses between commands
  * again.
  */
-async function holdAwake(vm: VM, timeoutMs: number): Promise<void> {
+async function holdAwake(vm: VM, timeoutMs: number): Promise<boolean> {
+  // A hold still starting when its sandbox is destroyed would reach the VM
+  // after the delete; it stops instead, and its session goes with the VM.
+  if (destroying.has(vm.id)) return false;
   const { session_id } = await vm.createSession();
+  if (destroying.has(vm.id)) return false;
   try {
     await vm.run(KEEP_AWAKE_COMMAND, {
       session_id,
@@ -307,6 +320,7 @@ async function holdAwake(vm: VM, timeoutMs: number): Promise<void> {
     await vm.deleteSession(session_id).catch(() => {});
     throw err;
   }
+  return true;
 }
 
 /**
@@ -402,6 +416,10 @@ function forgetVm(vmId: string): void {
   pausedVms.delete(vmId);
   keepAwakeMs.delete(vmId);
   commandSessions.delete(vmId);
+  // A hold still starting must go on seeing its sandbox destroyed.
+  const setup = keepAwakeSetup.get(vmId);
+  if (setup) void setup.finally(() => destroying.delete(vmId));
+  else destroying.delete(vmId);
 }
 
 /** Reject once `ms` elapses, so a caller's timeout is a real deadline. */
@@ -736,11 +754,13 @@ export const arker = defineProvider<VM, ArkerConfig>({
         // is kept if the delete fails and the sandbox lives on.
         const pending = holdsToStart.get(sandboxId);
         holdsToStart.delete(sandboxId);
+        destroying.add(sandboxId);
         const client = makeClient(config);
         try {
           await client.vm(sandboxId).delete();
         } catch (err) {
           if (!(err instanceof ArkerError && err.status === 404)) {
+            destroying.delete(sandboxId);
             if (pending && keepAwakeMs.has(sandboxId)) holdsToStart.set(sandboxId, pending);
             throw err;
           }
