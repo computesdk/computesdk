@@ -756,3 +756,37 @@ describe('plan (dry-run create)', () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe('plan on a server without dry runs', () => {
+  it('destroys the sandbox the server created and fails with dry_run_unsupported', async () => {
+    const { fetchImpl, calls } = mockFetch((call) =>
+      call.method === 'DELETE' ? json({ sandbox: detail({ status: 'destroyed' }) }) : json({ sandbox: detail() }, 201));
+    const error = await platform(config(fetchImpl)).instances.plan!({ size: 'small' } as never).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PlatformClientError);
+    expect(error).toMatchObject({
+      code: 'dry_run_unsupported',
+      message: 'This server does not support dry runs; the sandbox it created (sb_1) was destroyed',
+    });
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      'POST /api/v1/sandboxes',
+      'DELETE /api/v1/sandboxes/sb_1',
+    ]);
+  });
+
+  it('says so when the created sandbox could not be destroyed', async () => {
+    const { fetchImpl, calls } = mockFetch((call) =>
+      call.method === 'DELETE' ? json({ error: 'Forbidden' }, 403) : json({ sandbox: detail() }, 200));
+    const error = await platform(config(fetchImpl)).instances.plan!().catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'dry_run_unsupported',
+      message: 'This server does not support dry runs; the sandbox it created (sb_1) could not be destroyed: Forbidden',
+    });
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+  });
+
+  it('fails without a DELETE when the answer is neither a plan nor a sandbox', async () => {
+    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
+    await expect(platform(config(fetchImpl)).instances.plan!()).rejects.toMatchObject({ code: 'dry_run_unsupported' });
+    expect(calls).toHaveLength(1);
+  });
+});

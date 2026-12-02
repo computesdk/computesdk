@@ -3,7 +3,7 @@
  * platform HTTP client shared with `@computesdk/cli`.
  */
 
-export { platform } from './provider.js';
+export { platform, settleDryRunResponse } from './provider.js';
 export type {
   PlatformConfig,
   PlatformCreateOptions,

@@ -61,6 +61,8 @@ replay an existing sandbox. `--json` prints the plan object. The command exits 1
 when the plan cannot place (`ok: false`, with a `reason` code such as
 `insufficient_credits` or `no_market_capacity`). Invalid input and API errors fail
 as they would on a real create. `--dry-run` cannot combine with `--quiet`.
+If the server does not support dry runs yet and creates a real sandbox, the CLI
+destroys it, reports `dry_run_unsupported`, and exits 1.
 ## Bring your project
 
 Keep the provider first, then add a local directory:

@@ -100,6 +100,7 @@ export type PlatformClientErrorCode =
   | 'invalid_argument'
   | 'stream_ended'
   | 'create_outcome_unknown'
+  | 'dry_run_unsupported'
   | 'workflow_not_found'
   | (string & {});
 

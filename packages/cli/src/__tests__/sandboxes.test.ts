@@ -1197,3 +1197,39 @@ describe('create --dry-run', () => {
     } finally { err.mockRestore(); exit.mockRestore(); }
   });
 });
+
+describe('create --dry-run on a server without dry runs', () => {
+  beforeEach(() => {
+    post.mockReset();
+    fakeClient.del.mockReset();
+  });
+
+  it('destroys the sandbox it created, prints why, and exits 1', async () => {
+    post.mockResolvedValueOnce({ sandbox });
+    fakeClient.del.mockResolvedValueOnce({ sandbox: { ...sandbox, status: 'destroyed' } });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      expect(fakeClient.del).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID_A}`);
+      expect(err.mock.calls.flat().join(' ')).toContain(`This server does not support dry runs; the sandbox it created (${ID_A}) was destroyed`);
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally { err.mockRestore(); exit.mockRestore(); }
+  });
+
+  it('reports a failed cleanup with the reason', async () => {
+    post.mockResolvedValueOnce({ sandbox });
+    fakeClient.del.mockRejectedValueOnce(new Error('network down'));
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await buildProgram().parseAsync(['new', '--dry-run', '--json'], { from: 'user' });
+      const envelope = JSON.parse(String(write.mock.calls[0][0]));
+      expect(envelope.error).toMatchObject({
+        code: 'dry_run_unsupported',
+        message: `This server does not support dry runs; the sandbox it created (${ID_A}) could not be destroyed: network down`,
+      });
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally { write.mockRestore(); exit.mockRestore(); }
+  });
+});

@@ -64,12 +64,12 @@ import type {
   PathView,
   SandboxDetail,
   SandboxPlan,
-  SandboxPlanResponse,
   SandboxProcess,
   SandboxProcessStatus,
   SandboxSnapshot,
   SandboxSummary,
 } from '@computesdk/platform';
+import { settleDryRunResponse } from '@computesdk/platform';
 
 /** POSIX single-quote: argv survives intact through the remote `sh -lc`. */
 function shellQuote(arg: string): string {
@@ -854,9 +854,12 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
         if (opts.dryRun) {
           if (opts.quiet) throw new Error('--dry-run prints a plan; drop --quiet (use --json for scripts).');
           const c = await creationClient(opts);
-          const res = await c.post<SandboxPlanResponse>('/api/v1/sandboxes', { ...body, dryRun: true });
-          output(opts, res.plan, (plan) => printPlan(plan, opts.timeoutMs));
-          if (!res.plan.ok) process.exitCode = 1;
+          const plan = await settleDryRunResponse(
+            await c.post<unknown>('/api/v1/sandboxes', { ...body, dryRun: true }),
+            (id) => c.del(`/api/v1/sandboxes/${id}`),
+          );
+          output(opts, plan, (p) => printPlan(p, opts.timeoutMs));
+          if (!plan.ok) process.exitCode = 1;
           return;
         }
         const c = await creationClient(opts);

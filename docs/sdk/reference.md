@@ -95,7 +95,9 @@ for (const step of plan.walk) console.log(step.entry, step.verdict, step.reason 
 A plan that cannot place resolves with `ok: false`; it does not throw. Invalid
 options and API errors (400, 402, 409) reject exactly as `create()` does. Only
 the ComputeSDK router supports `plan()`; with explicit direct providers it
-rejects. `compute.sandbox.plan` is the same method.
+rejects. `compute.sandbox.plan` is the same method. If the server does not
+support dry runs yet and creates a real sandbox instead, `plan()` destroys it and
+rejects with a `PlatformClientError` whose code is `dry_run_unsupported`.
 ## Command options
 
 `runCommand(command, options?)` returns `stdout`, `stderr` and `exitCode`.
