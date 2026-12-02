@@ -8,6 +8,7 @@ const getGrant = '/browsers/br_fixture/grants?audience=cdp&status=active';
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function mockApi(routes: Record<string, (init: RequestInit) => Response>) {
@@ -25,6 +26,7 @@ function mockApi(routes: Record<string, (init: RequestInit) => Response>) {
 
 describe('Cloudbrowser sessions', () => {
   it('provisions, reopens, lists and deletes a dedicated browser', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     let createdName = '';
     let deleted = false;
     mockApi({
@@ -62,7 +64,8 @@ describe('Cloudbrowser sessions', () => {
     });
 
     const provider = cloudbrowser({ apiKey: 'test-key' });
-    const session = await provider.session.create({ keepAlive: true });
+    const session = await provider.session.create({ keepAlive: true, recording: false, stealth: false });
+    expect(warnings).not.toHaveBeenCalled();
     expect(session.connectUrl).toBe(connectUrl);
     expect((await provider.session.getById(browser.id))?.connectUrl).toBe(connectUrl);
     const listed = await provider.session.list();
@@ -79,9 +82,44 @@ describe('Cloudbrowser sessions', () => {
       'GET /browsers/br_fixture': () => Response.json({ ...browser, name: 'Personal Chrome' }),
     });
     const provider = cloudbrowser({ apiKey: 'test-key' });
-    expect(await provider.session.getById(browser.id)).toBeNull();
-    await provider.session.destroy(browser.id);
-    expect(apiMock).toHaveBeenCalledTimes(2);
+    const message = `Cloudbrowser browser ${browser.id} is not managed by ComputeSDK`;
+    await expect(provider.session.getById(browser.id)).rejects.toThrow(message);
+    await expect(provider.session.destroy(browser.id)).rejects.toThrow(message);
+    await expect(provider.getConnectUrl(browser.id)).rejects.toThrow(message);
+    expect(apiMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('lists non-deleting managed browsers with exact native lifecycle states', async () => {
+    const statuses = {
+      starting: 'created',
+      running: 'running',
+      pausing: 'running',
+      paused: 'running',
+      resuming: 'running',
+      restarting: 'running',
+      failed: 'failed',
+    };
+    const managed = Object.keys(statuses).map((status) => ({ ...browser, id: `br_${status}`, status }));
+    mockApi({
+      'GET /browsers?limit=100': () => Response.json({
+        items: [
+          ...managed,
+          { ...browser, id: 'br_deleting', status: 'deleting' },
+          { ...browser, id: 'br_unrelated', name: 'Personal Chrome' },
+        ],
+      }),
+    });
+
+    const sessions = await cloudbrowser({ apiKey: 'test-key' }).session.list();
+    expect(sessions.map((session) => ({
+      id: session.sessionId,
+      nativeStatus: session.getInstance().status,
+      status: session.status,
+    }))).toEqual(Object.entries(statuses).map(([nativeStatus, status]) => ({
+      id: `br_${nativeStatus}`,
+      nativeStatus,
+      status,
+    })));
   });
 
   it('deletes a created browser if CDP link issuance fails', async () => {

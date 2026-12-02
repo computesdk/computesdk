@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { defineBrowserProvider } from '@computesdk/provider';
 import type { BrowserSession, CreateBrowserSessionOptions } from '@computesdk/provider';
 
@@ -37,9 +35,13 @@ class ApiError extends Error {
 }
 
 function createClient(config: CloudbrowserConfig) {
-  const key = config.apiKey || process.env.CLOUDBROWSER_API_KEY;
+  const key = config.apiKey ||
+    (typeof process !== 'undefined' && process.env?.CLOUDBROWSER_API_KEY);
   if (!key) {
-    throw new Error('Set apiKey or CLOUDBROWSER_API_KEY. See https://cloudbrowser.tv/docs/api-tokens for Cloudbrowser API access.');
+    throw new Error(
+      "Missing Cloudbrowser API key. Provide 'apiKey' in config or set CLOUDBROWSER_API_KEY. " +
+      'See https://cloudbrowser.tv/docs/api-tokens for token setup.',
+    );
   }
 
   return async function request<T>(path: string, method = 'GET', body?: object, idempotencyKey?: string): Promise<T> {
@@ -65,7 +67,7 @@ async function waitForOperation(request: Request, operation: Operation) {
   const deadline = Date.now() + 90_000;
   while (operation.status === 'pending' || operation.status === 'running') {
     if (Date.now() >= deadline) throw new Error(`Cloudbrowser operation ${operation.id} timed out`);
-    await delay(500);
+    await new Promise<void>((resolve) => setTimeout(resolve, 500));
     operation = await request<Operation>(`/operations/${encodeURIComponent(operation.id)}`);
   }
   if (operation.status !== 'succeeded') throw new Error(`Cloudbrowser operation ${operation.id} failed`);
@@ -78,7 +80,10 @@ function browserPath(id: string) {
 async function readSession(request: Request, id: string) {
   try {
     const browser = await request<CloudbrowserSession>(browserPath(id));
-    return sessionName.test(browser.name) ? browser : null;
+    if (!sessionName.test(browser.name)) {
+      throw new Error(`Cloudbrowser browser ${id} is not managed by ComputeSDK`);
+    }
+    return browser;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return null;
     throw error;
@@ -87,7 +92,7 @@ async function readSession(request: Request, id: string) {
 
 async function deleteSession(request: Request, id: string) {
   try {
-    const operation = await request<Operation>(browserPath(id), 'DELETE', undefined, randomUUID());
+    const operation = await request<Operation>(browserPath(id), 'DELETE', undefined, globalThis.crypto.randomUUID());
     await waitForOperation(request, operation);
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return;
@@ -113,20 +118,25 @@ function secureConnectUrl(url: string) {
 
 function mapStatus(browser: CloudbrowserSession): BrowserSession['status'] {
   switch (browser.status) {
-    case 'running': return 'running';
+    case 'starting': return 'created';
+    case 'running':
+    case 'pausing':
+    case 'paused':
+    case 'resuming':
+    case 'restarting':
+      return 'running';
     case 'failed': return 'failed';
     case 'deleting': return 'completed';
-    default: return 'created';
   }
 }
 
 function createOptions(options: CreateBrowserSessionOptions = {}) {
   for (const [name, value] of Object.entries(options)) {
-    if (name === 'keepAlive' || value === undefined || warnedOptions.has(name)) continue;
+    if (name === 'keepAlive' || value === undefined || value === false || warnedOptions.has(name)) continue;
     warnedOptions.add(name);
     console.warn(`[@computesdk/cloudbrowser] '${name}' is ignored because the browser API does not accept it at creation`);
   }
-  return { name: sessionPrefix + randomUUID(), autoPause: options.keepAlive !== true };
+  return { name: sessionPrefix + globalThis.crypto.randomUUID(), autoPause: options.keepAlive !== true };
 }
 
 export const cloudbrowser = defineBrowserProvider<CloudbrowserSession, CloudbrowserConfig>({
@@ -135,7 +145,7 @@ export const cloudbrowser = defineBrowserProvider<CloudbrowserSession, Cloudbrow
     session: {
       create: async (config, options) => {
         const request = createClient(config);
-        const operation = await request<Operation>('/browsers', 'POST', createOptions(options), randomUUID());
+        const operation = await request<Operation>('/browsers', 'POST', createOptions(options), globalThis.crypto.randomUUID());
         const id = operation.browserId;
         try {
           await waitForOperation(request, operation);
@@ -172,8 +182,8 @@ export const cloudbrowser = defineBrowserProvider<CloudbrowserSession, Cloudbrow
           if (cursor) params.set('cursor', cursor);
           const page = await request<Page<CloudbrowserSession>>(`/browsers?${params}`);
           for (const session of page.items) {
-            if (session.status === 'running' && sessionName.test(session.name)) {
-              sessions.push({ session, sessionId: session.id, status: 'running' });
+            if (session.status !== 'deleting' && sessionName.test(session.name)) {
+              sessions.push({ session, sessionId: session.id, status: mapStatus(session) });
             }
           }
           cursor = page.nextCursor;
