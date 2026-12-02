@@ -184,7 +184,7 @@ describe('snapshots and templates', () => {
     const fake = fakeHeaven({ snapshotMs: 80 });
     const compute = provider();
     const source = await compute.instances.create();
-    const snapshot = await compute.snapshot!.create(source.instanceId, { name: 'before-upgrade' });
+    const snapshot = await compute.snapshot.create(source.instanceId, { name: 'before-upgrade' });
     expect(snapshot.id).toBe(`${source.instanceId}/before-upgrade`);
     expect(snapshot.metadata).toMatchObject({ state: 'ready', saved: 'flushed' });
 
@@ -199,24 +199,24 @@ describe('snapshots and templates', () => {
     fakeHeaven();
     const compute = provider();
     const source = await compute.instances.create();
-    expect((await compute.snapshot!.create(source.instanceId)).metadata.saved).toBe('flushed');
-    expect((await compute.snapshot!.create(source.instanceId, { scope: 'full' })).metadata.saved).toBe('memory');
+    expect((await compute.snapshot.create(source.instanceId)).metadata.saved).toBe('flushed');
+    expect((await compute.snapshot.create(source.instanceId, { scope: 'full' })).metadata.saved).toBe('memory');
   });
 
   it("lists one Computer's snapshots or all of them, and deletes one twice without failing", async () => {
     fakeHeaven();
     const compute = provider();
     const [one, two] = await Promise.all([compute.instances.create(), compute.instances.create()]);
-    const first = await compute.snapshot!.create(one.instanceId, { name: 'a' });
-    await compute.snapshot!.create(one.instanceId, { name: 'b' });
-    await compute.snapshot!.create(two.instanceId, { name: 'c' });
-    const ids = async (options?: { instanceId?: string; limit?: number }) => (await compute.snapshot!.list(options)).map(snapshot => snapshot.id);
+    const first = await compute.snapshot.create(one.instanceId, { name: 'a' });
+    await compute.snapshot.create(one.instanceId, { name: 'b' });
+    await compute.snapshot.create(two.instanceId, { name: 'c' });
+    const ids = async (options?: { instanceId?: string; limit?: number }) => (await compute.snapshot.list(options)).map(snapshot => snapshot.id);
     expect(await ids({ instanceId: one.instanceId })).toEqual([`${one.instanceId}/b`, `${one.instanceId}/a`]);
     expect(await ids()).toHaveLength(3);
     expect(await ids({ limit: 1 })).toEqual([`${two.instanceId}/c`]);
 
-    await compute.snapshot!.delete(first.id);
-    await compute.snapshot!.delete(first.id);
+    await compute.snapshot.delete(first.id);
+    await compute.snapshot.delete(first.id);
     expect(await ids({ instanceId: one.instanceId })).toEqual([`${one.instanceId}/b`]);
     await expect(compute.instances.create({ snapshotId: first.id })).rejects.toThrow(/No snapshot "a"/);
   });
@@ -225,15 +225,56 @@ describe('snapshots and templates', () => {
     const fake = fakeHeaven();
     const compute = provider();
     await expect(compute.instances.create({ snapshotId: 'snap_123' })).rejects.toThrow(/COMPUTER\/NAME/);
-    await expect(compute.snapshot!.delete('snap_123')).rejects.toThrow(/COMPUTER\/NAME/);
-    await expect(compute.instances.create({ snapshotId: 'web/a', image: 'debian:12' })).rejects.toThrow(/image without snapshotId/);
+    await expect(compute.snapshot.delete('snap_123')).rejects.toThrow(/COMPUTER\/NAME/);
+    await expect(compute.instances.create({ snapshotId: 'web/a', image: 'debian:12' })).rejects.toThrow(/image cannot be passed/);
     expect(fake.counts.create).toBe(0);
   });
 
-  it('lists the templates the account can create from, and says what to use instead of making one', async () => {
-    fakeHeaven();
+  it('makes a template from a Computer that was set up, and creates Computers from it once that Computer is gone', async () => {
+    const fake = fakeHeaven();
     const compute = provider();
-    expect(await compute.template!.list()).toEqual([{ id: 'go', name: 'go', label: 'Go', image: 'go-1', provider: 'heaven' }]);
-    await expect(compute.template!.create({ name: 'mine' })).rejects.toThrow(/container image.*snapshot/);
+    const source = await compute.instances.create();
+    const template = await compute.template.create({ name: 'web', instanceId: source.instanceId });
+    expect(template.id).toMatch(/^web-[0-9a-f]{6}\/template$/);
+    // The template's own Computer holds the disk without running, and its snapshot is kept until deleted.
+    expect(fake.computers.get(template.name)).toMatchObject({ state: 'stopped', copiedFrom: { computer: source.instanceId } });
+    expect(fake.snapshots.get(template.id)).toMatchObject({ state: 'ready', expires_at: null });
+
+    await source.destroy();
+    const made = await compute.instances.create({ templateId: template.id });
+    expect(fake.computers.get(made.instanceId)).toMatchObject({ state: 'running', copiedFrom: { computer: template.name, snapshot: 'template' } });
+    // What it makes is a Computer like any other; the template is listed with the templates.
+    expect((await compute.instances.list()).map(computer => computer.instanceId)).toEqual([made.instanceId]);
+    expect((await compute.template.list()).map(listed => listed.id)).toEqual([template.id, 'go']);
+  });
+
+  it('makes a template from a container image, and takes Heaven\'s own templates by name', async () => {
+    const fake = fakeHeaven();
+    const compute = provider();
+    const template = await compute.template.create({ name: 'base', image: 'debian:12' });
+    const fromOwn = await compute.instances.create({ templateId: template.id });
+    expect(fake.computers.get(fromOwn.instanceId)).toMatchObject({ image: 'debian:12', copiedFrom: { computer: template.name } });
+    const fromHeaven = await compute.instances.create({ templateId: 'go' });
+    expect(fake.computers.get(fromHeaven.instanceId)?.copiedFrom).toBeUndefined();
+    await expect(compute.template.create({ name: 'both', image: 'debian:12', instanceId: fromOwn.instanceId })).rejects.toThrow(/instanceId or image, one of them/);
+    await expect(compute.template.create({ name: 'neither' })).rejects.toThrow(/instanceId or image, one of them/);
+  });
+
+  it('deletes a template and nothing else: a working Computer\'s ID deletes nothing', async () => {
+    const fake = fakeHeaven();
+    const compute = provider();
+    const source = await compute.instances.create();
+    const template = await compute.template.create({ name: 'web', instanceId: source.instanceId });
+    const made = await compute.instances.create({ templateId: template.id });
+
+    await expect(compute.template.delete(`${made.instanceId}/template`)).rejects.toThrow(/is not a template/);
+    await expect(compute.template.delete('go')).rejects.toThrow(/Heaven's own templates/);
+    expect(fake.deleted).toEqual([]);
+
+    await compute.template.delete(template.id);
+    await compute.template.delete(template.id);
+    expect(fake.deleted).toEqual([template.name]);
+    expect((await compute.template.list()).map(listed => listed.id)).toEqual(['go']);
+    expect(fake.computers.has(made.instanceId)).toBe(true);
   });
 });

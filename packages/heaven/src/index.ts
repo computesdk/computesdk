@@ -4,14 +4,17 @@
  */
 import { randomBytes } from 'node:crypto';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
 import { gateOf } from './gate';
 import type { HeavenComputer, HeavenConfig, Operation } from './client';
 import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
-import { createSnapshot, deleteSnapshot, listSnapshots, listTemplates, noTemplateChanges, snapshotRef } from './snapshots';
-import type { HeavenSnapshot, HeavenTemplate } from './snapshots';
+import { createSnapshot, deleteSnapshot, listSnapshots, snapshotRef } from './snapshots';
+import type { HeavenSnapshot, HeavenSnapshotOptions } from './snapshots';
+import { createTemplate, deleteTemplate, listTemplates, ownTemplate, TEMPLATE_TAG } from './templates';
+import type { HeavenTemplate, HeavenTemplateOptions } from './templates';
 import { listComputers, NAME_PREFIX, running } from './watch';
 import type { ListedComputer } from './watch';
 
@@ -57,10 +60,15 @@ function createBody(config: HeavenConfig, options: CreateInstanceOptions = {}): 
     throw new Error('Heaven keeps no environment for a Computer: pass env to runCommand, or write it to a file the commands read.');
   }
   if (options.image !== undefined && options.templateId !== undefined) throw new Error('Pass image or templateId, not both.');
-  if (options.snapshotId !== undefined) {
-    for (const key of ['image', 'templateId', 'setupScript', 'tags']) {
+  if (options.snapshotId !== undefined && options.templateId !== undefined) throw new Error('Pass snapshotId or templateId, not both.');
+  // A template made with template.create is a snapshot to copy; one of Heaven's own is an image.
+  const own = options.templateId !== undefined && ownTemplate(options.templateId);
+  const copied = options.snapshotId ?? (own ? options.templateId : undefined);
+  if (copied !== undefined) {
+    const from = own ? 'a template of your own' : 'a snapshot';
+    for (const key of ['image', 'setupScript', 'tags']) {
       if (options[key] !== undefined) {
-        throw new Error(`A Computer created from a snapshot takes the snapshot's image, setup and tags: pass ${key} without snapshotId.`);
+        throw new Error(`A Computer created from ${from} takes its image, setup and tags: ${key} cannot be passed with it.`);
       }
     }
   }
@@ -75,9 +83,11 @@ function createBody(config: HeavenConfig, options: CreateInstanceOptions = {}): 
     pool: options.pool ?? poolOf(config),
     organization: organizationOf(config),
     image: options.image,
-    template: options.templateId,
+    template: own ? undefined : options.templateId,
     // A new Computer with a disk of its own that starts as the snapshot's. One snapshot makes any number.
-    copy: options.snapshotId === undefined ? undefined : snapshotRef(options.snapshotId),
+    copy: copied === undefined ? undefined : snapshotRef(copied),
+    // A copy takes its source's tags unless told not to: a Computer from a template is not itself a template.
+    copy_tags: own ? false : undefined,
     cpu: size('cpu', ''),
     memory: size('memoryMiB', 'MiB'),
     disk: size('diskGiB', 'GiB'),
@@ -130,7 +140,17 @@ async function getUrl(computer: HeavenComputer, options: { port: number; protoco
   return `${protocol}://${host}:${port}`;
 }
 
-export const heaven = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplate, HeavenSnapshot>({
+/** The Heaven provider, with Heaven's own options for snapshots (`expires`, `note`) and templates (`instanceId`, `image`). */
+export interface HeavenProvider extends Provider<HeavenComputer, HeavenTemplate, HeavenSnapshot> {
+  snapshot: ProviderSnapshotManager<HeavenSnapshot> & {
+    create(instanceId: string, options?: HeavenSnapshotOptions): Promise<HeavenSnapshot>;
+  };
+  template: ProviderTemplateManager<HeavenTemplate, HeavenTemplateOptions>;
+  readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
+}
+
+const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplate, HeavenSnapshot>({
   name: 'heaven',
   // https://heaven.dev/docs/performance#latency: one region, Montreal.
   regions: {
@@ -180,7 +200,10 @@ export const heaven = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplat
       },
       list: async config => {
         const listed = await listComputers(config, { pool: poolOf(config) });
-        return listed.map((computer: ListedComputer) => wrap(config, computer.name));
+        // A template's stopped Computer is listed by template.list, not here.
+        return listed
+          .filter((computer: ListedComputer) => !computer.tags?.includes(TEMPLATE_TAG))
+          .map((computer: ListedComputer) => wrap(config, computer.name));
       },
       destroy: async (config, instanceId) => {
         try {
@@ -234,13 +257,18 @@ export const heaven = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplat
       delete: deleteSnapshot,
     },
     template: {
-      create: async () => noTemplateChanges(),
+      create: createTemplate,
       list: listTemplates,
-      delete: async () => noTemplateChanges(),
+      delete: deleteTemplate,
     },
   },
 });
 
+export function heaven(config: HeavenConfig = {}): HeavenProvider {
+  return createHeavenProvider(config) as HeavenProvider;
+}
+
 export { HeavenError } from './client';
 export type { HeavenComputer, HeavenConfig } from './client';
-export type { HeavenSnapshot, HeavenSnapshotOptions, HeavenTemplate } from './snapshots';
+export type { HeavenSnapshot, HeavenSnapshotOptions } from './snapshots';
+export type { HeavenTemplate, HeavenTemplateOptions } from './templates';

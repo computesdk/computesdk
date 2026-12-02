@@ -14,8 +14,10 @@ interface FakeComputer {
   created_at: string;
   startsAt: number;
   website?: { port: string; public: boolean };
-  /** The snapshot its disk started as. */
-  copiedFrom?: { computer: string; snapshot: string };
+  tags: string[];
+  image?: string;
+  /** The Computer, and the snapshot of it if one was named, that its disk started as. */
+  copiedFrom?: { computer: string; snapshot?: string };
 }
 
 interface FakeSnapshot {
@@ -45,7 +47,11 @@ interface RequestBody {
   command: string;
   snapshots: string[];
   memory?: boolean;
-  copy?: { computer: string; snapshot: string };
+  copy?: { computer: string; snapshot?: string };
+  copy_tags?: boolean;
+  tags?: string[];
+  image?: string;
+  expires?: string;
 }
 
 export interface FakeHeavenOptions {
@@ -94,7 +100,7 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
       if (snapshot.state === 'pending' && Date.now() >= snapshot.readyAt) {
         snapshot.state = 'ready';
         snapshot.taken_at = new Date().toISOString();
-        snapshot.saved = snapshot.memory ? 'memory' : 'flushed';
+        snapshot.saved = snapshot.memory ? 'memory' : computers.get(snapshot.computer.name)?.state === 'stopped' ? 'stopped' : 'flushed';
       }
     }
   };
@@ -121,11 +127,17 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
         counts.createRefused += 1;
         return refusal(429, 'busy', `Pool is already creating ${createsAtOnce} Computers.`);
       }
-      if (body.copy && snapshots.get(`${body.copy.computer}/${body.copy.snapshot}`)?.state !== 'ready') {
+      const source = body.copy ? computers.get(body.copy.computer) : undefined;
+      if (body.copy && !source) return refusal(404, 'not_found', 'No Computer by that name or ID that you can change.');
+      if (body.copy?.snapshot && snapshots.get(`${body.copy.computer}/${body.copy.snapshot}`)?.state !== 'ready') {
         return refusal(404, 'not_found', `No snapshot "${body.copy.snapshot}" of ${body.copy.computer}.`);
       }
+      if (body.copy && (body.tags || body.image)) return refusal(400, 'invalid', "A copy takes its source's image, setup and settings.");
       const computer: FakeComputer = {
         id: `id-${body.name}`, name: body.name, state: 'starting', created_at: new Date().toISOString(), startsAt: Date.now() + bootMs,
+        // A copy takes its source's tags unless told not to.
+        tags: source ? (body.copy_tags === false ? [] : [...source.tags]) : body.tags ?? [],
+        image: source ? source.image : body.image,
         copiedFrom: body.copy,
       };
       computers.set(computer.name, computer);
@@ -136,11 +148,13 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
       if (name) {
         const computer = computers.get(name);
         if (!computer) return refusal(404, 'not_found', `No Computer named ${name}.`);
-        return data({ computer: { computer: { id: computer.id, name, created_at: computer.created_at, lifecycle: 'active' }, state: computer.state, state_message: computer.state_message } });
+        return data({ computer: { computer: { id: computer.id, name, created_at: computer.created_at, lifecycle: 'active', tags: computer.tags }, state: computer.state, state_message: computer.state_message } });
       }
       counts.list += 1;
       const pattern = glob(url.searchParams.get('pattern') ?? '*');
-      return data({ computers: [...computers.values()].filter(computer => pattern.test(computer.name)), total: computers.size });
+      const tag = url.searchParams.get('tag');
+      const listed = [...computers.values()].filter(computer => pattern.test(computer.name) && (!tag || computer.tags.includes(tag)));
+      return data({ computers: listed, total: listed.length });
     }
     if (method === 'POST' && url.pathname === '/v1/computer/delete') {
       counts.delete += 1;
@@ -157,6 +171,8 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
       const computer = computers.get(body.computer);
       if (!computer) return refusal(404, 'not_found', `No Computer named ${body.computer}.`);
       if (body.action === 'website') computer.website = { port: body.port, public: body.public };
+      if (body.action === 'tag') computer.tags.push(...(body.tags ?? []));
+      if (body.action === 'stop') computer.state = 'stopped';
       if (body.action === 'pause') computer.state = 'paused';
       if (body.action === 'resume') computer.state = 'running';
       return data({ operation: { id: `op-${body.action}`, kind: body.action, state: 'complete' } });
@@ -167,7 +183,8 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
       if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(body.name)) return refusal(400, 'invalid', 'Snapshot names are 1 to 63 lowercase letters, digits and hyphens.');
       const snapshot: FakeSnapshot = {
         id: `snap-${snapshots.size + 1}`, computer: { id: computer.id, name: computer.name }, name: body.name, note: '', automatic: false,
-        state: 'pending', requested_at: new Date().toISOString(), taken_at: null, expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        state: 'pending', requested_at: new Date().toISOString(), taken_at: null,
+        expires_at: body.expires === 'never' ? null : new Date(Date.now() + 7 * 86_400_000).toISOString(),
         saved: null, size_bytes: null, memory: body.memory === true, readyAt: Date.now() + (options.snapshotMs ?? 20),
       };
       snapshots.set(`${computer.name}/${snapshot.name}`, snapshot);

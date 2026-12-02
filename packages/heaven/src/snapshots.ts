@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { CreateSnapshotOptions, Snapshot } from 'computesdk';
-import { call, change, finished, HeavenError, organizationOf, sleep } from './client';
+import { call, change, finished, HeavenError, sleep } from './client';
 import type { HeavenConfig, Operation } from './client';
 
 /** How long a snapshot is waited for. A disk snapshot takes under a second; one with memory writes the RAM out first. */
@@ -48,15 +48,6 @@ export interface HeavenSnapshot extends Snapshot {
     automatic: boolean;
     expiresAt: string | null;
   };
-}
-
-export interface HeavenTemplate {
-  /** The template's name: pass it as `templateId` to `create`. */
-  id: string;
-  name: string;
-  label: string;
-  image: string;
-  provider: 'heaven';
 }
 
 /**
@@ -137,25 +128,4 @@ export async function deleteSnapshot(config: HeavenConfig, snapshotId: string): 
   } catch (error) {
     if (!(error instanceof HeavenError) || error.kind !== 'not_found') throw error;
   }
-}
-
-/** Heaven's ready-made images that this account can create from. */
-export async function listTemplates(config: HeavenConfig, options: { limit?: number } = {}): Promise<HeavenTemplate[]> {
-  if (options.limit === 0) return [];
-  const answer = await call<{ templates: { name: string; label: string; image: string; available: boolean }[] | null }>(config, 'GET', '/v1/template/', {
-    query: { organization: organizationOf(config) },
-  });
-  return (answer.templates ?? [])
-    .filter(template => template.available)
-    .slice(0, options.limit)
-    .map(template => ({ id: template.name, name: template.name, label: template.label, image: template.image, provider: 'heaven' as const }));
-}
-
-/** Heaven makes its templates itself: an account's own starting point is a container image or a snapshot. */
-export function noTemplateChanges(): never {
-  throw new Error(
-    'Heaven does not support creating or deleting templates. ' +
-    'To start Computers from your own setup, pass any linux/amd64 container image as image, ' +
-    'or take a snapshot of a Computer you have set up and pass its ID as snapshotId.',
-  );
 }
