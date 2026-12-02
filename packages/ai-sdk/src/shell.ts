@@ -42,12 +42,13 @@ export async function runShell(
   const scratch = scratchPath();
   const pidFile = `${scratch}.pid`;
   const cancelFile = `${scratch}.cancel`;
+  // The command runs in a subshell so an `exec` or its own EXIT trap can't skip the cleanup trap.
   // The PID is written before the cancel check, and the abort marks cancel before reading the PID,
   // so an abort either finds the PID or the command sees the mark and exits.
   if (signal !== undefined) {
     command =
       `echo $$ > ${quote(pidFile)}; trap 'rm -f -- ${quote(pidFile)}' EXIT; ` +
-      `[ -e ${quote(cancelFile)} ] && exit 130; ${command}`;
+      `[ -e ${quote(cancelFile)} ] && exit 130; (\n${command}\n)`;
   }
   let script: string | undefined;
   if (Buffer.byteLength(command) > COMMAND_LENGTH_LIMIT_BYTES) {

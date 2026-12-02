@@ -100,6 +100,10 @@ describe.skipIf(!apiKey)('ComputeSDK sandbox session (live)', () => {
     ]);
     expect({ stdout, stderr, exit }).toEqual({ stdout: 'out\n', stderr: 'err\n', exit: { exitCode: 3 } });
 
+    const execRun = await session.run({ command: 'exec ls -d /tmp/.computesdk-*.pid', abortSignal: new AbortController().signal });
+    expect(execRun.exitCode).toBe(0);
+    expect((await session.run({ command: 'ls /tmp/.computesdk-*.pid 2>/dev/null | wc -l' })).stdout.trim()).toBe('0');
+
     const chatty = await session.spawn({ command: 'for i in 1 2 3; do echo $i; sleep 1; done; exit 5' });
     await chatty.stdout.cancel();
     expect((await chatty.wait()).exitCode).toBe(5);
