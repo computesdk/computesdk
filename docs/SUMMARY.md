@@ -64,6 +64,7 @@
   * [Groundbox](providers/groundbox.md)
   * [Heaven](providers/heaven.md)
   * [HopX](providers/hopx.md)
+  * [InstaBox](providers/instabox.md)
   * [Isorun](providers/isorun.md)
   * [Just Bash](providers/just-bash.md)
   * [kosa8](providers/kosa8.md)
