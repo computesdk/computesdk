@@ -28,6 +28,10 @@
 * [Preview an application](guides/previews.md)
 * [Sandbox lifecycle](guides/lifecycle.md)
 
+## Agent frameworks
+
+* [LangChain Deep Agents](frameworks/deep-agents.md)
+
 ## Platform
 
 * [Overview](platform/README.md "Overview")
