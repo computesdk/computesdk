@@ -115,7 +115,7 @@ curl https://platform.computesdk.com/api/v1/sandboxes/routing \
   -X PATCH -d '{"routing":"cheapest","byok":"fallback"}'
 ```
 
-Read `available` before saving a custom managed order. Unlisted accounts are excluded; `routing: []` selects an empty custom managed order. An account that is not live returns `400` with `Not a managed account: …`. Switching to `computesdk` or `cheapest` preserves the stored custom order. Sandboxes `byokOrder: []` resumes inheritance from Actions.
+Read `available` before saving a custom managed order. Unlisted accounts are excluded; `routing: []` selects an empty custom managed order. An account that is not live returns `400` with `Not a managed account: …`. Switching to `auto` or `cheapest` preserves the stored custom order. Sandboxes `byokOrder: []` resumes inheritance from Actions.
 
 The saved router applies to plain sandbox creates and Actions jobs using the org's order. Explicit provider orders and provider pins bypass it. Resource overrides and pool floors use the separate `/sandboxes/settings` and `/actions/settings` endpoints.
 

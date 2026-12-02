@@ -408,7 +408,7 @@ export function registerSettingsCommands(
     try {
       const routing: Record<string, unknown> = {};
       if (opts.routing !== undefined) {
-        // "default" is the old name of computesdk; older servers only know it.
+        // "default" is the old name of auto (formerly computesdk); older servers only know it.
         routing.routing =
           opts.routing === 'default' || (MANAGED_STRATEGIES as readonly string[]).includes(opts.routing)
             ? opts.routing
