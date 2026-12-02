@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 33.0.54
+
+### Patch Changes
+
+- Updated dependencies [5465092]
+  - @computesdk/isorun@0.1.33
+
 ## 33.0.53
 
 ### Patch Changes
