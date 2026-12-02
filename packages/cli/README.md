@@ -57,7 +57,10 @@ The CLI prints where the sandbox would land (provider, managed/BYOK/market,
 size), the rate, the estimated cost, the credit hold against your balance, each
 router walk entry with its verdict (`places`, `fallback`, `skipped`) and reason,
 cooling providers, warm-pool eligibility, and whether an idempotency key would
-replay an existing sandbox. `--json` prints the plan object. The command exits 1
+replay an existing sandbox. Under the `auto` and `cheapest` strategies each
+create picks a managed account by weight, so the walk shows the ranking and a
+`Spread` line gives each managed account's chance of being tried first
+(`compute quote` prints it too). `--json` prints the plan object. The command exits 1
 when the plan cannot place (`ok: false`, with a `reason` code such as
 `insufficient_credits` or `no_market_capacity`). Invalid input and API errors fail
 as they would on a real create. `--dry-run` cannot combine with `--quiet`.

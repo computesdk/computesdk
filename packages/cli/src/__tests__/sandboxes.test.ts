@@ -1160,6 +1160,21 @@ describe('create --dry-run', () => {
     } finally { out.mockRestore(); }
   });
 
+  it('prints how a shared strategy spreads creates across managed accounts', async () => {
+    const houseSpread = { strategy: 'auto', accounts: [{ provider: 'daytona', region: null, share: 0.667 }, { provider: 'e2b', region: null, share: 0.333 }] };
+    post.mockResolvedValueOnce({ dryRun: true, plan: { ...plan, houseSpread } });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toMatch(/Spread\s+each create picks a managed account by weight \(auto\): daytona 67%, e2b 33%/);
+      out.mockClear();
+      post.mockResolvedValueOnce({ dryRun: true, plan });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      expect(out.mock.calls.map((c) => String(c[0])).join('\n')).not.toContain('Spread');
+    } finally { out.mockRestore(); }
+  });
+
   it('a plan that cannot place prints the refusal and exits 1', async () => {
     post.mockResolvedValueOnce({ dryRun: true, plan: refused });
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});

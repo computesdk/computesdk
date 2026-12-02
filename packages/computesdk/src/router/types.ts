@@ -155,6 +155,15 @@ export interface SandboxPlan {
   /** Providers the router is currently cooling down after failures. */
   cooling: string[];
   pool: { eligible: boolean; banked: number };
+  /**
+   * Set when the router picks among managed (house) accounts by weight on
+   * each create (`auto`, `cheapest`): `walk` and `placement` show the
+   * ranking, and `share` is each account's chance of being tried first.
+   */
+  houseSpread?: {
+    strategy: 'auto' | 'cheapest';
+    accounts: Array<{ provider: string; region: string | null; share: number }>;
+  };
   /** Set when the request's idempotencyKey already names a sandbox. */
   replay?: { sandboxId: string; status: string };
 }

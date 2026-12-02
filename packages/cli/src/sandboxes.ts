@@ -176,6 +176,7 @@ interface SandboxQuoteWire {
   creditBalanceUsd: number;
   requiredHoldUsd?: number;
   topUpPath?: string;
+  houseSpread?: SandboxPlan['houseSpread'];
 }
 
 
@@ -186,6 +187,15 @@ function walkEntry(entry: string): string {
   if (entry.startsWith('managed/')) return `${entry.slice('managed/'.length)} (managed)`;
   if (entry === 'market' || entry.startsWith('market:')) return entry;
   return `${entry} (BYOK)`;
+}
+
+/**
+ * How a shared strategy (auto, cheapest) spreads creates across managed
+ * accounts: the walk shows the ranking, and each create draws by weight.
+ */
+function spreadLine(spread: NonNullable<SandboxPlan['houseSpread']>): string {
+  const shares = spread.accounts.map((a) => `${a.provider}${a.region ? ` (${a.region})` : ''} ${Math.round(a.share * 100)}%`).join(', ');
+  return `each create picks a managed account by weight (${spread.strategy}): ${shares}`;
 }
 
 /** Why a quote or dry-run plan can't place, in the caller's terms. */
@@ -233,6 +243,7 @@ function printQuote(q: SandboxQuoteWire, timeoutMs?: string): void {
     }
   }
   row('Tries', q.providerOrder.map(walkEntry).join(' → ') || '—');
+  if (q.houseSpread) row('Spread', spreadLine(q.houseSpread));
 }
 
 const PLAN_ACCOUNT: Record<SandboxPlan['walk'][number]['account'], string> = {
@@ -279,6 +290,7 @@ function printPlan(plan: SandboxPlan, timeoutMs?: string): void {
   } else {
     row('Tries', plan.providerOrder.map(walkEntry).join(' → ') || '—');
   }
+  if (plan.houseSpread) row('Spread', spreadLine(plan.houseSpread));
   if (plan.cooling.length > 0) row('Cooling', plan.cooling.join(', '));
   row('Pool', plan.pool.eligible ? `eligible (${plan.pool.banked} banked)` : 'not eligible');
   if (plan.replay) {

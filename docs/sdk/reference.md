@@ -90,6 +90,7 @@ for (const step of plan.walk) console.log(step.entry, step.verdict, step.reason 
 | `requiredHoldUsd`, `creditBalanceUsd`, `topUpPath` | Credit hold a managed placement needs, the balance, and where to top up |
 | `providerOrder`, `walk` | The router order and each entry's `verdict` (`places`, `fallback` or `skipped`) with its `reason` |
 | `cooling`, `pool` | Providers cooling down after failures; warm-pool `eligible` and `banked` count |
+| `houseSpread` | Under the `auto` and `cheapest` strategies, each create picks a managed account by weight. `walk` and `placement` show the ranking, and `houseSpread.accounts[].share` is each account's chance of being tried first. Absent when create walks the order shown |
 | `replay` | Set when your `idempotencyKey` already names a sandbox: `{ sandboxId, status }` |
 
 A plan that cannot place resolves with `ok: false`; it does not throw. Invalid
