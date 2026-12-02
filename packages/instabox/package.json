@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/instabox",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "InstaBox provider for ComputeSDK - Firecracker Linux machines with pause/resume, snapshots, file transfer, and public or private port URLs",
   "author": "ComputeSDK",
   "license": "MIT",

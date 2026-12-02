@@ -1,5 +1,14 @@
 # @computesdk/styne
 
+## 1.0.7
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
 ## 1.0.6
 
 ### Patch Changes

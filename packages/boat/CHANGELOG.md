@@ -1,5 +1,14 @@
 # @computesdk/boat
 
+## 1.0.14
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
 ## 1.0.13
 
 ### Patch Changes

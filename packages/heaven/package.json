@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/heaven",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Heaven provider for ComputeSDK - persistent Linux VMs with root access, native command streaming, file transfer, HTTPS ports, snapshots and pause with memory kept",
   "author": "Heaven <support@heaven.dev>",
   "license": "MIT",
