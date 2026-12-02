@@ -91,7 +91,7 @@ GET and successful PATCH return:
 
 | Field | Meaning |
 | --- | --- |
-| `strategy` | `computesdk` (recommended order, the default), `cheapest` (price order for the size), or `custom` |
+| `strategy` | `auto` (the default: Sandboxes by weekly composite score, Actions by ComputeSDK's curated order), `cheapest` (price order for the size), or `custom` |
 | `routing` | Custom managed order, or `"default"` for either non-custom strategy; use `strategy` to distinguish them |
 | `managed` | Effective live managed accounts in order for `size` |
 | `size` | Preview size: `medium` for Sandboxes, `xlarge` for Actions |
@@ -104,7 +104,7 @@ PATCH requires at least one of `routing`, `byok`, or `byokOrder`:
 
 | Field | Accepted values |
 | --- | --- |
-| `routing` | `"computesdk"` (`"default"` is an alias), `"cheapest"`, or an array of live managed account names selecting `custom` |
+| `routing` | `"auto"` (`"computesdk"` and `"default"` are aliases), `"cheapest"`, or an array of live managed account names selecting `custom` |
 | `byok` | `"off"`, `"first"`, `"fallback"`, or `"only"` |
 | `byokOrder` | Array of the org's own `provider[:region]` preferences, subject to the product's settings validation |
 
@@ -115,7 +115,7 @@ curl https://platform.computesdk.com/api/v1/sandboxes/routing \
   -X PATCH -d '{"routing":"cheapest","byok":"fallback"}'
 ```
 
-Read `available` before saving a custom managed order. Unlisted accounts are excluded; `routing: []` selects an empty custom managed order. An account that is not live returns `400` with `Not a managed account: …`. Switching to `computesdk` or `cheapest` preserves the stored custom order. Sandboxes `byokOrder: []` resumes inheritance from Actions.
+Read `available` before saving a custom managed order. Unlisted accounts are excluded; `routing: []` selects an empty custom managed order. An account that is not live returns `400` with `Not a managed account: …`. Switching to `auto` or `cheapest` preserves the stored custom order. Sandboxes `byokOrder: []` resumes inheritance from Actions.
 
 The saved router applies to plain sandbox creates and Actions jobs using the org's order. Explicit provider orders and provider pins bypass it. Resource overrides and pool floors use the separate `/sandboxes/settings` and `/actions/settings` endpoints.
 

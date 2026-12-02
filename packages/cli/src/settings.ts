@@ -194,19 +194,20 @@ const BYOK_MODE_HELP: Record<ByokMode, string> = {
   only: 'your keys only, never managed accounts',
 };
 
-/** How a router orders its managed accounts. */
-export const MANAGED_STRATEGIES = ['computesdk', 'cheapest'] as const;
+/** How a router orders its managed accounts. `computesdk` is `auto`'s old name, still accepted. */
+export const MANAGED_STRATEGIES = ['auto', 'cheapest', 'computesdk'] as const;
 export type ManagedStrategy = (typeof MANAGED_STRATEGIES)[number] | 'custom';
 
 const STRATEGY_LABEL: Record<ManagedStrategy, string> = {
-  computesdk: 'ComputeSDK (recommended)',
+  auto: 'Auto (recommended)',
+  computesdk: 'Auto (recommended)',
   cheapest: 'Cheapest',
   custom: 'Custom',
 };
 
 /** `GET/PATCH /api/v1/{lane}/routing`. */
 export interface LaneRouting {
-  /** `computesdk` (the default), `cheapest` or `custom`; absent from older servers. */
+  /** `auto` (the default; `computesdk` from older servers), `cheapest` or `custom`; absent from the oldest servers. */
   strategy?: ManagedStrategy;
   /** The org's own managed order when custom, else "default" (older servers: the only field). */
   routing: 'default' | string[];
@@ -226,7 +227,7 @@ const arrow = (list: string[]): string => list.join(' → ');
 export function printLaneRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'): void {
   const label = (text: string) => text.padEnd(12);
   const managed = r.managed.length > 0 ? arrow(r.managed) : pc.dim('no managed account is live');
-  const strategy = r.strategy ?? (r.routing === 'default' ? 'computesdk' : 'custom');
+  const strategy = r.strategy ?? (r.routing === 'default' ? 'auto' : 'custom');
   const size = r.size !== undefined && strategy === 'cheapest' ? pc.dim(`  (priced at ${r.size})`) : '';
   console.log(`${label('Routing')}${STRATEGY_LABEL[strategy]}`);
   console.log(`${label('Order')}${managed}${size}`);
@@ -352,7 +353,7 @@ export function registerSettingsCommands(
       .description(`Change the ${routerName} router (owner/admin)`)
       .option(
         '--routing <strategy|providers>',
-        'managed routing: computesdk (default) | cheapest | your own managed-account order (e.g. daytona,e2b)',
+        'managed routing: auto (default) | cheapest | your own managed-account order (e.g. daytona,e2b)',
       )
       .option('--byok <mode>', `use your own keys: ${BYOK_MODES.join(' | ')}`)
       .option(
@@ -407,7 +408,7 @@ export function registerSettingsCommands(
     try {
       const routing: Record<string, unknown> = {};
       if (opts.routing !== undefined) {
-        // "default" is the old name of computesdk; older servers only know it.
+        // "default" is the old name of auto (formerly computesdk); older servers only know it.
         routing.routing =
           opts.routing === 'default' || (MANAGED_STRATEGIES as readonly string[]).includes(opts.routing)
             ? opts.routing
