@@ -1,5 +1,15 @@
 # @computesdk/briq
 
+## 1.0.12
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+  - daemond@0.1.10
+
 ## 1.0.11
 
 ### Patch Changes

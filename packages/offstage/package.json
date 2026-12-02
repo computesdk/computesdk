@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/offstage",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Offstage provider for ComputeSDK - real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions",
   "author": "offstage",
   "license": "MIT",

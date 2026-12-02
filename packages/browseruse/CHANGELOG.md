@@ -1,5 +1,14 @@
 # @computesdk/browseruse
 
+## 0.2.38
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
 ## 0.2.37
 
 ### Patch Changes

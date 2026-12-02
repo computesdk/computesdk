@@ -1,5 +1,14 @@
 # @computesdk/uno
 
+## 0.1.16
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
 ## 0.1.15
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @computesdk/gravixlayer
 
+## 1.0.30
+
+### Patch Changes
+
+- 7946a1b: writeFile no longer serializes the entire content to measure it: the JSON-cap check computes the exact encoded size in a single pass that exits the moment the cap is exceeded, so large writes start moving bytes immediately instead of burning seconds of CPU first.
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
 ## 1.0.29
 
 ### Patch Changes

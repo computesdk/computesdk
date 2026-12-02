@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/givemeanode",
-  "version": "1.2.27",
+  "version": "1.2.28",
   "description": "givemeanode sandbox adapter for ComputeSDK. Run code in microVMs provisioned from regional warm pools.",
   "author": "givemeanode",
   "license": "MIT",

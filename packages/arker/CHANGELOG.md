@@ -1,5 +1,17 @@
 # @computesdk/arker
 
+## 0.1.35
+
+### Patch Changes
+
+- 9447e7f: Destroying a sandbox right after its first command no longer sends the keep-awake hold's requests to the deleted VM, which Arker answered 404.
+- c8317cd: `runCommand` gives commands a stdout that is not a terminal, as other providers do, so tools that check for one (`[ -t 1 ]`, isatty) print plain output instead of ANSI colours and progress bars. A `cd` or `export` still carries into the next command, and `exit` or a `set -e` failure now ends only the command that ran it, keeping its output.
+- cbdafd2: A sandbox created with a `timeout` is deleted once that time has passed, as other providers end theirs, instead of being left paused. Snapshots no longer inherit the lifetime of the sandbox they were taken from. A sandbox created without a `timeout`, with `timeout: 0`, or with one longer than Arker's 30-day maximum lives until it is destroyed, as before.
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
 ## 0.1.34
 
 ### Patch Changes
