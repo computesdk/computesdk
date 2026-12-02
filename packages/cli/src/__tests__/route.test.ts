@@ -91,6 +91,33 @@ describe('compute sandboxes route', () => {
     expect(out).toMatch(/Estimate\s+\$0\.35/);
   });
 
+  it('strips terminal control sequences from the quote it prints', async () => {
+    const evil = (s: string) => `${s}\u001b[2J\u001b]52;c;cHdu\u0007\u009b31m`;
+    get.mockResolvedValueOnce({
+      quote: {
+        ...base,
+        ok: true,
+        providerOrder: [evil('managed/daytona'), evil('e2b')],
+        placement: { source: evil('house'), provider: evil('daytona'), region: null, size: evil('medium'), box: { provider: evil('daytona'), sizeName: null } },
+        rate: { usd: 0.1, per: 'hour' },
+        houseSpread: { strategy: evil('auto'), accounts: [{ provider: evil('daytona'), region: evil('us-east'), share: 1 }] },
+      },
+    });
+    get.mockResolvedValueOnce({
+      quote: { ...base, ok: false, reason: 'insufficient_credits', providerOrder: [], requiredHoldUsd: 3, topUpPath: evil('/billing') },
+    });
+    get.mockResolvedValueOnce({
+      quote: { ...base, ok: false, reason: evil('weird_reason'), providerOrder: [] },
+    });
+    const out = [await run(['route']), await run(['route']), await run(['route'])].join('\n');
+    expect(out).toContain('daytona');
+    expect(out).toContain('/billing');
+    expect(out).toContain('weird_reason');
+    expect(out).not.toContain('\u001b[2J');
+    expect(out).not.toContain('\u001b]');
+    expect(out).not.toContain('\u0007');
+    expect(out).not.toContain('\u009b');
+  });
   it('says why nothing can place', async () => {
     get.mockResolvedValue({
       quote: { ...base, ok: false, reason: 'insufficient_credits', providerOrder: ['managed/daytona'], requiredHoldUsd: 3, topUpPath: '/acme/settings/billing' },

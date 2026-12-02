@@ -90,7 +90,7 @@ function shortRate(rate: { usd: number; per: string }): string {
 export function placementLane(source: string | undefined): string {
   if (source === 'house') return 'managed';
   if (source === 'own-key') return 'BYOK';
-  return source ?? '—';
+  return source === undefined ? '—' : safeTerm(source);
 }
 
 /** Where a placement's compute is billed. */
@@ -183,7 +183,8 @@ interface SandboxQuoteWire {
 const usdAmount = (n: number | undefined): string => (n === undefined ? '—' : formatMoney(n));
 
 /** A walk entry as people read it: `daytona (managed)`, `e2b (BYOK)`. */
-function walkEntry(entry: string): string {
+function walkEntry(raw: string): string {
+  const entry = safeTerm(raw);
   if (entry.startsWith('managed/')) return `${entry.slice('managed/'.length)} (managed)`;
   if (entry === 'market' || entry.startsWith('market:')) return entry;
   return `${entry} (BYOK)`;
@@ -194,8 +195,8 @@ function walkEntry(entry: string): string {
  * accounts: the walk shows the ranking, and each create draws by weight.
  */
 function spreadLine(spread: NonNullable<SandboxPlan['houseSpread']>): string {
-  const shares = spread.accounts.map((a) => `${a.provider}${a.region ? ` (${a.region})` : ''} ${Math.round(a.share * 100)}%${a.rate ? ` at ${shortRate(a.rate)}` : ''}`).join(', ');
-  return `each create picks a managed account by weight (${spread.strategy}): ${shares}`;
+  const shares = spread.accounts.map((a) => `${safeTerm(a.provider)}${a.region ? ` (${safeTerm(a.region)})` : ''} ${Math.round(a.share * 100)}%${a.rate ? ` at ${shortRate(a.rate)}` : ''}`).join(', ');
+  return `each create picks a managed account by weight (${safeTerm(spread.strategy)}): ${shares}`;
 }
 
 /** Why a quote or dry-run plan can't place, in the caller's terms. */
@@ -212,7 +213,7 @@ function quoteRefusal(q: { reason?: string; requiredHoldUsd?: number; creditBala
     case 'provider_resources_unavailable':
       return "the provider can't supply the requested resources (provider_resources_unavailable)";
     default:
-      return q.reason ?? 'nothing in the router can place it';
+      return q.reason === undefined ? 'nothing in the router can place it' : safeTerm(q.reason);
   }
 }
 
@@ -225,11 +226,11 @@ function printQuote(q: SandboxQuoteWire, timeoutMs?: string): void {
   const row = (label: string, value: string) => console.log(`${label.padEnd(10)} ${value}`);
   if (!q.ok || !q.placement) {
     row('Lands on', pc.red(`nowhere — ${quoteRefusal(q)}`));
-    if (q.reason === 'insufficient_credits' && q.topUpPath) row('Top up', q.topUpPath);
+    if (q.reason === 'insufficient_credits' && q.topUpPath) row('Top up', safeTerm(q.topUpPath));
   } else {
     const p = q.placement;
-    const provider = p.box?.provider ?? p.provider;
-    row('Lands on', `${provider} · ${placementLane(p.source)} · ${p.size ?? p.box?.sizeName ?? 'custom size'}`);
+    const provider = safeTerm(p.box?.provider ?? p.provider);
+    row('Lands on', `${provider} · ${placementLane(p.source)} · ${safeTerm(p.size ?? p.box?.sizeName ?? 'custom size')}`);
     row('Rate', q.rateUsd ? formatRateAllUnits(q.rateUsd) : q.rate ? formatUsdPer(q.rate) : '—');
     if (p.source === 'own-key') {
       row('Billing', `billed by ${provider} to your account`);
@@ -261,12 +262,12 @@ function printPlan(plan: SandboxPlan, timeoutMs?: string): void {
   const row = (label: string, value: string) => console.log(`${label.padEnd(10)} ${value}`);
   if (!plan.ok || !plan.placement) {
     row('Would land', pc.red(`nowhere — ${quoteRefusal(plan)}`));
-    if (plan.reason === 'insufficient_credits' && plan.topUpPath) row('Top up', plan.topUpPath);
+    if (plan.reason === 'insufficient_credits' && plan.topUpPath) row('Top up', safeTerm(plan.topUpPath));
   } else {
     const p = plan.placement;
-    const provider = p.box?.provider ?? p.provider;
-    const region = p.region ? ` (${p.region})` : '';
-    row('Would land', `${provider}${region} · ${placementLane(p.source)} · ${p.size ?? p.box?.sizeName ?? 'custom size'}`);
+    const provider = safeTerm(p.box?.provider ?? p.provider);
+    const region = p.region ? ` (${safeTerm(p.region)})` : '';
+    row('Would land', `${provider}${region} · ${placementLane(p.source)} · ${safeTerm(p.size ?? p.box?.sizeName ?? 'custom size')}`);
     row('Rate', plan.rate ? formatUsdPer(plan.rate) : '—');
     if (p.source === 'own-key') {
       row('Billing', `billed by ${provider} to your account`);
@@ -278,23 +279,25 @@ function printPlan(plan: SandboxPlan, timeoutMs?: string): void {
     }
     if (plan.estimatedCostUsd !== undefined) row('Estimate', usdAmount(plan.estimatedCostUsd));
   }
-  if (plan.maxPrice) row('Max price', `${formatUsdPer(plan.maxPrice)} (${plan.orderType} order)`);
+  if (plan.maxPrice) row('Max price', `${formatUsdPer(plan.maxPrice)} (${safeTerm(plan.orderType)} order)`);
   if (plan.walk.length > 0) {
     console.log('Walk');
-    const width = Math.max(...plan.walk.map((w) => w.entry.length));
-    for (const w of plan.walk) {
-      const verdict = w.verdict === 'places' ? pc.green(w.verdict) : w.verdict === 'skipped' ? pc.dim(w.verdict) : pc.yellow(w.verdict);
-      const region = w.region ? ` ${w.region}` : '';
-      console.log(`  ${w.entry.padEnd(width)}  ${(PLAN_ACCOUNT[w.account] ?? w.account).padEnd(7)}  ${verdict}${region}${w.reason ? pc.dim(` — ${w.reason}`) : ''}`);
-    }
+    const entries = plan.walk.map((w) => safeTerm(w.entry));
+    const width = Math.max(...entries.map((entry) => entry.length));
+    plan.walk.forEach((w, i) => {
+      const verdict = w.verdict === 'places' ? pc.green(w.verdict) : w.verdict === 'skipped' ? pc.dim(w.verdict) : pc.yellow(safeTerm(w.verdict));
+      const region = w.region ? ` ${safeTerm(w.region)}` : '';
+      const account = Object.prototype.hasOwnProperty.call(PLAN_ACCOUNT, w.account) ? PLAN_ACCOUNT[w.account] : safeTerm(w.account);
+      console.log(`  ${entries[i]!.padEnd(width)}  ${account.padEnd(7)}  ${verdict}${region}${w.reason ? pc.dim(` — ${safeTerm(w.reason)}`) : ''}`);
+    });
   } else {
     row('Tries', plan.providerOrder.map(walkEntry).join(' → ') || '—');
   }
   if (plan.houseSpread) row('Spread', spreadLine(plan.houseSpread));
-  if (plan.cooling.length > 0) row('Cooling', plan.cooling.join(', '));
+  if (plan.cooling.length > 0) row('Cooling', plan.cooling.map(safeTerm).join(', '));
   row('Pool', plan.pool.eligible ? `eligible (${plan.pool.banked} banked)` : 'not eligible');
   if (plan.replay) {
-    row('Replay', `this idempotency key already created ${plan.replay.sandboxId} (${plan.replay.status}); a create would return it`);
+    row('Replay', `this idempotency key already created ${safeTerm(plan.replay.sandboxId)} (${safeTerm(plan.replay.status)}); a create would return it`);
   }
   console.log(pc.dim('Dry run: nothing was created.'));
 }

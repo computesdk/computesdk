@@ -1175,6 +1175,37 @@ describe('create --dry-run', () => {
     } finally { out.mockRestore(); }
   });
 
+  it('strips terminal control sequences from every server string it prints', async () => {
+    const evil = (s: string) => `${s}\u001b[2J\u001b]52;c;cHdu\u0007\u009b31m`;
+    const hostile = {
+      ...plan,
+      orderType: evil('limit'),
+      maxPrice: { usd: 0.5, per: 'hour' },
+      placement: { source: evil('house'), provider: evil('daytona'), region: evil('us-east'), size: evil('medium'), box: { provider: evil('daytona'), sizeName: evil('medium') } },
+      walk: [{ entry: evil('managed/daytona'), provider: evil('daytona'), region: evil('us-east'), account: evil('house'), verdict: evil('places'), reason: evil('why') }],
+      cooling: [evil('e2b')],
+      replay: { sandboxId: evil(ID_A), status: evil('running') },
+      houseSpread: { strategy: evil('auto'), accounts: [{ provider: evil('daytona'), region: evil('us-east'), share: 1 }] },
+    };
+    const refusedHostile = { ...refused, reason: evil('weird_reason'), topUpPath: evil('/billing'), providerOrder: [evil('managed/daytona')], walk: [] };
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      post.mockResolvedValueOnce({ dryRun: true, plan: hostile });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      post.mockResolvedValueOnce({ dryRun: true, plan: { ...refusedHostile, reason: 'insufficient_credits' } });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      post.mockResolvedValueOnce({ dryRun: true, plan: refusedHostile });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toContain('daytona');
+      expect(text).toContain('/billing');
+      expect(text).toContain('weird_reason');
+      expect(text).not.toContain('\u001b[2J');
+      expect(text).not.toContain('\u001b]');
+      expect(text).not.toContain('\u0007');
+      expect(text).not.toContain('\u009b');
+    } finally { out.mockRestore(); }
+  });
   it('a plan that cannot place prints the refusal and exits 1', async () => {
     post.mockResolvedValueOnce({ dryRun: true, plan: refused });
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
