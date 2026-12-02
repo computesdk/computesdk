@@ -158,11 +158,12 @@ export interface SandboxPlan {
   /**
    * Set when the router picks among managed (house) accounts by weight on
    * each create (`auto`, `cheapest`): `walk` and `placement` show the
-   * ranking, and `share` is each account's chance of being tried first.
+   * ranking, `share` is each account's chance of being tried first, and
+   * `rate` what it bills then (absent from servers that predate it).
    */
   houseSpread?: {
     strategy: 'auto' | 'cheapest';
-    accounts: Array<{ provider: string; region: string | null; share: number }>;
+    accounts: Array<{ provider: string; region: string | null; rate?: SandboxPlanRate; share: number }>;
   };
   /** Set when the request's idempotencyKey already names a sandbox. */
   replay?: { sandboxId: string; status: string };

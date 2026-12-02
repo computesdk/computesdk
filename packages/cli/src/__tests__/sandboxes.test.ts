@@ -1161,13 +1161,13 @@ describe('create --dry-run', () => {
   });
 
   it('prints how a shared strategy spreads creates across managed accounts', async () => {
-    const houseSpread = { strategy: 'auto', accounts: [{ provider: 'daytona', region: null, share: 0.667 }, { provider: 'e2b', region: null, share: 0.333 }] };
+    const houseSpread = { strategy: 'auto', accounts: [{ provider: 'daytona', region: null, rate: { usd: 0.0001, per: 'second' }, share: 0.667 }, { provider: 'e2b', region: null, share: 0.333 }] };
     post.mockResolvedValueOnce({ dryRun: true, plan: { ...plan, houseSpread } });
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
       const text = out.mock.calls.map((c) => String(c[0])).join('\n');
-      expect(text).toMatch(/Spread\s+each create picks a managed account by weight \(auto\): daytona 67%, e2b 33%/);
+      expect(text).toMatch(/Spread\s+each create picks a managed account by weight \(auto\): daytona 67% at \$0\.36\/h, e2b 33%$/m);
       out.mockClear();
       post.mockResolvedValueOnce({ dryRun: true, plan });
       await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });

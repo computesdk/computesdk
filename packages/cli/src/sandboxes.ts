@@ -194,7 +194,7 @@ function walkEntry(entry: string): string {
  * accounts: the walk shows the ranking, and each create draws by weight.
  */
 function spreadLine(spread: NonNullable<SandboxPlan['houseSpread']>): string {
-  const shares = spread.accounts.map((a) => `${a.provider}${a.region ? ` (${a.region})` : ''} ${Math.round(a.share * 100)}%`).join(', ');
+  const shares = spread.accounts.map((a) => `${a.provider}${a.region ? ` (${a.region})` : ''} ${Math.round(a.share * 100)}%${a.rate ? ` at ${shortRate(a.rate)}` : ''}`).join(', ');
   return `each create picks a managed account by weight (${spread.strategy}): ${shares}`;
 }
 

@@ -59,7 +59,7 @@ router walk entry with its verdict (`places`, `fallback`, `skipped`) and reason,
 cooling providers, warm-pool eligibility, and whether an idempotency key would
 replay an existing sandbox. Under the `auto` and `cheapest` strategies each
 create picks a managed account by weight, so the walk shows the ranking and a
-`Spread` line gives each managed account's chance of being tried first
+`Spread` line gives each managed account's chance of being tried first and its rate
 (`compute quote` prints it too). `--json` prints the plan object. The command exits 1
 when the plan cannot place (`ok: false`, with a `reason` code such as
 `insufficient_credits` or `no_market_capacity`). Invalid input and API errors fail
