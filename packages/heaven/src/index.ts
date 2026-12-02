@@ -10,6 +10,8 @@ import { gateOf } from './gate';
 import type { HeavenComputer, HeavenConfig, Operation } from './client';
 import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
+import { createSnapshot, deleteSnapshot, listSnapshots, listTemplates, noTemplateChanges, snapshotRef } from './snapshots';
+import type { HeavenSnapshot, HeavenTemplate } from './snapshots';
 import { listComputers, NAME_PREFIX, running } from './watch';
 import type { ListedComputer } from './watch';
 
@@ -54,10 +56,14 @@ function createBody(config: HeavenConfig, options: CreateInstanceOptions = {}): 
   if (options.envs !== undefined || options.env !== undefined) {
     throw new Error('Heaven keeps no environment for a Computer: pass env to runCommand, or write it to a file the commands read.');
   }
-  if (options.snapshotId !== undefined) {
-    throw new Error('The Heaven provider does not create from a snapshot yet.');
-  }
   if (options.image !== undefined && options.templateId !== undefined) throw new Error('Pass image or templateId, not both.');
+  if (options.snapshotId !== undefined) {
+    for (const key of ['image', 'templateId', 'setupScript', 'tags']) {
+      if (options[key] !== undefined) {
+        throw new Error(`A Computer created from a snapshot takes the snapshot's image, setup and tags: pass ${key} without snapshotId.`);
+      }
+    }
+  }
   const size = (name: 'cpu' | 'memoryMiB' | 'diskGiB', unit: string): string | undefined => {
     const value = options[name];
     if (value === undefined) return undefined;
@@ -70,6 +76,8 @@ function createBody(config: HeavenConfig, options: CreateInstanceOptions = {}): 
     organization: organizationOf(config),
     image: options.image,
     template: options.templateId,
+    // A new Computer with a disk of its own that starts as the snapshot's. One snapshot makes any number.
+    copy: options.snapshotId === undefined ? undefined : snapshotRef(options.snapshotId),
     cpu: size('cpu', ''),
     memory: size('memoryMiB', 'MiB'),
     disk: size('diskGiB', 'GiB'),
@@ -122,7 +130,7 @@ async function getUrl(computer: HeavenComputer, options: { port: number; protoco
   return `${protocol}://${host}:${port}`;
 }
 
-export const heaven = defineProvider<HeavenComputer, HeavenConfig>({
+export const heaven = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplate, HeavenSnapshot>({
   name: 'heaven',
   // https://heaven.dev/docs/performance#latency: one region, Montreal.
   regions: {
@@ -217,8 +225,22 @@ export const heaven = defineProvider<HeavenComputer, HeavenConfig>({
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: computer => computer,
     },
+    snapshot: {
+      // The whole disk, taken while the Computer keeps running. A snapshot is kept with its Computer,
+      // and any number of Computers can be created from it. `scope: 'full'` on create saves memory too.
+      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true },
+      create: createSnapshot,
+      list: listSnapshots,
+      delete: deleteSnapshot,
+    },
+    template: {
+      create: async () => noTemplateChanges(),
+      list: listTemplates,
+      delete: async () => noTemplateChanges(),
+    },
   },
 });
 
 export { HeavenError } from './client';
 export type { HeavenComputer, HeavenConfig } from './client';
+export type { HeavenSnapshot, HeavenSnapshotOptions, HeavenTemplate } from './snapshots';

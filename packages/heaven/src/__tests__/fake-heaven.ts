@@ -1,7 +1,8 @@
 /**
  * A stand-in for Heaven's /v1 API, installed over `fetch`: Computers that
- * take a moment to start, a pool that creates a limited number at once, and
- * streamed exec. It answers in Heaven's shapes and counts what it was asked.
+ * take a moment to start, a pool that creates a limited number at once,
+ * streamed exec, and snapshots that take a moment to be ready. It answers
+ * in Heaven's shapes and counts what it was asked.
  */
 import { vi } from 'vitest';
 
@@ -13,6 +14,24 @@ interface FakeComputer {
   created_at: string;
   startsAt: number;
   website?: { port: string; public: boolean };
+  /** The snapshot its disk started as. */
+  copiedFrom?: { computer: string; snapshot: string };
+}
+
+interface FakeSnapshot {
+  id: string;
+  computer: { id: string; name: string };
+  name: string;
+  note: string;
+  automatic: boolean;
+  state: string;
+  requested_at: string;
+  taken_at: string | null;
+  expires_at: string | null;
+  saved: string | null;
+  size_bytes: string | null;
+  memory: boolean;
+  readyAt: number;
 }
 
 /** The fields of the requests the stand-in reads. */
@@ -24,6 +43,9 @@ interface RequestBody {
   port: string;
   public: boolean;
   command: string;
+  snapshots: string[];
+  memory?: boolean;
+  copy?: { computer: string; snapshot: string };
 }
 
 export interface FakeHeavenOptions {
@@ -39,6 +61,8 @@ export interface FakeHeavenOptions {
   execMs?: number;
   /** How many commands the account runs at once; one more is refused `busy`. */
   commandsAtOnce?: number;
+  /** How long a snapshot is `pending` before it is `ready`, in ms. */
+  snapshotMs?: number;
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -50,6 +74,8 @@ const refusal = (status: number, kind: string, message: string, headers?: Record
 export function fakeHeaven(options: FakeHeavenOptions = {}) {
   const { bootMs = 30, createsAtOnce = Infinity } = options;
   const computers = new Map<string, FakeComputer>();
+  /** By `COMPUTER/NAME`. */
+  const snapshots = new Map<string, FakeSnapshot>();
   const counts = { create: 0, createRefused: 0, list: 0, exec: 0, execRefused: 0, mostCommandsAtOnce: 0, delete: 0, rateLimited: 0 };
   let commandsRunning = 0;
   const commands: string[] = [];
@@ -64,7 +90,15 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
         if (computer.state === 'failed') computer.state_message = 'Its image could not be prepared.';
       }
     }
+    for (const snapshot of snapshots.values()) {
+      if (snapshot.state === 'pending' && Date.now() >= snapshot.readyAt) {
+        snapshot.state = 'ready';
+        snapshot.taken_at = new Date().toISOString();
+        snapshot.saved = snapshot.memory ? 'memory' : 'flushed';
+      }
+    }
   };
+  const shown = ({ memory: _memory, readyAt: _readyAt, ...snapshot }: FakeSnapshot) => snapshot;
   const starting = () => [...computers.values()].filter(computer => computer.state === 'starting').length;
   const glob = (pattern: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
 
@@ -87,8 +121,12 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
         counts.createRefused += 1;
         return refusal(429, 'busy', `Pool is already creating ${createsAtOnce} Computers.`);
       }
+      if (body.copy && snapshots.get(`${body.copy.computer}/${body.copy.snapshot}`)?.state !== 'ready') {
+        return refusal(404, 'not_found', `No snapshot "${body.copy.snapshot}" of ${body.copy.computer}.`);
+      }
       const computer: FakeComputer = {
         id: `id-${body.name}`, name: body.name, state: 'starting', created_at: new Date().toISOString(), startsAt: Date.now() + bootMs,
+        copiedFrom: body.copy,
       };
       computers.set(computer.name, computer);
       return data({ name: computer.name, operation: { id: `op-${computer.name}`, kind: 'create', state: 'accepted' } });
@@ -109,6 +147,8 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
       const results = body.computers.map(name => {
         if (!computers.delete(name)) return { computer: { name }, error: { kind: 'not_found', message: `No Computer named ${name}.` } };
         deleted.push(name);
+        // A Computer's snapshots are deleted with it.
+        for (const key of [...snapshots.keys()]) if (key.startsWith(`${name}/`)) snapshots.delete(key);
         return { computer: { name }, operation: { id: `del-${name}`, kind: 'delete', state: 'accepted' } };
       });
       return data({ results });
@@ -120,6 +160,51 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
       if (body.action === 'pause') computer.state = 'paused';
       if (body.action === 'resume') computer.state = 'running';
       return data({ operation: { id: `op-${body.action}`, kind: body.action, state: 'complete' } });
+    }
+    if (method === 'POST' && url.pathname === '/v1/computer/snapshot/create') {
+      const computer = computers.get(body.computer);
+      if (!computer) return refusal(404, 'not_found', 'No Computer by that name or ID that you can change.');
+      if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(body.name)) return refusal(400, 'invalid', 'Snapshot names are 1 to 63 lowercase letters, digits and hyphens.');
+      const snapshot: FakeSnapshot = {
+        id: `snap-${snapshots.size + 1}`, computer: { id: computer.id, name: computer.name }, name: body.name, note: '', automatic: false,
+        state: 'pending', requested_at: new Date().toISOString(), taken_at: null, expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        saved: null, size_bytes: null, memory: body.memory === true, readyAt: Date.now() + (options.snapshotMs ?? 20),
+      };
+      snapshots.set(`${computer.name}/${snapshot.name}`, snapshot);
+      return data({ operation: { id: `snapshot:${computer.name}/${snapshot.name}`, kind: 'snapshot', state: 'accepted' }, snapshot: shown(snapshot) });
+    }
+    if (method === 'GET' && url.pathname === '/v1/operation/') {
+      // A held read: it answers when the snapshot the operation takes is ready.
+      const id = url.searchParams.get('operation') ?? '';
+      const snapshot = snapshots.get(id.replace(/^snapshot:/, ''));
+      if (!snapshot) return refusal(404, 'not_found', 'No such operation.');
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, snapshot.readyAt - Date.now())));
+      settle();
+      return data({ operation: { id, kind: 'snapshot', state: 'complete' } });
+    }
+    if (method === 'GET' && url.pathname === '/v1/computer/snapshot/') {
+      const computer = url.searchParams.get('computer');
+      const name = url.searchParams.get('snapshot');
+      if (name) {
+        const snapshot = snapshots.get(`${computer}/${name}`);
+        return snapshot ? data({ snapshot: shown(snapshot) }) : refusal(404, 'not_found', `No snapshot "${name}" of ${computer}.`);
+      }
+      const listed = [...snapshots.values()].filter(snapshot => !computer || snapshot.computer.name === computer).reverse();
+      return data({ snapshots: listed.map(shown), total: listed.length });
+    }
+    if (method === 'POST' && url.pathname === '/v1/computer/snapshot/delete') {
+      if (!computers.has(body.computer)) return refusal(404, 'not_found', 'No Computer by that name or ID that you can change.');
+      const results = body.snapshots.map(name => {
+        if (!snapshots.delete(`${body.computer}/${name}`)) return { snapshot: { name }, error: { kind: 'not_found', message: `No snapshot "${name}" of ${body.computer}.` } };
+        return { snapshot: { name }, operation: { id: `del-${name}`, kind: 'snapshot_delete', state: 'accepted' } };
+      });
+      return data({ results });
+    }
+    if (method === 'GET' && url.pathname === '/v1/template/') {
+      return data({ templates: [
+        { name: 'quake', label: 'Quake', logo: 'github', image: 'quake-1', available: false },
+        { name: 'go', label: 'Go', logo: 'braces', image: 'go-1', available: true },
+      ] });
     }
     if (method === 'POST' && url.pathname === '/v1/computer/exec' && !url.searchParams.has('upload')) {
       if (commandsRunning >= (options.commandsAtOnce ?? Infinity)) {
@@ -148,6 +233,7 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
   vi.stubGlobal('fetch', vi.fn(handler));
   return {
     computers,
+    snapshots,
     counts,
     commands,
     deleted,

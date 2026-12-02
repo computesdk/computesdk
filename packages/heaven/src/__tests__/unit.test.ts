@@ -178,3 +178,62 @@ describe('finding, addresses and deleting', () => {
     expect(fake.computers.get('site')?.website).toEqual({ port: '80', public: true });
   });
 });
+
+describe('snapshots and templates', () => {
+  it('answers once the snapshot is ready, and creates any number of Computers from it', async () => {
+    const fake = fakeHeaven({ snapshotMs: 80 });
+    const compute = provider();
+    const source = await compute.instances.create();
+    const snapshot = await compute.snapshot!.create(source.instanceId, { name: 'before-upgrade' });
+    expect(snapshot.id).toBe(`${source.instanceId}/before-upgrade`);
+    expect(snapshot.metadata).toMatchObject({ state: 'ready', saved: 'flushed' });
+
+    const copies = await Promise.all([1, 2].map(() => compute.instances.create({ snapshotId: snapshot.id })));
+    expect(new Set([source.instanceId, ...copies.map(copy => copy.instanceId)]).size).toBe(3);
+    for (const copy of copies) {
+      expect(fake.computers.get(copy.instanceId)).toMatchObject({ state: 'running', copiedFrom: { computer: source.instanceId, snapshot: 'before-upgrade' } });
+    }
+  });
+
+  it("saves memory with the disk only for scope: 'full'", async () => {
+    fakeHeaven();
+    const compute = provider();
+    const source = await compute.instances.create();
+    expect((await compute.snapshot!.create(source.instanceId)).metadata.saved).toBe('flushed');
+    expect((await compute.snapshot!.create(source.instanceId, { scope: 'full' })).metadata.saved).toBe('memory');
+  });
+
+  it("lists one Computer's snapshots or all of them, and deletes one twice without failing", async () => {
+    fakeHeaven();
+    const compute = provider();
+    const [one, two] = await Promise.all([compute.instances.create(), compute.instances.create()]);
+    const first = await compute.snapshot!.create(one.instanceId, { name: 'a' });
+    await compute.snapshot!.create(one.instanceId, { name: 'b' });
+    await compute.snapshot!.create(two.instanceId, { name: 'c' });
+    const ids = async (options?: { instanceId?: string; limit?: number }) => (await compute.snapshot!.list(options)).map(snapshot => snapshot.id);
+    expect(await ids({ instanceId: one.instanceId })).toEqual([`${one.instanceId}/b`, `${one.instanceId}/a`]);
+    expect(await ids()).toHaveLength(3);
+    expect(await ids({ limit: 1 })).toEqual([`${two.instanceId}/c`]);
+
+    await compute.snapshot!.delete(first.id);
+    await compute.snapshot!.delete(first.id);
+    expect(await ids({ instanceId: one.instanceId })).toEqual([`${one.instanceId}/b`]);
+    await expect(compute.instances.create({ snapshotId: first.id })).rejects.toThrow(/No snapshot "a"/);
+  });
+
+  it('refuses a snapshot ID of another shape, and an image together with a snapshot', async () => {
+    const fake = fakeHeaven();
+    const compute = provider();
+    await expect(compute.instances.create({ snapshotId: 'snap_123' })).rejects.toThrow(/COMPUTER\/NAME/);
+    await expect(compute.snapshot!.delete('snap_123')).rejects.toThrow(/COMPUTER\/NAME/);
+    await expect(compute.instances.create({ snapshotId: 'web/a', image: 'debian:12' })).rejects.toThrow(/image without snapshotId/);
+    expect(fake.counts.create).toBe(0);
+  });
+
+  it('lists the templates the account can create from, and says what to use instead of making one', async () => {
+    fakeHeaven();
+    const compute = provider();
+    expect(await compute.template!.list()).toEqual([{ id: 'go', name: 'go', label: 'Go', image: 'go-1', provider: 'heaven' }]);
+    await expect(compute.template!.create({ name: 'mine' })).rejects.toThrow(/container image.*snapshot/);
+  });
+});
