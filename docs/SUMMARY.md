@@ -62,6 +62,7 @@
   * [Freestyle](providers/freestyle.md)
   * [GravixLayer](providers/gravixlayer.md)
   * [Groundbox](providers/groundbox.md)
+  * [Heaven](providers/heaven.md)
   * [HopX](providers/hopx.md)
   * [Isorun](providers/isorun.md)
   * [Just Bash](providers/just-bash.md)
