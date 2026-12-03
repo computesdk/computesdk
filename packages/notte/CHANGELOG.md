@@ -1,5 +1,11 @@
 # @computesdk/notte
 
+## 0.3.37
+
+### Patch Changes
+
+- 48c3326: Add a `region` option to `notte()` that sends every API call to Notte's regional host, e.g. `region: 'us-east'` → `https://us-east.notte.cc`.
+
 ## 0.3.36
 
 ### Patch Changes
