@@ -65,6 +65,8 @@ export interface PromigenceConfig {
   optimizeFor?: OptimizeFor;
   /** A Promigence SDK client to use instead of one built from `apiKey` and `apiUrl`. */
   client?: PromigenceClient;
+  /** Snapshot (id or alias) to boot per standard `sizeClass`; defaults to {@link PROMIGENCE_SIZE_SNAPSHOTS}. */
+  sizeSnapshots?: Partial<Record<InstanceSizeClass, string>>;
 }
 
 /** What `sandbox.getInstance()` returns: the Promigence SDK sandbox, its client and the provider config. */
@@ -400,16 +402,48 @@ function toSnapshotInfo(s: SnapshotRecord) {
 }
 
 /**
- * The tiers Promigence publishes a shape for (www.promigence.ai/#pricing), under the standard size
- * each one belongs to: the largest whose vCPU and memory it both meets. `xsmall`, `large-16`,
- * `xlarge` and `2xlarge` are tier names with no published shape, so xs, sm, 2xl and 3xl map to none.
+ * The Promigence tier each standard size boots (www.promigence.ai/pricing lists eight shapes): the
+ * smallest tier that is that size. sm (1 vCPU / 2 GiB) has none, since the only 1-vCPU tier has 1 GiB.
+ * `small-6` (2 vCPU / 6 GiB) and `large` (8 vCPU / 32 GiB) are larger shapes of md and xl, reachable
+ * with the native `tier` option.
  */
 export const PROMIGENCE_SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: Tier; shape: InstanceSizeResources }>>> =
   Object.freeze({
+    xs: Object.freeze({ tier: 'xsmall', shape: Object.freeze({ vcpus: 1, memoryMiB: 1024 }) }),
     md: Object.freeze({ tier: 'small', shape: Object.freeze({ vcpus: 2, memoryMiB: 4096 }) }),
     lg: Object.freeze({ tier: 'medium', shape: Object.freeze({ vcpus: 4, memoryMiB: 16384 }) }),
-    xl: Object.freeze({ tier: 'large', shape: Object.freeze({ vcpus: 8, memoryMiB: 32768 }) }),
+    xl: Object.freeze({ tier: 'large-16', shape: Object.freeze({ vcpus: 8, memoryMiB: 16384 }) }),
+    '2xl': Object.freeze({ tier: 'xlarge', shape: Object.freeze({ vcpus: 16, memoryMiB: 32768 }) }),
+    '3xl': Object.freeze({ tier: '2xlarge', shape: Object.freeze({ vcpus: 32, memoryMiB: 65536 }) }),
   });
+
+/**
+ * The snapshot alias each standard size boots when `create()` names no image or snapshot. A snapshot
+ * is an organization's own, so `scripts/provider-setup.mjs promigence` builds these (node:22, same
+ * names as the other template-sized providers) in each account. md boots the built-in base, which is
+ * small (2 vCPU / 4 GiB) in every account.
+ */
+export const PROMIGENCE_SIZE_SNAPSHOTS: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
+  xs: 'csdk-node22-1cpu-1gb',
+  lg: 'csdk-node22-4cpu-16gb',
+  xl: 'csdk-node22-8cpu-16gb',
+  '2xl': 'csdk-node22-16cpu-32gb',
+  '3xl': 'csdk-node22-32cpu-64gb',
+});
+
+function sizeSnapshotOf(config: PromigenceConfig, sizeClass: InstanceSizeClass): string | undefined {
+  const name = config.sizeSnapshots?.[sizeClass] ?? PROMIGENCE_SIZE_SNAPSHOTS[sizeClass];
+  return typeof name === 'string' && name.trim() ? name : undefined;
+}
+
+/** A create that failed because a standard-size snapshot was never built in this account. */
+function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unknown): string | undefined {
+  if (typeof snapshot !== 'string' || !(e instanceof NotFoundError)) return undefined;
+  const sizeClass = (Object.keys(PROMIGENCE_SIZE_TIERS) as InstanceSizeClass[]).find((c) => sizeSnapshotOf(config, c) === snapshot);
+  if (!sizeClass) return undefined;
+  return `Promigence snapshot ${show(snapshot)} for sizeClass ${sizeClass} is not built in this account. ` +
+    `Build it with scripts/provider-setup.mjs promigence, or pass image to build at tier ${PROMIGENCE_SIZE_TIERS[sizeClass]!.tier}.`;
+}
 
 /** The tier of the built-in `base` snapshot a create with no image and no snapshot starts from. */
 const BASE_TIER: Tier = 'small';
@@ -425,9 +459,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
     const entry = PROMIGENCE_SIZE_TIERS[profile.sizeClass];
     if (!entry) {
       return {
-        status: 'unknown',
-        reason: `Promigence publishes no tier shape for ${profile.sizeClass} (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ` +
-          'its listed tiers are small (2 vCPU, 4 GiB), medium (4 vCPU, 16 GiB) and large (8 vCPU, 32 GiB), so md, lg and xl.',
+        status: 'unsupported',
+        reason: `Promigence has no ${profile.sizeClass} tier (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ` +
+          'its only 1-vCPU tier is xsmall (1 vCPU, 1 GiB), which is xs.',
       };
     }
     const resolved = entry.shape.vcpus === profile.vcpus && entry.shape.memoryMiB === profile.memoryMiB ? undefined : entry.shape;
@@ -442,13 +476,24 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
           `Pass image to build at tier ${entry.tier}, or create from the snapshot without sizeClass.`,
       };
     }
+    if (config.tier !== undefined) {
+      return {
+        status: 'unsupported',
+        reason: `The configured Promigence tier (${show(config.tier)}) applies only to image builds, and a snapshot keeps its own tier. ` +
+          `Pass image to build at tier ${entry.tier}, or remove tier from the config.`,
+      };
+    }
+    const sizeSnapshot = sizeSnapshotOf(config, profile.sizeClass);
+    if (sizeSnapshot !== undefined) {
+      return { status: 'supported', nativeOptions: { snapshotId: sizeSnapshot }, ...(resolved ? { resolved } : {}) };
+    }
     if (entry.tier === BASE_TIER) {
       return { status: 'supported', nativeOptions: {} as Record<string, string>, ...(resolved ? { resolved } : {}) };
     }
     return {
       status: 'requires-build',
       reason: `The built-in Promigence base snapshot is small (2 vCPU, 4 GiB). Pass image to build at tier ${entry.tier}, ` +
-        `or build a snapshot with promigence snapshot create --tier ${entry.tier} and create from it without sizeClass.`,
+        `or build a snapshot with promigence snapshot create --tier ${entry.tier} and name it in sizeSnapshots.`,
     };
   },
   methods: {
@@ -496,6 +541,8 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
               ? await Sandbox.create(opts)
               : await Sandbox.create(snapshot ?? config.snapshot ?? 'base', opts);
         } catch (e) {
+          const notBuilt = o.image === undefined ? missingSizeSnapshot(config, snapshot, e) : undefined;
+          if (notBuilt) throw promigenceError(notBuilt, { name: 'NotFoundError', code: 'not_found', cause: e });
           rethrow(e, 'sandbox create');
         }
         return { instance: { sandbox, client, config }, instanceId: sandbox.sandboxId };
