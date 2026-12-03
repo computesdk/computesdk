@@ -68,44 +68,53 @@ async function main() {
       await sandbox.filesystem.writeFile(`${WORKDIR}/${path}`, content);
     }
 
+    // The tool runner executes one turn's tool calls in parallel. Queue them so a
+    // write_file finishes before an npm test that Claude asked for in the same turn.
+    let queue: Promise<unknown> = Promise.resolve();
+    const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = queue.then(fn, fn);
+      queue = next.catch(() => undefined);
+      return next;
+    };
+
     // Tools are thin wrappers over the sandbox. Claude never touches the host.
     const listFiles = betaZodTool({
       name: 'list_files',
       description: 'List project files (excluding node_modules), relative to the project root.',
       inputSchema: z.object({}),
-      run: async () => {
+      run: () => serial(async () => {
         const r = await sandbox.runCommand("find . -type f -not -path './node_modules/*' | sort", { cwd: WORKDIR });
         return r.stdout || r.stderr;
-      },
+      }),
     });
 
     const readFile = betaZodTool({
       name: 'read_file',
       description: 'Read a UTF-8 file. Path is relative to the project root.',
       inputSchema: z.object({ path: z.string() }),
-      run: async ({ path }) => truncate(await sandbox.filesystem.readFile(`${WORKDIR}/${path}`)),
+      run: ({ path }) => serial(async () => truncate(await sandbox.filesystem.readFile(`${WORKDIR}/${path}`))),
     });
 
     const writeFile = betaZodTool({
       name: 'write_file',
       description: 'Overwrite a file with new content. Path is relative to the project root.',
       inputSchema: z.object({ path: z.string(), content: z.string() }),
-      run: async ({ path, content }) => {
+      run: ({ path, content }) => serial(async () => {
         console.log(`  ✎ ${path}`);
         await sandbox.filesystem.writeFile(`${WORKDIR}/${path}`, content);
         return `Wrote ${content.length} bytes to ${path}`;
-      },
+      }),
     });
 
     const runCommand = betaZodTool({
       name: 'run_command',
       description: 'Run a shell command in the project root, for example `npm test`.',
       inputSchema: z.object({ command: z.string() }),
-      run: async ({ command }) => {
+      run: ({ command }) => serial(async () => {
         console.log(`  $ ${command}`);
         const r = await sandbox.runCommand(command, { cwd: WORKDIR, timeout: 120_000 });
         return truncate(`exit code: ${r.exitCode}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
-      },
+      }),
     });
 
     const client = new Anthropic();

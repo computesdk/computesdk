@@ -99,11 +99,12 @@ async function main() {
     // so it writes events to a file and records its exit code when it finishes.
     // IS_SANDBOX=1 tells Claude Code it is in a disposable environment, which
     // allows bypassPermissions when the sandbox user is root.
+    // cd in the command itself: not every provider applies `cwd` to background processes.
     await sandbox.runCommand(
-      `"$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
+      `cd "${WORKDIR}" && "$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
         `--output-format stream-json --verbose --permission-mode bypassPermissions ` +
         `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}`,
-      { cwd: WORKDIR, background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
+      { background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
     );
 
     // Follow the log: read only lines we haven't seen, and only complete lines.
@@ -137,8 +138,11 @@ async function main() {
 
     console.log('\n--- files Claude Code created ---');
     console.log((await sandbox.runCommand('ls -la', { cwd: WORKDIR })).stdout);
-    const tests = await sandbox.runCommand('node --test', { cwd: WORKDIR, timeout: 120_000 });
-    console.log(`Independent test run: ${tests.exitCode === 0 ? 'PASS' : 'FAIL'}`);
+    // node --test exits 0 when it finds no tests, so also require at least one.
+    const tests = await sandbox.runCommand('node --test --test-reporter=tap', { cwd: WORKDIR, timeout: 120_000 });
+    const count = Number(/^# tests (\d+)/m.exec(tests.stdout)?.[1] ?? 0);
+    const verdict = tests.exitCode !== 0 ? 'FAIL' : count === 0 ? 'NO TESTS FOUND' : `PASS (${count} tests)`;
+    console.log(`Independent test run: ${verdict}`);
   } finally {
     await sandbox.destroy();
     console.log('Sandbox destroyed');

@@ -55,15 +55,17 @@ when you create the sandbox.
 await sandbox.filesystem.writeFile(`${ROOT}/task.txt`, TASK);
 
 await sandbox.runCommand(
-  `"$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
+  `cd "${WORKDIR}" && "$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
     `--output-format stream-json --verbose --permission-mode bypassPermissions ` +
     `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}`,
-  { cwd: WORKDIR, background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
+  { background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
 );
 ```
 
 - **`background: true`** returns immediately. A buffered command is capped at
   290 seconds, and a coding task can take much longer.
+- **`cd` is part of the command** rather than a `cwd` option, because not every
+  provider applies `cwd` to background processes.
 - **The prompt goes in a file**, read with `$(cat ...)`, so quotes in your task
   can't break the shell command.
 - **`--output-format stream-json --verbose`** writes one JSON event per line, so
@@ -111,7 +113,7 @@ pnpm start "Build a tiny markdown-to-HTML converter with tests"
 
 Expect the install, then a stream of tool calls as Claude Code writes
 `wordfreq.js` and its tests and runs them. It ends with a result line, a file
-listing and `Independent test run: PASS`.
+listing and `Independent test run: PASS (12 tests)`.
 
 ## Adapt it
 
