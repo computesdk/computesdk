@@ -5,8 +5,9 @@
  * - Wrong shape: a class sent to a tier that does not belong to it (e.g. lg to `small`, or xl to
  *   the larger `large` instead of `large-16`), or `resolved` not naming the tier's listed shape
  *   (medium is 4 vCPU / 16 GiB).
- * - Silent default boot: any size but md without an image starting the built-in base (small, 2 vCPU / 4 GiB),
- *   or a size requested on a snapshot/template that keeps its own build tier.
+ * - Silent default boot: any size but md without an image starting the built-in base (small, 2 vCPU / 4 GiB)
+ *   instead of its size snapshot, or a size requested on a snapshot/template that keeps its own build tier.
+ * - Unbuilt size snapshot: a create from a size snapshot the account lacks failing without saying how to build it.
  * - Dropped field: the resolver's `tier` not reaching `snapshots.create` on the image path, or a
  *   config `tier` winning over the size the caller asked for.
  * - Conflict accepted: `sizeClass` alongside the native `tier` (or a core CPU/RAM field) creating
@@ -110,11 +111,31 @@ describe('Promigence standard sizes (mock-only)', () => {
     expect(sandbox.sizing).toMatchObject({ resolved: { vcpus: 2, memoryMiB: 4096 } });
   });
 
-  it.each(['xs', 'lg', 'xl', '2xl', '3xl'] as const)('%s without an image is refused instead of booting the small base', async (sizeClass) => {
+  it.each([
+    ['xs', 'csdk-node22-1cpu-1gb'],
+    ['lg', 'csdk-node22-4cpu-16gb'],
+    ['xl', 'csdk-node22-8cpu-16gb'],
+    ['2xl', 'csdk-node22-16cpu-32gb'],
+    ['3xl', 'csdk-node22-32cpu-64gb'],
+  ] as const)('%s without an image boots its size snapshot %s, not the small base', async (sizeClass, alias) => {
     const { client, provider } = setup();
-    await expect(provider.instances.create({ sizeClass })).rejects.toMatchObject({ name: 'InstanceSizeError', code: 'requires-build' });
-    expect(client.names()).not.toContain('runs.start');
+    await provider.instances.create({ sizeClass });
+    expect(sent(client, 'runs.start').snapshot).toBe(alias);
     expect(client.names()).not.toContain('snapshots.create');
+  });
+
+  it('sizeSnapshots overrides a size snapshot, and an empty name makes that size requires-build', async () => {
+    const { client, provider } = setup({ sizeSnapshots: { lg: 'team-lg', xl: '' } });
+    await provider.instances.create({ sizeClass: 'lg' });
+    expect(sent(client, 'runs.start').snapshot).toBe('team-lg');
+    await expect(provider.instances.create({ sizeClass: 'xl' })).rejects.toMatchObject({ name: 'InstanceSizeError', code: 'requires-build' });
+  });
+
+  it('a size snapshot never built in the account says how to build it', async () => {
+    const { NotFoundError } = await import('@promigence/sdk');
+    const client = new FakeClient({ fail: { create: new NotFoundError('snapshot csdk-node22-4cpu-16gb not found', 'Check the id.') } });
+    const provider = promigence({ client: client.asClient() });
+    await expect(provider.instances.create({ sizeClass: 'lg' })).rejects.toThrow(/sizeClass lg is not built.*provider-setup\.mjs promigence/);
   });
 
   it.each([

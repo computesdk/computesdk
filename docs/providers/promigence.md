@@ -113,6 +113,8 @@ interface PromigenceConfig {
   optimizeFor?: 'start' | 'compute';
   /** A client from @promigence/sdk to use instead of one built from apiKey and apiUrl */
   client?: PromigenceClient;
+  /** Snapshot to boot per standard sizeClass when create() names no image or snapshot; default: the csdk-node22-* snapshots */
+  sizeSnapshots?: Partial<Record<'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl', string>>;
 }
 ```
 
@@ -137,7 +139,7 @@ interface PromigenceConfig {
 
 `sm` (1 vCPU, 2 GiB) is `unsupported`: the only 1-vCPU tier, `xsmall`, has 1 GiB. `small-6` (2 vCPU, 6 GiB) and `large` (8 vCPU, 32 GiB) are not a standard size's smallest tier; pass `tier` without `sizeClass` to use them.
 
-A tier is chosen only when a sandbox is built from an image, so pass `image` with `sizeClass`. Without `image` or a snapshot, `md` starts the built-in base snapshot, which is `small`, and every other size returns `requires-build`. A snapshot keeps the tier it was built at, so `sizeClass` with `templateId`, `snapshotId` or the `snapshot` config is `unsupported`. `sizeClass` together with `tier` (or a CPU or memory field) throws `InstanceSizeError` with code `conflict`.
+A tier is chosen only when a sandbox is built from an image. With `image`, `sizeClass` builds it at the tier above. Without `image` or a snapshot, `md` starts the built-in base snapshot, which is `small`, and every other size boots a snapshot of `node:22` built at its tier: `csdk-node22-1cpu-1gb` (xs), `csdk-node22-4cpu-16gb` (lg), `csdk-node22-8cpu-16gb` (xl), `csdk-node22-16cpu-32gb` (2xl) and `csdk-node22-32cpu-64gb` (3xl). A snapshot belongs to one organization, so build them in each account with `node scripts/provider-setup.mjs promigence` (add `--verify` to boot each one and check its CPUs and memory). Set `sizeSnapshots` to boot other snapshots per size; an empty name makes that size `requires-build`. A snapshot keeps the tier it was built at, so `sizeClass` with `templateId`, `snapshotId` or the `snapshot` config is `unsupported`. `sizeClass` together with `tier` (or a CPU or memory field) throws `InstanceSizeError` with code `conflict`.
 
 ```typescript
 const sandbox = await compute.instances.create({ image: 'python:3.12', sizeClass: 'lg' }); // tier 'medium' (4 vCPU, 16 GiB)

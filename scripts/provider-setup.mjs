@@ -113,6 +113,34 @@ const PROVIDERS = {
     create: (p, s) => p.template.create({ name: s.name, image: NODE, vcpu: s.vcpu, memoryMb: s.memoryMib }),
     boot: (s) => ({ templateId: s.name }),
   },
+  // A snapshot fixes the tier and belongs to one organization, so each account builds its own.
+  // md boots the built-in promigence/base (small, 2 vCPU / 4 GiB), present in every account.
+  // https://www.promigence.ai/pricing.md
+  promigence: {
+    load: async () => (await import('../packages/promigence/dist/index.mjs')).promigence({}),
+    templates: [
+      { ...XS_SHAPE, sizeClass: 'xs', tier: 'xsmall' },
+      { name: 'csdk-node22-4cpu-16gb', sizeClass: 'lg', tier: 'medium', vcpu: 4, memoryMib: 16384 },
+      { ...SHAPES[3], sizeClass: 'xl', tier: 'large-16' },
+      { ...XXL_SHAPE, sizeClass: '2xl', tier: 'xlarge' },
+      { name: 'csdk-node22-32cpu-64gb', sizeClass: '3xl', tier: '2xlarge', vcpu: 32, memoryMib: 65536 },
+    ],
+    list: (p) => p.snapshot.list(),
+    exists: (t, name) => t.metadata?.alias === name,
+    create: async (p, s) => {
+      const { PromigenceClient } = await import('../packages/promigence/node_modules/@promigence/sdk/dist/index.js');
+      const client = new PromigenceClient(process.env.PROMIGENCE_API_KEY ? { apiKey: process.env.PROMIGENCE_API_KEY } : {});
+      const started = await client.snapshots.create({ image: NODE, tier: s.tier, alias: s.name });
+      console.log(`  build ${started.build_id} at ${s.tier}: at most $${started.build_price ?? '?'}`);
+      for (;;) {
+        const { build, timedOut } = await client.snapshots.waitBuild(started.build_id);
+        if (timedOut) continue;
+        if (build.state === 'built' || build.state === 'verified') return build;
+        throw new Error(`build ${started.build_id} ${build.state}`);
+      }
+    },
+    boot: (s) => ({ sizeClass: s.sizeClass }),
+  },
 };
 
 async function verify(provider, cfg, shape) {
@@ -133,7 +161,7 @@ async function verify(provider, cfg, shape) {
 async function setup(id, { dryRun, check }) {
   const cfg = PROVIDERS[id];
   const provider = await cfg.load();
-  const existing = await provider.template.list();
+  const existing = await (cfg.list ? cfg.list(provider) : provider.template.list());
   let ok = true;
   for (const shape of cfg.templates) {
     const match = existing.find((t) => cfg.exists(t, shape.name));
