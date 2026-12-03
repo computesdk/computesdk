@@ -83,6 +83,7 @@
   * [Lelantos](providers/lelantos.md)
   * [Lightning](providers/lightning.md)
   * [Lizard](providers/lizard.md)
+  * [LumiCage](providers/lumicage.md)
   * [Luxor](providers/tenki.md)
   * [Microsandbox](providers/microsandbox.md)
   * [MIOSA](providers/miosa.md)
