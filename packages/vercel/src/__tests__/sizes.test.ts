@@ -3,7 +3,7 @@
  *
  * Vercel sizes a sandbox by `resources.vcpus` only (1 or an even number 2-32,
  * 2048 MB RAM per vCPU; Enterprise max 32 vCPU / 64 GB) with a fixed 64 GB
- * disk (32 GB for deprecated `runtime` sandboxes).
+ * disk for every sandbox.
  *
  * Ways the mapping could fail, each covered below:
  * - Wrong shape: a class maps to the wrong vCPU count (memory follows vCPUs,
@@ -11,7 +11,10 @@
  *   the class and the extra RAM is recorded in resolved.
  * - Dropped field: `resources.vcpus` is lost on the plain, snapshot, template
  *   or `source` create branches, or sizeClass leaks to the vendor call.
- * - Wrong disk: resolved.diskMiB not 64 GiB, or not 32 GiB for `runtime`.
+ * - Wrong disk: resolved.diskMiB not 64 GiB.
+ * - Runtime not translated: `@vercel/sandbox` 5 dropped the `runtime` create
+ *   option, so a legacy `runtime` must reach the vendor as an `image`, and an
+ *   explicit `image` must win.
  * - Conflict accepted: native `resources` (or `vcpus`/`memory`) combined
  *   with sizeClass boots instead of throwing InstanceSizeError('conflict').
  */
@@ -59,10 +62,42 @@ describe('Vercel standard sizes (mock-only)', () => {
     expect(sandbox.sizing).toMatchObject({ requested: { sizeClass }, resolved: { vcpus, memoryMiB, diskMiB: 65536 } });
   });
 
-  it('reports the 32 GiB runtime disk when a deprecated runtime is selected', async () => {
+  it('maps a legacy `runtime` to a managed image and reports the 64 GiB disk', async () => {
     const sandbox = await vercel(config).instances.create({ sizeClass: 'md', runtime: 'node' } as any);
-    expect(create.mock.calls[0]![0]).toMatchObject({ resources: { vcpus: 2 }, runtime: 'node24' });
-    expect(sandbox.sizing?.resolved).toEqual({ vcpus: 2, memoryMiB: 4096, diskMiB: 32768 });
+    const params = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(params).toMatchObject({ resources: { vcpus: 2 }, image: 'vercel/sandbox/node:al-24' });
+    expect(params).not.toHaveProperty('runtime');
+    expect(sandbox.sizing?.resolved).toEqual({ vcpus: 2, memoryMiB: 4096, diskMiB: 65536 });
+  });
+
+  it.each([
+    ['node', 'vercel/sandbox/node:al-24'],
+    ['node22', 'vercel/sandbox/node:al-22'],
+    ['node24', 'vercel/sandbox/node:al-24'],
+    ['node26', 'vercel/sandbox/node:al-26'],
+    ['python', 'vercel/sandbox/python:al-3.13.1'],
+    ['python3.13', 'vercel/sandbox/python:al-3.13.1'],
+    ['ubuntu', 'vercel/sandbox/ubuntu'],
+  ])('translates runtime %s to image %s (never sends `runtime`)', async (runtime, image) => {
+    await vercel(config).instances.create({ runtime } as any);
+    const params = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(params).toMatchObject({ image });
+    expect(params).not.toHaveProperty('runtime');
+  });
+
+  it('lets an explicit `image` override a legacy `runtime`', async () => {
+    await vercel(config).instances.create({ runtime: 'node', image: 'my-repo:v1' } as any);
+    const params = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(params).toMatchObject({ image: 'my-repo:v1' });
+    expect(params).not.toHaveProperty('runtime');
+  });
+
+  it('keeps a snapshot source instead of adding a runtime image', async () => {
+    await vercel(config).instances.create({ runtime: 'node', snapshotId: 'snap-1' } as any);
+    const params = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(params.source).toEqual({ type: 'snapshot', snapshotId: 'snap-1' });
+    expect(params).not.toHaveProperty('image');
+    expect(params).not.toHaveProperty('runtime');
   });
 
   it.each([

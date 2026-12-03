@@ -337,7 +337,7 @@ importers:
     dependencies:
       '@arker-ai/sdk':
         specifier: ^1.3.0
-        version: 1.3.0(@computesdk/daytona@1.7.65(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.82)(@computesdk/modal@1.9.41)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
+        version: 1.3.0(@computesdk/daytona@1.7.66(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.83)(@computesdk/modal@1.9.42)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -3615,8 +3615,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@vercel/sandbox':
-        specifier: ^4.1.0
-        version: 4.1.0
+        specifier: ^5.1.0
+        version: 5.1.0
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -4255,17 +4255,17 @@ packages:
   '@computesdk/cmd@0.4.2':
     resolution: {integrity: sha512-T2gT9D8OXQWU4kRQ7G8W4UEbJuMaAVV4Vg6IZZtW1u8SjdjP/O6o5gyk50uYpQo1eeDGEnvlB7p50i5bBp+nDA==}
 
-  '@computesdk/daytona@1.7.65':
-    resolution: {integrity: sha512-2P9Qp19wqUFsaHHsT/GN3L2yn1OdJO3lCmeSTbwqOyy0X6heoJPkXSs2MCNdK6CnutBh5Xu1sK7G3yFfpotvDw==}
+  '@computesdk/daytona@1.7.66':
+    resolution: {integrity: sha512-+xgbDSV0adAszCHmKxcTbrm0b+qKa5aTYIzeJYxSA6Xwv8F4ZhVXJVH6WIiB11wb28RF15KkMobW4Cxw4vKauw==}
 
-  '@computesdk/e2b@1.7.82':
-    resolution: {integrity: sha512-70lthHmQMxhrGl38sleKIJvBOXc+cYsTQBvT713lelTnZ/60eTbYuORLXjz+Iu1TVP4WJNYs9DgnogVnD1IxBw==}
+  '@computesdk/e2b@1.7.83':
+    resolution: {integrity: sha512-Q18s4Va0WP5IqhsdeC6EQAdfOAb6nnWidunMDg0C3lecVhjH0ffHhY4SnuN2hRmnrzxFNuKollbJ0DUgW7hlxw==}
 
-  '@computesdk/modal@1.9.41':
-    resolution: {integrity: sha512-6jlWdlOM4Y4blvcAbMHtqwbZF/27M+gWgH6+gDWsNpeWza4VTT3Vacr/8pZqIMPy9IEnK3x/8ot149eq2dH4QQ==}
+  '@computesdk/modal@1.9.42':
+    resolution: {integrity: sha512-3adXCQxnJSJcgrYCQjAG1+X4yFUZcr4C0B+ymNvTxq8ZMZk47aprdVw0fTwPXLf9duK5EWVqdHQPbqg5CM6hbw==}
 
-  '@computesdk/provider@2.1.33':
-    resolution: {integrity: sha512-PcFK4twckR3RQjB5NlopLlVfPfTwaybFReaxv4DDGxZjNh97+XoOwMqDIZFm4j5qh0ovQzuSRu82afhSlpJU0A==}
+  '@computesdk/provider@2.1.34':
+    resolution: {integrity: sha512-Z2PlCcjjVWjQmhXRoKVUgGXD6h+0ggkRb4gUFnJwVRCKGNUlX/9sMLEKjnN/ZBn53J8QJWsmYVeyRT1vQRMniA==}
 
   '@connectrpc/connect-node@2.1.2':
     resolution: {integrity: sha512-+i/aAOpsI8sIx1mbYp6d99zvxaUSF6t/jP9Ux9maAmjsZPgmIQ3JuIeYi0zJIP9zlCnBlJjkpPosshCgdRuThQ==}
@@ -6710,10 +6710,6 @@ packages:
     resolution: {integrity: sha512-g9XerViJ/paZujufXYcu5XYI2vU2rtB4sgdpjUHde5RnOkdmpu0ngH46LCFGHoPXO/C+qDPSczIHIRN+8Q2YKQ==}
     engines: {node: '>= 18'}
 
-  '@vercel/detect-agent@1.2.5':
-    resolution: {integrity: sha512-0krENrjuitlW8s6TJu0MlqCevyCU7K7JK63jZAf7xZ6n17tx+vUEwzHT3sTxawtwZxaW21hu+oFUpoOrm49FsQ==}
-    engines: {node: '>=14'}
-
   '@vercel/detect-agent@1.2.7':
     resolution: {integrity: sha512-5tWaC9V+u4SHcSMKBz9FQb3Dhl/1A2lQ6QqHovu8uQeb8dTyjEevpJMANm/uQEn/usYB63fpdjWYjkJ8/bGtjA==}
     engines: {node: '>=14'}
@@ -6734,8 +6730,8 @@ packages:
     resolution: {integrity: sha512-LBNEPlKHv3ZAhOX2Dcj1hrxdmqYrdzxukGltouKbyjU8IeJvAFSuOHn5X0ZWg0qG2huANcgrHAb03giWeUyubQ==}
     engines: {node: '>= 20'}
 
-  '@vercel/sandbox@4.1.0':
-    resolution: {integrity: sha512-i18DyS69fyHxKKhaxPtDSYqF89+kCjm4InHwhLf6mF/2za+dq1y31ggIrOyOIznhYAKNcke9D6myaFqcYehBDQ==}
+  '@vercel/sandbox@5.1.0':
+    resolution: {integrity: sha512-UmVPpA2E1u24GF1vwUbYAgL9nwFfXz8/w80lqtEhUTjtbvSkeT3CM/7BpKyfgUXI1RzXFWwv4Cnt25DISLEh9A==}
     engines: {node: '>=22.19.0'}
 
   '@vitest/coverage-v8@1.6.1':
@@ -7395,8 +7391,8 @@ packages:
     resolution: {integrity: sha512-jpKJjBTretQACTGLNuvnozP1JdP2ZLrjdGdBgk/tz1VfXlUcBhhSZW6vEsuThmeot/yjvSrPQKEgfF3X2Lpi8Q==}
     hasBin: true
 
-  computesdk@4.1.27:
-    resolution: {integrity: sha512-wF1Jp4b02wqPg47raRrRrUqNr/eAwHWc1bRWQPhmyFDIaiZVvQPE/+wK+x2UL4SvtlKAqwrKgwWoegJQWp2xjQ==}
+  computesdk@4.1.28:
+    resolution: {integrity: sha512-RuODnmErL+WBY3hDO8vNSc3y/pVs4MUuwPGmBRwfixpPx+FTfSOHJCWB2BDTEob7j5USIa3dRsFzsw1W3ZwL9A==}
 
   concat-map@0.0.1:
     resolution: {integrity: sha512-/Srv4dswyQNBfohGpz9o6Yb3Gz3SrUDqBH5rTuhGR7ahtlbYKnVxw2bCFMRljaA7EXHaXZ8wsHdodFvbkhKmqg==}
@@ -11184,15 +11180,15 @@ snapshots:
 
   '@archildata/api-types@0.0.24': {}
 
-  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.65(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.82)(@computesdk/modal@1.9.41)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
+  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.66(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.83)(@computesdk/modal@1.9.42)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
     dependencies:
       dockerfile-ast: 0.7.1
       tar: 7.5.23
       ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
-      '@computesdk/daytona': 1.7.65(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      '@computesdk/e2b': 1.7.82
-      '@computesdk/modal': 1.9.41
+      '@computesdk/daytona': 1.7.66(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      '@computesdk/e2b': 1.7.83
+      '@computesdk/modal': 1.9.42
       computesdk: link:packages/computesdk
     transitivePeerDependencies:
       - bufferutil
@@ -11851,11 +11847,11 @@ snapshots:
   '@computesdk/cmd@0.4.2':
     optional: true
 
-  '@computesdk/daytona@1.7.65(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@computesdk/daytona@1.7.66(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      '@computesdk/provider': 2.1.33
+      '@computesdk/provider': 2.1.34
       '@daytona/sdk': 2.4.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      computesdk: 4.1.27
+      computesdk: 4.1.28
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - bufferutil
@@ -11864,24 +11860,24 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@computesdk/e2b@1.7.82':
+  '@computesdk/e2b@1.7.83':
     dependencies:
-      '@computesdk/provider': 2.1.33
-      computesdk: 4.1.27
+      '@computesdk/provider': 2.1.34
+      computesdk: 4.1.28
       e2b: 2.64.0
     optional: true
 
-  '@computesdk/modal@1.9.41':
+  '@computesdk/modal@1.9.42':
     dependencies:
-      '@computesdk/provider': 2.1.33
-      computesdk: 4.1.27
+      '@computesdk/provider': 2.1.34
+      computesdk: 4.1.28
       modal: 0.11.2
     optional: true
 
-  '@computesdk/provider@2.1.33':
+  '@computesdk/provider@2.1.34':
     dependencies:
       '@computesdk/cmd': 0.4.2
-      computesdk: 4.1.27
+      computesdk: 4.1.28
       daemond: 0.1.10
     optional: true
 
@@ -14355,8 +14351,6 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/detect-agent@1.2.5': {}
-
   '@vercel/detect-agent@1.2.7': {}
 
   '@vercel/drives@1.0.0':
@@ -14385,9 +14379,9 @@ snapshots:
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
 
-  '@vercel/sandbox@4.1.0':
+  '@vercel/sandbox@5.1.0':
     dependencies:
-      '@vercel/detect-agent': 1.2.5
+      '@vercel/detect-agent': 1.2.7
       '@vercel/drives': 1.0.0
       '@vercel/oidc': 4.0.0
       '@workflow/serde': 4.1.0-beta.2
@@ -15143,7 +15137,7 @@ snapshots:
       amdefine: 1.0.1
       commander: 2.8.1
 
-  computesdk@4.1.27:
+  computesdk@4.1.28:
     dependencies:
       '@benchsdk/cli': 0.9.5
       '@computesdk/cmd': 0.4.2
@@ -15748,7 +15742,7 @@ snapshots:
 
   eventsource@3.0.7:
     dependencies:
-      eventsource-parser: 3.0.6
+      eventsource-parser: 3.1.1
 
   eventsource@4.1.1:
     dependencies:

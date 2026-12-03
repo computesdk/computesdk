@@ -29,6 +29,28 @@ function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePor
   return Array.from(new Set(merged.filter((port) => Number.isInteger(port) && port > 0 && port <= 65535)));
 }
 
+// @vercel/sandbox 5.0.0 (2026-11-25) removed the `runtime` create option: a
+// sandbox always boots from an image, and a `runtime` sent on the wire is
+// dropped. The ComputeSDK `runtime` shorthand selects the matching Vercel
+// managed image instead. The `al-` tags keep the legacy runtime's Amazon Linux
+// 2023 base (and its Python 3.13), as the 5.0.0 migration notes recommend.
+// https://vercel.com/docs/sandbox/concepts/images
+const VERCEL_RUNTIME_IMAGES: Record<string, string> = {
+  node: 'vercel/sandbox/node:al-24',
+  node22: 'vercel/sandbox/node:al-22',
+  node24: 'vercel/sandbox/node:al-24',
+  node26: 'vercel/sandbox/node:al-26',
+  python: 'vercel/sandbox/python:al-3.13.1',
+  'python3.13': 'vercel/sandbox/python:al-3.13.1',
+};
+
+// Unknown values fall back to a managed-image reference so the API reports an
+// image error instead of the option being silently ignored.
+function imageForRuntime(runtime: unknown): string | undefined {
+  if (typeof runtime !== 'string' || runtime.length === 0) return undefined;
+  return VERCEL_RUNTIME_IMAGES[runtime] ?? `vercel/sandbox/${runtime}`;
+}
+
 interface ResolvedCredentials {
   useOidc: boolean;
   token: string;
@@ -128,11 +150,10 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
 // Vercel Sandbox sizing (vercel.com/docs/sandbox/pricing#resource-limits):
 // `resources.vcpus` is 1 or an even number from 2 to 32 (Enterprise max),
 // with 2048 MB RAM per vCPU, so every shape is N vCPU / N*2048 MiB. Disk is a
-// fixed 64 GB, or 32 GB for sandboxes on a (deprecated) `runtime`.
+// fixed 64 GB for every sandbox, including legacy `runtime` ones.
 const VERCEL_MAX_VCPUS = 32;
 const VERCEL_MEMORY_MIB_PER_VCPU = 2048;
 const VERCEL_DISK_MIB = 64 * 1024;
-const VERCEL_RUNTIME_DISK_MIB = 32 * 1024;
 
 const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
@@ -147,8 +168,7 @@ const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile,
     const max = VERCEL_MAX_VCPUS * VERCEL_MEMORY_MIB_PER_VCPU;
     return { status: 'unsupported', reason: `Vercel Sandbox takes 1 or an even 2-${VERCEL_MAX_VCPUS} vCPU at 2048 MiB per vCPU (max ${VERCEL_MAX_VCPUS} vCPU / ${max} MiB); it has no ${profile.sizeClass} shape (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).` };
   }
-  const diskMiB = native?.runtime !== undefined ? VERCEL_RUNTIME_DISK_MIB : VERCEL_DISK_MIB;
-  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB } };
+  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB: VERCEL_DISK_MIB } };
 };
 
 const hasFailover = (value: unknown): boolean =>
@@ -184,6 +204,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
           const optRuntime = (options as any)?.runtime;
+          const optImage = (options as any)?.image;
           const optPorts = (options as any)?.ports;
           const optSource = (options as any)?.source;
 
@@ -199,19 +220,22 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) params.ports = ports;
 
-          if (optRuntime) {
-            params.runtime =
-              optRuntime === 'node' ? 'node24' :
-              optRuntime === 'python' ? 'python3.13' :
-              optRuntime;
-          }
-
           const snapshotId = optSnapshotId || templateId ||
             (optSource?.type === 'snapshot' && optSource?.snapshotId);
           if (snapshotId) {
             params.source = { type: 'snapshot', snapshotId };
           } else if (optSource) {
             params.source = optSource;
+          }
+
+          // @vercel/sandbox 5 removed the `runtime` create option: a sandbox
+          // always boots from an image now, and a `runtime` sent on the wire is
+          // dropped. Map the ComputeSDK `runtime` shorthand to the equivalent
+          // managed image; an explicit `image` (the standard option) wins, and
+          // a snapshot/source create keeps its source.
+          delete params.runtime;
+          if (optRuntime !== undefined && !optImage && params.source === undefined) {
+            params.image = imageForRuntime(optRuntime);
           }
 
           // Unified mounts → vercel's {path: {drive, mode}} wire shape.

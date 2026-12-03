@@ -53,7 +53,7 @@ Snapshots capture the rootfs without memory. `snapshot.capabilities` has `destro
 
 ## Standard sizes
 
-`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB, or 32 GiB on a deprecated `runtime`; `sizing.resolved.diskMiB` reports it.
+`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB; `sizing.resolved.diskMiB` reports it.
 
 | `sizeClass` | Vercel `resources.vcpus` | Shape (vCPU / MiB) |
 | --- | ---: | --- |
@@ -71,6 +71,10 @@ Snapshots capture the rootfs without memory. `snapshot.capabilities` has `destro
 - Combining `sizeClass` with native `resources` (or `vcpus`, `memory`) throws `InstanceSizeError` with code `conflict`.
 
 Hobby (4 vCPU) and Pro (8 vCPU) plans cap the size; a bigger request fails at create time.
+
+## Images and runtimes
+
+Vercel Sandbox boots every sandbox from a container image. The adapter passes the standard `image` option straight through, overriding the provider default (`vercel/sandbox/universal`). The standard `runtime` shorthand (`'node'`, `'python'`, and the legacy `node22`/`node24`/`node26`/`python3.13`) selects the matching [Vercel Managed Image](https://vercel.com/docs/sandbox/concepts/images); an explicit `image` always wins. `@vercel/sandbox` 5.0.0 (2026-11-25) removed the legacy `runtime` API, so a `runtime` is never sent on the wire.
 
 ## Installation & Setup
 
