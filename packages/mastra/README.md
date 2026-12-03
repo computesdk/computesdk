@@ -33,7 +33,7 @@ const agent = new Agent({
 });
 ```
 
-- `create` takes the platform's sandbox options: `size`, `providerOrder`, `maxPrice`, `envs`, `timeout`, `templateId`, ...
+- `create` takes the platform's sandbox options: `size`, `providerOrder`, `envs`, `timeout`, `templateId`, ...
 - `sandboxId` attaches to a running sandbox instead of creating one.
 - `stop()` kills this instance's background processes and keeps the sandbox, so `start()` reconnects to it. `destroy()` deletes the sandbox.
 - `sandbox.processes` spawns background processes with streaming output, stdin, `wait()` and `kill()`.

@@ -665,7 +665,7 @@ Adding a product to an existing vendor package means adding a new `src/{product}
 and its `exports`/`typesVersions`/tsup entries. Don't put more than one product behind a single
 subpath. A product that already shipped as its own package keeps its old package as a deprecated
 `export * from '@computesdk/{vendor}/{product}'`, and keeps its provider `name` so benchmark
-and market IDs don't change (e.g. `@computesdk/agentcore` keeps `agentcore`).
+and routing IDs don't change (e.g. `@computesdk/agentcore` keeps `agentcore`).
 
 ## Reference Implementations
 
