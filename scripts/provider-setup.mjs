@@ -143,7 +143,14 @@ const PROVIDERS = {
         });
         const { build, timedOut } = waited;
         if (timedOut) continue;
-        if (build.state === 'built' || build.state === 'verified') return build;
+        if (build.state === 'built' || build.state === 'verified') {
+          // A deduped or joined build can leave the alias unapplied.
+          if (build.alias !== s.name) {
+            const why = started.warnings?.length ? `: ${started.warnings.join('; ')}` : '';
+            throw new Error(`build ${started.build_id} did not take alias ${s.name}${why}`);
+          }
+          return build;
+        }
         throw new Error(`build ${started.build_id} ${build.state}`);
       }
     },
