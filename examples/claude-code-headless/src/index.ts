@@ -99,21 +99,26 @@ async function main() {
     // so it writes events to a file and records its exit code when it finishes.
     // IS_SANDBOX=1 tells Claude Code it is in a disposable environment, which
     // allows bypassPermissions when the sandbox user is root.
-    // cd in the command itself: not every provider applies `cwd` to background processes.
+    // One sh -c string: some providers wrap background commands as
+    // `nohup <cmd> > /dev/null 2>&1 &`, which would split our `;` and redirects.
+    // cd inside it too, since not every provider applies `cwd` to background processes.
     await sandbox.runCommand(
-      `cd "${WORKDIR}" && "$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
+      `sh -c 'cd "${WORKDIR}" && "$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
         `--output-format stream-json --verbose --permission-mode bypassPermissions ` +
-        `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}`,
+        `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}'`,
       { background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
     );
 
-    // Follow the log: read only lines we haven't seen, and only complete lines.
+    // Follow the log: read only lines we haven't seen. Check for the exit file
+    // first: once it exists the log is complete, so the last line is too.
     let seen = 0;
     const deadline = Date.now() + DEADLINE_MS;
     while (true) {
+      const done = (await sandbox.runCommand(`cat ${EXIT} 2>/dev/null`)).stdout.trim();
       const chunk = await sandbox.runCommand(`tail -n +${seen + 1} ${LOG} 2>/dev/null`);
       const lines = chunk.stdout.split('\n');
-      lines.pop(); // drop the trailing partial line (or the empty string after the last \n)
+      const last = lines.pop() ?? ''; // a partial line while Claude Code is still writing
+      if (done && last.trim()) lines.push(last);
       for (const line of lines) {
         seen++;
         try {
@@ -123,9 +128,8 @@ async function main() {
         }
       }
 
-      const done = await sandbox.runCommand(`cat ${EXIT} 2>/dev/null`);
-      if (done.stdout.trim() && lines.length === 0) {
-        const code = Number(done.stdout.trim());
+      if (done) {
+        const code = Number(done);
         if (code !== 0) {
           const err = await sandbox.runCommand(`tail -n 20 ${ERR}`);
           throw new Error(`Claude Code exited with ${code}:\n${err.stdout}`);

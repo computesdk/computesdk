@@ -55,15 +55,18 @@ when you create the sandbox.
 await sandbox.filesystem.writeFile(`${ROOT}/task.txt`, TASK);
 
 await sandbox.runCommand(
-  `cd "${WORKDIR}" && "$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
+  `sh -c 'cd "${WORKDIR}" && "$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
     `--output-format stream-json --verbose --permission-mode bypassPermissions ` +
-    `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}`,
+    `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}'`,
   { background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
 );
 ```
 
 - **`background: true`** returns immediately. A buffered command is capped at
   290 seconds, and a coding task can take much longer.
+- **The whole line is one `sh -c '...'`** so the redirects and `;` stay
+  together. Some providers wrap background commands in `nohup ... &`, which
+  would otherwise split them.
 - **`cd` is part of the command** rather than a `cwd` option, because not every
   provider applies `cwd` to background processes.
 - **The prompt goes in a file**, read with `$(cat ...)`, so quotes in your task
@@ -82,22 +85,25 @@ await sandbox.runCommand(
 ```typescript
 let seen = 0;
 while (true) {
+  // Once the exit file exists, the log is complete, including its last line.
+  const done = (await sandbox.runCommand(`cat ${EXIT} 2>/dev/null`)).stdout.trim();
   const chunk = await sandbox.runCommand(`tail -n +${seen + 1} ${LOG} 2>/dev/null`);
   const lines = chunk.stdout.split('\n');
-  lines.pop(); // drop the trailing partial line
+  const last = lines.pop() ?? ''; // partial while Claude Code is still writing
+  if (done && last.trim()) lines.push(last);
   for (const line of lines) {
     seen++;
     printEvent(JSON.parse(line));
   }
 
-  const done = await sandbox.runCommand(`cat ${EXIT} 2>/dev/null`);
-  if (done.stdout.trim() && lines.length === 0) break;
+  if (done) break;
   await sleep(POLL_MS);
 }
 ```
 
-Each poll reads only new, complete lines. The loop ends once the exit file
-exists and the log has been fully read. `printEvent` prints `assistant` text,
+Each poll reads only new lines and holds back a partial last line. The exit
+file is checked before the log, so once it exists the final read includes the
+closing `result` event. `printEvent` prints `assistant` text,
 `tool_use` calls such as `Bash: node --test` or `Write: wordfreq.js`, and the
 closing `result` event with turns, duration and cost.
 
