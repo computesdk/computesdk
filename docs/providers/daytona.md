@@ -47,7 +47,12 @@ To call Daytona directly from your own code with your own credentials, use the a
 
 ## Lifecycle
 
-`pause()`/`resume()` perform a stop/start and do not preserve running processes or memory. Snapshots capture the rootfs without memory and keep the source. Restore with `snapshotId`; disk preservation is not process suspension.
+`pause()`/`resume()` perform a stop/start and do not preserve running processes or memory. Snapshots capture the disk and memory and keep the source. Restore with `snapshotId`.
+
+Restoring a snapshot keeps the source sandbox's CPU, memory and disk. Daytona
+v2 can't resize a restore, so `snapshotId` can't be combined with `resources`
+or `sizeClass`. To get a different size, take the snapshot from a sandbox of
+that size, or boot from an image instead.
 
 ## Installation & Setup
 
