@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({
+  createClient: vi.fn((_options: { baseUrl: string; token: string }) => ({})),
   sessionStart: vi.fn(async () => ({ data: { session_id: 'session-id', cdp_url: 'wss://notte.example', status: 'active' } })),
 }));
 
 vi.mock('notte-sdk', () => ({
-  createClient: vi.fn(() => ({})),
+  createClient: sdk.createClient,
   sessionStart: sdk.sessionStart,
   sessionStatus: vi.fn(),
   sessionStop: vi.fn(),
@@ -58,5 +59,16 @@ describe('notte option mapping', () => {
 
     await provider.session.create({ keepAlive: false });
     expect(sdk.sessionStart).toHaveBeenLastCalledWith(lastBody({}));
+  });
+
+  it('sends calls to the regional host when region is set', async () => {
+    await notte({ apiKey: 'test', region: 'us-east' }).session.create();
+    expect(sdk.createClient).toHaveBeenLastCalledWith({ baseUrl: 'https://us-east.notte.cc', token: 'test' });
+
+    await notte({ apiKey: 'test', region: 'us-east', baseUrl: 'https://custom.example' }).session.create();
+    expect(sdk.createClient).toHaveBeenLastCalledWith({ baseUrl: 'https://custom.example', token: 'test' });
+
+    await notte({ apiKey: 'test' }).session.create();
+    expect(sdk.createClient).toHaveBeenLastCalledWith({ baseUrl: 'https://api.notte.cc', token: 'test' });
   });
 });
