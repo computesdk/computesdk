@@ -52,13 +52,16 @@ describe('connection options', () => {
     expect(mockCreate.mock.calls[0][0]).toMatchObject({ domain: 'lumicage.dev' });
   });
 
-  it('reads the key from LUMICAGE_API_KEY, then E2B_API_KEY', async () => {
-    process.env.E2B_API_KEY = 'e2b_frome2b';
-    await lumicage({}).sandbox.create();
-    expect(mockCreate.mock.calls[0][0]).toMatchObject({ apiKey: 'e2b_frome2b' });
+  it('reads the key from LUMICAGE_API_KEY', async () => {
     process.env.LUMICAGE_API_KEY = 'e2b_fromlumicage';
     await lumicage({}).sandbox.create();
-    expect(mockCreate.mock.calls[1][0]).toMatchObject({ apiKey: 'e2b_fromlumicage' });
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ apiKey: 'e2b_fromlumicage' });
+  });
+
+  it('does not read E2B_API_KEY, which may be a key for E2B itself', async () => {
+    process.env.E2B_API_KEY = 'e2b_frome2b';
+    await expect(lumicage({}).sandbox.create()).rejects.toThrow(/Missing LumiCage API key/);
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 
   it('keeps the connection options when create options name another domain or key', async () => {

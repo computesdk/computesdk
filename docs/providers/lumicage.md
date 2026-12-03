@@ -41,7 +41,7 @@ Add your LumiCage API key to a `.env` file:
 LUMICAGE_API_KEY=your_lumicage_api_key
 ```
 
-Create the key in the [LumiCage console](https://console.lumicage.com). LumiCage keys start with `e2b_`, so a key set as `E2B_API_KEY` is read too.
+Create the key in the [LumiCage console](https://console.lumicage.com). LumiCage keys start with `e2b_` like E2B's, but `E2B_API_KEY` and `E2B_DOMAIN` are not read, so `@computesdk/e2b` and this adapter can run side by side.
 
 ## Usage
 
@@ -74,7 +74,7 @@ await sandbox.destroy();
 
 ```typescript
 interface LumiCageConfig {
-  /** LumiCage API key - if not provided, will use LUMICAGE_API_KEY, then E2B_API_KEY */
+  /** LumiCage API key - if not provided, will use LUMICAGE_API_KEY */
   apiKey?: string;
   /** Domain - if not provided, will use LUMICAGE_DOMAIN, then lumicage.dev */
   domain?: string;
