@@ -37,7 +37,7 @@ so no `pip install` is required.
 ## Upload the data
 
 ```typescript
-await sandbox.runCommand('mkdir -p /workspace');
+await sandbox.runCommand(`mkdir -p ${WORKDIR}`);
 await sandbox.filesystem.writeFile(DATA_PATH, buildCsv());
 ```
 
@@ -55,8 +55,8 @@ const runPython = tool({
     `The dataset is at ${DATA_PATH}. Print everything you need to see.`,
   inputSchema: z.object({ code: z.string().describe('A complete Python 3 script') }),
   execute: async ({ code }) => {
-    await sandbox.filesystem.writeFile('/workspace/analysis.py', code);
-    const r = await sandbox.runCommand('python3 analysis.py', { cwd: '/workspace', timeout: 60_000 });
+    await sandbox.filesystem.writeFile(`${WORKDIR}/analysis.py`, code);
+    const r = await sandbox.runCommand('python3 analysis.py', { cwd: WORKDIR, timeout: 60_000 });
     return truncate(`exit code: ${r.exitCode}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
   },
 });

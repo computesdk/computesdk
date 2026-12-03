@@ -52,12 +52,12 @@ when you create the sandbox.
 ## Start it in the background
 
 ```typescript
-await sandbox.filesystem.writeFile('/workspace/task.txt', TASK);
+await sandbox.filesystem.writeFile(`${ROOT}/task.txt`, TASK);
 
 await sandbox.runCommand(
-  `"$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat /workspace/task.txt)" ` +
+  `"$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
     `--output-format stream-json --verbose --permission-mode bypassPermissions ` +
-    `> ${LOG} 2> /workspace/claude.err; echo $? > ${EXIT}`,
+    `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}`,
   { cwd: WORKDIR, background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
 );
 ```

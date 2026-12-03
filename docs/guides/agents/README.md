@@ -57,3 +57,6 @@ packages in the example's `package.json`, then copy its `src/index.ts`.
 - **Default images vary.** Examples check for the runtime they need (`node`,
   `python3`, `git`) and fail with a clear message. If your provider's default
   image lacks one, pass `image` or `templateId` to `compute.instances.create()`.
+- **Work under `$HOME`.** Some providers run commands as root, others (E2B)
+  as an unprivileged user who can't create `/workspace`. Each example reads
+  `$HOME` once and keeps its files under `$HOME/workspace`.

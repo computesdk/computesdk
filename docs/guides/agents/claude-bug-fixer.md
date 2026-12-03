@@ -140,7 +140,7 @@ The output shows each command and edit as it happens, then Claude's summary,
 ## Adapt it
 
 - **Your own repo:** replace the seeded project with
-  `git clone --depth 1 <url> /workspace/repo` and point `WORKDIR` at it.
+  `git clone --depth 1 <url> $HOME/workspace/repo` and point `WORKDIR` at it.
 - **Write the fix back:** read the changed files, or `git diff` output, from
   the sandbox and apply them locally or open a pull request.
 - **Many bugs in parallel:** create one sandbox per issue with

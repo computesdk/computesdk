@@ -10,9 +10,6 @@
  */
 import { compute } from 'computesdk';
 
-const WORKDIR = '/workspace/app';
-const LOG = '/workspace/claude.jsonl';
-const EXIT = '/workspace/claude.exit';
 const POLL_MS = 2_000;
 const DEADLINE_MS = 20 * 60_000;
 
@@ -25,7 +22,15 @@ const TASK =
 type ClaudeEvent =
   | { type: 'system'; subtype: string; model?: string }
   | { type: 'assistant'; message: { content: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown> }> } }
-  | { type: 'result'; subtype: string; result?: string; num_turns?: number; duration_ms?: number; total_cost_usd?: number }
+  | {
+      type: 'result';
+      subtype: string;
+      is_error?: boolean;
+      result?: string;
+      num_turns?: number;
+      duration_ms?: number;
+      total_cost_usd?: number;
+    }
   | { type: string };
 
 function describeTool(name: string, input: Record<string, unknown> = {}): string {
@@ -43,6 +48,11 @@ function printEvent(event: ClaudeEvent) {
     }
   } else if (event.type === 'result' && 'subtype' in event) {
     const e = event as Extract<ClaudeEvent, { type: 'result' }>;
+    // An error (a bad API key, say) can still arrive with subtype "success", so check is_error.
+    if (e.is_error) {
+      console.log(`\nClaude Code failed: ${e.result ?? e.subtype}`);
+      return;
+    }
     const cost = e.total_cost_usd !== undefined ? `, $${e.total_cost_usd.toFixed(2)}` : '';
     console.log(`\nResult: ${e.subtype} in ${e.num_turns ?? '?'} turns, ${Math.round((e.duration_ms ?? 0) / 1000)}s${cost}`);
   }
@@ -63,6 +73,15 @@ async function main() {
   console.log(`Sandbox ${sandbox.sandboxId} ready`);
 
   try {
+    // Some providers run as root; others (E2B) run as a user who can't create
+    // /workspace. $HOME is writable everywhere, so work under it.
+    const home = (await sandbox.runCommand('printf %s "$HOME"')).stdout.trim() || '/tmp';
+    const ROOT = `${home}/workspace`;
+    const WORKDIR = `${ROOT}/app`;
+    const LOG = `${ROOT}/claude.jsonl`;
+    const EXIT = `${ROOT}/claude.exit`;
+    const ERR = `${ROOT}/claude.err`;
+
     const node = await sandbox.runCommand('node --version');
     if (node.exitCode !== 0) throw new Error('This example needs Node.js 18+ and npm in the sandbox image.');
 
@@ -74,16 +93,16 @@ async function main() {
     if (install.exitCode !== 0) throw new Error(`npm install failed:\n${install.stderr}`);
 
     await sandbox.runCommand(`mkdir -p ${WORKDIR}`);
-    await sandbox.filesystem.writeFile('/workspace/task.txt', TASK);
+    await sandbox.filesystem.writeFile(`${ROOT}/task.txt`, TASK);
 
     // Background process: the agent may run far longer than one request allows,
     // so it writes events to a file and records its exit code when it finishes.
     // IS_SANDBOX=1 tells Claude Code it is in a disposable environment, which
     // allows bypassPermissions when the sandbox user is root.
     await sandbox.runCommand(
-      `"$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat /workspace/task.txt)" ` +
+      `"$HOME/.claude-code/node_modules/.bin/claude" -p "$(cat ${ROOT}/task.txt)" ` +
         `--output-format stream-json --verbose --permission-mode bypassPermissions ` +
-        `> ${LOG} 2> /workspace/claude.err; echo $? > ${EXIT}`,
+        `> ${LOG} 2> ${ERR}; echo $? > ${EXIT}`,
       { cwd: WORKDIR, background: true, env: { ANTHROPIC_API_KEY: anthropicKey, IS_SANDBOX: '1' } },
     );
 
@@ -107,7 +126,7 @@ async function main() {
       if (done.stdout.trim() && lines.length === 0) {
         const code = Number(done.stdout.trim());
         if (code !== 0) {
-          const err = await sandbox.runCommand('tail -n 20 /workspace/claude.err');
+          const err = await sandbox.runCommand(`tail -n 20 ${ERR}`);
           throw new Error(`Claude Code exited with ${code}:\n${err.stdout}`);
         }
         break;

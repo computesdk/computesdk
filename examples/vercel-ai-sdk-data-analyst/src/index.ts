@@ -10,7 +10,6 @@ import { generateText, isStepCount, tool } from 'ai';
 import { compute } from 'computesdk';
 import { z } from 'zod';
 
-const DATA_PATH = '/workspace/sales.csv';
 const MAX_OUTPUT = 10_000;
 
 const QUESTION =
@@ -51,10 +50,16 @@ async function main() {
   console.log(`Sandbox ${sandbox.sandboxId} ready`);
 
   try {
+    // Some providers run as root; others (E2B) run as a user who can't create
+    // /workspace. $HOME is writable everywhere, so work under it.
+    const home = (await sandbox.runCommand('printf %s "$HOME"')).stdout.trim() || '/tmp';
+    const WORKDIR = `${home}/workspace`;
+    const DATA_PATH = `${WORKDIR}/sales.csv`;
+
     const python = await sandbox.runCommand('python3 --version');
     if (python.exitCode !== 0) throw new Error('This example needs python3 in the sandbox image.');
 
-    await sandbox.runCommand('mkdir -p /workspace');
+    await sandbox.runCommand(`mkdir -p ${WORKDIR}`);
     await sandbox.filesystem.writeFile(DATA_PATH, buildCsv());
 
     const runPython = tool({
@@ -64,8 +69,8 @@ async function main() {
         `The dataset is at ${DATA_PATH}. Print everything you need to see.`,
       inputSchema: z.object({ code: z.string().describe('A complete Python 3 script') }),
       execute: async ({ code }) => {
-        await sandbox.filesystem.writeFile('/workspace/analysis.py', code);
-        const r = await sandbox.runCommand('python3 analysis.py', { cwd: '/workspace', timeout: 60_000 });
+        await sandbox.filesystem.writeFile(`${WORKDIR}/analysis.py`, code);
+        const r = await sandbox.runCommand('python3 analysis.py', { cwd: WORKDIR, timeout: 60_000 });
         return truncate(`exit code: ${r.exitCode}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
       },
     });

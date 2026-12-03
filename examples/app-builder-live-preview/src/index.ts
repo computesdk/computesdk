@@ -14,7 +14,6 @@ import { compute } from 'computesdk';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 
-const SITE_DIR = '/workspace/site';
 const PORT = 3000;
 
 const FIRST_PROMPT =
@@ -35,10 +34,10 @@ const SYSTEM =
   'Write complete, working files with a polished, accessible design.';
 
 /** Paths come from the model, so keep them inside the site directory. */
-function safePath(path: string): string {
+function safePath(siteDir: string, path: string): string {
   const clean = path.replace(/^\/+/, '');
   if (!clean || clean.split('/').some((part) => part === '..')) throw new Error(`Rejected file path: ${path}`);
-  return `${SITE_DIR}/${clean}`;
+  return `${siteDir}/${clean}`;
 }
 
 async function main() {
@@ -52,6 +51,11 @@ async function main() {
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
+    // Some providers run as root; others (E2B) run as a user who can't create
+    // /workspace. $HOME is writable everywhere, so work under it.
+    const home = (await sandbox.runCommand('printf %s "$HOME"')).stdout.trim() || '/tmp';
+    const SITE_DIR = `${home}/workspace/site`;
+
     await sandbox.runCommand(`mkdir -p ${SITE_DIR}`);
 
     // Any static server works; python3 is the most common in default images.
@@ -97,7 +101,7 @@ async function main() {
       if (!app) throw new Error(`Claude did not return files (stop reason: ${response.stop_reason})`);
 
       for (const file of app.files) {
-        const target = safePath(file.path);
+        const target = safePath(SITE_DIR, file.path);
         await sandbox.runCommand(`mkdir -p "${target.slice(0, target.lastIndexOf('/'))}"`);
         await sandbox.filesystem.writeFile(target, file.content);
         current.set(file.path, file.content);

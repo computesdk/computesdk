@@ -10,7 +10,6 @@ import { betaZodTool } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { compute } from 'computesdk';
 import { z } from 'zod';
 
-const WORKDIR = '/workspace/slugify';
 const MAX_OUTPUT = 10_000;
 
 // A tiny project with one real bug: slugify() keeps punctuation and collapses nothing.
@@ -56,6 +55,11 @@ async function main() {
   console.log(`Sandbox ${sandbox.sandboxId} ready`);
 
   try {
+    // Some providers run as root; others (E2B) run as a user who can't create
+    // /workspace. $HOME is writable everywhere, so work under it.
+    const home = (await sandbox.runCommand('printf %s "$HOME"')).stdout.trim() || '/tmp';
+    const WORKDIR = `${home}/workspace/slugify`;
+
     const node = await sandbox.runCommand('node --version');
     if (node.exitCode !== 0) throw new Error('This example needs Node.js 20+ in the sandbox image.');
 

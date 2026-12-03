@@ -11,7 +11,6 @@
 import { Agent, run, shellTool, type Shell, type ShellAction, type ShellResult } from '@openai/agents';
 import { compute } from 'computesdk';
 
-const REPO_DIR = '/workspace/repo';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 10_000;
@@ -33,6 +32,11 @@ async function main() {
   console.log(`Sandbox ${sandbox.sandboxId} ready`);
 
   try {
+    // Some providers run as root; others (E2B) run as a user who can't create
+    // /workspace. $HOME is writable everywhere, so work under it.
+    const home = (await sandbox.runCommand('printf %s "$HOME"')).stdout.trim() || '/tmp';
+    const REPO_DIR = `${home}/workspace/repo`;
+
     const clone = await sandbox.runCommand(
       `git clone --depth 50 https://github.com/${repo}.git ${REPO_DIR}`,
       { timeout: 120_000 },

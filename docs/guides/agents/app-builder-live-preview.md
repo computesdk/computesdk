@@ -78,10 +78,10 @@ the app works under any preview URL prefix.
 ## Write files safely
 
 ```typescript
-function safePath(path: string): string {
+function safePath(siteDir: string, path: string): string {
   const clean = path.replace(/^\/+/, '');
   if (!clean || clean.split('/').some((part) => part === '..')) throw new Error(`Rejected file path: ${path}`);
-  return `${SITE_DIR}/${clean}`;
+  return `${siteDir}/${clean}`;
 }
 ```
 
