@@ -81,7 +81,7 @@ interface PromigenceConfig {
   snapshot?: string;
   /** Sandbox lifetime in milliseconds when create() sets none; also the bound on a command that sets none */
   timeout?: number;
-  /** Size of a sandbox created from an image: 'xsmall', 'small', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge'; rejected without an image */
+  /** Size of a sandbox created from an image: 'xsmall', 'small', 'small-6', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge'; rejected without an image */
   tier?: string;
   /** 'start' (the default) or 'compute' (long, memory-heavy jobs on the larger tiers) */
   optimizeFor?: 'start' | 'compute';

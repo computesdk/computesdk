@@ -400,15 +400,19 @@ function toSnapshotInfo(s: SnapshotRecord) {
 }
 
 /**
- * The tiers Promigence publishes a shape for (www.promigence.ai/#pricing), under the standard size
- * each one belongs to: the largest whose vCPU and memory it both meets. `xsmall`, `large-16`,
- * `xlarge` and `2xlarge` are tier names with no published shape, so xs, sm, 2xl and 3xl map to none.
+ * The Promigence tier each standard size boots (www.promigence.ai/pricing lists eight shapes): the
+ * smallest tier that is that size. sm (1 vCPU / 2 GiB) has none, since the only 1-vCPU tier has 1 GiB.
+ * `small-6` (2 vCPU / 6 GiB) and `large` (8 vCPU / 32 GiB) are larger shapes of md and xl, reachable
+ * with the native `tier` option.
  */
 export const PROMIGENCE_SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: Tier; shape: InstanceSizeResources }>>> =
   Object.freeze({
+    xs: Object.freeze({ tier: 'xsmall', shape: Object.freeze({ vcpus: 1, memoryMiB: 1024 }) }),
     md: Object.freeze({ tier: 'small', shape: Object.freeze({ vcpus: 2, memoryMiB: 4096 }) }),
     lg: Object.freeze({ tier: 'medium', shape: Object.freeze({ vcpus: 4, memoryMiB: 16384 }) }),
-    xl: Object.freeze({ tier: 'large', shape: Object.freeze({ vcpus: 8, memoryMiB: 32768 }) }),
+    xl: Object.freeze({ tier: 'large-16', shape: Object.freeze({ vcpus: 8, memoryMiB: 16384 }) }),
+    '2xl': Object.freeze({ tier: 'xlarge', shape: Object.freeze({ vcpus: 16, memoryMiB: 32768 }) }),
+    '3xl': Object.freeze({ tier: '2xlarge', shape: Object.freeze({ vcpus: 32, memoryMiB: 65536 }) }),
   });
 
 /** The tier of the built-in `base` snapshot a create with no image and no snapshot starts from. */
@@ -425,9 +429,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
     const entry = PROMIGENCE_SIZE_TIERS[profile.sizeClass];
     if (!entry) {
       return {
-        status: 'unknown',
-        reason: `Promigence publishes no tier shape for ${profile.sizeClass} (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ` +
-          'its listed tiers are small (2 vCPU, 4 GiB), medium (4 vCPU, 16 GiB) and large (8 vCPU, 32 GiB), so md, lg and xl.',
+        status: 'unsupported',
+        reason: `Promigence has no ${profile.sizeClass} tier (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ` +
+          'its only 1-vCPU tier is xsmall (1 vCPU, 1 GiB), which is xs.',
       };
     }
     const resolved = entry.shape.vcpus === profile.vcpus && entry.shape.memoryMiB === profile.memoryMiB ? undefined : entry.shape;
