@@ -129,11 +129,19 @@ const PROVIDERS = {
     exists: (t, name) => t.metadata?.alias === name,
     create: async (p, s) => {
       const { PromigenceClient } = await import('../packages/promigence/node_modules/@promigence/sdk/dist/index.js');
-      const client = new PromigenceClient(process.env.PROMIGENCE_API_KEY ? { apiKey: process.env.PROMIGENCE_API_KEY } : {});
+      const client = new PromigenceClient({
+        ...(process.env.PROMIGENCE_API_KEY ? { apiKey: process.env.PROMIGENCE_API_KEY } : {}),
+        requestTimeoutMs: 120_000,
+      });
       const started = await client.snapshots.create({ image: NODE, tier: s.tier, alias: s.name });
       console.log(`  build ${started.build_id} at ${s.tier}: at most $${started.build_price ?? '?'}`);
       for (;;) {
-        const { build, timedOut } = await client.snapshots.waitBuild(started.build_id);
+        // The build keeps going when a poll times out; poll again.
+        const waited = await client.snapshots.waitBuild(started.build_id).catch((e) => {
+          if (e?.code === 'timeout') return { timedOut: true };
+          throw e;
+        });
+        const { build, timedOut } = waited;
         if (timedOut) continue;
         if (build.state === 'built' || build.state === 'verified') return build;
         throw new Error(`build ${started.build_id} ${build.state}`);
