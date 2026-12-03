@@ -2,7 +2,7 @@ import { escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, RunCommandOptions } from 'computesdk';
 import type { Command, RunCommandRequest } from 'pethost/sandboxes';
 import { isCode, seconds } from './client';
-import type { PethostSandbox } from './client';
+import type { PethostSandbox, PethostUser } from './client';
 
 /**
  * How long the first call waits for a foreground command. A command that ends sooner (the usual
@@ -11,6 +11,12 @@ import type { PethostSandbox } from './client';
  * before following began.
  */
 const FIRST_WAIT_SECONDS = 10;
+
+/** runCommand's options with Pethost's own: who the command runs as, over the config's `user`. */
+export type PethostRunCommandOptions = RunCommandOptions & {
+  /** `root`, or Pethost's default, `user`. */
+  user?: PethostUser;
+};
 
 /** The command text bash -lc runs: the env as exports, so every part of a compound command sees it. */
 export function commandText(command: string, env?: Record<string, string>): string {
@@ -23,11 +29,12 @@ export function commandText(command: string, env?: Record<string, string>): stri
   return `${exports.join('\n')}\n${command}`;
 }
 
-function request(sandbox: PethostSandbox, command: string, options?: RunCommandOptions): RunCommandRequest {
+function request(sandbox: PethostSandbox, command: string, options?: PethostRunCommandOptions): RunCommandRequest {
   return {
     sandboxId: sandbox.sandboxId,
     command: commandText(command, options?.env),
     cwd: options?.cwd,
+    user: options?.user ?? sandbox.user,
     timeoutSeconds: seconds(options?.timeout, 'command timeout'),
   };
 }
