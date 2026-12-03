@@ -101,6 +101,7 @@ In multi-provider `compute` mode, `sizeClass` pins the normally selected provide
 | [HopX](../providers/hopx.md) | Per-size templates when configured | The template fixes CPU and memory. Set `sizeTemplates` to a template per size; unset sizes are `unconfigured`. Explicit `templateId`/`snapshotId` is `unsupported` with `sizeClass`. |
 | [kosa8](../providers/kosa8.md) | Per-size templates when configured | Same as HopX: `sizeTemplates` per size, otherwise `unconfigured`. |
 | [Lelantos](../providers/lelantos.md) | Per-size templates when configured | Same as HopX: `sizeTemplates` per size, otherwise `unconfigured`. |
+| [LumiCage](../providers/lumicage.md) | Per-size templates when configured | Same as HopX: `sizeTemplates` per size, otherwise `unconfigured`. |
 | [microsandbox](../providers/microsandbox.md) | All seven tiers | Exact `cpus` / `memoryMiB`. `snapshotId` is `unsupported`. |
 | [NeevCloud](../providers/neevcloud.md) | All seven tiers | Exact `cpu` / `memory` (sent as `resources.cpu` / `memory_gb`). `snapshotId`/`templateId` is `unsupported`. |
 | [Northflank](../providers/northflank.md) | xs–2xl | `deploymentPlan` nf-compute-100-1, -100-2, -200-4, -400, -800-16, -1600-32. 3xl is `unsupported`; `snapshotId`/`templateId` is `unsupported`. |

@@ -1,0 +1,95 @@
+---
+description: >-
+  LumiCage provider for ComputeSDK - E2B-compatible sandboxes in Singapore with
+  filesystem access, streaming commands, pause/resume, snapshots and per-port
+  preview URLs.
+layout:
+  width: default
+  title:
+    visible: true
+  description:
+    visible: false
+  tableOfContents:
+    visible: true
+  outline:
+    visible: true
+  pagination:
+    visible: true
+  metadata:
+    visible: true
+  tags:
+    visible: true
+  actions:
+    visible: true
+---
+
+# LumiCage
+
+[LumiCage](https://lumicage.com) provider for ComputeSDK - E2B-compatible sandboxes in Singapore with filesystem access, streaming commands, pause/resume, snapshots and per-port preview URLs.
+
+LumiCage serves E2B's API, so the adapter wraps the `e2b` SDK and points every call at LumiCage (`lumicage.dev` by default).
+
+## Installation & Setup
+
+```bash
+npm install @computesdk/lumicage
+```
+
+Add your LumiCage API key to a `.env` file:
+
+```bash
+LUMICAGE_API_KEY=your_lumicage_api_key
+```
+
+Create the key in the [LumiCage console](https://console.lumicage.com). LumiCage keys start with `e2b_`, so a key set as `E2B_API_KEY` is read too.
+
+## Usage
+
+```typescript
+import { lumicage } from '@computesdk/lumicage';
+
+const compute = lumicage({
+  apiKey: process.env.LUMICAGE_API_KEY,
+});
+
+// Create sandbox
+const sandbox = await compute.instances.create();
+
+// Run a command
+const result = await sandbox.runCommand('echo "Hello from LumiCage!"');
+console.log(result.stdout);
+
+// Work with files
+await sandbox.filesystem.writeFile('/tmp/hello.py', 'print("Hello World")');
+const content = await sandbox.filesystem.readFile('/tmp/hello.py');
+
+// Preview URL for a server on port 3000
+const url = await sandbox.getUrl({ port: 3000 }); // https://3000-<id>.lumicage.dev
+
+// Clean up
+await sandbox.destroy();
+```
+
+### Configuration Options
+
+```typescript
+interface LumiCageConfig {
+  /** LumiCage API key - if not provided, will use LUMICAGE_API_KEY, then E2B_API_KEY */
+  apiKey?: string;
+  /** Domain - if not provided, will use LUMICAGE_DOMAIN, then lumicage.dev */
+  domain?: string;
+  /** Template to boot per standard sizeClass */
+  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+  /** Sandbox timeout in milliseconds */
+  timeout?: number;
+}
+```
+
+## Standard sizes
+
+A LumiCage template fixes CPU and memory. `sizeClass` boots the template set for that size in `sizeTemplates`; a size without one is `unconfigured`, `sizeClass` with `templateId` or `snapshotId` is `unsupported`, and with native `cpuCount` or `memoryMB` a `conflict`. Build templates from a Dockerfile with the E2B SDK's `Template.build()` or the E2B CLI (`E2B_DOMAIN=lumicage.dev`). The CPU and memory allowed per sandbox depend on the account's plan.
+
+## Limitations
+
+- No volumes yet.
+- One region: Singapore.
