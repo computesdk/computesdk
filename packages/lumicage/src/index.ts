@@ -3,7 +3,7 @@
  *
  * LumiCage (https://lumicage.com) serves E2B's API, so this provider is @computesdk/e2b pointed at LumiCage: the `e2b`
  * SDK with LumiCage's domain (`lumicage.dev` by default) on every call (create, connect, list, kill, pause, snapshot,
- * template), the key from LUMICAGE_API_KEY (then E2B_API_KEY; LumiCage keys are `e2b_…`). Commands and processes go
+ * template), the key from LUMICAGE_API_KEY (LumiCage keys are `e2b_…`; E2B_API_KEY is not read). Commands and processes go
  * over envd, as with E2B (./process.ts).
  */
 
@@ -35,7 +35,7 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
 }
 
 export interface LumiCageConfig {
-  /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY, then E2B_API_KEY. */
+  /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY. */
   apiKey?: string;
   /** LumiCage domain. If not provided, falls back to LUMICAGE_DOMAIN, then `lumicage.dev`. */
   domain?: string;
@@ -70,8 +70,9 @@ export const LUMICAGE_DOMAIN = 'lumicage.dev';
 const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
 
-const apiKeyOf = (config: LumiCageConfig) => config.apiKey || env('LUMICAGE_API_KEY') || env('E2B_API_KEY') || '';
-// E2B_DOMAIN is not read: it may name another E2B deployment the same process uses through @computesdk/e2b.
+// E2B_API_KEY and E2B_DOMAIN are not read: they may be E2B's own, for @computesdk/e2b in the same process, and an E2B key
+// must not be sent to LumiCage.
+const apiKeyOf = (config: LumiCageConfig) => config.apiKey || env('LUMICAGE_API_KEY') || '';
 const domainOf = (config: LumiCageConfig) => config.domain || env('LUMICAGE_DOMAIN') || LUMICAGE_DOMAIN;
 const apiUrl = (config: LumiCageConfig) => `https://api.${domainOf(config)}`;
 /** The connection options of every e2b SDK call: without them the SDK would go to api.e2b.app. */

@@ -19,7 +19,7 @@ npm install @computesdk/lumicage
 export LUMICAGE_API_KEY=e2b_your_api_key_here
 ```
 
-LumiCage keys have the `e2b_` prefix, so a key already set as `E2B_API_KEY` works too.
+LumiCage keys have the `e2b_` prefix like E2B's, but `E2B_API_KEY` is not read: it may hold a key for E2B itself.
 
 ## Quick Start
 
@@ -58,16 +58,16 @@ export LUMICAGE_API_KEY=e2b_your_api_key_here
 export LUMICAGE_DOMAIN=lumicage.dev
 ```
 
-- API key: `config.apiKey` → `LUMICAGE_API_KEY` → `E2B_API_KEY`
+- API key: `config.apiKey` → `LUMICAGE_API_KEY`
 - Domain: `config.domain` → `LUMICAGE_DOMAIN` → `lumicage.dev`
 
-`E2B_DOMAIN` is not read, so the same process can use `@computesdk/e2b` for E2B and this provider for LumiCage.
+`E2B_API_KEY` and `E2B_DOMAIN` are not read, so the same process can use `@computesdk/e2b` for E2B and this provider for LumiCage, and an E2B key is never sent to LumiCage.
 
 ### Configuration Options
 
 ```typescript
 interface LumiCageConfig {
-  /** LumiCage API key (e2b_…). Falls back to LUMICAGE_API_KEY, then E2B_API_KEY. */
+  /** LumiCage API key (e2b_…). Falls back to LUMICAGE_API_KEY. */
   apiKey?: string;
   /** Domain, default 'lumicage.dev'. Falls back to LUMICAGE_DOMAIN. */
   domain?: string;
