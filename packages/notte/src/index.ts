@@ -39,6 +39,11 @@ export interface NotteConfig {
   apiKey?: string;
   /** Override the default API base URL (default: https://api.notte.cc) */
   baseUrl?: string;
+  /**
+   * Notte region to send every API call to, e.g. `'us-east'` →
+   * `https://us-east.notte.cc`. Ignored when `baseUrl` is set.
+   */
+  region?: string;
 }
 
 /**
@@ -55,6 +60,7 @@ function resolveConfig(config: NotteConfig) {
   }
 
   const baseUrl = config.baseUrl
+    || (config.region && `https://${config.region}.notte.cc`)
     || (typeof process !== 'undefined' && process.env?.NOTTE_API_URL)
     || 'https://api.notte.cc';
 
@@ -146,7 +152,9 @@ const NOTTE_DEFAULT_MAX_DURATION_MINUTES = 15;
  * `keepAlive` (→ idle_timeout_minutes, see below),
  * `proxies` (boolean toggles Notte's default pool; `ProxyConfig[]` mapped per
  * `mapProxyConfig`), `profileId`. Unmapped (no Notte equivalent yet):
- * `stealth`, `recording`, `logging`, `userMetadata`, `extensionIds`, `region`.
+ * `stealth`, `recording`, `logging`, `userMetadata`, `extensionIds`,
+ * `region` (Notte serves each region from its own host, so pick it with the
+ * provider-level `region` config instead).
  */
 function mapSessionOptions(options?: CreateBrowserSessionOptions): ApiSessionStartRequest {
   const body: ApiSessionStartRequest = {};
