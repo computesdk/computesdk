@@ -131,6 +131,13 @@ describe('Promigence standard sizes (mock-only)', () => {
     await expect(provider.instances.create({ sizeClass: 'xl' })).rejects.toMatchObject({ name: 'InstanceSizeError', code: 'requires-build' });
   });
 
+  it.each(['md', 'lg'] as const)('%s without an image and a configured tier is refused before anything boots', async (sizeClass) => {
+    const { client, provider } = setup({ tier: 'medium' });
+    expect(provider.sizes.resolve(sizeClass)).toMatchObject({ status: 'unsupported' });
+    await expect(provider.instances.create({ sizeClass })).rejects.toMatchObject({ code: 'unsupported' });
+    expect(client.names()).not.toContain('runs.start');
+  });
+
   it('a size snapshot never built in the account says how to build it', async () => {
     const { NotFoundError } = await import('@promigence/sdk');
     const client = new FakeClient({ fail: { create: new NotFoundError('snapshot csdk-node22-4cpu-16gb not found', 'Check the id.') } });

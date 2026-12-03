@@ -476,6 +476,13 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
           `Pass image to build at tier ${entry.tier}, or create from the snapshot without sizeClass.`,
       };
     }
+    if (config.tier !== undefined) {
+      return {
+        status: 'unsupported',
+        reason: `The configured Promigence tier (${show(config.tier)}) applies only to image builds, and a snapshot keeps its own tier. ` +
+          `Pass image to build at tier ${entry.tier}, or remove tier from the config.`,
+      };
+    }
     const sizeSnapshot = sizeSnapshotOf(config, profile.sizeClass);
     if (sizeSnapshot !== undefined) {
       return { status: 'supported', nativeOptions: { snapshotId: sizeSnapshot }, ...(resolved ? { resolved } : {}) };
