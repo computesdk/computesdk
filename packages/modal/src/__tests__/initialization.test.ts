@@ -130,6 +130,14 @@ describe('Modal initialization across provider instances', () => {
     expect(sdk.app).toHaveBeenCalledTimes(1);
   });
 
+  it('boots the universal `image` option instead of the default image', async () => {
+    await modal(credentials).sandbox.create({ image: 'python:3.13-slim' });
+    expect(sdk.build).toHaveBeenCalledWith('python:3.13-slim', expect.anything());
+    expect(sdk.registry).not.toHaveBeenCalledWith('node:22');
+    // The boot source is consumed, not forwarded as a native create option.
+    expect(sdk.create.mock.calls[0][2]).not.toHaveProperty('image');
+  });
+
   it('resolves distinct images separately and shares snapshot invalidation', async () => {
     await modal(credentials).sandbox.create();
     await modal(credentials).sandbox.create({ snapshotId: 'im-snapshot' });

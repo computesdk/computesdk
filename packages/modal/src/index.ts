@@ -220,6 +220,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             metadata: _metadata,
             templateId,
             snapshotId,
+            image: optImage,
             sandboxId: _sandboxId,
             namespace: _namespace,
             directory: _directory,
@@ -235,7 +236,10 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
-          const sourceId = snapshotId || templateId;
+          // A snapshot restores first, then an explicit template, then the
+          // universal `image` boot source (registry ref). Any of these resolves
+          // through `loadImage`, which tries an image id before a registry ref.
+          const sourceId = snapshotId || templateId || optImage;
           const cacheKey = sourceId ?? DEFAULT_IMAGE;
           const promise = cached(config._imageCache, cacheKey, MAX_IMAGE_CACHE_SIZE, () => {
             const pending = loadImage(client, app, sourceId).catch((err) => {
