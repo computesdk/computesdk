@@ -48,7 +48,7 @@ compute actions rerun <run-id>      # owner/admin; same commit, deduped by reque
 
 - `--workflow` matches the workflow's **full path** (`.github/workflows/ci.yml`), its display name, or its id — a bare basename like `ci.yml` will not resolve.
 - `--manual` runs a workflow that doesn't declare `workflow_dispatch`; such runs take no `--inputs`.
-- **`--max-bid`** prices a compute-market fill per vCPU, in the unit given by `--max-bid-per` (default `second`; `minute`/`hour` for coarser caps). If the market doesn't fill the bid, the job falls through to the next provider in the org's order.
+- **`--max-bid`** (market lane only; other orgs get 400 "maxPriceUsd is not available for this organization") prices a compute-market fill per vCPU, in the unit given by `--max-bid-per` (default `second`; `minute`/`hour` for coarser caps). If the market doesn't fill the bid, the job falls through to the next provider in the org's order.
 - Logs are byte-addressed and resumable — `--follow` reconnects pick up where the last read ended.
 - **Check `history` before fixing a failure:** per-job/per-step failure rollups tell a regression from a flaky step; `failedBeforeSteps` counts jobs that died before any step ran (platform flakiness, not broken code).
 - Run dashboard URL: `https://platform.computesdk.com/<orgSlug>/actions/runs/<runId>`.
@@ -77,7 +77,7 @@ compute actions providers verify <provider>                   # probe with a rea
 compute actions providers remove <provider>                   # refused while live boxes need it
 ```
 
-Credentials are bring-your-own, stored encrypted and never readable again. Jobs walk the org's provider order (`provider[:region]` entries, `market` allowed) and every refusal lands on the job's `placementAttempts`. Providers without built-in dockerd need `verify` to prove act-capability before jobs will place on them.
+Credentials are bring-your-own, stored encrypted and never readable again. Jobs walk the org's provider order (`provider[:region]` entries; `market` only for orgs on the market lane, ignored for everyone else) and every refusal lands on the job's `placementAttempts`. Providers without built-in dockerd need `verify` to prove act-capability before jobs will place on them.
 
 ## Vault — secrets and variables
 
@@ -100,12 +100,12 @@ Delivery (`--proxy`/`--inject`) is the credential-proxy classification: `--proxy
 
 ```bash
 compute actions settings                                  # routing policy
-compute actions settings set [--order market,blaxel|default]
+compute actions settings set [--order blaxel,vercel|default]
     [--order-type limit|market] [--general-cap <usd>/<unit>|none]
-    [--cap <size>=<usd>/<unit>|<size>=none]...            # --cap repeatable
+    [--cap <size>=<usd>/<unit>|<size>=none]...            # --cap repeatable; order type and caps: market lane only
 ```
 
-`settings` prints the Actions lane's routing policy — order type (`limit` by default), general market cap, per-size caps (`—` when unset, with the size's reference price), provider order, sizes, warm pool, snapshot pool. `settings set` PATCHes `GET/PATCH /api/v1/actions/settings`; owner/admin only (non-admin → "Only org owners/admins can change actions settings"). `--order default` restores the platform default order; `--general-cap none` and `--cap <size>=none` clear caps; units are required, same parser as `--max-price`. The sandbox lane (`compute sandboxes settings`) inherits these values where its own are unset.
+`settings` prints the Actions lane's routing policy — order type (`limit` by default), general market cap, per-size caps (`—` when unset, with the size's reference price), provider order, sizes, warm pool, snapshot pool. `settings set` PATCHes `GET/PATCH /api/v1/actions/settings`; owner/admin only (non-admin → "Only org owners/admins can change actions settings"). `--order default` restores the platform default order; `--general-cap none` and `--cap <size>=none` clear caps; units are required, same parser as `--max-price`. The sandbox lane (`compute sandboxes settings`) inherits these values where its own are unset. The compute market is a separate lane: only ComputeSDK's own org and orgs approved for the market see market caps and order types or may set them; for other orgs those fields are absent and `--order-type`, `--general-cap`, `--cap` and a `market` order entry fail with 400 "… is not available for this organization", and the default order never includes the market.
 
 ## Run local changes without committing
 

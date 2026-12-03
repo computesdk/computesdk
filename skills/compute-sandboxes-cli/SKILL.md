@@ -1,13 +1,15 @@
 ---
 name: compute-sandboxes-cli
-description: Drive hosted ComputeSDK Platform sandboxes from a shell with `compute sandboxes` (alias `compute sbx`) from @computesdk/cli 2.x — create sandboxes on your org's providers or the compute market, run commands (one-shot `run`, `exec`, detached `spawn`), serve ports, copy files, get preview URLs, and take snapshots. Use when creating, running commands in, or managing hosted ComputeSDK sandboxes from a shell.
+description: Drive hosted ComputeSDK Platform sandboxes from a shell with `compute sandboxes` (alias `compute sbx`) from @computesdk/cli 2.x — create sandboxes on your org's providers (or, for orgs on the market lane, the compute market), run commands (one-shot `run`, `exec`, detached `spawn`), serve ports, copy files, get preview URLs, and take snapshots. Use when creating, running commands in, or managing hosted ComputeSDK sandboxes from a shell.
 ---
 
 # `compute sandboxes` — hosted sandboxes from the shell
 
-The `compute` CLI (`@computesdk/cli`) drives the ComputeSDK Platform at `https://platform.computesdk.com`: it places a sandbox on ComputeSDK's managed accounts, your organization's own provider credentials, or a compute-market fill via `/api/v1/sandboxes` and lets you exec commands, spawn processes, move files, resolve preview URLs, and snapshot — all without embedding a provider SDK. Requires @computesdk/cli **2.x**; creating sandboxes requires the org to have **Sandboxes enabled** (403 otherwise), and usage bills to the org.
+The `compute` CLI (`@computesdk/cli`) drives the ComputeSDK Platform at `https://platform.computesdk.com`: it places a sandbox on ComputeSDK's managed accounts, your organization's own provider credentials, or (for orgs on the market lane) a compute-market fill via `/api/v1/sandboxes` and lets you exec commands, spawn processes, move files, resolve preview URLs, and snapshot — all without embedding a provider SDK. Requires @computesdk/cli **2.x**; creating sandboxes requires the org to have **Sandboxes enabled** (403 otherwise), and usage bills to the org.
 
 `compute market` (the sell side of the compute market) exists as a sibling command group but is out of scope for this skill.
+
+**The compute market is a separate lane.** Only ComputeSDK's own org and orgs approved for the market (holding a market buyer or seller approval) can see or use it. For every other org, a `market` entry in an order is ignored, nothing defaults to the market, and the market-only flags (`--max-price`, `--order-type`, `--market`, `--general-cap`, `--cap`) fail with 400 "… is not available for this organization". Leave them out unless the org is on the market lane.
 
 ## Install, auth, output
 
@@ -43,10 +45,10 @@ placement.
 ## Commands
 
 ```bash
-compute sandboxes create [--order market,blaxel,vercel] [--size small|medium|large|xlarge]
+compute sandboxes create [--order blaxel,vercel] [--size small|medium|large|xlarge]
     [--label <l>] [--image <img>] [--snapshot-id <id>] [--cpus <n>] [--memory-mb <n>]
     [--disk-mb <n>] [--timeout-ms <ms>] [--max-price <usd>/<unit>]
-    [--order-type market|limit | --market] [--secret <vaultName>...]
+    [--order-type market|limit | --market] [--secret <vaultName>...]   # market flags: market lane only
     [--region us-west,us-east] [--region-prefer]
     # compact one-liner by default; -q prints only the ID, --verbose the details
     # --dry-run: run every create check, print the plan (walk verdicts, hold vs balance); creates nothing, exit 1 if it can't place
@@ -85,9 +87,9 @@ compute sandboxes rm <id> <path>
 
 compute sandboxes url [id] --port <n> [--protocol <p>]      # public preview URL
 compute sandboxes settings                                # org routing policy (admin: PATCH via `settings set`)
-compute sandboxes settings set [--order market,blaxel|inherit]
+compute sandboxes settings set [--order blaxel,vercel|inherit]
     [--order-type limit|market|inherit] [--general-cap <usd>/<unit>|none]
-    [--cap <size>=<usd>/<unit>|<size>=none]...            # --cap repeatable
+    [--cap <size>=<usd>/<unit>|<size>=none]...            # --cap repeatable; order type and caps: market lane only
 compute sandboxes snapshots <id>                            # list
 compute sandboxes snapshot <id> [--label <l>]               # snapshot a running box
 compute sandboxes snapshot-delete <id> <snapshotId>
@@ -96,10 +98,8 @@ compute sandboxes snapshot-delete <id> <snapshotId>
 ## Typical workflow
 
 ```bash
-# market fills are limit orders by default — quote, then cap at that price
-RATE=$(compute sandboxes quote --size medium --json | jq -r '.rateUsd.perHour // empty')
-ID=$(compute sandboxes create --order market,blaxel,vercel \
-    ${RATE:+--max-price "$RATE/hour"} --json | jq -r .id)
+compute sandboxes quote --size medium --json                       # where it would land and the rate
+ID=$(compute sandboxes create --size medium --json | jq -r .id)
 compute sandboxes write $ID /app/server.py --file ./server.py
 compute sandboxes exec $ID pip install flask
 compute sandboxes spawn $ID --cwd /app python /app/server.py        # returns a job ID
@@ -118,14 +118,15 @@ create → write/exec → `spawn` for servers → `url --port` → **destroy**. 
 
 Most commands take `[id]` **optional**: resolution order is explicit `<id>` arg → `COMPUTE_INSTANCE` env var → this directory's stored pick (`~/.benchsdk/current-instances.json`, keyed by git root + org). `create` sets the pick (`--no-use` skips), `use <id>` sets it by hand, `use --clear` and `destroy` clear it, and a stale pick (404) clears itself. **Agents: pass the ID explicitly or `export COMPUTE_INSTANCE=<id>` — don't rely on the per-directory pick, which a human may have set for a different task.**
 
-## Sizes and market pricing
+## Sizes, regions and pricing
 
 - **Regions:** `--region` takes standard areas (`us`, `us-east`, `us-central`, `us-south`, `us-west`), one or a comma list, tried in order. It is strict: the create fails if no provider can place in a listed area. Add `--region-prefer` to fall back to the rest of your routing order instead. With exactly one `--provider`, `--region` also takes that provider's own region id: `--provider vercel --region sfo1` places exactly there, and `--provider vercel --region us-west` places on Vercel's us-west id (`sfo1`). Leave `--region` out and your org's region rules apply (by default, no region preference). `--region-class` is the old name and still works, and so does `--region-only`, now the default.
 - **Platform sizes** are the normal way to say how big a box should be: `small` = 1 vCPU / 2 GB, `medium` = 2 / 4 GB (the default — a size-less, resources-less create lands on medium), `large` = 4 / 8 GB, `xlarge` = 8 / 16 GB. Raw `--cpus`/`--memory-mb`/`--disk-mb` stay for advanced use and can't be combined with `--size`. On a market fill, `get`/`quote` report the requested `size` plus the seller's `box` (provider, the ask's `sizeName`, resources) in `placement`.
+- **Market lane only:** the rest of this section (order types, `--max-price`, market error codes) applies only to orgs on the market lane. Other orgs get managed and BYOK placement only.
 - **Quote before you buy:** `compute sandboxes quote` is a dry-run of the create — it prints the provider and box, order type, rate, cheapest live, reference, est. cost/required hold/balance, cap, and protection limit (one item per line), ending `ok` or a reason code. Nothing is created. Every rate the CLI prints shows all three units, per hour first: `$0.1008/hr · $0.00168/min · $0.000028/s`. **When telling a user the price, quote the per-hour number.** Money amounts (balance, est. cost, holds) print as `$1,234.56`. The same all-units format covers `compute market` prices.
 - **The default order type is `limit`** — with no market cap configured and no `--max-price`, a create fails `market_cap_required`. The normal flow is quote → create with `--max-price` at the quoted rate. `--market` (or `--order-type market`) is the opt-in for filling at the cheapest live price, bounded by the platform protection ceiling (about 3× the size's reference price).
 - **To cap the price**, pass `--max-price <usd>/<unit>` — the unit is required (`second`, `minute`, or `hour`, e.g. `--max-price 0.12/hour`; `--max-price-per <unit>` is an alias for a bare `--max-price` usd). A limit order fills only at or under that price.
-- **Error codes:** `market_access_required` (403 — the org isn't approved to buy on the market; request access on the org's market page), `insufficient_credits` (top up first), `limit_not_met` (cheapest live price above your max), `above_protection_limit` (ask prices above the protection ceiling), `no_market_capacity` (no live ask covers the request).
+- **Error codes:** `market_access_required` (403 — the org is on the market lane but lacks this lane's buyer approval), `insufficient_credits` (top up first), `limit_not_met` (cheapest live price above your max), `above_protection_limit` (ask prices above the protection ceiling), `no_market_capacity` (no live ask covers the request).
 
 ## Pitfalls
 
@@ -133,7 +134,7 @@ Most commands take `[id]` **optional**: resolution order is explicit `<id>` arg 
 - **Preview URLs:** the server must listen on `0.0.0.0` on the exact `--port`, or the preview 502s. Flask: `app.run(host="0.0.0.0", port=N)`. Vite: `vite --host 0.0.0.0 --port N --strictPort` plus `server.allowedHosts` covering the preview host (e.g. `.bl.run`). Next.js: `next dev -H 0.0.0.0 -p N`.
 - **Tensorlake:** `url` makes every exposed port on that sandbox public, not just the one you asked for.
 - **`--secret`** names an org-vault secret injected into the sandbox environment (repeatable); manage vault items with `compute actions vault` (see the `compute-actions-cli` skill).
-- **Explicit order:** `--order` bypasses saved routing and walks the supplied BYOK providers in order. Include `market` to consider a compute-market fill at that point. Use `--provider` to narrow saved routing instead. Snapshot support varies by provider and account type.
+- **Explicit order:** `--order` bypasses saved routing and walks the supplied BYOK providers in order. On a market-lane org, include `market` to consider a compute-market fill at that point; other orgs' `market` entries are ignored. Use `--provider` to narrow saved routing instead. Snapshot support varies by provider and account type.
 - Destroy is verified — it settles billing only once the provider confirms the box is gone; a 502 means retry.
 
 
