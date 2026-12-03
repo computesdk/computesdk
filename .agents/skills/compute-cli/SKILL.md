@@ -1,6 +1,6 @@
 ---
 name: compute-cli
-description: Reference for the `compute` CLI published from this repo as @computesdk/cli — command groups (sandboxes, actions, market, providers, bench), one shared login, and how to test changes end-to-end. Keep the user-facing guides (`compute-sandboxes-cli`, `compute-actions-cli`) in sync when the CLI surface changes.
+description: Reference for the `compute` CLI published from this repo as @computesdk/cli — command groups (sandboxes, actions, providers, bench), one shared login, and how to test changes end-to-end. Keep the user-facing guides (`compute-sandboxes-cli`, `compute-actions-cli`) in sync when the CLI surface changes.
 metadata:
   internal: "true"
 ---
@@ -19,16 +19,15 @@ npm i -g @computesdk/cli                # or install once
 
 ## Command groups
 
-- `compute login` / `compute logout` — OAuth device flow (the approval screen shows an org picker); one stored session covers every group below (`sandboxes`, `actions`, `market`, `bench`).
+- `compute login` / `compute logout` — OAuth device flow (the approval screen shows an org picker); one stored session covers every group below (`sandboxes`, `actions`, `bench`).
 - `compute org list` / `compute org use <slug>` / `compute org current` / `compute whoami` — manage the persisted active org (2.1+). `--org <slug>` or `COMPUTE_ORG` overrides per command; org API keys are tied to one org, so `--org` doesn't apply to them.
 - `compute byok [list|show|configure|verify|remove|rate set|rate clear]` — the org's BYOK provider keys and custom rates over `/api/v1/providers`, shared by Actions and sandboxes. A custom rate only changes how sandbox costs are reported to the org (e.g. at what it pays the provider), never billing. Writes need an owner/admin; a user login needs the `providers` scopes (`compute login` again if it predates them).
 - `compute providers` — lists third-party sandbox providers and which credential env vars each needs (e.g. `VERCEL_TOKEN`/`VERCEL_TEAM_ID`/`VERCEL_PROJECT_ID` or `VERCEL_OIDC_TOKEN`; `NSC_TOKEN` or `NSC_TOKEN_FILE`). Local env-var detection only. (The gateway `compute run` command and `COMPUTESDK_API_KEY` were removed in @computesdk/cli 2.0.)
 - `compute sandboxes|sbx <sub>` — hosted platform sandboxes over `/api/v1/sandboxes` (create/list/get/destroy, use, run, serve, cp, exec, spawn/ps/logs/wait/kill/stdin/close-stdin, ls/cat/write/mkdir/rm, url, snapshots/snapshot/snapshot-delete). `[id]` is optional everywhere a sandbox id is taken — resolution: explicit arg → `COMPUTE_INSTANCE` → per-dir pick (`use`/`create` set it). `-q` prints only the identifier (id / job id / URL); `--verbose` prints full details. exec|spawn pass command flags through to the sandbox: everything after the command's first word goes through untouched (`uname -a`, `node -e …` are not CLI flags); CLI options (`--json`, `--timeout-ms`, `--cwd`, `-e/--env`, `--stdin`, `--org`, `--api-key`, `--base-url`) go before the command; a bare `--` separator is optional but supported, e.g. `spawn sb1 --cwd /app -e NODE_ENV=production -- npm run dev`.
 - `compute actions|ci <sub>` — benchmarks-platform Actions API (dispatch/runs/schedule/history/run/summary/inspect/logs/cancel/rerun/artifacts, providers (the placement inventory; its configure/verify/remove are deprecated for `compute byok`), repos, vault).
-- `compute market <sub>` — sell side of the compute market (asks/bids/fills, provider credential, settlements). `sell --use-case actions|sandbox` (default `actions`) posts into one lane — the principal must be approved for it or the API returns `market_lane_not_approved` (403); sandbox listings take a platform size (`small`–`3xlarge`) as `--size`. `sell --price` needs a unit — `--price 0.12/hour` or `--price 0.12 --per hour` (same rule as `--max-price`). `book --use-case` filters the book to one lane (default: both); `listings` prints each listing's lane column. `status` shows the principal's approved lanes (`useCases`).
 - `compute bench <args>` — full bench CLI folded in (run/check/auth/org/benchmarks/runs/run-again/run-again-status/results/iterations/artifacts/logs/export); dispatched pre-commander to `@benchsdk/runner`'s `run()`.
 
-`--json` machine-readable output is available throughout the actions/sandboxes/market surface. See the `compute-sandboxes-cli` and `compute-actions-cli` skills under `skills/` for the full command references.
+`--json` machine-readable output is available throughout the actions/sandboxes surface. See the `compute-sandboxes-cli` and `compute-actions-cli` skills under `skills/` for the full command references.
 
 ## Auth
 
@@ -63,20 +62,17 @@ compute actions vault ls|set|get|rm [<name>] [--repo owner/repo] [--kind secret|
 ## Sandboxes quick reference
 
 ```
-compute sandboxes create [--order market,blaxel,vercel] [--size small|medium|large|xlarge|2xlarge|3xlarge]
+compute sandboxes create [--order blaxel,vercel] [--size small|medium|large|xlarge|2xlarge|3xlarge]
     [--label] [--image] [--snapshot-id] [--cpus] [--memory-mb] [--disk-mb] [--timeout-ms]
-    [--max-price <usd>/<unit>] [--order-type market|limit|--market] [--secret <name>...]
+    [--secret <name>...]
     [--region us-west,us-east] [--region-prefer]   # standard areas: us, us-east, us-central, us-south, us-west (strict unless --region-prefer); or --provider vercel --region sfo1
     [--dry-run]   # POST with dryRun: true: prints the plan (placement, rate, hold/balance, walk verdicts, cooling, pool, replay); creates nothing; exit 1 when plan.ok is false; --json prints the plan
 compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region] [--region-prefer] [--timeout-ms]
-    [--order-type|--market] [--max-price <usd>/<unit>]
 compute sandboxes list|get|destroy
 compute sandboxes settings [--json]                     # org sandbox routing policy
-compute sandboxes settings set [--order market,blaxel|inherit] [--order-type limit|market|inherit]
-    [--general-cap <usd>/<unit>|none] [--cap <size>=<usd>/<unit>|<size>=none]…
+compute sandboxes settings set [--order blaxel,vercel|inherit]
 compute actions settings [--json]                       # org Actions routing policy
-compute actions settings set [--order market,blaxel|default] [--order-type limit|market]
-    [--general-cap <usd>/<unit>|none] [--cap <size>=<usd>/<unit>|<size>=none]…
+compute actions settings set [--order blaxel,vercel|default]
 compute sandboxes use <id>|use --clear                 # per-dir current instance
 compute sandboxes run [create flags] [--keep] [-d] -- <cmd...>   # create+spawn+stream, destroy at end
 compute sandboxes serve [id] --port <n> -- <cmd...>        # server → waits for port → prints URL
@@ -88,13 +84,13 @@ compute sandboxes url [id] --port <n>
 compute sandboxes snapshots|snapshot|snapshot-delete
 ```
 
-REST: `POST /api/v1/sandboxes` → `{ sandbox: { id, … } }` (from code, prefer the `@computesdk/platform` provider over raw REST — same `compute.sandbox` interface); provider order (`provider[:region]`, `market` bids first) resolves per-request `providerOrder` → org sandbox order → Actions order → default; `GET/PATCH /api/v1/sandboxes/settings` holds `providerOrder`/`marketCap`/`marketCaps`/`marketOrderType`/`providerResources`/`warmPool` (+ `actions*` inherit references, `referencePrices` per platform size); same shape on `/api/v1/actions/settings` for the Actions lane; provider keys and custom rates at `/api/v1/providers` (`compute byok`); pool at `/api/v1/sandboxes/pool/fill`; `GET /api/v1/sandboxes/{id}` returns the BYOK `attach: {provider, providerSandboxId, region}` descriptor (null on market fills/ambient).
+REST: `POST /api/v1/sandboxes` → `{ sandbox: { id, … } }` (from code, prefer the `@computesdk/platform` provider over raw REST — same `compute.sandbox` interface); provider order (`provider[:region]`) resolves per-request `providerOrder` → org sandbox order → Actions order → default; `GET/PATCH /api/v1/sandboxes/settings` holds `providerOrder`/`providerResources`/`warmPool` (+ `actions*` inherit references); same shape on `/api/v1/actions/settings` for the Actions lane; provider keys and custom rates at `/api/v1/providers` (`compute byok`); pool at `/api/v1/sandboxes/pool/fill`; `GET /api/v1/sandboxes/{id}` returns the BYOK `attach: {provider, providerSandboxId, region}` descriptor (null on ambient).
 
-Buyer-side platform sizes: `small` 1 vCPU/2 GB, `medium` 2/4 GB, `large` 4/8 GB, `xlarge` 8/16 GB, `2xlarge` 16/32 GB, `3xlarge` 32/64 GB (a provider offers only sizes it has a verified preset for) — `--size` is the normal way to say how big a box should be (default `medium`); raw `--cpus`/`--memory-mb`/`--disk-mb` stay for advanced use and are mutually exclusive with `--size`. Market fills report the requested `size` plus the seller's `box` (provider, the ask's `sizeName`, resources) in `placement`.
+Buyer-side platform sizes: `small` 1 vCPU/2 GB, `medium` 2/4 GB, `large` 4/8 GB, `xlarge` 8/16 GB, `2xlarge` 16/32 GB, `3xlarge` 32/64 GB (a provider offers only sizes it has a verified preset for) — `--size` is the normal way to say how big a box should be (default `medium`); raw `--cpus`/`--memory-mb`/`--disk-mb` stay for advanced use and are mutually exclusive with `--size`.
 
-Pricing flow: `compute sandboxes quote` first (prints provider/box, order type, rate, cheapest live, reference, est. cost/required hold/balance, cap, protection limit — `ok` or a reason code), then create. Every rate the CLI prints shows all three units, per hour first: `$0.1008/hr · $0.00168/min · $0.000028/s` — when relaying a price to a user, quote the per-hour number. Money amounts (balance, est. cost, holds) print as `$1,234.56`. The same all-units format covers `market book/listings/sell/price`. The default order type is `limit`: with no market cap configured and no `--max-price`, a create fails `market_cap_required` — so the normal flow is quote → create with `--max-price` at the quoted rate (unit required: `second|minute|hour`, e.g. `--max-price 0.12/hour`; `--max-price-per` is an alias for the unit). `--market` (or `--order-type market`) is the opt-in for filling at the live price, bounded by the protection ceiling (~3× the size's reference). Error codes: `market_cap_required` (limit order, no cap and no `--max-price`), `market_access_required` (org not approved for market buying — request access on the org's market page), `limit_not_met`, `above_protection_limit`, `insufficient_credits`, `no_market_capacity`.
+Pricing flow: `compute sandboxes quote` first (prints provider/box, rate, est. cost/required hold/balance — `ok` or a reason code), then create. Every rate the CLI prints shows all three units, per hour first: `$0.1008/hr · $0.00168/min · $0.000028/s` — when relaying a price to a user, quote the per-hour number. Money amounts (balance, est. cost, holds) print as `$1,234.56`. Error codes: `insufficient_credits` (top up first), `no_provider_configured` (no managed or BYOK provider can take the request — configure one with `compute byok` or fix `--order`/`--provider`).
 
-Org settings: `compute {sandboxes,actions} settings` prints the lane's routing policy — order type, general cap, per-size caps (`—` when unset, with the size's reference price), provider order, sizes, warm pool — and `settings set` PATCHes the same keys (admin credential required; non-admin → "Only org owners/admins can change … settings"). On the sandbox lane `inherit` restores the Actions value (`--order-type inherit`, `--order inherit`); on Actions the stored order type is just `limit|market` and `--order default` restores the platform default. `--cap` is repeatable (`--cap small=0.11/hour --cap large=none`); units are required, same parser as `--max-price`.
+Org settings: `compute {sandboxes,actions} settings` prints the lane's routing policy — provider order, sizes, warm pool — and `settings set` PATCHes the same keys (admin credential required; non-admin → "Only org owners/admins can change … settings"). On the sandbox lane `--order inherit` restores the Actions value; on Actions `--order default` restores the platform default.
 
 ## Testing against a PR preview deployment
 

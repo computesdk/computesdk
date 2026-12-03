@@ -52,9 +52,9 @@ compute sandboxes create --managed --dry-run --json
 
 `--dry-run` on `compute new` and `compute instances create` sends the same
 create request with `dryRun: true`. The platform runs every create check
-(credit hold, spend limits, router walk, market capacity) and creates nothing.
-The CLI prints where the sandbox would land (provider, managed/BYOK/market,
-size), the rate, the estimated cost, the credit hold against your balance, each
+(credit hold, spend limits, router walk) and creates nothing.
+The CLI prints where the sandbox would land (provider, managed/BYOK, size),
+the rate, the estimated cost, the credit hold against your balance, each
 router walk entry with its verdict (`places`, `fallback`, `skipped`) and reason,
 cooling providers, warm-pool eligibility, and whether an idempotency key would
 replay an existing sandbox. Under the `auto` and `cheapest` strategies each
@@ -62,7 +62,7 @@ create picks a managed account by weight, so the walk shows the ranking and a
 `Spread` line gives each managed account's chance of being tried first and its rate
 (`compute quote` prints it too). `--json` prints the plan object. The command exits 1
 when the plan cannot place (`ok: false`, with a `reason` code such as
-`insufficient_credits` or `no_market_capacity`). Invalid input and API errors fail
+`insufficient_credits` or `no_provider_configured`). Invalid input and API errors fail
 as they would on a real create. `--dry-run` cannot combine with `--quiet`.
 If the server does not support dry runs yet and creates a real sandbox, the CLI
 destroys it, reports `dry_run_unsupported`, and exits 1.

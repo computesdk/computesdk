@@ -84,9 +84,9 @@ for (const step of plan.walk) console.log(step.entry, step.verdict, step.reason 
 
 | Field | Meaning |
 | --- | --- |
-| `ok`, `reason` | Whether the create would place; when not, a typed code such as `insufficient_credits`, `no_market_capacity`, `no_provider_configured`, `api_key_spend_limit` or `provider_resources_unavailable` |
-| `placement` | `source` (`house`, `own-key` or `market`), `provider`, `region`, `size` and the resolved `box` |
-| `rate`, `estimatedCostUsd`, `maxPrice`, `orderType` | Price per unit, estimated cost for the timeout, the cap and the order type |
+| `ok`, `reason` | Whether the create would place; when not, a typed code such as `insufficient_credits`, `no_provider_configured`, `api_key_spend_limit` or `provider_resources_unavailable` |
+| `placement` | `source` (`house` or `own-key`), `provider`, `region`, `size` and the resolved `box` |
+| `rate`, `estimatedCostUsd` | Price per unit and estimated cost for the timeout |
 | `requiredHoldUsd`, `creditBalanceUsd`, `topUpPath` | Credit hold a managed placement needs, the balance, and where to top up |
 | `providerOrder`, `walk` | The router order and each entry's `verdict` (`places`, `fallback` or `skipped`) with its `reason` |
 | `cooling`, `pool` | Providers cooling down after failures; warm-pool `eligible` and `banked` count |

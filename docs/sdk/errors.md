@@ -43,4 +43,4 @@ If create throws `create_outcome_unknown`, a sandbox may already exist and be bi
 
 The provider retries `sandbox_booting` with backoff for approximately 60 seconds, rate limits using `Retry-After`, and network errors on GET/DELETE. Create recovery uses its idempotency key. Other POST operations are not generally retried.
 
-Capacity, credit and routing errors need a changed condition. Inspect codes such as `insufficient_credits`, `no_market_capacity`, `no_provider_configured` and `limit_not_met`; retrying the same request is not a substitute for configuring a valid route.
+Capacity, credit and routing errors need a changed condition. Inspect codes such as `insufficient_credits` and `no_provider_configured`; retrying the same request is not a substitute for configuring a valid route.

@@ -31,7 +31,7 @@ const { url } = await networkSandboxSession.getPortEndpoint({ port: 3000, protoc
 await networkSandboxSession.destroy();
 ```
 
-- `create` takes the platform's sandbox options: `size`, `providerOrder`, `maxPrice`, `envs`, `timeout`, `templateId`, ...
+- `create` takes the platform's sandbox options: `size`, `providerOrder`, `envs`, `timeout`, `templateId`, ...
 - `template.prepare` runs once on a fresh sandbox with the restricted session. If it throws, the sandbox is destroyed.
 - `resumeComputeSDKNetworkSandboxSession({ sandboxId })` attaches to a running sandbox.
 - `createComputeSDKNetworkSandboxSessionFromNativeSandbox(sandbox)` wraps a sandbox you created with `computesdk` yourself. `stop()` and `destroy()` leave its lifecycle to you.

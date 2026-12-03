@@ -7,8 +7,6 @@ description: Drive ComputeSDK Actions — the platform's CI engine that runs Git
 
 ComputeSDK Actions runs ordinary GitHub Actions workflow YAML (`.github/workflows/*.yml`) inside ComputeSDK sandboxes placed on the providers your organization registers — jobs execute under `act` and report `provider:region` placement. Actions is free for every organization. The `compute` CLI (`@computesdk/cli` 2.x, binary `compute`; group also reachable as `compute ci`) drives the whole surface against `https://platform.computesdk.com` (`/api/v1/actions`).
 
-`compute market` (the sell side of the compute market) exists as a sibling command group but is out of scope for this skill.
-
 ## Install, auth, output
 
 ```bash
@@ -18,7 +16,7 @@ compute --version               # must show 2.x
 
 If `--version` shows 1.0.x, an old standalone binary (`~/.local/bin/compute`) is shadowing the npm install — remove it.
 
-- **Interactive:** `compute login` — OAuth device flow (open the URL, enter the code). `compute logout` clears it. One login covers `compute actions`, `compute sandboxes`, `compute market`, and `compute bench`.
+- **Interactive:** `compute login` — OAuth device flow (open the URL, enter the code). `compute logout` clears it. One login covers `compute actions`, `compute sandboxes`, and `compute bench`.
 - **Non-interactive (CI, agents):** prefer an org API key (Settings → API keys). Resolution order: `--api-key <key>` → `COMPUTE_API_KEY` → `BENCHMARKS_PLATFORM_API_KEY` (legacy) → stored `compute login` session.
 - **Another platform host:** `--base-url <url>` or `COMPUTE_PLATFORM_URL`. Non-`computesdk.com` hosts also need `--allow-untrusted-host` (explicit keys only — stored logins are never sent there).
 - **Multi-org accounts (2.1+):** `compute org list` shows your orgs, `compute org use <slug>` sets the persisted active org, `compute org current` (or `compute whoami`) shows the user + active org. Org selection per command resolves `--org <slug>` → `COMPUTE_ORG` → the login's saved org; the `compute login` approval screen also offers an org picker. Org API keys are tied to one org — `--org`/`COMPUTE_ORG` don't apply to them. Every subcommand accepts `--org`.
@@ -33,7 +31,6 @@ If `--version` shows 1.0.x, an old standalone binary (`~/.local/bin/compute`) is
 compute actions dispatch <owner/repo> --workflow <path|name|id> [--ref <ref>]
     [--inputs key=value ...] [--manual]
     [--provider <id>[:<region>] | --provider-region <region>]
-    [--max-bid <usd> --max-bid-per second|minute|hour]
 compute actions runs <owner/repo> [--status passed|failed|running|cancelled|none ...] [--branch ...]
 compute actions history <owner/repo> --workflow <w> [--branch ...] [--job <j>] [--limit n]  # ≤50, --workflow required
 compute actions run <run-id>        # jobs, provider:region placement, attempts, benchmarks digest
@@ -48,7 +45,6 @@ compute actions rerun <run-id>      # owner/admin; same commit, deduped by reque
 
 - `--workflow` matches the workflow's **full path** (`.github/workflows/ci.yml`), its display name, or its id — a bare basename like `ci.yml` will not resolve.
 - `--manual` runs a workflow that doesn't declare `workflow_dispatch`; such runs take no `--inputs`.
-- **`--max-bid`** prices a compute-market fill per vCPU, in the unit given by `--max-bid-per` (default `second`; `minute`/`hour` for coarser caps). If the market doesn't fill the bid, the job falls through to the next provider in the org's order.
 - Logs are byte-addressed and resumable — `--follow` reconnects pick up where the last read ended.
 - **Check `history` before fixing a failure:** per-job/per-step failure rollups tell a regression from a flaky step; `failedBeforeSteps` counts jobs that died before any step ran (platform flakiness, not broken code).
 - Run dashboard URL: `https://platform.computesdk.com/<orgSlug>/actions/runs/<runId>`.
@@ -77,7 +73,7 @@ compute actions providers verify <provider>                   # probe with a rea
 compute actions providers remove <provider>                   # refused while live boxes need it
 ```
 
-Credentials are bring-your-own, stored encrypted and never readable again. Jobs walk the org's provider order (`provider[:region]` entries, `market` allowed) and every refusal lands on the job's `placementAttempts`. Providers without built-in dockerd need `verify` to prove act-capability before jobs will place on them.
+Credentials are bring-your-own, stored encrypted and never readable again. Jobs walk the org's provider order (`provider[:region]` entries) and every refusal lands on the job's `placementAttempts`. Providers without built-in dockerd need `verify` to prove act-capability before jobs will place on them.
 
 ## Vault — secrets and variables
 
@@ -100,12 +96,10 @@ Delivery (`--proxy`/`--inject`) is the credential-proxy classification: `--proxy
 
 ```bash
 compute actions settings                                  # routing policy
-compute actions settings set [--order market,blaxel|default]
-    [--order-type limit|market] [--general-cap <usd>/<unit>|none]
-    [--cap <size>=<usd>/<unit>|<size>=none]...            # --cap repeatable
+compute actions settings set [--order blaxel,vercel|default]
 ```
 
-`settings` prints the Actions lane's routing policy — order type (`limit` by default), general market cap, per-size caps (`—` when unset, with the size's reference price), provider order, sizes, warm pool, snapshot pool. `settings set` PATCHes `GET/PATCH /api/v1/actions/settings`; owner/admin only (non-admin → "Only org owners/admins can change actions settings"). `--order default` restores the platform default order; `--general-cap none` and `--cap <size>=none` clear caps; units are required, same parser as `--max-price`. The sandbox lane (`compute sandboxes settings`) inherits these values where its own are unset.
+`settings` prints the Actions lane's routing policy — provider order, sizes, warm pool, snapshot pool. `settings set` PATCHes `GET/PATCH /api/v1/actions/settings`; owner/admin only (non-admin → "Only org owners/admins can change actions settings"). `--order default` restores the platform default order. The sandbox lane (`compute sandboxes settings`) inherits these values where its own are unset.
 
 ## Run local changes without committing
 
