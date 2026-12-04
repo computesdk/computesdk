@@ -135,13 +135,13 @@ function emitMissingOutput(
  * `totalBytes - seen.bytes` bytes of the current buffer — correct even when
  * the buffer was truncated or is identical to the previous snapshot.
  */
-function emitProcessDiff(
+export function emitProcessDiff(
   seen: { bytes: number },
   buffer: string,
   totalBytes: number | undefined,
   emit?: (chunk: string) => void
 ): void {
-  if (totalBytes === undefined) return;
+  if (totalBytes === undefined || totalBytes <= seen.bytes) return;
   const newBytes = totalBytes - seen.bytes;
   seen.bytes = totalBytes;
   if (newBytes <= 0 || !emit) return;

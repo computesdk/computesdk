@@ -7,6 +7,7 @@
 import { REGION_CLASSES, getRegionRequest } from '../regions';
 import { randomUUID } from 'node:crypto';
 import { defineProvider } from '../provider/index';
+import { emitProcessDiff } from '../provider/factory';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -28,6 +29,8 @@ import type {
   SandboxDetail,
   SandboxPlan,
   SandboxPlanResponse,
+  SandboxProcess,
+  SandboxProcessStatus,
   SandboxSummary,
 } from './types.js';
 
@@ -114,14 +117,33 @@ const CREATE_REQUEST_TIMEOUT_MS = 310_000;
 const CREATE_DEADLINE_MS = 6 * 60_000;
 const CREATE_POLL_MS = 2_000;
 const BOOTING_RETRY_WINDOW_MS = 60_000;
-const COMMAND_TIMEOUT_LIMIT_MS = 290_000;
+const BUFFERED_COMMAND_LIMIT_MS = 790_000;
+const MAX_COMMAND_TIMEOUT_MS = 2_147_483_647;
+const BUFFERED_RESPONSE_TIMEOUT_MS = BUFFERED_COMMAND_LIMIT_MS + 30_000;
+const PROCESS_RUNTIME_UNAVAILABLE = 'process_runtime_unavailable';
+
+/**
+ * Runs a long command as a tracked process. On an image that can't run one
+ * (bare Alpine without Node.js), falls back to one buffered request capped at
+ * the route limit and warns.
+ */
+async function runLongCommand(
+  inst: PlatformInstance,
+  command: string,
+  options: RunCommandOptions & { timeout: number },
+): Promise<{ result: CommandResult } | { buffered: RunCommandOptions }> {
+  const result = await runTrackedCommand(inst, command, options);
+  if (result) return { result };
+  console.warn(
+    `computesdk: sandbox ${inst.id} can't run tracked processes; running the command with a ${BUFFERED_COMMAND_LIMIT_MS / 1000}s timeout`,
+  );
+  return { buffered: { ...options, timeout: BUFFERED_COMMAND_LIMIT_MS } };
+}
 const COMMAND_LENGTH_LIMIT_BYTES = 64 * 1024;
 const FILE_CONTENT_LIMIT_BYTES = 4 * 1024 * 1024;
 
 const FILE_LIMIT_MESSAGE =
   'The files API carries about 4 MB per request. Files larger than that need an upload/download URL (not yet implemented).';
-const COMMAND_TIMEOUT_MESSAGE =
-  "Commands over 290s can't run in one request; use background: true or processes";
 
 function invalidArgument(message: string): PlatformClientError {
   return new PlatformClientError('invalid_argument', message);
@@ -368,13 +390,81 @@ function commandBody(
   checkCommandLength(command);
   const body: Record<string, unknown> = { command };
   if (options?.timeout !== undefined) {
-    if (options.timeout > COMMAND_TIMEOUT_LIMIT_MS) throw invalidArgument(COMMAND_TIMEOUT_MESSAGE);
+    if (!Number.isSafeInteger(options.timeout) || options.timeout < 1 || options.timeout > MAX_COMMAND_TIMEOUT_MS) {
+      throw invalidArgument(`Command timeout must be an integer from 1 to ${MAX_COMMAND_TIMEOUT_MS} ms`);
+    }
     body.timeoutMs = options.timeout;
   }
   if (options?.cwd !== undefined) body.cwd = options.cwd;
   const env = { ...inst.envs, ...(options?.env ?? {}) };
   if (Object.keys(env).length > 0) body.env = env;
   return body;
+}
+
+async function runTrackedCommand(
+  inst: PlatformInstance,
+  command: string,
+  options: RunCommandOptions & { timeout: number },
+): Promise<CommandResult | null> {
+  const base = `${SANDBOXES}/${inst.id}/processes`;
+  const body = commandBody(inst, command, options);
+  let job: SandboxProcess;
+  try {
+    ({ process: job } = await request(
+      () => inst.client.post<{ process: SandboxProcess }>(base, body),
+      false,
+    ));
+  } catch (error) {
+    // The image can't run the daemon, so nothing started; the caller runs
+    // the command buffered instead.
+    if (error instanceof PlatformApiError && error.code === PROCESS_RUNTIME_UNAVAILABLE) return null;
+    throw error;
+  }
+  const processPath = `${base}/${encodeURIComponent(job.jobId)}`;
+  // The daemon owns the deadline. Allow time to deliver the exit before
+  // attempting cleanup ourselves (e.g. against an older platform).
+  const deadline = Date.now() + options.timeout + 10_000;
+  const streaming = options.onStdout || options.onStderr;
+  const timeoutMs = streaming ? 1_000 : 20_000;
+  const seenStdout = { bytes: 0 };
+  const seenStderr = { bytes: 0 };
+  try {
+    while (Date.now() < deadline) {
+      const { process: status } = await request(
+        () => inst.client.post<{ process: SandboxProcessStatus }>(`${processPath}/wait`, { timeoutMs }, {
+          signal: AbortSignal.timeout(Math.max(0, Math.min(timeoutMs + 60_000, deadline - Date.now()))),
+        }),
+        true,
+      );
+      if (streaming) {
+        emitProcessDiff(seenStdout, status.stdout, status.stdoutBytes ?? Buffer.byteLength(status.stdout), options.onStdout);
+        emitProcessDiff(seenStderr, status.stderr, status.stderrBytes ?? Buffer.byteLength(status.stderr), options.onStderr);
+      }
+      if (status.status === 'exited') {
+        const durationMs = Date.parse(status.exitedAt ?? '') - Date.parse(status.startedAt);
+        return {
+          stdout: status.stdout,
+          stderr: status.stderr,
+          exitCode: status.exitCode ?? 128,
+          durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0,
+        };
+      }
+    }
+  } catch (error) {
+    if (Date.now() < deadline) {
+      // The caller can't follow the job after this, so don't leave it running.
+      await killJob(inst, processPath);
+      throw error;
+    }
+  }
+  await killJob(inst, processPath);
+  throw new PlatformClientError('command_timeout', `Command timed out (job ${job.jobId})`);
+}
+
+async function killJob(inst: PlatformInstance, processPath: string): Promise<void> {
+  await inst.client.post(`${processPath}/kill`, { signal: 'SIGKILL' }, {
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
 }
 
 export const platform = defineProvider<PlatformInstance, PlatformConfig>({
@@ -529,31 +619,38 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
 
       runCommand: async (inst: PlatformInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         if (options?.background) {
-          // Same request-size guard the buffered path applies.
-          checkCommandLength(command);
           await request(
             () =>
-              inst.client.post(`${SANDBOXES}/${inst.id}/processes`, {
-                command,
-                ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-                ...(Object.keys({ ...inst.envs, ...(options.env ?? {}) }).length > 0
-                  ? { env: { ...inst.envs, ...(options.env ?? {}) } }
-                  : {}),
-              }),
+              // Background work has never taken a timeout; it runs until it exits.
+              inst.client.post(`${SANDBOXES}/${inst.id}/processes`, commandBody(inst, command, { ...options, timeout: undefined })),
             false,
           );
           return { stdout: '', stderr: '', exitCode: 0, durationMs: 0 };
         }
+        if (options?.timeout !== undefined && options.timeout > BUFFERED_COMMAND_LIMIT_MS) {
+          const long = await runLongCommand(inst, command, { ...options, timeout: options.timeout });
+          if ('result' in long) return long.result;
+          options = long.buffered;
+        }
         const res = await request(
-          () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options)),
+          () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
+            responseTimeoutMs: BUFFERED_RESPONSE_TIMEOUT_MS,
+          }),
           false,
         );
         return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, durationMs: res.durationMs };
       },
 
       streamCommand: async (inst: PlatformInstance, command: string, options: RunCommandOptions): Promise<CommandResult> => {
+        if (options.timeout !== undefined && options.timeout > BUFFERED_COMMAND_LIMIT_MS) {
+          const long = await runLongCommand(inst, command, { ...options, timeout: options.timeout });
+          if ('result' in long) return long.result;
+          options = long.buffered;
+        }
         const body = await request(
-          () => inst.client.postStream(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options)),
+          () => inst.client.postStream(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
+            responseTimeoutMs: BUFFERED_RESPONSE_TIMEOUT_MS,
+          }),
           false,
         );
         let stdout = '';

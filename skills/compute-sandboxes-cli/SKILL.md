@@ -65,7 +65,7 @@ compute sandboxes serve [id] --port <n> [--cwd <dir>] [-e K=V] -- <cmd...>
 compute sandboxes cp <src> <dst>              # one side local, one side [id:]/abs/path
     # copies files/dirs in both directions; -q prints nothing.
 
-compute sandboxes exec [id] [--timeout-ms <ms>] <command...>      # one-off, buffered (~290s max)
+compute sandboxes exec [id] [--timeout <seconds>] <command...>   # long timeouts follow a tracked process
 compute sandboxes spawn [id] [--cwd <dir>] [-e K=V]... [--stdin] <command...>  # detached; returns a job ID
 compute sandboxes ps [id]
 compute sandboxes logs <id> <jobId> [-f|--follow]           # stream until exit
@@ -120,7 +120,7 @@ Most commands take `[id]` **optional**: resolution order is explicit `<id>` arg 
 
 ## Pitfalls
 
-- **~290s ceiling:** `exec` buffers output and tops out around 290 seconds. Anything longer — servers, builds, watchers — goes through `spawn` + `logs -f` or `wait`.
+- **Long commands:** `exec --timeout <seconds>` follows a tracked process above 790 seconds. Use `--detach` or `spawn` for work you don't want to wait for.
 - **Preview URLs:** the server must listen on `0.0.0.0` on the exact `--port`, or the preview 502s. Flask: `app.run(host="0.0.0.0", port=N)`. Vite: `vite --host 0.0.0.0 --port N --strictPort` plus `server.allowedHosts` covering the preview host (e.g. `.bl.run`). Next.js: `next dev -H 0.0.0.0 -p N`.
 - **Tensorlake:** `url` makes every exposed port on that sandbox public, not just the one you asked for.
 - **`--secret`** names an org-vault secret injected into the sandbox environment (repeatable); manage vault items with `compute actions vault` (see the `compute-actions-cli` skill).

@@ -107,7 +107,7 @@ rejects with a `PlatformClientError` whose code is `dry_run_unsupported`.
 | --- | --- |
 | `cwd` | Working directory inside the sandbox |
 | `env` | Per-command environment variables |
-| `timeout` | Command duration in milliseconds, up to 290 seconds for buffered commands |
+| `timeout` | Command duration in milliseconds. Hosted commands above 790 seconds use a tracked process automatically. |
 | `onStdout`, `onStderr` | Callbacks for streamed output |
 | `background` | Start detached work rather than wait for completion |
 

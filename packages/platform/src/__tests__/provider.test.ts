@@ -405,15 +405,111 @@ describe('runCommand', () => {
     expect(body.env).toEqual({ A: '2', B: 'keep' });
   });
 
-  it('passes timeoutMs through under the 290s cap and rejects above it', async () => {
+  it('uses the buffered command route at the 790s cap', async () => {
     const { sbx, calls } = await makeSandbox(() =>
       json({ commandId: 'c', exitCode: 0, durationMs: 1, stdout: '', stderr: '' }),
     );
-    await sbx.runCommand('sleep 1', { timeout: 10_000 });
-    expect(calls[calls.length - 1].body?.timeoutMs).toBe(10_000);
-    await expect(sbx.runCommand('sleep 999', { timeout: 291_000 })).rejects.toMatchObject({
+    await sbx.runCommand('sleep 1', { timeout: 790_000 });
+    expect(calls[calls.length - 1]).toMatchObject({
+      url: expect.stringMatching(/\/commands$/),
+      body: { timeoutMs: 790_000 },
+    });
+    await expect(sbx.runCommand('sleep 999', { timeout: 2_147_483_648 })).rejects.toMatchObject({
       code: 'invalid_argument',
     });
+  });
+
+  it('starts long work once and follows the same job until it exits', async () => {
+    const process = { jobId: 'job-1', startedAt: '2026-12-01T00:00:00Z', status: 'running' };
+    let waits = 0;
+    const { sbx, calls } = await makeSandbox((call) => {
+      if (call.url.endsWith('/processes')) return json({ process }, 201);
+      if (!call.url.endsWith('/processes/job-1/wait')) throw new Error(`Unexpected ${call.url}`);
+      return json({
+        process: ++waits === 1
+          ? { ...process, stdout: 'hello ', stderr: '', stdoutBytes: 6 }
+          : { ...process, status: 'exited', exitCode: 3, stdout: 'hello world', stderr: '',
+              stdoutBytes: 11, exitedAt: '2026-12-01T00:05:00Z' },
+      });
+    }, { envs: { A: 'create', B: 'keep' } });
+    const stdout: string[] = [];
+    await expect(sbx.runCommand('some work', {
+      timeout: 900_000, cwd: '/work', env: { A: 'override' }, onStdout: (chunk) => stdout.push(chunk),
+    })).resolves.toEqual({ stdout: 'hello world', stderr: '', exitCode: 3, durationMs: 300_000 });
+    expect(stdout).toEqual(['hello ', 'world']);
+    expect(calls.filter((call) => call.url.endsWith('/processes'))).toMatchObject([
+      { body: { command: 'some work', timeoutMs: 900_000, cwd: '/work', env: { A: 'override', B: 'keep' } } },
+    ]);
+    expect(waits).toBe(2);
+  });
+
+  it('does not replay a start whose response was lost', async () => {
+    let starts = 0;
+    const { sbx } = await makeSandbox(() => {
+      starts += 1;
+      throw new TypeError('fetch failed');
+    });
+    await expect(sbx.runCommand('some work', { timeout: 900_000 })).rejects.toThrow('fetch failed');
+    expect(starts).toBe(1);
+  });
+
+  it('runs long work buffered once when the image cannot run tracked processes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { sbx, calls } = await makeSandbox((call) => {
+        if (call.url.endsWith('/processes')) {
+          return json({
+            error: "This sandbox image can't run tracked processes: musl libc cannot run the official static node build",
+            code: 'process_runtime_unavailable',
+          }, 501);
+        }
+        return json({ commandId: 'c', exitCode: 0, durationMs: 5, stdout: 'ok', stderr: '' });
+      });
+      await expect(sbx.runCommand('some work', { timeout: 1_800_000, cwd: '/work' }))
+        .resolves.toEqual({ stdout: 'ok', stderr: '', exitCode: 0, durationMs: 5 });
+      const work = calls.slice(1);
+      expect(work.map((call) => call.url.replace(/.*\/sandboxes\/[^/]+/, ''))).toEqual(['/processes', '/commands']);
+      expect(work[1].body).toMatchObject({ command: 'some work', timeoutMs: 790_000, cwd: '/work' });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('790s timeout'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not retry other process start failures', async () => {
+    const { sbx, calls } = await makeSandbox(() => json({ error: 'Process failed to start in the sandbox' }, 502));
+    await expect(sbx.runCommand('some work', { timeout: 900_000 })).rejects.toThrow('failed to start');
+    expect(calls.slice(1).map((call) => call.url.replace(/.*\/sandboxes\/[^/]+/, ''))).toEqual(['/processes']);
+  });
+
+  it('kills a tracked job when following it fails before the deadline', async () => {
+    const { sbx, calls } = await makeSandbox((call) => {
+      if (call.url.endsWith('/processes')) return json({ process: { jobId: 'job-1', status: 'running' } }, 201);
+      if (call.url.endsWith('/wait')) return json({ error: 'Not allowed' }, 403);
+      return json({});
+    });
+    await expect(sbx.runCommand('some work', { timeout: 900_000 })).rejects.toThrow('Not allowed');
+    expect(calls.at(-1)).toMatchObject({ url: expect.stringMatching(/\/processes\/job-1\/kill$/), body: { signal: 'SIGKILL' } });
+  });
+
+  it('kills a tracked job if its deadline passes without an exit', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      const { sbx, calls } = await makeSandbox((call) => {
+        if (call.url.endsWith('/processes')) {
+          return json({ process: { jobId: 'job-1', status: 'running' } }, 201);
+        }
+        if (call.url.endsWith('/wait')) {
+          clock.mockReturnValue(910_001);
+          return json({ process: { jobId: 'job-1', status: 'running' } });
+        }
+        return json({});
+      });
+      await expect(sbx.runCommand('some work', { timeout: 900_000 })).rejects.toMatchObject({ code: 'command_timeout' });
+      expect(calls.at(-1)).toMatchObject({ url: expect.stringMatching(/\/processes\/job-1\/kill$/), body: { signal: 'SIGKILL' } });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('rejects commands over 64 KB', async () => {
@@ -429,6 +525,8 @@ describe('runCommand', () => {
     const call = calls[calls.length - 1];
     expect(call.url).toBe('https://platform.computesdk.com/api/v1/sandboxes/sb_1/processes');
     expect(call.body?.command).toBe('long-running');
+    await sbx.runCommand('long-running', { background: true, timeout: 0 });
+    expect(calls[calls.length - 1].body).not.toHaveProperty('timeoutMs');
   });
 });
 
