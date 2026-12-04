@@ -31,6 +31,12 @@ describe('platform router options', () => {
     expect(sent()).toEqual({ size: 'large', strategy: 'cheapest', byok: 'first', only: ['e2b', 'modal'], ignore: ['modal'] });
   });
 
+  it('forwards ports at create', async () => {
+    const { provider, sent } = setup();
+    await provider.instances!.create({ ports: [3000, 8080] });
+    expect(sent()).toEqual({ ports: [3000, 8080] });
+  });
+
   it('pins one provider through only + byok', async () => {
     const { provider, sent } = setup();
     await provider.instances!.create({ only: ['e2b'], byok: 'only' });

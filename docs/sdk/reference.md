@@ -41,6 +41,7 @@ creation follows your organization's saved router.
 | `envs` | Default environment variables for commands |
 | `image` / `templateId` | Provider-specific boot image or template |
 | `snapshotId` | Restore a provider-supported snapshot |
+| `ports` | Up to 3 ports to expose at create, e.g. `[3000]`. Modal, Vercel and Buddy only open ports at create, so declare any port you'll pass to `getUrl`; other providers ignore it |
 | `secrets` | Up to 100 organization vault secret names to inject into commands |
 | `disk` | Attach a supported disk with `{ diskId, path, readonly?, branch? }` |
 | `idempotencyKey` | A stable key for safe creation across process restarts, up to 200 characters |
