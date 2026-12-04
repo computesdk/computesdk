@@ -46,7 +46,7 @@ describe('exec/spawn pass-through command flags', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'uname', '-a'], { from: 'user' });
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `'uname' '-a'`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('spawn <id> node -e "…" keeps -e in the command and env empty', async () => {
@@ -79,7 +79,7 @@ describe('exec/spawn pass-through command flags', () => {
     }
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `'ls' '-la'`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('options before the sandbox id still parse', async () => {
@@ -87,7 +87,7 @@ describe('exec/spawn pass-through command flags', () => {
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `'uname' '-a'`,
       timeoutMs: 5000,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('spawn <id> -eFOO=bar cmd accepts the attached short-option value', async () => {
@@ -102,7 +102,7 @@ describe('exec/spawn pass-through command flags', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', '--', '-command'], { from: 'user' });
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `-command`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('a --json after the sandbox id still yields a JSON error envelope', async () => {
@@ -206,7 +206,7 @@ describe('current instance resolution', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'uname', '-a'], { from: 'user' });
     expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID_B}/commands`, {
       command: `'uname' '-a'`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('use <id> stores the pick; a later exec uses it', async () => {
@@ -216,7 +216,7 @@ describe('current instance resolution', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'uname'], { from: 'user' });
     expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID_A}/commands`, {
       command: `uname`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('use <id> refuses a destroyed instance', async () => {
@@ -1012,7 +1012,7 @@ describe('root sandbox commands', () => {
     await buildProgram().parseAsync([...path.split(' '), 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'node', '-v'], { from: 'user' });
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: "'node' '-v'",
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('uses the selected sandbox for compute exec echo hello', async () => {
@@ -1022,7 +1022,7 @@ describe('root sandbox commands', () => {
       await buildProgram().parseAsync(['exec', 'echo', 'hello'], { from: 'user' });
       expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
         command: "'echo' 'hello'",
-      });
+      }, { responseTimeoutMs: 820_000 });
     } finally {
       if (previous === undefined) delete process.env.COMPUTE_INSTANCE;
       else process.env.COMPUTE_INSTANCE = previous;
@@ -1050,7 +1050,7 @@ describe('exec shell and background syntax', () => {
   it.each(['exec', 'instances exec', 'sandboxes exec', 'sbx exec'])('%s accepts a quoted shell command', async (path) => {
     post.mockResolvedValue({ commandId: 'c1', exitCode: 0, stdout: 'ok\n', stderr: '', durationMs: 1 });
     await buildProgram().parseAsync([...path.split(' '), 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'echo hello && echo world'], { from: 'user' });
-    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: 'echo hello && echo world' });
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: 'echo hello && echo world' }, { responseTimeoutMs: 820_000 });
   });
 
   it('accepts --detach after an ID and preserves cwd and environment', async () => {
@@ -1068,13 +1068,22 @@ describe('exec shell and background syntax', () => {
   it('passes --stream and --detach through when they belong to the remote command', async () => {
     post.mockResolvedValue({ commandId: 'c1', exitCode: 0, stdout: 'ok\n', stderr: '', durationMs: 1 });
     await buildProgram().parseAsync(['exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'node', '--stream', '--detach'], { from: 'user' });
-    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'node' '--stream' '--detach'" });
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'node' '--stream' '--detach'" }, { responseTimeoutMs: 820_000 });
   });
 
   it('parses --timeout in seconds before a remote command', async () => {
     post.mockResolvedValue({ commandId: 'c1', exitCode: 0, stdout: 'ok\n', stderr: '', durationMs: 1 });
     await buildProgram().parseAsync(['exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', '--timeout', '120', '--', 'npm', 'test'], { from: 'user' });
-    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'npm' 'test'", timeoutMs: 120000 });
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'npm' 'test'", timeoutMs: 120000 }, { responseTimeoutMs: 820_000 });
+  });
+
+  it('follows a long command with a sandbox-side deadline', async () => {
+    post.mockResolvedValueOnce({ process: proc }).mockResolvedValueOnce({ process: EXITED });
+    await buildProgram().parseAsync(['exec', ID_A, '--timeout', '900', 'npm test'], { from: 'user' });
+    expect(post).toHaveBeenNthCalledWith(1, `/api/v1/sandboxes/${ID_A}/processes`, {
+      command: 'npm test', timeoutMs: 902_000,
+    });
+    expect(post.mock.calls[1][0]).toBe(`/api/v1/sandboxes/${ID_A}/processes/${proc.jobId}/wait`);
   });
 });
 

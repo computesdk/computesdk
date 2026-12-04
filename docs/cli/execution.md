@@ -24,12 +24,13 @@ The same command interpretation applies to `spawn`, which remains available.
 `--timeout` accepts seconds; `--timeout-ms` remains compatible. Use one spelling
 per invocation. Without either flag, the existing platform command timeout
 applies. A zero timeout removes the command time limit; the sandbox's own
-lifetime still applies. Limits longer than the buffered endpoint's 290-second
+lifetime still applies. Limits longer than the buffered endpoint's 790-second
 maximum automatically use the process path and follow output, as does zero.
 
 `--stream` follows a tracked process and prints new stdout/stderr incrementally.
 The remote exit code becomes the CLI exit code. A streamed command that exceeds
 its time limit is killed and exits 124; Ctrl-C signals the process and exits 130.
+The sandbox also enforces a deadline if the CLI disconnects.
 With `--json`, streamed output is JSON Lines with `stdout`, `stderr` and `exit`
 events. Buffered execution keeps its existing single JSON result.
 

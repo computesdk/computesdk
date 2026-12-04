@@ -16,8 +16,9 @@ export interface ExecOpts extends CommonOpts {
   stream?: boolean;
 }
 
-// The buffered command endpoint has a 300s route lifetime and reserves 10s.
-const BUFFERED_MAX_MS = 290_000;
+// The buffered command endpoint has an 800s route lifetime and reserves 10s.
+const BUFFERED_MAX_MS = 790_000;
+const MAX_PROCESS_TIMEOUT_MS = 2_147_483_647;
 
 export function execTimeout(opts: ExecOpts): number | undefined {
   if (opts.detach && (opts.stream || opts.timeout !== undefined || opts.timeoutMs !== undefined)) {
@@ -29,7 +30,7 @@ export function execTimeout(opts: ExecOpts): number | undefined {
   const raw = opts.timeout ?? opts.timeoutMs;
   if (raw === undefined) return undefined;
   const ms = Number(raw) * (opts.timeout !== undefined ? 1000 : 1);
-  if (raw.trim() === '' || !Number.isSafeInteger(ms) || ms < 0 || ms > 2_147_483_647) {
+  if (raw.trim() === '' || !Number.isSafeInteger(ms) || ms < 0 || ms > MAX_PROCESS_TIMEOUT_MS) {
     throw new ActionsCliError('invalid_argument', 'Timeout must be a non-negative duration up to 2147483647 ms (0 means no command time limit).');
   }
   return ms;
@@ -47,6 +48,7 @@ export async function execute(
     const res = await c.post<{ commandId: string } & CommandResult>(
       `/api/v1/sandboxes/${sandboxId}/commands`,
       { ...body, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+      { responseTimeoutMs: BUFFERED_MAX_MS + 30_000 },
     );
     output(opts, res, (r) => {
       process.stdout.write(r.stdout);
@@ -56,8 +58,12 @@ export async function execute(
     if (res.exitCode !== 0) process.exitCode = res.exitCode;
     return;
   }
+  // The CLI reports its own timeout as exit 124. Leave the daemon a brief
+  // grace period before it enforces the deadline if the CLI disappears.
+  const daemonTimeout = Math.min((timeoutMs ?? BUFFERED_MAX_MS) + 2000, MAX_PROCESS_TIMEOUT_MS);
   const { process: job } = await c.post<{ process: SandboxProcess }>(
-    `/api/v1/sandboxes/${sandboxId}/processes`, body,
+    `/api/v1/sandboxes/${sandboxId}/processes`,
+    !opts.detach && timeoutMs !== 0 ? { ...body, timeoutMs: daemonTimeout } : body,
   );
   if (opts.detach) {
     output(opts, job, (p) => {
@@ -109,10 +115,15 @@ async function streamJob(c: ActionsClient, sandboxId: string, jobId: string, tim
         else if (event === 'stdout') process.stdout.write(String(data.chunk));
         else if (event === 'stderr') process.stderr.write(String(data.chunk));
       };
-      if (status.stdout.length > stdoutOffset) emit('stdout', { chunk: status.stdout.slice(stdoutOffset) });
-      if (status.stderr.length > stderrOffset) emit('stderr', { chunk: status.stderr.slice(stderrOffset) });
-      stdoutOffset = status.stdout.length;
-      stderrOffset = status.stderr.length;
+      const emitNewOutput = (name: 'stdout' | 'stderr', offset: number) => {
+        const buffer = Buffer.from(status[name]);
+        const total = status[`${name}Bytes`] ?? buffer.length;
+        if (total <= offset) return offset;
+        if (buffer.length) emit(name, { chunk: buffer.subarray(Math.max(0, buffer.length - (total - offset))).toString('utf8') });
+        return total;
+      };
+      stdoutOffset = emitNewOutput('stdout', stdoutOffset);
+      stderrOffset = emitNewOutput('stderr', stderrOffset);
       if (status.status === 'exited') {
         const code = status.exitCode ?? 128;
         emit('exit', { exitCode: code });

@@ -41,7 +41,7 @@ describe('exec modes', () => {
     const out = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     const err = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     await execute(client(post), id, { command: 'echo hello' }, { timeout: '2' });
-    expect(post).toHaveBeenCalledWith(`${base}/commands`, { command: 'echo hello', timeoutMs: 2000 });
+    expect(post).toHaveBeenCalledWith(`${base}/commands`, { command: 'echo hello', timeoutMs: 2000 }, { responseTimeoutMs: 820_000 });
     expect(out).toHaveBeenCalledWith('hello'); expect(err).toHaveBeenCalledWith('warning');
     expect(process.exitCode).toBe(7);
   });
@@ -58,15 +58,15 @@ describe('exec modes', () => {
     await expect(execute(client(post), id, { command: 'echo hello' }, opts)).rejects.toThrow('--detach');
     expect(post).not.toHaveBeenCalled();
   });
-  it.each([{ stream: true }, { timeout: '0' }, { timeout: '600' }])('streams output incrementally for %j, without duplication', async (opts) => {
+  it.each([{ stream: true }, { timeout: '0' }, { timeout: '900' }])('streams output incrementally for %j, without duplication', async (opts) => {
     const post = vi.fn().mockResolvedValueOnce({ process: job })
-      .mockResolvedValueOnce({ process: status('hel') })
-      .mockResolvedValueOnce({ process: status('hello', 'warning') })
-      .mockResolvedValueOnce({ process: status('hello', 'warning', true, 9) });
+      .mockResolvedValueOnce({ process: { ...status('hé'), stdoutBytes: 3 } })
+      .mockResolvedValueOnce({ process: { ...status('éllo', 'warning'), stdoutBytes: 6 } })
+      .mockResolvedValueOnce({ process: { ...status('éllo', 'warning', true, 9), stdoutBytes: 6 } });
     const out = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     const err = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     await execute(client(post), id, { command: 'echo hello' }, opts);
-    expect(out.mock.calls.map(([chunk]) => chunk).join('')).toBe('hello');
+    expect(out.mock.calls.map(([chunk]) => chunk).join('')).toBe('héllo');
     expect(err.mock.calls.map(([chunk]) => chunk).join('')).toBe('warning');
     expect(post.mock.calls.filter(([path]) => path === `${base}/processes`)).toHaveLength(1);
     expect(process.exitCode).toBe(9);

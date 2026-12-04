@@ -76,8 +76,8 @@ with ComputeSDKSandbox.attach("<sandbox-id>") as backend:
 
 ## Limits
 
-- Each command can run for up to 290 seconds. A command that runs longer returns
-  exit code 124. Start long jobs in the background (`nohup ... &`) and poll them.
+- Pass a longer `timeout` to `execute` for long jobs. Above 790 seconds, the
+  SDK follows a tracked process automatically. The sandbox lifetime still applies.
 - A sandbox bills until it is destroyed or its `timeout` expires. Use a `with`
   block or call `destroy()`.
 

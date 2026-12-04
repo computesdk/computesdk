@@ -62,8 +62,8 @@ await sandbox.runCommand(
 );
 ```
 
-- **`background: true`** returns immediately. A buffered command is capped at
-  290 seconds, and a coding task can take much longer.
+- **`background: true`** returns immediately so the caller can do other work
+  while the coding task runs.
 - **The whole line is one `sh -c '...'`** so the redirects and `;` stay
   together. Some providers wrap background commands in `nohup ... &`, which
   would otherwise split them.

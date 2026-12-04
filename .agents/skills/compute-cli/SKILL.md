@@ -77,7 +77,7 @@ compute sandboxes use <id>|use --clear                 # per-dir current instanc
 compute sandboxes run [create flags] [--keep] [-d] -- <cmd...>   # create+spawn+stream, destroy at end
 compute sandboxes serve [id] --port <n> -- <cmd...>        # server → waits for port → prints URL
 compute sandboxes cp <src> <dst>                           # one side [id:]/abs/path, one side local
-compute sandboxes exec [id] <command...>          # one-off, buffered (~290s max)
+compute sandboxes exec [id] [--timeout <seconds>] <command...>  # long timeouts follow a tracked process
 compute sandboxes spawn|ps|logs|wait|kill|stdin|close-stdin   # detached processes
 compute sandboxes ls|cat|write|mkdir|rm [id] [path]
 compute sandboxes url [id] --port <n>

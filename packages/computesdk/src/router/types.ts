@@ -73,6 +73,8 @@ export interface SandboxProcess {
 export interface SandboxProcessStatus extends SandboxProcess {
   stdout: string;
   stderr: string;
+  stdoutBytes?: number | null;
+  stderrBytes?: number | null;
 }
 
 /** The commands route's JSON (non-SSE) result. */

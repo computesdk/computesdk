@@ -73,8 +73,8 @@ const sandboxShell: Shell = {
 
 This is the whole integration. The SDK's built-in local shell would run these
 commands on your machine; this one sends them to an isolated sandbox instead.
-The timeout is capped because a buffered sandbox command can run for at most
-290 seconds.
+Use `MAX_TIMEOUT_MS` to enforce your application's own command budget. The
+hosted SDK uses tracked processes automatically for commands over 790 seconds.
 
 ## Create and run the agent
 
