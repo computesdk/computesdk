@@ -99,6 +99,25 @@ async function request<T>(
   return { status: res.status, data: (text ? JSON.parse(text) : null) as T };
 }
 
+type PublicPortEntry = { port: number; url: string };
+
+/** POST /v1/instances/{id}/public-ports, or the port's existing entry when it already has one (409 public_port_exists). */
+async function publicPort(sandbox: Agent37Sandbox, port: number, label?: string): Promise<{ data: { url: string } | null }> {
+  const path = `/v1/instances/${encodeURIComponent(sandbox.id)}/public-ports`;
+  try {
+    return await request<{ url: string }>(sandbox, 'POST', path, { port, ...(label !== undefined ? { label } : {}) });
+  } catch (error) {
+    if (!(error instanceof Error && error.message.startsWith('Agent37 API error (409)') && error.message.includes('public_port_exists'))) throw error;
+    const { data } = await request<PublicPortEntry[] | { data?: PublicPortEntry[]; public_ports?: PublicPortEntry[] }>(sandbox, 'GET', path).catch(() => {
+      throw error;
+    });
+    const entries = Array.isArray(data) ? data : (data?.data ?? data?.public_ports ?? []);
+    const existing = entries.find((entry) => entry.port === port);
+    if (!existing) throw error;
+    return { data: existing };
+  }
+}
+
 function toSandbox(auth: { apiKey: string; baseUrl: string; execUrl: string; runAsRoot: boolean }, data: Agent37InstanceData): Agent37Sandbox {
   return { id: data.id, data, ...auth };
 }
@@ -259,14 +278,10 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
       // With `public: true` returns a permanent, unauthenticated public-port URL
       // instead (https://www.agent37.com/docs/agents-api/public-ports); the app
       // behind the port then carries all of the auth.
+      // A port has one public URL: asking again returns the one it already has.
       getUrl: async (sandbox: Agent37Sandbox, options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> => {
         const { data } = options.public
-          ? await request<{ url: string }>(
-              sandbox,
-              'POST',
-              `/v1/instances/${encodeURIComponent(sandbox.id)}/public-ports`,
-              { port: options.port, ...(options.label !== undefined ? { label: options.label } : {}) },
-            )
+          ? await publicPort(sandbox, options.port, options.label)
           : await request<{ url: string }>(
               sandbox,
               'POST',
