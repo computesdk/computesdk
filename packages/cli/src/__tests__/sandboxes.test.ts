@@ -800,6 +800,32 @@ describe('serve', () => {
     }
   });
 
+  it('uses a managed URL returned with the live process and port check', async () => {
+    mockServe([]);
+    const url = 'https://app.compute.ngrok.dev/';
+    fakeClient.get.mockResolvedValueOnce({
+      ports: [{ port: 3000, address: '0.0.0.0', public: true }],
+      waited: true,
+      found: true,
+      url,
+    });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(
+        ['sandboxes', 'serve', ID_A, '--port', '3000', '-q', '--', 'python3', '-m', 'http.server', '3000'],
+        { from: 'user' },
+      );
+      expect(fakeClient.get).toHaveBeenCalledTimes(1);
+      expect(fakeClient.get).toHaveBeenCalledWith(
+        expect.stringContaining(`&previewJobId=${encodeURIComponent(proc.jobId)}`),
+      );
+      expect(out).toHaveBeenCalledTimes(1);
+      expect(out).toHaveBeenCalledWith(url);
+    } finally {
+      out.mockRestore();
+    }
+  });
+
   it('-q prints only the URL', async () => {
     mockServe([{ port: 3000, address: '0.0.0.0', public: true }]);
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
