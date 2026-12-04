@@ -42,7 +42,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@miosa/sdk": "^3.9.0",
+    "@miosa/sdk": "^3.11.0",
     "computesdk": "workspace:*"
   },
   "devDependencies": {
