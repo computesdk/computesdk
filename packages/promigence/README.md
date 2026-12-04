@@ -10,7 +10,7 @@ Promigence provider for ComputeSDK - production-grade sandboxes for AI agents, w
 npm install @computesdk/promigence
 ```
 
-It needs Node.js 20 or later.
+It needs Node.js 22 or later.
 
 ## Setup
 
@@ -81,7 +81,7 @@ interface PromigenceConfig {
   snapshot?: string;
   /** Sandbox lifetime in milliseconds when create() sets none; also the bound on a command that sets none */
   timeout?: number;
-  /** Size of a sandbox created from an image: 'xsmall', 'small', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge'; rejected without an image */
+  /** Size of a sandbox created from an image: 'xsmall', 'small', 'small-6', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge'; rejected without an image */
   tier?: string;
   /** 'start' (the default) or 'compute' (long, memory-heavy jobs on the larger tiers) */
   optimizeFor?: 'start' | 'compute';
@@ -160,3 +160,7 @@ Read the [Promigence documentation](https://www.promigence.ai/docs) and the [err
 ## License
 
 MIT
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

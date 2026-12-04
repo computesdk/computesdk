@@ -1,0 +1,51 @@
+# @computesdk/styne-browser
+
+## 0.1.6
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 0.1.5
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.1.1
+
+### Patch Changes
+
+- 41a57c8: Add @computesdk/styne-browser: Styne browser provider (CDP sessions and profiles)
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30

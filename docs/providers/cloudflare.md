@@ -31,6 +31,20 @@ tags:
 
 Cloudflare provider for ComputeSDK - Execute code in secure, isolated sandboxes on Cloudflare's edge network.
 
+## Start with the router
+
+The fastest way to try Cloudflare is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create cloudflare-sandbox
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Cloudflare. You do not need a local Cloudflare SDK. If you already have the CLI, run `compute new cloudflare` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Cloudflare key.
+
+To call Cloudflare directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation
 
 ```bash
@@ -176,6 +190,23 @@ const sandbox = await compute.instances.create({
 | `image`     | Name of an image declared by the sandbox demo Worker. `builder` has Node.js 24 and common build tools.                   |
 
 Set `vcpu`, `memoryMib`, and `diskMb` together. Without them, the sandbox uses the Worker's default instance type. Without `image`, it uses the Worker's default image.
+
+### Standard sizes
+
+`sizeClass` sets a [custom instance type](https://developers.cloudflare.com/containers/platform/limits/#custom-instance-types) through the Worker's `vcpu`, `memoryMib`, and `diskMb` fields:
+
+| `sizeClass` | vCPU | Memory (MiB) | Disk (MB) |
+| --- | ---: | ---: | ---: |
+| `xs` | 1 | 1024 | 8192 |
+| `sm` | 1 | 2048 | 8192 |
+| `md` | 2 | 4096 | 12288 |
+| `lg` | 4 | 8192 | 20000 |
+
+`xl`, `2xl`, and `3xl` are `unsupported`: Cloudflare Containers allow at most 4 vCPU, 12 GiB memory, and 20 GB disk per instance. `sizeClass` works with `image` and `snapshotId` restores. It is `unsupported` with `sandboxId`, because a running container keeps the instance type it started with, and it cannot be combined with `vcpu`, `memoryMib`, or `diskMb`. `sizing.resolved.diskMiB` reports the disk in MiB (Cloudflare's MB are 1,000,000 bytes).
+
+```typescript
+const sandbox = await compute.instances.create({ sizeClass: 'md' });
+```
 
 ### Configuration Options
 

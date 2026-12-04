@@ -1,5 +1,97 @@
 # @computesdk/givemeanode
 
+## 1.2.29
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 1.2.28
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 1.2.27
+
+### Patch Changes
+
+- eeeb0f4: Declare documented US sandbox placement and accept native region selection for MIOSA, Railway, Sail and Uno. Discover regional account placement from the configured key, domain or endpoint where supported. Use E2B's configured deployment domain for sandbox, snapshot, template and volume operations.
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 1.2.26
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 1.2.25
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.2.24
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.2.23
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 1.2.22
+
+### Patch Changes
+
+- 0e5cc47: Add standard `sizeClass` sizes: `xs` and `sm` map to `sandbox-sm`, `lg`, `xl` and `2xl` to `sandbox-md`, `sandbox-lg` and `sandbox-xl`; `md`, `3xl` and snapshot forks are refused.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 1.2.21
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 1.2.20
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
+## 1.2.19
+
+### Patch Changes
+
+- Updated dependencies [1fc7e73]
+  - computesdk@4.1.19
+  - @computesdk/provider@2.1.25
+
 ## 1.2.18
 
 ### Patch Changes

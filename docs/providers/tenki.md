@@ -1,6 +1,6 @@
 ---
 description: >-
-  Tenki Cloud provider for ComputeSDK - microVM sandboxes with native
+  Luxor provider for ComputeSDK - microVM sandboxes with native
   filesystem, preview URLs, snapshots, and SSH.
 layout:
   width: default
@@ -22,13 +22,31 @@ layout:
     visible: true
 ---
 
-# Tenki
+# Luxor
 
-Tenki Cloud provider for ComputeSDK - microVM sandboxes with native filesystem, preview URLs, snapshots, and SSH.
+Luxor provider for ComputeSDK - microVM sandboxes with native filesystem, preview URLs, snapshots, and SSH. Tenki Cloud is now Luxor; the `tenki` export remains as a compatibility alias.
+
+## Start with the router
+
+The fastest way to try Luxor is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create tenki
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Luxor. You do not need a local Luxor SDK. If you already have the CLI, run `compute new luxor` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Luxor key.
+
+To call Luxor directly from your own code with your own credentials, use the adapter package below.
+
+## Standard sizes
+
+`sizeClass` supports every standard size (`xs` through `3xl`) through per-create `cpuCores` / `memoryMb`, at the exact profile. Luxor accepts 1-128 cores and 128-524288 MiB (even) per create; Starter workspaces cap machines at 4 cores / 8 GB and Team at 16 cores / 64 GB, and Enterprise offers larger machines, so `2xl` needs Team or Enterprise and `3xl` needs Enterprise. `sm`, `md`, `lg` and `xl` also set the root disk (`diskSizeGb` 5, 10, 20 and 40 GiB, reported as `resolved.diskMiB`); `xs`, `2xl` and `3xl` keep the provider default (5 GiB, or the config `diskSizeGb`). A per-create `diskSizeGb` wins over the size's disk. `sizeClass` overrides config `cpuCores` / `memoryMb`; passing `cpuCores` or `memoryMb` with it is a `conflict`. `templateId` (image) works with `sizeClass`; a `snapshotId` restore is `unknown`, because Luxor does not document restoring a memory snapshot at another size. See [Sandbox sizes](../reference/sizes.md).
 
 ## Lifecycle
 
-`pause()`/`resume()` preserve memory and processes. Snapshot methods `create`/`list`/`delete` are exposed directly. Snapshots preserve rootfs and memory and keep the source; the adapter notes that Tenki empties `/tmp` on the source during capture. Keep durable state outside `/tmp` (the declared path is `/home/tenki`). Restore with `snapshotId`.
+`pause()`/`resume()` preserve memory and processes. Snapshot methods `create`/`list`/`delete` are exposed directly. Snapshots preserve rootfs and memory and keep the source; the adapter notes that Luxor empties `/tmp` on the source during capture. Keep durable state outside `/tmp` (the declared path is `/home/tenki`). Restore with `snapshotId`.
 
 ## Installation & Setup
 
@@ -36,29 +54,31 @@ Tenki Cloud provider for ComputeSDK - microVM sandboxes with native filesystem, 
 npm install @computesdk/tenki
 ```
 
-Requires Node.js 20 or later (the Tenki SDK's gRPC transport depends on it).
+Requires Node.js 20 or later (the Luxor Sandbox SDK's gRPC transport depends on it).
 
-Add your Tenki credentials to a `.env` file:
+Add your Luxor credentials to a `.env` file:
 
 ```bash
-TENKI_API_KEY=tk_your_api_key
+LUXOR_API_KEY=lx_your_api_key
 ```
+
+`LUXORAI_*` and `TENKI_*` variables remain accepted as fallbacks.
 
 ## Usage
 
 ```typescript
-import { tenki } from '@computesdk/tenki';
+import { luxor } from '@computesdk/tenki';
 
-const compute = tenki({
-  apiKey: process.env.TENKI_API_KEY,
+const compute = luxor({
+  apiKey: process.env.LUXOR_API_KEY,
 });
 
 // Create sandbox
 const sandbox = await compute.instances.create();
 
 // Run a command
-const result = await sandbox.runCommand('echo "Hello from Tenki!"');
-console.log(result.stdout); // "Hello from Tenki!"
+const result = await sandbox.runCommand('echo "Hello from Luxor!"');
+console.log(result.stdout); // "Hello from Luxor!"
 
 // Clean up
 await sandbox.destroy();
@@ -67,14 +87,14 @@ await sandbox.destroy();
 ### Configuration Options
 
 ```typescript
-interface TenkiConfig {
-  /** Tenki API key (tk_...). Falls back to TENKI_API_KEY / TENKI_AUTH_TOKEN env vars. */
+interface LuxorConfig {
+  /** Luxor API key (lx_...; tk_... remains accepted). Falls back to LUXOR_API_KEY / LUXOR_AUTH_TOKEN, then LUXORAI_API_KEY / LUXORAI_AUTH_TOKEN, then TENKI_API_KEY / TENKI_AUTH_TOKEN. */
   apiKey?: string;
-  /** API base URL. Falls back to TENKI_API_URL, then https://api.tenki.cloud. */
+  /** API base URL. Falls back to LUXOR_API_ENDPOINT / LUXOR_API_URL, then LUXORAI_API_ENDPOINT / LUXORAI_API_URL, then TENKI_API_ENDPOINT / TENKI_API_URL, then the SDK default (https://api.luxor.ai). */
   baseUrl?: string;
-  /** Workspace to create sandboxes in. Falls back to TENKI_WORKSPACE_ID; workspace API keys infer it server-side. */
+  /** Workspace to create sandboxes in. Falls back to LUXOR_WORKSPACE_ID / LUXORAI_WORKSPACE_ID / TENKI_WORKSPACE_ID; workspace API keys infer it server-side. */
   workspaceId?: string;
-  /** @deprecated Tenki no longer scopes sandboxes by project. */
+  /** @deprecated Luxor no longer scopes sandboxes by project. */
   projectId?: string;
   /** Default runCommand timeout in milliseconds. */
   timeout?: number;
@@ -100,6 +120,6 @@ interface TenkiConfig {
 
 ### Notes
 
-* Workspace API keys infer their workspace server-side. Set `workspaceId`, or `TENKI_WORKSPACE_ID`, only when using trusted service credentials that require explicit scope.
+* Workspace API keys infer their workspace server-side. Set `workspaceId`, or `LUXOR_WORKSPACE_ID` / `LUXORAI_WORKSPACE_ID` / `TENKI_WORKSPACE_ID`, only when using trusted service credentials that require explicit scope.
 * Background commands (`{ background: true }`) detach stdio automatically; a bare `&` would hold the exec output stream open.
 * Snapshots and pause/resume are wired to the unified surface. Use `sandbox.getInstance()` for additional native SDK controls such as SSH, tunnels, and git.

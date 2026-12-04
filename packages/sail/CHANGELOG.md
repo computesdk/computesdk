@@ -1,5 +1,109 @@
 # @computesdk/sail
 
+## 1.0.35
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 1.0.34
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 1.0.33
+
+### Patch Changes
+
+- eeeb0f4: Declare documented US sandbox placement and accept native region selection for MIOSA, Railway, Sail and Uno. Discover regional account placement from the configured key, domain or endpoint where supported. Use E2B's configured deployment domain for sandbox, snapshot, template and volume operations.
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 1.0.32
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 1.0.31
+
+### Patch Changes
+
+- 23bf8a9: Add an optional `region` to the Sail provider config. New Sailboxes are created in that Sail region, such as `sail({ region: 'us-east' })`, so a client can pick the region closest to it. When omitted, Sail uses its default region as before. Snapshot restores are unchanged.
+
+## 1.0.30
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.0.29
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.0.28
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- ec5262a: Default Sail sandboxes to the AMD64 Devbox and request AMD64 for per-create OCI image imports. Custom Sail images and snapshot restores continue to use Sail's architecture validation.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 1.0.27
+
+### Patch Changes
+
+- 87d5968: Map every standard size to Sailbox `vcpuCount` and memory limits (memory is at least 16 GiB, Sail's minimum, so `xs` is 1 vCPU / 16 GiB), and forward a native `vcpuCount` create option.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 1.0.26
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 1.0.25
+
+### Patch Changes
+
+- b185abb: Update the Sail SDK to 0.18.2 and expose OCI image creates, environment variables,
+  hard lifetimes, and persistent volume lifecycle/mounts. Stop forcing the legacy
+  small size: creates inherit image resource limits (8 vCPUs by default) unless
+  `size` or `memoryGib` is explicitly supplied. Existing explicit sizing remains
+  supported.
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
+## 1.0.24
+
+### Patch Changes
+
+- Updated dependencies [1fc7e73]
+  - computesdk@4.1.19
+  - @computesdk/provider@2.1.25
+
 ## 1.0.23
 
 ### Patch Changes

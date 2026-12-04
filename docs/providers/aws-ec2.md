@@ -29,6 +29,18 @@ by default or Spot when you opt in. Commands run over
 [SSM Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html) (`AWS-RunShellScript`).
 There is no agent or gateway on the box and no inbound ports: the preinstalled SSM agent dials out.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to AWS EC2:
+
+```bash
+compute new aws-ec2
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own AWS EC2 key.
+
+To call AWS EC2 directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation
 
 ```bash
@@ -56,7 +68,7 @@ import { ec2, isEc2CapacityError } from '@computesdk/aws/ec2';
 
 const compute = ec2({
   region: 'us-east-2',
-  launchTemplate: 'computesdk-market-medium',
+  launchTemplate: 'computesdk-sandbox-medium',
   instanceType: [
     'c5d.large', 'm7a.large', 'c6in.large', 'r5a.large', 'm5a.large', 'r5ad.large', 'r5b.large',
     'r5n.large', 'c5a.large', 'r6a.large', 'm5ad.large', 'r6in.large', 'm6in.large',

@@ -31,6 +31,20 @@ tags:
 
 Runloop provider for ComputeSDK
 
+## Start with the router
+
+The fastest way to try Runloop is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create runloop
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Runloop. You do not need a local Runloop SDK. If you already have the CLI, run `compute new runloop` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Runloop key.
+
+To call Runloop directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash
@@ -73,3 +87,19 @@ interface RunloopConfig {
   timeout?: number;
 }
 ```
+
+## Standard sizes
+
+`instances.create({ sizeClass: 'md' })` sets CPU, memory, and disk using Runloop's `CUSTOM_SIZE` launch parameters. The same fields are sent when creating a Devbox from a blueprint or disk snapshot.
+
+| `sizeClass` | vCPU | Memory (MiB) | Disk (MiB) |
+| --- | ---: | ---: | ---: |
+| `sm` | 1 | 2048 | 4096 |
+| `md` | 2 | 4096 | 8192 |
+| `lg` | 4 | 8192 | 16384 |
+| `xl` | 8 | 16384 | 16384 |
+| `2xl` | 16 | 32768 | 16384 |
+
+`xs` boots a custom 1 vCPU / 2 GiB Devbox, since custom sizes need at least 2 GiB per vCPU (vCPU picks the size; the extra RAM is recorded in `sizing.resolved`). `3xl` exceeds Runloop's custom limits of 16 vCPUs and 64 GiB of RAM. [Runloop sizing guide](https://docs.runloop.ai/docs/devboxes/configuration/sizes)
+
+Omit `sizeClass` when supplying native `launch_parameters`.

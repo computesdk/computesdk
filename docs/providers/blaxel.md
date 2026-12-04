@@ -31,9 +31,39 @@ Blaxel provider for ComputeSDK
 
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/blaxel/" %}
 
+## Start with the router
+
+The fastest way to try Blaxel is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create blaxel
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Blaxel. You do not need a local Blaxel SDK. If you already have the CLI, run `compute new blaxel` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Blaxel key.
+
+To call Blaxel directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
+`pause()`/`resume()` preserve memory, processes and files. `pause()` asks for a standby and returns once the control plane records one newer than the sandbox's last activity, within 60 s; a sandbox that has just started can ignore the request and goes to standby once idle (about 15 s). `resume()` wakes it with one request.
+
 Snapshots declare whole-rootfs and memory preservation with the source kept. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).
+
+## Standard sizes
+
+`create({ sizeClass })` sets Blaxel's `memory` (MB). Blaxel has no CPU field: the [API reference](https://docs.blaxel.ai/api-reference/compute/create-sandbox) allocates CPU cores = memory / 2048.
+
+| `sizeClass` | Status | Blaxel `memory` | Resolved shape |
+| --- | --- | ---: | --- |
+| `xs` | `supported` | 2048 MB (1 core / 2048 MiB) | vCPU picks the size: 1024 MB would get 0.5 core, so `xs` takes the first 1-core shape and records the extra RAM. |
+| `sm` | supported | 2048 | 1 vCPU / 2048 MiB |
+| `md` | supported | 4096 | 2 vCPU / 4096 MiB |
+| `lg` | supported | 8192 | 4 vCPU / 8192 MiB |
+| `xl`, `2xl`, `3xl` | `unknown` | — | Blaxel's docs disagree on CPU from 16 GB up (API reference: 8 cores at 16 GB; [Sandboxes overview](https://docs.blaxel.ai/Sandboxes/Overview) and troubleshooting: 6 cores), so these are not mapped. |
+
+`sizeClass` overrides the configured `memory` default. It cannot be combined with a native `memory` option (`conflict`), or with `snapshotId` or `sandboxId` (`unsupported`: a fork or an existing sandbox keeps its own memory). `templateId` and `image` still work. The rootfs is an in-memory overlay sized from memory, so no disk is set.
 
 ## Installation & Setup
 

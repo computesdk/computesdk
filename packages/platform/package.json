@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/platform",
-  "version": "0.2.6",
-  "description": "Hosted ComputeSDK platform provider - sandboxes on your org's providers or the compute market, with market placement, credits, quotes and one bill",
+  "version": "0.2.17",
+  "description": "Compatibility exports for ComputeSDK Sandbox Router, including sandbox placement, quotes, and credits.",
   "author": "ComputeSDK",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -28,15 +28,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@computesdk/provider": "workspace:*"
-  },
-  "peerDependencies": {
-    "@benchsdk/cli": "^0.9.3"
-  },
-  "peerDependenciesMeta": {
-    "@benchsdk/cli": {
-      "optional": true
-    }
+    "computesdk": "workspace:*"
   },
   "keywords": [
     "computesdk",
@@ -53,7 +45,7 @@
     "url": "https://github.com/computesdk/computesdk.git",
     "directory": "packages/platform"
   },
-  "homepage": "https://www.computesdk.com",
+  "homepage": "https://www.computesdk.com/sandbox-router",
   "bugs": {
     "url": "https://github.com/computesdk/computesdk/issues"
   },

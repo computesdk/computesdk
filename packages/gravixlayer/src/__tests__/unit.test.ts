@@ -47,6 +47,13 @@ const h = vi.hoisted(() => {
     }>,
     templateOffset: 0,
     builders: [] as MockBuilder[],
+    /** Status `buckets.create` reports; prod returns 'provisioning'. */
+    bucketCreateStatus: 'provisioning',
+    /**
+     * Statuses `buckets.get` returns; the last one repeats forever once the
+     * queue drains to it, 'active' when never scripted.
+     */
+    bucketGetStatuses: [] as string[],
   }
 
   const record = (method: string, ...args: unknown[]) => state.calls.push({ method, args })
@@ -152,6 +159,13 @@ const h = vi.hoisted(() => {
         }),
         write: vi.fn(async (path: string, content: string) => {
           record('file.write', path, content)
+        }),
+        upload: vi.fn(async (path: string, data: Uint8Array) => {
+          record('file.upload', path, data.byteLength)
+        }),
+        downloadText: vi.fn(async (path: string) => {
+          record('file.downloadText', path)
+          return 'content'
         }),
         createDirectory: vi.fn(async (path: string) => {
           record('file.createDirectory', path)
@@ -267,6 +281,30 @@ const h = vi.hoisted(() => {
         if (state.templateDeleteMissing) throw new NotFoundError('No such template.')
       }),
     }
+    storage = {
+      buckets: {
+        create: vi.fn(async (name: string) => {
+          record('buckets.create', name)
+          return { id: 'bucket_1', name, status: state.bucketCreateStatus }
+        }),
+        get: vi.fn(async (idOrName: string) => {
+          record('buckets.get', idOrName)
+          const status =
+            state.bucketGetStatuses.length > 1
+              ? state.bucketGetStatuses.shift()!
+              : (state.bucketGetStatuses[0] ?? 'active')
+          return { id: 'bucket_1', name: 'vol', status }
+        }),
+        list: vi.fn(async () => {
+          record('buckets.list')
+          return { buckets: [] }
+        }),
+        delete: vi.fn(async (id: string) => {
+          record('buckets.delete', id)
+          return true
+        }),
+      },
+    }
 
     constructor(options: Record<string, unknown>) {
       state.clientOptions.push(options)
@@ -311,6 +349,8 @@ beforeEach(() => {
   h.state.templatePages = []
   h.state.templateOffset = 0
   h.state.builders = []
+  h.state.bucketCreateStatus = 'provisioning'
+  h.state.bucketGetStatuses = []
   delete process.env.GRAVIXLAYER_API_KEY
   delete process.env.GRAVIXLAYER_BASE_URL
   delete process.env.GRAVIXLAYER_CLOUD
@@ -386,15 +426,15 @@ describe('client', () => {
     await gravixlayer({
       apiKey: 'gk_test',
       baseUrl: 'https://example.test',
-      cloud: 'aws',
-      region: 'us-east-1',
+      cloud: 'gravix',
+      region: 'us-central-1',
       timeout: 30_000,
     }).sandbox.create()
     expect(h.state.clientOptions[0]).toEqual({
       apiKey: 'gk_test',
       baseUrl: 'https://example.test',
-      cloud: 'aws',
-      region: 'us-east-1',
+      cloud: 'gravix',
+      region: 'us-central-1',
       timeout: 30_000,
       maxRetries: 0,
       http2: true,
@@ -502,19 +542,29 @@ describe('create', () => {
     })
   })
 
-  it('rejects image, because runtimes start from a template', async () => {
-    await expect(provider().sandbox.create({ image: 'node:22' })).rejects.toThrow(
-      /not an image.*templateId.*fromImage/,
-    )
-    await expect(
-      provider().sandbox.create({ templateId: 'base-small', image: 'node:22' }),
-    ).rejects.toThrow(/not an image/)
-    expect(calls('runtime.create')).toHaveLength(0)
+  it('treats image as a template name', async () => {
+    await provider().sandbox.create({ image: 'node:22' })
+    expect(calls('runtime.create')[0].args[0]).toMatchObject({ template: 'node:22' })
+    await provider().sandbox.create({ templateId: 'node:22', image: 'node:22' })
+    expect(calls('runtime.create')[1].args[0]).toMatchObject({ template: 'node:22' })
+    expect(calls('templates.list')).toHaveLength(0)
   })
 
   it('treats a blank image as unset', async () => {
     await provider().sandbox.create({ templateId: 'base-small', image: '  ' })
     expect(calls('runtime.create')[0].args[0]).toMatchObject({ template: 'base-small' })
+  })
+})
+
+describe('create image', () => {
+  it('rejects image plus a different templateId or any snapshotId', async () => {
+    await expect(
+      provider().sandbox.create({ image: 'node:22', templateId: 'base-small' }),
+    ).rejects.toThrow(/two different templates/)
+    await expect(
+      provider().sandbox.create({ image: 'node:22', snapshotId: 'snap_1' }),
+    ).rejects.toThrow(/template or a snapshot/)
+    expect(calls('runtime.create')).toHaveLength(0)
   })
 })
 
@@ -769,11 +819,36 @@ describe('filesystem', () => {
     await sandbox.filesystem.remove('/tmp/dir')
 
     expect(calls('file.write')[0].args).toEqual(['/tmp/a.txt', 'hello'])
-    expect(calls('file.read')[0].args).toEqual(['/tmp/a.txt'])
+    expect(calls('file.downloadText')[0].args).toEqual(['/tmp/a.txt'])
     expect(calls('file.createDirectory')[0].args).toEqual(['/tmp/deep'])
     expect(calls('file.getInfo')[0].args).toEqual(['/tmp/there'])
     expect(calls('file.delete')[0].args).toEqual(['/tmp/dir'])
     expect(calls('runCmd')).toHaveLength(0)
+  })
+
+  it('routes writes above the JSON cap through binary upload', async () => {
+    const sandbox = await provider().sandbox.create()
+    // JSON.stringify adds the two surrounding quotes to the wire size.
+    await sandbox.filesystem.writeFile('/tmp/at.bin', 'x'.repeat(1024 * 1024 - 2))
+    await sandbox.filesystem.writeFile('/tmp/over.bin', 'x'.repeat(1024 * 1024 - 1))
+    expect(calls('file.write')).toHaveLength(1)
+    expect(calls('file.upload')).toHaveLength(1)
+    expect(calls('file.upload')[0].args).toEqual(['/tmp/over.bin', 1024 * 1024 - 1])
+  })
+
+  it('sizes the JSON cap in bytes, not characters', async () => {
+    const sandbox = await provider().sandbox.create()
+    await sandbox.filesystem.writeFile('/tmp/utf8.txt', 'é'.repeat(600 * 1024))
+    expect(calls('file.write')).toHaveLength(0)
+    expect(calls('file.upload')[0].args).toEqual(['/tmp/utf8.txt', 600 * 1024 * 2])
+  })
+
+  it('counts JSON escapes toward the cap', async () => {
+    const sandbox = await provider().sandbox.create()
+    // 800 KiB of raw newlines encode as 1600 KiB of `\\n` inside the JSON body.
+    await sandbox.filesystem.writeFile('/tmp/log.txt', '\n'.repeat(800 * 1024))
+    expect(calls('file.write')).toHaveLength(0)
+    expect(calls('file.upload')[0].args).toEqual(['/tmp/log.txt', 800 * 1024])
   })
 
   it('maps directory entries and omits invalid modified dates', async () => {
@@ -948,5 +1023,45 @@ describe('getInstance', () => {
   it('returns the native Runtime handle', async () => {
     const sandbox = await provider().sandbox.create()
     expect(sandbox.getInstance().runtimeId).toBe('rt_new')
+  })
+})
+
+describe('volume', () => {
+  it('returns a bucket that was already active without polling', async () => {
+    h.state.bucketCreateStatus = 'active'
+    const vol = await provider().volume!.create({ name: 'vol' })
+
+    expect(vol).toMatchObject({ id: 'bucket_1', name: 'vol' })
+    expect(vol.native).toMatchObject({ status: 'active' })
+    expect(calls('buckets.create')).toHaveLength(1)
+    expect(calls('buckets.get')).toHaveLength(0)
+  })
+
+  it('waits out the provisioning window and returns the active bucket', async () => {
+    h.state.bucketGetStatuses = ['provisioning', 'active']
+    const vol = await provider().volume!.create({ name: 'vol' })
+
+    expect(vol.native).toMatchObject({ status: 'active' })
+    expect(calls('buckets.get').map((call) => call.args[0])).toEqual(['bucket_1', 'bucket_1'])
+  })
+
+  it('cleans up and throws on a terminal bucket status', async () => {
+    h.state.bucketGetStatuses = ['provisioning', 'failed']
+
+    await expect(provider().volume!.create({ name: 'vol' })).rejects.toThrow(/terminal status 'failed'/)
+    expect(calls('buckets.delete').map((call) => call.args[0])).toEqual(['bucket_1'])
+  })
+
+  it('throws a cleanup-hint error when the bucket never activates', async () => {
+    h.state.bucketGetStatuses = ['provisioning']
+    vi.useFakeTimers()
+    try {
+      const pending = provider().volume!.create({ name: 'vol' })
+      const failure = expect(pending).rejects.toThrow(/bucket_1.*still exists/)
+      await vi.advanceTimersByTimeAsync(61_000)
+      await failure
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

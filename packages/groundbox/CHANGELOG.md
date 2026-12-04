@@ -1,0 +1,64 @@
+# @computesdk/groundbox
+
+## 1.1.5
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 1.1.4
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 1.1.3
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 1.1.2
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 1.1.1
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.1.0
+
+### Minor Changes
+
+- 8cbd881: Commands in a Groundbox sandbox run as root by default. Pass `user: 'runner'` to `create` for the image's own user, as before.
+
+### Patch Changes
+
+- 09f7b38: Groundbox: `volume.create({ name })` with no size makes a 10 GB volume instead of throwing.
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.0.1
+
+### Patch Changes
+
+- 45b8f5b: Add Groundbox provider
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29

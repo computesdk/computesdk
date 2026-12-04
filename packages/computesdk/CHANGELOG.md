@@ -1,5 +1,87 @@
 # computesdk
 
+## 4.1.29
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1de7f3a]
+- Updated dependencies [d7ebe84]
+  - daemond@0.1.11
+
+## 4.1.28
+
+### Patch Changes
+
+- 315fe3d: Add sandbox create dry runs. `compute new --dry-run` and `compute instances create --dry-run` send the create with `dryRun: true` and print the plan (placement, rate, estimated cost, hold against balance, the router walk with each entry's verdict, how `auto`/`cheapest` spread creates across managed accounts and at what rate, cooling providers, warm-pool eligibility and replay) without creating anything; `--json` prints the plan and the command exits 1 when it cannot place. The SDK adds `compute.instances.plan(options)` (also `compute.sandbox.plan` and the platform provider's `instances.plan`), taking the same options as create and resolving with a typed `SandboxPlan`; the plan types are exported from `computesdk` and `@computesdk/platform`. Against a server that does not yet support `dryRun`, a plan that comes back as a created sandbox destroys that sandbox and fails with `dry_run_unsupported`.
+- c2bf480: Sandbox creates and plans through the platform router take per-request routing overrides: `strategy` (`auto` | `cheapest` | `custom`), `byok` (`off` | `first` | `fallback` | `only`), `only` and `ignore` (provider names). They also work in `platform({ defaults })`, and a call's values merge field by field over the defaults. Router options can't be combined with `providerOrder`: a call's `providerOrder` replaces the default router options, and the call's router options replace a default `providerOrder`. To pin one provider and choose whose account pays, use `only: ['e2b']` with `byok`. Previously, passing any of these options threw `The platform provider supports size, or cpus/memoryMb/diskMb`. The org's saved routing settings still apply to anything a request leaves out, and an org with `lockOverrides` refuses these options.
+  - daemond@0.1.10
+
+## 4.1.27
+
+### Patch Changes
+
+- eeeb0f4: Declare documented US sandbox placement and accept native region selection for MIOSA, Railway, Sail and Uno. Discover regional account placement from the configured key, domain or endpoint where supported. Use E2B's configured deployment domain for sandbox, snapshot, template and volume operations.
+  - daemond@0.1.10
+
+## 4.1.26
+
+### Patch Changes
+
+- bdbea1c: `getUrl({ port, newToken: true })` replaces a token port's token and returns the new URL, so URLs handed out before stop working. Orble supports it and throws for a port that isn't shared by token; other providers and the gateway throw instead of returning the old URL. Providers opt in with `replacesUrlTokens: true`.
+  - daemond@0.1.10
+
+## 4.1.25
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+  - daemond@0.1.10
+
+## 4.1.24
+
+### Patch Changes
+
+- 05ed179: Fail fast when a Blaxel create mounts a volume that a running sandbox holds: the adapter marks that error `volumeHeld: true` and `withVolumeSettle` rethrows such errors at once instead of retrying for the 180 s settle window. A holder that is being deleted is still waited for.
+  - daemond@0.1.10
+
+## 4.1.23
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - @computesdk/cmd@0.4.2
+  - daemond@0.1.10
+
+## 4.1.22
+
+### Patch Changes
+
+- eaec2cd: Add the `3xl` standard size (32 vCPU / 64 GiB). Size mappings can now record the provider's listed shape in `resolved` (including `diskMiB`). vCPU picks the size: a shape needs at least the size's vCPU and fewer than the next size's. Memory is a floor with a 10% tolerance (`INSTANCE_SIZE_MEMORY_TOLERANCE`): extra RAM is allowed, and RAM below the size needs `belowStandard` with the provider limit and is recorded as `memoryShortfallMiB`. Archil `3xl` is now supported (32 vCPU / 64 GiB); Namespace maps `xs` to its 1x2 minimum shape and `3xl` to 32x64.
+  - daemond@0.1.9
+
+## 4.1.21
+
+### Patch Changes
+
+- ce6d638: Add `public`/`label` options to `getUrl`: `getUrl({ port, public: true })` returns a permanent, unauthenticated port URL (Agent37 public ports) instead of the provider's ephemeral signed URL. The platform router forwards it via `POST /api/v1/sandboxes/{id}/urls`.
+  - daemond@0.1.9
+
+## 4.1.20
+
+### Patch Changes
+
+- b979719: The `platform` provider now forwards `type` to `POST /api/v1/sandboxes`, so adapters with an instance-type concept (Agent37 `default` | `performance` | `vm`) can be driven through the platform.
+  - daemond@0.1.9
+
+## 4.1.19
+
+### Patch Changes
+
+- 1fc7e73: Bundle the ComputeSDK router in computesdk and use it by default for the compute.instances singleton. Include saved CLI login resolution, retain explicit provider routing, and share the provider/runtime and platform exports with the compatibility packages.
+  - daemond@0.1.9
+
 ## 4.1.18
 
 ### Patch Changes

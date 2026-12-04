@@ -468,6 +468,14 @@ describe('promigence provider (unit, fake client)', () => {
     await expect(c.instances.destroy('sbx_nope')).resolves.toBeUndefined();
   });
 
+  it('getById: an ended sandbox is null, though its record still answers', async () => {
+    const { client, c } = setup();
+    const created = await c.instances.create();
+    await c.instances.destroy(created.instanceId);
+    expect((await client.asClient().sandboxes.get(created.instanceId)).state).toBe('ended');
+    expect(await c.instances.getById(created.instanceId)).toBeNull();
+  });
+
   it('list: every sandbox that has not ended, each as a handle', async () => {
     const { client, c } = setup();
     const a = await c.instances.create();

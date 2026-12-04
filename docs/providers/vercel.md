@@ -31,11 +31,46 @@ tags:
 
 Vercel provider for ComputeSDK - Execute code in globally distributed serverless environments.
 
+## Start with the router
+
+The fastest way to try Vercel is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create vercel
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Vercel. You do not need a local Vercel SDK. If you already have the CLI, run `compute new vercel` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Vercel key.
+
+To call Vercel directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Create with `{ persistent: true }` to use `pause()`/`resume()`. Pause stops the session; resume restores the filesystem into a fresh session, **not** its memory or processes (`provider.instances.pause.memory: false`).
 
 Snapshots capture the rootfs without memory. `snapshot.capabilities` has `destroysSource: true` and `source: 'stopped'`: the source still exists and needs explicit destruction. `destroy()` deletes the sandbox and its automatic snapshots rather than merely stopping it.
+
+## Standard sizes
+
+`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB, or 32 GiB on a deprecated `runtime`; `sizing.resolved.diskMiB` reports it.
+
+| `sizeClass` | Vercel `resources.vcpus` | Shape (vCPU / MiB) |
+| --- | ---: | --- |
+| `xs` | 1 | 1 / 2048 |
+| `sm` | 1 | 1 / 2048 |
+| `md` | 2 | 2 / 4096 |
+| `lg` | 4 | 4 / 8192 |
+| `xl` | 8 | 8 / 16384 |
+| `2xl` | 16 | 16 / 32768 |
+| `3xl` | 32 | 32 / 65536 |
+
+- `xs` boots 1 vCPU / 2048 MiB: vCPU picks the size, and `sizing.resolved` records the extra RAM.
+- `3xl` (32 vCPU) needs the Enterprise plan; Hobby and Pro caps fail at create time.
+- The size also applies when creating from `snapshotId`, `templateId` or `source`.
+- Combining `sizeClass` with native `resources` (or `vcpus`, `memory`) throws `InstanceSizeError` with code `conflict`.
+
+Hobby (4 vCPU) and Pro (8 vCPU) plans cap the size; a bigger request fails at create time.
 
 ## Installation & Setup
 

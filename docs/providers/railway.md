@@ -26,6 +26,18 @@ layout:
 
 Railway provider for ComputeSDK — run commands in [Railway Sandboxes](https://docs.railway.com/sandboxes), ephemeral compute environments backed by the Railway platform.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Railway:
+
+```bash
+compute new railway
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Railway key.
+
+To call Railway directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Snapshot capabilities declare rootfs-only capture (`memory: false`) with the source kept. Restore with `snapshotId`; running processes are not preserved.
@@ -79,11 +91,35 @@ interface RailwayConfig {
 }
 ```
 
+### Standard sizes
+
+`sizeClass` requests an exact standard CPU/RAM size. The adapter sends it as Railway's
+per-sandbox `resources` (`cpu` in vCPUs, `memoryGB` in decimal GB, so 4096 MiB is
+`4.294967296`), on fresh creates and checkpoint restores (`snapshotId`) alike:
+
+```typescript
+const sandbox = await compute.instances.create({ sizeClass: 'md' });
+```
+
+| `sizeClass` | `resources` |
+| --- | --- |
+| `xs` | `{ cpu: 1, memoryGB: 1.073741824 }` |
+| `sm` | `{ cpu: 1, memoryGB: 2.147483648 }` |
+| `md` | `{ cpu: 2, memoryGB: 4.294967296 }` |
+| `lg` | `{ cpu: 4, memoryGB: 8.589934592 }` |
+| `xl` | `{ cpu: 8, memoryGB: 17.179869184 }` |
+
+`2xl` and `3xl` are `unsupported`: Railway's largest listed sandbox size is
+24 vCPU / 24 GB (Pro; see [Sandbox size](https://docs.railway.com/sandboxes#sandbox-size)).
+Plans cap the size per workspace (Hobby at 8 vCPU / 8 GB, Trial and Free at 2 vCPU / 2 GB),
+and Railway rejects a create above the plan maximum instead of booting a smaller sandbox.
+Do not combine `sizeClass` with native `resources`; that throws `InstanceSizeError` (`conflict`).
+
 ### Supported Operations
 
 | Method       | Supported | Notes                                                                                                                                 |
 | ------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `create`     | ✅         | Creates a Railway sandbox. Honors `envs`, `idleTimeoutMinutes`, and `networkIsolation` create options.                                |
+| `create`     | ✅         | Creates a Railway sandbox. Honors `envs`, `idleTimeoutMinutes`, `networkIsolation`, `resources`, and `sizeClass` create options.        |
 | `getById`    | ✅         | Returns `null` when the sandbox is not found.                                                                                         |
 | `list`       | ✅         | Connects to each listed sandbox; unreachable ones are dropped.                                                                        |
 | `destroy`    | ✅         | Best-effort; ignores already-destroyed / unreachable sandboxes.                                                                       |

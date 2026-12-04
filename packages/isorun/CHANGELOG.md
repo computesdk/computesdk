@@ -1,5 +1,133 @@
 # @computesdk/isorun
 
+## 0.1.35
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 0.1.34
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 0.1.33
+
+### Patch Changes
+
+- 5465092: `filesystem.readdir` now fails with "Not a directory" when the path is a file or missing, instead of returning the file's own `ls` line (Isorun) or an empty list (Agent37). It also lists a symlinked directory's contents rather than the link itself.
+
+## 0.1.32
+
+### Patch Changes
+
+- eeeb0f4: Declare documented US sandbox placement and accept native region selection for MIOSA, Railway, Sail and Uno. Discover regional account placement from the configured key, domain or endpoint where supported. Use E2B's configured deployment domain for sandbox, snapshot, template and volume operations.
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 0.1.31
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 0.1.30
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.1.29
+
+### Patch Changes
+
+- 2ff9301: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1078.0 -> 3.1176.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1078.0 -> 3.1176.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1078.0 -> 3.1176.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1078.0 -> 3.1176.0
+  - @computesdk/aws: `@aws-sdk/types` 3.973.15 -> 3.975.1
+  - @computesdk/beam: `@beamcloud/beam-js` ^1.0.22 -> ^1.1.6
+  - @computesdk/blaxel: `@blaxel/core` ^0.3.21 -> ^0.3.41
+  - @computesdk/boat: `@boatdev/sdk` ^1.9.9 -> ^1.13.0
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.0.0 -> ^2.29.0
+  - @computesdk/browseruse: `browser-use-sdk` ^3.4.3 -> ^3.12.1
+  - @computesdk/createos-sandbox: `@nodeops-createos/sandbox` ^0.8.1 -> ^0.8.3
+  - @computesdk/freestyle: `freestyle` ^0.2.11 -> ^0.2.24
+  - @computesdk/gravixlayer: `gravixlayer` ^0.1.51 -> ^0.1.54
+  - @computesdk/isorun: `isorun` ^1.0.0 -> ^1.0.3
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.7.8 -> ^2026.11.20
+  - @computesdk/miosa: `@miosa/sdk` ^3.7.14 -> ^3.9.0
+  - @computesdk/modal: `modal` 0.11.0 -> 0.11.2
+  - @computesdk/novita: `novita-sandbox` ^2.1.1 -> ^2.1.5
+  - @computesdk/r2: `@tigrisdata/storage` ^3.6.0 -> ^3.25.0
+  - @computesdk/railway: `railway` ^3.1.1 -> ^3.17.0
+  - @computesdk/render: `@renderinc/sdk` ^1.8.0 -> ^1.10.0
+  - @computesdk/s3: `@tigrisdata/storage` ^3.6.0 -> ^3.25.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.501 -> 1.0.588
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.5.2 -> ^1.5.3
+  - @computesdk/tensorlake: `tensorlake` ^0.5.158 -> ^0.5.165
+  - @computesdk/tigris: `@tigrisdata/storage` ^3.6.0 -> ^3.25.0
+  - @computesdk/vercel: `@vercel/sandbox` ^4.0.0 -> ^4.1.0
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.1.28
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.1.27
+
+### Patch Changes
+
+- 3c24249: Add a standard `sizeClass` resolver: `xs`, `md`, `lg` and `xl` map to Isorun's listed 1/1, 2/4, 4/8 and 8/16 GiB shapes (md–xl with 16/32/64 GiB disk); `sm`, `2xl` and `3xl` are `unsupported`, and `snapshotId` with `sizeClass` is refused.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.1.26
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.1.25
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
+## 0.1.24
+
+### Patch Changes
+
+- Updated dependencies [1fc7e73]
+  - computesdk@4.1.19
+  - @computesdk/provider@2.1.25
+
 ## 0.1.23
 
 ### Patch Changes

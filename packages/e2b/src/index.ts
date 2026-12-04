@@ -3,7 +3,7 @@
  */
 
 import { Sandbox as E2BSandbox, Template as E2BTemplate, Volume as E2BVolume } from 'e2b';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, type RegionClass } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
@@ -33,6 +33,8 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
 export interface E2BConfig {
   /** E2B API key - if not provided, will fallback to E2B_API_KEY environment variable */
   apiKey?: string;
+  /** Deployment domain used for both create and subsequent operations. */
+  domain?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
   /** Team template to boot per standard `sizeClass`; defaults to {@link E2B_SIZE_TEMPLATES}. */
@@ -44,6 +46,11 @@ export interface E2BConfig {
  * boots its own team template. `scripts/provider-setup.mjs e2b` builds these
  * (node:22, same names as the other template-sized providers).
  */
+/** E2B deployments by E2B_DOMAIN. Only the default (us-west-1) is listed; other regions need E2B to enable them. */
+const E2B_DOMAIN_REGIONS: Readonly<Record<string, { id: string; area: RegionClass }>> = {
+  'e2b.app': { id: 'us-west-1', area: 'us-west' },
+};
+
 export const E2B_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
   sm: 'csdk-node22-1cpu-2gb',
   md: 'csdk-node22-2cpu-4gb',
@@ -71,7 +78,12 @@ export interface E2BTemplateInfo {
 }
 
 const apiKeyOf = (config: E2BConfig) => config.apiKey || (typeof process !== 'undefined' && process.env?.E2B_API_KEY) || '';
-const apiUrl = () => process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`;
+const connectionOptions = (config: E2BConfig) => ({
+  apiKey: apiKeyOf(config),
+  ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
+});
+const apiUrl = (config: E2BConfig) => connectionOptions(config).apiUrl
+  || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`;
 
 function sizeTemplateOf(config: E2BConfig, sizeClass: InstanceSizeClass): string | undefined {
   const name = config.sizeTemplates?.[sizeClass] ?? E2B_SIZE_TEMPLATES[sizeClass];
@@ -88,6 +100,20 @@ function missingSizeTemplate(config: E2BConfig, templateId: unknown, error: unkn
 
 export const e2b = defineProvider<E2BSandbox, E2BConfig>({
   name: 'e2b',
+  // Each E2B region is its own deployment with its own key, picked by the domain (E2B_DOMAIN or a native `domain`).
+  regions: {
+    support: (config, options) => {
+      const native = options as { domain?: unknown; apiUrl?: unknown } | undefined;
+      if (native?.apiUrl || (!config.domain && !native?.domain && process.env.E2B_API_URL)) {
+        return { placement: 'unknown', regions: {}, reason: 'An E2B apiUrl override does not say which region it serves.' };
+      }
+      const domain = (typeof native?.domain === 'string' && native.domain) || config.domain || process.env.E2B_DOMAIN || 'e2b.app';
+      const region = E2B_DOMAIN_REGIONS[domain];
+      return region
+        ? { placement: 'per-account', regions: { [region.area]: [region.id] } }
+        : { placement: 'unknown', regions: {}, reason: `E2B domain ${domain} is not a known region.` };
+    },
+  },
   sizes: (config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native E2B cpuCount/memoryMB');
@@ -133,7 +159,8 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
           const createOpts: Record<string, any> = {
-            apiKey, timeoutMs: timeout, envs, metadata, ...providerOptions,
+            ...connectionOptions({ ...config, domain: (providerOptions as { domain?: string }).domain ?? config.domain }),
+            timeoutMs: timeout, envs, metadata, ...providerOptions,
             // Unified mounts → e2b's [{name, path}] wire shape.
             ...(unifiedVolumes && {
               volumeMounts: unifiedVolumes.map((m: any) => ({
@@ -169,17 +196,15 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       },
 
       getById: async (config: E2BConfig, sandboxId: string) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
         try {
-          const sandbox = await E2BSandbox.connect(sandboxId, { apiKey });
+          const sandbox = await E2BSandbox.connect(sandboxId, connectionOptions(config));
           return { instance: sandbox, instanceId: sandboxId };
         } catch { return null; }
       },
 
       list: async (config: E2BConfig) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
         try {
-          const paginator = E2BSandbox.list({ apiKey });
+          const paginator = E2BSandbox.list(connectionOptions(config));
           const items = await paginator.nextItems();
           return items.map((sandbox) => {
             const listedSandbox = sandbox as unknown as E2BSandbox & { id?: string; sandboxId?: string };
@@ -190,9 +215,8 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       },
 
       destroy: async (config: E2BConfig, sandboxId: string) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
         try {
-          const sandbox = await E2BSandbox.connect(sandboxId, { apiKey });
+          const sandbox = await E2BSandbox.connect(sandboxId, connectionOptions(config));
           await sandbox.kill();
         } catch { /* already destroyed */ }
       },
@@ -268,9 +292,8 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       // A full memory + rootfs snapshot; the source is paused while it is taken, then keeps running.
       capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
       create: async (config: E2BConfig, sandboxId: string, options?: { name?: string }) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
         try {
-          const sandbox = await E2BSandbox.connect(sandboxId, { apiKey });
+          const sandbox = await E2BSandbox.connect(sandboxId, connectionOptions(config));
           const snapshotSandbox = sandbox as SnapshotCapableE2BSandbox;
           const snapshotResult = await snapshotSandbox.createSnapshot({ name: options?.name });
           const snapshotId = snapshotResult.snapshotId;
@@ -280,13 +303,11 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         }
       },
       list: async (config: E2BConfig) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
-        return drain(E2BSandbox.listSnapshots({ apiKey }));
+        return drain(E2BSandbox.listSnapshots(connectionOptions(config)));
       },
       delete: async (config: E2BConfig, snapshotId: string) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
         // false = already gone, which is what delete asked for.
-        await E2BSandbox.deleteSnapshot(snapshotId, { apiKey });
+        await E2BSandbox.deleteSnapshot(snapshotId, connectionOptions(config));
       }
     },
 
@@ -301,7 +322,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           ? E2BTemplate().fromImage(options.image)
           : E2BTemplate().fromBaseImage();
         const build = await E2BTemplate.build(definition, options.name, {
-          apiKey: apiKeyOf(config),
+          ...connectionOptions(config),
           cpuCount: options.build?.cpuCount,
           memoryMB: options.build?.memoryMB,
           skipCache: options.build?.skipCache,
@@ -318,7 +339,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         const items: E2BTemplateInfo[] = [];
         let nextToken: string | null = null;
         do {
-          const url = new URL(`${apiUrl()}/v2/templates`);
+          const url = new URL(`${apiUrl(config)}/v2/templates`);
           url.searchParams.set('limit', '100');
           if (nextToken) url.searchParams.set('nextToken', nextToken);
           const res = await fetch(url, { headers: { 'X-API-Key': apiKeyOf(config) } });
@@ -330,7 +351,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         return limit === undefined ? items : items.slice(0, limit);
       },
       delete: async (config: E2BConfig, templateId: string) => {
-        const res = await fetch(`${apiUrl()}/templates/${encodeURIComponent(templateId)}`, {
+        const res = await fetch(`${apiUrl(config)}/templates/${encodeURIComponent(templateId)}`, {
           method: 'DELETE', headers: { 'X-API-Key': apiKeyOf(config) },
         });
         // 404 = already gone, which is what delete asked for.
@@ -340,25 +361,21 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
 
     volume: {
       create: async (config: E2BConfig, options) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
-        const v = await E2BVolume.create(options.name, { apiKey });
+        const v = await E2BVolume.create(options.name, connectionOptions(config));
         return { id: v.volumeId, name: v.name, native: v };
       },
       get: async (config: E2BConfig, id: string) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
         try {
-          const info = await E2BVolume.getInfo(id, { apiKey });
+          const info = await E2BVolume.getInfo(id, connectionOptions(config));
           return info ? { id, name: (info as any).name, native: info } : null;
         } catch { return null; }
       },
       list: async (config: E2BConfig) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
-        const volumes = await E2BVolume.list({ apiKey });
+        const volumes = await E2BVolume.list(connectionOptions(config));
         return (volumes ?? []).map((v: any) => ({ id: v.volumeId ?? v.id, name: v.name, native: v }));
       },
       delete: async (config: E2BConfig, id: string) => {
-        const apiKey = config.apiKey || process.env.E2B_API_KEY!;
-        await withVolumeSettle(() => E2BVolume.destroy(id, { apiKey }));
+        await withVolumeSettle(() => E2BVolume.destroy(id, connectionOptions(config)));
       },
     }
   }

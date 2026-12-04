@@ -3,11 +3,14 @@
  * platform HTTP client shared with `@computesdk/cli`.
  */
 
-export { platform } from './provider.js';
+export { platform, settleDryRunResponse } from './provider.js';
 export type {
+  PlatformByokMode,
   PlatformConfig,
   PlatformCreateOptions,
+  PlatformRouterOptions,
   PlatformSize,
+  PlatformStrategy,
 } from './provider.js';
 
 export {
@@ -48,4 +51,8 @@ export type {
   SandboxProcessStatus,
   SandboxSnapshot,
   SandboxSummary,
+  SandboxPlan,
+  SandboxPlanRate,
+  SandboxPlanResponse,
+  SandboxPlanWalkEntry,
 } from './types.js';

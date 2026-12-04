@@ -28,6 +28,20 @@ Buddy provider for ComputeSDK.
 
 Each sandbox is an Ubuntu microVM in your Buddy project, served from a pre-warmed pool. The provider is built on [`@buddy-works/sandbox-sdk`](https://www.npmjs.com/package/@buddy-works/sandbox-sdk), Buddy's official TypeScript SDK.
 
+## Start with the router
+
+The fastest way to try Buddy is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create buddy
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Buddy. You do not need a local Buddy SDK. If you already have the CLI, run `compute new buddy` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Buddy key.
+
+To call Buddy directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` wrap stop/start: memory and running processes do not survive. Snapshots capture rootfs without memory and keep the source. Snapshot creation already waits for a restorable result; restore with `snapshotId`.
@@ -107,6 +121,23 @@ await compute.instances.create({
   snapshotId: 'snapshot-id',         // boot from a snapshot instead of a base image
 });
 ```
+
+### Standard sizes
+
+`sizeClass` picks one of Buddy's `resources` presets (`{vCPU}x{RAM in GB}`, `1x2` through `12x24`, always 2 GB per vCPU). Each standard size gets the smallest preset that meets it. Disk is always 50 GB.
+
+```typescript
+const sandbox = await compute.instances.create({ sizeClass: 'md' });
+```
+
+| `sizeClass` | `resources` | Resolved shape |
+| --- | --- | --- |
+| `sm` | `1x2` | 1 vCPU / 2048 MiB / 51200 MiB disk |
+| `md` | `2x4` | 2 vCPU / 4096 MiB / 51200 MiB disk |
+| `lg` | `4x8` | 4 vCPU / 8192 MiB / 51200 MiB disk |
+| `xl` | `8x16` | 8 vCPU / 16384 MiB / 51200 MiB disk |
+
+`xs` uses `1x2` like `sm` (vCPU picks the size; the extra RAM is recorded in `sizing.resolved`), and `2xl`/`3xl` are `unsupported` (the largest preset, `12x24`, is below 16 vCPU / 32 GiB). The preset also applies when booting from `snapshotId` or `templateId`, and overrides the config `resources` default. `sizeClass` cannot be combined with `resources`, `cpu`, `cpus`, `vcpus`, `memory`, `memoryMb`, `memoryMiB` or `memMiB`.
 
 ## Commands
 

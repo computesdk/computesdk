@@ -1,5 +1,102 @@
 # @computesdk/notte
 
+## 0.3.38
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 0.3.37
+
+### Patch Changes
+
+- 48c3326: Add a `region` option to `notte()` that sends every API call to Notte's regional host, e.g. `region: 'us-east'` → `https://us-east.notte.cc`.
+
+## 0.3.36
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 0.3.35
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 0.3.34
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 0.3.33
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.3.32
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.3.31
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.3.30
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.3.29
+
+### Patch Changes
+
+- 3a632b9: Map `keepAlive: true` to Notte's idle timeout. Notte has no keep-alive flag; a disconnected session stays open until `idle_timeout_minutes` elapses, and the API default is 3 minutes, so `keepAlive` was silently dropped and keep-alive sessions closed 3 minutes after the client went idle. `keepAlive: true` now sets `idle_timeout_minutes` to the session's max duration (15 minutes by default, or the explicit `timeout`), capped at Notte's 30-minute limit.
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.3.28
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
+## 0.3.27
+
+### Patch Changes
+
+- Updated dependencies [1fc7e73]
+  - computesdk@4.1.19
+  - @computesdk/provider@2.1.25
+
 ## 0.3.26
 
 ### Patch Changes

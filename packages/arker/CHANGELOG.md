@@ -1,5 +1,101 @@
 # @computesdk/arker
 
+## 0.1.36
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 0.1.35
+
+### Patch Changes
+
+- 9447e7f: Destroying a sandbox right after its first command no longer sends the keep-awake hold's requests to the deleted VM, which Arker answered 404.
+- c8317cd: `runCommand` gives commands a stdout that is not a terminal, as other providers do, so tools that check for one (`[ -t 1 ]`, isatty) print plain output instead of ANSI colours and progress bars. A `cd` or `export` still carries into the next command, and `exit` or a `set -e` failure now ends only the command that ran it, keeping its output.
+- cbdafd2: A sandbox created with a `timeout` is deleted once that time has passed, as other providers end theirs, instead of being left paused. Snapshots no longer inherit the lifetime of the sandbox they were taken from. A sandbox created without a `timeout`, with `timeout: 0`, or with one longer than Arker's 30-day maximum lives until it is destroyed, as before.
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 0.1.34
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 0.1.33
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 0.1.32
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.1.31
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.1.30
+
+### Patch Changes
+
+- 402a87c: Commands that run at the same time on an Arker sandbox now run concurrently instead of one after another: a command that starts while another is still running gets an Arker session of its own. Commands run one after another still share one shell, so a `cd` carries into the next.
+- 402a87c: `create({ image })` boots the given OCI image from a public registry instead of ignoring it, and Arker gets volumes: `volume.create/get/list/delete` on Arker filesystems, create-time `volumes`, and `attachVolume`/`detachVolume` on a running sandbox.
+- 402a87c: Keep an Arker sandbox running between commands, as other providers do, so background processes keep running: for its `timeout` (5 minutes when unset, no limit at `0`) or until it is destroyed. The sandbox is billed as running while it is held, and then pauses between commands again; `getInfo().timeout` reports the window instead of `0`. `keepAwake: false` keeps the previous behaviour.
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 0.1.29
+
+### Patch Changes
+
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 0.1.28
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 0.1.27
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
+## 0.1.26
+
+### Patch Changes
+
+- Updated dependencies [1fc7e73]
+  - computesdk@4.1.19
+  - @computesdk/provider@2.1.25
+
 ## 0.1.25
 
 ### Patch Changes

@@ -1,5 +1,135 @@
 # @computesdk/daytona
 
+## 1.7.68
+
+### Patch Changes
+
+- 15031d3: Refuse an `entrypoint` create option that is not a non-empty array of strings, instead of spreading a string into single characters or setting an empty entrypoint.
+
+## 1.7.67
+
+### Patch Changes
+
+- e82afa5: Accept an `entrypoint` create option that replaces a registry image's entrypoint on an image boot (e.g. `['sleep', 'infinity']`). Booting `docker:27-dind` with its own entrypoint makes the ComputeSDK Actions bring-up command fail on Daytona v2 with `CURSOR_EXPIRED`; with `sleep infinity` it passes.
+- 655484d: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1181.0 -> 3.1184.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.14.1 -> ^1.15.0
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.29.0 -> ^2.30.0
+  - @computesdk/daytona: `@daytona/sdk` ^2.4.0 -> ^2.8.0
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.57 -> 0.1.59
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.11.20 -> ^2026.12.2
+  - @computesdk/miosa: `@miosa/sdk` ^3.9.0 -> ^3.11.0
+  - @computesdk/novita: `novita-sandbox` ^2.1.5 -> ^2.1.6
+  - @computesdk/promigence: `@promigence/sdk` 0.1.0-beta.26 -> 0.1.0-beta.27
+  - @computesdk/railway: `railway` ^3.19.1 -> ^3.20.3
+  - @computesdk/render: `@renderinc/sdk` ^1.11.0 -> ^1.13.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.721 -> 1.0.840
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.6.0 -> ^1.9.0
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 1.7.66
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 1.7.65
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 1.7.64
+
+### Patch Changes
+
+- 5aed93e: `create` reports a provisioning failure when Daytona has not started a new sandbox by the end of the create wait, instead of returning a sandbox whose commands fail with `404 unknown sandbox`. Anonymous creates attempt cleanup; named or keyed requests never delete a sandbox they may have reused.
+
+## 1.7.63
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 1.7.62
+
+### Patch Changes
+
+- 24f990a: Move the Daytona provider to `@daytona/sdk` 2.4 and the Daytona v2 platform API. Templates map to v2 images, snapshots to v2 memory+disk snapshots, and a registry `image` boots through a v2 registry build. Sandboxes are created `persistent` so pause/resume keeps memory and processes; `ephemeral: true` or mounted volumes create a non-persistent sandbox, which cannot pause. `timeout` sets the v2 sandbox lifetime, command timeouts are enforced in the sandbox, and relative file paths resolve against the working directory.
+
+## 1.7.61
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.7.60
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.7.59
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
+## 1.7.58
+
+### Patch Changes
+
+- 056bbef: Support `sizeClass` on Daytona: `xs`, `sm`, `md` and `lg` boot an image with the exact standard CPU/RAM (plus the platform disk for `sm`–`lg`); `xl` and larger are refused above Daytona's 4 vCPU / 8 GiB sandbox limit. Add the `sizeImage` config option.
+- Updated dependencies [eaec2cd]
+  - computesdk@4.1.22
+  - @computesdk/provider@2.1.28
+
+## 1.7.57
+
+### Patch Changes
+
+- Updated dependencies [ce6d638]
+  - computesdk@4.1.21
+  - @computesdk/provider@2.1.27
+
+## 1.7.56
+
+### Patch Changes
+
+- Updated dependencies [b979719]
+  - computesdk@4.1.20
+  - @computesdk/provider@2.1.26
+
+## 1.7.55
+
+### Patch Changes
+
+- Updated dependencies [1fc7e73]
+  - computesdk@4.1.19
+  - @computesdk/provider@2.1.25
+
 ## 1.7.54
 
 ### Patch Changes

@@ -1,5 +1,84 @@
 # @computesdk/agentcore
 
+## 0.1.36
+
+### Patch Changes
+
+- Updated dependencies [655484d]
+  - @computesdk/aws@1.0.25
+
+## 0.1.35
+
+### Patch Changes
+
+- @computesdk/aws@1.0.24
+
+## 0.1.34
+
+### Patch Changes
+
+- @computesdk/aws@1.0.23
+
+## 0.1.33
+
+### Patch Changes
+
+- @computesdk/aws@1.0.22
+
+## 0.1.32
+
+### Patch Changes
+
+- Updated dependencies [34124e2]
+  - @computesdk/aws@1.0.21
+
+## 0.1.31
+
+### Patch Changes
+
+- Updated dependencies [06d4bab]
+- Updated dependencies [deba50c]
+  - @computesdk/aws@1.0.20
+
+## 0.1.30
+
+### Patch Changes
+
+- Updated dependencies [2ff9301]
+  - @computesdk/aws@1.0.19
+
+## 0.1.29
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - @computesdk/aws@1.0.18
+
+## 0.1.28
+
+### Patch Changes
+
+- @computesdk/aws@1.0.17
+
+## 0.1.27
+
+### Patch Changes
+
+- @computesdk/aws@1.0.16
+
+## 0.1.26
+
+### Patch Changes
+
+- @computesdk/aws@1.0.15
+
+## 0.1.25
+
+### Patch Changes
+
+- @computesdk/aws@1.0.14
+
 ## 0.1.24
 
 ### Patch Changes

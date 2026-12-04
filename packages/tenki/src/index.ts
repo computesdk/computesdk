@@ -1,12 +1,12 @@
 /**
- * @computesdk/tenki — ComputeSDK provider for Tenki Cloud sandboxes.
+ * @computesdk/tenki — ComputeSDK provider for Luxor (formerly Tenki Cloud) sandboxes.
  *
  * Usage:
- *   import { tenki } from "@computesdk/tenki";
+ *   import { luxor } from "@computesdk/tenki";
  *   import { compute } from "computesdk";
  *
  *   compute.setConfig({
- *     provider: tenki({ apiKey: "tk_..." }),
+ *     provider: luxor({ apiKey: "lx_..." }),
  *   });
  *
  *   const sandbox = await compute.sandbox.create();
@@ -14,10 +14,11 @@
  *   await sandbox.destroy();
  */
 
-import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
+import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from "@computesdk/provider";
+import type { InstanceSizeResolver } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry } from "computesdk";
 import {
-  TenkiSandbox,
+  LuxorSandbox,
   Session,
   type SessionState,
   type CreateOptions,
@@ -25,16 +26,16 @@ import {
   SessionNotFoundError,
   stdoutText,
   stderrText,
-} from "@tenkicloud/sandbox";
+} from "@luxorai/sandbox";
 
-export interface TenkiConfig {
-  /** Tenki API key (tk_...). Falls back to TENKI_API_KEY / TENKI_AUTH_TOKEN env vars. */
+export interface LuxorConfig {
+  /** Luxor API key (lx_...; tk_... remains accepted). Falls back to LUXOR_API_KEY / LUXOR_AUTH_TOKEN, then LUXORAI_API_KEY / LUXORAI_AUTH_TOKEN, then TENKI_API_KEY / TENKI_AUTH_TOKEN. */
   apiKey?: string;
-  /** API base URL. Falls back to TENKI_API_URL, then https://api.tenki.cloud. */
+  /** API base URL. Falls back to LUXOR_API_ENDPOINT / LUXOR_API_URL, then LUXORAI_API_ENDPOINT / LUXORAI_API_URL, then TENKI_API_ENDPOINT / TENKI_API_URL, then the SDK default (https://api.luxor.ai). */
   baseUrl?: string;
-  /** Workspace to create sandboxes in. Falls back to TENKI_WORKSPACE_ID; workspace API keys infer it server-side. */
+  /** Workspace to create sandboxes in. Falls back to LUXOR_WORKSPACE_ID / LUXORAI_WORKSPACE_ID / TENKI_WORKSPACE_ID; workspace API keys infer it server-side. */
   workspaceId?: string;
-  /** @deprecated Tenki no longer scopes sandboxes by project. */
+  /** @deprecated Luxor no longer scopes sandboxes by project. */
   projectId?: string;
   /** Default runCommand timeout in milliseconds. */
   timeout?: number;
@@ -44,41 +45,60 @@ export interface TenkiConfig {
   diskSizeGb?: number;
 }
 
+/** @deprecated Use {@link LuxorConfig}; Tenki is now Luxor. */
+export type TenkiConfig = LuxorConfig;
+
 // ---------------------------------------------------------------------------
 // Client resolution
 // ---------------------------------------------------------------------------
 
 /**
- * One TenkiSandbox client per (token, baseUrl) pair. The client owns a gRPC
+ * One LuxorSandbox client per (token, baseUrl) pair. The client owns a gRPC
  * transport, so we memoize rather than reconnecting on every collection-level
  * call (create/getById/list/destroy).
  */
-const clients = new Map<string, TenkiSandbox>();
+const clients = new Map<string, LuxorSandbox>();
 
-function resolveApiKey(config: TenkiConfig): string {
-  const apiKey = config.apiKey ?? process.env.TENKI_API_KEY ?? process.env.TENKI_AUTH_TOKEN;
+function firstEnv(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function resolveApiKey(config: LuxorConfig): string {
+  const apiKey = config.apiKey ?? firstEnv('LUXOR_API_KEY', 'LUXOR_AUTH_TOKEN', 'LUXORAI_API_KEY', 'LUXORAI_AUTH_TOKEN', 'TENKI_API_KEY', 'TENKI_AUTH_TOKEN');
   if (!apiKey) {
     throw new Error(
-      "Missing API key for Tenki.\n\n" +
-        "Create one at https://app.tenki.cloud (workspace settings > API Keys)\n" +
-        'Then pass it: tenki({ apiKey: "tk_..." })\n' +
-        "Or set TENKI_API_KEY (or TENKI_AUTH_TOKEN) in your environment.",
+      "Missing API key for Luxor.\n\n" +
+        "Create one at https://luxor.ai (workspace settings > API Keys)\n" +
+        'Then pass it: luxor({ apiKey: "lx_..." })\n' +
+        "Or set LUXOR_API_KEY (or LUXOR_AUTH_TOKEN) in your environment.",
     );
   }
   return apiKey;
 }
 
-function clientKey(config: TenkiConfig): string {
-  return `${resolveApiKey(config)}::${config.baseUrl ?? process.env.TENKI_API_URL ?? ""}`;
+function resolveBaseUrl(config: LuxorConfig): string | undefined {
+  return config.baseUrl ?? firstEnv('LUXOR_API_ENDPOINT', 'LUXOR_API_URL', 'LUXORAI_API_ENDPOINT', 'LUXORAI_API_URL', 'TENKI_API_ENDPOINT', 'TENKI_API_URL');
 }
 
-function getClient(config: TenkiConfig): TenkiSandbox {
+function resolveWorkspaceId(config: LuxorConfig): string | undefined {
+  return config.workspaceId ?? firstEnv('LUXOR_WORKSPACE_ID', 'LUXORAI_WORKSPACE_ID', 'TENKI_WORKSPACE_ID');
+}
+
+function clientKey(config: LuxorConfig): string {
+  return `${resolveApiKey(config)}::${resolveBaseUrl(config) ?? ''}`;
+}
+
+function getClient(config: LuxorConfig): LuxorSandbox {
   const key = clientKey(config);
   let client = clients.get(key);
   if (!client) {
-    client = new TenkiSandbox({
+    client = new LuxorSandbox({
       authToken: resolveApiKey(config),
-      baseUrl: config.baseUrl ?? process.env.TENKI_API_URL,
+      baseUrl: resolveBaseUrl(config),
     });
     clients.set(key, client);
   }
@@ -96,12 +116,35 @@ function getClient(config: TenkiConfig): TenkiSandbox {
  * stashed per session as well.
  */
 const observedAt = new WeakMap<Session, Date>();
-const sessionConfig = new WeakMap<Session, TenkiConfig>();
+const sessionConfig = new WeakMap<Session, LuxorConfig>();
 
-function rememberSession(session: Session, config: TenkiConfig): Session {
+function rememberSession(session: Session, config: LuxorConfig): Session {
   if (!observedAt.has(session)) observedAt.set(session, new Date());
   sessionConfig.set(session, config);
   return session;
+}
+
+/**
+ * Sessions this process created or fetched by id, keyed by credentials and id.
+ * sandbox.destroy() passes only the id, so destroy closes the held Session in
+ * one TerminateSession round trip instead of a GetSession first, which also
+ * releases that Session's data-plane connection and credential renewal. Held
+ * weakly so sandboxes that are never destroyed here can still be collected.
+ */
+const heldSessions = new Map<string, WeakRef<Session>>();
+const heldSessionCleanup = new FinalizationRegistry<string>((key) => {
+  if (!heldSessions.get(key)?.deref()) heldSessions.delete(key);
+});
+
+function heldSessionKey(config: LuxorConfig, sandboxId: string): string {
+  return `${clientKey(config)}::${sandboxId}`;
+}
+
+function holdSession(session: Session, config: LuxorConfig): Session {
+  const key = heldSessionKey(config, session.id);
+  heldSessions.set(key, new WeakRef(session));
+  heldSessionCleanup.register(session, key);
+  return rememberSession(session, config);
 }
 
 function mapStatus(state: SessionState): InstanceInfo["status"] {
@@ -121,14 +164,14 @@ function mapStatus(state: SessionState): InstanceInfo["status"] {
   }
 }
 
-function toCreateOptions(config: TenkiConfig, options?: CreateInstanceOptions): CreateOptions {
+function toCreateOptions(config: LuxorConfig, options?: CreateInstanceOptions): CreateOptions {
   const opts: CreateOptions = {};
-  const workspaceId = config.workspaceId ?? process.env.TENKI_WORKSPACE_ID;
+  const workspaceId = resolveWorkspaceId(config);
   if (workspaceId) opts.workspaceId = workspaceId;
   if (options?.name) opts.name = options.name;
   if (options?.envs) opts.env = options.envs;
   if (options?.metadata) {
-    // Tenki metadata values are strings.
+    // Luxor metadata values are strings.
     opts.metadata = Object.fromEntries(Object.entries(options.metadata).map(([k, v]) => [k, String(v)]));
   }
   if (options?.templateId) opts.image = options.templateId;
@@ -174,7 +217,7 @@ function shellQuote(value: string): string {
 
 /**
  * Run a command line through a shell. ComputeSDK passes runCommand a full
- * shell command string, whereas Tenki's Session.exec executes argv directly
+ * shell command string, whereas Luxor's Session.exec executes argv directly
  * (execve, no shell), so we wrap with `sh -lc`.
  */
 async function runShell(session: Session, command: string, options?: RunCommandOptions): Promise<CommandResult> {
@@ -225,14 +268,14 @@ async function runShell(session: Session, command: string, options?: RunCommandO
   const stderr = stderrText(result);
   return {
     stdout: stdoutText(result),
-    stderr: timedOut ? [stderr, "Tenki command timed out."].filter(Boolean).join("\n") : stderr,
+    stderr: timedOut ? [stderr, "Luxor command timed out."].filter(Boolean).join("\n") : stderr,
     exitCode: timedOut ? 124 : result.exitCode,
     durationMs: result.durationMs,
   };
 }
 
 /**
- * Tenki's data-plane filesystem API is scoped to the sandbox workdir
+ * Luxor's data-plane filesystem API is scoped to the sandbox workdir
  * (/home/tenki) and rejects other paths, though the guest can reach them.
  */
 function isOutsideWorkdir(err: unknown): boolean {
@@ -299,24 +342,70 @@ function basename(path: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Standard sizes
+// ---------------------------------------------------------------------------
+
+/**
+ * Luxor takes arbitrary per-create `cpuCores` (1-128) and even `memoryMb`
+ * (128-524288), so every standard size maps to its exact profile. Starter
+ * caps machines at 4 cores / 8 GB and Team at 16 / 64 GB; Enterprise lists
+ * larger machines. The root disk mirrors the benchmarks platform's presets.
+ */
+const SIZE_DISK_GB: Partial<Record<string, number>> = { sm: 5, md: 10, lg: 20, xl: 40 };
+
+const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, options) => {
+  const native = options as Record<string, unknown> | undefined;
+  for (const field of ["cpuCores", "memoryMb"]) {
+    if (native?.[field] !== undefined) {
+      throw new InstanceSizeError("conflict", `cannot combine sizeClass with ${field}`);
+    }
+  }
+  if (options?.snapshotId) {
+    return {
+      status: "unknown",
+      reason: "A Luxor snapshot restore resumes its source VM's memory; Luxor does not document restoring it at a different CPU/RAM size.",
+    };
+  }
+  const { vcpus, memoryMiB } = profile;
+  const callerDisk = native?.diskSizeGb;
+  if (callerDisk !== undefined && (typeof callerDisk !== "number" || !Number.isSafeInteger(callerDisk) || callerDisk <= 0)) {
+    throw new InstanceSizeError("invalid", "diskSizeGb must be a positive integer number of GiB");
+  }
+  const sizeDisk = SIZE_DISK_GB[profile.sizeClass];
+  const disk = (callerDisk as number | undefined) ?? sizeDisk ?? config.diskSizeGb;
+  return {
+    status: "supported",
+    nativeOptions: {
+      cpuCores: vcpus,
+      memoryMb: memoryMiB,
+      ...(callerDisk === undefined && sizeDisk !== undefined ? { diskSizeGb: sizeDisk } : {}),
+    },
+    ...(disk === undefined ? {} : { resolved: { vcpus, memoryMiB, diskMiB: disk * 1024 } }),
+  };
+};
+
+// ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
 
-export const tenki = defineProvider<Session, TenkiConfig>({
+const luxorProvider = defineProvider<Session, LuxorConfig>({
+  // Keep the provider id stable: benchmark history, platform credentials, and
+  // routing keys still use "tenki" for the same Luxor service.
   name: "tenki",
+  sizes: luxorSizes,
   methods: {
     instances: {
       create: async (config, options) => {
         const client = getClient(config);
         const session = await client.createAndWait(toCreateOptions(config, options));
-        return { instance: rememberSession(session, config), instanceId: session.id };
+        return { instance: holdSession(session, config), instanceId: session.id };
       },
 
       getById: async (config, sandboxId) => {
         const client = getClient(config);
         try {
           const session = await client.get(sandboxId);
-          return { instance: rememberSession(session, config), instanceId: session.id };
+          return { instance: holdSession(session, config), instanceId: session.id };
         } catch (err) {
           if (isMissingSession(err)) return null;
           throw err;
@@ -331,14 +420,15 @@ export const tenki = defineProvider<Session, TenkiConfig>({
       },
 
       destroy: async (config, sandboxId) => {
-        const client = getClient(config);
+        const key = heldSessionKey(config, sandboxId);
+        const held = heldSessions.get(key)?.deref();
         try {
-          const session = await client.get(sandboxId);
-          await session.close();
+          await (held ?? (await getClient(config).get(sandboxId))).close();
         } catch (err) {
-          if (isMissingSession(err)) return; // already gone
-          throw err;
+          if (!isMissingSession(err)) throw err; // a held Session stays for a retry
         }
+        // Closed or already gone; keep an entry a concurrent getById replaced.
+        if (heldSessions.get(key)?.deref() === held) heldSessions.delete(key);
       },
 
       runCommand: (sandbox, command, options) => runShell(sandbox, command, options),
@@ -390,7 +480,7 @@ export const tenki = defineProvider<Session, TenkiConfig>({
         await (sandbox as Session).detachVolume(ref.id ?? ref.name!);
       },
 
-      // Native filesystem: Tenki exposes real file primitives over its data
+      // Native filesystem: Luxor exposes real file primitives over its data
       // plane, so we bypass the shell-based fallback (and its escaping
       // hazards). The runCommand parameter is intentionally unused.
       filesystem: {
@@ -440,7 +530,7 @@ export const tenki = defineProvider<Session, TenkiConfig>({
 
     snapshot: {
       // Memory snapshots: the restore resumes running processes and keeps the
-      // root filesystem, except /tmp, which Tenki empties on the source while
+      // root filesystem, except /tmp, which Luxor empties on the source while
       // capturing. The source keeps running.
       capabilities: { scope: "rootfs", path: "/home/tenki", memory: true, destroysSource: false },
       create: async (config, sandboxId, options) => {
@@ -451,7 +541,7 @@ export const tenki = defineProvider<Session, TenkiConfig>({
       list: async (config, options) => {
         const client = getClient(config);
         const instanceId = options?.instanceId ?? options?.sandboxId;
-        const workspaceId = config.workspaceId ?? process.env.TENKI_WORKSPACE_ID;
+        const workspaceId = resolveWorkspaceId(config);
         const snaps = instanceId
           ? await client.listSessionSnapshots(instanceId)
           : await client.listSnapshots(workspaceId ? { workspaceId } : undefined);
@@ -467,12 +557,11 @@ export const tenki = defineProvider<Session, TenkiConfig>({
     volume: {
       create: async (config, options) => {
         const client = getClient(config);
+        const workspaceId = resolveWorkspaceId(config);
         const v = await client.createVolume({
           name: options.name,
           sizeBytes: options.sizeBytes ?? 10 * 1024 * 1024 * 1024,
-          ...(config.workspaceId ?? process.env.TENKI_WORKSPACE_ID
-            ? { workspaceId: config.workspaceId ?? process.env.TENKI_WORKSPACE_ID }
-            : {}),
+          ...(workspaceId ? { workspaceId } : {}),
         });
         // SYNC_PENDING on a fresh volume is the create-time equivalent of the
         // attach race the API already reports; wait before handing it back.
@@ -499,4 +588,9 @@ export const tenki = defineProvider<Session, TenkiConfig>({
   },
 });
 
-export default tenki;
+export const luxor = luxorProvider;
+
+/** @deprecated Tenki is now Luxor; use {@link luxor}. The provider id remains "tenki" for compatibility. */
+export const tenki = luxorProvider;
+
+export default luxor;

@@ -1,7 +1,7 @@
 {
   "name": "computesdk",
-  "version": "4.1.18",
-  "description": "A free and open-source toolkit for running other people's code in your applications.",
+  "version": "4.1.29",
+  "description": "Run agent code, tests, and scripts in isolated sandboxes across providers with the ComputeSDK TypeScript SDK.",
   "author": "Garrison",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -40,15 +40,18 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/computesdk/computesdk.git"
+    "url": "https://github.com/computesdk/computesdk.git",
+    "directory": "packages/computesdk"
   },
-  "homepage": "https://www.computesdk.com/",
+  "homepage": "https://www.computesdk.com/sandbox-router",
   "bugs": {
     "url": "https://github.com/computesdk/computesdk/issues"
   },
   "dependencies": {
+    "@benchsdk/cli": "^0.9.3",
     "@computesdk/cmd": "workspace:*",
-    "daemond": "workspace:*"
+    "daemond": "workspace:*",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

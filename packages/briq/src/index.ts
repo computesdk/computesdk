@@ -373,7 +373,8 @@ export function briq(config: BriqConfig = {}) {
       };
     });
     // A preview keeps its private credentials; the factory's internal event stream is refused.
-    instance.getUrl = protect(async ({ port, protocol }) => {
+    instance.getUrl = protect(async ({ port, protocol, newToken }) => {
+      if (newToken) throw fail('unsupported', "Briq can't replace a preview URL's token");
       if (protocol !== undefined && protocol !== 'http' && protocol !== 'https')
         throw fail('unsupported', 'Only HTTP previews are supported');
       return (await backend().previewUrl(instance.instanceId, port)).url;

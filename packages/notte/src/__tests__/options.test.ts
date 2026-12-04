@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({
+  createClient: vi.fn((_options: { baseUrl: string; token: string }) => ({})),
   sessionStart: vi.fn(async () => ({ data: { session_id: 'session-id', cdp_url: 'wss://notte.example', status: 'active' } })),
 }));
 
 vi.mock('notte-sdk', () => ({
-  createClient: vi.fn(() => ({})),
+  createClient: sdk.createClient,
   sessionStart: sdk.sessionStart,
   sessionStatus: vi.fn(),
   sessionStop: vi.fn(),
@@ -41,5 +42,33 @@ describe('notte option mapping', () => {
     expect(warn).toHaveBeenCalledWith("[@computesdk/notte] 'stealth' is ignored: Notte does not expose a per-session stealth toggle.");
 
     warn.mockRestore();
+  });
+
+  it('maps keepAlive to an idle timeout bounded by the max duration', async () => {
+    const provider = notte({ apiKey: 'test' });
+    const lastBody = (body: Record<string, unknown>) => expect.objectContaining({ body });
+
+    await provider.session.create({ keepAlive: true });
+    expect(sdk.sessionStart).toHaveBeenLastCalledWith(lastBody({ idle_timeout_minutes: 15 }));
+
+    await provider.session.create({ keepAlive: true, timeout: 120 });
+    expect(sdk.sessionStart).toHaveBeenLastCalledWith(lastBody({ max_duration_minutes: 2, idle_timeout_minutes: 2 }));
+
+    await provider.session.create({ keepAlive: true, timeout: 3600 });
+    expect(sdk.sessionStart).toHaveBeenLastCalledWith(lastBody({ max_duration_minutes: 60, idle_timeout_minutes: 30 }));
+
+    await provider.session.create({ keepAlive: false });
+    expect(sdk.sessionStart).toHaveBeenLastCalledWith(lastBody({}));
+  });
+
+  it('sends calls to the regional host when region is set', async () => {
+    await notte({ apiKey: 'test', region: 'us-east' }).session.create();
+    expect(sdk.createClient).toHaveBeenLastCalledWith({ baseUrl: 'https://us-east.notte.cc', token: 'test' });
+
+    await notte({ apiKey: 'test', region: 'us-east', baseUrl: 'https://custom.example' }).session.create();
+    expect(sdk.createClient).toHaveBeenLastCalledWith({ baseUrl: 'https://custom.example', token: 'test' });
+
+    await notte({ apiKey: 'test' }).session.create();
+    expect(sdk.createClient).toHaveBeenLastCalledWith({ baseUrl: 'https://api.notte.cc', token: 'test' });
   });
 });

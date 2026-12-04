@@ -31,6 +31,20 @@ tags:
 
 E2B provider for ComputeSDK
 
+## Start with the router
+
+The fastest way to try E2B is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create e2b
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to E2B. You do not need a local E2B SDK. If you already have the CLI, run `compute new e2b` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own E2B key.
+
+To call E2B directly from your own code with your own credentials, use the adapter package below.
+
 ## Sizes and lifecycle
 
 `sizeClass` supports `sm`, `md`, `lg`, and `xl` through per-size team templates, not per-create CPU overrides. Run [Provider Setup](../../ADD-PROVIDER.md#provider-setup) for `e2b` first. The default names are `csdk-node22-1cpu-2gb`, `csdk-node22-2cpu-4gb`, `csdk-node22-4cpu-8gb`, and `csdk-node22-8cpu-16gb`; `sizeTemplates` config overrides tier names. Do not pass `templateId`, `snapshotId`, or `sandboxId` with `sizeClass`. Missing mapped templates fail at create time with setup guidance; see [Sandbox sizes](../reference/sizes.md).

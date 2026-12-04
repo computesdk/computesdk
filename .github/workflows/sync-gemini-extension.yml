@@ -1,0 +1,43 @@
+name: Sync Gemini extension
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/computesdk-router/skills/**'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-gemini-extension
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/checkout@v4
+        with:
+          repository: computesdk/gemini-extension
+          path: gemini-extension
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Copy skills
+        run: rsync -a --delete plugins/computesdk-router/skills/ gemini-extension/skills/
+
+      - name: Push changes
+        working-directory: gemini-extension
+        run: |
+          source_sha=$(git -C .. rev-parse --short HEAD)
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Skills already in sync."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A skills
+          git commit -m "Sync skills from computesdk/computesdk@${source_sha}"
+          git push

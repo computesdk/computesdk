@@ -28,6 +28,20 @@ layout:
 
 The default sandbox uses 2 vCPU, 4 GiB of memory, and 10 GiB of copy-on-write disk.
 
+## Start with the router
+
+The fastest way to try MIOSA is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create miosa
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to MIOSA. You do not need a local MIOSA SDK. If you already have the CLI, run `compute new miosa` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own MIOSA key.
+
+To call MIOSA directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Pause/resume and snapshots require a Firecracker source (`createOptions: { runtime: 'firecracker' }`). Both preserve memory and processes; snapshots keep the whole rootfs and leave the source running.
@@ -87,6 +101,30 @@ interface MiosaConfig {
 | `getUrl` | Yes | Creates a tenant-aware public preview URL for a port. |
 | `filesystem` | Yes | Native read, write, directory, list, existence, and remove operations. |
 | `snapshot` | Yes | Account-API Firecracker checkpoints: create, sandbox-scoped list, and delete with owner resolution. Regional sandboxes are not snapshot-capable. |
+
+### Standard sizes
+
+`sizeClass` picks one of MIOSA's named sandbox sizes and sends it as `size`. Each size fixes CPU, memory and disk together, so the disk is reported in `resolved.diskMiB`.
+
+| Size class | MIOSA `size` | Resolved shape |
+|---|---|---|
+| `xs` | `xs` | 1 vCPU / 2 GiB / 10 GiB disk (vCPU picks the size; extra RAM recorded) |
+| `sm` | `xs` | 1 vCPU / 2 GiB / 10 GiB disk |
+| `md` | `small` | 2 vCPU / 4 GiB / 10 GiB disk |
+| `lg` | `medium` | 4 vCPU / 8 GiB / 20 GiB disk |
+| `xl` | `large` | 8 vCPU / 16 GiB / 40 GiB disk |
+| `2xl` | `xl` | 16 vCPU / 32 GiB / 80 GiB disk |
+| `3xl` | — | Unsupported: the largest MIOSA size is `xl` (16 vCPU / 32 GiB) |
+
+```typescript
+const sandbox = await compute.sandbox.create({ sizeClass: 'lg' }); // size: "medium"
+```
+
+- `sizeClass` cannot be combined with `size`, `cpu_count`/`cpuCount`, `memory_mb`, any disk field, or the generic `vcpus`/`cpus`/`memory` hints; the call fails with a `conflict` error.
+- `sizeClass` with `snapshotId` is refused: a restore keeps the source sandbox's resources.
+- With a `templateId`, MIOSA's template catalog decides which sizes that template supports.
+- Sizes above `xs` are always created through the account API; the regional endpoint serves `xs` only.
+- Your plan caps the largest size you can select.
 
 ### Runtime Model
 
