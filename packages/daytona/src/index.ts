@@ -246,6 +246,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           if (entrypoint !== undefined && (!nativeImage || templateId || snapshot)) {
             throw new Error('entrypoint applies only to an image boot');
           }
+          if (entrypoint !== undefined && (!Array.isArray(entrypoint) || entrypoint.length === 0 || !entrypoint.every((a) => typeof a === 'string'))) {
+            throw new Error('entrypoint must be a non-empty array of strings');
+          }
           if (snapshot) {
             const rejected = Object.keys(createOptions).filter((k) => !SNAPSHOT_CREATE_KEYS.has(k));
             if (rejected.length > 0) {

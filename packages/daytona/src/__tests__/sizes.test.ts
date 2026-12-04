@@ -265,6 +265,11 @@ describe('daytona v2 create options', () => {
     expect(mocks.createFromBuild.mock.calls[0][1].entrypoint).toBeUndefined();
   });
 
+  it.each([['sleep infinity'], [[]], [['sleep', 1]]])('refuses a malformed entrypoint %j', async (entrypoint) => {
+    await expect(provider().instances.create({ image: 'docker:27-dind', entrypoint } as any)).rejects.toThrow(/entrypoint must be a non-empty array of strings/);
+    expect(mocks.createFromBuild).not.toHaveBeenCalled();
+  });
+
   it('refuses an entrypoint without an image boot', async () => {
     await expect(provider().instances.create({ entrypoint: ['sleep', 'infinity'] } as any)).rejects.toThrow(/entrypoint applies only to an image boot/);
     expect(mocks.create).not.toHaveBeenCalled();
