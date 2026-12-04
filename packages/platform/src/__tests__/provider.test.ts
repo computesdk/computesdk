@@ -453,6 +453,35 @@ describe('runCommand', () => {
     expect(starts).toBe(1);
   });
 
+  it('runs long work buffered once when the image cannot run tracked processes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { sbx, calls } = await makeSandbox((call) => {
+        if (call.url.endsWith('/processes')) {
+          return json({
+            error: "This sandbox image can't run tracked processes: musl libc cannot run the official static node build",
+            code: 'process_runtime_unavailable',
+          }, 501);
+        }
+        return json({ commandId: 'c', exitCode: 0, durationMs: 5, stdout: 'ok', stderr: '' });
+      });
+      await expect(sbx.runCommand('some work', { timeout: 1_800_000, cwd: '/work' }))
+        .resolves.toEqual({ stdout: 'ok', stderr: '', exitCode: 0, durationMs: 5 });
+      const work = calls.slice(1);
+      expect(work.map((call) => call.url.replace(/.*\/sandboxes\/[^/]+/, ''))).toEqual(['/processes', '/commands']);
+      expect(work[1].body).toMatchObject({ command: 'some work', timeoutMs: 790_000, cwd: '/work' });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('790s timeout'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not retry other process start failures', async () => {
+    const { sbx, calls } = await makeSandbox(() => json({ error: 'Process failed to start in the sandbox' }, 502));
+    await expect(sbx.runCommand('some work', { timeout: 900_000 })).rejects.toThrow('failed to start');
+    expect(calls.slice(1).map((call) => call.url.replace(/.*\/sandboxes\/[^/]+/, ''))).toEqual(['/processes']);
+  });
+
   it('kills a tracked job if its deadline passes without an exit', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
     try {

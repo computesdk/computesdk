@@ -120,6 +120,25 @@ const BOOTING_RETRY_WINDOW_MS = 60_000;
 const BUFFERED_COMMAND_LIMIT_MS = 790_000;
 const MAX_COMMAND_TIMEOUT_MS = 2_147_483_647;
 const BUFFERED_RESPONSE_TIMEOUT_MS = BUFFERED_COMMAND_LIMIT_MS + 30_000;
+const PROCESS_RUNTIME_UNAVAILABLE = 'process_runtime_unavailable';
+
+/**
+ * Runs a long command as a tracked process. On an image that can't run one
+ * (bare Alpine without Node.js), falls back to one buffered request capped at
+ * the route limit and warns.
+ */
+async function runLongCommand(
+  inst: PlatformInstance,
+  command: string,
+  options: RunCommandOptions & { timeout: number },
+): Promise<{ result: CommandResult } | { buffered: RunCommandOptions }> {
+  const result = await runTrackedCommand(inst, command, options);
+  if (result) return { result };
+  console.warn(
+    `computesdk: sandbox ${inst.id} can't run tracked processes; running the command with a ${BUFFERED_COMMAND_LIMIT_MS / 1000}s timeout`,
+  );
+  return { buffered: { ...options, timeout: BUFFERED_COMMAND_LIMIT_MS } };
+}
 const COMMAND_LENGTH_LIMIT_BYTES = 64 * 1024;
 const FILE_CONTENT_LIMIT_BYTES = 4 * 1024 * 1024;
 
@@ -386,13 +405,21 @@ async function runTrackedCommand(
   inst: PlatformInstance,
   command: string,
   options: RunCommandOptions & { timeout: number },
-): Promise<CommandResult> {
+): Promise<CommandResult | null> {
   const base = `${SANDBOXES}/${inst.id}/processes`;
   const body = commandBody(inst, command, options);
-  const { process: job } = await request(
-    () => inst.client.post<{ process: SandboxProcess }>(base, body),
-    false,
-  );
+  let job: SandboxProcess;
+  try {
+    ({ process: job } = await request(
+      () => inst.client.post<{ process: SandboxProcess }>(base, body),
+      false,
+    ));
+  } catch (error) {
+    // The image can't run the daemon, so nothing started; the caller runs
+    // the command buffered instead.
+    if (error instanceof PlatformApiError && error.code === PROCESS_RUNTIME_UNAVAILABLE) return null;
+    throw error;
+  }
   const processPath = `${base}/${encodeURIComponent(job.jobId)}`;
   // The daemon owns the deadline. Allow time to deliver the exit before
   // attempting cleanup ourselves (e.g. against an older platform).
@@ -592,7 +619,9 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           return { stdout: '', stderr: '', exitCode: 0, durationMs: 0 };
         }
         if (options?.timeout !== undefined && options.timeout > BUFFERED_COMMAND_LIMIT_MS) {
-          return runTrackedCommand(inst, command, { ...options, timeout: options.timeout });
+          const long = await runLongCommand(inst, command, { ...options, timeout: options.timeout });
+          if ('result' in long) return long.result;
+          options = long.buffered;
         }
         const res = await request(
           () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
@@ -605,7 +634,9 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
 
       streamCommand: async (inst: PlatformInstance, command: string, options: RunCommandOptions): Promise<CommandResult> => {
         if (options.timeout !== undefined && options.timeout > BUFFERED_COMMAND_LIMIT_MS) {
-          return runTrackedCommand(inst, command, { ...options, timeout: options.timeout });
+          const long = await runLongCommand(inst, command, { ...options, timeout: options.timeout });
+          if ('result' in long) return long.result;
+          options = long.buffered;
         }
         const body = await request(
           () => inst.client.postStream(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
