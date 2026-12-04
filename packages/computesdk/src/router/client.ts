@@ -237,6 +237,8 @@ export class PlatformClient {
     };
     if (opts?.responseTimeoutMs !== undefined && this.fetchImpl === globalThis.fetch &&
         typeof process !== 'undefined' && process.versions?.node) {
+      // Buffered commands follow a create, so Node's fetch has already set the
+      // global dispatcher; otherwise npm undici's getGlobalDispatcher installs one.
       const { getGlobalDispatcher } = await import('undici');
       const headersTimeout = opts.responseTimeoutMs;
       // Preserve any proxy or dispatcher installed by the application.

@@ -482,6 +482,16 @@ describe('runCommand', () => {
     expect(calls.slice(1).map((call) => call.url.replace(/.*\/sandboxes\/[^/]+/, ''))).toEqual(['/processes']);
   });
 
+  it('kills a tracked job when following it fails before the deadline', async () => {
+    const { sbx, calls } = await makeSandbox((call) => {
+      if (call.url.endsWith('/processes')) return json({ process: { jobId: 'job-1', status: 'running' } }, 201);
+      if (call.url.endsWith('/wait')) return json({ error: 'Not allowed' }, 403);
+      return json({});
+    });
+    await expect(sbx.runCommand('some work', { timeout: 900_000 })).rejects.toThrow('Not allowed');
+    expect(calls.at(-1)).toMatchObject({ url: expect.stringMatching(/\/processes\/job-1\/kill$/), body: { signal: 'SIGKILL' } });
+  });
+
   it('kills a tracked job if its deadline passes without an exit', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
     try {
@@ -515,6 +525,8 @@ describe('runCommand', () => {
     const call = calls[calls.length - 1];
     expect(call.url).toBe('https://platform.computesdk.com/api/v1/sandboxes/sb_1/processes');
     expect(call.body?.command).toBe('long-running');
+    await sbx.runCommand('long-running', { background: true, timeout: 0 });
+    expect(calls[calls.length - 1].body).not.toHaveProperty('timeoutMs');
   });
 });
 

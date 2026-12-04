@@ -451,12 +451,20 @@ async function runTrackedCommand(
       }
     }
   } catch (error) {
-    if (Date.now() < deadline) throw error;
+    if (Date.now() < deadline) {
+      // The caller can't follow the job after this, so don't leave it running.
+      await killJob(inst, processPath);
+      throw error;
+    }
   }
+  await killJob(inst, processPath);
+  throw new PlatformClientError('command_timeout', `Command timed out (job ${job.jobId})`);
+}
+
+async function killJob(inst: PlatformInstance, processPath: string): Promise<void> {
   await inst.client.post(`${processPath}/kill`, { signal: 'SIGKILL' }, {
     signal: AbortSignal.timeout(10_000),
   }).catch(() => undefined);
-  throw new PlatformClientError('command_timeout', `Command timed out (job ${job.jobId})`);
 }
 
 export const platform = defineProvider<PlatformInstance, PlatformConfig>({
@@ -613,7 +621,8 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         if (options?.background) {
           await request(
             () =>
-              inst.client.post(`${SANDBOXES}/${inst.id}/processes`, commandBody(inst, command, options)),
+              // Background work has never taken a timeout; it runs until it exits.
+              inst.client.post(`${SANDBOXES}/${inst.id}/processes`, commandBody(inst, command, { ...options, timeout: undefined })),
             false,
           );
           return { stdout: '', stderr: '', exitCode: 0, durationMs: 0 };
