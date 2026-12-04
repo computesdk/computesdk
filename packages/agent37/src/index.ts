@@ -108,7 +108,9 @@ async function publicPort(sandbox: Agent37Sandbox, port: number, label?: string)
     return await request<{ url: string }>(sandbox, 'POST', path, { port, ...(label !== undefined ? { label } : {}) });
   } catch (error) {
     if (!(error instanceof Error && error.message.startsWith('Agent37 API error (409)') && error.message.includes('public_port_exists'))) throw error;
-    const { data } = await request<PublicPortEntry[] | { data?: PublicPortEntry[]; public_ports?: PublicPortEntry[] }>(sandbox, 'GET', path);
+    const { data } = await request<PublicPortEntry[] | { data?: PublicPortEntry[]; public_ports?: PublicPortEntry[] }>(sandbox, 'GET', path).catch(() => {
+      throw error;
+    });
     const entries = Array.isArray(data) ? data : (data?.data ?? data?.public_ports ?? []);
     const existing = entries.find((entry) => entry.port === port);
     if (!existing) throw error;

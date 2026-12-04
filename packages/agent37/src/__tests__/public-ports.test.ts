@@ -39,6 +39,14 @@ describe('Agent37 public ports (mock-only)', () => {
     await expect(sandbox.getUrl({ port: 4100, public: true } as never)).rejects.toThrow('public_port_exists');
   });
 
+  it('keeps the 409 when listing the ports fails', async () => {
+    const { sandbox } = await boxWith({
+      'POST /v1/instances/box/public-ports': reply(409, { error: { code: 'public_port_exists' } }),
+      'GET /v1/instances/box/public-ports': reply(500, { error: { code: 'internal' } }),
+    });
+    await expect(sandbox.getUrl({ port: 4100, public: true } as never)).rejects.toThrow('public_port_exists');
+  });
+
   it('does not list on other errors', async () => {
     const { fetch, sandbox } = await boxWith({ 'POST /v1/instances/box/public-ports': reply(400, { error: { code: 'port_forbidden' } }) });
     await expect(sandbox.getUrl({ port: 22022, public: true } as never)).rejects.toThrow('(400)');
