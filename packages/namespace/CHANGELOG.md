@@ -1,5 +1,13 @@
 # @computesdk/namespace
 
+## 1.6.55
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.6.54
 
 ### Patch Changes

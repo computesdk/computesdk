@@ -1,5 +1,11 @@
 # @computesdk/example-cloudflare-bridge
 
+## 0.0.36
+
+### Patch Changes
+
+- @computesdk/cloudflare@2.1.26
+
 ## 0.0.35
 
 ### Patch Changes

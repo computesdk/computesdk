@@ -1,5 +1,13 @@
 # @computesdk/browserless
 
+## 0.1.17
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.1.16
 
 ### Patch Changes

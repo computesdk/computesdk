@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/cloudflare",
-  "version": "2.1.25",
+  "version": "2.1.26",
   "description": "Cloudflare sandbox adapter for ComputeSDK. Run code in Cloudflare Containers through Workers and Durable Objects.",
   "author": "Garrison",
   "license": "MIT",
