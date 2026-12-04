@@ -141,12 +141,12 @@ describe('commands', () => {
     expect(result.stdout).toBe('ac');
   });
 
-  it('runs 16 at once for an account and starts the next as one ends, so Heaven refuses none', async () => {
-    const fake = fakeHeaven({ execMs: 30, commandsAtOnce: 16 });
+  it('runs 512 at once for an account and starts the next as one ends, so Heaven refuses none', async () => {
+    const fake = fakeHeaven({ execMs: 30, commandsAtOnce: 512 });
     const computer = await provider().instances.create();
-    const results = await Promise.all(Array.from({ length: 60 }, () => computer.runCommand('anything')));
+    const results = await Promise.all(Array.from({ length: 600 }, () => computer.runCommand('anything')));
     expect(results.every(result => result.exitCode === 0)).toBe(true);
-    expect(fake.counts.mostCommandsAtOnce).toBe(16);
+    expect(fake.counts.mostCommandsAtOnce).toBe(512);
     expect(fake.counts.execRefused).toBe(0);
   });
 
