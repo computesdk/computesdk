@@ -29,6 +29,7 @@ or [CLI quickstart](../getting-started/quick-start.md).
 | Start a server and share its URL | [Application previews](../guides/previews.md) |
 | Reconnect, manage lifetime and clean up | [Sandbox lifecycle](../guides/lifecycle.md) |
 | Choose a provider or fallback order | [Routing](../guides/routing.md) |
+| Run an AI agent or generated app end to end | [Agent guides](../guides/agents/README.md) |
 
 ## Choose your compute
 
