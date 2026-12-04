@@ -1,5 +1,13 @@
 # @computesdk/docker
 
+## 1.2.81
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.2.80
 
 ### Patch Changes

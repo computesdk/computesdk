@@ -1,5 +1,13 @@
 # @computesdk/quilt
 
+## 1.0.33
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.0.32
 
 ### Patch Changes

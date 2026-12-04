@@ -1,5 +1,12 @@
 # daemond
 
+## 0.1.11
+
+### Patch Changes
+
+- 1de7f3a: Gzip the launcher runtime embedded in `daemonSeedScriptCommand` and inflate it with `node:zlib` on the box, so the base64 seed command fits under Modal's 64 KiB exec cap and E2B's 128 KiB single-argument cap.
+- d7ebe84: Keep the delayed group `SIGKILL` for a timed-out job after its wrapper shell exits, so a descendant that ignores `SIGTERM` can't outlive the job's deadline.
+
 ## 0.1.10
 
 ### Patch Changes

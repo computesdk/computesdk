@@ -1,5 +1,13 @@
 # @computesdk/brezel
 
+## 0.1.29
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.1.28
 
 ### Patch Changes

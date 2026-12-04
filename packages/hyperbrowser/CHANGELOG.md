@@ -1,5 +1,13 @@
 # @computesdk/hyperbrowser
 
+## 0.2.38
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.2.37
 
 ### Patch Changes

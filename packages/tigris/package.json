@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/tigris",
-  "version": "1.1.41",
+  "version": "1.1.42",
   "description": "Tigris adapter for ComputeSDK. Work with S3-compatible object storage.",
   "author": "Garrison",
   "license": "MIT",
