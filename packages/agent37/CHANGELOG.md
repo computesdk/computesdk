@@ -1,5 +1,11 @@
 # @computesdk/agent37
 
+## 0.1.20
+
+### Patch Changes
+
+- 4ce656c: `getUrl({ public: true })` returns a port's existing public URL instead of failing with 409 `public_port_exists` when the port already has one.
+
 ## 0.1.19
 
 ### Patch Changes
