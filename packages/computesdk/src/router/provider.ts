@@ -99,6 +99,12 @@ export interface PlatformCreateOptions extends CreateInstanceOptions, PlatformRo
   label?: string;
   /** Makes the create safe to replay across process restarts. */
   idempotencyKey?: string;
+  /**
+   * Ports to expose at create, up to 3. Modal, Vercel and Buddy only open
+   * ports when a sandbox is created, so `getUrl({ port })` for any other port
+   * fails there. Providers that open ports on demand ignore it.
+   */
+  ports?: number[];
 }
 
 /** What the SDK's instance handle carries through to every method call. */
@@ -226,7 +232,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
-  'strategy', 'byok', 'only', 'ignore',
+  'strategy', 'byok', 'only', 'ignore', 'ports',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -335,6 +341,8 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   /** Provider instance type, forwarded verbatim (Agent37 `default`/`performance`/`vm`). */
   if (opts.type !== undefined) body.type = opts.type;
   if (opts.snapshotId !== undefined) body.snapshotId = opts.snapshotId;
+  // The platform validates the list (1-3 ports, each 1-65535).
+  if (opts.ports !== undefined) body.ports = opts.ports;
   const label = opts.label ?? opts.name;
   if (label !== undefined) body.label = label;
   if (opts.secrets !== undefined) body.secrets = opts.secrets;

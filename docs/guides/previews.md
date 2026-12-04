@@ -26,7 +26,8 @@ This example serves a small HTML page with Python:
 ```typescript
 import { compute } from 'computesdk';
 
-const sandbox = await compute.instances.create();
+// Some providers (Modal, Vercel, Buddy) only open ports declared at create.
+const sandbox = await compute.instances.create({ ports: [3000] });
 try {
   await sandbox.filesystem.mkdir('/tmp/preview');
   await sandbox.filesystem.writeFile('/tmp/preview/index.html', '<h1>Hello from ComputeSDK</h1>');
