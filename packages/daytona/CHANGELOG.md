@@ -1,5 +1,11 @@
 # @computesdk/daytona
 
+## 1.7.68
+
+### Patch Changes
+
+- 15031d3: Refuse an `entrypoint` create option that is not a non-empty array of strings, instead of spreading a string into single characters or setting an empty entrypoint.
+
 ## 1.7.67
 
 ### Patch Changes
