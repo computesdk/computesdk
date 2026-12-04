@@ -30,7 +30,12 @@ vi.mock('@daytona/sdk', () => ({
 }));
 
 vi.mock('@daytona/sdk/v2', () => ({
-  ImageBuilder: { fromRegistry: (ref: string) => ({ registryRef: ref }) },
+  ImageBuilder: {
+    fromRegistry: (ref: string) => new (class {
+      registryRef = ref;
+      entrypoint(...args: string[]) { return { registryRef: ref, entrypoint: args }; }
+    })(),
+  },
   NotFoundError: class extends Error {},
   ...errors,
   Sandbox: class {},
@@ -252,6 +257,17 @@ describe('daytona v2 create options', () => {
   it('refuses create-only options on a snapshot restore', async () => {
     await expect(provider().instances.create({ snapshotId: 'snap-1', envs: { A: '1' } } as any)).rejects.toThrow(/does not accept: env/);
     expect(mocks.createFromSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('replaces the image entrypoint on an image boot', async () => {
+    await provider().instances.create({ image: 'docker:27-dind', entrypoint: ['sleep', 'infinity'] } as any);
+    expect(mocks.createFromBuild.mock.calls[0][0]).toEqual({ registryRef: 'docker:27-dind', entrypoint: ['sleep', 'infinity'] });
+    expect(mocks.createFromBuild.mock.calls[0][1].entrypoint).toBeUndefined();
+  });
+
+  it('refuses an entrypoint without an image boot', async () => {
+    await expect(provider().instances.create({ entrypoint: ['sleep', 'infinity'] } as any)).rejects.toThrow(/entrypoint applies only to an image boot/);
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it('reports organization limits with their counts', async () => {
