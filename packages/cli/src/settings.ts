@@ -372,13 +372,13 @@ export function parseWeights(value: string): Record<string, number> | null {
     const text = eq === -1 ? '' : part.slice(eq + 1).trim().replace(/%$/, '');
     const percent = Number(text);
     if (entry === '' || !/^\d+$/.test(text) || percent > 100) {
-      throw new Error(`Invalid --weights "${part}" — expected <provider[:region]>=<whole percent 0..100>, e.g. daytona=70,e2b=30.`);
+      throw new ActionsCliError('invalid_argument', `Invalid --weights "${part}" — expected <provider[:region]>=<whole percent 0..100>, e.g. daytona=70,e2b=30.`);
     }
     weights[entry] = percent;
   }
-  if (Object.keys(weights).length === 0) throw new Error('--weights names no providers — e.g. daytona=70,e2b=30, or none.');
+  if (Object.keys(weights).length === 0) throw new ActionsCliError('invalid_argument', '--weights names no providers — e.g. daytona=70,e2b=30, or none.');
   const total = Object.values(weights).reduce((sum, n) => sum + n, 0);
-  if (total !== 100) throw new Error(`--weights adds up to ${total}%; it must add up to 100.`);
+  if (total !== 100) throw new ActionsCliError('invalid_argument', `--weights adds up to ${total}%; it must add up to 100.`);
   return weights;
 }
 
@@ -388,7 +388,7 @@ export function parseByokProvider(entry: string): { provider: string; mode: Prov
   const provider = eq === -1 ? '' : entry.slice(0, eq).trim();
   const mode = eq === -1 ? '' : entry.slice(eq + 1).trim();
   if (provider === '' || !(PROVIDER_BYOK_MODES as readonly string[]).includes(mode)) {
-    throw new Error(`Invalid --byok-provider "${entry}" — expected <provider>=${PROVIDER_BYOK_MODES.join('|')}, e.g. e2b=fallback.`);
+    throw new ActionsCliError('invalid_argument', `Invalid --byok-provider "${entry}" — expected <provider>=${PROVIDER_BYOK_MODES.join('|')}, e.g. e2b=fallback.`);
   }
   return { provider, mode: mode as ProviderByokMode };
 }
