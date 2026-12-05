@@ -1,5 +1,12 @@
 # @computesdk/upstash
 
+## 0.3.45
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 0.3.44
 
 ### Patch Changes

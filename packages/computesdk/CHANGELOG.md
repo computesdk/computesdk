@@ -1,5 +1,12 @@
 # computesdk
 
+## 4.1.31
+
+### Patch Changes
+
+- Updated dependencies [11dc99b]
+  - daemond@0.1.12
+
 ## 4.1.30
 
 ### Patch Changes

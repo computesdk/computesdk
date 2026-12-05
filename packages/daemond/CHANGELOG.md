@@ -1,5 +1,11 @@
 # daemond
 
+## 0.1.12
+
+### Patch Changes
+
+- 11dc99b: Keep the seed daemon running when a socket client disconnects while the daemon is writing to it. The unhandled socket error used to kill the daemon.
+
 ## 0.1.11
 
 ### Patch Changes
