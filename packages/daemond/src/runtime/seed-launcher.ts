@@ -614,6 +614,8 @@ async function main(): Promise<void> {
 
   const server = net.createServer((conn) => {
     let buffer = "";
+    // A client that disconnects mid-write (EPIPE) must not crash the daemon.
+    conn.on("error", () => {});
     conn.on("data", (chunk: Buffer | string) => {
       buffer += String(chunk);
       let idx = -1;
