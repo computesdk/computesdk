@@ -2,7 +2,7 @@ import { failIfIntegrationRequired } from '@computesdk/test-utils';
 import type { ProviderInstance } from '@computesdk/provider';
 import { afterAll, describe, expect, it } from 'vitest';
 import { getPethostPortLink } from '../index';
-import type { PethostSandbox } from '../index';
+import type { PethostRunCommandOptions, PethostSandbox } from '../index';
 import { live, testName, testProvider } from './provider';
 
 const provider = testProvider();
@@ -113,6 +113,36 @@ describe('pethost lifecycle', () => {
     await created.resume!();
     expect(created.getInstance().record.state).toBe('RUNNING');
     expect((await created.runCommand(`kill -0 ${pid}`)).exitCode).toBe(0);
+  }, 120_000);
+
+  it.skipIf(!live)("runs commands as the config's user or a command's own, with files working beside them", async () => {
+    const asRoot: PethostRunCommandOptions = { user: 'root' };
+    const asUser: PethostRunCommandOptions = { user: 'user' };
+    const plain = await sandbox();
+    expect((await plain.runCommand('id -un')).stdout).toBe('user\n');
+    expect((await plain.runCommand('id -un', asRoot)).stdout).toBe('root\n');
+
+    const rooted = await testProvider({ user: 'root' }).instances.create();
+    made.push(rooted);
+    expect((await rooted.runCommand('id -un')).stdout).toBe('root\n');
+    expect((await rooted.runCommand('id -un', asUser)).stdout).toBe('user\n');
+    await rooted.runCommand('mkdir -p /srv/made-by-root');
+    await rooted.filesystem.writeFile('/srv/made-by-root/note.txt', 'written beside root');
+    expect((await rooted.runCommand('cat /srv/made-by-root/note.txt')).stdout).toBe('written beside root');
+  }, 90_000);
+
+  it.skipIf(!live)('deletes a sandbox at the end of its deleteAfterSeconds, however busy it is', async () => {
+    const created = await sandbox({ deleteAfterSeconds: 20 });
+    expect((await created.getInfo()).metadata?.lifecycle).toMatchObject({ deleteAfterSeconds: 20 });
+    const deadline = Date.now() + 90_000;
+    // A command every few seconds keeps it busy: only its lifetime ends it.
+    while (Date.now() < deadline) {
+      const current = await provider.instances.getById(created.instanceId).catch(() => created);
+      if (!current) break;
+      await created.runCommand('true').catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 3_000));
+    }
+    expect(await provider.instances.getById(created.instanceId)).toBeNull();
   }, 120_000);
 
   it.skipIf(!live)('saves a snapshot that a new sandbox starts from', async () => {

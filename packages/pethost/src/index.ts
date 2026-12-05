@@ -7,7 +7,7 @@ import type {
 } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import type { CreateSandboxRequest, LabelInput, Link, Sandbox, SandboxSettingsInput, Size } from 'pethost/sandboxes';
-import { client, isCode, seconds, sleep } from './client';
+import { client, isCode, seconds, sleep, wholeSeconds } from './client';
 import type { PethostConfig, PethostSandbox } from './client';
 import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
@@ -26,8 +26,9 @@ const SIZES: Partial<Record<string, { size: Size; vcpus: number; memoryMiB: numb
 const UNSUPPORTED_OPTIONS = ['cpu', 'cpuLimit', 'cpus', 'vcpus', 'memory', 'memoryMiB', 'memMiB', 'memoryMb', 'diskMiB', 'diskMb',
   'resources', 'launch_parameters', 'deploymentPlan', 'vmTier', 'gpu', 'region'];
 
-function wrap(api: PethostSandbox['client'], record: Sandbox) {
-  return { instance: { client: api, sandboxId: record.sandboxId, record }, instanceId: record.sandboxId };
+function wrap(config: PethostConfig, api: PethostSandbox['client'], record: Sandbox) {
+  const instance: PethostSandbox = { client: api, sandboxId: record.sandboxId, record, user: config.user };
+  return { instance, instanceId: record.sandboxId };
 }
 
 function labels(options?: CreateInstanceOptions): LabelInput[] | undefined {
@@ -43,16 +44,36 @@ function environment(native: SandboxSettingsInput, env: Record<string, string>):
   return { variables: [...variables, ...Object.entries(env).map(([name, value]) => ({ name, value }))] };
 }
 
+/** The native lifecycle with the idle timeout and the lifetime over it; undefined when neither is set. */
+function lifecycle(native: SandboxSettingsInput, idle?: number, lifetime?: number): SandboxSettingsInput['lifecycle'] {
+  if (idle === undefined && lifetime === undefined) return undefined;
+  return {
+    ...native.lifecycle,
+    ...(idle === undefined ? {} : { deleteAfterIdleSeconds: idle }),
+    ...(lifetime === undefined ? {} : { deleteAfterSeconds: lifetime }),
+  };
+}
+
 /** Settings for a create: the config's, then the call's; a group sent replaces the template's. */
 function settings(config: PethostConfig, options?: CreateInstanceOptions): SandboxSettingsInput {
-  const native = { ...config.settings, ...(options?.settings as SandboxSettingsInput | undefined) };
-  const size = (options?.size as Size | undefined) ?? config.size ?? native.size;
-  const idle = seconds(options?.timeout ?? config.timeout, 'timeout');
+  const call = options?.settings as SandboxSettingsInput | undefined;
+  const native = { ...config.settings, ...call };
+  const size = (options?.size as Size | undefined) ?? call?.size ?? config.size ?? config.settings?.size;
+  const idle = seconds(
+    options?.timeout ?? (call?.lifecycle?.deleteAfterIdleSeconds === undefined ? config.timeout : undefined),
+    'timeout',
+  );
+  const lifetime = wholeSeconds(
+    (options?.deleteAfterSeconds as number | undefined)
+      ?? (call?.lifecycle?.deleteAfterSeconds === undefined ? config.deleteAfterSeconds : undefined),
+    'deleteAfterSeconds',
+  );
+  const timers = lifecycle(native, idle, lifetime);
   const env = (options?.envs ?? options?.env) as Record<string, string> | undefined;
   return {
     ...native,
     ...(size === undefined ? {} : { size }),
-    ...(idle === undefined ? {} : { lifecycle: { ...native.lifecycle, deleteAfterIdleSeconds: idle } }),
+    ...(timers === undefined ? {} : { lifecycle: timers }),
     ...(env === undefined ? {} : { environment: environment(native, env) }),
   };
 }
@@ -151,13 +172,13 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
         const request = await createRequest(config, options);
         const api = client(config);
         // The factory destroys a sandbox whose create answers after an abort.
-        return wrap(api, await api.createSandbox(request));
+        return wrap(config, api, await api.createSandbox(request));
       },
       getById: async (config, sandboxId) => {
         const api = client(config);
         try {
           const record = await api.getSandbox({ sandboxId });
-          return record.state === 'DELETED' ? null : wrap(api, record);
+          return record.state === 'DELETED' ? null : wrap(config, api, record);
         } catch (error) {
           if (isCode(error, 'NOT_FOUND', 'INVALID_ARGUMENT')) return null;
           throw error;
@@ -169,7 +190,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
         let pageToken: string | undefined;
         do {
           const page = await api.listSandboxes({ pageSize: 500, pageToken });
-          found.push(...page.sandboxes.map(record => wrap(api, record)));
+          found.push(...page.sandboxes.map(record => wrap(config, api, record)));
           pageToken = page.nextPageToken || undefined;
         } while (pageToken);
         return found;
@@ -213,7 +234,8 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       },
       resume,
       pauseCapabilities: { memory: true },
-      // No cap on a sandbox's life: it is deleted when asked, or by its idle timer (timeout).
+      // No cap on a sandbox's life unless create asks for one: it is deleted when asked, by its idle
+      // timer (timeout), or at the end of its deleteAfterSeconds.
       lifetime: {},
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: sandbox => sandbox,
@@ -228,6 +250,7 @@ export function pethost(config: PethostConfig = {}): PethostProvider {
   return { ...provider, snapshot: provider.snapshot!, template: provider.template! } as PethostProvider;
 }
 
-export type { PethostConfig, PethostSandbox } from './client';
+export type { PethostConfig, PethostSandbox, PethostUser } from './client';
+export type { PethostRunCommandOptions } from './commands';
 export type { PethostCreateTemplateOptions, PethostSnapshot, PethostTemplate } from './templates';
 export type { Size as PethostSize, SandboxSettingsInput as PethostSettings } from 'pethost/sandboxes';
