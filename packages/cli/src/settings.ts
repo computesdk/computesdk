@@ -4,9 +4,9 @@
  * (`--routing auto|cheapest|custom|<providers>`) orders providers; a custom
  * order can carry a traffic split (`--weights`) and a fallback strategy for
  * every other provider after it (`--fallback-strategy none|auto|cheapest`). BYOK routing is org-wide (the same
- * on both lanes): `--byok-only` drops ComputeSDK's house accounts, and
+ * on both lanes): `--byok-only` drops ComputeSDK's managed accounts, and
  * `--byok-provider <provider>=first|fallback|only` says whether a provider's
- * key goes before its house account, after it, or alone. Sizes and pools stay
+ * key goes before its managed account, after it, or alone. Sizes and pools stay
  * on `GET/PATCH /api/v1/{lane}/settings`. Keys themselves are `compute byok`.
  *
  * `--cap`/`--general-cap` prices use the same parser as `--max-price` — a
@@ -196,7 +196,7 @@ const BYOK_MODE_HELP: Record<ByokMode, string> = {
   only: 'your keys only, never managed accounts',
 };
 
-/** A provider's key vs ComputeSDK's house account for it: key first, house first, or key alone. */
+/** A provider's key vs ComputeSDK's managed account for it: key first, managed first, or key alone. */
 export const PROVIDER_BYOK_MODES = ['first', 'fallback', 'only'] as const;
 export type ProviderByokMode = (typeof PROVIDER_BYOK_MODES)[number];
 
@@ -242,8 +242,8 @@ export interface LaneRouting {
 }
 
 const PROVIDER_MODE_HELP: Record<ProviderByokMode, string> = {
-  first: 'key → house',
-  fallback: 'house → key',
+  first: 'key → managed',
+  fallback: 'managed → key',
   only: 'key only',
 };
 
@@ -294,13 +294,13 @@ function printProviderRouting(r: LaneRouting, providers: Record<string, Provider
     const unused = strategy === 'custom' ? '' : pc.dim('  (saved, not in use)');
     console.log(`${label('Custom')}${safeTerm(list)}${tail}${unused}`);
   }
-  console.log(`${label('BYOK only')}${r.byok.only === true ? 'on  ' + pc.dim("(ComputeSDK's house accounts aren't used)") : 'off'}`);
+  console.log(`${label('BYOK only')}${r.byok.only === true ? 'on  ' + pc.dim("(ComputeSDK's managed accounts aren't used)") : 'off'}`);
   const keyed = Object.entries(providers);
   console.log(
     `${label('BYOK')}${
       keyed.length > 0
         ? keyed.map(([provider, mode]) => `${safeTerm(provider)} ${safeTerm(String(mode))}${PROVIDER_MODE_HELP[mode] ? ' ' + pc.dim(`(${PROVIDER_MODE_HELP[mode]})`) : ''}`).join(', ')
-        : pc.dim('every keyed provider is first (key → house)')
+        : pc.dim('every keyed provider is first (key → managed)')
     }`,
   );
 }
@@ -466,11 +466,11 @@ export function registerSettingsCommands(
         '--fallback-strategy <none|auto|cheapest>',
         'after the custom order: none stops there; auto or cheapest tries every other provider in that order',
       )
-      .option('--byok-only', "org-wide: never use ComputeSDK's house accounts")
-      .option('--no-byok-only', "org-wide: use ComputeSDK's house accounts alongside your keys")
+      .option('--byok-only', "org-wide: never use ComputeSDK's managed accounts")
+      .option('--no-byok-only', "org-wide: use ComputeSDK's managed accounts alongside your keys")
       .option(
         '--byok-provider <provider=mode>',
-        `org-wide: a provider's key vs its house account: first (key, then house) | fallback (house, then key) | only (key alone) (repeatable)`,
+        `org-wide: a provider's key vs its managed account: first (key, then managed) | fallback (managed, then key) | only (key alone) (repeatable)`,
         (v, a: string[]) => a.concat(v),
         [] as string[],
       )

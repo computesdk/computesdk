@@ -576,8 +576,8 @@ describe('per-provider BYOK routing', () => {
     expect(out).toContain('daytona 70% → e2b:us-east 30%');
     expect(out).toContain('then the rest in auto order');
     expect(out).toMatch(/BYOK only\s+off/);
-    expect(out).toContain('e2b first (key → house)');
-    expect(out).toContain('daytona fallback (house → key)');
+    expect(out).toContain('e2b first (key → managed)');
+    expect(out).toContain('daytona fallback (managed → key)');
     expect(out).not.toContain('BYOK order');
   });
 

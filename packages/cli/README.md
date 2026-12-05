@@ -432,7 +432,7 @@ Routing (`GET/PATCH /api/v1/sandboxes/routing`; the same flags on `compute actio
 ```bash
 compute instances settings set --routing daytona,e2b:us-east --weights daytona=70,e2b:us-east=30 --fallback-strategy auto
 compute instances settings set --routing cheapest              # the custom order and split stay saved
-compute instances settings set --byok-only                     # org-wide: never use house accounts
+compute instances settings set --byok-only                     # org-wide: never use managed accounts
 compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
 ```
 
@@ -442,7 +442,7 @@ custom order's traffic split by provider (whole percents adding up to 100;
 `none` clears it); `--fallback-strategy none|auto|cheapest` says what runs
 after the custom order: nothing, or every other provider in that order. BYOK routing is org-wide: `--byok-only` /
 `--no-byok-only`, and `--byok-provider <provider>=first|fallback|only` (key
-then house, house then key, or key alone). `--byok <mode>` is deprecated: it
+then managed, managed then key, or key alone). `--byok <mode>` is deprecated: it
 sets every keyed provider at once.
 
 `costs` calls `GET /api/v1/sandboxes/costs` (`?customerOnly=true` with
