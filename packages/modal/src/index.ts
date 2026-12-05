@@ -26,6 +26,15 @@ function resolveSandboxRuntime(options: Pick<SandboxCreateParams, 'runtime' | 'g
   return options.runtime ?? (options.gpu ? 'gvisor' : 'vm');
 }
 
+/**
+ * Modal rejects a `timeoutMs` that isn't a whole number of seconds, on create
+ * and on exec. Round up so a caller's millisecond deadline (a job's remaining
+ * budget, say) still runs instead of failing before it starts.
+ */
+function wholeSeconds(ms: number | undefined): number | undefined {
+  return ms === undefined ? undefined : Math.ceil(ms / 1000) * 1000;
+}
+
 function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePort?: number | false): number[] {
   const daemonPort = daemonSsePort === false ? undefined : (daemonSsePort ?? DEFAULT_DAEMON_SSE_PORT);
   const merged = [...(primary ?? fallback ?? [])];
@@ -256,7 +265,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           if (ports && ports.length > 0) sandboxOptions.encryptedPorts = ports;
 
           const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxOptions.timeoutMs = timeout;
+          if (timeout) sandboxOptions.timeoutMs = wholeSeconds(timeout);
 
           if (envs && Object.keys(envs).length > 0) sandboxOptions.env = envs;
           if (name) sandboxOptions.name = name;
@@ -327,7 +336,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             fullCommand = `${exports} ${fullCommand}`;
           }
 
-          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: options?.timeout });
+          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout) });
           // Drain both pipes while the command runs, and wait for their EOFs
           // as well as process exit so trailing output is included.
           const [stdout, stderr, exitCode] = await Promise.all([
