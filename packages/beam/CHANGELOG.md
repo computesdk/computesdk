@@ -1,5 +1,13 @@
 # @computesdk/beam
 
+## 0.3.40
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
 ## 0.3.39
 
 ### Patch Changes
