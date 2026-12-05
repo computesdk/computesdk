@@ -9,6 +9,7 @@
  * Auth: MIOSA API keys (`msk_*`) via `Authorization: Bearer <key>`.
  */
 
+import { createHash } from "node:crypto";
 import {
   defineProvider,
   escapeShellArg,
@@ -139,8 +140,7 @@ function runtimeProfile(
     return parseStrictRuntimeProfile(explicitOptionProfile);
   }
   if (typeof opts?.runtime === "string") {
-    const mapped = RUNTIME_PROFILE[opts.runtime.trim().toLowerCase()];
-    if (mapped !== undefined) return mapped;
+    return RUNTIME_PROFILE[opts.runtime.trim().toLowerCase()];
   }
   if (config.runtimeProfile !== undefined) {
     return parseStrictRuntimeProfile(config.runtimeProfile);
@@ -215,6 +215,17 @@ function snapshotIndexKey(auth: { apiKey: string }, snapshotId: string): string 
  */
 const sandboxTransport = new Map<string, "regional" | "account">();
 
+/**
+ * Per-sandbox regional runner origin (e.g. `https://3.run-us.miosa.ai`),
+ * learned from create responses and 421 misdirects so streaming file uploads
+ * and downloads address the owning runner host directly.
+ */
+const sandboxRunnerUrl = new Map<string, string>();
+
+const STREAMING_THRESHOLD_BYTES = 1024 * 1024;
+const RUNNER_STREAMED_PATHS_LIMIT = 512;
+const RUNNER_FS_MAX_MISDIRECT_FOLLOWS = 2;
+
 /** Upper bound on sandboxes examined by the delete() fallback scan. */
 const SNAPSHOT_SCAN_LIMIT = 25;
 
@@ -284,6 +295,18 @@ export interface MiosaSandbox {
    */
   runner?: RunnerRouting;
   /**
+   * Direct origin of the regional runner host owning this sandbox
+   * (e.g. `https://3.run-us.miosa.ai`), populated from create or a 421
+   * misdirect response for streaming `/fs/upload` and `/fs/download` calls.
+   */
+  runnerUrl?: string;
+  /**
+   * Paths written to this regional sandbox via streaming `/fs/upload` (>1 MiB),
+   * so subsequent `readFile` calls stream `/fs/download` on the first request
+   * instead of hitting the 4 MiB JSON envelope ceiling first.
+   */
+  streamedPaths?: Set<string>;
+  /**
    * Set while the sandbox is created lazily (see `MiosaConfig.lazyCreate`).
    * Until the create has run, `record` is a placeholder; the create fills in
    * `record`, `runner` and the credentials' routing in place, so every
@@ -303,6 +326,8 @@ export interface CreatedSandbox {
   readonly record: MiosaSandboxRecord;
   /** True when the account API, not the regional endpoint, holds the sandbox. */
   readonly servedByAccountApi: boolean;
+  /** Owning regional runner origin when served by a regional endpoint. */
+  readonly runnerUrl?: string;
   /** The first command's outcome, when the create ran it. */
   readonly run?: RunOutcome;
 }
@@ -327,6 +352,7 @@ const DEFAULT_TIMEOUT_MS = 300_000;
 export interface MiosaHttpResponse {
   readonly ok: boolean;
   readonly status: number;
+  readonly location?: string;
   text(): Promise<string>;
 }
 
@@ -891,6 +917,7 @@ export async function nodeHttp2Request(
     const reserved = session;
     return await new Promise<MiosaHttpResponse>((resolve, reject) => {
       let status = 0;
+      let location: string | undefined;
       const chunks: Buffer[] = [];
       const request = reserved.request({
         ":method": method,
@@ -903,6 +930,12 @@ export async function nodeHttp2Request(
 
       request.on("response", (responseHeaders) => {
         status = Number(responseHeaders[":status"] ?? 0);
+        const rawLocation = responseHeaders["location"];
+        if (typeof rawLocation === "string" && rawLocation !== "") {
+          location = rawLocation;
+        } else if (Array.isArray(rawLocation) && rawLocation[0]) {
+          location = rawLocation[0];
+        }
       });
       request.on("data", (chunk: Buffer | Uint8Array) => {
         chunks.push(Buffer.from(chunk));
@@ -913,6 +946,7 @@ export async function nodeHttp2Request(
         resolve({
           ok: status >= 200 && status < 300,
           status,
+          ...(location !== undefined ? { location } : {}),
           text: async () => responseBody,
         });
       });
@@ -1498,7 +1532,215 @@ async function waitForAccountAttach(
   });
 }
 
-/** Runs one account-API fs op, waiting out a young sandbox's boot on a 404. */
+/**
+ * Normalizes a regional runner URL to its bare `scheme://host[:port]` origin,
+ * rejecting non-HTTP(S) or unparseable values.
+ */
+function normalizeRunnerOrigin(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function isAllowedRunnerRedirectOrigin(
+  candidateOrigin: string,
+  currentOrigin: string,
+  baseDomain: string,
+): boolean {
+  try {
+    const candidate = new URL(candidateOrigin);
+    const current = new URL(currentOrigin);
+    const host = candidate.hostname.toLowerCase();
+    const expectedSuffix = `.${baseDomain.toLowerCase()}`;
+    if (host === baseDomain.toLowerCase() || host.endsWith(expectedSuffix)) {
+      return true;
+    }
+    return host === current.hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function resolveRunnerOrigin(
+  sandbox: MiosaSandbox,
+  client: MiosaRunnerClient,
+): string | undefined {
+  const stored = sandbox.runnerUrl ?? sandboxRunnerUrl.get(sandbox.record.id);
+  if (stored) return stored;
+  const id = sandbox.record.id;
+  if (!id) return undefined;
+  const tag = client.correctedTagFor(id) ?? id.charAt(0).toLowerCase();
+  const baseDomain = sandbox.runner?.baseDomain ?? "miosa.ai";
+  return `https://${tag}.run-us.${baseDomain}`;
+}
+
+function runnerUrlFromResponse(
+  response: Response,
+  bodyText: string,
+): string | undefined {
+  const header = response.headers?.get?.("soma-runner-url");
+  if (header) return normalizeRunnerOrigin(header);
+  if (bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText) as { runner_url?: unknown };
+      if (typeof parsed?.runner_url === "string") {
+        return normalizeRunnerOrigin(parsed.runner_url);
+      }
+    } catch {
+      // Ignore non-JSON error payloads.
+    }
+  }
+  return undefined;
+}
+
+function rememberStreamedPath(sandbox: MiosaSandbox, path: string): void {
+  const paths = (sandbox.streamedPaths ??= new Set<string>());
+  if (paths.has(path)) {
+    paths.delete(path);
+  } else if (paths.size >= RUNNER_STREAMED_PATHS_LIMIT) {
+    const oldest = paths.values().next().value;
+    if (oldest !== undefined) paths.delete(oldest);
+  }
+  paths.add(path);
+}
+
+/**
+ * Issues a streaming platform file request directly against the owning regional
+ * runner host (`POST /fs/upload` or `GET /fs/download`), following up to two
+ * `421` misdirect answers within the configured runner domain.
+ */
+async function runnerFsFetch(
+  sandbox: MiosaSandbox,
+  client: MiosaRunnerClient,
+  pathAndQuery: string,
+  buildInit: () => RequestInit,
+): Promise<{ response: Response; path: string } | undefined> {
+  let origin = resolveRunnerOrigin(sandbox, client);
+  if (!origin) return undefined;
+  const baseDomain = sandbox.runner?.baseDomain ?? "miosa.ai";
+  const apiPath = `/api/v1/sandboxes/${encodeURIComponent(sandbox.record.id)}${pathAndQuery}`;
+
+  for (let follows = 0; ; follows++) {
+    const response = await fetch(`${origin}${apiPath}`, buildInit());
+    if (response.status === 421 && follows < RUNNER_FS_MAX_MISDIRECT_FOLLOWS) {
+      const text = await response.text().catch(() => "");
+      const nextOrigin = runnerUrlFromResponse(response, text);
+      if (
+        nextOrigin &&
+        nextOrigin !== origin &&
+        isAllowedRunnerRedirectOrigin(nextOrigin, origin, baseDomain)
+      ) {
+        origin = nextOrigin;
+        sandbox.runnerUrl = nextOrigin;
+        sandboxRunnerUrl.set(sandbox.record.id, nextOrigin);
+        continue;
+      }
+      return {
+        response: new Response(text, {
+          status: response.status,
+          headers: response.headers,
+        }),
+        path: apiPath,
+      };
+    }
+    return { response, path: apiPath };
+  }
+}
+
+async function downloadFromRunner(
+  sandbox: MiosaSandbox,
+  client: MiosaRunnerClient,
+  path: string,
+): Promise<string | undefined> {
+  const result = await runnerFsFetch(
+    sandbox,
+    client,
+    `/fs/download?path=${encodeURIComponent(path)}`,
+    () => ({
+      method: "GET",
+      headers: { authorization: `Bearer ${sandbox.apiKey}` },
+    }),
+  );
+  if (!result) return undefined;
+  if (result.response.ok) return result.response.text();
+  if (result.response.status === 404 || result.response.status === 405) {
+    return undefined;
+  }
+  const text = await result.response.text().catch(() => "");
+  throw buildMiosaApiError("GET", result.path, result.response.status, text);
+}
+
+/**
+ * Account-API host-edge write fallback: when `machine_files_host_edge` is enabled
+ * on the control plane, `/fs/upload` and `/fs/write` answer `421 USE_HOST_TRANSFER_URL`
+ * instructing the client to mint a signed host transfer URL and PUT raw bytes directly.
+ */
+async function uploadViaAccountHostTransfer(
+  sandbox: MiosaSandbox,
+  path: string,
+  content: string,
+): Promise<void> {
+  const bytes = Buffer.byteLength(content, "utf8");
+  const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
+  const transfer = await miosaRequest<{
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+  }>(
+    sandbox,
+    "POST",
+    `/sandboxes/${sandbox.record.id}/files/transfer-url`,
+    { path, bytes, sha256 },
+  );
+  if (!transfer?.url) {
+    throw new Error(
+      `MIOSA transfer-url returned no URL for ${path} on sandbox ${sandbox.record.id}`,
+    );
+  }
+  const method = transfer.method ?? "PUT";
+  const response = await fetch(transfer.url, {
+    method,
+    headers: transfer.headers ?? {},
+    body: content,
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw buildMiosaApiError(method, transfer.url, response.status, text);
+  }
+}
+
+function isHostTransferRequiredError(error: unknown): boolean {
+  return (
+    error instanceof MiosaApiError &&
+    error.status === 421 &&
+    error.code === "USE_HOST_TRANSFER_URL"
+  );
+}
+
+/**
+ * True for a transient boot/restore state on the account API's `/fs/*` routes:
+ * a freshly created or snapshot-restored sandbox answers 404 or 409
+ * `RESOURCE_NOT_RUNNING` until the guest attaches and reports ready.
+ */
+function isAccountFsBootTransientError(error: unknown): boolean {
+  if (isNotFoundError(error)) return true;
+  return (
+    error instanceof MiosaApiError &&
+    error.status === 409 &&
+    error.code === "RESOURCE_NOT_RUNNING"
+  );
+}
+
+/** Runs one account-API fs op, waiting out a young sandbox's boot on a 404 or 409 RESOURCE_NOT_RUNNING. */
 async function accountFs<T>(
   sandbox: MiosaSandbox,
   account: () => Promise<T>,
@@ -1511,7 +1753,7 @@ async function accountFs<T>(
     try {
       return await account();
     } catch (error) {
-      if (!isNotFoundError(error)) throw error;
+      if (!isAccountFsBootTransientError(error)) throw error;
       const remaining = windowEnd - Date.now();
       // No boot window left to wait out: the miss is genuine.
       if (remaining <= 0) throw error;
@@ -1525,14 +1767,18 @@ async function accountFs<T>(
       );
       if (attached === undefined) throw error;
       if (attached) {
-        // Attached: replay a fading attach-lag 404 briefly, then surface it.
+        // Attached: replay a fading attach-lag 404/409 briefly, then surface it.
         const deadline = Date.now() + ACCOUNT_FS_POST_ATTACH_GRACE_MS;
         for (;;) {
           try {
             return await account();
           } catch (retryError) {
-            if (!isNotFoundError(retryError) || Date.now() >= deadline)
+            if (
+              !isAccountFsBootTransientError(retryError) ||
+              Date.now() >= deadline
+            ) {
               throw retryError;
+            }
             await new Promise((resolve) =>
               setTimeout(
                 resolve,
@@ -1936,11 +2182,13 @@ async function createSandboxRecord(
     try {
       const created = await (await getRunnerClient(auth)).createSandbox(body);
       const run = readRun(created.data);
+      const runnerUrl = normalizeRunnerOrigin(created.runnerUrl);
       return {
         record: withoutRun(unwrapSandbox(created.data)) as MiosaSandboxRecord,
         // The SDK reports an empty runnerUrl for a create it handed to the
         // account API.
-        servedByAccountApi: !created.runnerUrl,
+        servedByAccountApi: !runnerUrl,
+        ...(runnerUrl ? { runnerUrl } : {}),
         ...(run ? { run } : {}),
       };
     } catch (error) {
@@ -1972,6 +2220,11 @@ function settleCreated(auth: MiosaAuth, created: CreatedSandbox): MiosaAuth {
     created.record.id,
     created.servedByAccountApi ? "account" : "regional",
   );
+  if (!created.servedByAccountApi && created.runnerUrl) {
+    sandboxRunnerUrl.set(created.record.id, created.runnerUrl);
+  } else {
+    sandboxRunnerUrl.delete(created.record.id);
+  }
   return created.servedByAccountApi
     ? { apiKey: auth.apiKey, baseUrl: auth.baseUrl }
     : auth;
@@ -2061,8 +2314,14 @@ function newLazySandbox(
       sandbox.record = created.record;
       sandbox.apiKey = handleAuth.apiKey;
       sandbox.baseUrl = handleAuth.baseUrl;
-      if (handleAuth.runner) sandbox.runner = handleAuth.runner;
-      else delete sandbox.runner;
+      if (handleAuth.runner) {
+        sandbox.runner = handleAuth.runner;
+        if (created.runnerUrl) sandbox.runnerUrl = created.runnerUrl;
+        else delete sandbox.runnerUrl;
+      } else {
+        delete sandbox.runner;
+        delete sandbox.runnerUrl;
+      }
       return created;
     }),
   };
@@ -2449,23 +2708,38 @@ async function detachSandboxVolume(
   const cacheKey = mountPath
     ? attachmentIndexKey(auth, sandboxId, volumeId, mountPath)
     : undefined;
-  let attachmentIds: string[] = [];
 
   if (cacheKey) {
     const cached = volumeAttachmentIndex.get(cacheKey);
-    if (cached) attachmentIds = [cached];
+    if (cached) {
+      try {
+        await miosaRequest<unknown>(
+          auth,
+          "DELETE",
+          `/sandboxes/${encodeURIComponent(sandboxId)}/volumes/${encodeURIComponent(cached)}`,
+        );
+        volumeAttachmentIndex.delete(cacheKey);
+        return;
+      } catch (error) {
+        if (!(error instanceof MiosaApiError && error.status === 404)) {
+          throw error;
+        }
+        // A 404 on a cached attachment id means the cache entry is stale;
+        // evict it and fall back to listing live attachments rather than
+        // assuming the volume is already detached.
+        volumeAttachmentIndex.delete(cacheKey);
+      }
+    }
   }
 
-  if (attachmentIds.length === 0) {
-    const attachments = await listSandboxVolumes(auth, sandboxId);
-    attachmentIds = attachments
-      .filter(
-        (attachment) =>
-          attachment.volume_id === volumeId &&
-          (mountPath === undefined || attachment.mount_path === mountPath),
-      )
-      .map((attachment) => attachment.id);
-  }
+  const attachments = await listSandboxVolumes(auth, sandboxId);
+  const attachmentIds = attachments
+    .filter(
+      (attachment) =>
+        attachment.volume_id === volumeId &&
+        (mountPath === undefined || attachment.mount_path === mountPath),
+    )
+    .map((attachment) => attachment.id);
 
   for (const attachmentId of attachmentIds) {
     try {
@@ -2485,6 +2759,14 @@ async function detachSandboxVolume(
   } else {
     clearSandboxAttachmentIndex(auth.apiKey, sandboxId, volumeId);
   }
+}
+
+function parsePersistentOption(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    return value.trim().toLowerCase() === "true";
+  }
+  return false;
 }
 
 /**
@@ -2710,6 +2992,9 @@ const createMiosaProvider = defineProvider<
         const persistentOption = (
           options as { persistent?: unknown } | undefined
         )?.persistent;
+        const explicitRunnerMode = (
+          options as { runnerMode?: unknown } | undefined
+        )?.runnerMode;
 
         const body: Record<string, unknown> = {
           // ComputeSDK defines create() as returning a command-ready sandbox.
@@ -2721,8 +3006,7 @@ const createMiosaProvider = defineProvider<
           // callers create, execute, then destroy. Keeping MIOSA's product
           // default of persistent=true would checkpoint throwaway VMs and race
           // teardown, adding latency and leaving unnecessary storage behind.
-          persistent:
-            persistentOption !== undefined ? Boolean(persistentOption) : false,
+          persistent: parsePersistentOption(persistentOption),
           timeout_sec: Math.ceil(timeoutMs / 1000),
         };
         const region = options?.region;
@@ -2743,14 +3027,20 @@ const createMiosaProvider = defineProvider<
         if (options?.envs !== undefined) body.env = options.envs;
         if (options?.metadata !== undefined) body.metadata = options.metadata;
 
-        // Route directly to the account API for options the regional endpoint
-        // does not serve or does not route to fallbackCreate itself: region
-        // placement, create-time volumes, Firecracker runtime_profile, and
-        // explicit custom resource dimensions.
+        // Route directly to the account API for explicit runnerMode opt-outs
+        // (including snapshot.capabilities.createOptions) and options the
+        // regional endpoint does not serve: region placement, create-time
+        // volumes, Firecracker runtime_profile, OCI images, snapshot restores,
+        // templates, persistent sandboxes, and explicit custom dimensions.
         const needsAccountApi =
+          explicitRunnerMode === false ||
           region !== undefined ||
           createVolumes.length > 0 ||
           profile === "standard" ||
+          body.image !== undefined ||
+          body.snapshot_id !== undefined ||
+          body.template_id !== undefined ||
+          body.persistent === true ||
           body.cpu_count !== undefined ||
           body.memory_mb !== undefined ||
           body.disk_size_mb !== undefined;
@@ -2803,7 +3093,13 @@ const createMiosaProvider = defineProvider<
         }
 
         return {
-          instance: withLifecycle({ record: created.record, ...handleAuth }),
+          instance: withLifecycle({
+            record: created.record,
+            ...handleAuth,
+            ...(handleAuth.runner && created.runnerUrl
+              ? { runnerUrl: created.runnerUrl }
+              : {}),
+          }),
           instanceId: created.record.id,
         };
       },
@@ -2820,8 +3116,16 @@ const createMiosaProvider = defineProvider<
             `/sandboxes/${sandboxId}`,
           );
           const record = unwrapSandbox(payload);
+          const handleAuth = handleAuthFor(config, auth, record.id);
+          const knownRunnerUrl = handleAuth.runner
+            ? sandboxRunnerUrl.get(record.id)
+            : undefined;
           return {
-            instance: withLifecycle({ record, ...handleAuthFor(config, auth, record.id) }),
+            instance: withLifecycle({
+              record,
+              ...handleAuth,
+              ...(knownRunnerUrl ? { runnerUrl: knownRunnerUrl } : {}),
+            }),
             instanceId: record.id,
           };
         } catch (error) {
@@ -2838,10 +3142,20 @@ const createMiosaProvider = defineProvider<
           "GET",
           "/sandboxes",
         );
-        return (payload.data ?? []).map((record) => ({
-          instance: withLifecycle({ record, ...handleAuthFor(config, auth, record.id) }),
-          instanceId: record.id,
-        }));
+        return (payload.data ?? []).map((record) => {
+          const handleAuth = handleAuthFor(config, auth, record.id);
+          const knownRunnerUrl = handleAuth.runner
+            ? sandboxRunnerUrl.get(record.id)
+            : undefined;
+          return {
+            instance: withLifecycle({
+              record,
+              ...handleAuth,
+              ...(knownRunnerUrl ? { runnerUrl: knownRunnerUrl } : {}),
+            }),
+            instanceId: record.id,
+          };
+        });
       },
 
       destroy: async (config: MiosaConfig, requestedId: string) => {
@@ -2931,6 +3245,7 @@ const createMiosaProvider = defineProvider<
         // clearing it then would send the retry to the other endpoint, where
         // a 404 reads as "already destroyed" while the sandbox still runs.
         sandboxTransport.delete(sandboxId);
+        sandboxRunnerUrl.delete(sandboxId);
         lazyHandles.delete(lazyKey);
         clearSandboxAttachmentIndex(auth.apiKey, sandboxId);
       },
@@ -3040,10 +3355,12 @@ const createMiosaProvider = defineProvider<
       },
 
       filesystem: {
-        // Streaming download: GET /sandboxes/:id/fs/download?path=… avoids JSON
+        // Streaming download: GET /sandboxes/:id/fs/download?path=... avoids JSON
         // string-escaping overhead and handles >1 MiB payloads directly.
-        // On a regional sandbox the account API does not own the id and 404s —
-        // the runner's own filesystem route serves it instead.
+        // On a regional sandbox, small reads use the warm pooled RunnerClient
+        // envelope while large reads (paths uploaded via streaming /fs/upload or
+        // files that exceed the 4 MiB envelope limit) stream directly from the
+        // owning runner host's GET /api/v1/sandboxes/:id/fs/download.
         readFile: async (
           sandbox: MiosaSandbox,
           path: string,
@@ -3052,7 +3369,41 @@ const createMiosaProvider = defineProvider<
           return miosaFs(
             sandbox,
             async (client) => {
-              const r = await client.filesystem.read(sandbox.record.id, path);
+              const preferStreaming = sandbox.streamedPaths?.has(path) === true;
+              if (preferStreaming) {
+                const downloaded = await downloadFromRunner(
+                  sandbox,
+                  client,
+                  path,
+                );
+                if (downloaded !== undefined) return downloaded;
+              }
+              let r: Awaited<ReturnType<typeof client.filesystem.read>>;
+              try {
+                r = await client.filesystem.read(sandbox.record.id, path);
+              } catch (error) {
+                const status =
+                  typeof error === "object" && error !== null
+                    ? (error as { status?: unknown }).status
+                    : undefined;
+                if (!preferStreaming && status === 413) {
+                  const downloaded = await downloadFromRunner(
+                    sandbox,
+                    client,
+                    path,
+                  );
+                  if (downloaded !== undefined) return downloaded;
+                }
+                throw error;
+              }
+              if (!preferStreaming && r.refusal === "too_large") {
+                const downloaded = await downloadFromRunner(
+                  sandbox,
+                  client,
+                  path,
+                );
+                if (downloaded !== undefined) return downloaded;
+              }
               runnerFsCheck("read", path, r);
               return new TextDecoder().decode(
                 client.filesystem.decode(r.content!),
@@ -3065,6 +3416,31 @@ const createMiosaProvider = defineProvider<
                 "GET",
                 { authorization: `Bearer ${sandbox.apiKey}` },
               );
+              const redirectLocation =
+                response.location ??
+                (
+                  response as unknown as { headers?: Headers }
+                ).headers?.get?.("location") ??
+                undefined;
+              if (response.status === 307 && redirectLocation) {
+                const redirectUrl = new URL(
+                  redirectLocation,
+                  `${sandbox.baseUrl}${downloadPath}`,
+                ).toString();
+                const redirected = await fetch(redirectUrl, {
+                  method: "GET",
+                });
+                if (!redirected.ok) {
+                  const text = await redirected.text().catch(() => "");
+                  throw buildMiosaApiError(
+                    "GET",
+                    downloadPath,
+                    redirected.status,
+                    text,
+                  );
+                }
+                return redirected.text();
+              }
               if (!response.ok) {
                 if (response.status === 404 || response.status === 405) {
                   // Fall back to legacy JSON GET /fs/read on older control planes
@@ -3085,17 +3461,57 @@ const createMiosaProvider = defineProvider<
           );
         },
 
-        // Small writes (<=1 MiB) stay on pooled HTTP/2 JSON POST /fs/write;
-        // large writes (>1 MiB) stream raw bytes via multipart POST /fs/upload.
+        // Small writes (<=1 MiB) stay on pooled HTTP/2 or RunnerClient;
+        // large writes (>1 MiB) stream raw bytes via multipart POST /fs/upload
+        // directly to the owning runner host or account API (up to 500 MiB).
         writeFile: async (
           sandbox: MiosaSandbox,
           path: string,
           content: string,
         ): Promise<void> => {
           await ensureCreated(sandbox);
+          const byteLength = Buffer.byteLength(content, "utf8");
           await miosaFs(
             sandbox,
             async (client) => {
+              if (byteLength > STREAMING_THRESHOLD_BYTES) {
+                const filename = path.split("/").pop() || "upload.bin";
+                const uploaded = await runnerFsFetch(
+                  sandbox,
+                  client,
+                  "/fs/upload",
+                  () => {
+                    const form = new FormData();
+                    // soma-api streams the multipart body and requires `path` before `file`.
+                    form.append("path", path);
+                    form.append("file", new Blob([content]), filename);
+                    return {
+                      method: "POST",
+                      headers: { authorization: `Bearer ${sandbox.apiKey}` },
+                      body: form,
+                    };
+                  },
+                );
+                if (uploaded) {
+                  if (uploaded.response.ok) {
+                    rememberStreamedPath(sandbox, path);
+                    return;
+                  }
+                  if (
+                    uploaded.response.status !== 404 &&
+                    uploaded.response.status !== 405
+                  ) {
+                    const text = await uploaded.response.text().catch(() => "");
+                    throw buildMiosaApiError(
+                      "POST",
+                      uploaded.path,
+                      uploaded.response.status,
+                      text,
+                    );
+                  }
+                }
+              }
+              sandbox.streamedPaths?.delete(path);
               const r = await client.filesystem.write(
                 sandbox.record.id,
                 path,
@@ -3104,8 +3520,7 @@ const createMiosaProvider = defineProvider<
               runnerFsCheck("write", path, r);
             },
             async () => {
-              const STREAMING_THRESHOLD_BYTES = 1024 * 1024;
-              if (Buffer.byteLength(content, "utf8") > STREAMING_THRESHOLD_BYTES) {
+              if (byteLength > STREAMING_THRESHOLD_BYTES) {
                 const uploadPath = `/sandboxes/${sandbox.record.id}/fs/upload`;
                 const form = new FormData();
                 const filename = path.split("/").pop() || "upload.bin";
@@ -3122,20 +3537,38 @@ const createMiosaProvider = defineProvider<
                 if (response.ok) return;
                 if (response.status !== 404 && response.status !== 405) {
                   const text = await response.text().catch(() => "");
-                  throw buildMiosaApiError("POST", uploadPath, response.status, text);
+                  const apiError = buildMiosaApiError(
+                    "POST",
+                    uploadPath,
+                    response.status,
+                    text,
+                  );
+                  if (isHostTransferRequiredError(apiError)) {
+                    await uploadViaAccountHostTransfer(sandbox, path, content);
+                    return;
+                  }
+                  throw apiError;
                 }
                 // Fall back to legacy JSON POST /fs/write on older control planes
                 // without /fs/upload.
               }
-              await miosaRequest<unknown>(
-                sandbox,
-                "POST",
-                `/sandboxes/${sandbox.record.id}/fs/write`,
-                {
-                  path,
-                  content,
-                },
-              );
+              try {
+                await miosaRequest<unknown>(
+                  sandbox,
+                  "POST",
+                  `/sandboxes/${sandbox.record.id}/fs/write`,
+                  {
+                    path,
+                    content,
+                  },
+                );
+              } catch (error) {
+                if (isHostTransferRequiredError(error)) {
+                  await uploadViaAccountHostTransfer(sandbox, path, content);
+                  return;
+                }
+                throw error;
+              }
             },
           );
         },
@@ -3227,7 +3660,7 @@ const createMiosaProvider = defineProvider<
           return result.exitCode === 0;
         },
 
-        // Native: DELETE /sandboxes/:id/fs?path=…  (recursive on the server side)
+        // Native: DELETE /sandboxes/:id/fs?path=... (recursive on the server side)
         remove: async (sandbox: MiosaSandbox, path: string): Promise<void> => {
           await ensureCreated(sandbox);
           await miosaFs(
@@ -3239,6 +3672,7 @@ const createMiosaProvider = defineProvider<
                 true,
               );
               runnerFsCheck("remove", path, r);
+              sandbox.streamedPaths?.delete(path);
             },
             async () => {
               await miosaRequest<unknown>(
@@ -3260,11 +3694,19 @@ const createMiosaProvider = defineProvider<
     // keeping its NOT_FOUND status (the sandbox may simply be missing).
     snapshot: {
       // Native SOMA XFS reflink COW snapshots (and Firecracker checkpoints)
-      // on the account API (runnerMode: false): POST /sandboxes/:id/snapshots
+      // on the account API (runnerMode: false): POST /sandboxes/:id/snapshots.
+      // Declaring createOptions: { runnerMode: false } ensures callers that
+      // apply snapshot.capabilities.createOptions create snapshotable sandboxes
+      // on the account API without overriding runtime (so SOMA remains default
+      // and explicit Firecracker callers keep runtime: "firecracker").
       capabilities: {
         scope: "rootfs",
         memory: true,
         destroysSource: false,
+        source: "kept",
+        fork: true,
+        readiness: "immediate",
+        createOptions: { runnerMode: false },
       },
       // Native SOMA XFS reflink checkpoints (synchronous status="ready") & Firecracker fallback:
       // POST /sandboxes/:id/snapshots

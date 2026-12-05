@@ -12,6 +12,10 @@ import type { MiosaSandboxRecord } from "../index";
 const runnerSpies = vi.hoisted(() => ({
   createSandbox: vi.fn(),
   close: vi.fn().mockResolvedValue(undefined),
+  correctedTagFor: vi.fn().mockReturnValue(undefined),
+  fsRead: vi.fn(),
+  fsWrite: vi.fn(),
+  fsRemove: vi.fn(),
 }));
 
 vi.mock("@miosa/sdk", async (importOriginal) => {
@@ -22,6 +26,14 @@ vi.mock("@miosa/sdk", async (importOriginal) => {
       createSandbox: runnerSpies.createSandbox,
       get: vi.fn().mockResolvedValue({ state: "ready" }),
       close: runnerSpies.close,
+      correctedTagFor: runnerSpies.correctedTagFor,
+      filesystem: {
+        read: runnerSpies.fsRead,
+        write: runnerSpies.fsWrite,
+        remove: runnerSpies.fsRemove,
+        decode: (bytes: { data: string }) =>
+          new Uint8Array(Buffer.from(bytes.data, "base64")),
+      },
     })),
   };
 });
@@ -80,6 +92,10 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     runnerSpies.createSandbox.mockReset();
+    runnerSpies.correctedTagFor.mockReset().mockReturnValue(undefined);
+    runnerSpies.fsRead.mockReset();
+    runnerSpies.fsWrite.mockReset();
+    runnerSpies.fsRemove.mockReset();
   });
 
   afterEach(async () => {
@@ -584,6 +600,429 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
       expect(snap.id).toBe("snap-soma-1");
       expect(snap.status).toBe("ready");
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("should route snapshot.capabilities.createOptions and snapshotId restores to account API with default runnerMode", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const sourceRecord = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000010",
+      });
+      const restoredRecord = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000011",
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(sourceRecord, 201))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              data: {
+                id: "snap-soma-2",
+                sandbox_id: sourceRecord.id,
+                status: "ready",
+                comment: "bench",
+                created_at: "2026-12-05T00:00:00Z",
+              },
+            },
+            201,
+          ),
+        )
+        .mockResolvedValueOnce(jsonResponse(restoredRecord, 201));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const source = await provider.instances.create(
+        provider.snapshot!.capabilities!.createOptions as never,
+      );
+      expect(runnerSpies.createSandbox).not.toHaveBeenCalled();
+
+      const snap = await provider.snapshot!.create(source.sandboxId, {
+        name: "bench",
+      });
+      expect(snap.id).toBe("snap-soma-2");
+
+      const restored = await provider.instances.create({ snapshotId: snap.id });
+      expect(restored.sandboxId).toBe(restoredRecord.id);
+      expect(runnerSpies.createSandbox).not.toHaveBeenCalled();
+      expect(requestBody(fetchMock).snapshot_id).toBe("snap-soma-2");
+    });
+
+    it("should route OCI image creates directly to account API with default runnerMode", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+
+      const provider = miosa({ apiKey: API_KEY });
+      await provider.instances.create({ image: "ubuntu:24.04" });
+
+      expect(runnerSpies.createSandbox).not.toHaveBeenCalled();
+      expect(requestBody(fetchMock).image).toBe("ubuntu:24.04");
+    });
+
+    it("should wait out 409 RESOURCE_NOT_RUNNING on a freshly restored account sandbox during readFile", async () => {
+      const freshRecord = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000012",
+        created_at: new Date().toISOString(),
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(freshRecord, 201))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: {
+                code: "RESOURCE_NOT_RUNNING",
+                message: "sandbox must be in running state to access the filesystem",
+              },
+            },
+            409,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({ data: { stdout: "", stderr: "", exit_code: 0 } }),
+        )
+        .mockResolvedValueOnce(new Response("restored-marker", { status: 200 }));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create({ snapshotId: "snap-1" });
+      const content = await sandbox.filesystem.readFile("/workspace/marker.txt");
+
+      expect(content).toBe("restored-marker");
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).endsWith(`/sandboxes/${freshRecord.id}/exec`),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  describe("review hardening (tembo feedback)", () => {
+    it("should fall back to listing live attachments when a cached attachment id 404s on detach", async () => {
+      const record = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000020",
+      });
+      const initialAtt = {
+        id: ATT_ID,
+        volume_id: VOL_ID,
+        computer_id: record.id,
+        mount_path: "/mnt/data",
+        read_only: false,
+        status: "attached",
+      };
+      const recreatedAtt = {
+        id: ATT_ID_2,
+        volume_id: VOL_ID,
+        computer_id: record.id,
+        mount_path: "/mnt/data",
+        read_only: false,
+        status: "attached",
+      };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(jsonResponse({ data: initialAtt }, 201))
+        .mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404))
+        .mockResolvedValueOnce(jsonResponse({ data: [recreatedAtt] }))
+        .mockResolvedValueOnce(
+          jsonResponse({ data: { ...recreatedAtt, status: "detached" } }),
+        );
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+      await sandbox.attachVolume!(VOL_ID, "/mnt/data");
+
+      await sandbox.detachVolume!(VOL_ID, "/mnt/data");
+
+      const calls = fetchMock.mock.calls.slice(-3).map(([url, init]) => ({
+        url: String(url),
+        method: (init as RequestInit)?.method ?? "GET",
+      }));
+      expect(calls).toEqual([
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes/${ATT_ID}`,
+          method: "DELETE",
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes`,
+          method: "GET",
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes/${ATT_ID_2}`,
+          method: "DELETE",
+        },
+      ]);
+    });
+
+    it("should strictly parse persistent option and never coerce string 'false' to true", async () => {
+      const provider = miosa({ apiKey: API_KEY });
+      for (const [input, expected] of [
+        ["false", false],
+        ["FALSE", false],
+        ["0", false],
+        [false, false],
+        ["true", true],
+        [" TRUE ", true],
+        [true, true],
+      ] as const) {
+        fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+        await provider.instances.create({ persistent: input } as never);
+        expect(requestBody(fetchMock).persistent).toBe(expected);
+      }
+    });
+
+    it("should not fall through to config.runtimeProfile or env when options.runtime is unknown", async () => {
+      process.env.MIOSA_SANDBOX_RUNTIME_PROFILE = "soma";
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201))
+        .mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+
+      const provider = miosa({ apiKey: API_KEY, runtimeProfile: "soma" });
+      await provider.instances.create({ runtime: "firecrackr" } as never);
+      expect(requestBody(fetchMock)).not.toHaveProperty("runtime_profile");
+
+      await provider.instances.create({ runtime: "node" });
+      expect(requestBody(fetchMock)).not.toHaveProperty("runtime_profile");
+    });
+  });
+
+  describe("streaming filesystem throughput on regional runner and host transfer", () => {
+    it("should stream large writeFile (>1 MiB) via runner POST /fs/upload and readFile via runner GET /fs/download", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000030";
+      const bigPayload = "A".repeat(1024 * 1024 + 64);
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai/",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+      runnerSpies.fsRemove.mockResolvedValueOnce({});
+
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              file: {
+                filename: "sweep-16m.bin",
+                path: "/workspace/sweep-16m.bin",
+                size_bytes: bigPayload.length,
+              },
+              success: true,
+            },
+            201,
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(bigPayload, {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          }),
+        );
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile("/workspace/sweep-16m.bin", bigPayload);
+      const readBack = await sandbox.filesystem.readFile(
+        "/workspace/sweep-16m.bin",
+      );
+      await sandbox.filesystem.remove("/workspace/sweep-16m.bin");
+
+      expect(readBack).toBe(bigPayload);
+      expect(runnerSpies.fsWrite).not.toHaveBeenCalled();
+      expect(runnerSpies.fsRead).not.toHaveBeenCalled();
+      expect(runnerSpies.fsRemove).toHaveBeenCalledWith(
+        runnerSandboxId,
+        "/workspace/sweep-16m.bin",
+        true,
+      );
+
+      const [uploadUrl, uploadInit] = fetchMock.mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      expect(uploadUrl).toBe(
+        `https://3.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/upload`,
+      );
+      expect(uploadInit.method).toBe("POST");
+      const formEntries: Array<[string, FormDataEntryValue]> = [];
+      (uploadInit.body as FormData).forEach((value, key) => {
+        formEntries.push([key, value]);
+      });
+      expect(formEntries.map(([key]) => key)).toEqual(["path", "file"]);
+      expect(formEntries[0]?.[1]).toBe("/workspace/sweep-16m.bin");
+
+      const [downloadUrl, downloadInit] = fetchMock.mock.calls[1] as [
+        string,
+        RequestInit,
+      ];
+      expect(downloadUrl).toBe(
+        `https://3.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/download?path=%2Fworkspace%2Fsweep-16m.bin`,
+      );
+      expect(downloadInit.method).toBe("GET");
+    });
+
+    it("should fall over to runner GET /fs/download when client.filesystem.read refuses too_large", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000031";
+      const hugePayload = "B".repeat(5 * 1024 * 1024);
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+      runnerSpies.fsRead.mockResolvedValueOnce({ refusal: "too_large" });
+      fetchMock.mockResolvedValueOnce(
+        new Response(hugePayload, { status: 200 }),
+      );
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      const content = await sandbox.filesystem.readFile("/workspace/from-cmd.bin");
+      expect(content).toBe(hugePayload);
+      expect(runnerSpies.fsRead).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        `https://3.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/download?path=%2Fworkspace%2Ffrom-cmd.bin`,
+      );
+    });
+
+    it("should follow 421 runner_url redirects within miosa.ai and reject off-domain redirects", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000032";
+      const bigPayload = "C".repeat(1024 * 1024 + 16);
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: "misdirected",
+              runner_url: "https://5.run-us.miosa.ai",
+            },
+            421,
+          ),
+        )
+        .mockResolvedValueOnce(jsonResponse({ success: true }, 201))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: "misdirected",
+              runner_url: "https://evil.example.com",
+            },
+            421,
+          ),
+        );
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile("/workspace/big.bin", bigPayload);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        `https://3.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/upload`,
+      );
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+        `https://5.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/upload`,
+      );
+
+      // Next read uses the learned host (5.run-us.miosa.ai) and must refuse off-domain 421.
+      await expect(
+        sandbox.filesystem.readFile("/workspace/big.bin"),
+      ).rejects.toThrow(/421/);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(String(fetchMock.mock.calls[2]?.[0])).toBe(
+        `https://5.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/download?path=%2Fworkspace%2Fbig.bin`,
+      );
+    });
+
+    it("should fall back to client.filesystem.write when an older runner answers 404 on /fs/upload", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000033";
+      const bigPayload = "D".repeat(1024 * 1024 + 8);
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ error: "not_found" }, 404),
+      );
+      runnerSpies.fsWrite.mockResolvedValueOnce({});
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile("/workspace/legacy.bin", bigPayload);
+      expect(runnerSpies.fsWrite).toHaveBeenCalledWith(
+        runnerSandboxId,
+        "/workspace/legacy.bin",
+        bigPayload,
+      );
+    });
+
+    it("should follow account-API 307 host-transfer downloads and 421 USE_HOST_TRANSFER_URL writes", async () => {
+      const record = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000034",
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: "send file bytes to the host",
+              code: "USE_HOST_TRANSFER_URL",
+            },
+            421,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            url: "https://host-01.miosa.ai/_host/v1/machine-files/signed-put",
+            method: "PUT",
+            headers: {},
+          }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 307,
+            headers: {
+              location:
+                "https://host-01.miosa.ai/_host/v1/machine-files/signed-get",
+            },
+          }),
+        )
+        .mockResolvedValueOnce(new Response("edge-payload", { status: 200 }));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile("/workspace/edge.txt", "edge-payload");
+      const content = await sandbox.filesystem.readFile("/workspace/edge.txt");
+
+      expect(content).toBe("edge-payload");
+      const transferReq = fetchMock.mock.calls[2] as [string, RequestInit];
+      expect(transferReq[0]).toBe(
+        `${DEFAULT_BASE_URL}/sandboxes/${record.id}/files/transfer-url`,
+      );
+      expect(JSON.parse(String(transferReq[1].body))).toMatchObject({
+        path: "/workspace/edge.txt",
+        bytes: 12,
+      });
+      const putReq = fetchMock.mock.calls[3] as [string, RequestInit];
+      expect(putReq[0]).toBe(
+        "https://host-01.miosa.ai/_host/v1/machine-files/signed-put",
+      );
+      expect(putReq[1].method).toBe("PUT");
+      expect(putReq[1].body).toBe("edge-payload");
+
+      const getRedirectReq = fetchMock.mock.calls[5] as [string, RequestInit];
+      expect(getRedirectReq[0]).toBe(
+        "https://host-01.miosa.ai/_host/v1/machine-files/signed-get",
+      );
+      expect(getRedirectReq[1].headers).toBeUndefined();
     });
   });
 });
