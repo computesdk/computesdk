@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 33.0.59
+
+### Patch Changes
+
+- Updated dependencies [82c36a8]
+  - @computesdk/tenki@0.1.38
+
 ## 33.0.58
 
 ### Patch Changes
