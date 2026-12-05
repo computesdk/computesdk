@@ -597,6 +597,43 @@ test("seed daemon publishes jobId on command.started and command.stdin.closed on
   }
 });
 
+test("seed daemon survives a subscriber disconnecting while events stream", async () => {
+  const name = `seed-script-disconnect-${process.pid}`;
+  const script = daemonSeedScript({ name });
+  const launched = await runSeedLauncher(script, ["pwd"]);
+  const socketPath = defaultSocketPath(name, process.cwd());
+  let jobId = null;
+
+  try {
+    const conn = await connectSocket(socketPath, 3000);
+    const messages = readMessages(conn);
+    conn.write(
+      `${JSON.stringify({ id: "sub-1", type: "subscribe", token: launched.token, payload: { channel: "daemon" } })}\n`,
+    );
+    assert.equal((await messages.next(3000)).type, "subscribed");
+
+    conn.write(
+      `${JSON.stringify({ id: "exec-noisy", type: "exec", token: launched.token, payload: { command: "sh", args: ["-c", "while :; do echo x; done"], detach: true } })}\n`,
+    );
+    const execResult = await messages.nextMatching(
+      (msg) => msg.type === "exec_result" && msg.replyTo === "exec-noisy",
+      5000,
+    );
+    jobId = execResult.payload.jobId;
+    await sleep(100);
+    conn.destroy();
+    await sleep(500);
+
+    const health = await runSeedLauncher(script, [JSON.stringify({ status: jobId })]);
+    assert.equal(health.daemon.reused, true);
+    assert.equal(health.daemon.pid, launched.daemon.pid);
+    assert.equal(health.command.status, "running");
+  } finally {
+    if (jobId) await runSeedLauncher(script, [JSON.stringify({ kill: jobId, signal: "SIGKILL" })]).catch(() => {});
+    await stopDaemon(name, launched.token);
+  }
+});
+
 test("seed launcher uses configured SSE port", async () => {
   const reserved = await reserveTcpPort();
   const targetPort = reserved.port;
