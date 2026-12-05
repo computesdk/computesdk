@@ -223,7 +223,7 @@ export interface LaneRouting {
   size?: string;
   /** Every live managed account a custom order may name. */
   available: string[];
-  /** The custom order, its traffic split and whether auto order follows it; absent from older servers. */
+  /** The custom order, its traffic split and what runs after it (`none`, `auto` or `cheapest`); absent from older servers. */
   custom?: { order: string[] | null; weights: Record<string, number> | null; fallbackStrategy?: string };
   /** The providers the router walks, in the strategy's order; absent from older servers. */
   order?: string[];
@@ -299,7 +299,7 @@ function printProviderRouting(r: LaneRouting, providers: Record<string, Provider
   console.log(
     `${label('BYOK')}${
       keyed.length > 0
-        ? keyed.map(([provider, mode]) => `${safeTerm(provider)} ${mode} ${pc.dim(`(${PROVIDER_MODE_HELP[mode]})`)}`).join(', ')
+        ? keyed.map(([provider, mode]) => `${safeTerm(provider)} ${safeTerm(String(mode))}${PROVIDER_MODE_HELP[mode] ? ' ' + pc.dim(`(${PROVIDER_MODE_HELP[mode]})`) : ''}`).join(', ')
         : pc.dim('every keyed provider is first (key → house)')
     }`,
   );
@@ -363,7 +363,7 @@ function settingsFail(
   return deps.fail(e, opts);
 }
 
-/** `--weights daytona=70,e2b=30` → { daytona: 70, e2b: 30 }; `none` clears the split. The server checks the total. */
+/** `--weights daytona=70,e2b=30` → { daytona: 70, e2b: 30 }; `none` clears the split. Whole percents, checked locally to total 100. */
 export function parseWeights(value: string): Record<string, number> | null {
   if (value.trim() === 'none') return null;
   const weights: Record<string, number> = {};
@@ -383,9 +383,9 @@ export function parseWeights(value: string): Record<string, number> | null {
   return weights;
 }
 
-/** One `<provider>=first|fallback|only` `--byok-provider` value. */
 const FALLBACK_STRATEGIES = ['none', 'auto', 'cheapest'] as const;
 
+/** `--fallback-strategy none|auto|cheapest`: what follows the custom order. */
 export function parseFallbackStrategy(value: string): (typeof FALLBACK_STRATEGIES)[number] {
   const strategy = value.trim().toLowerCase();
   if (!(FALLBACK_STRATEGIES as readonly string[]).includes(strategy)) {
@@ -394,6 +394,7 @@ export function parseFallbackStrategy(value: string): (typeof FALLBACK_STRATEGIE
   return strategy as (typeof FALLBACK_STRATEGIES)[number];
 }
 
+/** One `<provider>=first|fallback|only` `--byok-provider` value. */
 export function parseByokProvider(entry: string): { provider: string; mode: ProviderByokMode } {
   const eq = entry.indexOf('=');
   const provider = eq === -1 ? '' : entry.slice(0, eq).trim();
