@@ -1503,6 +1503,11 @@
       "args": [],
       "flags": [
         "--routing",
+        "--weights",
+        "--fallback-strategy",
+        "--byok-only",
+        "--no-byok-only",
+        "--byok-provider",
         "--byok",
         "--byok-order",
         "--api-key",
@@ -2686,6 +2691,11 @@
       "args": [],
       "flags": [
         "--routing",
+        "--weights",
+        "--fallback-strategy",
+        "--byok-only",
+        "--no-byok-only",
+        "--byok-provider",
         "--byok",
         "--byok-order",
         "--api-key",
