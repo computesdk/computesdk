@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/example-vercel-ai-sdk-data-analyst",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "private": true,
   "type": "module",
   "description": "A Vercel AI SDK agent that analyzes a CSV by running Python in a ComputeSDK sandbox",

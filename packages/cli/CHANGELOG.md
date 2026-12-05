@@ -1,5 +1,13 @@
 # @computesdk/cli
 
+## 2.7.8
+
+### Patch Changes
+
+- be68291: Remove `--resources` from `compute actions settings set` and `compute instances settings set`, and the `resources` rows from `settings`. The platform dropped per-provider BYOK sizes: the org's own keys boot the routed size, as managed accounts do.
+  - computesdk@4.1.31
+  - @computesdk/platform@0.2.19
+
 ## 2.7.7
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @computesdk/blaxel
 
+## 1.6.58
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.6.57
 
 ### Patch Changes

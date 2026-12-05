@@ -1,5 +1,12 @@
 # @computesdk/e2b
 
+## 1.7.86
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.7.85
 
 ### Patch Changes

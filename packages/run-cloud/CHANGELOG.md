@@ -1,5 +1,12 @@
 # @computesdk/run-cloud
 
+## 1.0.32
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.0.31
 
 ### Patch Changes

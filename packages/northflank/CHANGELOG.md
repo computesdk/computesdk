@@ -1,5 +1,12 @@
 # @computesdk/northflank
 
+## 1.1.37
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.1.36
 
 ### Patch Changes
