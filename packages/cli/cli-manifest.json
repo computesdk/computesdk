@@ -1515,7 +1515,6 @@
         "--org",
         "--allow-untrusted-host",
         "--json",
-        "--resources",
         "--warm-pool",
         "--snapshot-pool",
         "--help"
@@ -2703,7 +2702,6 @@
         "--org",
         "--allow-untrusted-host",
         "--json",
-        "--resources",
         "--warm-pool",
         "--help"
       ],

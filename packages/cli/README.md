@@ -423,8 +423,8 @@ sandbox spend and routing policy. Each command takes `--org`, `--api-key`,
 ```bash
 compute instances costs                      # spend: running, settled, per provider
 compute instances costs --customer-only      # without idle platform sandboxes (warm pool, CI sync, snapshot builds)
-compute instances settings set --resources blaxel=large --warm-pool blaxel=1
-compute instances settings set --resources blaxel=none --warm-pool blaxel=0
+compute instances settings set --warm-pool blaxel=1
+compute instances settings set --warm-pool blaxel=0
 ```
 
 Routing (`GET/PATCH /api/v1/sandboxes/routing`; the same flags on `compute actions settings set`):
@@ -452,12 +452,11 @@ against older servers without the per-provider split, provider rows show `—`
 in those columns.
 
 `settings set` (`PATCH /api/v1/sandboxes/settings`, owner/admin) takes
-`--resources <provider>=<preset>` (the provider's size preset, such as
-`small`, `medium`, `large` or `xlarge`; `none` clears it) and
 `--warm-pool <provider>[:<region>]=<n>` (`n` from 0 to 16; 0 clears the
-entry). Both repeat, and the CLI checks only their syntax; the platform checks
-provider and preset names. `compute instances settings` prints the resulting
-`resources` and `warm pool` rows.
+entry; repeatable), kept on the org's own key. There are no per-provider
+sizes: a sandbox on the org's key boots the routed size (the create's
+`--size`, else the Sandboxes default), as on a managed account.
+`compute instances settings` prints the resulting `warm pool` rows.
 
 ## compute byok
 

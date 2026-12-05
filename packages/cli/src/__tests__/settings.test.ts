@@ -52,13 +52,11 @@ const SANDBOX_SETTINGS = {
   actionsMarketOrderType: 'limit',
   marketCaps: { small: { usd: 0.1, per: 'hour' }, medium: null, large: null, xlarge: null },
   referencePrices: { small: null, medium: { usd: 0.12, per: 'hour' }, large: null, xlarge: null },
-  providerResources: { blaxel: { cpus: 4, memoryMb: 8192 } },
   warmPool: { blaxel: 2 },
 };
 
 const ACTIONS_SETTINGS = {
   providerOrder: ['blaxel'],
-  providerResources: {},
   warmPool: { blaxel: 1 },
   snapshotPool: {},
   marketCap: { usd: 0.4, per: 'hour' },
@@ -107,7 +105,7 @@ beforeEach(() => {
 });
 
 describe('compute sandboxes settings', () => {
-  it('shows managed routing first, then BYOK, then sizes and pools', async () => {
+  it('shows managed routing first, then BYOK, then pools', async () => {
     const out = await captureStdout(() =>
       buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }),
     );
@@ -118,7 +116,6 @@ describe('compute sandboxes settings', () => {
     expect(out).toMatch(/BYOK\s+first/);
     expect(out).toContain('tensorlake → blaxel');
     expect(out.indexOf('Routing')).toBeLessThan(out.indexOf('BYOK'));
-    expect(out).toContain('blaxel  4 vCPU / 8192 MB');
     expect(out).toContain('blaxel  2');
     expect(out).not.toMatch(/order type|general cap|per-size caps|market/);
   });
@@ -368,7 +365,7 @@ describe('review fixes', () => {
   });
 });
 
-describe('compute sandboxes settings set --resources / --warm-pool', () => {
+describe('compute sandboxes settings set --warm-pool', () => {
   async function rejects(args: string[]): Promise<string> {
     let errText = '';
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
@@ -388,16 +385,6 @@ describe('compute sandboxes settings set --resources / --warm-pool', () => {
     return errText;
   }
 
-  it('builds providerResources from repeatable --resources, none clearing', async () => {
-    await buildSandboxes().parseAsync(
-      ['sandboxes', 'settings', 'set', '--resources', 'archil=large', '--resources', 'e2b=none'],
-      { from: 'user' },
-    );
-    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/settings', {
-      providerResources: { archil: 'large', e2b: null },
-    });
-  });
-
   it('builds warmPool from repeatable --warm-pool with provider[:region] keys', async () => {
     await buildSandboxes().parseAsync(
       ['sandboxes', 'settings', 'set', '--warm-pool', 'archil:us-east=3', '--warm-pool', 'blaxel=0'],
@@ -408,20 +395,8 @@ describe('compute sandboxes settings set --resources / --warm-pool', () => {
     });
   });
 
-  it('sends sizes and pools together in one PATCH', async () => {
-    await buildSandboxes().parseAsync(
-      ['sandboxes', 'settings', 'set', '--resources', 'blaxel=small', '--warm-pool', 'blaxel=1'],
-      { from: 'user' },
-    );
-    expect(patch).toHaveBeenCalledTimes(1);
-    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/settings', {
-      providerResources: { blaxel: 'small' },
-      warmPool: { blaxel: 1 },
-    });
-  });
-
-  it('refuses to mix routing and sizes/pools, so nothing half-applies', async () => {
-    expect(await rejects(['--resources', 'blaxel=small', '--order', 'blaxel'])).toMatch(/separate commands/);
+  it('refuses to mix routing and pools, so nothing half-applies', async () => {
+    expect(await rejects(['--warm-pool', 'blaxel=1', '--order', 'blaxel'])).toMatch(/separate commands/);
     expect(await rejects(['--routing', 'e2b', '--warm-pool', 'blaxel=1'])).toMatch(/separate commands/);
   });
 
@@ -435,32 +410,9 @@ describe('compute sandboxes settings set --resources / --warm-pool', () => {
     expect(await rejects(['--warm-pool', '=2'])).toMatch(/--warm-pool/);
   });
 
-  it('rejects --resources without a preset', async () => {
-    expect(await rejects(['--resources', 'blaxel'])).toMatch(/--resources/);
-    expect(await rejects(['--resources', 'blaxel='])).toMatch(/--resources/);
-    expect(await rejects(['--resources', '=small'])).toMatch(/--resources/);
-  });
-
-  it('settings render has a resources row and a warm-pool row', async () => {
-    mockGets({
-      ...SANDBOX_SETTINGS,
-      providerResources: { blaxel: { memoryMb: 2048 }, archil: { cpus: 4, memoryMb: 8192 }, e2b: { cpus: 2, memoryMb: 4096 } },
-      providerResourcePresets: { blaxel: null, archil: 'large' },
-      warmPool: { blaxel: 1 },
-    });
-    const out = await captureStdout(() =>
-      buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }),
-    );
-    expect(out).toContain('resources:');
-    expect(out).toContain('blaxel  2048 MB');
-    expect(out).not.toContain('? vCPU');
-    expect(out).toContain('archil  large (4 vCPU / 8192 MB)');
-    expect(out).toContain('e2b  2 vCPU / 4096 MB');
-    expect(out).toMatch(/warm pool:\s*\n?\s*blaxel {2}1/);
-  });
 });
 
-describe('compute actions settings set --resources / --warm-pool / --snapshot-pool', () => {
+describe('compute actions settings set --warm-pool / --snapshot-pool', () => {
   async function rejects(args: string[], build: () => Command = buildActions, lane = 'actions'): Promise<string> {
     let errText = '';
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
@@ -484,19 +436,17 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
     return errText;
   }
 
-  it('PATCHes sizes and both pools on the actions lane in one call', async () => {
+  it('PATCHes both pools on the actions lane in one call', async () => {
     patch.mockImplementation(async () => ACTIONS_SETTINGS);
     await buildActions().parseAsync(
       [
         'actions', 'settings', 'set',
-        '--resources', 'blaxel=large', '--resources', 'e2b=none',
         '--warm-pool', 'blaxel:us-pdx-1=2', '--warm-pool', 'e2b=0',
         '--snapshot-pool', 'blaxel=8',
       ],
       { from: 'user' },
     );
     expect(patch).toHaveBeenCalledWith('/api/v1/actions/settings', {
-      providerResources: { blaxel: 'large', e2b: null },
       warmPool: { 'blaxel:us-pdx-1': 2, e2b: 0 },
       snapshotPool: { blaxel: 8 },
     });
@@ -512,16 +462,14 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
   });
 
   it('names every actions flag when nothing is passed', async () => {
-    expect(await rejects([])).toMatch(/--resources, --warm-pool, or --snapshot-pool/);
+    expect(await rejects([])).toMatch(/--byok-order, --warm-pool, or --snapshot-pool/);
   });
 
-  it('prints preset names and the snapshot summary', async () => {
+  it('prints the snapshot pool and summary', async () => {
     mockGets({
       ...ACTIONS_SETTINGS,
       providerOrder: [],
       defaultProviderOrder: ['vercel'],
-      providerResources: { blaxel: { cpus: 4, memoryMb: 8192 } },
-      providerResourcePresets: { blaxel: 'large' },
       snapshotPool: { blaxel: 4 },
       snapshotSummary: {
         workflows: [
@@ -533,7 +481,6 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
       },
     });
     const out = await captureStdout(() => buildActions().parseAsync(['actions', 'settings'], { from: 'user' }));
-    expect(out).toContain('blaxel  large (4 vCPU / 8192 MB)');
     expect(out).toMatch(/snapshot pool:\s*\n?\s*blaxel {2}4/);
     expect(out).toContain('ada/app  .github/workflows/ci.yml  3');
     expect(out).toContain('ada/app  .github/workflows/off.yml  off');
