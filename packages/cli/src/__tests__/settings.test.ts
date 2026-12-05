@@ -395,7 +395,7 @@ describe('compute sandboxes settings set --warm-pool', () => {
     });
   });
 
-  it('refuses to mix routing and sizes/pools, so nothing half-applies', async () => {
+  it('refuses to mix routing and pools, so nothing half-applies', async () => {
     expect(await rejects(['--warm-pool', 'blaxel=1', '--order', 'blaxel'])).toMatch(/separate commands/);
     expect(await rejects(['--routing', 'e2b', '--warm-pool', 'blaxel=1'])).toMatch(/separate commands/);
   });
