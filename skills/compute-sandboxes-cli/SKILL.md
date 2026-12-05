@@ -82,7 +82,7 @@ compute sandboxes rm <id> <path>
 
 compute sandboxes url [id] --port <n> [--protocol <p>]      # public preview URL
 compute sandboxes settings                                # org routing policy (admin: PATCH via `settings set`)
-compute sandboxes settings set [--routing auto|cheapest|custom|daytona,e2b] [--weights daytona=70,e2b=30|none] [--[no-]then-auto]
+compute sandboxes settings set [--routing auto|cheapest|custom|daytona,e2b] [--weights daytona=70,e2b=30|none] [--fallback-strategy none|auto|cheapest]
 compute sandboxes settings set [--[no-]byok-only] [--byok-provider e2b=first|fallback|only ...]   # org-wide BYOK routing
 compute sandboxes snapshots <id>                            # list
 compute sandboxes snapshot <id> [--label <l>]               # snapshot a running box

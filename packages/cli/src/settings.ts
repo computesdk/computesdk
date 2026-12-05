@@ -2,8 +2,8 @@
  * `compute sandboxes settings` / `compute actions settings` — one lane's
  * router, over `GET/PATCH /api/v1/{lane}/routing`. The lane's strategy
  * (`--routing auto|cheapest|custom|<providers>`) orders providers; a custom
- * order can carry a traffic split (`--weights`) and end with every other
- * provider in auto order (`--then-auto`). BYOK routing is org-wide (the same
+ * order can carry a traffic split (`--weights`) and a fallback strategy for
+ * every other provider after it (`--fallback-strategy none|auto|cheapest`). BYOK routing is org-wide (the same
  * on both lanes): `--byok-only` drops ComputeSDK's house accounts, and
  * `--byok-provider <provider>=first|fallback|only` says whether a provider's
  * key goes before its house account, after it, or alone. Sizes and pools stay
@@ -224,7 +224,7 @@ export interface LaneRouting {
   /** Every live managed account a custom order may name. */
   available: string[];
   /** The custom order, its traffic split and whether auto order follows it; absent from older servers. */
-  custom?: { order: string[] | null; weights: Record<string, number> | null; thenAuto: boolean };
+  custom?: { order: string[] | null; weights: Record<string, number> | null; fallbackStrategy?: string };
   /** The providers the router walks, in the strategy's order; absent from older servers. */
   order?: string[];
   /**
@@ -289,7 +289,8 @@ function printProviderRouting(r: LaneRouting, providers: Record<string, Provider
     const list = custom.order
       .map((entry) => (weights ? `${entry} ${weights[entry] ?? 0}%` : entry))
       .join(' → ');
-    const tail = custom.thenAuto ? pc.dim('  then the rest in auto order') : '';
+    const fallback = custom.fallbackStrategy;
+    const tail = fallback === 'auto' || fallback === 'cheapest' ? pc.dim(`  then the rest in ${fallback} order`) : '';
     const unused = strategy === 'custom' ? '' : pc.dim('  (saved, not in use)');
     console.log(`${label('Custom')}${safeTerm(list)}${tail}${unused}`);
   }
@@ -383,6 +384,16 @@ export function parseWeights(value: string): Record<string, number> | null {
 }
 
 /** One `<provider>=first|fallback|only` `--byok-provider` value. */
+const FALLBACK_STRATEGIES = ['none', 'auto', 'cheapest'] as const;
+
+export function parseFallbackStrategy(value: string): (typeof FALLBACK_STRATEGIES)[number] {
+  const strategy = value.trim().toLowerCase();
+  if (!(FALLBACK_STRATEGIES as readonly string[]).includes(strategy)) {
+    throw new ActionsCliError('invalid_argument', `--fallback-strategy must be none, auto or cheapest, got "${value}"`);
+  }
+  return strategy as (typeof FALLBACK_STRATEGIES)[number];
+}
+
 export function parseByokProvider(entry: string): { provider: string; mode: ProviderByokMode } {
   const eq = entry.indexOf('=');
   const provider = eq === -1 ? '' : entry.slice(0, eq).trim();
@@ -450,8 +461,10 @@ export function registerSettingsCommands(
         '--weights <entry=percent,...|none>',
         "the custom order's traffic split, adding up to 100 (e.g. daytona=70,e2b=30); none walks the order as saved",
       )
-      .option('--then-auto', 'after the custom order, try every other provider in auto order')
-      .option('--no-then-auto', 'try only the providers in the custom order')
+      .option(
+        '--fallback-strategy <none|auto|cheapest>',
+        'after the custom order: none stops there; auto or cheapest tries every other provider in that order',
+      )
       .option('--byok-only', "org-wide: never use ComputeSDK's house accounts")
       .option('--no-byok-only', "org-wide: use ComputeSDK's house accounts alongside your keys")
       .option(
@@ -501,7 +514,7 @@ export function registerSettingsCommands(
   set.action(async (opts: CommonOpts & {
     routing?: string;
     weights?: string;
-    thenAuto?: boolean;
+    fallbackStrategy?: string;
     byokOnly?: boolean;
     byokProvider?: string[];
     byok?: string;
@@ -524,7 +537,7 @@ export function registerSettingsCommands(
             : providerList('--routing', opts.routing);
       }
       if (opts.weights !== undefined) routing.customWeights = parseWeights(opts.weights);
-      if (opts.thenAuto !== undefined) routing.thenAuto = opts.thenAuto;
+      if (opts.fallbackStrategy !== undefined) routing.fallbackStrategy = parseFallbackStrategy(opts.fallbackStrategy);
       if (opts.byokOnly !== undefined) routing.byokOnly = opts.byokOnly;
       if (opts.byokProvider && opts.byokProvider.length > 0) {
         const modes: Record<string, ProviderByokMode> = {};
@@ -591,14 +604,14 @@ export function registerSettingsCommands(
       // half-applies, so it changes one or the other.
       if (Object.keys(routing).length > 0 && Object.keys(settingsBody).length > 0) {
         throw new Error(
-          'Change routing (--routing, --weights, --then-auto, --byok-only, --byok-provider, --byok, --byok-order) and sizes or pools in separate commands.',
+          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order) and sizes or pools in separate commands.',
         );
       }
       if (Object.keys(routing).length === 0 && Object.keys(settingsBody).length === 0) {
         throw new Error(
           lane === 'sandboxes'
-            ? 'Nothing to change — pass --routing, --weights, --then-auto, --byok-only, --byok-provider, --byok-order, --resources, or --warm-pool.'
-            : 'Nothing to change — pass --routing, --weights, --then-auto, --byok-only, --byok-provider, --byok-order, --resources, --warm-pool, or --snapshot-pool.',
+            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --resources, or --warm-pool.'
+            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --resources, --warm-pool, or --snapshot-pool.',
         );
       }
       const c = await deps.client(opts);

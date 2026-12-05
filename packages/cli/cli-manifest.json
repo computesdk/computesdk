@@ -1504,8 +1504,7 @@
       "flags": [
         "--routing",
         "--weights",
-        "--then-auto",
-        "--no-then-auto",
+        "--fallback-strategy",
         "--byok-only",
         "--no-byok-only",
         "--byok-provider",
@@ -2693,8 +2692,7 @@
       "flags": [
         "--routing",
         "--weights",
-        "--then-auto",
-        "--no-then-auto",
+        "--fallback-strategy",
         "--byok-only",
         "--no-byok-only",
         "--byok-provider",
