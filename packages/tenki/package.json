@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@luxorai/sandbox": "^1.9.0",
+    "@luxorai/sandbox": "^1.9.1",
     "computesdk": "workspace:*"
   },
   "keywords": [
