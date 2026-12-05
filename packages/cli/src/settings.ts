@@ -48,18 +48,10 @@ export interface LaneSettings {
   actionsMarketOrderType?: 'market' | 'limit';
   marketCaps?: Record<string, Rate | null>;
   referencePrices?: Record<string, Rate | null>;
-  providerResources?: Record<
-    string,
-    { cpus?: number; memoryMb?: number; ephemeralDiskMb?: number }
-  >;
-  /** Preset name matching each providerResources entry, when one does. */
-  providerResourcePresets?: Record<string, string | null>;
   warmPool?: Record<string, number>;
   snapshotPool?: Record<string, number>;
   /** Actions lane: the order an org with no providerOrder stored places on. */
   defaultProviderOrder?: string[];
-  /** Actions lane: each provider's size presets, the names --resources takes. */
-  sizePresets?: Record<string, { name: string; label: string }[]>;
   /** Actions lane: which workflows cap snapshots and which hold live ones. */
   snapshotSummary?: {
     workflows: { repoFullName: string; path: string; name: string; snapshotCap: number | null }[];
@@ -129,20 +121,6 @@ export const MAX_WARM_POOL_SIZE = 16;
 /** Mirrors MAX_SNAPSHOT_POOL_SIZE in benchmarks-platform lib/providers/org-settings.ts. */
 export const MAX_SNAPSHOT_POOL_SIZE = 32;
 
-/** One `<provider>=<preset>` or `<provider>=none` `--resources` value; the server checks the names. */
-export function parseResourcesFlag(entry: string): { provider: string; preset: string | null } {
-  const eq = entry.indexOf('=');
-  const provider = eq === -1 ? '' : entry.slice(0, eq).trim();
-  const preset = eq === -1 ? '' : entry.slice(eq + 1).trim();
-  if (provider === '' || preset === '') {
-    throw new ActionsCliError(
-      'invalid_argument',
-      `Invalid --resources "${entry}" — expected <provider>=<preset> (e.g. blaxel=large) or <provider>=none.`,
-    );
-  }
-  return { provider, preset: preset === 'none' ? null : preset };
-}
-
 /** One `<provider[:region]>=<n>` pool-flag value, n in 0..max (0 clears the entry). */
 function parsePoolFlag(flag: string, entry: string, max: number): { key: string; size: number } {
   const eq = entry.indexOf('=');
@@ -176,14 +154,6 @@ function poolPatch(entries: string[], parse: (entry: string) => { key: string; s
     pool[key] = size;
   }
   return pool;
-}
-
-function formatResources(r: { cpus?: number; memoryMb?: number; ephemeralDiskMb?: number }): string {
-  const parts: string[] = [];
-  if (r.cpus !== undefined) parts.push(`${r.cpus} vCPU`);
-  if (r.memoryMb !== undefined) parts.push(`${r.memoryMb} MB`);
-  if (r.ephemeralDiskMb) parts.push(`${r.ephemeralDiskMb} MB disk`);
-  return parts.join(' / ') || '—';
 }
 
 export const BYOK_MODES = ['off', 'first', 'fallback', 'only'] as const;
@@ -305,15 +275,8 @@ function printProviderRouting(r: LaneRouting, providers: Record<string, Provider
   );
 }
 
-/** Sizes and pools (the BYOK side's per-provider knobs). */
+/** The pools kept on the org's own keys, per provider[:region] entry. */
 export function printLaneSettings(s: LaneSettings): void {
-  const resources = Object.entries(s.providerResources ?? {});
-  console.log('resources:');
-  if (resources.length === 0) console.log('  —');
-  for (const [provider, r] of resources) {
-    const preset = s.providerResourcePresets?.[provider];
-    console.log(preset ? `  ${provider}  ${preset} (${formatResources(r)})` : `  ${provider}  ${formatResources(r)}`);
-  }
   const pool = Object.entries(s.warmPool ?? {});
   console.log('warm pool:');
   if (pool.length === 0) console.log('  —');
@@ -478,19 +441,13 @@ export function registerSettingsCommands(
       .option(
         '--byok-order <providers>',
         lane === 'sandboxes'
-          ? 'the list holding each key\'s size and pool settings (e.g. tensorlake,blaxel); "inherit" uses the Actions list. Placement order is --routing'
-          : 'the list holding each key\'s size and pool settings (e.g. tensorlake,blaxel). Placement order is --routing',
+          ? 'the stored BYOK list (e.g. tensorlake,blaxel); "inherit" uses the Actions list. Placement order is --routing'
+          : 'the stored BYOK list (e.g. tensorlake,blaxel). Placement order is --routing',
       )
       // Pre-router spelling of --byok-order, kept for existing scripts.
       .addOption(new Option('--order <providers>').hideHelp()),
   );
   set
-    .option(
-      '--resources <provider=preset>',
-      'per-provider size preset (e.g. blaxel=large); <provider>=none clears it (repeatable)',
-      (v, a: string[]) => a.concat(v),
-      [] as string[],
-    )
     .option(
       '--warm-pool <provider[:region]=n>',
       `warm pool size per BYOK entry, 0..${MAX_WARM_POOL_SIZE}; 0 clears it (repeatable)`,
@@ -524,7 +481,6 @@ export function registerSettingsCommands(
     cap: string[];
     generalCap?: string;
     orderType?: string;
-    resources?: string[];
     warmPool?: string[];
     snapshotPool?: string[];
   }) => {
@@ -587,32 +543,24 @@ export function registerSettingsCommands(
           throw new Error('--order-type must be limit or market.');
         }
       }
-      if (opts.resources && opts.resources.length > 0) {
-        const resources: Record<string, string | null> = {};
-        for (const entry of opts.resources) {
-          const { provider, preset } = parseResourcesFlag(entry);
-          resources[provider] = preset;
-        }
-        settingsBody.providerResources = resources;
-      }
       if (opts.warmPool && opts.warmPool.length > 0) {
         settingsBody.warmPool = poolPatch(opts.warmPool, parseWarmPoolFlag);
       }
       if (opts.snapshotPool && opts.snapshotPool.length > 0) {
         settingsBody.snapshotPool = poolPatch(opts.snapshotPool, parseSnapshotPoolFlag);
       }
-      // The router and the sizes/pools are two endpoints; one command never
+      // The router and the pools are two endpoints; one command never
       // half-applies, so it changes one or the other.
       if (Object.keys(routing).length > 0 && Object.keys(settingsBody).length > 0) {
         throw new Error(
-          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order) and sizes or pools in separate commands.',
+          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order) and pools in separate commands.',
         );
       }
       if (Object.keys(routing).length === 0 && Object.keys(settingsBody).length === 0) {
         throw new Error(
           lane === 'sandboxes'
-            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --resources, or --warm-pool.'
-            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --resources, --warm-pool, or --snapshot-pool.',
+            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, or --warm-pool.'
+            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --warm-pool, or --snapshot-pool.',
         );
       }
       const c = await deps.client(opts);
