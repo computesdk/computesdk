@@ -96,8 +96,11 @@ Delivery (`--proxy`/`--inject`) is the credential-proxy classification: `--proxy
 
 ```bash
 compute actions settings                                  # routing policy
-compute actions settings set [--order blaxel,vercel|default]
+compute actions settings set [--routing auto|cheapest|custom|daytona,e2b] [--weights daytona=70,e2b=30|none] [--[no-]then-auto]
+compute actions settings set [--[no-]byok-only] [--byok-provider e2b=first|fallback|only ...]   # org-wide BYOK routing
 ```
+
+Routing (`GET/PATCH /api/v1/actions/routing`): `--routing` picks the lane's strategy, or saves a custom provider order and switches to it. `--weights` splits a custom order's traffic by provider (whole percents adding up to 100), and `--then-auto` follows the custom order with every other provider in auto order. BYOK routing is org-wide (the same for Sandboxes): `--byok-only` drops ComputeSDK's house accounts, and `--byok-provider <provider>=first|fallback|only` puts a provider's key before its house account, after it, or alone. `--byok <mode>` is deprecated and sets every keyed provider at once.
 
 `settings` prints the Actions lane's routing policy — provider order, sizes, warm pool, snapshot pool. `settings set` PATCHes `GET/PATCH /api/v1/actions/settings`; owner/admin only (non-admin → "Only org owners/admins can change actions settings"). `--order default` restores the platform default order. The sandbox lane (`compute sandboxes settings`) inherits these values where its own are unset.
 

@@ -427,6 +427,24 @@ compute instances settings set --resources blaxel=large --warm-pool blaxel=1
 compute instances settings set --resources blaxel=none --warm-pool blaxel=0
 ```
 
+Routing (`GET/PATCH /api/v1/sandboxes/routing`; the same flags on `compute actions settings set`):
+
+```bash
+compute instances settings set --routing daytona,e2b:us-east --weights daytona=70,e2b:us-east=30 --then-auto
+compute instances settings set --routing cheapest              # the custom order and split stay saved
+compute instances settings set --byok-only                     # org-wide: never use house accounts
+compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
+```
+
+`--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
+provider order, which saves it and switches to custom. `--weights` is the
+custom order's traffic split by provider (whole percents adding up to 100;
+`none` clears it); `--then-auto`/`--no-then-auto` says whether every other
+provider follows in auto order. BYOK routing is org-wide: `--byok-only` /
+`--no-byok-only`, and `--byok-provider <provider>=first|fallback|only` (key
+then house, house then key, or key alone). `--byok <mode>` is deprecated: it
+sets every keyed provider at once.
+
 `costs` calls `GET /api/v1/sandboxes/costs` (`?customerOnly=true` with
 `--customer-only`); `--json` prints `{currency, running, settled, totalUsd,
 byProvider}`. The `all` row and each provider row split running and settled;

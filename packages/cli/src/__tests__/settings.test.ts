@@ -541,3 +541,75 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
     expect(out).not.toContain('\u0007');
   });
 });
+
+describe('per-provider BYOK routing', () => {
+  const PROVIDER_ROUTING = {
+    strategy: 'custom',
+    routing: ['daytona', 'e2b:us-east'],
+    custom: { order: ['daytona', 'e2b:us-east'], weights: { daytona: 70, 'e2b:us-east': 30 }, thenAuto: true },
+    order: ['daytona', 'e2b:us-east', 'modal'],
+    managed: ['daytona', 'e2b', 'modal'],
+    size: 'medium',
+    available: ['daytona', 'e2b', 'modal'],
+    byok: { only: false, providers: { e2b: 'first', daytona: 'fallback' }, mode: 'first' },
+  };
+
+  it('shows the provider order, the custom split and each provider mode', async () => {
+    mockGets(SANDBOX_SETTINGS, PROVIDER_ROUTING);
+    const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Routing\s+Custom/);
+    expect(out).toContain('daytona → e2b:us-east → modal');
+    expect(out).toContain('daytona 70% → e2b:us-east 30%');
+    expect(out).toContain('then the rest in auto order');
+    expect(out).toMatch(/BYOK only\s+off/);
+    expect(out).toContain('e2b first (key → house)');
+    expect(out).toContain('daytona fallback (house → key)');
+    expect(out).not.toContain('BYOK order');
+  });
+
+  it('marks a saved custom order that is not in use', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...PROVIDER_ROUTING, strategy: 'auto', routing: 'default', byok: { ...PROVIDER_ROUTING.byok, only: true } });
+    const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toContain('(saved, not in use)');
+    expect(out).toMatch(/BYOK only\s+on/);
+  });
+
+  it('sends the split, then-auto, BYOK-only and provider modes to the router', async () => {
+    await buildSandboxes().parseAsync(
+      ['sandboxes', 'settings', 'set', '--routing', 'daytona,e2b', '--weights', 'daytona=70,e2b=30', '--then-auto', '--byok-only', '--byok-provider', 'e2b=only', '--byok-provider', 'daytona=fallback'],
+      { from: 'user' },
+    );
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', {
+      routing: ['daytona', 'e2b'],
+      customWeights: { daytona: 70, e2b: 30 },
+      thenAuto: true,
+      byokOnly: true,
+      byokProviders: { e2b: 'only', daytona: 'fallback' },
+    });
+  });
+
+  it('--no-then-auto, --no-byok-only, --weights none and --routing custom', async () => {
+    await buildActions().parseAsync(
+      ['actions', 'settings', 'set', '--routing', 'custom', '--weights', 'none', '--no-then-auto', '--no-byok-only'],
+      { from: 'user' },
+    );
+    expect(patch).toHaveBeenCalledWith('/api/v1/actions/routing', { routing: 'custom', customWeights: null, thenAuto: false, byokOnly: false });
+  });
+
+  it.each([
+    [['--weights', 'daytona=70,e2b=20'], /adds up to 90%/],
+    [['--weights', 'daytona=seventy'], /Invalid --weights/],
+    [['--byok-provider', 'e2b=off'], /Invalid --byok-provider/],
+  ])('rejects %j before calling the API', async (flags, message) => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', ...flags], { from: 'user' });
+      expect(err.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(message);
+    } finally {
+      exit.mockRestore();
+      err.mockRestore();
+    }
+    expect(patch).not.toHaveBeenCalled();
+  });
+});
