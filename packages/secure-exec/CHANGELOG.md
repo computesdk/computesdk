@@ -1,5 +1,13 @@
 # @computesdk/secure-exec
 
+## 0.1.43
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
 ## 0.1.42
 
 ### Patch Changes

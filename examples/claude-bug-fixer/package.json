@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/example-claude-bug-fixer",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "description": "Claude finds and fixes a failing test inside a ComputeSDK sandbox",

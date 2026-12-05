@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/lizard",
-  "version": "1.0.22",
+  "version": "1.0.23",
   "description": "Lizard sandbox adapter for ComputeSDK. Run code in Lizard Sandboxes.",
   "author": "ComputeSDK",
   "license": "MIT",

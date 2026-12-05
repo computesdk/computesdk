@@ -1,5 +1,13 @@
 # @computesdk/groundbox
 
+## 1.1.6
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
 ## 1.1.5
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @computesdk/example-openai-agents-repo-qa
 
+## 0.0.2
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+
 ## 0.0.1
 
 ### Patch Changes

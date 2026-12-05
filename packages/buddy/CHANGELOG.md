@@ -1,5 +1,14 @@
 # @computesdk/buddy
 
+## 1.0.36
+
+### Patch Changes
+
+- 04d3aec: Run shell commands longer than Buddy's 16 KB exec limit. A longer command, counting its `cwd` and `env` wrapping, is written to a script file and run as `bash <file>`; shorter commands and non-shell runtimes are unchanged.
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
 ## 1.0.35
 
 ### Patch Changes
