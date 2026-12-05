@@ -56,10 +56,18 @@ function lifecycle(native: SandboxSettingsInput, idle?: number, lifetime?: numbe
 
 /** Settings for a create: the config's, then the call's; a group sent replaces the template's. */
 function settings(config: PethostConfig, options?: CreateInstanceOptions): SandboxSettingsInput {
-  const native = { ...config.settings, ...(options?.settings as SandboxSettingsInput | undefined) };
-  const size = (options?.size as Size | undefined) ?? config.size ?? native.size;
-  const idle = seconds(options?.timeout ?? config.timeout, 'timeout');
-  const lifetime = wholeSeconds((options?.deleteAfterSeconds as number | undefined) ?? config.deleteAfterSeconds, 'deleteAfterSeconds');
+  const call = options?.settings as SandboxSettingsInput | undefined;
+  const native = { ...config.settings, ...call };
+  const size = (options?.size as Size | undefined) ?? call?.size ?? config.size ?? config.settings?.size;
+  const idle = seconds(
+    options?.timeout ?? (call?.lifecycle?.deleteAfterIdleSeconds === undefined ? config.timeout : undefined),
+    'timeout',
+  );
+  const lifetime = wholeSeconds(
+    (options?.deleteAfterSeconds as number | undefined)
+      ?? (call?.lifecycle?.deleteAfterSeconds === undefined ? config.deleteAfterSeconds : undefined),
+    'deleteAfterSeconds',
+  );
   const timers = lifecycle(native, idle, lifetime);
   const env = (options?.envs ?? options?.env) as Record<string, string> | undefined;
   return {

@@ -112,6 +112,34 @@ describe('pethost lifetime and idle timeout', () => {
     expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { deleteAfterSeconds: 0 })).toEqual({ deleteAfterSeconds: 0 });
   });
 
+  it("lets a create's native lifecycle replace the config's timers, 0 included", async () => {
+    for (const deleteAfterSeconds of [60, 0]) {
+      expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { settings: { lifecycle: { deleteAfterSeconds } } }))
+        .toEqual({ deleteAfterSeconds });
+    }
+    for (const deleteAfterIdleSeconds of [60, 0]) {
+      expect(await lifecycleOf({ timeout: 600_000 }, { settings: { lifecycle: { deleteAfterIdleSeconds } } }))
+        .toEqual({ deleteAfterIdleSeconds });
+    }
+  });
+
+  it("keeps the config's timers beside another native timer of a create", async () => {
+    expect(await lifecycleOf({ deleteAfterSeconds: 3600, timeout: 600_000 }, { settings: { lifecycle: { pauseAfterIdleSeconds: 0 } } }))
+      .toEqual({ pauseAfterIdleSeconds: 0, deleteAfterIdleSeconds: 600, deleteAfterSeconds: 3600 });
+  });
+
+  it("lets a create's flat options replace its own native timers", async () => {
+    const settings = { lifecycle: { deleteAfterSeconds: 60, deleteAfterIdleSeconds: 60 } };
+    expect(await lifecycleOf({}, { settings, deleteAfterSeconds: 120, timeout: 30_000 }))
+      .toEqual({ deleteAfterSeconds: 120, deleteAfterIdleSeconds: 30 });
+  });
+
+  it("lets a create's native size replace the config's", async () => {
+    const mock = mockClient();
+    await pethost({ token: 't', size: 'LARGE' }).instances.create({ settings: { size: 'SMALL' } });
+    expect(mock.sent()[0].settings?.size).toBe('SMALL');
+  });
+
   it("leaves the template's lifecycle alone when neither is set", async () => {
     expect(await lifecycleOf({})).toBeUndefined();
   });
