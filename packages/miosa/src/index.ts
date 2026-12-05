@@ -9,7 +9,14 @@
  * Auth: MIOSA API keys (`msk_*`) via `Authorization: Bearer <key>`.
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, resolveVolumeRef, withVolumeSettle } from "@computesdk/provider";
+import {
+  defineProvider,
+  escapeShellArg,
+  InstanceSizeError,
+  isUnifiedVolumeMounts,
+  resolveVolumeRef,
+  withVolumeSettle,
+} from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
 
 import {
@@ -32,8 +39,14 @@ import type {
   InstanceSizeClass,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  CreateVolumeOptions,
   FileEntry,
+  ListVolumesOptions,
+  ProviderInstance,
+  ProviderInstanceManager,
+  ProviderVolumeManager,
   RunCommandOptions,
+  Volume,
 } from "@computesdk/provider";
 
 // ── Config ──────────────────────────────────────────────────────────────────
@@ -77,31 +90,72 @@ export interface MiosaConfig {
    * Sandbox runtime, sent as MIOSA's `runtime_profile`. `soma` (the default
    * runtime) supports fast launches and instant XFS reflink COW snapshots on
    * the account API (`runnerMode: false`); `firecracker` (profile `standard`)
-   * additionally supports in-place pause/resume and fork. Unset leaves the
-   * choice to MIOSA. `MIOSA_RUNTIME` sets it per process.
+   * additionally supports in-place pause/resume, volumes, and fork. Unset
+   * leaves the choice to MIOSA. `MIOSA_RUNTIME` sets it per process.
    */
   runtime?: MiosaRuntime;
+  /**
+   * Native MIOSA runtime profile (`standard`, `soma`, or `auto`). Equivalent
+   * to `runtime` using MIOSA's wire profile names. `MIOSA_SANDBOX_RUNTIME_PROFILE`
+   * sets it per process.
+   */
+  runtimeProfile?: MiosaRuntimeProfile;
 }
 
 export type MiosaRuntime = "firecracker" | "soma" | "auto";
+export type MiosaRuntimeProfile = "standard" | "soma" | "auto";
 
-const RUNTIME_PROFILE: Record<MiosaRuntime, string> = {
+const RUNTIME_PROFILE: Record<string, MiosaRuntimeProfile> = {
   firecracker: "standard",
+  standard: "standard",
   soma: "soma",
   auto: "auto",
 };
 
+function parseStrictRuntimeProfile(raw: unknown): MiosaRuntimeProfile {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid MIOSA sandbox runtime profile");
+  }
+  const resolved = RUNTIME_PROFILE[raw.trim().toLowerCase()];
+  if (resolved === undefined) {
+    throw new Error("Invalid MIOSA sandbox runtime profile");
+  }
+  return resolved;
+}
+
 function runtimeProfile(
   config: MiosaConfig,
-  requested?: unknown,
-): string | undefined {
-  const raw =
-    (typeof requested === "string" ? requested : undefined) ??
-    config.runtime ??
-    (typeof process !== "undefined" ? process.env?.MIOSA_RUNTIME : undefined);
-  if (raw === undefined) return undefined;
-  const key = raw.trim().toLowerCase() as MiosaRuntime;
-  return RUNTIME_PROFILE[key];
+  options?: CreateInstanceOptions,
+): MiosaRuntimeProfile | undefined {
+  const opts = options as
+    | {
+        runtime?: unknown;
+        runtimeProfile?: unknown;
+        runtime_profile?: unknown;
+      }
+    | undefined;
+  const explicitOptionProfile = opts?.runtimeProfile ?? opts?.runtime_profile;
+  if (explicitOptionProfile !== undefined) {
+    return parseStrictRuntimeProfile(explicitOptionProfile);
+  }
+  if (typeof opts?.runtime === "string") {
+    const mapped = RUNTIME_PROFILE[opts.runtime.trim().toLowerCase()];
+    if (mapped !== undefined) return mapped;
+  }
+  if (config.runtimeProfile !== undefined) {
+    return parseStrictRuntimeProfile(config.runtimeProfile);
+  }
+  if (config.runtime !== undefined) {
+    return RUNTIME_PROFILE[config.runtime.trim().toLowerCase()];
+  }
+  if (typeof process !== "undefined") {
+    const envRuntime =
+      process.env?.MIOSA_RUNTIME ?? process.env?.MIOSA_SANDBOX_RUNTIME_PROFILE;
+    if (envRuntime !== undefined && envRuntime.trim() !== "") {
+      return RUNTIME_PROFILE[envRuntime.trim().toLowerCase()];
+    }
+  }
+  return undefined;
 }
 
 // ── MIOSA API response shapes (subset the adapter consumes) ────────────────
@@ -171,6 +225,45 @@ export interface MiosaSnapshotRecord {
   comment: string | null;
   created_at: string;
   [key: string]: unknown;
+}
+
+export interface MiosaVolumeRecord {
+  id: string;
+  name: string;
+  size_bytes: number;
+  used_bytes?: number | null;
+  backend: string;
+  status: string;
+  metadata?: Record<string, unknown> | null;
+  created_at?: string;
+  updated_at?: string;
+  [key: string]: unknown;
+}
+
+export interface MiosaVolumeAttachmentRecord {
+  id: string;
+  volume_id: string;
+  computer_id: string | null;
+  service_id?: string | null;
+  mount_path: string;
+  read_only: boolean;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+  [key: string]: unknown;
+}
+
+export interface MiosaVolume extends Volume {
+  id: string;
+  name: string;
+  sizeBytes?: number;
+  status?: string;
+  backend?: string;
+  native: MiosaVolumeRecord;
+}
+
+export interface MiosaAttachVolumeOptions {
+  readOnly?: boolean;
 }
 
 /**
@@ -2082,9 +2175,9 @@ async function lifecycleVerb(
   const payload = await miosaRequest<unknown>(
     { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
     "POST",
-    `/sandboxes/${sandboxId}/${verb}`,
+    `/sandboxes/${encodeURIComponent(sandboxId)}/${verb}`,
   );
-  const result = unwrapSandbox(payload);
+  const result = unwrapData<Partial<MiosaSandboxRecord>>(payload);
   if (typeof result?.state === "string") sandbox.record.state = result.state;
   return sandbox.record;
 }
@@ -2092,6 +2185,7 @@ async function lifecycleVerb(
 export type MiosaSandboxHandle = MiosaSandbox & {
   pause(): Promise<MiosaSandboxRecord>;
   resume(): Promise<MiosaSandboxRecord>;
+  listVolumes(): Promise<MiosaVolumeAttachmentRecord[]>;
 };
 
 function withLifecycle(sandbox: MiosaSandbox): MiosaSandboxHandle {
@@ -2099,17 +2193,430 @@ function withLifecycle(sandbox: MiosaSandbox): MiosaSandboxHandle {
     Object.defineProperties(sandbox, {
       pause: { value: () => lifecycleVerb(sandbox, "pause"), configurable: true },
       resume: { value: () => lifecycleVerb(sandbox, "resume"), configurable: true },
+      listVolumes: {
+        value: async (): Promise<MiosaVolumeAttachmentRecord[]> => {
+          await ensureCreated(sandbox);
+          return listSandboxVolumes(
+            { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
+            sandbox.record.id,
+          );
+        },
+        configurable: true,
+      },
     });
   }
   return sandbox as MiosaSandboxHandle;
 }
 
+const DEFAULT_VOLUME_SIZE_BYTES = 1_073_741_824;
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const NON_RETRYABLE_VOLUME_ERROR_CODES = new Set([
+  "SOMA_VOLUME_ATTACH_UNSUPPORTED",
+  "VOLUME_ON_ANOTHER_HOST",
+  "VOLUME_UNAVAILABLE",
+]);
+
 /**
- * MIOSA sandboxes run on named resource contracts (docs: Sizing and limits,
- * Sandboxes API). vCPU picks the class and each class takes the smallest
- * contract in it; the contract also fixes the disk. Standard `xs` takes MIOSA's
- * `xs` contract (1 vCPU / 2 GiB, extra RAM), like `sm`; `3xl` is past the
- * 16 vCPU / 32 GiB ceiling.
+ * Credential-scoped cache from (apiKey, sandboxId, volumeId, mountPath) to
+ * MIOSA attachment id. DELETE /sandboxes/:id/volumes/:aid takes the attachment
+ * id rather than the volume id; caching avoids a list round-trip when detach
+ * follows attach in the same process.
+ */
+const volumeAttachmentIndex = new Map<string, string>();
+
+function attachmentIndexKey(
+  auth: { apiKey: string },
+  sandboxId: string,
+  volumeId: string,
+  mountPath: string,
+): string {
+  return `${auth.apiKey}:${sandboxId}:${volumeId}:${mountPath}`;
+}
+
+function clearSandboxAttachmentIndex(
+  apiKey: string,
+  sandboxId: string,
+  volumeId?: string,
+): void {
+  const prefix =
+    volumeId === undefined
+      ? `${apiKey}:${sandboxId}:`
+      : `${apiKey}:${sandboxId}:${volumeId}:`;
+  for (const key of volumeAttachmentIndex.keys()) {
+    if (key.startsWith(prefix)) volumeAttachmentIndex.delete(key);
+  }
+}
+
+function unwrapData<T>(payload: unknown): T {
+  if (
+    payload !== null &&
+    typeof payload === "object" &&
+    "data" in payload &&
+    (payload as { data?: unknown }).data !== undefined
+  ) {
+    return (payload as { data: T }).data;
+  }
+  return payload as T;
+}
+
+function unwrapVolumeRecord(payload: unknown): MiosaVolumeRecord | undefined {
+  if (payload === null || typeof payload !== "object") return undefined;
+  const shaped = payload as {
+    data?: MiosaVolumeRecord;
+    volume?: MiosaVolumeRecord;
+  } & MiosaVolumeRecord;
+  if (shaped.data && typeof shaped.data === "object") return shaped.data;
+  if (shaped.volume && typeof shaped.volume === "object") return shaped.volume;
+  return shaped;
+}
+
+function unwrapVolumeRecords(payload: unknown): MiosaVolumeRecord[] {
+  if (Array.isArray(payload)) return payload as MiosaVolumeRecord[];
+  if (payload === null || typeof payload !== "object") return [];
+  const shaped = payload as {
+    data?: MiosaVolumeRecord[];
+    volumes?: MiosaVolumeRecord[];
+  };
+  if (Array.isArray(shaped.data)) return shaped.data;
+  if (Array.isArray(shaped.volumes)) return shaped.volumes;
+  return [];
+}
+
+function toMiosaVolume(
+  record: MiosaVolumeRecord,
+  fallbackName?: string,
+): MiosaVolume {
+  return {
+    id: record.id,
+    name: record.name ?? fallbackName ?? "",
+    ...(record.size_bytes !== undefined ? { sizeBytes: record.size_bytes } : {}),
+    ...(record.status !== undefined ? { status: record.status } : {}),
+    ...(record.backend !== undefined ? { backend: record.backend } : {}),
+    native: record,
+  };
+}
+
+function extractVolumeRef(volume: string | Volume): {
+  id?: string;
+  name?: string;
+} {
+  if (typeof volume === "string") {
+    return UUID_PATTERN.test(volume) ? { id: volume } : { name: volume };
+  }
+  const ref = resolveVolumeRef(volume);
+  return { id: ref.id, name: ref.name };
+}
+
+async function listAccountVolumes(
+  auth: { apiKey: string; baseUrl: string },
+): Promise<MiosaVolume[]> {
+  const response = await miosaRequest<unknown>(auth, "GET", "/volumes");
+  return unwrapVolumeRecords(response).map((record) => toMiosaVolume(record));
+}
+
+async function resolveMiosaVolumeId(
+  auth: { apiKey: string; baseUrl: string },
+  volume: string | Volume,
+): Promise<string> {
+  const ref = extractVolumeRef(volume);
+  if (ref.id) return ref.id;
+  if (!ref.name) {
+    throw new Error("Volume reference must provide an id or name");
+  }
+  const volumes = await listAccountVolumes(auth);
+  const match = volumes.find(
+    (candidate) => candidate.id === ref.name || candidate.name === ref.name,
+  );
+  if (!match) {
+    throw markNonRetryableVolumeError(
+      new MiosaApiError(
+        `MIOSA volume '${ref.name}' not found`,
+        404,
+        "NOT_FOUND",
+      ),
+    );
+  }
+  return match.id;
+}
+
+/**
+ * Marks permanent MIOSA volume failures with `volumeHeld: true` so
+ * ComputeSDK's `withVolumeSettle` fails fast instead of retrying for minutes
+ * when an error message happens to contain words like "attached" (for example
+ * SOMA's "a volume cannot be attached to a SOMA sandbox after it is created").
+ */
+function markNonRetryableVolumeError(error: unknown): unknown {
+  if (error instanceof MiosaApiError) {
+    const permanentCode =
+      error.code !== undefined && NON_RETRYABLE_VOLUME_ERROR_CODES.has(error.code);
+    const permanentStatus =
+      error.status === 400 ||
+      error.status === 401 ||
+      error.status === 403 ||
+      error.status === 404 ||
+      error.status === 422;
+    if (permanentCode || permanentStatus) {
+      Object.assign(error, { volumeHeld: true });
+    }
+  }
+  return error;
+}
+
+async function attachSandboxVolume(
+  auth: { apiKey: string; baseUrl: string },
+  sandboxId: string,
+  volume: string | Volume,
+  mountPath: string,
+  options?: MiosaAttachVolumeOptions,
+): Promise<MiosaVolumeAttachmentRecord> {
+  const volumeId = await resolveMiosaVolumeId(auth, volume);
+  const body: Record<string, unknown> = {
+    volume_id: volumeId,
+    mount_path: mountPath,
+  };
+  if (options?.readOnly !== undefined) body.read_only = options.readOnly;
+
+  let response: unknown;
+  try {
+    response = await miosaRequest<unknown>(
+      auth,
+      "POST",
+      `/sandboxes/${encodeURIComponent(sandboxId)}/volumes`,
+      body,
+    );
+  } catch (error) {
+    throw markNonRetryableVolumeError(error);
+  }
+
+  const attachment = unwrapData<MiosaVolumeAttachmentRecord>(response);
+  if (attachment?.id) {
+    volumeAttachmentIndex.set(
+      attachmentIndexKey(auth, sandboxId, volumeId, mountPath),
+      attachment.id,
+    );
+  }
+  return attachment;
+}
+
+async function listSandboxVolumes(
+  auth: { apiKey: string; baseUrl: string },
+  sandboxId: string,
+): Promise<MiosaVolumeAttachmentRecord[]> {
+  const response = await miosaRequest<unknown>(
+    auth,
+    "GET",
+    `/sandboxes/${encodeURIComponent(sandboxId)}/volumes`,
+  );
+  const unwrapped = unwrapData<MiosaVolumeAttachmentRecord[]>(response);
+  const attachments = Array.isArray(unwrapped) ? unwrapped : [];
+  for (const attachment of attachments) {
+    if (attachment?.id && attachment?.volume_id && attachment?.mount_path) {
+      volumeAttachmentIndex.set(
+        attachmentIndexKey(
+          auth,
+          sandboxId,
+          attachment.volume_id,
+          attachment.mount_path,
+        ),
+        attachment.id,
+      );
+    }
+  }
+  return attachments;
+}
+
+async function detachSandboxVolume(
+  auth: { apiKey: string; baseUrl: string },
+  sandboxId: string,
+  volume: string | Volume,
+  mountPath?: string,
+): Promise<void> {
+  const ref = extractVolumeRef(volume);
+  let volumeId = ref.id;
+  if (!volumeId && ref.name) {
+    try {
+      volumeId = await resolveMiosaVolumeId(auth, volume);
+    } catch (error) {
+      if (error instanceof MiosaApiError && error.status === 404) return;
+      throw error;
+    }
+  }
+  if (!volumeId) return;
+
+  const cacheKey = mountPath
+    ? attachmentIndexKey(auth, sandboxId, volumeId, mountPath)
+    : undefined;
+  let attachmentIds: string[] = [];
+
+  if (cacheKey) {
+    const cached = volumeAttachmentIndex.get(cacheKey);
+    if (cached) attachmentIds = [cached];
+  }
+
+  if (attachmentIds.length === 0) {
+    const attachments = await listSandboxVolumes(auth, sandboxId);
+    attachmentIds = attachments
+      .filter(
+        (attachment) =>
+          attachment.volume_id === volumeId &&
+          (mountPath === undefined || attachment.mount_path === mountPath),
+      )
+      .map((attachment) => attachment.id);
+  }
+
+  for (const attachmentId of attachmentIds) {
+    try {
+      await miosaRequest<unknown>(
+        auth,
+        "DELETE",
+        `/sandboxes/${encodeURIComponent(sandboxId)}/volumes/${encodeURIComponent(attachmentId)}`,
+      );
+    } catch (error) {
+      if (error instanceof MiosaApiError && error.status === 404) continue;
+      throw error;
+    }
+  }
+
+  if (cacheKey) {
+    volumeAttachmentIndex.delete(cacheKey);
+  } else {
+    clearSandboxAttachmentIndex(auth.apiKey, sandboxId, volumeId);
+  }
+}
+
+/**
+ * Canonical MIOSA sandbox resource tiers (verified against Engine.ComputeCatalog).
+ * Used both by `MIOSA_SIZE_CONTRACTS` and by resource-hint fitting.
+ */
+const CANONICAL_MIOSA_SIZES = [
+  { size: "xs", vcpus: 1, memoryMb: 2048, diskMb: 10240 },
+  { size: "small", vcpus: 2, memoryMb: 4096, diskMb: 10240 },
+  { size: "medium", vcpus: 4, memoryMb: 8192, diskMb: 20480 },
+  { size: "large", vcpus: 8, memoryMb: 16384, diskMb: 40960 },
+  { size: "xl", vcpus: 16, memoryMb: 32768, diskMb: 81920 },
+] as const;
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function fitCanonicalMiosaSize(
+  requestedVcpus: number | undefined,
+  requestedMemoryMb: number | undefined,
+): (typeof CANONICAL_MIOSA_SIZES)[number] {
+  // Oversized hints clamp to MIOSA's largest named shape (xl: 16 vCPU / 32 GiB).
+  return (
+    CANONICAL_MIOSA_SIZES.find(
+      (candidate) =>
+        (requestedVcpus === undefined || candidate.vcpus >= requestedVcpus) &&
+        (requestedMemoryMb === undefined ||
+          candidate.memoryMb >= requestedMemoryMb),
+    ) ?? CANONICAL_MIOSA_SIZES[CANONICAL_MIOSA_SIZES.length - 1]
+  );
+}
+
+function applyCreateSizing(
+  body: Record<string, unknown>,
+  options: CreateInstanceOptions | undefined,
+): void {
+  const opts = options as Record<string, unknown> | undefined;
+  const resources =
+    opts?.resources !== null && typeof opts?.resources === "object"
+      ? (opts.resources as Record<string, unknown>)
+      : undefined;
+
+  const explicitSize =
+    typeof opts?.size === "string" && opts.size.trim() !== ""
+      ? opts.size.trim()
+      : undefined;
+
+  const nativeCpuCount = positiveNumber(opts?.cpu_count);
+  const nativeMemoryMb = positiveNumber(opts?.memory_mb);
+
+  const requestedVcpus =
+    nativeCpuCount ??
+    positiveNumber(opts?.cpuCount) ??
+    positiveNumber(opts?.vcpus) ??
+    positiveNumber(opts?.cpus) ??
+    positiveNumber(opts?.cpu) ??
+    positiveNumber(resources?.cpu_count) ??
+    positiveNumber(resources?.cpuCount) ??
+    positiveNumber(resources?.vcpus) ??
+    positiveNumber(resources?.cpus) ??
+    positiveNumber(resources?.cpu);
+
+  const requestedMemoryMb =
+    nativeMemoryMb ??
+    positiveNumber(opts?.memoryMb) ??
+    positiveNumber(opts?.memoryMiB) ??
+    positiveNumber(opts?.memMiB) ??
+    positiveNumber(opts?.memory) ??
+    positiveNumber(resources?.memory_mb) ??
+    positiveNumber(resources?.memoryMb) ??
+    positiveNumber(resources?.memoryMiB) ??
+    positiveNumber(resources?.memMiB) ??
+    positiveNumber(resources?.memory);
+
+  const requestedDiskMb =
+    positiveNumber(opts?.disk_size_mb) ??
+    positiveNumber(opts?.diskSizeMb) ??
+    positiveNumber(opts?.disk_mb) ??
+    positiveNumber(opts?.diskMb) ??
+    positiveNumber(opts?.diskMiB) ??
+    positiveNumber(opts?.disk) ??
+    positiveNumber(resources?.disk_size_mb) ??
+    positiveNumber(resources?.diskSizeMb) ??
+    positiveNumber(resources?.disk_mb) ??
+    positiveNumber(resources?.diskMb) ??
+    positiveNumber(resources?.diskMiB) ??
+    positiveNumber(resources?.disk);
+
+  // A named MIOSA size (including what sizeClass resolves to) wins over hints.
+  if (explicitSize !== undefined) {
+    body.size = explicitSize;
+    if (requestedDiskMb !== undefined) body.disk_size_mb = requestedDiskMb;
+    return;
+  }
+
+  // Full custom resource triple or explicit native (cpu_count, memory_mb) pair:
+  // forward directly so MIOSA synthesizes the exact custom shape contract.
+  if (
+    (requestedVcpus !== undefined &&
+      requestedMemoryMb !== undefined &&
+      requestedDiskMb !== undefined) ||
+    (nativeCpuCount !== undefined && nativeMemoryMb !== undefined)
+  ) {
+    body.cpu_count = requestedVcpus;
+    body.memory_mb = requestedMemoryMb;
+    if (requestedDiskMb !== undefined) body.disk_size_mb = requestedDiskMb;
+    return;
+  }
+
+  // Provider-agnostic CPU/memory hints map onto the smallest fitting named tier.
+  if (requestedVcpus !== undefined || requestedMemoryMb !== undefined) {
+    const fit = fitCanonicalMiosaSize(requestedVcpus, requestedMemoryMb);
+    body.size = fit.size;
+    if (requestedDiskMb !== undefined) body.disk_size_mb = requestedDiskMb;
+    return;
+  }
+
+  if (requestedDiskMb !== undefined) {
+    body.disk_size_mb = requestedDiskMb;
+  }
+}
+
+/**
+ * MIOSA sandboxes run on named resource contracts (Engine.ComputeCatalog:
+ * xs 1/2048/10240, small 2/4096/10240, medium 4/8192/20480,
+ * large 8/16384/40960, xl 16/32768/81920). vCPU picks the class and each
+ * class takes the smallest contract in it; the contract also fixes the disk.
+ * Standard `xs` takes MIOSA's `xs` contract (1 vCPU / 2 GiB, extra RAM), like
+ * `sm`; `3xl` is past the 16 vCPU / 32 GiB ceiling.
  */
 export const MIOSA_SIZE_CONTRACTS: Readonly<
   Partial<Record<InstanceSizeClass, { size: string; vcpus: number; memoryMiB: number; diskMiB: number }>>
@@ -2124,14 +2631,23 @@ export const MIOSA_SIZE_CONTRACTS: Readonly<
 
 /** MIOSA's own resource fields, which would compete with the named contract. */
 const MIOSA_RESOURCE_FIELDS = [
-  "cpu_count", "cpuCount", "memory_mb", "disk_size_mb", "diskSizeMb", "disk_mb", "diskMb",
+  "cpu_count",
+  "cpuCount",
+  "memory_mb",
+  "disk_size_mb",
+  "diskSizeMb",
+  "disk_mb",
+  "diskMb",
+  "diskMiB",
+  "disk",
 ] as const;
 
 const createMiosaProvider = defineProvider<
   MiosaSandbox,
   MiosaConfig,
   never,
-  MiosaSnapshotRecord
+  MiosaSnapshotRecord,
+  MiosaVolume
 >({
   name: "miosa",
   regions: {
@@ -2166,12 +2682,34 @@ const createMiosaProvider = defineProvider<
   methods: {
     instances: {
       create: async (config: MiosaConfig, options?: CreateInstanceOptions) => {
-        // A VM region is a placement parameter on the account API. The
-        // runner endpoint selects transport and uses its own placement.
-        const region = options?.region;
-        const auth = resolveAuth(region === undefined ? config : { ...config, runnerMode: false });
+        const rawVolumes: unknown = options?.volumes;
+        const hasVolumes =
+          rawVolumes !== undefined &&
+          !(Array.isArray(rawVolumes) && rawVolumes.length === 0);
+        if (hasVolumes && !isUnifiedVolumeMounts(rawVolumes)) {
+          throw new Error(
+            "MIOSA create: each `volumes` entry must provide `volume` and `mountPath`",
+          );
+        }
+        const createVolumes = isUnifiedVolumeMounts(rawVolumes)
+          ? rawVolumes
+          : [];
+        for (const mount of createVolumes) {
+          if (
+            typeof mount.mountPath !== "string" ||
+            mount.mountPath.trim() === ""
+          ) {
+            throw new Error(
+              "MIOSA create: each `volumes` entry must provide a non-empty `mountPath`",
+            );
+          }
+        }
+
         const timeoutMs =
           options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+        const persistentOption = (
+          options as { persistent?: unknown } | undefined
+        )?.persistent;
 
         const body: Record<string, unknown> = {
           // ComputeSDK defines create() as returning a command-ready sandbox.
@@ -2183,48 +2721,53 @@ const createMiosaProvider = defineProvider<
           // callers create, execute, then destroy. Keeping MIOSA's product
           // default of persistent=true would checkpoint throwaway VMs and race
           // teardown, adding latency and leaving unnecessary storage behind.
-          persistent: false,
+          persistent:
+            persistentOption !== undefined ? Boolean(persistentOption) : false,
           timeout_sec: Math.ceil(timeoutMs / 1000),
         };
+        const region = options?.region;
         if (region !== undefined) body.region = region;
-        // Map ComputeSDK's provider-agnostic resource hints (vcpus / memory
-        // in MB) onto MIOSA's size contracts. MIOSA sizes are fixed shapes,
-        // so pick the smallest size that satisfies both requested dimensions
-        // (same interpretation Modal/Beam/Blaxel apply to these fields).
-        const requestedVcpus = options?.vcpus ?? options?.cpus ?? options?.cpu;
-        const requestedMemoryMb = options?.memory ?? options?.memoryMiB;
-        if (requestedVcpus !== undefined || requestedMemoryMb !== undefined) {
-          const sizes: Array<{ size: string; vcpus: number; memoryMb: number }> = [
-            { size: "xs", vcpus: 1, memoryMb: 2048 },
-            { size: "small", vcpus: 2, memoryMb: 4096 },
-            { size: "medium", vcpus: 4, memoryMb: 8192 },
-            { size: "large", vcpus: 8, memoryMb: 16384 },
-            { size: "xl", vcpus: 16, memoryMb: 32768 },
-          ];
-          const fit = sizes.find(
-            (candidate) =>
-              (requestedVcpus === undefined || candidate.vcpus >= requestedVcpus) &&
-              (requestedMemoryMb === undefined || candidate.memoryMb >= requestedMemoryMb),
-          );
-          // Oversized requests clamp to the largest shape rather than failing:
-          // the caller asked for "big", xl is the biggest big we sell.
-          body.size = (fit ?? sizes[sizes.length - 1]).size;
-        }
-        // A named MIOSA size (what sizeClass resolves to) wins over the hints.
-        if (typeof options?.size === "string") body.size = options.size;
-        const profile = runtimeProfile(
-          config,
-          (options as { runtime?: unknown } | undefined)?.runtime,
-        );
+
+        applyCreateSizing(body, options);
+
+        const profile = runtimeProfile(config, options);
         if (profile !== undefined) body.runtime_profile = profile;
         if (options?.templateId !== undefined)
           body.template_id = options.templateId;
-        if (options?.image !== undefined) body.image = options.image;
+        if (typeof options?.image === "string" && options.image.trim() !== "") {
+          body.image = options.image.trim();
+        }
         if (options?.snapshotId !== undefined)
           body.snapshot_id = options.snapshotId;
         if (options?.name !== undefined) body.name = options.name;
         if (options?.envs !== undefined) body.env = options.envs;
         if (options?.metadata !== undefined) body.metadata = options.metadata;
+
+        // Route directly to the account API for options the regional endpoint
+        // does not serve or does not route to fallbackCreate itself: region
+        // placement, create-time volumes, Firecracker runtime_profile, and
+        // explicit custom resource dimensions.
+        const needsAccountApi =
+          region !== undefined ||
+          createVolumes.length > 0 ||
+          profile === "standard" ||
+          body.cpu_count !== undefined ||
+          body.memory_mb !== undefined ||
+          body.disk_size_mb !== undefined;
+        const auth = resolveAuth(
+          needsAccountApi ? { ...config, runnerMode: false } : config,
+        );
+
+        // Resolve volume references before provisioning so a missing volume
+        // fails fast without creating a sandbox.
+        const accountCreds = { apiKey: auth.apiKey, baseUrl: auth.baseUrl };
+        const resolvedMounts = await Promise.all(
+          createVolumes.map(async (mount) => ({
+            volumeId: await resolveMiosaVolumeId(accountCreds, mount.volume),
+            mountPath: mount.mountPath,
+            readOnly: mount.readOnly,
+          })),
+        );
 
         if (lazyCreateEnabled(config, auth)) {
           const sandbox = withLifecycle(newLazySandbox(auth, body));
@@ -2233,6 +2776,32 @@ const createMiosaProvider = defineProvider<
 
         const created = await createSandboxRecord(auth, body);
         const handleAuth = settleCreated(auth, created);
+
+        if (resolvedMounts.length > 0) {
+          try {
+            for (const mount of resolvedMounts) {
+              await attachSandboxVolume(
+                accountCreds,
+                created.record.id,
+                { id: mount.volumeId },
+                mount.mountPath,
+                mount.readOnly !== undefined
+                  ? { readOnly: mount.readOnly }
+                  : undefined,
+              );
+            }
+          } catch (error) {
+            await miosaRequest<unknown>(
+              accountCreds,
+              "DELETE",
+              `/sandboxes/${encodeURIComponent(created.record.id)}`,
+            ).catch(() => undefined);
+            sandboxTransport.delete(created.record.id);
+            clearSandboxAttachmentIndex(auth.apiKey, created.record.id);
+            throw error;
+          }
+        }
+
         return {
           instance: withLifecycle({ record: created.record, ...handleAuth }),
           instanceId: created.record.id,
@@ -2363,6 +2932,7 @@ const createMiosaProvider = defineProvider<
         // a 404 reads as "already destroyed" while the sandbox still runs.
         sandboxTransport.delete(sandboxId);
         lazyHandles.delete(lazyKey);
+        clearSandboxAttachmentIndex(auth.apiKey, sandboxId);
       },
 
       runCommand: execInSandbox,
@@ -2456,38 +3026,17 @@ const createMiosaProvider = defineProvider<
 
       attachVolume: async (sandbox, volume, mountPath) => {
         // Volume calls always go to the account API, never the regional
-        // endpoint. A lazy handle has to exist before it can name a computer.
+        // endpoint. A lazy handle has to exist before a volume can attach.
         await ensureCreated(sandbox);
         const auth = { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl };
-        const ref = resolveVolumeRef(volume);
-        // Volumes attach to "computers" — the sandbox record carries a
-        // computer_id (untyped in @miosa/sdk's SandboxData). The sandbox id
-        // itself is not a computer id: POSTing it 404s "computer not found",
-        // so fail clearly instead of making an impossible request.
-        const computerId = (sandbox.record as { computer_id?: string }).computer_id;
-        if (!computerId) {
-          throw new Error(
-            `Miosa volumes attach to computers, not sandboxes — sandbox ${sandbox.record.id} has no computer_id`
-          );
-        }
-        await miosaRequest(auth, "POST", `/computers/${computerId}/volumes`, {
-          volume_id: ref.id ?? ref.name,
-          mount_path: mountPath,
-        });
+        await attachSandboxVolume(auth, sandbox.record.id, volume, mountPath);
       },
       detachVolume: async (sandbox, volume, mountPath) => {
         // Volume calls always go to the account API, never the regional
-        // endpoint. A lazy handle has to exist before it can name a computer.
+        // endpoint. A lazy handle has to exist before a volume can detach.
         await ensureCreated(sandbox);
         const auth = { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl };
-        const ref = resolveVolumeRef(volume);
-        const computerId = (sandbox.record as { computer_id?: string }).computer_id;
-        if (!computerId) {
-          throw new Error(
-            `Miosa volumes attach to computers, not sandboxes — sandbox ${sandbox.record.id} has no computer_id`
-          );
-        }
-        await miosaRequest(auth, "DELETE", `/computers/${computerId}/volumes/${ref.id ?? ref.name}`);
+        await detachSandboxVolume(auth, sandbox.record.id, volume, mountPath);
       },
 
       filesystem: {
@@ -2879,44 +3428,167 @@ const createMiosaProvider = defineProvider<
     },
 
     volume: {
-      create: async (config: MiosaConfig, options) => {
+      create: async (
+        config: MiosaConfig,
+        options: CreateVolumeOptions,
+      ): Promise<MiosaVolume> => {
         const auth = resolveAuth(config);
-        const created = await miosaRequest<any>(auth, "POST", "/volumes", {
+        const accountCreds = { apiKey: auth.apiKey, baseUrl: auth.baseUrl };
+        const body: Record<string, unknown> = {
           name: options.name,
           backend: "local",
-          // MIOSA 422s on a missing size_bytes — floor at 1 GiB when the
-          // caller doesn't specify one.
-          size_bytes: options.sizeBytes ?? 1_073_741_824,
+          // MIOSA 422s on a missing size_bytes; floor at 1 GiB when omitted.
+          size_bytes: options.sizeBytes ?? DEFAULT_VOLUME_SIZE_BYTES,
+        };
+        if (options.metadata !== undefined) body.metadata = options.metadata;
+        const created = await miosaRequest<unknown>(
+          accountCreds,
+          "POST",
+          "/volumes",
+          body,
+        );
+        const record = unwrapVolumeRecord(created);
+        if (!record) {
+          throw new Error("MIOSA create volume returned an empty response");
+        }
+        return toMiosaVolume(record, options.name);
+      },
+
+      get: async (
+        config: MiosaConfig,
+        volumeIdOrName: string,
+      ): Promise<MiosaVolume | null> => {
+        const auth = resolveAuth(config);
+        const accountCreds = { apiKey: auth.apiKey, baseUrl: auth.baseUrl };
+        if (UUID_PATTERN.test(volumeIdOrName)) {
+          try {
+            const response = await miosaRequest<unknown>(
+              accountCreds,
+              "GET",
+              `/volumes/${encodeURIComponent(volumeIdOrName)}`,
+            );
+            const record = unwrapVolumeRecord(response);
+            return record ? toMiosaVolume(record) : null;
+          } catch (error) {
+            if (error instanceof MiosaApiError && error.status === 404) {
+              return null;
+            }
+            throw error;
+          }
+        }
+        const volumes = await listAccountVolumes(accountCreds);
+        return (
+          volumes.find(
+            (candidate) =>
+              candidate.id === volumeIdOrName ||
+              candidate.name === volumeIdOrName,
+          ) ?? null
+        );
+      },
+
+      list: async (
+        config: MiosaConfig,
+        options?: ListVolumesOptions,
+      ): Promise<MiosaVolume[]> => {
+        const auth = resolveAuth(config);
+        if (options?.limit !== undefined && options.limit <= 0) return [];
+        const volumes = await listAccountVolumes({
+          apiKey: auth.apiKey,
+          baseUrl: auth.baseUrl,
         });
-        const v = created?.volume ?? created;
-        return { id: v?.id, name: v?.name ?? options.name, native: v };
+        return options?.limit !== undefined
+          ? volumes.slice(0, options.limit)
+          : volumes;
       },
-      get: async (config: MiosaConfig, id: string) => {
+
+      delete: async (
+        config: MiosaConfig,
+        volumeIdOrName: string,
+      ): Promise<void> => {
         const auth = resolveAuth(config);
+        const accountCreds = { apiKey: auth.apiKey, baseUrl: auth.baseUrl };
+        let volumeId: string;
         try {
-          const res = await miosaRequest<any>(auth, "GET", `/volumes/${id}`);
-          const v = res?.volume ?? res;
-          return v ? { id: v.id ?? id, name: v.name, native: v } : null;
-        } catch { return null; }
+          volumeId = await resolveMiosaVolumeId(accountCreds, volumeIdOrName);
+        } catch (error) {
+          if (error instanceof MiosaApiError && error.status === 404) return;
+          throw error;
+        }
+        await withVolumeSettle(async () => {
+          try {
+            await miosaRequest<unknown>(
+              accountCreds,
+              "DELETE",
+              `/volumes/${encodeURIComponent(volumeId)}`,
+            );
+          } catch (error) {
+            if (error instanceof MiosaApiError && error.status === 404) return;
+            throw error;
+          }
+        });
       },
-      list: async (config: MiosaConfig) => {
-        const auth = resolveAuth(config);
-        const res = await miosaRequest<any>(auth, "GET", "/volumes");
-        const items = res?.volumes ?? res ?? [];
-        return (items as any[]).map((v) => ({ id: v.id, name: v.name, native: v }));
-      },
-      delete: async (config: MiosaConfig, id: string) => {
-        const auth = resolveAuth(config);
-        await withVolumeSettle(() => miosaRequest(auth, "DELETE", `/volumes/${id}`));
-      },
-    }
+    },
   },
 });
 
-export const miosa: typeof createMiosaProvider = (config) => {
-  preconnectMiosa(config);
-  return createMiosaProvider(config);
+export type MiosaProviderInstance = ProviderInstance<MiosaSandbox> & {
+  listVolumes(): Promise<MiosaVolumeAttachmentRecord[]>;
 };
+
+export type MiosaInstanceManager = Omit<
+  ProviderInstanceManager<MiosaSandbox>,
+  "create" | "getById" | "list"
+> & {
+  create(options?: CreateInstanceOptions): Promise<MiosaProviderInstance>;
+  getById(instanceId: string): Promise<MiosaProviderInstance | null>;
+  list(): Promise<MiosaProviderInstance[]>;
+};
+
+export type MiosaProvider = Omit<
+  ReturnType<typeof createMiosaProvider>,
+  "instances" | "sandbox" | "volume"
+> & {
+  readonly instances: MiosaInstanceManager;
+  readonly sandbox: MiosaInstanceManager;
+  readonly volume: ProviderVolumeManager<MiosaVolume>;
+};
+
+function withSandboxVolumeMethods(
+  instance: ProviderInstance<MiosaSandbox>,
+): MiosaProviderInstance {
+  const native = instance.getInstance();
+  Object.defineProperty(instance, "listVolumes", {
+    value: async (): Promise<MiosaVolumeAttachmentRecord[]> => {
+      await ensureCreated(native);
+      return listSandboxVolumes(
+        { apiKey: native.apiKey, baseUrl: native.baseUrl },
+        native.record.id,
+      );
+    },
+    enumerable: false,
+    configurable: true,
+  });
+  return instance as MiosaProviderInstance;
+}
+
+export function miosa(
+  config: Parameters<typeof createMiosaProvider>[0],
+): MiosaProvider {
+  preconnectMiosa(config);
+  const provider = createMiosaProvider(config);
+  const origCreate = provider.instances.create.bind(provider.instances);
+  const origGetById = provider.instances.getById.bind(provider.instances);
+  const origList = provider.instances.list.bind(provider.instances);
+  provider.instances.create = async (options?: CreateInstanceOptions) =>
+    withSandboxVolumeMethods(await origCreate(options));
+  provider.instances.getById = async (instanceId: string) => {
+    const found = await origGetById(instanceId);
+    return found ? withSandboxVolumeMethods(found) : null;
+  };
+  provider.instances.list = async () =>
+    (await origList()).map(withSandboxVolumeMethods);
+  return provider as unknown as MiosaProvider;
+}
 
 export default miosa;
 
