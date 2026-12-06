@@ -2694,8 +2694,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       pethost:
-        specifier: ^0.10.3
-        version: 0.10.3
+        specifier: ^0.11.1
+        version: 0.11.1
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -9812,8 +9812,8 @@ packages:
   perfect-debounce@1.0.0:
     resolution: {integrity: sha512-xCy9V055GLEqoFaHoC1SoLIaLmWctgCUaBaWxDZ7/Zx4CTyX7cJQLJOok/orfjZAh9kEYpjJa4d0KcJmCbctZA==}
 
-  pethost@0.10.3:
-    resolution: {integrity: sha512-6Ll7Qte4vyzp25+cQrQ+ZC0EXRYIWKS4w12uRxYBpt2OaxLFvMDObDG8yEbrzn1PFUf4RymqFUvn2B/PBHMSGQ==}
+  pethost@0.11.1:
+    resolution: {integrity: sha512-GLbEjqkzmzWVE2s3tddP+4LAWWQlbJljszwpvnUtBFYfVtDYinqib/NWvTpAqeEV0adtK9Awbv4NLBuxDm5LRg==}
     engines: {node: '>=22'}
 
   pg-int8@1.0.1:
@@ -18389,7 +18389,7 @@ snapshots:
 
   perfect-debounce@1.0.0: {}
 
-  pethost@0.10.3:
+  pethost@0.11.1:
     dependencies:
       '@bufbuild/protobuf': 2.16.0
       '@connectrpc/connect': 2.2.0(@bufbuild/protobuf@2.16.0)
