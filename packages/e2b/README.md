@@ -68,9 +68,29 @@ export E2B_API_KEY=e2b_your_api_key_here
 interface E2BConfig {
   /** E2B API key - if not provided, will use E2B_API_KEY env var */
   apiKey?: string;
+  /** Required prefix for apiKey; defaults to 'e2b_' on E2B's hosted API and to no check for a custom domain */
+  apiKeyPrefix?: string | false;
+  /** Deployment domain used for create and every later call (default: e2b.app) */
+  domain?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
 }
+```
+
+### E2B-compatible backends
+
+`domain` (or `E2B_DOMAIN`) points every call — create, `getById`, `list`,
+`destroy`, snapshots, templates and volumes — at an E2B-API-compatible
+deployment instead of `api.e2b.app`. Because such a backend issues its own
+keys, the hosted `e2b_` prefix check is skipped whenever a custom `domain` or
+`E2B_API_URL` is configured. Set `apiKeyPrefix` to require another prefix, or
+to `false` to skip the check on E2B's hosted API:
+
+```typescript
+const provider = e2b({
+  apiKey: process.env.MY_SANDBOX_TOKEN,
+  domain: 'sandbox.example.com',
+});
 ```
 
 ## Features
