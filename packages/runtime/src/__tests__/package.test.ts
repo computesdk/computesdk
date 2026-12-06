@@ -27,8 +27,8 @@ function againstStubApi(load: string): string {
     const server = http.createServer((req, res) => {
       seen.push(req.method + ' ' + req.url.split('?')[0] + ' ' + req.headers.authorization)
       res.setHeader('content-type', 'application/json')
-      if (req.url.startsWith('/v1/sandboxes/sbx_live')) {
-        res.end(JSON.stringify({ id: 'sbx_live', kind: 'sandbox', state: 'running', status: 'active', createdAt: '2026-09-25T00:00:00.000Z' }))
+      if (req.url.split('?')[0] === '/v2/sandboxes/sbx_live') {
+        res.end(JSON.stringify({ id: 'sbx_live', object: 'sandbox', state: 'running', labels: {}, createdAt: '2026-09-25T00:00:00.000Z' }))
       } else {
         res.statusCode = 404
         res.end(JSON.stringify({ error: { code: 'not_found', message: 'No such sandbox.' } }))
@@ -54,8 +54,10 @@ const expected = {
   live: 'sbx_live',
   missing: null,
   seen: [
-    'GET /v1/sandboxes/sbx_live Bearer rk_test',
-    'GET /v1/sandboxes/sbx_missing Bearer rk_test',
+    'GET /v2/sandboxes/sbx_live Bearer rk_test',
+    // ComputeSDK reads the instance's egress pointer file on getById; there is none.
+    'GET /v2/sandboxes/sbx_live/files Bearer rk_test',
+    'GET /v2/sandboxes/sbx_missing Bearer rk_test',
   ],
 }
 

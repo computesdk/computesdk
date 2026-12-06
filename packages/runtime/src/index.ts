@@ -19,14 +19,33 @@ import type {
   SandboxInfo,
 } from '@computesdk/provider'
 import type {
-  CreateSandbox,
   Runtime,
   Sandbox as RuntimeSandbox,
+  SandboxCreate,
   SandboxInfo as RuntimeSandboxInfo,
-  Snapshot as RuntimeSnapshotRecord,
+  Stored as RuntimeSnapshotRecord,
 } from 'withruntime'
 
 export type { RuntimeSandbox }
+
+/**
+ * Runtime's create fields, plus the names SDK 0.x used for some of them, still
+ * read: `memoryMiB` and `diskMiB` (as `memoryGB` and `diskGB`) and
+ * `timeoutSeconds` (as `deleteAfterSeconds`). `region` and `funding` are no
+ * longer fields and are dropped.
+ */
+export type RuntimeCreateFields = SandboxCreate & {
+  /** @deprecated Use `memoryGB`. */
+  memoryMiB?: number
+  /** @deprecated Use `diskGB`. */
+  diskMiB?: number
+  /** @deprecated Use `deleteAfterSeconds`. */
+  timeoutSeconds?: number
+  /** @deprecated Runtime no longer takes a region. */
+  region?: string
+  /** @deprecated Runtime no longer takes a funding source. */
+  funding?: string
+}
 
 export interface RuntimeConfig {
   /** Runtime API key. Falls back to RUNTIME_API_KEY, then the key `npx withruntime login` saved. */
@@ -34,11 +53,11 @@ export interface RuntimeConfig {
   /** API origin. Falls back to RUNTIME_API_URL, then https://api.withruntime.com. */
   baseUrl?: string
   /**
-   * Defaults for every sandbox this provider creates: `image`, `region`,
-   * `vcpu`, `memoryMiB`, `diskMiB`, `funding`, `network` and any other field
+   * Defaults for every sandbox this provider creates: `image`, `vcpu`,
+   * `memoryGB`, `diskGB`, `network`, `deleteAfterSeconds` and any other field
    * Runtime's create accepts. Per-call options override them.
    */
-  create?: CreateSandbox
+  create?: RuntimeCreateFields
   /** `private` (default): the URL from getUrl carries a signed token. `public`: anyone with the address. */
   previewVisibility?: 'private' | 'public'
   /** How long a private preview's token lasts, in seconds (60 to 604800; Runtime's default is one day). */
@@ -63,10 +82,14 @@ type RuntimeModule = typeof import('withruntime')
 
 /** Timed-out commands report this exit code, as `timeout(1)` does. */
 const TIMEOUT_EXIT_CODE = 124
-/** Runtime's default lease when create is given no timeout: 30 minutes. */
-const DEFAULT_LEASE_MS = 1_800_000
+/**
+ * A sandbox created with no `timeout` is deleted after 30 minutes, so one a
+ * crashed process never destroys does not stay behind, paused and billed.
+ */
+const DEFAULT_LIFETIME_MS = 1_800_000
 /** The longest a command may run through Runtime's exec: 24 hours. */
 const MAX_COMMAND_TIMEOUT_MS = 86_400_000
+const MIB_PER_GB = 1024
 
 /**
  * The exit code a shell would report. Runtime's API gives a command killed by
@@ -74,9 +97,9 @@ const MAX_COMMAND_TIMEOUT_MS = 86_400_000
  * SIGKILL and reads -9), where a shell says 128 plus the signal: -15 is 143.
  * A timed-out command reports 124 whatever killed it, as `timeout(1)` does.
  */
-function shellExitCode(result: { exitCode: number | null; timedOut: boolean }): number {
-  if (result.timedOut) return TIMEOUT_EXIT_CODE
-  if (result.exitCode === null) return 1
+function shellExitCode(result: { exitCode?: number; state: string }): number {
+  if (result.state === 'timed_out') return TIMEOUT_EXIT_CODE
+  if (result.exitCode === undefined || result.exitCode === null) return 1
   return result.exitCode < 0 ? 128 - result.exitCode : result.exitCode
 }
 
@@ -115,7 +138,7 @@ function getClient(config: RuntimeConfig): Promise<Runtime> {
 interface SandboxState {
   /** Environment variables given at create, applied to every command. */
   env: Record<string, string>
-  /** The lease set at create, in milliseconds. */
+  /** The lifetime set at create, in milliseconds. */
   timeoutMs?: number
   config: RuntimeConfig
 }
@@ -174,38 +197,57 @@ function firstNumber(...values: unknown[]): number | undefined {
   return undefined
 }
 
+/** Runtime's create fields from the configured ones, SDK 0.x names read as today's. */
+function configuredCreate(create: RuntimeCreateFields = {}): SandboxCreate {
+  const {
+    memoryMiB,
+    diskMiB,
+    timeoutSeconds,
+    region: _region,
+    funding: _funding,
+    ...body
+  } = create
+  if (memoryMiB !== undefined) body.memoryGB ??= memoryMiB / MIB_PER_GB
+  if (diskMiB !== undefined) body.diskGB ??= diskMiB / MIB_PER_GB
+  if (timeoutSeconds !== undefined) body.deleteAfterSeconds ??= timeoutSeconds
+  return body
+}
+
 /** Maps ComputeSDK's create options onto Runtime's create body. */
-function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}): CreateSandbox {
+function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}): SandboxCreate {
   const image = options.templateId ?? options.image
   if (image && options.snapshotId) {
     throw new Error('Runtime starts a sandbox from an image or a snapshot, not both')
   }
-  const body: CreateSandbox = { ...config.create }
+  const body = configuredCreate(config.create)
   if (image) {
     body.image = image
+    delete body.from
     delete body.snapshot
   }
   if (options.snapshotId) {
-    body.snapshot = options.snapshotId
+    body.from = options.snapshotId
+    delete body.snapshot
     delete body.image
   }
   if (options.name) body.name = options.name
   const labels = toLabels(options.metadata)
   if (labels) body.labels = { ...body.labels, ...labels }
   if (options.timeout !== undefined) {
-    body.timeoutSeconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
+    body.deleteAfterSeconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
   }
+  body.deleteAfterSeconds ??= DEFAULT_LIFETIME_MS / 1000
   const vcpu = firstNumber(options.vcpus, options.vcpu)
   if (vcpu !== undefined) body.vcpu = vcpu
   const memoryMiB = firstNumber(options.memoryMiB, options.memMiB)
-  if (memoryMiB !== undefined) body.memoryMiB = memoryMiB
-  if (options.diskMiB !== undefined) body.diskMiB = options.diskMiB
-  if (typeof options.region === 'string') body.region = options.region
+  if (memoryMiB !== undefined) body.memoryGB = memoryMiB / MIB_PER_GB
+  if (options.diskMiB !== undefined) body.diskGB = options.diskMiB / MIB_PER_GB
   return body
 }
 
 function status(state: RuntimeSandboxInfo['state']): SandboxInfo['status'] {
-  if (state === 'running' || state === 'starting' || state === 'resuming') return 'running'
+  if (state === 'running' || state === 'starting') return 'running'
+  if (state === 'error') return 'error'
   return 'stopped'
 }
 
@@ -213,13 +255,13 @@ function toSnapshot(snapshot: RuntimeSnapshotRecord): RuntimeSnapshot {
   return {
     id: snapshot.id,
     provider: 'runtime',
-    createdAt: new Date(snapshot.createdAt),
+    createdAt: new Date(snapshot.createdAt ?? Date.now()),
     metadata: {
-      name: snapshot.name,
+      name: snapshot.name ?? null,
       state: snapshot.state,
-      sourceSandboxId: snapshot.sourceSandboxId,
-      readyAt: snapshot.readyAt,
-      expiresAt: snapshot.expiresAt,
+      sourceSandboxId: snapshot.parentId ?? '',
+      readyAt: snapshot.state === 'ready' ? (snapshot.createdAt ?? null) : null,
+      expiresAt: snapshot.deleteAt ?? '',
     },
   }
 }
@@ -240,7 +282,7 @@ async function runCommand(
   const shared = {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(Object.keys(env).length > 0 ? { env } : {}),
-    ...(timeoutMs === undefined ? {} : { timeoutMs: Math.ceil(timeoutMs) }),
+    ...(timeoutMs === undefined ? {} : { timeoutSeconds: timeoutMs / 1000 }),
   }
 
   if (options.background) {
@@ -250,18 +292,34 @@ async function runCommand(
     return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startedAt }
   }
 
-  // A string command runs under `bash -c`. With callbacks, Runtime streams
-  // the output from its API as the command writes it.
-  const result = await sandbox.exec(command, {
-    ...shared,
-    ...(options.onStdout ? { onStdout: options.onStdout } : {}),
-    ...(options.onStderr ? { onStderr: options.onStderr } : {}),
-  })
+  const durationMs = (seconds: number | undefined) =>
+    typeof seconds === 'number' ? Math.round(seconds * 1000) : Date.now() - startedAt
+
+  // A string command runs under bash. With callbacks, Runtime streams the
+  // output from its API as the command writes it.
+  if (options.onStdout || options.onStderr) {
+    const stream = sandbox.execStream(command, shared)
+    let stdout = ''
+    let stderr = ''
+    for await (const chunk of stream) {
+      if (chunk.stream === 'stderr') {
+        stderr += chunk.text
+        options.onStderr?.(chunk.text)
+      } else {
+        stdout += chunk.text
+        options.onStdout?.(chunk.text)
+      }
+    }
+    const ended = await stream.wait()
+    return { stdout, stderr, exitCode: shellExitCode(ended), durationMs: durationMs(ended.durationSeconds) }
+  }
+
+  const result = await sandbox.exec(command, shared)
   return {
-    stdout: result.stdout,
-    stderr: result.stderr,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
     exitCode: shellExitCode(result),
-    durationMs: typeof result.durationMs === 'number' ? result.durationMs : Date.now() - startedAt,
+    durationMs: durationMs(result.durationSeconds),
   }
 }
 
@@ -279,8 +337,8 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         )
         track(sandbox, config, {
           env,
-          // The lease Runtime was given: whole seconds, rounded up.
-          ...(body.timeoutSeconds === undefined ? {} : { timeoutMs: body.timeoutSeconds * 1000 }),
+          // The lifetime Runtime was given: whole seconds, rounded up.
+          ...(body.deleteAfterSeconds ? { timeoutMs: body.deleteAfterSeconds * 1000 } : {}),
         })
         return { instance: sandbox, instanceId: sandbox.id }
       },
@@ -289,7 +347,7 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         const client = await getClient(config)
         try {
           const sandbox = await client.sandboxes.get(sandboxId)
-          if (sandbox.state === 'stopped' || sandbox.state === 'stopping') return null
+          if (sandbox.state === 'deleted') return null
           return { instance: track(sandbox, config), instanceId: sandbox.id }
         } catch (error) {
           if (isNotFound(error)) return null
@@ -299,29 +357,26 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
 
       list: async (config: RuntimeConfig) => {
         const client = await getClient(config)
-        const page = await client.sandboxes.list()
+        const { Sandbox } = await loadSdk()
         const sandboxes: Array<{ instance: RuntimeSandbox; instanceId: string }> = []
-        for await (const sandbox of page) {
+        for await (const info of client.sandboxes.list()) {
+          if (info.state === 'deleted') continue
+          const sandbox = new Sandbox(client.sandboxes, info)
           sandboxes.push({ instance: track(sandbox, config), instanceId: sandbox.id })
         }
         return sandboxes
       },
 
+      // Destroy deletes the sandbox, its memory and its disk. A stopped
+      // sandbox on Runtime is paused, and a paused one keeps its disk, billed,
+      // until it is deleted.
       destroy: async (config: RuntimeConfig, sandboxId: string) => {
         const client = await getClient(config)
-        let sandbox: RuntimeSandbox
         try {
-          sandbox = await client.sandboxes.get(sandboxId)
+          await client.sandboxes.delete(sandboxId)
         } catch (error) {
-          if (isNotFound(error)) return
-          throw error
+          if (!isNotFound(error)) throw error
         }
-        if (sandbox.state === 'stopped') return
-        if (sandbox.state === 'stopping') {
-          await sandbox.waitFor('stopped')
-          return
-        }
-        await sandbox.stop()
       },
 
       runCommand,
@@ -333,25 +388,24 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
       getInfo: async (sandbox: RuntimeSandbox): Promise<SandboxInfo> => {
         await sandbox.refresh()
         const info = sandbox.info
+        const lifetimeMs =
+          info.deleteAt && info.createdAt
+            ? Date.parse(info.deleteAt) - Date.parse(info.createdAt)
+            : undefined
         return {
           id: sandbox.id,
           provider: 'runtime',
           status: status(info.state),
-          createdAt: new Date(info.createdAt),
-          timeout:
-            sandboxState.get(sandbox)?.timeoutMs ??
-            (typeof info.timeoutSeconds === 'number'
-              ? info.timeoutSeconds * 1000
-              : DEFAULT_LEASE_MS),
+          createdAt: new Date(info.createdAt ?? Date.now()),
+          timeout: sandboxState.get(sandbox)?.timeoutMs ?? lifetimeMs ?? DEFAULT_LIFETIME_MS,
           metadata: {
             name: info.name,
             labels: info.labels,
             state: info.state,
-            region: info.region,
             vcpu: info.vcpu,
-            memoryMiB: info.memoryMiB,
-            diskMiB: info.diskMiB,
-            expiresAt: info.expiresAt,
+            memoryMiB: info.memoryGB === undefined ? undefined : info.memoryGB * MIB_PER_GB,
+            diskMiB: info.diskGB === undefined ? undefined : info.diskGB * MIB_PER_GB,
+            expiresAt: info.deleteAt,
           },
         }
       },
@@ -371,10 +425,9 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         })
         // A private preview's link carries its token; a browser opening it
         // keeps the token as a cookie for that one site.
-        const value = preview.urlWithToken ?? preview.url
-        if (!options.protocol) return value
-        const url = new URL(value)
-        url.protocol = `${options.protocol.replace(/:$/, '')}:`
+        const url = new URL(preview.url)
+        if (preview.token) url.searchParams.set('runtime_preview_token', preview.token)
+        if (options.protocol) url.protocol = `${options.protocol.replace(/:$/, '')}:`
         return url.toString()
       },
 
@@ -382,7 +435,7 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
 
       filesystem: {
         readFile: async (sandbox: RuntimeSandbox, path: string): Promise<string> => {
-          return sandbox.files.readText(path)
+          return new TextDecoder().decode(await sandbox.files.read(path))
         },
 
         writeFile: async (
@@ -398,17 +451,17 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         },
 
         readdir: async (sandbox: RuntimeSandbox, path: string): Promise<FileEntry[]> => {
-          const entries = await sandbox.files.list(path)
-          return entries.map((entry) => ({
-            name: entry.name,
+          const { items } = await sandbox.files.list({ path, depth: 1 })
+          return items.map((entry) => ({
+            name: entry.name ?? entry.path.split('/').pop() ?? entry.path,
             type: entry.type === 'directory' ? 'directory' : 'file',
-            size: entry.size,
-            modified: new Date(entry.modifiedAt),
+            size: entry.size ?? 0,
+            modified: new Date(entry.modifiedAt ?? 0),
           }))
         },
 
         exists: async (sandbox: RuntimeSandbox, path: string): Promise<boolean> => {
-          return sandbox.files.exists(path)
+          return (await sandbox.files.stat(path)).exists
         },
 
         remove: async (sandbox: RuntimeSandbox, path: string): Promise<void> => {
@@ -422,8 +475,6 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         const client = await getClient(config)
         const sandbox = await client.sandboxes.get(sandboxId)
         const labels = toLabels(options?.metadata)
-        // Runtime pauses a running sandbox for the moment the snapshot takes,
-        // then wakes it.
         const snapshot = await sandbox.snapshot({
           ...(options?.name ? { name: options.name } : {}),
           ...(labels ? { labels } : {}),
@@ -433,8 +484,8 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
 
       list: async (config: RuntimeConfig, options?: ListSnapshotsOptions) => {
         const client = await getClient(config)
-        const page = await client.snapshots.list({
-          ...(options?.sandboxId ? { sandboxId: options.sandboxId } : {}),
+        const page = client.snapshots.list({
+          ...(options?.sandboxId ? { sandbox: options.sandboxId } : {}),
           ...(options?.limit ? { limit: Math.min(options.limit, 100) } : {}),
         })
         // With no limit, every snapshot: the pages are read to the end.

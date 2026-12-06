@@ -5,7 +5,7 @@
   "author": "Runtime <support@withruntime.com>",
   "license": "MIT",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.12.0"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -52,7 +52,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "withruntime": "^0.6.1"
+    "withruntime": "^1.2.0"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",
