@@ -276,6 +276,7 @@ npm install @computesdk/cocoonstack      # Cocoon Stack provider
 npm install @computesdk/codesandbox      # CodeSandbox provider
 npm install @computesdk/createos-sandbox # CreateOS VM sandbox provider
 npm install @computesdk/daytona          # Daytona provider
+npm install @computesdk/deno             # Deno Deploy provider
 npm install @computesdk/e2b              # E2B provider
 npm install @computesdk/ec2-firecrab     # Firecracker microVMs on self-hosted EC2
 npm install @computesdk/freestyle        # Freestyle provider
@@ -341,6 +342,7 @@ See individual provider READMEs for details:
 - **[@computesdk/codesandbox](./packages/codesandbox)** - Collaborative development
 - **[@computesdk/createos-sandbox](./packages/createos-sandbox)** - NodeOps VM sandboxes, with pause/resume/fork snapshots and a native-handle escape hatch
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
+- **[@computesdk/deno](./packages/deno)** - Linux microVM sandboxes on Deno Deploy, with streaming commands, a native file API, environment variables and public ports
 - **[@computesdk/e2b](./packages/e2b)** - Data science, Python/Node.js, terminals
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
