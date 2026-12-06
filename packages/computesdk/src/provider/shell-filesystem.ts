@@ -5,7 +5,7 @@
  * base64 so binary content, newlines and odd filenames survive.
  */
 import { randomBytes } from 'node:crypto';
-import type { FileEntry, InstanceFileSystem } from '../index';
+import type { FileEntry, FileWrite, InstanceFileSystem } from '../index';
 import type { CommandRunner } from './shell-process';
 import { shQuote } from './shell-scripts';
 
@@ -100,5 +100,19 @@ export class ShellFileSystem implements InstanceFileSystem {
 
   async remove(path: string): Promise<void> {
     await this.exec(`rm -rf ${shQuote(path)}`, 'remove', path);
+  }
+
+  async writeFileMany(files: FileWrite[]): Promise<void> {
+    await Promise.all(files.map(({ path, content }) => this.writeFile(path, content)));
+  }
+
+  async readFileMany(paths: string[]): Promise<string[]> {
+    return Promise.all(paths.map((path) => this.readFile(path)));
+  }
+
+  async deleteFileMany(paths: string[]): Promise<void> {
+    // One `rm -rf` covers every path, so a batch costs one exec, not N.
+    if (paths.length === 0) return;
+    await this.exec(`rm -rf ${paths.map(shQuote).join(' ')}`, 'remove', paths.join(', '));
   }
 }

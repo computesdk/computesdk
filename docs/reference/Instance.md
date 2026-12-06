@@ -858,3 +858,58 @@ if (await sandbox.filesystem.exists(filePath)) {
 - **Use with caution** - destructive operation that cannot be reversed
 - For directories, all nested files and subdirectories are removed automatically
 - No confirmation prompt - removal happens immediately
+
+---
+
+### `filesystem.writeFileMany(files)`
+
+Write several files in one call. Each entry is `{ path, content }`; the writes run concurrently.
+
+**Parameters:**
+
+- `files` (`Array<{ path: string; content: string }>`, required): The files to write
+
+**Returns:** `Promise<void>` - Resolves when every file is written
+
+```typescript
+await sandbox.filesystem.writeFileMany([
+  { path: '/app/config.json', content: JSON.stringify({ debug: false }) },
+  { path: '/app/src/index.js', content: 'console.log("hello");' },
+]);
+```
+
+### `filesystem.readFileMany(paths)`
+
+Read several files in one call. Results keep the order of `paths` even when the reads finish out of order.
+
+**Parameters:**
+
+- `paths` (string[], required): Absolute paths to read
+
+**Returns:** `Promise<string[]>` - File contents, one per path, in the same order
+
+```typescript
+const [config, entry] = await sandbox.filesystem.readFileMany([
+  '/app/config.json',
+  '/app/src/index.js',
+]);
+```
+
+### `filesystem.deleteFileMany(paths)`
+
+Remove several files or directories in one call. Each path is removed recursively, like `remove`.
+
+**Parameters:**
+
+- `paths` (string[], required): Absolute paths to remove
+
+**Returns:** `Promise<void>` - Resolves when every path is removed
+
+```typescript
+await sandbox.filesystem.deleteFileMany(['/app/dist', '/app/tmp/build.log']);
+```
+
+**Notes for the batch methods:**
+- Operations run concurrently; a batch is not atomic. The promise rejects with the first failure, so treat files whose operation already finished as done and re-check before retrying.
+- An empty array resolves immediately without calling the provider.
+- Per-file size limits still apply; split large uploads or use CLI transfers.

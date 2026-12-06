@@ -813,3 +813,104 @@ describe('pause/resume and snapshot capabilities', () => {
     expect(waitUntilReady).toHaveBeenCalledWith({ token: 't' }, 'snap-1', { timeoutMs: 1000 })
   })
 })
+
+describe('filesystem batching', () => {
+  function memoryProvider(options: { delayFor?: (path: string) => number } = {}) {
+    const files = new Map<string, string>()
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const read = vi.fn(async (_instance: unknown, path: string) => {
+      if (options.delayFor) await sleep(options.delayFor(path))
+      const content = files.get(path)
+      if (content === undefined) throw new Error(`ENOENT: no such file or directory, open '${path}'`)
+      return content
+    })
+    const write = vi.fn(async (_instance: unknown, path: string, content: string) => {
+      files.set(path, content)
+    })
+    const remove = vi.fn(async (_instance: unknown, path: string) => {
+      files.delete(path)
+    })
+    const factory = defineProvider({
+      name: 'memory',
+      methods: {
+        sandbox: {
+          create: async () => ({ sandbox: {}, sandboxId: 'mem-1' }),
+          getById: async () => null,
+          list: async () => [],
+          destroy: async () => undefined,
+          runCommand: async () => ({ stdout: '', stderr: '', exitCode: 0, durationMs: 0 } as CommandResult),
+          getInfo: async () => ({ id: 'mem-1', provider: 'memory', status: 'running', createdAt: new Date() } as SandboxInfo),
+          getUrl: async () => 'https://mem-1.example.test',
+          filesystem: {
+            readFile: read,
+            writeFile: write,
+            mkdir: async () => undefined,
+            readdir: async () => [],
+            exists: async (_instance: unknown, path: string) => files.has(path),
+            remove,
+          },
+        },
+      },
+    })
+    return { sandbox: factory({}).sandbox.create(), files, read, write, remove }
+  }
+
+  it('writes every file in one call', async () => {
+    const { sandbox, files, write } = memoryProvider()
+    const instance = await sandbox
+
+    await instance.filesystem.writeFileMany([
+      { path: '/a.txt', content: 'alpha' },
+      { path: '/nested/b.txt', content: 'beta' },
+    ])
+
+    expect(files.get('/a.txt')).toBe('alpha')
+    expect(files.get('/nested/b.txt')).toBe('beta')
+    expect(write).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads every file and keeps the caller order when reads finish out of order', async () => {
+    const { sandbox } = memoryProvider({ delayFor: (path) => (path === '/slow.txt' ? 20 : 0) })
+    const instance = await sandbox
+    await instance.filesystem.writeFileMany([
+      { path: '/slow.txt', content: 'slow' },
+      { path: '/fast.txt', content: 'fast' },
+    ])
+
+    await expect(instance.filesystem.readFileMany(['/slow.txt', '/fast.txt'])).resolves.toEqual(['slow', 'fast'])
+  })
+
+  it('rejects the batch with the first failure', async () => {
+    const { sandbox } = memoryProvider()
+    const instance = await sandbox
+    await instance.filesystem.writeFile('/a.txt', 'alpha')
+
+    await expect(instance.filesystem.readFileMany(['/a.txt', '/missing.txt'])).rejects.toThrow(/ENOENT.*missing\.txt/)
+  })
+
+  it('deletes every path in one call', async () => {
+    const { sandbox, files, remove } = memoryProvider()
+    const instance = await sandbox
+    await instance.filesystem.writeFileMany([
+      { path: '/a.txt', content: 'alpha' },
+      { path: '/b.txt', content: 'beta' },
+    ])
+
+    await instance.filesystem.deleteFileMany(['/a.txt', '/b.txt'])
+
+    expect(files.size).toBe(0)
+    expect(remove).toHaveBeenCalledTimes(2)
+  })
+
+  it('treats empty batches as no-ops', async () => {
+    const { sandbox, read, write, remove } = memoryProvider()
+    const instance = await sandbox
+
+    await expect(instance.filesystem.writeFileMany([])).resolves.toBeUndefined()
+    await expect(instance.filesystem.readFileMany([])).resolves.toEqual([])
+    await expect(instance.filesystem.deleteFileMany([])).resolves.toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+})

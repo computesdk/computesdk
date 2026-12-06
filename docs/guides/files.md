@@ -43,6 +43,19 @@ try {
 per call. Use CLI transfers for larger files or directories. See
 [SDK limits](../sdk/errors.md#limits).
 
+For several files, the batch methods `writeFileMany`, `readFileMany` and
+`deleteFileMany` run the operations concurrently and return `readFileMany`
+results in the order you asked for them:
+
+```typescript
+await sandbox.filesystem.writeFileMany([
+  { path: '/tmp/a.txt', content: 'alpha' },
+  { path: '/tmp/b.txt', content: 'beta' },
+]);
+const [a, b] = await sandbox.filesystem.readFileMany(['/tmp/a.txt', '/tmp/b.txt']);
+await sandbox.filesystem.deleteFileMany(['/tmp/a.txt', '/tmp/b.txt']);
+```
+
 {% endtab %}
 {% endtabs %}
 

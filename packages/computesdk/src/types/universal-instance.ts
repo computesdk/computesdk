@@ -271,6 +271,14 @@ export interface CreateSnapshotOptions {
 }
 
 /**
+ * One file for {@link InstanceFileSystem.writeFileMany}.
+ */
+export interface FileWrite {
+  path: string;
+  content: string;
+}
+
+/**
  * Filesystem operations interface
  */
 export interface InstanceFileSystem {
@@ -280,6 +288,22 @@ export interface InstanceFileSystem {
   mkdir(path: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   remove(path: string): Promise<void>;
+  /**
+   * Write several files at once. The writes run concurrently and the promise
+   * rejects with the first failure; a rejection rejects the batch, so treat
+   * files that already finished as written.
+   */
+  writeFileMany(files: FileWrite[]): Promise<void>;
+  /**
+   * Read several files at once. Results keep the input order. The reads run
+   * concurrently and the promise rejects with the first failure.
+   */
+  readFileMany(paths: string[]): Promise<string[]>;
+  /**
+   * Remove several paths at once, recursively, like {@link remove}. The
+   * removals run concurrently and the promise rejects with the first failure.
+   */
+  deleteFileMany(paths: string[]): Promise<void>;
 }
 
 /**
