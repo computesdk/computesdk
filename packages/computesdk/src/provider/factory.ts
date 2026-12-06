@@ -9,6 +9,7 @@
 import type {
   CreateInstanceOptions,
   FileEntry,
+  FileWrite,
   RunCommandOptions,
   InstanceFileSystem,
   Provider,
@@ -471,6 +472,18 @@ class SupportedFileSystem<TInstance> implements InstanceFileSystem {
 
   async remove(path: string): Promise<void> {
     return this.methods.remove(this.instance, path, this.allMethods.runCommand);
+  }
+
+  async writeFileMany(files: FileWrite[]): Promise<void> {
+    await Promise.all(files.map(({ path, content }) => this.writeFile(path, content)));
+  }
+
+  async readFileMany(paths: string[]): Promise<string[]> {
+    return Promise.all(paths.map((path) => this.readFile(path)));
+  }
+
+  async deleteFileMany(paths: string[]): Promise<void> {
+    await Promise.all(paths.map((path) => this.remove(path)));
   }
 }
 

@@ -560,7 +560,7 @@ function createInMemoryFilesystem(): SandboxFileSystem {
     }));
   };
 
-  return {
+  const filesystem = {
     readFile: async (path: string): Promise<string> => {
       const normalized = normalize(path);
       const file = files.get(normalized);
@@ -600,6 +600,17 @@ function createInMemoryFilesystem(): SandboxFileSystem {
       }
     },
   };
+
+  return Object.assign(filesystem, {
+    writeFileMany: async (entries: Array<{ path: string; content: string }>): Promise<void> => {
+      await Promise.all(entries.map(({ path, content }) => filesystem.writeFile(path, content)));
+    },
+    readFileMany: (paths: string[]): Promise<string[]> =>
+      Promise.all(paths.map((path) => filesystem.readFile(path))),
+    deleteFileMany: async (paths: string[]): Promise<void> => {
+      await Promise.all(paths.map((path) => filesystem.remove(path)));
+    },
+  });
 }
 
 function createInMemoryFilesystemProvider(): DirectProvider {
