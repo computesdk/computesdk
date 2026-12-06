@@ -132,6 +132,10 @@ await sandbox.filesystem.remove('/tmp/hello.py');
 ### Sandbox Management
 
 ```typescript
+// List every sandbox in the team (all pages)
+const sandboxes = await sdk.instances.list();
+for (const { instanceId } of sandboxes) console.log(instanceId);
+
 // Get sandbox info
 const info = await sandbox.getInfo();
 console.log(info.id, info.status, info.createdAt);
@@ -338,7 +342,7 @@ await sandbox.destroy();
 
 ## Limitations
 
-- **Sandbox Listing**: E2B doesn't support listing all sandboxes (each is managed individually)
+- **Sandbox Listing**: `list()` returns the team's sandboxes across all pages; E2B still manages each sandbox individually
 - **Memory Limits**: Subject to E2B sandbox memory constraints
 - **Network Access**: Limited outbound network access
 - **File Persistence**: Files are not persisted between sandbox sessions
