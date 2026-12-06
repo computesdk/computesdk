@@ -8,19 +8,17 @@ Runtime's TypeScript SDK, [`withruntime`](https://www.npmjs.com/package/withrunt
 pnpm add computesdk @computesdk/runtime
 ```
 
-Requires Node.js 22 or later.
+Requires Node.js 22.12 or later.
 
 ```ts
-import { createCompute } from 'computesdk'
+import { compute } from 'computesdk'
 import { runtime } from '@computesdk/runtime'
 
-const compute = createCompute({
-  providers: {
-    runtime: runtime({ apiKey: process.env.RUNTIME_API_KEY }),
-  },
+compute.setConfig({
+  provider: runtime({ apiKey: process.env.RUNTIME_API_KEY }),
 })
 
-const sandbox = await compute.instances.create({ provider: 'runtime' })
+const sandbox = await compute.instances.create()
 const result = await sandbox.runCommand('node --version')
 console.log(result.stdout)
 await sandbox.destroy()
@@ -36,13 +34,16 @@ saves.
 | ------------------- | -------------------- | --------------------------------------------------------------------------------------------------- |
 | `apiKey`            | `RUNTIME_API_KEY`    | Runtime API key.                                                                                    |
 | `baseUrl`           | `RUNTIME_API_URL`    | API origin. Defaults to `https://api.withruntime.com`.                                              |
-| `create`            | —                    | Defaults for every create: `image`, `region`, `vcpu`, `memoryMiB`, `diskMiB`, `funding`, `network`. |
+| `create`            | —                    | Defaults for every create: `image`, `vcpu`, `memoryGB`, `diskGB`, `network`, `deleteAfterSeconds`. |
 | `previewVisibility` | —                    | `private` (default) or `public`, for `getUrl`.                                                      |
 | `previewTtlSeconds` | —                    | How long a private preview's token lasts, 60 s to 7 days. Defaults to one day.                      |
 
 `create` takes `templateId` (a Runtime image), `snapshotId`, `name`,
 `metadata` (stored as labels), `timeout`, `vcpus`, `memoryMiB`, `diskMiB` and
-`envs`. `sandbox.getInstance()` returns the `withruntime` sandbox for anything
+`envs`. `timeout` is the sandbox's lifetime: Runtime deletes it then, 30 minutes
+when none is given (`create: { deleteAfterSeconds: 0 }` keeps it until
+destroyed). `sandbox.destroy()` deletes the sandbox, its memory and its disk.
+`sandbox.getInstance()` returns the `withruntime` sandbox for anything
 else Runtime offers: processes, terminals, previews, network rules, desktop
 and more.
 
