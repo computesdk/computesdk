@@ -33,6 +33,12 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
 export interface E2BConfig {
   /** E2B API key - if not provided, will fallback to E2B_API_KEY environment variable */
   apiKey?: string;
+  /**
+   * Required prefix for `apiKey`. Defaults to `e2b_` on E2B's hosted API and to
+   * no check when a custom `domain` or `E2B_API_URL` is configured, since an
+   * E2B-compatible backend issues its own keys. `false` skips the check.
+   */
+  apiKeyPrefix?: string | false;
   /** Deployment domain used for both create and subsequent operations. */
   domain?: string;
   /** Execution timeout in milliseconds */
@@ -85,6 +91,19 @@ const connectionOptions = (config: E2BConfig) => ({
 const apiUrl = (config: E2BConfig) => connectionOptions(config).apiUrl
   || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`;
 
+/**
+ * The prefix `apiKey` must carry, if any. E2B's hosted API issues `e2b_` keys;
+ * an E2B-compatible backend reached through a custom domain or base URL issues
+ * its own, so the hosted check would reject a valid key. An explicit
+ * `apiKeyPrefix` always wins, and `false` turns the check off.
+ */
+function apiKeyPrefixOf(config: E2BConfig, createOptions?: { domain?: string; apiUrl?: string }): string | undefined {
+  if (config.apiKeyPrefix !== undefined) return config.apiKeyPrefix === false ? undefined : config.apiKeyPrefix;
+  if (createOptions?.apiUrl || process.env.E2B_API_URL) return undefined;
+  const domain = createOptions?.domain || config.domain || process.env.E2B_DOMAIN || 'e2b.app';
+  return domain === 'e2b.app' ? 'e2b_' : undefined;
+}
+
 function sizeTemplateOf(config: E2BConfig, sizeClass: InstanceSizeClass): string | undefined {
   const name = config.sizeTemplates?.[sizeClass] ?? E2B_SIZE_TEMPLATES[sizeClass];
   return typeof name === 'string' && name.trim() ? name : undefined;
@@ -136,8 +155,10 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        if (!apiKey.startsWith('e2b_')) {
-          throw new Error(`Invalid E2B API key format. E2B API keys should start with 'e2b_'.`);
+        const nativeOptions = (options ?? {}) as { domain?: string; apiUrl?: string };
+        const apiKeyPrefix = apiKeyPrefixOf(config, nativeOptions);
+        if (apiKeyPrefix && !apiKey.startsWith(apiKeyPrefix)) {
+          throw new Error(`Invalid E2B API key format. E2B API keys should start with '${apiKeyPrefix}'.`);
         }
 
         const timeout = options?.timeout ?? config.timeout ?? 300000;
