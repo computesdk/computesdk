@@ -288,7 +288,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
           let stderr = '';
           let exitCode = response.exitCode || 0;
           if (delimIdx !== -1) {
-            stdout = merged.substring(0, delimIdx).replace(/\n$/, '');
+            stdout = merged.substring(0, delimIdx);
             const after = merged.substring(delimIdx + delim.length);
             const newlineIdx = after.indexOf('\n');
             exitCode = parseInt(newlineIdx === -1 ? after : after.substring(0, newlineIdx), 10) || 0;
