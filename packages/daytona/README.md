@@ -121,6 +121,21 @@ const existing = await compute.instances.getById('sandbox-id');
 await compute.instances.destroy('sandbox-id');
 ```
 
+## Daytona v0 (`daytona-v0`)
+
+`daytonaV0` places sandboxes on Daytona's v0 platform through the v0 client bundled in `@daytona/sdk` 2.x. Use it next to `daytona` (v2) when v2 has no capacity; the same `DAYTONA_API_KEY` works for both. v0 and v2 sandbox IDs are separate, so get and destroy a sandbox through the provider that created it.
+
+```typescript
+import { daytonaV0 } from '@computesdk/daytona';
+
+const compute = daytonaV0({ apiKey: process.env.DAYTONA_API_KEY });
+const sandbox = await compute.sandbox.create({ sizeClass: 'md', timeout: 30 * 60_000 });
+```
+
+- `sizeClass` covers `xs` to `lg` (v0 caps a sandbox at 4 vCPU / 8 GiB) and boots `sizeImage` (default `node:22`) with those resources.
+- `timeout` becomes v0's wall-clock `ttlMinutes`, rounded up to whole minutes.
+- Regions: `us` (sent as v0 `target`).
+
 ## Error Handling
 
 ```typescript

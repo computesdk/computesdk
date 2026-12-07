@@ -523,3 +523,6 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
     }
   }
 });
+
+export { daytonaV0 } from './v0';
+export type { DaytonaV0Config } from './v0';
