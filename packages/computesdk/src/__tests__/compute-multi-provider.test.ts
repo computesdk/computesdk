@@ -238,6 +238,28 @@ describe('compute multi-provider', () => {
     expect(e2bSnapshotDelete).not.toHaveBeenCalled();
   });
 
+  it('deletes a tracked snapshot only through the provider that created it', async () => {
+    const e2bSnapshotDelete = vi.fn(async () => {});
+    const e2b = makeProvider('e2b', {}, { delete: e2bSnapshotDelete });
+    const modal = makeProvider(
+      'modal',
+      { create: async () => makeSandbox('modal-with-snapshot', 'modal') },
+      {
+        create: async () => ({ id: 'shared-name', provider: 'modal', createdAt: new Date().toISOString() }),
+        delete: async () => {
+          throw new Error('snapshot not found');
+        },
+      }
+    );
+
+    const sdk = compute({ providers: [modal, e2b] });
+    const sandbox = await sdk.sandbox.create();
+    const snapshot = await sdk.snapshot.create(sandbox.sandboxId);
+
+    await expect(sdk.snapshot.delete(snapshot.id)).rejects.toThrow(/snapshot not found/);
+    expect(e2bSnapshotDelete).not.toHaveBeenCalled();
+  });
+
   it('throws clear error for provider override that is not configured', async () => {
     const e2b = makeProvider('e2b');
     const sdk = compute({ provider: e2b });
