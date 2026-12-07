@@ -220,10 +220,11 @@ async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCo
   if (options?.background) full = `nohup sh -c ${quote(full)} > /dev/null 2>&1 &`;
   // Kubi's exec takes a command of at most 10,000 characters; a longer one runs from a file.
   // A call with envs does too: the file's contents are the upload's body, not a call parameter.
+  // The script deletes itself first, so a timeout that kills it can't leave the file behind.
   if (toFile || full.length > MAX_COMMAND) {
     const file = `/tmp/computesdk-cmd-${crypto.randomUUID()}.sh`;
-    await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: full });
-    full = `bash ${file}; s=$?; rm -f ${file}; exit $s`;
+    await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: `rm -f ${file}; ${full}` });
+    full = `bash ${file}`;
   }
   let exec = await call<KubiExec>(sandbox, 'POST', `/screens/${sandbox.screen.id}/exec`, {
     key: `computesdk-exec-${crypto.randomUUID()}`,
