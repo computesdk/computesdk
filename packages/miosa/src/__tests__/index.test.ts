@@ -751,7 +751,14 @@ describe("miosa provider", () => {
         scope: "rootfs",
         memory: true,
         destroysSource: false,
+        source: "kept",
+        fork: true,
+        readiness: "immediate",
+        createOptions: { runnerMode: false },
       });
+      expect(provider.snapshot?.capabilities?.createOptions).not.toHaveProperty(
+        "runtime",
+      );
     });
 
     it("delete should prefer account-wide DELETE /snapshots/:id", async () => {
