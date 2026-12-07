@@ -1,5 +1,12 @@
 # computesdk
 
+## 4.1.32
+
+### Patch Changes
+
+- 47a8b0a: `compute.snapshot.delete` only deletes a snapshot through the provider that created it when that provider is known, so a missing snapshot is no longer deleted by name on another provider.
+  - daemond@0.1.12
+
 ## 4.1.31
 
 ### Patch Changes

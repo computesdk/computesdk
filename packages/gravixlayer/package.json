@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/gravixlayer",
-  "version": "1.0.33",
+  "version": "1.0.34",
   "description": "GravixLayer sandbox adapter for ComputeSDK. Run commands, work with files, publish ports, and manage snapshots.",
   "author": "Gravix Layer",
   "license": "MIT",

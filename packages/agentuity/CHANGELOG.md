@@ -1,5 +1,13 @@
 # @computesdk/agentuity
 
+## 0.0.46
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
 ## 0.0.45
 
 ### Patch Changes

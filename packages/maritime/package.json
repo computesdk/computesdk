@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/maritime",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Maritime provider for ComputeSDK - Firecracker microVM sandboxes with commands, files, port URLs and snapshots",
   "author": "ComputeSDK",
   "license": "MIT",

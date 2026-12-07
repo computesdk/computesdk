@@ -1,5 +1,13 @@
 # @computesdk/miosa
 
+## 1.2.24
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
 ## 1.2.23
 
 ### Patch Changes
