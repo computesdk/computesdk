@@ -16,16 +16,14 @@ description: "Runtime sandbox adapter for ComputeSDK. Run agent code in Firecrac
 Example from the adapter README. Configure the provider as described there before running it.
 
 ```typescript
-import { createCompute } from 'computesdk'
+import { compute } from 'computesdk'
 import { runtime } from '@computesdk/runtime'
 
-const compute = createCompute({
-  providers: {
-    runtime: runtime({ apiKey: process.env.RUNTIME_API_KEY }),
-  },
+compute.setConfig({
+  provider: runtime({ apiKey: process.env.RUNTIME_API_KEY }),
 })
 
-const sandbox = await compute.instances.create({ provider: 'runtime' })
+const sandbox = await compute.instances.create()
 const result = await sandbox.runCommand('node --version')
 console.log(result.stdout)
 await sandbox.destroy()
