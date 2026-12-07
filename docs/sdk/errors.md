@@ -11,7 +11,7 @@ The package exports `PlatformApiError` for API failures and `PlatformClientError
 ## Limits
 
 - File reads and writes through `filesystem` are limited to approximately 4 MB of UTF-8 data per call.
-- Buffered command timeouts are capped at 290 seconds; use `runCommand(command, { background: true })` for longer work.
+- Hosted commands with a timeout above 790 seconds use a tracked process automatically. Use `background: true` only when you don't want to wait.
 - Command length is limited to 64 KB.
 - Sandbox creation accepts up to 100 vault secret names.
 

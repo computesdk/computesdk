@@ -1,5 +1,37 @@
 # @computesdk/modal
 
+## 1.9.46
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 1.9.45
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 1.9.44
+
+### Patch Changes
+
+- 04d3aec: Round `timeout` up to whole seconds on create and on `runCommand`. Modal rejects a `timeoutMs` that isn't a multiple of 1000, so a millisecond deadline such as `100798` used to fail before the command started.
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 1.9.43
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.9.42
 
 ### Patch Changes

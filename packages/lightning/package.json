@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/lightning",
-  "version": "1.0.32",
+  "version": "1.0.36",
   "description": "Lightning AI sandbox adapter for ComputeSDK. Run commands and work with files in cloud sandboxes.",
   "author": "ComputeSDK",
   "license": "MIT",
@@ -39,7 +39,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@lightningai/sdk": "^2026.11.20",
+    "@lightningai/sdk": "^2026.12.2",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

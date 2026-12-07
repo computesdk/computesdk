@@ -88,6 +88,12 @@ function isNotFound(err: unknown): boolean {
     || /not found|no such file/i.test(errorText(err));
 }
 
+/** A registry image build, optionally replacing the image's entrypoint (e.g. `['sleep', 'infinity']`). */
+function imageBuild(ref: string, entrypoint?: readonly string[]): ImageBuilder {
+  const image = ImageBuilder.fromRegistry(ref);
+  return entrypoint ? image.entrypoint(...entrypoint) : image;
+}
+
 function client(config: DaytonaConfig): DaytonaV2Client {
   const apiKey = config.apiKey || (typeof process !== 'undefined' && process.env?.DAYTONA_API_KEY) || undefined;
   return new Daytona({ apiKey }).v2;
@@ -171,6 +177,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             runtime: _runtime,
             language: _language,
             image: nativeImage,
+            entrypoint,
             snapshot: nativeSnapshot,
             // Handled by the instance factory; v2 rejects unknown create keys.
             signal: _signal,
@@ -236,6 +243,12 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           // v2 snapshots (memory + disk) boot through createFromSnapshot;
           // templates are registered v2 images, the successor of v0 snapshots.
           // A native `image` is a registry ref (as on v0), which v2 only boots via a build.
+          if (entrypoint !== undefined && (!nativeImage || templateId || snapshot)) {
+            throw new Error('entrypoint applies only to an image boot');
+          }
+          if (entrypoint !== undefined && (!Array.isArray(entrypoint) || entrypoint.length === 0 || !entrypoint.every((a) => typeof a === 'string'))) {
+            throw new Error('entrypoint must be a non-empty array of strings');
+          }
           if (snapshot) {
             const rejected = Object.keys(createOptions).filter((k) => !SNAPSHOT_CREATE_KEYS.has(k));
             if (rejected.length > 0) {
@@ -245,7 +258,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           const session = snapshot
             ? await d.createFromSnapshot(snapshot, createOptions as any)
             : nativeImage && !templateId
-              ? await d.createFromBuild(ImageBuilder.fromRegistry(nativeImage), createOptions as any)
+              ? await d.createFromBuild(imageBuild(nativeImage, entrypoint), createOptions as any)
               : await d.create(templateId || undefined, createOptions as CreateSandboxOptions);
 
           // Named or keyed creates can return an existing sandbox.
@@ -510,3 +523,6 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
     }
   }
 });
+
+export { daytonaV0 } from './v0';
+export type { DaytonaV0Config } from './v0';

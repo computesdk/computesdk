@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/example-app-builder-live-preview",
-  "version": "0.0.0",
+  "version": "0.0.4",
   "private": true,
   "type": "module",
   "description": "Claude writes a web app from a prompt and a ComputeSDK sandbox serves it at a live preview URL",

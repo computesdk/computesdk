@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/promigence",
-  "version": "1.0.24",
+  "version": "1.0.28",
   "description": "Promigence sandbox adapter for ComputeSDK. Run agent code with streaming command output and filesystem access.",
   "author": "Promigence AI, Inc. <support@promigence.ai>",
   "license": "MIT",
@@ -40,7 +40,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@promigence/sdk": "0.1.0-beta.26",
+    "@promigence/sdk": "0.1.0-beta.27",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

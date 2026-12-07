@@ -237,7 +237,7 @@ function fakeExec(
 describe('command execution', () => {
   it('streams over its own API instead of the daemon fallback', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect((buddy({}).sandbox as any).methods.streamCommand).toBe(runCommand);
+    expect((buddy({}).sandbox as any).methods.streamCommand).toBeTypeOf('function');
   });
 
   it('terminates every log line with a newline and reports it as stdout', async () => {

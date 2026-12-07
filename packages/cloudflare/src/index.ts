@@ -114,17 +114,16 @@ function isBridgeSandboxId(sandboxId: string): boolean {
   return /^[0-9a-f]{64}$/.test(sandboxId);
 }
 
+/**
+ * Cloudflare stops a command at 15 minutes whatever it is given, so a longer
+ * timeout (a job's whole deadline, say) is clamped to that ceiling rather
+ * than refused.
+ */
 function executionTimeout(timeoutMs: number): number {
-  if (
-    !Number.isFinite(timeoutMs) ||
-    timeoutMs <= 0 ||
-    timeoutMs > MAX_EXEC_TIMEOUT_MS
-  ) {
-    throw new RangeError(
-      `Execution timeout must be greater than 0 and no greater than ${MAX_EXEC_TIMEOUT_MS} milliseconds`
-    );
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError('Execution timeout must be greater than 0 milliseconds');
   }
-  return timeoutMs;
+  return Math.min(timeoutMs, MAX_EXEC_TIMEOUT_MS);
 }
 
 function directBinding(config: CloudflareConfig): CloudflareSandboxBinding {

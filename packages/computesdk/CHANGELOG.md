@@ -1,5 +1,35 @@
 # computesdk
 
+## 4.1.32
+
+### Patch Changes
+
+- 47a8b0a: `compute.snapshot.delete` only deletes a snapshot through the provider that created it when that provider is known, so a missing snapshot is no longer deleted by name on another provider.
+  - daemond@0.1.12
+
+## 4.1.31
+
+### Patch Changes
+
+- Updated dependencies [11dc99b]
+  - daemond@0.1.12
+
+## 4.1.30
+
+### Patch Changes
+
+- a0cef93: `compute.instances.create({ ports: [3000] })` through the ComputeSDK platform now exposes those ports at create. Modal, Vercel and Buddy only open ports when a sandbox is created, so `getUrl({ port })` for an undeclared port fails there; other providers ignore the option.
+  - daemond@0.1.11
+
+## 4.1.29
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1de7f3a]
+- Updated dependencies [d7ebe84]
+  - daemond@0.1.11
+
 ## 4.1.28
 
 ### Patch Changes

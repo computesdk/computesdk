@@ -1,5 +1,69 @@
 # @computesdk/daytona
 
+## 1.7.72
+
+### Patch Changes
+
+- ea12174: `daytonaV0` keeps a command's trailing newline in `stdout` instead of stripping it.
+
+## 1.7.71
+
+### Patch Changes
+
+- 01a8026: Add `daytonaV0` (provider name `daytona-v0`): sandboxes on Daytona's v0 platform through the v0 client bundled in `@daytona/sdk` 2.x, alongside `daytona` on v2. The same Daytona API key works for both, so a caller can fall back to v0 when v2 has no capacity.
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 1.7.70
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 1.7.69
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 1.7.68
+
+### Patch Changes
+
+- 15031d3: Refuse an `entrypoint` create option that is not a non-empty array of strings, instead of spreading a string into single characters or setting an empty entrypoint.
+
+## 1.7.67
+
+### Patch Changes
+
+- e82afa5: Accept an `entrypoint` create option that replaces a registry image's entrypoint on an image boot (e.g. `['sleep', 'infinity']`). Booting `docker:27-dind` with its own entrypoint makes the ComputeSDK Actions bring-up command fail on Daytona v2 with `CURSOR_EXPIRED`; with `sleep infinity` it passes.
+- 655484d: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1181.0 -> 3.1184.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.14.1 -> ^1.15.0
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.29.0 -> ^2.30.0
+  - @computesdk/daytona: `@daytona/sdk` ^2.4.0 -> ^2.8.0
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.57 -> 0.1.59
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.11.20 -> ^2026.12.2
+  - @computesdk/miosa: `@miosa/sdk` ^3.9.0 -> ^3.11.0
+  - @computesdk/novita: `novita-sandbox` ^2.1.5 -> ^2.1.6
+  - @computesdk/promigence: `@promigence/sdk` 0.1.0-beta.26 -> 0.1.0-beta.27
+  - @computesdk/railway: `railway` ^3.19.1 -> ^3.20.3
+  - @computesdk/render: `@renderinc/sdk` ^1.11.0 -> ^1.13.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.721 -> 1.0.840
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.6.0 -> ^1.9.0
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.7.66
 
 ### Patch Changes

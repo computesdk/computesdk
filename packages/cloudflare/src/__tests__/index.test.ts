@@ -201,9 +201,12 @@ describe('Cloudflare direct mode', () => {
       45_000
     );
 
-    const invalid = await created.runCommand('true', { timeout: 900_001 });
-    expect(invalid.exitCode).toBe(127);
-    expect(invalid.stderr).toContain('no greater than 900000');
+    await created.runCommand('true', { timeout: 3_600_000 });
+    expect(sandbox.exec).toHaveBeenLastCalledWith(
+      ['sh', '-lc', 'true'],
+      undefined,
+      900_000
+    );
   });
 
   it('rejects invalid provider execution timeouts', async () => {

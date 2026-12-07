@@ -1,5 +1,42 @@
 # @computesdk/groundbox
 
+## 1.1.9
+
+### Patch Changes
+
+- c7c6cc0: Use `@groundbox/sdk` 0.6. Files over 16 MiB are uploaded in parts, so writing a large file no longer fails (a single request over 32 MiB is refused before it reaches the API).
+
+## 1.1.8
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 1.1.7
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 1.1.6
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 1.1.5
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.1.4
 
 ### Patch Changes

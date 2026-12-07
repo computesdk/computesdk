@@ -1,5 +1,42 @@
 # @computesdk/heaven
 
+## 1.0.6
+
+### Patch Changes
+
+- 913ff7f: Run up to 512 commands and file transfers at once for one Heaven account, where the provider held them to 16. Heaven raised its own limit from 16 to 512, so a burst of commands across many Computers no longer waits in the provider's queue.
+
+## 1.0.5
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 1.0.4
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 1.0.3
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 1.0.2
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 1.0.1
 
 ### Patch Changes

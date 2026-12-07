@@ -1,5 +1,44 @@
 # @computesdk/cli
 
+## 2.7.9
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/platform@0.2.20
+
+## 2.7.8
+
+### Patch Changes
+
+- be68291: Remove `--resources` from `compute actions settings set` and `compute instances settings set`, and the `resources` rows from `settings`. The platform dropped per-provider BYOK sizes: the org's own keys boot the routed size, as managed accounts do.
+  - computesdk@4.1.31
+  - @computesdk/platform@0.2.19
+
+## 2.7.7
+
+### Patch Changes
+
+- d59b289: `compute {sandboxes,actions} settings set` gains `--weights`, `--fallback-strategy none|auto|cheapest`, `--[no-]byok-only` and `--byok-provider <provider>=first|fallback|only`, and `--routing custom`. `settings` prints the provider order, the custom split and each provider's BYOK mode from newer servers.
+
+## 2.7.6
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/platform@0.2.18
+
+## 2.7.5
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/platform@0.2.17
+
 ## 2.7.4
 
 ### Patch Changes

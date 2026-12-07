@@ -623,7 +623,7 @@ function regionParams(opts: RegionOpts & { byok?: boolean; managed?: boolean }):
   };
 }
 
-/** `--byok` / `--managed` for one exact provider: its key, or the house account. */
+/** `--byok` / `--managed` for one exact provider: its key, or the managed account. */
 function credentialSource(mode: 'only' | 'off' | undefined): 'byok' | 'house' | undefined {
   return mode === 'only' ? 'byok' : mode === 'off' ? 'house' : undefined;
 }

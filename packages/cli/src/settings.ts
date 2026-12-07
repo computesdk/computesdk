@@ -1,11 +1,13 @@
 /**
  * `compute sandboxes settings` / `compute actions settings` — one lane's
- * router. Routing is ComputeSDK's managed accounts: the default routing, or
- * the org's own managed order (`--routing`). BYOK is separate: whether the
- * org's own keys are used (`--byok off|first|fallback|only`) and in what
- * order (`--byok-order`), over `GET/PATCH /api/v1/{lane}/routing`. Sizes
- * and pools stay on `GET/PATCH /api/v1/{lane}/settings`. Keys themselves are
- * `compute byok`.
+ * router, over `GET/PATCH /api/v1/{lane}/routing`. The lane's strategy
+ * (`--routing auto|cheapest|custom|<providers>`) orders providers; a custom
+ * order can carry a traffic split (`--weights`) and a fallback strategy for
+ * every other provider after it (`--fallback-strategy none|auto|cheapest`). BYOK routing is org-wide (the same
+ * on both lanes): `--byok-only` drops ComputeSDK's managed accounts, and
+ * `--byok-provider <provider>=first|fallback|only` says whether a provider's
+ * key goes before its managed account, after it, or alone. Sizes and pools stay
+ * on `GET/PATCH /api/v1/{lane}/settings`. Keys themselves are `compute byok`.
  *
  * `--cap`/`--general-cap` prices use the same parser as `--max-price` — a
  * unit is required (`0.12/hour`), so a bare dollar amount never silently
@@ -46,18 +48,10 @@ export interface LaneSettings {
   actionsMarketOrderType?: 'market' | 'limit';
   marketCaps?: Record<string, Rate | null>;
   referencePrices?: Record<string, Rate | null>;
-  providerResources?: Record<
-    string,
-    { cpus?: number; memoryMb?: number; ephemeralDiskMb?: number }
-  >;
-  /** Preset name matching each providerResources entry, when one does. */
-  providerResourcePresets?: Record<string, string | null>;
   warmPool?: Record<string, number>;
   snapshotPool?: Record<string, number>;
   /** Actions lane: the order an org with no providerOrder stored places on. */
   defaultProviderOrder?: string[];
-  /** Actions lane: each provider's size presets, the names --resources takes. */
-  sizePresets?: Record<string, { name: string; label: string }[]>;
   /** Actions lane: which workflows cap snapshots and which hold live ones. */
   snapshotSummary?: {
     workflows: { repoFullName: string; path: string; name: string; snapshotCap: number | null }[];
@@ -127,20 +121,6 @@ export const MAX_WARM_POOL_SIZE = 16;
 /** Mirrors MAX_SNAPSHOT_POOL_SIZE in benchmarks-platform lib/providers/org-settings.ts. */
 export const MAX_SNAPSHOT_POOL_SIZE = 32;
 
-/** One `<provider>=<preset>` or `<provider>=none` `--resources` value; the server checks the names. */
-export function parseResourcesFlag(entry: string): { provider: string; preset: string | null } {
-  const eq = entry.indexOf('=');
-  const provider = eq === -1 ? '' : entry.slice(0, eq).trim();
-  const preset = eq === -1 ? '' : entry.slice(eq + 1).trim();
-  if (provider === '' || preset === '') {
-    throw new ActionsCliError(
-      'invalid_argument',
-      `Invalid --resources "${entry}" — expected <provider>=<preset> (e.g. blaxel=large) or <provider>=none.`,
-    );
-  }
-  return { provider, preset: preset === 'none' ? null : preset };
-}
-
 /** One `<provider[:region]>=<n>` pool-flag value, n in 0..max (0 clears the entry). */
 function parsePoolFlag(flag: string, entry: string, max: number): { key: string; size: number } {
   const eq = entry.indexOf('=');
@@ -176,14 +156,6 @@ function poolPatch(entries: string[], parse: (entry: string) => { key: string; s
   return pool;
 }
 
-function formatResources(r: { cpus?: number; memoryMb?: number; ephemeralDiskMb?: number }): string {
-  const parts: string[] = [];
-  if (r.cpus !== undefined) parts.push(`${r.cpus} vCPU`);
-  if (r.memoryMb !== undefined) parts.push(`${r.memoryMb} MB`);
-  if (r.ephemeralDiskMb) parts.push(`${r.ephemeralDiskMb} MB disk`);
-  return parts.join(' / ') || '—';
-}
-
 export const BYOK_MODES = ['off', 'first', 'fallback', 'only'] as const;
 export type ByokMode = (typeof BYOK_MODES)[number];
 
@@ -194,8 +166,12 @@ const BYOK_MODE_HELP: Record<ByokMode, string> = {
   only: 'your keys only, never managed accounts',
 };
 
-/** How a router orders its managed accounts. `computesdk` is `auto`'s old name, still accepted. */
-export const MANAGED_STRATEGIES = ['auto', 'cheapest', 'computesdk'] as const;
+/** A provider's key vs ComputeSDK's managed account for it: key first, managed first, or key alone. */
+export const PROVIDER_BYOK_MODES = ['first', 'fallback', 'only'] as const;
+export type ProviderByokMode = (typeof PROVIDER_BYOK_MODES)[number];
+
+/** How a router orders providers. `computesdk` is `auto`'s old name, still accepted; `custom` switches to the saved custom order. */
+export const MANAGED_STRATEGIES = ['auto', 'cheapest', 'computesdk', 'custom'] as const;
 export type ManagedStrategy = (typeof MANAGED_STRATEGIES)[number] | 'custom';
 
 const STRATEGY_LABEL: Record<ManagedStrategy, string> = {
@@ -217,14 +193,38 @@ export interface LaneRouting {
   size?: string;
   /** Every live managed account a custom order may name. */
   available: string[];
-  /** `order` is what placement uses; `inherits` (Sandboxes) says it comes from the Actions router. */
-  byok: { mode: ByokMode; order: string[]; inherits?: boolean };
+  /** The custom order, its traffic split and what runs after it (`none`, `auto` or `cheapest`); absent from older servers. */
+  custom?: { order: string[] | null; weights: Record<string, number> | null; fallbackStrategy?: string };
+  /** The providers the router walks, in the strategy's order; absent from older servers. */
+  order?: string[];
+  /**
+   * Newer servers: org-wide `only` (BYOK-only) and each keyed provider's mode;
+   * `mode` is the deprecated single mode. Older servers: `mode` and the BYOK
+   * `order` (`inherits` on Sandboxes when it comes from the Actions router).
+   */
+  byok: {
+    mode: ByokMode;
+    only?: boolean;
+    providers?: Record<string, ProviderByokMode>;
+    order?: string[];
+    inherits?: boolean;
+  };
 }
+
+const PROVIDER_MODE_HELP: Record<ProviderByokMode, string> = {
+  first: 'key → managed',
+  fallback: 'managed → key',
+  only: 'key only',
+};
 
 const arrow = (list: string[]): string => list.join(' → ');
 
 /** The router: managed routing first (the default path), then BYOK. */
 export function printLaneRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'): void {
+  if (r.byok.providers !== undefined) {
+    printProviderRouting(r, r.byok.providers);
+    return;
+  }
   const label = (text: string) => text.padEnd(12);
   const managed = r.managed.length > 0 ? arrow(r.managed) : pc.dim('no managed account is live');
   const strategy = r.strategy ?? (r.routing === 'default' ? 'auto' : 'custom');
@@ -233,26 +233,50 @@ export function printLaneRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'):
   console.log(`${label('Order')}${managed}${size}`);
   console.log(`${label('BYOK')}${r.byok.mode}  ${pc.dim(`(${BYOK_MODE_HELP[r.byok.mode]})`)}`);
   if (r.byok.mode !== 'off') {
-    const list = r.byok.order.length > 0 ? arrow(r.byok.order) : '—';
+    const byokOrder = r.byok.order ?? [];
+    const list = byokOrder.length > 0 ? arrow(byokOrder) : '—';
     const order =
       lane === 'sandboxes' && r.byok.inherits === true
         ? `${list}  ${pc.dim('(inherited from the Actions router)')}`
-        : r.byok.order.length > 0
+        : byokOrder.length > 0
           ? list
           : pc.dim('none set — add keys with `compute byok configure`');
     console.log(`${label('BYOK order')}${order}`);
   }
 }
 
-/** Sizes and pools (the BYOK side's per-provider knobs). */
-export function printLaneSettings(s: LaneSettings): void {
-  const resources = Object.entries(s.providerResources ?? {});
-  console.log('resources:');
-  if (resources.length === 0) console.log('  —');
-  for (const [provider, r] of resources) {
-    const preset = s.providerResourcePresets?.[provider];
-    console.log(preset ? `  ${provider}  ${preset} (${formatResources(r)})` : `  ${provider}  ${formatResources(r)}`);
+/** Newer servers: the strategy's provider order, the custom order and split, then the org-wide BYOK routing. */
+function printProviderRouting(r: LaneRouting, providers: Record<string, ProviderByokMode>): void {
+  const label = (text: string) => text.padEnd(12);
+  const strategy = r.strategy ?? 'auto';
+  const order = r.order ?? r.managed;
+  const size = r.size !== undefined && strategy === 'cheapest' ? pc.dim(`  (priced at ${r.size})`) : '';
+  console.log(`${label('Routing')}${STRATEGY_LABEL[strategy]}`);
+  console.log(`${label('Order')}${order.length > 0 ? safeTerm(arrow(order)) : pc.dim('no provider can run')}${size}`);
+  const custom = r.custom;
+  if (custom && custom.order !== null) {
+    const weights = custom.weights;
+    const list = custom.order
+      .map((entry) => (weights ? `${entry} ${weights[entry] ?? 0}%` : entry))
+      .join(' → ');
+    const fallback = custom.fallbackStrategy;
+    const tail = fallback === 'auto' || fallback === 'cheapest' ? pc.dim(`  then the rest in ${fallback} order`) : '';
+    const unused = strategy === 'custom' ? '' : pc.dim('  (saved, not in use)');
+    console.log(`${label('Custom')}${safeTerm(list)}${tail}${unused}`);
   }
+  console.log(`${label('BYOK only')}${r.byok.only === true ? 'on  ' + pc.dim("(ComputeSDK's managed accounts aren't used)") : 'off'}`);
+  const keyed = Object.entries(providers);
+  console.log(
+    `${label('BYOK')}${
+      keyed.length > 0
+        ? keyed.map(([provider, mode]) => `${safeTerm(provider)} ${safeTerm(String(mode))}${PROVIDER_MODE_HELP[mode] ? ' ' + pc.dim(`(${PROVIDER_MODE_HELP[mode]})`) : ''}`).join(', ')
+        : pc.dim('every keyed provider is first (key → managed)')
+    }`,
+  );
+}
+
+/** The pools kept on the org's own keys, per provider[:region] entry. */
+export function printLaneSettings(s: LaneSettings): void {
   const pool = Object.entries(s.warmPool ?? {});
   console.log('warm pool:');
   if (pool.length === 0) console.log('  —');
@@ -300,6 +324,48 @@ function settingsFail(
     );
   }
   return deps.fail(e, opts);
+}
+
+/** `--weights daytona=70,e2b=30` → { daytona: 70, e2b: 30 }; `none` clears the split. Whole percents, checked locally to total 100. */
+export function parseWeights(value: string): Record<string, number> | null {
+  if (value.trim() === 'none') return null;
+  const weights: Record<string, number> = {};
+  for (const part of value.split(',').map((p) => p.trim()).filter(Boolean)) {
+    const eq = part.lastIndexOf('=');
+    const entry = eq === -1 ? '' : part.slice(0, eq).trim();
+    const text = eq === -1 ? '' : part.slice(eq + 1).trim().replace(/%$/, '');
+    const percent = Number(text);
+    if (entry === '' || !/^\d+$/.test(text) || percent > 100) {
+      throw new ActionsCliError('invalid_argument', `Invalid --weights "${part}" — expected <provider[:region]>=<whole percent 0..100>, e.g. daytona=70,e2b=30.`);
+    }
+    weights[entry] = percent;
+  }
+  if (Object.keys(weights).length === 0) throw new ActionsCliError('invalid_argument', '--weights names no providers — e.g. daytona=70,e2b=30, or none.');
+  const total = Object.values(weights).reduce((sum, n) => sum + n, 0);
+  if (total !== 100) throw new ActionsCliError('invalid_argument', `--weights adds up to ${total}%; it must add up to 100.`);
+  return weights;
+}
+
+const FALLBACK_STRATEGIES = ['none', 'auto', 'cheapest'] as const;
+
+/** `--fallback-strategy none|auto|cheapest`: what follows the custom order. */
+export function parseFallbackStrategy(value: string): (typeof FALLBACK_STRATEGIES)[number] {
+  const strategy = value.trim().toLowerCase();
+  if (!(FALLBACK_STRATEGIES as readonly string[]).includes(strategy)) {
+    throw new ActionsCliError('invalid_argument', `--fallback-strategy must be none, auto or cheapest, got "${value}"`);
+  }
+  return strategy as (typeof FALLBACK_STRATEGIES)[number];
+}
+
+/** One `<provider>=first|fallback|only` `--byok-provider` value. */
+export function parseByokProvider(entry: string): { provider: string; mode: ProviderByokMode } {
+  const eq = entry.indexOf('=');
+  const provider = eq === -1 ? '' : entry.slice(0, eq).trim();
+  const mode = eq === -1 ? '' : entry.slice(eq + 1).trim();
+  if (provider === '' || !(PROVIDER_BYOK_MODES as readonly string[]).includes(mode)) {
+    throw new ActionsCliError('invalid_argument', `Invalid --byok-provider "${entry}" — expected <provider>=${PROVIDER_BYOK_MODES.join('|')}, e.g. e2b=fallback.`);
+  }
+  return { provider, mode: mode as ProviderByokMode };
 }
 
 /** A comma-separated provider list flag; empty is a usage error. */
@@ -353,25 +419,35 @@ export function registerSettingsCommands(
       .description(`Change the ${routerName} router (owner/admin)`)
       .option(
         '--routing <strategy|providers>',
-        'managed routing: auto (default) | cheapest | your own managed-account order (e.g. daytona,e2b)',
+        'strategy: auto (default) | cheapest | custom (the saved custom order) | a custom provider order (e.g. daytona,e2b:us-east), which switches to custom',
       )
-      .option('--byok <mode>', `use your own keys: ${BYOK_MODES.join(' | ')}`)
+      .option(
+        '--weights <entry=percent,...|none>',
+        "the custom order's traffic split, adding up to 100 (e.g. daytona=70,e2b=30); none walks the order as saved",
+      )
+      .option(
+        '--fallback-strategy <none|auto|cheapest>',
+        'after the custom order: none stops there; auto or cheapest tries every other provider in that order',
+      )
+      .option('--byok-only', "org-wide: never use ComputeSDK's managed accounts")
+      .option('--no-byok-only', "org-wide: use ComputeSDK's managed accounts alongside your keys")
+      .option(
+        '--byok-provider <provider=mode>',
+        `org-wide: a provider's key vs its managed account: first (key, then managed) | fallback (managed, then key) | only (key alone) (repeatable)`,
+        (v, a: string[]) => a.concat(v),
+        [] as string[],
+      )
+      .option('--byok <mode>', `deprecated: one mode for every keyed provider: ${BYOK_MODES.join(' | ')}`)
       .option(
         '--byok-order <providers>',
         lane === 'sandboxes'
-          ? 'your own providers in order (e.g. tensorlake,blaxel); "inherit" uses the Actions BYOK order'
-          : 'your own providers in order (e.g. tensorlake,blaxel)',
+          ? 'the stored BYOK list (e.g. tensorlake,blaxel); "inherit" uses the Actions list. Placement order is --routing'
+          : 'the stored BYOK list (e.g. tensorlake,blaxel). Placement order is --routing',
       )
       // Pre-router spelling of --byok-order, kept for existing scripts.
       .addOption(new Option('--order <providers>').hideHelp()),
   );
   set
-    .option(
-      '--resources <provider=preset>',
-      'per-provider size preset (e.g. blaxel=large); <provider>=none clears it (repeatable)',
-      (v, a: string[]) => a.concat(v),
-      [] as string[],
-    )
     .option(
       '--warm-pool <provider[:region]=n>',
       `warm pool size per BYOK entry, 0..${MAX_WARM_POOL_SIZE}; 0 clears it (repeatable)`,
@@ -395,13 +471,16 @@ export function registerSettingsCommands(
 
   set.action(async (opts: CommonOpts & {
     routing?: string;
+    weights?: string;
+    fallbackStrategy?: string;
+    byokOnly?: boolean;
+    byokProvider?: string[];
     byok?: string;
     byokOrder?: string;
     order?: string;
     cap: string[];
     generalCap?: string;
     orderType?: string;
-    resources?: string[];
     warmPool?: string[];
     snapshotPool?: string[];
   }) => {
@@ -413,6 +492,17 @@ export function registerSettingsCommands(
           opts.routing === 'default' || (MANAGED_STRATEGIES as readonly string[]).includes(opts.routing)
             ? opts.routing
             : providerList('--routing', opts.routing);
+      }
+      if (opts.weights !== undefined) routing.customWeights = parseWeights(opts.weights);
+      if (opts.fallbackStrategy !== undefined) routing.fallbackStrategy = parseFallbackStrategy(opts.fallbackStrategy);
+      if (opts.byokOnly !== undefined) routing.byokOnly = opts.byokOnly;
+      if (opts.byokProvider && opts.byokProvider.length > 0) {
+        const modes: Record<string, ProviderByokMode> = {};
+        for (const entry of opts.byokProvider) {
+          const { provider, mode } = parseByokProvider(entry);
+          modes[provider] = mode;
+        }
+        routing.byokProviders = modes;
       }
       if (opts.byok !== undefined) {
         if (!(BYOK_MODES as readonly string[]).includes(opts.byok)) {
@@ -453,32 +543,24 @@ export function registerSettingsCommands(
           throw new Error('--order-type must be limit or market.');
         }
       }
-      if (opts.resources && opts.resources.length > 0) {
-        const resources: Record<string, string | null> = {};
-        for (const entry of opts.resources) {
-          const { provider, preset } = parseResourcesFlag(entry);
-          resources[provider] = preset;
-        }
-        settingsBody.providerResources = resources;
-      }
       if (opts.warmPool && opts.warmPool.length > 0) {
         settingsBody.warmPool = poolPatch(opts.warmPool, parseWarmPoolFlag);
       }
       if (opts.snapshotPool && opts.snapshotPool.length > 0) {
         settingsBody.snapshotPool = poolPatch(opts.snapshotPool, parseSnapshotPoolFlag);
       }
-      // The router and the sizes/pools are two endpoints; one command never
+      // The router and the pools are two endpoints; one command never
       // half-applies, so it changes one or the other.
       if (Object.keys(routing).length > 0 && Object.keys(settingsBody).length > 0) {
         throw new Error(
-          'Change routing (--routing, --byok, --byok-order) and sizes or pools in separate commands.',
+          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order) and pools in separate commands.',
         );
       }
       if (Object.keys(routing).length === 0 && Object.keys(settingsBody).length === 0) {
         throw new Error(
           lane === 'sandboxes'
-            ? 'Nothing to change — pass --routing, --byok, --byok-order, --resources, or --warm-pool.'
-            : 'Nothing to change — pass --routing, --byok, --byok-order, --resources, --warm-pool, or --snapshot-pool.',
+            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, or --warm-pool.'
+            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --warm-pool, or --snapshot-pool.',
         );
       }
       const c = await deps.client(opts);

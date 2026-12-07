@@ -25,7 +25,7 @@ import type { Snapshot } from 'computesdk';
 
 import type { BuddyApiClient } from '@buddy-works/sandbox-sdk';
 import { whenBooted } from './boot.js';
-import { runCommand, type BuddyRunCommandOptions } from './commands.js';
+import { buildShellCommand, runCommand, type BuddyRunCommandOptions } from './commands.js';
 import * as fs from './filesystem.js';
 import { createSnapshot, deleteSnapshot, listSnapshots } from './snapshots.js';
 import {
@@ -181,12 +181,12 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
         sandbox: BuddySandboxHandle,
         command: string,
         options?: BuddyRunCommandOptions,
-      ) => runCommand(sandbox, command, options),
+      ) => runAnyLength(sandbox, command, options),
 
       // `runCommand` already forwards `onStdout`/`onStderr` from Buddy's own
       // log stream. Without this the factory would ignore that and bootstrap
       // its Node-based streaming daemon inside the sandbox instead.
-      streamCommand: runCommand,
+      streamCommand: runAnyLength,
 
       getInfo: async (sandbox: BuddySandboxHandle): Promise<InstanceInfo> => {
         const data = await getSandboxData(sandbox.config, sandbox.sandboxId);
@@ -410,3 +410,26 @@ async function findEndpointUrl(
 
 export type { BuddyConfig, BuddySandboxHandle as BuddySandbox } from './utils.js';
 export type { BuddyRunCommandOptions } from './commands.js';
+
+/** Buddy's exec API rejects a command longer than this many bytes. */
+const BUDDY_COMMAND_CAP_BYTES = 16_384;
+
+/**
+ * Runs a shell command of any length. Buddy refuses a command over 16 KB, and
+ * the `cwd`/`env` wrapping counts toward that, so a longer BASH command is
+ * written to a script file and run as `bash <file>`, with `cwd` and `env`
+ * still applied to the short outer line.
+ */
+async function runAnyLength(
+  sandbox: BuddySandboxHandle,
+  command: string,
+  options: BuddyRunCommandOptions = {},
+) {
+  const bash = (options.runtime ?? 'BASH') === 'BASH';
+  if (!bash || Buffer.byteLength(buildShellCommand(command, options)) <= BUDDY_COMMAND_CAP_BYTES) {
+    return runCommand(sandbox, command, options);
+  }
+  const path = `/tmp/computesdk-cmd-${crypto.randomUUID()}.sh`;
+  await fs.writeFile(sandbox, path, command);
+  return runCommand(sandbox, `bash ${path}; rc=$?; rm -f ${path}; exit $rc`, options);
+}

@@ -1,5 +1,37 @@
 # @computesdk/cloudflare
 
+## 2.1.29
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 2.1.28
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 2.1.27
+
+### Patch Changes
+
+- 04d3aec: Clamp an execution `timeout` above 15 minutes to 15 minutes instead of failing. Cloudflare stops commands at that ceiling anyway. A `timeout` of 0 or less still throws.
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 2.1.26
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 2.1.25
 
 ### Patch Changes

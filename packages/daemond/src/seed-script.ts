@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 import type { SeedCommandOptions, SeedInput, SeedInvocationResult, SeedScriptConfig } from "./types.js";
 
 // Bump whenever the launcher<->daemon wire protocol changes. The launcher
@@ -20,7 +21,10 @@ function createLauncherScript(config: {
   maxJobOutputBytes?: number;
   jobRetentionMs?: number;
 }): string {
-  const daemonSourceBase64 = Buffer.from(loadSeedLauncherRuntimeSource(), "utf8").toString("base64");
+  // Gzipped: some exec APIs cap the whole command line at 64 KiB (Modal) and
+  // the base64 command carries this script base64'd once more, so the raw
+  // runtime alone would push it past the cap. node's zlib inflates it on box.
+  const daemonSourceBase64 = zlib.gzipSync(loadSeedLauncherRuntimeSource(), { level: 9 }).toString("base64");
   // The script travels through shells and exec layers of unknown encoding
   // discipline; keeping it pure ASCII means base64 of it round-trips anywhere.
   const serialized = JSON.stringify(config).replace(
@@ -37,7 +41,7 @@ function createLauncherScript(config: {
     "const {spawn}=require('node:child_process')",
     `const CONFIG=${serialized}`,
     `const VERSION='${SCRIPT_VERSION}'`,
-    `const DAEMON_SOURCE=Buffer.from('${daemonSourceBase64}','base64').toString('utf8')`,
+    `const DAEMON_SOURCE=require('node:zlib').gunzipSync(Buffer.from('${daemonSourceBase64}','base64')).toString('utf8')`,
     "const workspaceHash=crypto.createHash('sha256').update(process.cwd()).digest('hex').slice(0,16)",
     "const daemonHash=crypto.createHash('sha256').update(CONFIG.name+':'+workspaceHash).digest('hex').slice(0,16)",
     "const baseDir=path.join(os.tmpdir(),'.computesdk','seed-daemon',daemonHash)",

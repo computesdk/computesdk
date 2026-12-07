@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/example-claude-code-headless",
-  "version": "0.0.0",
+  "version": "0.0.4",
   "private": true,
   "type": "module",
   "description": "Run the Claude Code CLI headlessly in a ComputeSDK sandbox and stream its output",

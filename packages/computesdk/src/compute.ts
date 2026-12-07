@@ -253,8 +253,7 @@ class ComputeManager {
   private getSnapshotDeleteCandidates(snapshotId: string): DirectProvider[] {
     const known = this.snapshotProviders.get(snapshotId);
     const providers = this.getProviders().filter((p) => !!p.snapshot);
-    if (!known) return providers;
-    return [known, ...providers.filter((p) => p !== known)];
+    return known ? [known] : providers;
   }
 
   private getSnapshotCreateCandidates(instanceId: string, preferredProviderName?: string): DirectProvider[] {

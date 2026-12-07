@@ -1,5 +1,32 @@
 # @computesdk/ai-sdk
 
+## 0.0.6
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+
+## 0.0.5
+
+### Patch Changes
+
+- computesdk@4.1.31
+
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+
 ## 0.0.2
 
 ### Patch Changes

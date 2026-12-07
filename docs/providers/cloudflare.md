@@ -220,7 +220,7 @@ interface CloudflareConfig {
   sandboxSecret?: string;
   /** Durable Object binding to the sandbox demo Worker's Sandbox class (direct mode only) */
   sandboxBinding?: any;
-  /** Execution timeout in milliseconds (default 30,000; maximum 900,000) */
+  /** Execution timeout in milliseconds (default 30,000). Cloudflare stops commands at 900,000, so longer values are clamped to it */
   timeout?: number;
   /** Environment variables to pass to sandbox */
   envVars?: Record<string, string>;

@@ -1,5 +1,29 @@
 # @computesdk/r2
 
+## 1.2.40
+
+### Patch Changes
+
+- @computesdk/provider@2.1.38
+
+## 1.2.39
+
+### Patch Changes
+
+- @computesdk/provider@2.1.37
+
+## 1.2.38
+
+### Patch Changes
+
+- @computesdk/provider@2.1.36
+
+## 1.2.37
+
+### Patch Changes
+
+- @computesdk/provider@2.1.35
+
 ## 1.2.36
 
 ### Patch Changes

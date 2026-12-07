@@ -1,6 +1,6 @@
 {
   "name": "computesdk",
-  "version": "4.1.28",
+  "version": "4.1.32",
   "description": "Run agent code, tests, and scripts in isolated sandboxes across providers with the ComputeSDK TypeScript SDK.",
   "author": "Garrison",
   "license": "MIT",
@@ -48,9 +48,10 @@
     "url": "https://github.com/computesdk/computesdk/issues"
   },
   "dependencies": {
+    "@benchsdk/cli": "^0.9.3",
     "@computesdk/cmd": "workspace:*",
     "daemond": "workspace:*",
-    "@benchsdk/cli": "^0.9.3"
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

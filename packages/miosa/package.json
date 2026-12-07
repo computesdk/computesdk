@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/miosa",
-  "version": "1.2.19",
+  "version": "1.2.24",
   "description": "MIOSA sandbox adapter for ComputeSDK. Run code in Firecracker microVMs with snapshots.",
   "author": "MIOSA",
   "license": "MIT",
@@ -42,7 +42,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@miosa/sdk": "^3.9.0",
+    "@miosa/sdk": "^3.13.0",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

@@ -77,14 +77,14 @@ compute sandboxes use <id>|use --clear                 # per-dir current instanc
 compute sandboxes run [create flags] [--keep] [-d] -- <cmd...>   # create+spawn+stream, destroy at end
 compute sandboxes serve [id] --port <n> -- <cmd...>        # server → waits for port → prints URL
 compute sandboxes cp <src> <dst>                           # one side [id:]/abs/path, one side local
-compute sandboxes exec [id] <command...>          # one-off, buffered (~290s max)
+compute sandboxes exec [id] [--timeout <seconds>] <command...>  # long timeouts follow a tracked process
 compute sandboxes spawn|ps|logs|wait|kill|stdin|close-stdin   # detached processes
 compute sandboxes ls|cat|write|mkdir|rm [id] [path]
 compute sandboxes url [id] --port <n>
 compute sandboxes snapshots|snapshot|snapshot-delete
 ```
 
-REST: `POST /api/v1/sandboxes` → `{ sandbox: { id, … } }` (from code, prefer the `@computesdk/platform` provider over raw REST — same `compute.sandbox` interface); provider order (`provider[:region]`) resolves per-request `providerOrder` → org sandbox order → Actions order → default; `GET/PATCH /api/v1/sandboxes/settings` holds `providerOrder`/`providerResources`/`warmPool` (+ `actions*` inherit references); same shape on `/api/v1/actions/settings` for the Actions lane; provider keys and custom rates at `/api/v1/providers` (`compute byok`); pool at `/api/v1/sandboxes/pool/fill`; `GET /api/v1/sandboxes/{id}` returns the BYOK `attach: {provider, providerSandboxId, region}` descriptor (null on ambient).
+REST: `POST /api/v1/sandboxes` → `{ sandbox: { id, … } }` (from code, prefer the `@computesdk/platform` provider over raw REST — same `compute.sandbox` interface); provider order (`provider[:region]`) resolves per-request `providerOrder` → org sandbox order → Actions order → default; `GET/PATCH /api/v1/sandboxes/settings` holds `providerOrder`/`warmPool` (BYOK keys boot the routed size) (+ `actions*` inherit references); same shape on `/api/v1/actions/settings` for the Actions lane; provider keys and custom rates at `/api/v1/providers` (`compute byok`); pool at `/api/v1/sandboxes/pool/fill`; `GET /api/v1/sandboxes/{id}` returns the BYOK `attach: {provider, providerSandboxId, region}` descriptor (null on ambient).
 
 Buyer-side platform sizes: `small` 1 vCPU/2 GB, `medium` 2/4 GB, `large` 4/8 GB, `xlarge` 8/16 GB, `2xlarge` 16/32 GB, `3xlarge` 32/64 GB (a provider offers only sizes it has a verified preset for) — `--size` is the normal way to say how big a box should be (default `medium`); raw `--cpus`/`--memory-mb`/`--disk-mb` stay for advanced use and are mutually exclusive with `--size`.
 

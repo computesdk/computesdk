@@ -45,6 +45,8 @@ async function main() {
   const sandbox = await compute.instances.create({
     timeout: 60 * 60_000,
     label: 'app-builder-live-preview',
+    // Some providers (Modal, Vercel, Buddy) only open ports declared at create.
+    ports: [PORT],
     ...(provider ? { providerOrder: [provider] } : {}),
   });
   console.log(`Sandbox ${sandbox.sandboxId} ready`);

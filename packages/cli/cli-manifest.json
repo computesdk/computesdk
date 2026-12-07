@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.7.4",
+  "version": "2.7.9",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1503,6 +1503,11 @@
       "args": [],
       "flags": [
         "--routing",
+        "--weights",
+        "--fallback-strategy",
+        "--byok-only",
+        "--no-byok-only",
+        "--byok-provider",
         "--byok",
         "--byok-order",
         "--api-key",
@@ -1510,7 +1515,6 @@
         "--org",
         "--allow-untrusted-host",
         "--json",
-        "--resources",
         "--warm-pool",
         "--snapshot-pool",
         "--help"
@@ -2686,6 +2690,11 @@
       "args": [],
       "flags": [
         "--routing",
+        "--weights",
+        "--fallback-strategy",
+        "--byok-only",
+        "--no-byok-only",
+        "--byok-provider",
         "--byok",
         "--byok-order",
         "--api-key",
@@ -2693,7 +2702,6 @@
         "--org",
         "--allow-untrusted-host",
         "--json",
-        "--resources",
         "--warm-pool",
         "--help"
       ],

@@ -423,9 +423,27 @@ sandbox spend and routing policy. Each command takes `--org`, `--api-key`,
 ```bash
 compute instances costs                      # spend: running, settled, per provider
 compute instances costs --customer-only      # without idle platform sandboxes (warm pool, CI sync, snapshot builds)
-compute instances settings set --resources blaxel=large --warm-pool blaxel=1
-compute instances settings set --resources blaxel=none --warm-pool blaxel=0
+compute instances settings set --warm-pool blaxel=1
+compute instances settings set --warm-pool blaxel=0
 ```
+
+Routing (`GET/PATCH /api/v1/sandboxes/routing`; the same flags on `compute actions settings set`):
+
+```bash
+compute instances settings set --routing daytona,e2b:us-east --weights daytona=70,e2b:us-east=30 --fallback-strategy auto
+compute instances settings set --routing cheapest              # the custom order and split stay saved
+compute instances settings set --byok-only                     # org-wide: never use managed accounts
+compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
+```
+
+`--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
+provider order, which saves it and switches to custom. `--weights` is the
+custom order's traffic split by provider (whole percents adding up to 100;
+`none` clears it); `--fallback-strategy none|auto|cheapest` says what runs
+after the custom order: nothing, or every other provider in that order. BYOK routing is org-wide: `--byok-only` /
+`--no-byok-only`, and `--byok-provider <provider>=first|fallback|only` (key
+then managed, managed then key, or key alone). `--byok <mode>` is deprecated: it
+sets every keyed provider at once.
 
 `costs` calls `GET /api/v1/sandboxes/costs` (`?customerOnly=true` with
 `--customer-only`); `--json` prints `{currency, running, settled, totalUsd,
@@ -434,12 +452,11 @@ against older servers without the per-provider split, provider rows show `—`
 in those columns.
 
 `settings set` (`PATCH /api/v1/sandboxes/settings`, owner/admin) takes
-`--resources <provider>=<preset>` (the provider's size preset, such as
-`small`, `medium`, `large` or `xlarge`; `none` clears it) and
 `--warm-pool <provider>[:<region>]=<n>` (`n` from 0 to 16; 0 clears the
-entry). Both repeat, and the CLI checks only their syntax; the platform checks
-provider and preset names. `compute instances settings` prints the resulting
-`resources` and `warm pool` rows.
+entry; repeatable), kept on the org's own key. There are no per-provider
+sizes: a sandbox on the org's key boots the routed size (the create's
+`--size`, else the Sandboxes default), as on a managed account.
+`compute instances settings` prints the resulting `warm pool` rows.
 
 ## compute byok
 
