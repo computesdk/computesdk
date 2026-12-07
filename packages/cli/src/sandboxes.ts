@@ -2046,6 +2046,7 @@ interface PortsResponse {
   ports: { port: number; address: string; public: boolean }[];
   waited?: boolean;
   found?: boolean;
+  url?: string;
 }
 
 /** Wait-cap per `/ports?wait=` call — the route caps at 60s. */
@@ -2054,7 +2055,7 @@ const SERVE_DEFAULT_WAIT_MS = 120_000;
 
 /**
  * `compute instances serve` — start a server process and wait until its port
- * listens on a public address, then print the provider URL.
+ * listens on a public address, then print the preview URL.
  *
  * Failure modes per spec: a loopback-only bind fails with the bind hint; the
  * process exiting early prints its exit code and last log lines.
@@ -2092,12 +2093,14 @@ async function serveInstanceCommand(
   const waitMs = opts.timeoutMs ? Number(opts.timeoutMs) : SERVE_DEFAULT_WAIT_MS;
   const deadline = Date.now() + waitMs;
   let entry: PortsResponse['ports'][number] | undefined;
+  let previewUrl: string | undefined;
   let remaining = waitMs;
   while (!entry && remaining > 0) {
     const res = await c.get<PortsResponse>(
-      `/api/v1/sandboxes/${id}/ports?wait=${port}&timeoutMs=${Math.min(SERVE_POLL_MS, remaining)}`,
+      `/api/v1/sandboxes/${id}/ports?wait=${port}&timeoutMs=${Math.min(SERVE_POLL_MS, remaining)}&previewJobId=${encodeURIComponent(jobId)}`,
     );
     entry = res.ports.find((p) => p.port === port);
+    previewUrl = res.url;
     if (entry) break;
     // Not listening — did the server die?
     const proc = await jobStatus();
@@ -2111,10 +2114,13 @@ async function serveInstanceCommand(
   if (entry) {
     // A listener doesn't prove our server bound the port — when another
     // process already owns it our job dies silently. Check before printing.
-    const proc = await jobStatus();
-    if (proc.process.status === 'exited') {
-      reportExit(proc.process);
-      return;
+    // The platform checks the job before providing a managed URL.
+    if (!previewUrl) {
+      const proc = await jobStatus();
+      if (proc.process.status === 'exited') {
+        reportExit(proc.process);
+        return;
+      }
     }
   } else {
     if (!opts.json) printServeJobFooter(id, jobId);
@@ -2132,7 +2138,7 @@ async function serveInstanceCommand(
     return;
   }
 
-  const { url } = await c.get<{ url: string }>(`/api/v1/sandboxes/${id}/urls?port=${port}`);
+  const url = previewUrl ?? (await c.get<{ url: string }>(`/api/v1/sandboxes/${id}/urls?port=${port}`)).url;
   if (opts.quiet) {
     console.log(safeTerm(url));
     return;
