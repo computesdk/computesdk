@@ -1,5 +1,11 @@
 # @computesdk/daytona
 
+## 1.7.73
+
+### Patch Changes
+
+- 2df943e: Fix Daytona disk sizes: `daytonaV0` `lg` requests 20 GiB (v0 rejects more than 20 GB per sandbox), and `daytona` `xl`/`2xl` now request 80/160 GiB so they pass a minimum-disk routing rule.
+
 ## 1.7.72
 
 ### Patch Changes
