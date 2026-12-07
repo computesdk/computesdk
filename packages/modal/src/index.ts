@@ -42,14 +42,22 @@ function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePor
   return Array.from(new Set(merged.filter((port) => Number.isInteger(port) && port > 0 && port <= 65535)));
 }
 
-async function loadImage(client: ModalClient, app: App, sourceId: string | undefined): Promise<Image> {
+/**
+ * `image` is a registry reference (`python:3.12`), so it skips the image-id
+ * lookup: `fromId` only answers Modal image ids, and a registry tag would make
+ * it fail one request before falling back. A snapshot or template id keeps the
+ * id-first path so an evicted image can still be rebuilt from its tag.
+ */
+async function loadImage(client: ModalClient, app: App, source: { id?: string; image?: string }): Promise<Image> {
   let image: Image;
-  if (sourceId) {
+  if (source.id) {
     try {
-      image = await client.images.fromId(sourceId);
+      image = await client.images.fromId(source.id);
     } catch {
-      image = client.images.fromRegistry(sourceId);
+      image = client.images.fromRegistry(source.id);
     }
+  } else if (source.image) {
+    image = client.images.fromRegistry(source.image);
   } else {
     image = client.images.fromRegistry(DEFAULT_IMAGE);
   }
@@ -229,6 +237,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             metadata: _metadata,
             templateId,
             snapshotId,
+            image: optImage,
             sandboxId: _sandboxId,
             namespace: _namespace,
             directory: _directory,
@@ -244,10 +253,15 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
+          // A snapshot or template is a Modal image id and wins over `image`;
+          // `image` is a registry reference for the base root filesystem and,
+          // when neither is given, `loadImage` still falls back to DEFAULT_IMAGE.
+          const imageName = typeof optImage === 'string' && optImage.trim() ? optImage.trim() : undefined;
           const sourceId = snapshotId || templateId;
-          const cacheKey = sourceId ?? DEFAULT_IMAGE;
+          const source = sourceId ? { id: sourceId } : imageName ? { image: imageName } : {};
+          const cacheKey = sourceId || imageName || DEFAULT_IMAGE;
           const promise = cached(config._imageCache, cacheKey, MAX_IMAGE_CACHE_SIZE, () => {
-            const pending = loadImage(client, app, sourceId).catch((err) => {
+            const pending = loadImage(client, app, source).catch((err) => {
               // An evicted or invalidated load must not remove its replacement.
               if (config._imageCache.get(cacheKey) === pending) config._imageCache.delete(cacheKey);
               throw err;

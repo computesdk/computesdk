@@ -204,8 +204,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
 
       list: async (config: E2BConfig) => {
         try {
-          const paginator = E2BSandbox.list(connectionOptions(config));
-          const items = await paginator.nextItems();
+          const items = await drain(E2BSandbox.list(connectionOptions(config)));
           return items.map((sandbox) => {
             const listedSandbox = sandbox as unknown as E2BSandbox & { id?: string; sandboxId?: string };
             const sandboxId = listedSandbox.id || listedSandbox.sandboxId || 'e2b-unknown';
