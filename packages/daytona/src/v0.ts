@@ -436,6 +436,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       },
       delete: async (config: DaytonaV0Config, idOrName: string) => {
         const d = client(config);
+        if (!(await resolveVolume(d, idOrName))) return;
         const volume = await waitVolumeReady(d, idOrName);
         if (volume) await withVolumeSettle(() => d.volume.delete(volume));
       },
