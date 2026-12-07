@@ -166,6 +166,9 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
           // `volumes` only counts as unified VolumeMount[] when every entry
           // carries `volume`; a provider-native volumes spec reaches the wire untouched.
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
+          if (unifiedVolumes?.some((m: any) => m.readOnly === true)) {
+            throw new Error('Daytona v0 cannot mount a volume read-only');
+          }
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
           const createParams: Record<string, any> = {
