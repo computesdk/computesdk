@@ -2,4 +2,4 @@
 "@computesdk/kubi": patch
 ---
 
-Send `runCommand` envs in Kubi's exec `env` field instead of the command text, so their values stay out of the screen's command history.
+Run a `runCommand` call that has envs from a 0600 file, so their values are not in the exec call's parameters, which Kubi keeps in the screen's history.

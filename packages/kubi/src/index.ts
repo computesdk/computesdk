@@ -74,10 +74,6 @@ export class KubiError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 const MAX_COMMAND = 10_000;
-/** Kubi's exec `env` takes at most 50 variables, names of 64 characters and values of 4,000. */
-const MAX_ENV = 50;
-const MAX_ENV_NAME = 64;
-const MAX_ENV_VALUE = 4_000;
 const MIN_LIFETIME_S = 60;
 const MAX_LIFETIME_S = 2_592_000;
 const WAIT_S = 25; // Kubi's longest long poll
@@ -208,33 +204,22 @@ async function readRest(
 }
 
 /**
- * The exec command and `env` for a call. The call's envs go in Kubi's `env` field, so their
- * values never appear in the command text. Sourcing the create-time envs would override them,
- * so each is saved and restored by name around the source: the call wins. Past the API's limits
- * on `env`, the exports go in the command, which must then run from a 0600 file (`toFile`).
+ * The exec command for a call. Kubi's history keeps every call's parameters, `env` included,
+ * so a call with envs runs from a 0600 file (`toFile`) and its values never reach a parameter.
+ * The create-time envs are sourced first, then the call's own, so the call wins.
  */
-export function execCommand(command: string, options?: RunCommandOptions): { command: string; env?: Record<string, string>; toFile: boolean } {
-  const env = Object.entries(options?.env ?? {}).map(([k, v]) => [envName(k), v] as const);
-  const source = `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; `;
-  if (env.length > MAX_ENV || env.some(([k, v]) => k.length > MAX_ENV_NAME || v.length > MAX_ENV_VALUE)) {
-    const exports = env.map(([k, v]) => `export ${k}=${quote(v)}; `).join('');
-    return { command: `${source}${exports}${command}`, toFile: true };
-  }
-  const save = env.map(([k]) => `__csdk_${k}=$${k}; `).join('');
-  const restore = env.map(([k]) => `export ${k}="$__csdk_${k}"; unset __csdk_${k}; `).join('');
-  return {
-    command: `${save}${source}${restore}${command}`,
-    ...(env.length > 0 && { env: Object.fromEntries(env) }),
-    toFile: false,
-  };
+export function execCommand(command: string, options?: RunCommandOptions): { command: string; toFile: boolean } {
+  const env = Object.entries(options?.env ?? {}).map(([k, v]) => `export ${envName(k)}=${quote(v)}; `).join('');
+  return { command: `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; ${env}${command}`, toFile: env !== '' };
 }
 
 async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCommandOptions, stream = false): Promise<CommandResult> {
   const started = Date.now();
-  const { command: built, env, toFile } = execCommand(command, options);
+  const { command: built, toFile } = execCommand(command, options);
   let full = built;
   if (options?.background) full = `nohup sh -c ${quote(full)} > /dev/null 2>&1 &`;
   // Kubi's exec takes a command of at most 10,000 characters; a longer one runs from a file.
+  // A call with envs does too: the file's contents are the upload's body, not a call parameter.
   if (toFile || full.length > MAX_COMMAND) {
     const file = `/tmp/computesdk-cmd-${crypto.randomUUID()}.sh`;
     await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: full });
@@ -244,7 +229,6 @@ async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCo
     key: `computesdk-exec-${crypto.randomUUID()}`,
     body: {
       command: full,
-      ...(env && { env }),
       ...(options?.cwd && { cwd: options.cwd }),
       timeout_s: options?.timeout ? Math.min(86_400, Math.max(1, Math.ceil(options.timeout / 1000))) : 0,
       wait_s: WAIT_S,

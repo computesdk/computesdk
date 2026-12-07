@@ -49,29 +49,18 @@ describe('kubi provider', () => {
     }
   });
 
-  it('sends call envs in the exec env field, not the command text', () => {
+  it('runs a call with envs from a file, so no value is an exec parameter', () => {
     const exec = execCommand('echo "$SECRET"', { env: { SECRET: "s3cr'et value" } });
-    expect(exec.env).toEqual({ SECRET: "s3cr'et value" });
-    expect(exec.command).not.toContain('s3cr');
-    expect(exec.toFile).toBe(false);
+    expect(exec.toFile).toBe(true);
     expect(run(exec, '')).toBe("s3cr'et value\n");
   });
 
-  it('lets a call env win over the same create-time env', () => {
-    const exec = execCommand('echo "$A $B"', { env: { A: 'call' } });
-    expect(run(exec, "export A='create'\nexport B='create'\n")).toBe('call create\n');
+  it('lets a call env win over the same create-time env, Bash-managed names included', () => {
+    const exec = execCommand('echo "$A $B $SHLVL"', { env: { A: 'call', SHLVL: '7' } });
+    expect(run(exec, "export A='create'\nexport B='create'\n")).toBe('call create 7\n');
   });
 
-  it('sends no env field when the call has none', () => {
+  it('runs a call without envs inline', () => {
     expect(execCommand('true')).toEqual({ command: `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; true`, toFile: false });
-  });
-
-  it('runs from a file when the envs exceed what the env field takes', () => {
-    const big = execCommand('echo "$BIG"', { env: { BIG: 'x'.repeat(4_001) } });
-    expect(big.env).toBeUndefined();
-    expect(big.toFile).toBe(true);
-    expect(run(big, '')).toBe(`${'x'.repeat(4_001)}\n`);
-    const many = execCommand('true', { env: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`V${i}`, 'v'])) });
-    expect(many.toFile).toBe(true);
   });
 });
