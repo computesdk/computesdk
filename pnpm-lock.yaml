@@ -1593,7 +1593,7 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       gravixlayer:
-        specifier: 0.1.62
+        specifier: ^0.1.62
         version: 0.1.62(@opentelemetry/api@1.10.0)
     devDependencies:
       '@computesdk/test-utils':
