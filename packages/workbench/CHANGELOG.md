@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 33.0.65
+
+### Patch Changes
+
+- Updated dependencies [d51ab5d]
+  - @computesdk/upstash@0.3.47
+
 ## 33.0.64
 
 ### Patch Changes

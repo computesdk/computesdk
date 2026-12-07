@@ -1,5 +1,11 @@
 # @computesdk/upstash
 
+## 0.3.47
+
+### Patch Changes
+
+- d51ab5d: Declare the `lg` size (Upstash Box `medium`) with its listed 20 GB disk instead of 30 GB.
+
 ## 0.3.46
 
 ### Patch Changes
