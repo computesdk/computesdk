@@ -60,13 +60,46 @@ interface DigitalOceanConfig {
 - Command execution via `sandbox.exec` (shell string or argv)
 - Native filesystem under `/workspace` (`files.upload` / `download` / `list` / …)
 - Streaming command output (`onStdout` / `onStderr`)
+- Snapshots: `compute.snapshot.create` / `waitUntilReady` / restore via `create({ snapshotId })`
+- Templates: build a custom template from an OCI image (`sourceOciRef`), then `create({ templateId })`
+- Pause / resume with memory kept
 - Standard `sizeClass` mapping to DigitalOcean mars size slugs
 - List / get / destroy sandboxes
+
+### Snapshots
+
+```typescript
+const source = await compute.instances.create();
+await source.filesystem.writeFile('/workspace/marker.txt', 'ok');
+
+const snap = await compute.snapshot.create(source.instanceId, { name: 'before-change' });
+await compute.snapshot.waitUntilReady!(snap.id); // create returns while CREATING
+
+const restored = await compute.instances.create({ snapshotId: snap.id });
+console.log(await restored.filesystem.readFile('/workspace/marker.txt')); // ok
+
+await restored.destroy();
+await source.destroy();
+await compute.snapshot.delete(snap.id);
+```
+
+### Templates
+
+```typescript
+const template = await compute.template.create({
+  name: 'my-node-template',
+  sourceOciRef: 'registry.digitalocean.com/my-team/my-image:v1',
+});
+// create() waits until the template build is READY
+
+const sandbox = await compute.instances.create({ templateId: template.id });
+```
 
 ## Limitations
 
 - **No public port URLs** — `getUrl` throws; DigitalOcean Sandboxes do not expose ingress URLs in this adapter.
 - **Filesystem is `/workspace`-rooted** — paths outside `/workspace` are rejected by this provider (no shell FS fallback on the scored path).
+- **Snapshots are disk/rootfs** (`memory: false`); create is eventual — always `waitUntilReady` before restore.
 - Sandboxes bill until destroyed, including while paused.
 
 ## Standard sizes

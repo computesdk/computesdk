@@ -3,13 +3,16 @@
  *
  * Benchmark posture: one HTTP call per create/exec/FS op, cached SandboxClient
  * for keep-alive across create → first command, native files API only (no shell
- * FS fallback), honest create that waits until RUNNING.
+ * FS fallback), honest create that waits until RUNNING. Snapshot create is
+ * eventual (CREATING → waitUntilReady); restore is a new sandbox via snapshotId.
  */
 
 import { Writable } from 'node:stream';
 import {
   Sandbox,
   SandboxClient,
+  Snapshot,
+  Template,
   NotFoundError,
   DEFAULT_SIZE,
   DEFAULT_TEMPLATE,
@@ -20,6 +23,7 @@ import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
+  CreateTemplateOptions,
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
@@ -37,6 +41,44 @@ export interface DigitalOceanConfig {
   size?: string;
   /** When false, egress is limited to the platform file-transfer host (default: true) */
   allowInternetAccess?: boolean;
+}
+
+/** DO template builds need an OCI image ref; `name` is required by ComputeSDK. */
+export interface DigitalOceanCreateTemplateOptions extends CreateTemplateOptions {
+  /** OCI image: `registry/repository:tag` or `registry/repository@digest` */
+  sourceOciRef: string;
+  /** Base template to rebase onto (default: coding-base) */
+  baseTemplate?: string;
+}
+
+const SNAPSHOT_NAME_RE = /^[a-z0-9-]{1,63}$/;
+
+function sanitizeSnapshotName(name: string | undefined): string | undefined {
+  if (!name?.trim()) return undefined;
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+  if (!normalized || !SNAPSHOT_NAME_RE.test(normalized)) return undefined;
+  return normalized;
+}
+
+/** Resolve create({ templateId }) to the template *name* Sandbox.create expects. */
+async function resolveTemplateName(
+  client: SandboxClient,
+  templateIdOrName: string | undefined,
+  fallback: string,
+): Promise<string> {
+  if (!templateIdOrName?.trim()) return fallback;
+  const value = templateIdOrName.trim();
+  try {
+    const template = await client.Template.get(value);
+    return template.name || value;
+  } catch {
+    return value;
+  }
 }
 
 interface ResolvedDigitalOceanConfig {
@@ -215,11 +257,17 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         const client = getClient(resolved);
         const native = (options ?? {}) as CreateInstanceOptions & { size?: string };
 
+        // API still requires a template name when restoring; content comes from the snapshot.
+        // envVars must be empty on restore (snapshot keeps its environment).
+        const template = native.snapshotId
+          ? resolved.template
+          : await resolveTemplateName(client, native.templateId, resolved.template);
+
         const sandbox = await client.Sandbox.create({
-          template: native.templateId || resolved.template,
+          template,
           size: native.size || resolved.size,
           allowInternetAccess: resolved.allowInternetAccess,
-          envVars: native.envs,
+          envVars: native.snapshotId ? undefined : native.envs,
           restoreFromSnapshotId: native.snapshotId,
         });
 
@@ -230,6 +278,7 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         const resolved = resolveConfig(config);
         const client = getClient(resolved);
         try {
+          // Use get (not connect) so paused boxes stay paused for pause/resume benches.
           const sandbox = await client.Sandbox.get(instanceId);
           return { instance: sandbox, instanceId: sandbox.sandboxId };
         } catch (error) {
@@ -281,6 +330,16 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         throw new Error('DigitalOcean Sandboxes do not expose public port URLs.');
       },
 
+      // Pause keeps the microVM; resume restores it. Memory/process survival matches DO pause.
+      pause: async (sandbox) => {
+        await sandbox.pause();
+      },
+      resume: async (sandbox) => {
+        await sandbox.resume();
+        return sandbox;
+      },
+      pauseCapabilities: { memory: true },
+
       filesystem: {
         readFile: async (sandbox, path) => {
           const p = requireWorkspacePath(path, 'readFile');
@@ -321,9 +380,144 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
 
       getInstance: (sandbox) => sandbox,
     },
+
+    snapshot: {
+      // Disk/rootfs capture of a running or paused sandbox. Create returns while
+      // CREATING — callers must waitUntilReady before restore. Source stays up.
+      capabilities: {
+        scope: 'rootfs',
+        memory: false,
+        destroysSource: false,
+        source: 'kept',
+        fork: true,
+        readiness: 'eventual',
+      },
+      create: async (config, instanceId, options?) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        try {
+          const snapshot = await client.Snapshot.create(instanceId, {
+            name: sanitizeSnapshotName(options?.name),
+          });
+          return {
+            id: snapshot.snapshotId,
+            provider: PROVIDER,
+            createdAt: snapshot.info.createdAt ? new Date(snapshot.info.createdAt) : new Date(),
+            metadata: {
+              name: snapshot.name,
+              state: snapshot.state,
+              sandboxId: snapshot.sandboxId,
+              sizeBytes: snapshot.info.sizeBytes,
+            },
+          };
+        } catch (error) {
+          throw new Error(
+            `Failed to create DigitalOcean snapshot: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      },
+      list: async (config, options?) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        const items = [];
+        for await (const snapshot of client.Snapshot.list({
+          sandboxId: options?.instanceId,
+        })) {
+          items.push({
+            id: snapshot.snapshotId,
+            provider: PROVIDER,
+            createdAt: snapshot.info.createdAt ? new Date(snapshot.info.createdAt) : new Date(),
+            metadata: {
+              name: snapshot.name,
+              state: snapshot.state,
+              sandboxId: snapshot.sandboxId,
+              sizeBytes: snapshot.info.sizeBytes,
+            },
+          });
+        }
+        return items;
+      },
+      delete: async (config, snapshotId) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        await client.Snapshot.delete(snapshotId);
+      },
+      waitUntilReady: async (config, snapshotId, options?) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        const snapshot = await client.Snapshot.get(snapshotId);
+        await snapshot.waitUntilReady({ timeoutMs: options?.timeoutMs });
+      },
+    },
+
+    template: {
+      create: async (config, options: CreateTemplateOptions) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        const opts = options as DigitalOceanCreateTemplateOptions;
+        const sourceOciRef = opts.sourceOciRef?.trim();
+        if (!opts.name?.trim()) {
+          throw new Error('DigitalOcean template.create: `name` is required');
+        }
+        if (!sourceOciRef) {
+          throw new Error(
+            'DigitalOcean template.create: `sourceOciRef` is required ' +
+              '(OCI image like registry.digitalocean.com/team/image:tag)',
+          );
+        }
+        if (opts.description !== undefined || opts.metadata !== undefined) {
+          throw new Error('DigitalOcean template builds do not support description or metadata');
+        }
+        const template = await client.Template.create({
+          name: opts.name.trim(),
+          sourceOciRef,
+          baseTemplate: opts.baseTemplate?.trim() || DEFAULT_TEMPLATE,
+        });
+        // Builds are async; wait so create({ templateId }) can use a ready template.
+        await template.waitUntilReady();
+        return {
+          id: template.templateId,
+          provider: PROVIDER,
+          name: template.name,
+          createdAt: template.info.createdAt ? new Date(template.info.createdAt) : new Date(),
+          metadata: {
+            name: template.name,
+            status: template.status,
+            baseTemplate: template.info.baseTemplate,
+            image: template.info.image,
+          },
+        };
+      },
+      list: async (config, options?) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        const items = [];
+        for await (const template of client.Template.list()) {
+          items.push({
+            id: template.templateId,
+            provider: PROVIDER,
+            name: template.name,
+            createdAt: template.info.createdAt ? new Date(template.info.createdAt) : new Date(),
+            metadata: {
+              name: template.name,
+              status: template.status,
+              baseTemplate: template.info.baseTemplate,
+              image: template.info.image,
+            },
+          });
+          if (options?.limit !== undefined && items.length >= options.limit) break;
+        }
+        return items;
+      },
+      delete: async (config, templateId) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        await client.Template.delete(templateId);
+      },
+    },
   },
 });
 
 export const digitalocean = (config: DigitalOceanConfig = {}) => _provider(config);
 export type { DoSandbox };
-export { Sandbox, SandboxClient, DEFAULT_SIZE, DEFAULT_TEMPLATE };
+export { Sandbox, SandboxClient, Snapshot, Template, DEFAULT_SIZE, DEFAULT_TEMPLATE };

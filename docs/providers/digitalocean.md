@@ -97,8 +97,35 @@ interface DigitalOceanConfig {
 const sandbox = await compute.instances.create({ sizeClass: 'md' });
 ```
 
+## Snapshots
+
+```typescript
+const snap = await compute.snapshot.create(sandbox.instanceId, { name: 'checkpoint' });
+await compute.snapshot.waitUntilReady!(snap.id);
+const copy = await compute.instances.create({ snapshotId: snap.id });
+```
+
+Snapshots are disk/rootfs (`memory: false`). Create returns while `CREATING` — call `waitUntilReady` before restore. The source sandbox stays running.
+
+## Templates
+
+```typescript
+const template = await compute.template.create({
+  name: 'my-template',
+  sourceOciRef: 'registry.digitalocean.com/my-team/my-image:v1',
+});
+const sandbox = await compute.instances.create({ templateId: template.id });
+```
+
+## Pause / resume
+
+```typescript
+await sandbox.pause();
+await sandbox.resume();
+```
+
 ## Limitations
 
 - Filesystem operations are `/workspace`-rooted. Paths outside `/workspace` are rejected.
 - `getUrl` is not supported — DigitalOcean Sandboxes do not expose public port URLs in this adapter.
-- Sandboxes bill until destroyed.
+- Sandboxes bill until destroyed, including while paused.
