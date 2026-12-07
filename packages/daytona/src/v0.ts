@@ -227,6 +227,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
         try {
           const sandboxes = [];
           for await (const session of client(config).list()) {
+            if (session.state === 'destroying' || session.state === 'destroyed') continue;
             sandboxes.push({ instance: session, instanceId: session.id });
           }
           return sandboxes;
