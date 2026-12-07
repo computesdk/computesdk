@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { createSandbox, appFromName, deleteImage } = vi.hoisted(() => ({ createSandbox: vi.fn(), appFromName: vi.fn(), deleteImage: vi.fn() }));
+const { createSandbox, appFromName, deleteImage, fromRegistry, fromId } = vi.hoisted(() => ({
+  createSandbox: vi.fn(), appFromName: vi.fn(), deleteImage: vi.fn(),
+  fromRegistry: vi.fn(), fromId: vi.fn(),
+}));
 
 const files = new Map<string, string>();
 const dirs = new Set<string>();
@@ -66,7 +69,11 @@ vi.mock('modal', () => ({
   NotFoundError: class extends Error {},
   ModalClient: class {
     apps = { fromName: appFromName.mockImplementation(async () => ({})) };
-    images = { fromRegistry: () => ({ build: async () => ({}) }), delete: deleteImage };
+    images = {
+      fromRegistry: fromRegistry.mockImplementation(() => ({ build: async () => ({}) })),
+      fromId: fromId.mockImplementation(async () => ({ build: async () => ({}) })),
+      delete: deleteImage,
+    };
     sandboxes = {
       create: createSandbox.mockImplementation(async () => new FakeSandbox()),
       fromId: async () => new FakeSandbox(),
@@ -107,7 +114,12 @@ describe('modal snapshots', () => {
 });
 
 describe('modal sandbox creation', () => {
-  beforeEach(() => { createSandbox.mockClear(); appFromName.mockClear(); });
+  beforeEach(() => {
+    createSandbox.mockClear();
+    appFromName.mockClear();
+    fromRegistry.mockClear();
+    fromId.mockClear();
+  });
 
   it('looks up the app on first create, not at construction, and retries a failed lookup', async () => {
     const provider = modal({ tokenId: 't', tokenSecret: 's' });
@@ -128,6 +140,31 @@ describe('modal sandbox creation', () => {
     expect(sandbox.sandboxId).toBe('sb-test');
     expect(createSandbox).toHaveBeenCalledTimes(1);
     expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'vm', encryptedPorts: [38989] });
+  });
+
+  it('boots from a caller-supplied registry image instead of the default', async () => {
+    const provider = modal({ tokenId: 't', tokenSecret: 's' });
+    await provider.sandbox.create({ image: 'python:3.12-slim' });
+
+    expect(fromRegistry).toHaveBeenCalledWith('python:3.12-slim');
+    expect(fromId).not.toHaveBeenCalled();
+    // `image` is a provider-level option, not a Modal create parameter.
+    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'vm', encryptedPorts: [38989] });
+  });
+
+  it('falls back to the default image for a blank one', async () => {
+    const provider = modal({ tokenId: 't', tokenSecret: 's' });
+    await provider.sandbox.create({ image: '   ' });
+
+    expect(fromRegistry).toHaveBeenCalledWith('node:22');
+  });
+
+  it('prefers a snapshot image id to a registry image', async () => {
+    const provider = modal({ tokenId: 't', tokenSecret: 's' });
+    await provider.sandbox.create({ image: 'python:3.12', snapshotId: 'im-1' });
+
+    expect(fromId).toHaveBeenCalledWith('im-1');
+    expect(fromRegistry).not.toHaveBeenCalled();
   });
 
   it('honors an explicit gVisor runtime for CPU sandboxes', async () => {
