@@ -1,5 +1,11 @@
 # @computesdk/kubi
 
+## 1.0.9
+
+### Patch Changes
+
+- d659371: Run a `runCommand` call that has envs from a 0600 file, so their values are not in the exec call's parameters, which Kubi keeps in the screen's history.
+
 ## 1.0.8
 
 ### Patch Changes
