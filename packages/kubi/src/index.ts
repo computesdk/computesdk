@@ -223,7 +223,7 @@ async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCo
   // The script deletes itself first, so a timeout that kills it can't leave the file behind.
   if (toFile || full.length > MAX_COMMAND) {
     const file = `/tmp/computesdk-cmd-${crypto.randomUUID()}.sh`;
-    await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: `rm -f ${file}; ${full}` });
+    await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: `rm -f ${file}\n${full}` });
     full = `bash ${file}`;
   }
   let exec = await call<KubiExec>(sandbox, 'POST', `/screens/${sandbox.screen.id}/exec`, {
