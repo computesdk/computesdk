@@ -391,7 +391,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
         } catch { return []; }
       },
       delete: async (config: DaytonaV0Config, snapshotId: string) => {
-        try { await client(config).snapshot.delete(snapshotId); } catch (error) { if (!isNotFound(error)) throw error; }
+        await client(config).snapshot.delete(snapshotId);
       }
     },
 
@@ -408,7 +408,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
         } catch { return []; }
       },
       delete: async (config: DaytonaV0Config, templateId: string) => {
-        try { await client(config).snapshot.delete(templateId); } catch (error) { if (!isNotFound(error)) throw error; }
+        await client(config).snapshot.delete(templateId);
       }
     },
 
