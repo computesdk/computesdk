@@ -1,5 +1,11 @@
 # @computesdk/daytona
 
+## 1.7.72
+
+### Patch Changes
+
+- ea12174: `daytonaV0` keeps a command's trailing newline in `stdout` instead of stripping it.
+
 ## 1.7.71
 
 ### Patch Changes
