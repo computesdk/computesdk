@@ -82,6 +82,7 @@
   * [Leap0](providers/leap0.md)
   * [Lelantos](providers/lelantos.md)
   * [Lightning](providers/lightning.md)
+  * [LithosBox](providers/lithosbox.md)
   * [Lizard](providers/lizard.md)
   * [Luxor](providers/tenki.md)
   * [Maritime](providers/maritime.md)
