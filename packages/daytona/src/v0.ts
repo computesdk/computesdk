@@ -253,10 +253,12 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
 
           // executeCommand returns one merged `result` — separate stderr by
           // redirecting it to a file and cat'ing it back behind a delimiter,
-          // and capture the command's exit code in-band.
+          // and capture the command's exit code in-band. The command runs in a
+          // subshell on its own lines, so a trailing `&`, a heredoc terminator
+          // or an `exit` still reach the trailer.
           const errFile = `/tmp/.computesdk-stderr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
           const delim = `__COMPUTESDK_STDERR_${Date.now()}_${Math.random().toString(36).slice(2)}__`;
-          const wrapped = `{ ${fullCommand} ; } 2>${escapeShellArg(errFile)}; __dy_ec=$?; echo "${delim}$__dy_ec"; cat ${escapeShellArg(errFile)} 2>/dev/null; rm -f ${escapeShellArg(errFile)}`;
+          const wrapped = `(\n${fullCommand}\n) 2>${escapeShellArg(errFile)}; __dy_ec=$?; echo "${delim}$__dy_ec"; cat ${escapeShellArg(errFile)} 2>/dev/null; rm -f ${escapeShellArg(errFile)}`;
 
           const env = options?.env && Object.keys(options.env).length > 0 ? options.env : undefined;
           const response = await sandbox.process.executeCommand(
