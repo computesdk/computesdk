@@ -84,6 +84,19 @@ async function resolveVolume(d: DaytonaV0Client, idOrName: string): Promise<Dayt
 }
 
 /** Poll until the volume is ready or errored; mounts and deletes reject the transitional states. */
+async function listSnapshots(d: DaytonaV0Client) {
+  const snapshots = [];
+  for (let page = 1; ; page++) {
+    const res = await d.snapshot.list({ page });
+    for (const s of res.items ?? []) {
+      snapshots.push({
+        id: s.name, provider: 'daytona-v0', createdAt: new Date(s.createdAt), metadata: { name: s.name, uuid: s.id, state: s.state },
+      });
+    }
+    if (page >= (res.totalPages ?? 1)) return snapshots;
+  }
+}
+
 async function waitVolumeReady(d: DaytonaV0Client, idOrName: string, deadlineMs = 60_000): Promise<DaytonaV0Volume | null> {
   const deadline = Date.now() + deadlineMs;
   let lastState: string | null = null;
@@ -384,12 +397,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
         }
       },
       list: async (config: DaytonaV0Config) => {
-        try {
-          const res = await client(config).snapshot.list();
-          return (res?.items ?? []).map((s) => ({
-            id: s.id, provider: 'daytona-v0', createdAt: new Date(s.createdAt), metadata: { name: s.name, state: s.state },
-          }));
-        } catch { return []; }
+        return listSnapshots(client(config));
       },
       delete: async (config: DaytonaV0Config, snapshotId: string) => {
         await client(config).snapshot.delete(snapshotId);
@@ -401,12 +409,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
         throw new Error('To create a template in Daytona v0, create a snapshot from a running sandbox using snapshot.create()');
       },
       list: async (config: DaytonaV0Config) => {
-        try {
-          const res = await client(config).snapshot.list();
-          return (res?.items ?? []).map((s) => ({
-            id: s.id, provider: 'daytona-v0', createdAt: new Date(s.createdAt), metadata: { name: s.name, state: s.state },
-          }));
-        } catch { return []; }
+        return listSnapshots(client(config));
       },
       delete: async (config: DaytonaV0Config, templateId: string) => {
         await client(config).snapshot.delete(templateId);
