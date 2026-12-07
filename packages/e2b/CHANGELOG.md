@@ -1,5 +1,11 @@
 # @computesdk/e2b
 
+## 1.7.88
+
+### Patch Changes
+
+- 5cd5435: Make `list()` return every sandbox. It read a single page from E2B's paginator, so a team with more than one page of sandboxes saw only the first.
+
 ## 1.7.87
 
 ### Patch Changes

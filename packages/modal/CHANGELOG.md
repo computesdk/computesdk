@@ -1,5 +1,11 @@
 # @computesdk/modal
 
+## 1.9.47
+
+### Patch Changes
+
+- 5cd5435: Boot a Modal sandbox from the caller's `image`. `create({ image })` now loads that registry image and only falls back to `node:22` when no `image`, `templateId` or `snapshotId` is given; `image` is a provider-level option and is no longer forwarded as an unknown Modal create parameter.
+
 ## 1.9.46
 
 ### Patch Changes

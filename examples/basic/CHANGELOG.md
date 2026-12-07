@@ -1,5 +1,14 @@
 # @computesdk/example-basic
 
+## 0.4.153
+
+### Patch Changes
+
+- Updated dependencies [5cd5435]
+- Updated dependencies [5cd5435]
+  - @computesdk/e2b@1.7.88
+  - @computesdk/modal@1.9.47
+
 ## 0.4.152
 
 ### Patch Changes
