@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/provider",
-  "version": "2.1.36",
+  "version": "2.1.37",
   "description": "Build custom sandbox, browser, and storage adapters with the ComputeSDK provider framework.",
   "author": "Garrison",
   "license": "MIT",

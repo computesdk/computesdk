@@ -1,5 +1,19 @@
 # @computesdk/gravixlayer
 
+## 1.0.33
+
+### Patch Changes
+
+- 4234050: gravixlayer: floor the SDK at ^0.1.62 — caret semantics matching the workspace provider convention (e2b, daytona, vercel, runloop all declare caret floors), so consumers float patch releases instead of waiting on adapter republishes. 0.1.62 is the current latest line.
+- cc29751: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/boat: `@boatdev/sdk` ^1.15.0 -> ^1.15.1
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.59 -> 0.1.62
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.900 -> 1.0.941
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.9.1 -> ^1.10.0
+  - computesdk@4.1.31
+  - @computesdk/provider@2.1.37
+
 ## 1.0.32
 
 ### Patch Changes

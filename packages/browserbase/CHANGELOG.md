@@ -1,5 +1,12 @@
 # @computesdk/browserbase
 
+## 0.3.43
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 0.3.42
 
 ### Patch Changes

@@ -1593,7 +1593,7 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       gravixlayer:
-        specifier: 0.1.62
+        specifier: ^0.1.62
         version: 0.1.62(@opentelemetry/api@1.10.0)
     devDependencies:
       '@computesdk/test-utils':
@@ -2177,6 +2177,7 @@ importers:
         version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
   packages/lumicage:
+  packages/maritime:
     dependencies:
       '@computesdk/provider':
         specifier: workspace:*
@@ -2187,6 +2188,9 @@ importers:
       e2b:
         specifier: ^2.26.0
         version: 2.64.0
+      maritime-sdk:
+        specifier: ^0.12.0
+        version: 0.12.0
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -9181,6 +9185,10 @@ packages:
 
   map-canvas@0.1.5:
     resolution: {integrity: sha512-f7M3sOuL9+up0NCOZbb1rQpWDLZwR/ftCiNbyscjl9LUUEwrRaoumH4sz6swgs58lF21DQ0hsYOCw5C6Zz7hbg==}
+
+  maritime-sdk@0.12.0:
+    resolution: {integrity: sha512-WYcF9FRlPoi6H4Um2Vbui3z6Dr/wfiWg+EAVdpfT6n6veGx1sKTzS4aQvG+RbzHQKv5Su/rugZ4uSURKImnu4w==}
+    engines: {node: '>=18'}
 
   markdown-table@3.1.0:
     resolution: {integrity: sha512-xpeSCdM+B+6P3ncfgaB7FoDbtJ30xAe6Z18TGT7AgXJsHqCElCICZovQqdRMm7kHgpTyYv36EupqewoFFSB8vw==}
@@ -17598,6 +17606,8 @@ snapshots:
     dependencies:
       drawille-canvas-blessed-contrib: 0.1.3
       xml2js: 0.4.23
+
+  maritime-sdk@0.12.0: {}
 
   markdown-table@3.1.0: {}
 

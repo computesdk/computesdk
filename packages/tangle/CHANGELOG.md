@@ -1,5 +1,23 @@
 # @computesdk/tangle
 
+## 1.1.10
+
+### Patch Changes
+
+- 5f53290: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/miosa: `@miosa/sdk` ^3.12.0 -> ^3.13.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.870 -> 1.0.900
+
+- cc29751: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/boat: `@boatdev/sdk` ^1.15.0 -> ^1.15.1
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.59 -> 0.1.62
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.900 -> 1.0.941
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.9.1 -> ^1.10.0
+  - computesdk@4.1.31
+  - @computesdk/provider@2.1.37
+
 ## 1.1.9
 
 ### Patch Changes

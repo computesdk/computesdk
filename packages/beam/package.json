@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/beam",
-  "version": "0.3.40",
+  "version": "0.3.41",
   "description": "Beam sandbox adapter for ComputeSDK. Run processes in cloud containers, work with files, and restore snapshots.",
   "author": "ComputeSDK",
   "license": "MIT",
