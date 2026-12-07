@@ -30,11 +30,11 @@ export interface DaytonaV0Config {
 const DAYTONA_V0_MAX_VCPUS = 4;
 const DAYTONA_V0_MAX_MEMORY_GIB = 8;
 
-/** Disk (GiB) the ComputeSDK platform requests for each Daytona size. */
+/** Disk (GiB) the ComputeSDK platform requests for each Daytona size; v0 rejects more than 20 GB per sandbox. */
 const DAYTONA_V0_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
   sm: 10,
   md: 20,
-  lg: 40,
+  lg: 20,
 });
 
 /** Stop/start can outlast the SDK's 60s default. */
