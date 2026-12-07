@@ -1,6 +1,9 @@
 import { Sandboxes, SandboxesError } from 'pethost/sandboxes';
 import type { ErrorCode, Sandbox, SandboxSettingsInput, Size } from 'pethost/sandboxes';
 
+/** Who a command runs as: `root`, or Pethost's default, `user`; the `Record` keeps the two suggested. */
+export type PethostUser = 'root' | 'user' | (string & Record<never, never>);
+
 export interface PethostConfig {
   /** API token. Falls back to PETHOST_TOKEN. */
   token?: string;
@@ -17,9 +20,22 @@ export interface PethostConfig {
   size?: Size;
   /**
    * Deletes a sandbox once it has been idle this many milliseconds (lifecycle.deleteAfterIdleSeconds,
-   * rounded up to a second). Pethost puts no cap on a sandbox's life, so this counts idle time.
+   * rounded up to a second). It counts idle time, so a sandbox kept busy lives on: deleteAfterSeconds
+   * caps its life.
    */
   timeout?: number;
+  /**
+   * Deletes a sandbox this many seconds after its create, however busy it is
+   * (lifecycle.deleteAfterSeconds), for a job, an eval or an agent's run that must not outlive its
+   * budget. 0 is never. Default: none, unless the template has one.
+   */
+  deleteAfterSeconds?: number;
+  /**
+   * Who commands run as when a command names none: `root`, or Pethost's default, `user`, in
+   * /home/user with passwordless sudo. A command's own `user` option overrides it. File calls go
+   * through Pethost's file API whoever this is.
+   */
+  user?: PethostUser;
   /** Native settings for every create: lifecycle, egress, ingress, environment. */
   settings?: SandboxSettingsInput;
 }
@@ -31,6 +47,8 @@ export interface PethostSandbox {
   readonly sandboxId: string;
   /** The sandbox's record as the call that returned it answered. */
   readonly record: Sandbox;
+  /** Who its commands run as when a command names none: the provider config's `user`. */
+  readonly user?: PethostUser;
 }
 
 // One client per provider config, so runtime calls reuse the connection a create answered with.
@@ -65,6 +83,15 @@ export function seconds(ms: number | undefined, what: string): number | undefine
   if (ms === undefined || ms === 0) return undefined;
   if (!Number.isFinite(ms) || ms < 0) throw new Error(`Pethost ${what} must be a non-negative number of milliseconds; 0 means none.`);
   return Math.ceil(ms / 1000);
+}
+
+/** Whole uint32 seconds, 0 allowed (means never); undefined means unset. */
+export function wholeSeconds(value: number | undefined, what: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+    throw new Error(`Pethost ${what} must be a non-negative integer number of seconds (at most 4294967295); 0 means never.`);
+  }
+  return value;
 }
 
 export function sleep(ms: number): Promise<void> {
