@@ -203,17 +203,28 @@ async function readRest(
   return text;
 }
 
+/**
+ * The exec command for a call. Kubi's history keeps every call's parameters, `env` included,
+ * so a call with envs runs from a 0600 file (`toFile`) and its values never reach a parameter.
+ * The create-time envs are sourced first, then the call's own, so the call wins.
+ */
+export function execCommand(command: string, options?: RunCommandOptions): { command: string; toFile: boolean } {
+  const env = Object.entries(options?.env ?? {}).map(([k, v]) => `export ${envName(k)}=${quote(v)}; `).join('');
+  return { command: `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; ${env}${command}`, toFile: env !== '' };
+}
+
 async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCommandOptions, stream = false): Promise<CommandResult> {
   const started = Date.now();
-  // The sandbox's create-time envs first, then the call's own, so the call wins.
-  const callEnv = Object.entries(options?.env ?? {}).map(([k, v]) => `export ${envName(k)}=${quote(v)}; `).join('');
-  let full = `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; ${callEnv}${command}`;
+  const { command: built, toFile } = execCommand(command, options);
+  let full = built;
   if (options?.background) full = `nohup sh -c ${quote(full)} > /dev/null 2>&1 &`;
   // Kubi's exec takes a command of at most 10,000 characters; a longer one runs from a file.
-  if (full.length > MAX_COMMAND) {
+  // A call with envs does too: the file's contents are the upload's body, not a call parameter.
+  // The script deletes itself first, so a timeout that kills it can't leave the file behind.
+  if (toFile || full.length > MAX_COMMAND) {
     const file = `/tmp/computesdk-cmd-${crypto.randomUUID()}.sh`;
-    await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: full });
-    full = `bash ${file}; s=$?; rm -f ${file}; exit $s`;
+    await call(sandbox, 'PUT', `/screens/${sandbox.screen.id}/files`, { query: { path: file, mode: '0600' }, raw: `rm -f ${file}\n${full}` });
+    full = `bash ${file}`;
   }
   let exec = await call<KubiExec>(sandbox, 'POST', `/screens/${sandbox.screen.id}/exec`, {
     key: `computesdk-exec-${crypto.randomUUID()}`,
