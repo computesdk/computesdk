@@ -259,7 +259,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const imageName = typeof optImage === 'string' && optImage.trim() ? optImage.trim() : undefined;
           const sourceId = snapshotId || templateId;
           const source = sourceId ? { id: sourceId } : imageName ? { image: imageName } : {};
-          const cacheKey = sourceId ?? imageName ?? DEFAULT_IMAGE;
+          const cacheKey = sourceId || imageName || DEFAULT_IMAGE;
           const promise = cached(config._imageCache, cacheKey, MAX_IMAGE_CACHE_SIZE, () => {
             const pending = loadImage(client, app, source).catch((err) => {
               // An evicted or invalidated load must not remove its replacement.

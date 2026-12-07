@@ -159,6 +159,15 @@ describe('modal sandbox creation', () => {
     expect(fromRegistry).toHaveBeenCalledWith('node:22');
   });
 
+  it('keeps registry images apart when templateId is blank', async () => {
+    const provider = modal({ tokenId: 't', tokenSecret: 's' });
+    await provider.sandbox.create({ image: 'python:3.12', templateId: '' });
+    await provider.sandbox.create({ image: 'ruby:3.3', templateId: '' });
+
+    expect(fromRegistry).toHaveBeenCalledWith('python:3.12');
+    expect(fromRegistry).toHaveBeenCalledWith('ruby:3.3');
+  });
+
   it('prefers a snapshot image id to a registry image', async () => {
     const provider = modal({ tokenId: 't', tokenSecret: 's' });
     await provider.sandbox.create({ image: 'python:3.12', snapshotId: 'im-1' });
