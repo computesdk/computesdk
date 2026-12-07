@@ -55,14 +55,25 @@ function buildCommandExecutor(allowedCommands?: string[]): CommandExecutor {
       });
       child.stdout.on('data', (chunk: Buffer) => options.onStdout?.(new Uint8Array(chunk)));
       child.stderr.on('data', (chunk: Buffer) => options.onStderr?.(new Uint8Array(chunk)));
+      // A failed spawn (e.g. ENOENT for a command that is not installed) is reported as an
+      // 'error' event. Without a listener it is thrown as an uncaught exception that takes down
+      // the host process. Report it like a shell does for a missing command: a message on
+      // stderr and exit code 127. Use `on`, not `once`: a child can emit 'error' more than once
+      // (e.g. a later kill() that fails), and resolving twice is a no-op.
+      const exited = new Promise<number>((resolve) => {
+        child.on('error', (error) => {
+          options.onStderr?.(new TextEncoder().encode(`${error.message}\n`));
+          resolve(127);
+        });
+        child.once('close', (code) => resolve(code ?? 1));
+      });
+      // stdin can fail (EPIPE) when the child exits before it is written to.
+      child.stdin.on('error', () => {});
       return {
         writeStdin: (data) => { child.stdin.write(data); },
         closeStdin: () => { child.stdin.end(); },
         kill: (signal) => { child.kill(signal); },
-        wait: () =>
-          new Promise<number>((resolve) => {
-            child.once('close', (code) => resolve(code ?? 1));
-          }),
+        wait: () => exited,
       };
     },
   };
