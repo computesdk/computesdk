@@ -36,7 +36,7 @@ import { upstash } from '../index';
 
 const mapped = [
   ['md', 'small', 2, 4096, 10240],
-  ['lg', 'medium', 4, 8192, 30720],
+  ['lg', 'medium', 4, 8192, 20480],
   ['xl', 'large', 8, 16384, 30720],
 ] as const;
 
