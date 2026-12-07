@@ -606,8 +606,8 @@ importers:
   packages/boat:
     dependencies:
       '@boatdev/sdk':
-        specifier: ^1.15.0
-        version: 1.15.0
+        specifier: ^1.15.1
+        version: 1.15.1
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -1593,8 +1593,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       gravixlayer:
-        specifier: 0.1.59
-        version: 0.1.59(@opentelemetry/api@1.10.0)
+        specifier: 0.1.62
+        version: 0.1.62(@opentelemetry/api@1.10.0)
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -3490,8 +3490,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@tangle-network/sandbox':
-        specifier: 1.0.900
-        version: 1.0.900(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
+        specifier: 1.0.941
+        version: 1.0.941(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -3527,8 +3527,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@luxorai/sandbox':
-        specifier: ^1.9.1
-        version: 1.9.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^1.10.0
+        version: 1.10.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -4295,8 +4295,8 @@ packages:
     resolution: {integrity: sha512-6CvENf326+FY3F/lEoHzxVpKEUIaz+GG8bbiILTZUDUlhHZGAiNQCAifnKfO0aSas0JgpuEicNwx7yea4na5Bg==}
     engines: {node: '>=18'}
 
-  '@boatdev/sdk@1.15.0':
-    resolution: {integrity: sha512-/sbO+ZeQnY+aZl74x/LYNIyKQQqW2CQqMMVB4z4Wzl+cigyDZpRTPPFcFoI1rP87s8oxvr50Nkj1HIJPyr6E2w==}
+  '@boatdev/sdk@1.15.1':
+    resolution: {integrity: sha512-14I25lfIaIHqobZSMz4NhoaPbvroA2VN+zL/H9T8Ds2GfTnxPJIGpcFda/p9TU+AWocPVKYj1nrTAdXN515pxg==}
 
   '@borewit/text-codec@0.2.1':
     resolution: {integrity: sha512-k7vvKPbf7J2fZ5klGRD9AeKfUvojuZIQ3BT5u7Jfv+puwXkUBUT5PVyMDfJZpy30CBDXGMgw7fguK/lpOMBvgw==}
@@ -5590,8 +5590,8 @@ packages:
     resolution: {integrity: sha512-qC72D4+CDdjGqJvkFMMEAtancHUQ7/d/tAiHf64z8MopFDmcrtbcJuerDtFceuAfQJ2pDSfCKCtbqoGBNnwg0w==}
     engines: {node: '>=8'}
 
-  '@luxorai/sandbox@1.9.1':
-    resolution: {integrity: sha512-zqKyx3YupkoGlho8OrPOq3mpDIJ+N4mookDr0V/WWlGMOUR8trv7Wvlieb+w9ytDhrQ2jXBs+edilrym7illOQ==}
+  '@luxorai/sandbox@1.10.0':
+    resolution: {integrity: sha512-Bc1ity8LOcehER0MFKf6RLF6IXirHMcr11DWTAWcMUrunCHcO5eCSyDklaRSmJtOUdgjenc/ErrSmYVVQx4/Nw==}
     engines: {node: '>=22'}
 
   '@manypkg/find-root@1.1.0':
@@ -5662,8 +5662,32 @@ packages:
       ws:
         optional: true
 
+  '@noble/ciphers@2.4.0':
+    resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/curves@2.0.1':
+    resolution: {integrity: sha512-vs1Az2OOTBiP4q0pwjW5aF0xp9n4MxVrmkFBxc6EKZc6ddYx5gaZiAsZoq0uRRXWbi3AT/sBqn05eRPtn1JCPw==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/curves@2.5.0':
+    resolution: {integrity: sha512-5PmvPl+TYtKIANX9oGbLxmwjRI2LDwO4jtu5KdHZxm+jVKpRcs8BGlBj3kZjIPkYnVMyEzEzdSXHtsuhcMuidQ==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/hashes@2.0.1':
+    resolution: {integrity: sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw==}
+    engines: {node: '>= 20.19.0'}
+
   '@noble/hashes@2.4.0':
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/hashes@2.5.0':
+    resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/post-quantum@0.5.4':
+    resolution: {integrity: sha512-leww0zzIirrvwaYMPI9fj6aRIlA/c6Y0/lifQQ1YOOyHEr0MNH3yYpjXeiVG+tWdPps4XxGclFWX2INPO3Yo5w==}
     engines: {node: '>= 20.19.0'}
 
   '@nodable/entities@2.1.0':
@@ -6453,6 +6477,9 @@ packages:
     resolution: {integrity: sha512-LpZXFTRDXSNITsPNgB8OOOypvZUhF+2miVTj57QbDfS/IJWT7PHwGEFW/Ojqfng5SmDtAQiYt2eLouh6FTD+fg==}
     engines: {node: '>=22'}
 
+  '@scure/base@2.4.0':
+    resolution: {integrity: sha512-thZ1TuJwFwBblOhgsjDKvvGirBxNp+wSvY/DR6tJBJOTDhdAAcHJ8Vbr2eFnqaxeca4+t0i9KBf+uHYGWwZORg==}
+
   '@sec-ant/readable-stream@0.4.1':
     resolution: {integrity: sha512-831qok9r2t8AlxLko40y2ebgSDhenenCatLVeW/uBtnHPyhHOvG0C7TvfgecV+wHzIm5KUICgzmVpWS+IMEAeg==}
 
@@ -6736,8 +6763,8 @@ packages:
   '@tangle-network/agent-trace-contract@2.2.2':
     resolution: {integrity: sha512-46CGFTHw1E+Fvykjdf3tS0ysQugv+DdM9TptHjALVeFzO+Z4Baiw6XWJLYiP3fx/UEk3QCIiITD1qoPi8XfgkA==}
 
-  '@tangle-network/sandbox@1.0.900':
-    resolution: {integrity: sha512-PmR0ID6xd22FQz1K0N2VJiY556Y0+ryQ4hbPB6Xeu5LBmz61mRY3Zuxgg87nEvrWmm+6bYHZrqHwI0SVx0NhVA==}
+  '@tangle-network/sandbox@1.0.941':
+    resolution: {integrity: sha512-YEMPZ6AOyjvHpso6ss44NJDfcDJRDsXCewqknJb/KzhhNlaSMRLBu3aJY31wtF1EMrE7mnLbW93DvafmNyjFzg==}
     peerDependencies:
       '@mastra/core': ^1.36.0
       '@modelcontextprotocol/sdk': ^1.30.0
@@ -7090,6 +7117,9 @@ packages:
     resolution: {integrity: sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==}
     engines: {node: '>=0.4.0'}
     hasBin: true
+
+  age-encryption@0.3.1:
+    resolution: {integrity: sha512-bYgd7lxM7tEANmb9bXf7xTFB3Qpq+JGKinVSdFh5MV+t2fJJZSTdKhWkvXTFJQGysZd+K9Dt3F+n+4DKazXlnQ==}
 
   agent-base@6.0.2:
     resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
@@ -8491,8 +8521,8 @@ packages:
     resolution: {integrity: sha512-Chq1s4CY7jmh8gO2qvLIJyfCDIN+EHLFW/9iShnp1z8FjBQMoodWP1kDC36VAMXXIvAjj4ARa7ntfAV2BrjsbA==}
     engines: {node: ^12.22.0 || ^14.16.0 || ^16.0.0 || >=17.0.0}
 
-  gravixlayer@0.1.59:
-    resolution: {integrity: sha512-gDtv0Oqh10G5EYe3QW7x7vwAOM8eeGqEfNi66RPQKJa5jSZryieoBi8ahdK+D0QZ+36FRAd3r8XfMHyyoE1Ktg==}
+  gravixlayer@0.1.62:
+    resolution: {integrity: sha512-S8g0HVB4NjUiVxBS556y0k57GHHL6aoMde4AXRQUdX93XB6yjrPYa82cvQWikMPe4CjvgBr/115zcv0wElSsmg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@opentelemetry/api': ^1.0.0
@@ -12069,7 +12099,9 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@boatdev/sdk@1.15.0': {}
+  '@boatdev/sdk@1.15.1':
+    dependencies:
+      age-encryption: 0.3.1
 
   '@borewit/text-codec@0.2.1': {}
 
@@ -13211,7 +13243,7 @@ snapshots:
     dependencies:
       '@lukeed/csprng': 1.1.0
 
-  '@luxorai/sandbox@1.9.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@luxorai/sandbox@1.10.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
       '@bufbuild/protobuf': 2.12.1
       '@connectrpc/connect': 2.1.2(@bufbuild/protobuf@2.12.1)
@@ -13360,7 +13392,26 @@ snapshots:
     optionalDependencies:
       ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
+  '@noble/ciphers@2.4.0': {}
+
+  '@noble/curves@2.0.1':
+    dependencies:
+      '@noble/hashes': 2.0.1
+
+  '@noble/curves@2.5.0':
+    dependencies:
+      '@noble/hashes': 2.5.0
+
+  '@noble/hashes@2.0.1': {}
+
   '@noble/hashes@2.4.0': {}
+
+  '@noble/hashes@2.5.0': {}
+
+  '@noble/post-quantum@0.5.4':
+    dependencies:
+      '@noble/curves': 2.0.1
+      '@noble/hashes': 2.0.1
 
   '@nodable/entities@2.1.0': {}
 
@@ -14336,6 +14387,8 @@ snapshots:
       '@sailresearch/sdk-linux-x64-musl': 0.18.2
       '@sailresearch/sdk-win32-x64-msvc': 0.18.2
 
+  '@scure/base@2.4.0': {}
+
   '@sec-ant/readable-stream@0.4.1': {}
 
   '@secure-exec/browser@0.1.1-rc.3':
@@ -14629,7 +14682,7 @@ snapshots:
 
   '@tangle-network/agent-trace-contract@2.2.2': {}
 
-  '@tangle-network/sandbox@1.0.900(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
+  '@tangle-network/sandbox@1.0.941(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.4
       '@tangle-network/agent-interface': 5.10.42
@@ -15169,6 +15222,14 @@ snapshots:
   acorn@8.15.0: {}
 
   acorn@8.19.0: {}
+
+  age-encryption@0.3.1:
+    dependencies:
+      '@noble/ciphers': 2.4.0
+      '@noble/curves': 2.5.0
+      '@noble/hashes': 2.4.0
+      '@noble/post-quantum': 0.5.4
+      '@scure/base': 2.4.0
 
   agent-base@6.0.2:
     dependencies:
@@ -16849,7 +16910,7 @@ snapshots:
 
   graphql@16.14.2: {}
 
-  gravixlayer@0.1.59(@opentelemetry/api@1.10.0):
+  gravixlayer@0.1.62(@opentelemetry/api@1.10.0):
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
