@@ -83,7 +83,7 @@ async function resolveVolume(d: DaytonaV0Client, idOrName: string): Promise<Dayt
   return (volumes ?? []).find((v) => v.id === idOrName) ?? null;
 }
 
-/** Poll until the volume is ready or errored; mounts and deletes reject the transitional states. */
+/** Every v0 snapshot across all pages, id'd by name (what `create` returns and v0 `create({ snapshot })` takes). */
 async function listSnapshots(d: DaytonaV0Client) {
   const snapshots = [];
   for (let page = 1; ; page++) {
@@ -97,6 +97,7 @@ async function listSnapshots(d: DaytonaV0Client) {
   }
 }
 
+/** Poll until the volume is ready or errored; mounts and deletes reject the transitional states. */
 async function waitVolumeReady(d: DaytonaV0Client, idOrName: string, deadlineMs = 60_000): Promise<DaytonaV0Volume | null> {
   const deadline = Date.now() + deadlineMs;
   let lastState: string | null = null;
