@@ -40,6 +40,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **CodeSandbox** | `CSB_API_KEY` | Collaborative development |
 | **CreateOS** | `CREATEOS_SANDBOX_API_KEY`, `CREATEOS_SANDBOX_BASE_URL` | VM sandboxes with pause/resume/fork snapshots |
 | **Daytona** | `DAYTONA_API_KEY` | Development workspaces |
+| **DigitalOcean** | `DIGITALOCEAN_ACCESS_TOKEN` (+ optional `DIGITALOCEAN_API_URL`) | Hardware-isolated microVM sandboxes with native exec and `/workspace` files |
 | **E2B** | `E2B_API_KEY` | Data science, Python/Node.js, interactive terminals |
 | **EC2 Firecrab** | `EC2_FIRECRAB_MICRO_NETWORK_ID` (+ `EC2_FIRECRAB_API_URL`, `EC2_FIRECRAB_TEMPLATE`, `EC2_FIRECRAB_SSH_PROXY_COMMAND`) | Self-hosted Firecracker microVMs on EC2 |
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |
@@ -276,6 +277,7 @@ npm install @computesdk/cocoonstack      # Cocoon Stack provider
 npm install @computesdk/codesandbox      # CodeSandbox provider
 npm install @computesdk/createos-sandbox # CreateOS VM sandbox provider
 npm install @computesdk/daytona          # Daytona provider
+npm install @computesdk/digitalocean     # DigitalOcean Sandboxes provider
 npm install @computesdk/e2b              # E2B provider
 npm install @computesdk/ec2-firecrab     # Firecracker microVMs on self-hosted EC2
 npm install @computesdk/freestyle        # Freestyle provider
@@ -341,6 +343,7 @@ See individual provider READMEs for details:
 - **[@computesdk/codesandbox](./packages/codesandbox)** - Collaborative development
 - **[@computesdk/createos-sandbox](./packages/createos-sandbox)** - NodeOps VM sandboxes, with pause/resume/fork snapshots and a native-handle escape hatch
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
+- **[@computesdk/digitalocean](./packages/digitalocean)** - DigitalOcean Sandboxes: hardware-isolated microVMs with native exec and `/workspace` files
 - **[@computesdk/e2b](./packages/e2b)** - Data science, Python/Node.js, terminals
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image

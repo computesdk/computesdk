@@ -1,0 +1,329 @@
+/**
+ * DigitalOcean Sandboxes provider — thin adapter over @digitalocean/dots/sandbox.
+ *
+ * Benchmark posture: one HTTP call per create/exec/FS op, cached SandboxClient
+ * for keep-alive across create → first command, native files API only (no shell
+ * FS fallback), honest create that waits until RUNNING.
+ */
+
+import { Writable } from 'node:stream';
+import {
+  Sandbox,
+  SandboxClient,
+  NotFoundError,
+  DEFAULT_SIZE,
+  DEFAULT_TEMPLATE,
+  type Sandbox as DoSandbox,
+  type SandboxState,
+} from '@digitalocean/dots/sandbox';
+import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  FileEntry,
+  InstanceInfo,
+  InstanceSizeClass,
+  RunCommandOptions,
+} from '@computesdk/provider';
+
+export interface DigitalOceanConfig {
+  /** DigitalOcean API token — falls back to DIGITALOCEAN_ACCESS_TOKEN */
+  token?: string;
+  /** API origin — falls back to DIGITALOCEAN_API_URL, then the public API */
+  apiUrl?: string;
+  /** Template name (default: coding-base) */
+  template?: string;
+  /** Size slug (default: mars-2vcpu-4gb) */
+  size?: string;
+  /** When false, egress is limited to the platform file-transfer host (default: true) */
+  allowInternetAccess?: boolean;
+}
+
+interface ResolvedDigitalOceanConfig {
+  token: string;
+  apiUrl?: string;
+  template: string;
+  size: string;
+  allowInternetAccess: boolean;
+}
+
+/** Mars size slug + resolved shape for each supported standard sizeClass. */
+export const DIGITALOCEAN_SIZE_SLUGS: Readonly<
+  Partial<Record<InstanceSizeClass, { size: string; vcpus: number; memoryMiB: number }>>
+> = Object.freeze({
+  xs: { size: 'mars-1vcpu-1gb', vcpus: 1, memoryMiB: 1024 },
+  md: { size: 'mars-2vcpu-4gb', vcpus: 2, memoryMiB: 4096 },
+  lg: { size: 'mars-4vcpu-8gb', vcpus: 4, memoryMiB: 8192 },
+  '2xl': { size: 'mars-16vcpu-32gb', vcpus: 16, memoryMiB: 32768 },
+});
+
+const PROVIDER = 'digitalocean';
+const clients = new Map<string, SandboxClient>();
+
+function resolveConfig(config: DigitalOceanConfig): ResolvedDigitalOceanConfig {
+  const token =
+    (config.token ?? (typeof process !== 'undefined' ? process.env?.DIGITALOCEAN_ACCESS_TOKEN : undefined) ?? '').trim();
+  if (!token) {
+    throw new Error(
+      'Missing DigitalOcean API token for digitalocean.\n\n' +
+        'Create a token with sandbox scopes at https://cloud.digitalocean.com/account/api/tokens\n' +
+        'Then pass it: digitalocean({ token: "dop_v1_..." })\n' +
+        'Or set DIGITALOCEAN_ACCESS_TOKEN in your environment.',
+    );
+  }
+  const apiUrl =
+    config.apiUrl ??
+    (typeof process !== 'undefined' ? process.env?.DIGITALOCEAN_API_URL : undefined) ??
+    undefined;
+  return {
+    token,
+    apiUrl: apiUrl?.replace(/\/+$/, '') || undefined,
+    template: config.template?.trim() || DEFAULT_TEMPLATE,
+    size: config.size?.trim() || DEFAULT_SIZE,
+    allowInternetAccess: config.allowInternetAccess !== false,
+  };
+}
+
+function getClient(resolved: ResolvedDigitalOceanConfig): SandboxClient {
+  const key = `${resolved.token}\0${resolved.apiUrl ?? ''}`;
+  let client = clients.get(key);
+  if (!client) {
+    client = new SandboxClient({ token: resolved.token, apiUrl: resolved.apiUrl });
+    clients.set(key, client);
+  }
+  return client;
+}
+
+function mapStatus(state: SandboxState | string | undefined): InstanceInfo['status'] {
+  switch (state) {
+    case 'SANDBOX_STATE_RUNNING':
+    case 'SANDBOX_STATE_CREATING':
+      return 'running';
+    case 'SANDBOX_STATE_PAUSED':
+      return 'stopped';
+    default:
+      return 'error';
+  }
+}
+
+function requireWorkspacePath(path: string, op: string): string {
+  if (typeof path !== 'string' || !path.trim()) {
+    throw new Error(`DigitalOcean filesystem.${op}: path is required`);
+  }
+  if (!path.startsWith('/workspace')) {
+    throw new Error(
+      `DigitalOcean filesystem.${op}: path must be under /workspace (got ${JSON.stringify(path)}). ` +
+        'This provider uses the native files API only — no shell FS fallback.',
+    );
+  }
+  return path;
+}
+
+async function downloadText(sandbox: DoSandbox, path: string): Promise<string> {
+  const chunks: Buffer[] = [];
+  await sandbox.files.download(
+    path,
+    new Writable({
+      write(chunk, _enc, done) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        done();
+      },
+    }),
+  );
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function toCommandResult(
+  result: { stdout?: string; stderr?: string; exitCode: number },
+  startedAt: number,
+): CommandResult {
+  return {
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    exitCode: result.exitCode,
+    durationMs: Date.now() - startedAt,
+  };
+}
+
+async function runExec(
+  sandbox: DoSandbox,
+  command: string,
+  options: RunCommandOptions = {},
+): Promise<CommandResult> {
+  const startedAt = Date.now();
+  try {
+    if (options.background) {
+      const cmd = await sandbox.commands.start('bash', {
+        args: ['-lc', command],
+        cwd: options.cwd,
+        envVars: options.env,
+        timeoutSeconds: options.timeout ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined,
+      });
+      return {
+        stdout: String(cmd.pid),
+        stderr: '',
+        exitCode: 0,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    const result = await sandbox.exec(command, {
+      cwd: options.cwd,
+      env: options.env,
+      timeout: options.timeout !== undefined ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined,
+      onStdout: options.onStdout,
+      onStderr: options.onStderr,
+    });
+    return toCommandResult(result, startedAt);
+  } catch (error) {
+    return {
+      stdout: '',
+      stderr: error instanceof Error ? error.message : String(error),
+      exitCode: 127,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+}
+
+const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
+  name: PROVIDER,
+
+  sizes: (_config, profile, options) => {
+    if ((options as { size?: unknown } | undefined)?.size !== undefined) {
+      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native DigitalOcean size');
+    }
+    const mapped = DIGITALOCEAN_SIZE_SLUGS[profile.sizeClass];
+    if (!mapped) {
+      return {
+        status: 'unsupported',
+        reason:
+          `DigitalOcean Sandboxes have no enabled mars slug for sizeClass ${profile.sizeClass} ` +
+          `(${profile.vcpus} vCPU / ${profile.memoryMiB} MiB). Supported: xs, md, lg, 2xl.`,
+      };
+    }
+    return {
+      status: 'supported',
+      nativeOptions: { size: mapped.size },
+      resolved: { vcpus: mapped.vcpus, memoryMiB: mapped.memoryMiB },
+    };
+  },
+
+  methods: {
+    instances: {
+      create: async (config, options?: CreateInstanceOptions) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        const native = (options ?? {}) as CreateInstanceOptions & { size?: string };
+
+        const sandbox = await client.Sandbox.create({
+          template: native.templateId || resolved.template,
+          size: native.size || resolved.size,
+          allowInternetAccess: resolved.allowInternetAccess,
+          envVars: native.envs,
+          restoreFromSnapshotId: native.snapshotId,
+        });
+
+        return { instance: sandbox, instanceId: sandbox.sandboxId };
+      },
+
+      getById: async (config, instanceId) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        try {
+          const sandbox = await client.Sandbox.get(instanceId);
+          return { instance: sandbox, instanceId: sandbox.sandboxId };
+        } catch (error) {
+          if (error instanceof NotFoundError) return null;
+          throw error;
+        }
+      },
+
+      list: async (config) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        const sandboxes: DoSandbox[] = [];
+        for await (const sandbox of client.Sandbox.list()) {
+          sandboxes.push(sandbox);
+        }
+        return sandboxes.map((s) => ({ instance: s, instanceId: s.sandboxId }));
+      },
+
+      destroy: async (config, instanceId) => {
+        const resolved = resolveConfig(config);
+        const client = getClient(resolved);
+        await client.Sandbox.kill(instanceId);
+      },
+
+      runCommand: async (sandbox, command, options?) => runExec(sandbox, command, options),
+
+      streamCommand: async (sandbox, command, options) => runExec(sandbox, command, options),
+
+      getInfo: async (sandbox): Promise<InstanceInfo> => {
+        // Prefer the cached record after create; avoid an extra round-trip on the hot path.
+        const info = sandbox.info;
+        return {
+          id: sandbox.sandboxId,
+          provider: PROVIDER,
+          status: mapStatus(info.state),
+          createdAt: info.createdAt ? new Date(info.createdAt) : new Date(),
+          timeout: 300_000,
+          metadata: {
+            template: info.template,
+            sizeSlug: info.sizeSlug,
+            state: info.state,
+            workspaceId: info.workspaceId,
+            restoredFromSnapshotId: info.restoredFromSnapshotId,
+          },
+        };
+      },
+
+      getUrl: async () => {
+        throw new Error('DigitalOcean Sandboxes do not expose public port URLs.');
+      },
+
+      filesystem: {
+        readFile: async (sandbox, path) => {
+          const p = requireWorkspacePath(path, 'readFile');
+          return downloadText(sandbox, p);
+        },
+
+        writeFile: async (sandbox, path, content) => {
+          const p = requireWorkspacePath(path, 'writeFile');
+          await sandbox.files.upload(p, new TextEncoder().encode(content));
+        },
+
+        mkdir: async (sandbox, path) => {
+          const p = requireWorkspacePath(path, 'mkdir');
+          await sandbox.files.makeDir(p);
+        },
+
+        readdir: async (sandbox, path): Promise<FileEntry[]> => {
+          const p = requireWorkspacePath(path, 'readdir');
+          const entries = await sandbox.files.list(p);
+          return entries.map((entry: { name: string; type?: string; size?: number; modifiedTime?: Date }) => ({
+            name: entry.name,
+            type: entry.type === 'directory' ? ('directory' as const) : ('file' as const),
+            size: entry.size ?? 0,
+            modified: entry.modifiedTime ? new Date(entry.modifiedTime) : new Date(),
+          }));
+        },
+
+        exists: async (sandbox, path) => {
+          const p = requireWorkspacePath(path, 'exists');
+          return sandbox.files.exists(p);
+        },
+
+        remove: async (sandbox, path) => {
+          const p = requireWorkspacePath(path, 'remove');
+          await sandbox.files.remove(p);
+        },
+      },
+
+      getInstance: (sandbox) => sandbox,
+    },
+  },
+});
+
+export const digitalocean = (config: DigitalOceanConfig = {}) => _provider(config);
+export type { DoSandbox };
+export { Sandbox, SandboxClient, DEFAULT_SIZE, DEFAULT_TEMPLATE };
