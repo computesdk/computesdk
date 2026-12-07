@@ -59,6 +59,7 @@
   * [Brezel](providers/brezel.md)
   * [Briq](providers/briq.md)
   * [Buddy](providers/buddy.md)
+  * [BuildPulse](providers/buildpulse.md)
   * [Cloud Run (GCP)](providers/cloud-run.md)
   * [Cloudflare](providers/cloudflare.md)
   * [Cocoon Stack](providers/cocoonstack.md)
