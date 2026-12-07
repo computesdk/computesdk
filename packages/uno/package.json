@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/uno",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "Uno sandbox adapter for ComputeSDK. Run agent code and builds in Firecracker Linux microVMs.",
   "author": "Uno",
   "license": "MIT",

@@ -1,5 +1,13 @@
 # @computesdk/provider
 
+## 2.1.38
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - daemond@0.1.12
+
 ## 2.1.37
 
 ### Patch Changes

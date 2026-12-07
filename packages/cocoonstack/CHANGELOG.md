@@ -1,5 +1,13 @@
 # @computesdk/cocoonstack
 
+## 1.0.16
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
 ## 1.0.15
 
 ### Patch Changes
