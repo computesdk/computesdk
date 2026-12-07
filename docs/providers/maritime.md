@@ -19,6 +19,8 @@ layout:
   tags:
     visible: true
   actions:
+    visible: true
+---
 
 # Maritime
 

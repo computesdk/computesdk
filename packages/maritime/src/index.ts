@@ -422,14 +422,19 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
         const client = getClient(config);
         const snapshots: SavedSnapshot[] = [];
         let cursor: string | undefined;
-        do {
-          const page = await client.snapshots.list({ limit: 100, cursor });
-          snapshots.push(...page.data);
-          cursor = page.nextCursor ?? undefined;
-        } while (cursor);
         // The same listing carries Maritime's stock templates, which have no source sandbox.
-        const saved = snapshots.filter((s) => s.sourceSandboxId !== null && (instanceId === undefined || s.sourceSandboxId === instanceId));
-        return (limit === undefined ? saved : saved.slice(0, limit)).map(toSnapshot);
+        const matches = (s: SavedSnapshot) =>
+          s.sourceSandboxId !== null && (instanceId === undefined || s.sourceSandboxId === instanceId);
+        try {
+          do {
+            const page = await client.snapshots.list({ limit: 100, cursor });
+            snapshots.push(...page.data.filter(matches));
+            cursor = page.nextCursor ?? undefined;
+          } while (cursor && (limit === undefined || snapshots.length < limit));
+        } catch (error) {
+          rethrowFriendly(error, 'Failed to list Maritime snapshots');
+        }
+        return (limit === undefined ? snapshots : snapshots.slice(0, limit)).map(toSnapshot);
       },
       delete: async (config: MaritimeConfig, snapshotId: string) => {
         const client = getClient(config);
