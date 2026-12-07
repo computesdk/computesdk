@@ -1,5 +1,12 @@
 # @computesdk/lizard
 
+## 1.0.24
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.0.23
 
 ### Patch Changes

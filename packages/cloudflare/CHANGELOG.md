@@ -1,5 +1,12 @@
 # @computesdk/cloudflare
 
+## 2.1.28
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 2.1.27
 
 ### Patch Changes

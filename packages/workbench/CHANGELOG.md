@@ -1,5 +1,41 @@
 # @computesdk/workbench
 
+## 33.0.60
+
+### Patch Changes
+
+- Updated dependencies [cc29751]
+  - @computesdk/boat@1.0.17
+  - @computesdk/tenki@0.1.39
+  - computesdk@4.1.31
+  - @computesdk/provider@2.1.37
+  - @computesdk/agentuity@0.0.45
+  - @computesdk/beam@0.3.41
+  - @computesdk/blaxel@1.6.58
+  - @computesdk/cloudflare@2.1.28
+  - @computesdk/codesandbox@1.5.85
+  - @computesdk/collimate@0.1.34
+  - @computesdk/daytona@1.7.70
+  - @computesdk/e2b@1.7.86
+  - @computesdk/freestyle@0.2.35
+  - @computesdk/gcp@0.1.27
+  - @computesdk/hopx@0.2.61
+  - @computesdk/isorun@0.1.37
+  - @computesdk/just-bash@0.4.48
+  - @computesdk/k8s@0.2.37
+  - @computesdk/lelantos@0.2.36
+  - @computesdk/microsandbox@0.1.42
+  - @computesdk/modal@1.9.45
+  - @computesdk/namespace@1.6.57
+  - @computesdk/northflank@1.1.37
+  - @computesdk/novita@0.0.32
+  - @computesdk/runloop@1.3.89
+  - @computesdk/secure-exec@0.1.44
+  - @computesdk/sprites@0.1.49
+  - @computesdk/upstash@0.3.45
+  - @computesdk/vercel@1.7.69
+  - @computesdk/cloud-run@0.1.43
+
 ## 33.0.59
 
 ### Patch Changes

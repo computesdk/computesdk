@@ -1,5 +1,12 @@
 # @computesdk/kernel
 
+## 0.2.44
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 0.2.43
 
 ### Patch Changes

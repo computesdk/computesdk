@@ -1,5 +1,12 @@
 # @computesdk/kosa8
 
+## 1.0.17
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.0.16
 
 ### Patch Changes
