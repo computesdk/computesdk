@@ -1,5 +1,12 @@
 # @computesdk/groundbox
 
+## 1.1.7
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.1.6
 
 ### Patch Changes

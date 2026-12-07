@@ -1,5 +1,12 @@
 # @computesdk/anchorbrowser
 
+## 0.2.39
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 0.2.38
 
 ### Patch Changes

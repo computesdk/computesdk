@@ -1,5 +1,12 @@
 # @computesdk/styne-browser
 
+## 0.1.8
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 0.1.7
 
 ### Patch Changes

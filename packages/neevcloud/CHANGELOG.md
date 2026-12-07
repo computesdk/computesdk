@@ -1,5 +1,12 @@
 # @computesdk/neevcloud
 
+## 1.0.35
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
 ## 1.0.34
 
 ### Patch Changes
