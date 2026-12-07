@@ -1559,6 +1559,12 @@ function isAllowedRunnerRedirectOrigin(
   try {
     const candidate = new URL(candidateOrigin);
     const current = new URL(currentOrigin);
+    if (candidate.protocol !== "https:" && candidate.protocol !== "http:") {
+      return false;
+    }
+    if (current.protocol === "https:" && candidate.protocol !== "https:") {
+      return false;
+    }
     const host = candidate.hostname.toLowerCase();
     const expectedSuffix = `.${baseDomain.toLowerCase()}`;
     if (host === baseDomain.toLowerCase() || host.endsWith(expectedSuffix)) {
@@ -1691,15 +1697,17 @@ async function uploadViaAccountHostTransfer(
 ): Promise<void> {
   const bytes = Buffer.byteLength(content, "utf8");
   const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
-  const transfer = await miosaRequest<{
+  const transfer = unwrapData<{
     url: string;
     method?: string;
     headers?: Record<string, string>;
   }>(
-    sandbox,
-    "POST",
-    `/sandboxes/${sandbox.record.id}/files/transfer-url`,
-    { path, bytes, sha256 },
+    await miosaRequest<unknown>(
+      sandbox,
+      "POST",
+      `/sandboxes/${encodeURIComponent(sandbox.record.id)}/files/transfer-url`,
+      { path, bytes, sha256 },
+    ),
   );
   if (!transfer?.url) {
     throw new Error(

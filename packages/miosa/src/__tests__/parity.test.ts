@@ -936,6 +936,65 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
       );
     });
 
+    it("should reject 421 HTTPS-to-HTTP protocol downgrades on runner redirects without leaking Bearer auth", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000035";
+      const bigPayload = "E".repeat(1024 * 1024 + 16);
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+
+      // 1. Subdomain within miosa.ai but downgraded to http:// via JSON body.
+      // 2. Same host downgraded to http:// via soma-runner-url header on download.
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: "misdirected",
+              runner_url: "http://5.run-us.miosa.ai",
+            },
+            421,
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: "misdirected" }), {
+            status: 421,
+            headers: {
+              "content-type": "application/json",
+              "soma-runner-url": "http://3.run-us.miosa.ai",
+            },
+          }),
+        );
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await expect(
+        sandbox.filesystem.writeFile("/workspace/secret.bin", bigPayload),
+      ).rejects.toThrow(/421/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        `https://3.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/upload`,
+      );
+
+      // Subsequent runner download must still target the original https:// origin
+      // and must also refuse a same-host http:// downgrade from soma-runner-url.
+      runnerSpies.fsRead.mockResolvedValueOnce({ refusal: "too_large" });
+      await expect(
+        sandbox.filesystem.readFile("/workspace/secret.bin"),
+      ).rejects.toThrow(/421/);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+        `https://3.run-us.miosa.ai/api/v1/sandboxes/${runnerSandboxId}/fs/download?path=%2Fworkspace%2Fsecret.bin`,
+      );
+      expect(
+        fetchMock.mock.calls.every(([url]) => String(url).startsWith("https://")),
+      ).toBe(true);
+    });
+
     it("should fall back to client.filesystem.write when an older runner answers 404 on /fs/upload", async () => {
       delete process.env.MIOSA_RUNNER_MODE;
       const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000033";
@@ -1023,6 +1082,58 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
         "https://host-01.miosa.ai/_host/v1/machine-files/signed-get",
       );
       expect(getRedirectReq[1].headers).toBeUndefined();
+    });
+
+    it("should unwrap MIOSA { data } envelopes from /files/transfer-url on 421 USE_HOST_TRANSFER_URL writes", async () => {
+      const record = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000036",
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: "send file bytes to the host",
+              code: "USE_HOST_TRANSFER_URL",
+            },
+            421,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            data: {
+              url: "https://host-02.miosa.ai/_host/v1/machine-files/signed-put-wrapped",
+              method: "PUT",
+              headers: { "x-transfer-token": "signed-tok" },
+            },
+          }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile(
+        "/workspace/wrapped-edge.txt",
+        "wrapped-payload",
+      );
+
+      const transferReq = fetchMock.mock.calls[2] as [string, RequestInit];
+      expect(transferReq[0]).toBe(
+        `${DEFAULT_BASE_URL}/sandboxes/${record.id}/files/transfer-url`,
+      );
+      expect(JSON.parse(String(transferReq[1].body))).toMatchObject({
+        path: "/workspace/wrapped-edge.txt",
+        bytes: 15,
+      });
+
+      const putReq = fetchMock.mock.calls[3] as [string, RequestInit];
+      expect(putReq[0]).toBe(
+        "https://host-02.miosa.ai/_host/v1/machine-files/signed-put-wrapped",
+      );
+      expect(putReq[1].method).toBe("PUT");
+      expect(putReq[1].headers).toEqual({ "x-transfer-token": "signed-tok" });
+      expect(putReq[1].body).toBe("wrapped-payload");
     });
   });
 });
