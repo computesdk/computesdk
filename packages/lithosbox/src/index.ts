@@ -61,8 +61,7 @@ export interface LithosBoxSandbox {
 
 export const DEFAULT_API_URL = 'https://api.sandbox.lithosai.cloud'
 
-/** The synchronous exec endpoint stops commands after 110 s; longer ones stream. */
-const SYNC_EXEC_LIMIT_MS = 100_000
+/** The synchronous exec endpoint stops commands after 110 s. */
 const REQUEST_TIMEOUT_MS = 120_000
 const CREATE_TIMEOUT_MS = 300_000
 const DEFAULT_TEMPLATE_WAIT_MS = 15 * 60_000
@@ -401,8 +400,9 @@ async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: 
   if (options?.background) script = backgroundWrapper(script)
   const args = ['sh', '-c', script]
   const timeoutMs = options?.timeout
-  const wantsStream = (timeoutMs !== undefined && timeoutMs > SYNC_EXEC_LIMIT_MS) ||
-    Boolean(options?.onStdout || options?.onStderr)
+  // The synchronous exec API takes no deadline, so any timeout runs streamed,
+  // where the API kills the command when `timeout_s` passes.
+  const wantsStream = timeoutMs !== undefined || Boolean(options?.onStdout || options?.onStderr)
   const streaming = !options?.background && wantsStream
 
   if (streaming) {
@@ -412,7 +412,7 @@ async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: 
 
   try {
     const r = await sandbox.api.request<ExecResponse>('POST', `/vms/${sandbox.id}/exec`, { args },
-      Math.min(timeoutMs ?? REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS) + 5_000)
+      REQUEST_TIMEOUT_MS + 5_000)
     return {
       stdout: r?.stdout ?? '',
       stderr: r?.stderr ?? '',

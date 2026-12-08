@@ -121,6 +121,18 @@ describe('runCommand', () => {
     expect(r).toMatchObject({ stdout: 'ab', stderr: 'e', exitCode: 3 })
   })
 
+  it('streams a short timeout so the API enforces it', async () => {
+    responder = (c) => {
+      if (c.url.endsWith('/vms')) return { status: 201, body: vm() }
+      if (c.body.stream) return { status: 200, body: { exec_id: 'ex-1', next_seq: 0 } }
+      return { status: 200, body: { next_seq: 0, chunks: [], exit: { reason: 'timeout' } } }
+    }
+    const sb = await provider().sandbox.create()
+    const r = await sb.runCommand('sleep 10', { timeout: 2_000 })
+    expect(calls[1].body).toMatchObject({ stream: true, timeout_s: 2 })
+    expect(r.exitCode).toBe(124)
+  })
+
   it('applies env and cwd inside the shell script', async () => {
     responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
     const sb = await provider().sandbox.create()
