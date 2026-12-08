@@ -21,6 +21,7 @@ const h = vi.hoisted(() => {
     }>,
     notFoundOnGet: false,
     terminate: vi.fn(async () => undefined),
+    setAutoSleep: vi.fn(async (_preference: unknown) => undefined),
     getVolume: vi.fn(),
     listVolumes: vi.fn(),
     deleteVolume: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock('@sailresearch/sdk', () => {
         return h.state.lastBox.listenerValue;
       }),
       waitForListener: vi.fn(async () => h.state.lastBox.listenerValue),
+      setAutoSleep: h.state.setAutoSleep,
       pause: vi.fn(async () => undefined),
       resume: vi.fn(async () => undefined),
     };
@@ -152,6 +154,7 @@ beforeEach(async () => {
   h.state.lsResult = [];
   h.state.notFoundOnGet = false;
   vi.clearAllMocks();
+  h.state.setAutoSleep.mockReset().mockResolvedValue(undefined);
   h.state.expiresAt = undefined;
   h.state.getVolume.mockReset().mockImplementation(async (name: string, mint: boolean) => {
     if (name === 'data' || mint) return { volumeId: 'vol_1', name, status: 'ready' };
@@ -179,9 +182,11 @@ describe('sail provider', () => {
       app: { id: 'app_demo', name: 'demo' },
       image: { base: 'devbox' },
       name: 'first',
+      autoSleep: { automatic: false },
     });
     expect(h.state.createArgs[1]).toMatchObject({
       image: { base: 'devbox' },
+      autoSleep: { automatic: false },
     });
     expect(h.state.createArgs[1]).not.toHaveProperty('size');
     expect(h.state.createArgs[1]).not.toHaveProperty('vcpuCount');
@@ -292,6 +297,13 @@ describe('sail provider', () => {
   it('passes a hard lifetime to checkpoint restores', async () => {
     await provider().sandbox.create({ snapshotId: 'ckpt_1', timeout: 10_000 });
     expect(h.state.createArgs[0]).toMatchObject({ checkpointId: 'ckpt_1', maxLifetimeSeconds: 10 });
+    expect(h.state.setAutoSleep).toHaveBeenCalledWith({ automatic: false });
+  });
+
+  it('terminates a restored box if disabling autosleep fails', async () => {
+    h.state.setAutoSleep.mockRejectedValueOnce(new Error('autosleep update failed'));
+    await expect(provider().sandbox.create({ snapshotId: 'ckpt_1' })).rejects.toThrow('autosleep update failed');
+    expect(h.state.terminate).toHaveBeenCalledWith('sb_restored');
   });
 
   it('reports remaining lifetime from refreshed state', async () => {
