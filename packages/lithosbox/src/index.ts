@@ -336,7 +336,7 @@ async function streamedExec(
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const path = `/vms/${sandbox.id}/exec`
   const start: Record<string, unknown> = { args, stream: true }
-  if (timeoutMs !== undefined) start.timeout_s = Math.max(1, Math.round(timeoutMs / 1000))
+  if (timeoutMs !== undefined) start.timeout_s = Math.max(1, Math.ceil(timeoutMs / 1000))
   const started = await sandbox.api.request<StreamRead>('POST', path, start)
   if (!started?.exec_id) throw new Error('LithosBox API did not start a streamed exec')
   const out: Buffer[] = []
