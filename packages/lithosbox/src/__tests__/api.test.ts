@@ -133,6 +133,13 @@ describe('runCommand', () => {
     expect(r.exitCode).toBe(124)
   })
 
+  it('reads a zero timeout as none and runs it synchronously', async () => {
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
+    const sb = await provider().sandbox.create()
+    await sb.runCommand('true', { timeout: 0 })
+    expect(calls[1].body).toEqual({ args: ['sh', '-c', 'true'] })
+  })
+
   it('applies env and cwd inside the shell script', async () => {
     responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
     const sb = await provider().sandbox.create()
