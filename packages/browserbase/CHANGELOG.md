@@ -1,5 +1,11 @@
 # @computesdk/browserbase
 
+## 0.3.45
+
+### Patch Changes
+
+- bb40f40: Add a `size` session option (`'regular' | 'large' | 'xlarge'`) that maps to Browserbase's `browserSettings.size`. Before this, sessions always ran at Browserbase's default `regular` size.
+
 ## 0.3.44
 
 ### Patch Changes
