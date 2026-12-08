@@ -1,5 +1,20 @@
 # @computesdk/workbench
 
+## 33.0.66
+
+### Patch Changes
+
+- Updated dependencies [99f454e]
+- Updated dependencies [916181e]
+- Updated dependencies [1409fac]
+- Updated dependencies [d6a8a47]
+  - @computesdk/e2b@1.7.89
+  - @computesdk/k8s@0.2.39
+  - @computesdk/lelantos@0.2.38
+  - @computesdk/boat@1.0.19
+  - @computesdk/daytona@1.7.74
+  - @computesdk/upstash@0.3.48
+
 ## 33.0.65
 
 ### Patch Changes

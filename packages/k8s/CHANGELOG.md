@@ -1,5 +1,11 @@
 # @computesdk/k8s
 
+## 0.2.39
+
+### Patch Changes
+
+- 916181e: Honour `create({ image })`. A create-time image now overrides the provider's `image` and the runtime default, so one provider can boot sandboxes from different images instead of being fixed at configuration time.
+
 ## 0.2.38
 
 ### Patch Changes
