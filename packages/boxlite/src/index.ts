@@ -304,7 +304,10 @@ async function runShellCommand(sandbox: BoxLiteSandbox, command: string, options
   const start = Date.now();
   const timeoutMs = options?.timeout ?? sandbox.timeoutMs;
   const body: Record<string, unknown> = {
-    command,
+    // BoxLite takes a program plus argv, while ComputeSDK's runCommand passes a
+    // shell command line — run it under `sh -c` (busybox-safe on alpine images).
+    command: 'sh',
+    args: ['-c', command],
     sync: true,
     timeout_seconds: timeoutSeconds(timeoutMs),
     max_output_bytes: MAX_OUTPUT_BYTES,
