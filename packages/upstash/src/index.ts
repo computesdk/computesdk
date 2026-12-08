@@ -133,11 +133,11 @@ async function readFileNative(sandbox: UpstashSandboxInstance, path: string): Pr
 /**
  * Upstash Box `size` per standard size class, with the tier's listed shape
  * (https://upstash.com/pricing/box): small 2 vCPU / 4 GB / 10 GB disk,
- * medium 4 / 8 / 30, large 8 / 16 / 30.
+ * medium 4 / 8 / 20, large 8 / 16 / 30.
  */
 export const UPSTASH_BOX_SIZES: Readonly<Partial<Record<InstanceSizeClass, { size: BoxSize; resolved: InstanceSizeResources }>>> = {
   md: { size: 'small', resolved: { vcpus: 2, memoryMiB: 4096, diskMiB: 10240 } },
-  lg: { size: 'medium', resolved: { vcpus: 4, memoryMiB: 8192, diskMiB: 30720 } },
+  lg: { size: 'medium', resolved: { vcpus: 4, memoryMiB: 8192, diskMiB: 20480 } },
   xl: { size: 'large', resolved: { vcpus: 8, memoryMiB: 16384, diskMiB: 30720 } },
 };
 

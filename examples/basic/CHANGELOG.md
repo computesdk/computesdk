@@ -1,5 +1,30 @@
 # @computesdk/example-basic
 
+## 0.4.155
+
+### Patch Changes
+
+- Updated dependencies [99f454e]
+- Updated dependencies [d6a8a47]
+  - @computesdk/e2b@1.7.89
+  - @computesdk/daytona@1.7.74
+
+## 0.4.154
+
+### Patch Changes
+
+- Updated dependencies [2df943e]
+  - @computesdk/daytona@1.7.73
+
+## 0.4.153
+
+### Patch Changes
+
+- Updated dependencies [5cd5435]
+- Updated dependencies [5cd5435]
+  - @computesdk/e2b@1.7.88
+  - @computesdk/modal@1.9.47
+
 ## 0.4.152
 
 ### Patch Changes

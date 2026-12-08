@@ -32,6 +32,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Beam** | `BEAM_TOKEN`, `BEAM_WORKSPACE_ID` | Serverless cloud sandboxes |
 | **Blaxel** | `BL_API_KEY`, `BL_WORKSPACE` | Agent sandboxes with custom images |
 | **Boat** | `BOAT_API_KEY` | Ubuntu cloud sandboxes with command streaming, named snapshots, file transfers, and protected preview URLs |
+| **BoxLite** | `BOXLITE_API_KEY` | Hardware-isolated microVMs (any OCI image, 0.125–16 vCPU / ≥128 MiB) with synchronous exec and lazy boot |
 | **Brezel** | `BREZEL_API_KEY`, `BREZEL_API_URL`, `BREZEL_PROJECT_ID`, `BREZEL_ENVIRONMENT_REVISION` | Self-hosted Firecracker sandboxes |
 | **Briq** | `BRIQ_API_KEY` | Sandboxes on microVMs with streaming commands, files, previews and interactive processes |
 | **Cloud Run** | `CLOUD_RUN_SANDBOX_URL`, `CLOUD_RUN_SANDBOX_SECRET` | Google Cloud Run sandboxes |
@@ -270,6 +271,7 @@ npm install @computesdk/aws              # AWS providers (@computesdk/aws/ec2, @
 npm install @computesdk/beam             # Beam provider
 npm install @computesdk/blaxel           # Blaxel provider
 npm install @computesdk/boat             # Boat Ubuntu cloud sandboxes
+npm install @computesdk/boxlite          # BoxLite provider
 npm install @computesdk/brezel           # Brezel provider
 npm install @computesdk/briq            # Briq provider
 npm install @computesdk/buddy            # Buddy provider
@@ -338,6 +340,7 @@ See individual provider READMEs for details:
 - **[@computesdk/beam](./packages/beam)** - Serverless cloud sandboxes
 - **[@computesdk/blaxel](./packages/blaxel)** - Agent sandboxes with custom images
 - **[@computesdk/boat](./packages/boat)** - Boat Ubuntu cloud sandboxes with reconnecting command streams, named snapshots/templates, signed file transfers, and HTTPS previews
+- **[@computesdk/boxlite](./packages/boxlite)** - BoxLite hardware-isolated microVMs over the BoxLite REST API, with synchronous exec and lazy VM boot
 - **[@computesdk/brezel](./packages/brezel)** - Self-hosted Firecracker sandboxes with immutable environments
 - **[@computesdk/briq](./packages/briq)** - Sandboxes on microVMs with streaming commands, files, previews and interactive processes
 - **[@computesdk/buddy](./packages/buddy)** - Persistent Ubuntu sandboxes for agents, booting in milliseconds, with preview URLs and snapshots

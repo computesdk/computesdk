@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { e2b, E2B_SIZE_TEMPLATES } from '../index';
+import { e2b, E2B_DEFAULT_DISK_MIB, E2B_SIZE_TEMPLATES } from '../index';
 
 const { create } = vi.hoisted(() => ({ create: vi.fn(async (..._args: unknown[]) => ({ sandboxId: 'sbx-1' })) }));
 vi.mock('e2b', async (importOriginal) => {
@@ -23,6 +23,27 @@ describe('E2B standard size mapping (mock-only)', () => {
     const result = await e2b({ apiKey: 'e2b_test' }).instances.create({ sizeClass });
     expect(create).toHaveBeenCalledWith(E2B_SIZE_TEMPLATES[sizeClass], expect.not.objectContaining({ sizeClass }));
     expect(result.sizing).toMatchObject({ requested: { sizeClass, vcpus, memoryMiB }, resolved: { vcpus, memoryMiB }, provenance: 'adapter-declared' });
+  });
+
+  it('declares the Hobby disk floor on every size by default', () => {
+    const sizes = e2b({ apiKey: 'e2b_test' }).sizes;
+    for (const [sizeClass] of profiles) {
+      const resolution = sizes.resolve(sizeClass);
+      expect(resolution.status === 'supported' && resolution.resolved.diskMiB).toBe(E2B_DEFAULT_DISK_MIB);
+    }
+    expect(E2B_DEFAULT_DISK_MIB).toBe(10240);
+  });
+
+  it("declares the team's plan disk from config on every size", () => {
+    const sizes = e2b({ apiKey: 'e2b_test', diskMiB: 20480 }).sizes;
+    for (const [sizeClass] of profiles) {
+      const resolution = sizes.resolve(sizeClass);
+      expect(resolution.status === 'supported' && resolution.resolved.diskMiB).toBe(20480);
+    }
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])('rejects an invalid diskMiB (%s)', (diskMiB) => {
+    expect(() => e2b({ apiKey: 'e2b_test', diskMiB }).sizes.resolve('md')).toThrow(/diskMiB/);
   });
 
   it('honors per-team template names from config', async () => {

@@ -1,5 +1,43 @@
 # @computesdk/workbench
 
+## 33.0.66
+
+### Patch Changes
+
+- Updated dependencies [99f454e]
+- Updated dependencies [916181e]
+- Updated dependencies [1409fac]
+- Updated dependencies [d6a8a47]
+  - @computesdk/e2b@1.7.89
+  - @computesdk/k8s@0.2.39
+  - @computesdk/lelantos@0.2.38
+  - @computesdk/boat@1.0.19
+  - @computesdk/daytona@1.7.74
+  - @computesdk/upstash@0.3.48
+
+## 33.0.65
+
+### Patch Changes
+
+- Updated dependencies [d51ab5d]
+  - @computesdk/upstash@0.3.47
+
+## 33.0.64
+
+### Patch Changes
+
+- Updated dependencies [2df943e]
+  - @computesdk/daytona@1.7.73
+
+## 33.0.63
+
+### Patch Changes
+
+- Updated dependencies [5cd5435]
+- Updated dependencies [5cd5435]
+  - @computesdk/e2b@1.7.88
+  - @computesdk/modal@1.9.47
+
 ## 33.0.62
 
 ### Patch Changes

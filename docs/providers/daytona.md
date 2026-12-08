@@ -97,9 +97,11 @@ const sandbox = await compute.instances.create({ sizeClass: 'md' })
 | `sm` | 1 vCPU / 2 GiB / 10 GiB |
 | `md` | 2 vCPU / 4 GiB / 20 GiB |
 | `lg` | 4 vCPU / 8 GiB / 40 GiB |
+| `xl` | 8 vCPU / 16 GiB / 80 GiB |
+| `2xl` | 16 vCPU / 32 GiB / 160 GiB |
+| `3xl` | 32 vCPU / 64 GiB / Daytona default disk |
 
-`xl`, `2xl` and `3xl` are unsupported: Daytona limits a sandbox to 4 vCPU /
-8 GiB RAM. Without an `image`, a sized create boots `node:22`; set `sizeImage`
+Without an `image`, a sized create boots `node:22`; set `sizeImage`
 in the provider config to change it. `sizeClass` cannot be combined with
 `templateId`, `snapshotId` or `snapshot` (a snapshot fixes the resources), or
 with native `cpu`, `memory`, `resources`, `disk` or `gpu`.

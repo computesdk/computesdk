@@ -38,6 +38,8 @@ const DAYTONA_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>
   sm: 10,
   md: 20,
   lg: 40,
+  xl: 80,
+  '2xl': 160,
 });
 
 /** Pause/resume can outlast the SDK's default wait. */

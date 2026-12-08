@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/groundbox",
-  "version": "1.1.9",
+  "version": "1.1.10",
   "description": "Groundbox provider for ComputeSDK - Firecracker VM sandboxes with streaming commands, files, preview URLs, pause and resume, snapshots, templates and volumes",
   "author": "Groundbox",
   "license": "MIT",
@@ -43,7 +43,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@groundbox/sdk": "^0.6.0",
+    "@groundbox/sdk": "^0.6.6",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

@@ -100,6 +100,20 @@ function imageForRuntime(runtime: Runtime, configured?: string): string {
   return runtime === 'python' ? 'python:3.11-slim' : 'node:20-alpine';
 }
 
+/**
+ * The image a create boots. A create-time `image` overrides the provider's
+ * configured `image`, which in turn overrides the runtime default — the same
+ * precedence other providers give the shared `CreateInstanceOptions.image`.
+ */
+export function imageForCreate(
+  runtime: Runtime,
+  options?: Pick<CreateInstanceOptions, 'image'>,
+  configured?: string,
+): string {
+  const requested = typeof options?.image === 'string' ? options.image.trim() : '';
+  return requested || imageForRuntime(runtime, configured);
+}
+
 function serviceNameForPod(podName: string): string {
   return `${podName}-svc`;
 }
@@ -241,7 +255,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
         const core = kc.makeApiClient(CoreV1Api);
 
         const podName = `${podNamePrefix}-${Math.random().toString(36).slice(2, 10)}`;
-        const image = imageForRuntime(runtime, config.image);
+        const image = imageForCreate(runtime, options, config.image);
 
         const labels: Record<string, string> = {
           [LABEL_MANAGED]: 'true',

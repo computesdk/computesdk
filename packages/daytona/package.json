@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/daytona",
-  "version": "1.7.72",
+  "version": "1.7.74",
   "description": "Daytona sandbox adapter for ComputeSDK. Run commands and work with files in cloud sandboxes.",
   "author": "Garrison",
   "license": "MIT",
@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@daytona/sdk": "^2.8.0",
+    "@daytona/sdk": "^2.9.0",
     "computesdk": "workspace:*"
   },
   "keywords": [

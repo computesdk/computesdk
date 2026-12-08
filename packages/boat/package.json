@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/boat",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Boat sandbox adapter for ComputeSDK. Run commands in Ubuntu sandboxes with snapshots, file transfers, and preview URLs.",
   "author": "Dao Hoang Son",
   "license": "MIT",
@@ -32,7 +32,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "@boatdev/sdk": "^1.15.1"
+    "@boatdev/sdk": "^1.16.0"
   },
   "keywords": [
     "computesdk",

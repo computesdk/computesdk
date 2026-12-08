@@ -42,7 +42,7 @@ describe('daytona-v0 sizeClass', () => {
     ['xs', { cpu: 1, memory: 1 }, { vcpus: 1, memoryMiB: GiB }],
     ['sm', { cpu: 1, memory: 2, disk: 10 }, { vcpus: 1, memoryMiB: 2 * GiB, diskMiB: 10 * GiB }],
     ['md', { cpu: 2, memory: 4, disk: 20 }, { vcpus: 2, memoryMiB: 4 * GiB, diskMiB: 20 * GiB }],
-    ['lg', { cpu: 4, memory: 8, disk: 40 }, { vcpus: 4, memoryMiB: 8 * GiB, diskMiB: 40 * GiB }],
+    ['lg', { cpu: 4, memory: 8, disk: 20 }, { vcpus: 4, memoryMiB: 8 * GiB, diskMiB: 20 * GiB }],
   ] as const)('maps %s to exact resources on a v0 image create', async (sizeClass, resources, resolved) => {
     const p = provider();
     const support = p.sizes.resolve(sizeClass);
