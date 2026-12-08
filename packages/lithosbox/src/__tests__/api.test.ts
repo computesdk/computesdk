@@ -152,7 +152,7 @@ describe('filesystem', () => {
     responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', stderr: '', exit_code: 1 } }
     const sb = await provider().sandbox.create()
     await expect(sb.filesystem.readdir('/etc/hosts')).rejects.toThrow(/Cannot read directory/)
-    expect(calls[1].body.args[2]).toBe('test -d "/etc/hosts" && ls -la "/etc/hosts/"')
+    expect(calls[1].body.args[2]).toBe('test -d "/etc/hosts" && ls -la -- "/etc/hosts/"')
   })
 })
 
