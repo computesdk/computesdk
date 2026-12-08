@@ -39,7 +39,17 @@ export interface E2BConfig {
   timeout?: number;
   /** Team template to boot per standard `sizeClass`; defaults to {@link E2B_SIZE_TEMPLATES}. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+  /**
+   * Disk (MiB) every sandbox on this team gets, reported for every size. E2B sets
+   * disk by plan, not by template CPU/RAM: 10 GiB free on Hobby, 20 GiB on Pro
+   * and Enterprise (https://docs.e2b.dev/template/quickstart). Defaults to
+   * {@link E2B_DEFAULT_DISK_MIB}, the Hobby amount every team gets at least.
+   */
+  diskMiB?: number;
 }
+
+/** The disk every E2B team gets at least (Hobby's 10 GiB), declared when `diskMiB` isn't set. */
+export const E2B_DEFAULT_DISK_MIB = 10240;
 
 /**
  * E2B fixes CPU and memory when a template is built, so each standard size
@@ -73,6 +83,8 @@ export interface E2BTemplateInfo {
   buildStatus?: string;
   cpuCount?: number;
   memoryMB?: number;
+  /** The template's block device size. Larger than the usable filesystem, so not a disk guarantee. */
+  diskSizeMB?: number;
   provider: 'e2b';
   [key: string]: unknown;
 }
@@ -125,7 +137,15 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
     if (!templateId) {
       return { status: 'unknown', reason: 'No E2B size template is set up for this standard shape.' };
     }
-    return { status: 'supported', nativeOptions: { templateId } };
+    const diskMiB = config.diskMiB ?? E2B_DEFAULT_DISK_MIB;
+    if (!Number.isSafeInteger(diskMiB) || diskMiB <= 0) {
+      throw new InstanceSizeError('invalid', `E2B diskMiB must be a positive whole number of MiB (got ${String(config.diskMiB)})`);
+    }
+    return {
+      status: 'supported',
+      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB },
+      nativeOptions: { templateId },
+    };
   },
   methods: {
     instances: {
