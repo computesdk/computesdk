@@ -32,6 +32,7 @@ writeFileSync(
         module: 'NodeNext',
         moduleResolution: 'NodeNext',
         types: ['node'],
+        resolveJsonModule: true,
         skipLibCheck: true,
         esModuleInterop: true,
         declaration: false,

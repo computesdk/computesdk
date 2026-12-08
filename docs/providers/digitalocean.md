@@ -80,8 +80,22 @@ interface DigitalOceanConfig {
   size?: string;
   /** When false, egress is limited to the platform file-transfer host */
   allowInternetAccess?: boolean;
+  /** Guest ports for preview URLs (at most 5); overridable per create via ingressPorts / ports */
+  ingressPorts?: number[];
 }
 ```
+
+### Preview URLs
+
+```typescript
+const sandbox = await compute.instances.create({ ports: [3000] });
+const url = await sandbox.getUrl({ port: 3000 });
+await fetch(url, {
+  headers: { Authorization: `Bearer ${process.env.DIGITALOCEAN_ACCESS_TOKEN}` },
+});
+```
+
+Ports are fixed at create. Omit `ports` / `ingressPorts` for DO defaults (`8642, 8080, 9090, 8000, 9000`). The guest process must listen on `0.0.0.0`.
 
 ### Standard sizes
 
@@ -127,5 +141,5 @@ await sandbox.resume();
 ## Limitations
 
 - Filesystem operations are `/workspace`-rooted. Paths outside `/workspace` are rejected.
-- `getUrl` is not supported — DigitalOcean Sandboxes do not expose public port URLs in this adapter.
+- Preview URLs from `getUrl` are HTTPS and require `Authorization: Bearer <token>` (not anonymous). Pausing suspends the URL.
 - Sandboxes bill until destroyed, including while paused.

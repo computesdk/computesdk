@@ -7,7 +7,9 @@ runProviderTestSuite({
   name: 'digitalocean',
   provider,
   supportsFilesystem: true,
-  supportsGetUrl: false,
+  supportsGetUrl: true,
+  // Not in DO defaults (8642/8080/9090/8000/9000) — mapped to Sandbox.create ingressPorts.
+  ports: [3000],
   // Declared when snapshot.capabilities / sandbox.pause are present (live-gated).
   supportsSnapshots: !!provider.snapshot?.capabilities,
   supportsPauseResume: !!provider.sandbox.pause,

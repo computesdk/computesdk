@@ -5,6 +5,7 @@
  * for keep-alive across create → first command, native files API only (no shell
  * FS fallback), honest create that waits until RUNNING. Snapshot create is
  * eventual (CREATING → waitUntilReady); restore is a new sandbox via snapshotId.
+ * Preview URLs: create-time ingressPorts + getUrl → sandbox.expose(port).url.
  */
 
 import { Writable } from 'node:stream';
@@ -41,6 +42,12 @@ export interface DigitalOceanConfig {
   size?: string;
   /** When false, egress is limited to the platform file-transfer host (default: true) */
   allowInternetAccess?: boolean;
+  /**
+   * Guest ports published as HTTPS preview URLs for `getUrl` / `sandbox.expose`.
+   * At most 5; fixed for the life of the sandbox. Omit for DO defaults
+   * (8642, 8080, 9090, 8000, 9000). Overridable per create via `ingressPorts` / `ports`.
+   */
+  ingressPorts?: number[];
 }
 
 /** DO template builds need an OCI image ref; `name` is required by ComputeSDK. */
@@ -87,6 +94,32 @@ interface ResolvedDigitalOceanConfig {
   template: string;
   size: string;
   allowInternetAccess: boolean;
+  ingressPorts?: number[];
+}
+
+type DoCreateNative = CreateInstanceOptions & {
+  size?: string;
+  /** DO-native name; preferred over `ports`. */
+  ingressPorts?: number[];
+  /** ComputeSDK / conformance alias — mapped to `ingressPorts`. */
+  ports?: Array<number | { port: number }>;
+};
+
+/** Normalize create `ports` / `ingressPorts` / config defaults into DO's ingressPorts list. */
+function resolveIngressPorts(
+  native: DoCreateNative,
+  configPorts: number[] | undefined,
+): number[] | undefined {
+  const fromCreate = native.ingressPorts ?? native.ports;
+  const raw = fromCreate ?? configPorts;
+  if (!raw?.length) return undefined;
+  return raw.map((entry, i) => {
+    const port = typeof entry === 'number' ? entry : entry?.port;
+    if (!Number.isInteger(port)) {
+      throw new Error(`DigitalOcean create: ingressPorts[${i}] must be an integer port`);
+    }
+    return port;
+  });
 }
 
 /** Mars size slug + resolved shape for each supported standard sizeClass. */
@@ -123,6 +156,7 @@ function resolveConfig(config: DigitalOceanConfig): ResolvedDigitalOceanConfig {
     template: config.template?.trim() || DEFAULT_TEMPLATE,
     size: config.size?.trim() || DEFAULT_SIZE,
     allowInternetAccess: config.allowInternetAccess !== false,
+    ingressPorts: config.ingressPorts?.length ? [...config.ingressPorts] : undefined,
   };
 }
 
@@ -255,7 +289,7 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
       create: async (config, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const client = getClient(resolved);
-        const native = (options ?? {}) as CreateInstanceOptions & { size?: string };
+        const native = (options ?? {}) as DoCreateNative;
 
         // API still requires a template name when restoring; content comes from the snapshot.
         // envVars must be empty on restore (snapshot keeps its environment).
@@ -263,12 +297,16 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
           ? resolved.template
           : await resolveTemplateName(client, native.templateId, resolved.template);
 
+        const ingressPorts = resolveIngressPorts(native, resolved.ingressPorts);
+
         const sandbox = await client.Sandbox.create({
           template,
           size: native.size || resolved.size,
           allowInternetAccess: resolved.allowInternetAccess,
           envVars: native.snapshotId ? undefined : native.envs,
           restoreFromSnapshotId: native.snapshotId,
+          // Fixed at create; required for getUrl/expose on non-default ports.
+          ...(ingressPorts ? { ingressPorts } : {}),
         });
 
         return { instance: sandbox, instanceId: sandbox.sandboxId };
@@ -326,8 +364,24 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         };
       },
 
-      getUrl: async () => {
-        throw new Error('DigitalOcean Sandboxes do not expose public port URLs.');
+      getUrl: async (sandbox, options: { port: number; protocol?: string }) => {
+        if (options.protocol && options.protocol !== 'https') {
+          throw new Error(
+            `DigitalOcean preview URLs are HTTPS only (got ${JSON.stringify(options.protocol)}). ` +
+              'Requests must also send Authorization: Bearer <DIGITALOCEAN_ACCESS_TOKEN>.',
+          );
+        }
+        try {
+          // Waits until INGRESS_URL_STATE_READY by default. Port must be in
+          // create-time ingressPorts (or DO defaults when omitted).
+          const preview = await sandbox.expose(options.port);
+          return preview.url;
+        } catch (error) {
+          throw new Error(
+            `Failed to get DigitalOcean preview URL for port ${options.port}: ` +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        }
       },
 
       // Pause keeps the microVM; resume restores it. Memory/process survival matches DO pause.

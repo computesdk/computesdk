@@ -52,6 +52,8 @@ interface DigitalOceanConfig {
   size?: string;
   /** When false, egress is limited to the platform file-transfer host */
   allowInternetAccess?: boolean;
+  /** Guest ports for preview URLs (at most 5); overridable per create via ingressPorts / ports */
+  ingressPorts?: number[];
 }
 ```
 
@@ -60,11 +62,26 @@ interface DigitalOceanConfig {
 - Command execution via `sandbox.exec` (shell string or argv)
 - Native filesystem under `/workspace` (`files.upload` / `download` / `list` / …)
 - Streaming command output (`onStdout` / `onStderr`)
+- Preview URLs via `getUrl({ port })` → `sandbox.expose(port)` (HTTPS)
 - Snapshots: `compute.snapshot.create` / `waitUntilReady` / restore via `create({ snapshotId })`
 - Templates: build a custom template from an OCI image (`sourceOciRef`), then `create({ templateId })`
 - Pause / resume with memory kept
 - Standard `sizeClass` mapping to DigitalOcean mars size slugs
 - List / get / destroy sandboxes
+
+### Preview URLs
+
+Ports are fixed at create time. Pass `ingressPorts` (or ComputeSDK `ports`) when you need a non-default port; otherwise DO publishes `8642, 8080, 9090, 8000, 9000`.
+
+```typescript
+const sandbox = await compute.instances.create({ ports: [3000] });
+// Service must listen on 0.0.0.0:<port>
+const url = await sandbox.getUrl({ port: 3000 });
+// Authenticated preview — not anonymous:
+await fetch(url, {
+  headers: { Authorization: `Bearer ${process.env.DIGITALOCEAN_ACCESS_TOKEN}` },
+});
+```
 
 ### Snapshots
 
@@ -97,7 +114,7 @@ const sandbox = await compute.instances.create({ templateId: template.id });
 
 ## Limitations
 
-- **No public port URLs** — `getUrl` throws; DigitalOcean Sandboxes do not expose ingress URLs in this adapter.
+- **Preview URLs need a Bearer token** — `getUrl` returns HTTPS only; callers must send `Authorization: Bearer <token>`. Pausing the sandbox suspends the URL.
 - **Filesystem is `/workspace`-rooted** — paths outside `/workspace` are rejected by this provider (no shell FS fallback on the scored path).
 - **Snapshots are disk/rootfs** (`memory: false`); create is eventual — always `waitUntilReady` before restore.
 - Sandboxes bill until destroyed, including while paused.
