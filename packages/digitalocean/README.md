@@ -77,9 +77,11 @@ Ports are fixed at create time. Pass `ingressPorts` (or ComputeSDK `ports`) when
 const sandbox = await compute.instances.create({ ports: [3000] });
 // Service must listen on 0.0.0.0:<port>
 const url = await sandbox.getUrl({ port: 3000 });
-// Authenticated preview — not anonymous:
+// Authenticated preview — not anonymous. Prefer a narrowly scoped token for
+// these fetches (not your sandbox-management token) in case Authorization is
+// visible to untrusted code listening in the guest.
 await fetch(url, {
-  headers: { Authorization: `Bearer ${process.env.DIGITALOCEAN_ACCESS_TOKEN}` },
+  headers: { Authorization: `Bearer ${process.env.DIGITALOCEAN_PREVIEW_TOKEN}` },
 });
 ```
 
@@ -114,7 +116,7 @@ const sandbox = await compute.instances.create({ templateId: template.id });
 
 ## Limitations
 
-- **Preview URLs need a Bearer token** — `getUrl` returns HTTPS only; callers must send `Authorization: Bearer <token>`. Pausing the sandbox suspends the URL.
+- **Preview URLs need a Bearer token** — `getUrl` returns HTTPS only; callers must send `Authorization: Bearer <token>`. Prefer a scoped preview token, not the account-wide sandbox-management token. Pausing the sandbox suspends the URL.
 - **Filesystem is `/workspace`-rooted** — paths outside `/workspace` are rejected by this provider (no shell FS fallback on the scored path).
 - **Snapshots are disk/rootfs** (`memory: false`); create is eventual — always `waitUntilReady` before restore.
 - Sandboxes bill until destroyed, including while paused.

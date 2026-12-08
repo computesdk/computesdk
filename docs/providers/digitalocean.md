@@ -90,12 +90,14 @@ interface DigitalOceanConfig {
 ```typescript
 const sandbox = await compute.instances.create({ ports: [3000] });
 const url = await sandbox.getUrl({ port: 3000 });
+// Prefer a narrowly scoped token for preview fetches — not the same token used
+// to create/manage sandboxes — in case Authorization is visible to guest code.
 await fetch(url, {
-  headers: { Authorization: `Bearer ${process.env.DIGITALOCEAN_ACCESS_TOKEN}` },
+  headers: { Authorization: `Bearer ${process.env.DIGITALOCEAN_PREVIEW_TOKEN}` },
 });
 ```
 
-Ports are fixed at create. Omit `ports` / `ingressPorts` for DO defaults (`8642, 8080, 9090, 8000, 9000`). The guest process must listen on `0.0.0.0`.
+Ports are fixed at create. Omit `ports` / `ingressPorts` for DO defaults (`8642, 8080, 9090, 8000, 9000`). The guest process must listen on `0.0.0.0`. Preview URLs are HTTPS and require a Bearer token (not anonymous).
 
 ### Standard sizes
 
@@ -141,5 +143,5 @@ await sandbox.resume();
 ## Limitations
 
 - Filesystem operations are `/workspace`-rooted. Paths outside `/workspace` are rejected.
-- Preview URLs from `getUrl` are HTTPS and require `Authorization: Bearer <token>` (not anonymous). Pausing suspends the URL.
+- Preview URLs from `getUrl` are HTTPS and require `Authorization: Bearer <token>` (not anonymous). Prefer a scoped preview token, not the sandbox-management token. Pausing suspends the URL.
 - Sandboxes bill until destroyed, including while paused.

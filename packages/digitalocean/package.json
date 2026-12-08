@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@digitalocean/dots": "github:digitalocean/dots#feat/sandbox-sdk",
+    "@digitalocean/dots": "github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

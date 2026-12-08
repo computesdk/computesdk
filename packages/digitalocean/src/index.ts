@@ -8,6 +8,7 @@
  * source size slug. Preview URLs: create-time ingressPorts + getUrl → expose().
  */
 
+import { posix } from 'node:path';
 import { Writable } from 'node:stream';
 import {
   Sandbox,
@@ -177,10 +178,17 @@ const READY_POLL_MS = 200;
 const PREVIEW_POLL_MS = 200;
 const SNAPSHOT_READY_POLL_MS = 500;
 
-async function ensureRunning(sandbox: DoSandbox): Promise<DoSandbox> {
-  if (sandbox.state === 'SANDBOX_STATE_RUNNING') return sandbox;
-  if (sandbox.state === 'SANDBOX_STATE_CREATING') {
-    await sandbox.waitUntilRunning({ pollIntervalMs: READY_POLL_MS });
+/** Poll until RUNNING. Covers create (CREATING) and resume (may still report PAUSED). */
+async function ensureRunning(sandbox: DoSandbox, timeoutMs = 120_000): Promise<DoSandbox> {
+  const deadline = Date.now() + timeoutMs;
+  while (sandbox.state !== 'SANDBOX_STATE_RUNNING') {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `DigitalOcean sandbox ${sandbox.sandboxId} not running in time (state ${sandbox.state})`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, READY_POLL_MS));
+    await sandbox.getInfo();
   }
   return sandbox;
 }
@@ -237,14 +245,9 @@ function requireWorkspacePath(path: string, op: string): string {
     throw new Error(`DigitalOcean filesystem.${op}: path is required`);
   }
   const p = path.trim();
-  // Relative paths → /workspace/<rel>. Absolute paths must be /workspace or under it.
-  const absolute =
-    p === '/workspace' || p.startsWith('/workspace/')
-      ? p
-      : !p.startsWith('/')
-        ? `/workspace/${p.replace(/^\/+/, '')}`
-        : null;
-  if (!absolute) {
+  // Relative → /workspace/<rel>. Normalize so `..` cannot escape /workspace.
+  const absolute = p.startsWith('/') ? posix.normalize(p) : posix.join('/workspace', p);
+  if (absolute !== '/workspace' && !absolute.startsWith('/workspace/')) {
     throw new Error(
       `DigitalOcean filesystem.${op}: path must be under /workspace (got ${JSON.stringify(path)}). ` +
         'This provider uses the native files API only — no shell FS fallback.',
@@ -445,9 +448,12 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
           const preview = await sandbox.expose(options.port, { pollIntervalMs: PREVIEW_POLL_MS });
           return protocol === 'wss' ? preview.url.replace(/^https:/, 'wss:') : preview.url;
         } catch (error) {
-          throw new Error(
-            `Failed to get DigitalOcean preview URL for port ${options.port}: ` +
-              (error instanceof Error ? error.message : String(error)),
+          throw Object.assign(
+            new Error(
+              `Failed to get DigitalOcean preview URL for port ${options.port}: ` +
+                (error instanceof Error ? error.message : String(error)),
+            ),
+            { cause: error },
           );
         }
       },
@@ -519,16 +525,16 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         const resolved = resolveConfig(config);
         const client = getClient(resolved);
         try {
-          let sourceSizeSlug: string | undefined;
-          try {
-            const source = await client.Sandbox.get(instanceId);
-            sourceSizeSlug = source.info.sizeSlug?.trim() || undefined;
-          } catch {
-            // Best-effort: restore can still try to re-fetch the source later.
-          }
-          const snapshot = await client.Snapshot.create(instanceId, {
-            name: sanitizeSnapshotName(options?.name),
-          });
+          // Source size lookup is independent of snapshot create — overlap the RTTs.
+          const [sourceSizeSlug, snapshot] = await Promise.all([
+            client.Sandbox.get(instanceId)
+              .then((source) => source.info.sizeSlug?.trim() || undefined)
+              // Best-effort: restore can still re-fetch the source later.
+              .catch(() => undefined),
+            client.Snapshot.create(instanceId, {
+              name: sanitizeSnapshotName(options?.name),
+            }),
+          ]);
           if (sourceSizeSlug) snapshotSourceSizes.set(snapshot.snapshotId, sourceSizeSlug);
           return {
             id: snapshot.snapshotId,
@@ -543,8 +549,11 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
             },
           };
         } catch (error) {
-          throw new Error(
-            `Failed to create DigitalOcean snapshot: ${error instanceof Error ? error.message : String(error)}`,
+          throw Object.assign(
+            new Error(
+              `Failed to create DigitalOcean snapshot: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+            { cause: error },
           );
         }
       },
