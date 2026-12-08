@@ -26,6 +26,17 @@ export interface BrowserbaseConfig {
   projectId?: string;
 }
 
+/** Browserbase browser size. Larger sizes get more CPU and memory. Defaults to `regular`. */
+export type BrowserbaseBrowserSize = 'regular' | 'large' | 'xlarge';
+
+/**
+ * Session options accepted by the Browserbase provider: the standard options
+ * plus Browserbase-only settings.
+ */
+export interface BrowserbaseSessionOptions extends CreateBrowserSessionOptions {
+  size?: BrowserbaseBrowserSize;
+}
+
 /**
  * The native Browserbase session object returned by their SDK
  */
@@ -59,7 +70,7 @@ function createClient(config: BrowserbaseConfig): Browserbase {
 /**
  * Map ComputeSDK session options to Browserbase create session params
  */
-function mapSessionOptions(config: BrowserbaseConfig, options?: CreateBrowserSessionOptions) {
+function mapSessionOptions(config: BrowserbaseConfig, options?: BrowserbaseSessionOptions) {
   const { projectId } = resolveConfig(config);
 
   if (!options) {
@@ -103,6 +114,7 @@ function mapSessionOptions(config: BrowserbaseConfig, options?: CreateBrowserSes
   if (options.stealth !== undefined) browserSettings.advancedStealth = options.stealth;
   if (options.recording !== undefined) browserSettings.recordSession = options.recording;
   if (options.logging !== undefined) browserSettings.logSession = options.logging;
+  if (options.size) browserSettings.size = options.size;
   if (options.profileId) {
     browserSettings.context = { id: options.profileId, persist: true };
   }
