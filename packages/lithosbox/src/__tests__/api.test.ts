@@ -135,6 +135,15 @@ describe('runCommand', () => {
   })
 })
 
+describe('filesystem', () => {
+  it('lists only a directory, so a regular file is not read as one', async () => {
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', stderr: '', exit_code: 1 } }
+    const sb = await provider().sandbox.create()
+    await expect(sb.filesystem.readdir('/etc/hosts')).rejects.toThrow(/Cannot read directory/)
+    expect(calls[1].body.args[2]).toBe('test -d "/etc/hosts" && ls -la "/etc/hosts/"')
+  })
+})
+
 describe('lifecycle', () => {
   it('treats a 404 on destroy as already gone', async () => {
     responder = (c) => c.method === 'DELETE' ? { status: 404, body: { error: 'not found' } } : { status: 201, body: vm() }

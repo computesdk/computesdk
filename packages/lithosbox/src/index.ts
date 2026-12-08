@@ -705,7 +705,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         },
 
         readdir: async (sandbox: LithosBoxSandbox, path: string): Promise<FileEntry[]> => {
-          const r = await runCommand(sandbox, `ls -la "${escapeShellArg(path)}"`)
+          const r = await runCommand(sandbox, `test -d "${escapeShellArg(path)}" && ls -la "${escapeShellArg(path)}/"`)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Cannot read directory: ${path}`)
           const entries: FileEntry[] = []
           for (const line of r.stdout.split('\n')) {
