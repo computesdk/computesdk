@@ -82,6 +82,6 @@ interface BoxLiteConfig {
 - **Lazy boot**: `create` returns once the box is admitted (`configured`); the VM initializes on the first `runCommand`. There is no separate start step unless you want one (`compute` calls are enough — the first command starts the box).
 - **Sizing**: standard `sizeClass` values `xs`–`2xl` map directly onto box resources; `3xl` (32 vCPU) is beyond BoxLite's 16-vCPU cap. Free-form sizing works too: `cpus` (0.125–16) and `memoryMiB` (≥ 128).
 - **Commands**: synchronous exec with bounded output capture (10 MiB per stream) and per-command timeouts up to 300 s; `background: true` detaches with `nohup`.
-- **Filesystem**: served through command execution (`base64` transport, busybox-safe listings); reads beyond the capture limit should be chunked.
+- **Filesystem**: served through command execution (`base64` transport, busybox-safe listings); a read whose base64-encoded output exceeds the capture limit (~7.5 MiB of raw file) throws — chunk large files instead.
 - **Images**: any OCI reference; the default `node:22-alpine` ships a shell and Node so probes like `node -v` work immediately.
 - **Routing**: multi-tenant deployments route under a per-credential prefix discovered automatically from `GET /v1/me`.

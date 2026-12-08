@@ -293,14 +293,34 @@ function shellPath(path: string): string {
   return `"${escapeShellArg(path.startsWith('-') ? `./${path}` : path)}"`;
 }
 
-async function mustSucceed(sandbox: BoxLiteSandbox, command: string, what: string): Promise<CommandResult> {
-  const result = await runShellCommand(sandbox, command);
+async function mustSucceed(
+  sandbox: BoxLiteSandbox,
+  command: string,
+  what: string,
+  opts?: { failOnTruncate?: boolean; failOnFallback?: boolean },
+): Promise<CommandResult> {
+  const result = await runShellCommand(sandbox, command, undefined, opts);
   if (result.exitCode !== 0) throw new Error(`Failed to ${what}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
   return result;
 }
 
-/** One synchronous shell command on the box. */
-async function runShellCommand(sandbox: BoxLiteSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+/** Low-level synchronous shell command: raw result with observability flags. */
+interface ShellResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  /** True when the server started an async execution instead (sync exec unsupported): exit code is real, output is not captured. */
+  viaFallback: boolean;
+}
+
+async function runShellCommandRaw(
+  sandbox: BoxLiteSandbox,
+  command: string,
+  options?: RunCommandOptions,
+): Promise<ShellResult> {
   const start = Date.now();
   const timeoutMs = options?.timeout ?? sandbox.timeoutMs;
   const body: Record<string, unknown> = {
@@ -318,29 +338,64 @@ async function runShellCommand(sandbox: BoxLiteSandbox, command: string, options
   const reply = await execRequest(sandbox, body);
 
   if (reply.status === 408) {
-    return { stdout: '', stderr: reply.message || `command timed out after ${timeoutMs} ms`, exitCode: 124, durationMs: Date.now() - start };
+    return { stdout: '', stderr: reply.message || `command timed out after ${timeoutMs} ms`, exitCode: 124, durationMs: Date.now() - start, stdoutTruncated: false, stderrTruncated: false, viaFallback: false };
   }
   if (!reply.sync) {
-    // Older server without sync exec: 201 + execution_id, then poll for the exit code.
+    // Server without sync exec: 201 + execution_id — the command still runs
+    // and the exit code is recoverable by polling, but output is not captured.
     if (reply.async?.execution_id) {
       const polled = await pollExecution(sandbox, reply.async.execution_id, timeoutMs);
       return {
         stdout: '',
-        stderr: polled.timedOut ? `command timed out after ${timeoutMs} ms` : 'executed via async fallback; output capture unsupported',
+        stderr: polled.timedOut ? `command timed out after ${timeoutMs} ms` : 'executed via async fallback; output capture unavailable',
         exitCode: polled.exitCode,
         durationMs: Date.now() - start,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        viaFallback: true,
       };
     }
-    return { stdout: '', stderr: reply.message || 'BoxLite exec returned no result', exitCode: 1, durationMs: Date.now() - start };
+    return { stdout: '', stderr: reply.message || 'BoxLite exec returned no result', exitCode: 1, durationMs: Date.now() - start, stdoutTruncated: false, stderrTruncated: false, viaFallback: false };
   }
 
   const sync = reply.sync;
-  if (sync.stdout_truncated || sync.stderr_truncated) {
+  return {
+    stdout: sync.stdout,
+    stderr: sync.stderr,
+    exitCode: sync.exit_code,
+    durationMs: Date.now() - start,
+    stdoutTruncated: sync.stdout_truncated,
+    stderrTruncated: sync.stderr_truncated,
+    viaFallback: false,
+  };
+}
+
+/** One synchronous shell command on the box. */
+async function runShellCommand(
+  sandbox: BoxLiteSandbox,
+  command: string,
+  options?: RunCommandOptions,
+  { failOnTruncate = false, failOnFallback = false }: { failOnTruncate?: boolean; failOnFallback?: boolean } = {},
+): Promise<CommandResult> {
+  const raw = await runShellCommandRaw(sandbox, command, options);
+  const truncated = raw.stdoutTruncated || raw.stderrTruncated;
+  if (truncated && failOnTruncate) {
+    // The capture limit applies to the base64-encoded stream, so a truncated
+    // decode is corrupt data — only the filesystem readers fail hard here.
     throw new Error(
-      `BoxLite command output exceeded the ${MAX_OUTPUT_BYTES} byte capture limit. Read the file in chunks instead.`,
+      `BoxLite captured only the first ${MAX_OUTPUT_BYTES} bytes of the encoded stream (base64 inflates data 4/3, so this covers ~7.5 MiB of raw file). Split the read into chunks.`,
     );
   }
-  return { stdout: sync.stdout, stderr: sync.stderr, exitCode: sync.exit_code, durationMs: Date.now() - start };
+  if (raw.viaFallback && failOnFallback) {
+    throw new Error('This BoxLite deployment does not honor sync exec, so command output is not captured and this read cannot be served.');
+  }
+  let stderr = raw.stderr;
+  if (truncated) {
+    // runCommand keeps the real exit code and reports the dropped tail in stderr.
+    const streams = [raw.stdoutTruncated && 'stdout', raw.stderrTruncated && 'stderr'].filter(Boolean).join(' and ');
+    stderr += `${stderr ? '\n' : ''}[boxlite] ${streams} truncated at the ${MAX_OUTPUT_BYTES} byte per-stream capture limit.`;
+  }
+  return { stdout: raw.stdout, stderr, exitCode: raw.exitCode, durationMs: raw.durationMs };
 }
 
 /**
@@ -410,7 +465,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       runCommand: async (sandbox: BoxLiteSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         let cmd = command;
         if (options?.background) {
-          cmd = `nohup sh -c ${escapeShellArg(command)} >/dev/null 2>&1 &`;
+          cmd = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`;
         }
         return runShellCommand(sandbox, cmd, options);
       },
@@ -460,7 +515,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       // commands through sync exec.
       filesystem: {
         readFile: async (sandbox: BoxLiteSandbox, path: string): Promise<string> => {
-          const result = await mustSucceed(sandbox, `base64 ${shellPath(path)}`, `read ${path}`);
+          const result = await mustSucceed(sandbox, `base64 ${shellPath(path)}`, `read ${path}`, { failOnTruncate: true, failOnFallback: true });
           return Buffer.from(result.stdout, 'base64').toString('utf8');
         },
 
@@ -487,7 +542,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
             `if [ -d "$f" ]; then t=d; else t=f; fi; ` +
             `printf '%s\\t%s\\t%s\\t%s\\n' "$t" "$(stat -c %s "$f" 2>/dev/null || echo 0)" "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$f"; ` +
             `done`;
-          const result = await runShellCommand(sandbox, cmd);
+          const result = await runShellCommand(sandbox, cmd, undefined, { failOnTruncate: true, failOnFallback: true });
           if (result.exitCode === 9) throw new Error(`Failed to list ${path}: not a directory or not found`);
           if (result.exitCode !== 0) throw new Error(`Failed to list ${path}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
           return result.stdout
