@@ -261,7 +261,13 @@ async function discoverOrganizationId(apiUrl: string, apiKey: string): Promise<s
   const data = await connectPost<{
     organizations?: Array<{ organization?: { id?: string } }>;
   }>(apiUrl, apiKey, 'codewire.v1.OrganizationService/ListOrganizations', {}, 30_000);
-  const orgId = data.organizations?.[0]?.organization?.id;
+  const orgs = data.organizations ?? [];
+  if (orgs.length > 1) {
+    throw new Error(
+      'This Codewire credential belongs to multiple organizations. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
+    );
+  }
+  const orgId = orgs[0]?.organization?.id;
   if (!orgId) {
     throw new Error(
       'Could not auto-discover a Codewire organization for this API key. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
@@ -1011,9 +1017,16 @@ export const codewire = defineProvider<
             throw err;
           }
           // Fallback for tiers/deployments that require a stopped source environment.
+          // Restart the source afterwards so the declared `destroysSource: false` /
+          // `source: 'kept'` contract holds for callers.
           await sandbox.stop();
           await waitForStopped(ctx, sandboxId, stopTimeoutMs);
-          snap = await sandbox.snapshot(rawName);
+          try {
+            snap = await sandbox.snapshot(rawName);
+          } finally {
+            await sandbox.start();
+            await sandbox.waitReady({ timeout: stopTimeoutMs, interval: 250 });
+          }
         }
 
         return {

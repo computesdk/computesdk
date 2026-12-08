@@ -332,8 +332,8 @@ describe('codewire startProcess over CommandHandle', () => {
     await proc.kill('SIGKILL');
     const result = await proc.wait({ timeout: 5000 });
     expect(handle.kill).toHaveBeenCalledTimes(1);
-    expect(result.signal).toBe('SIGKILL');
-    expect(result.exitCode).toBe(137);
+    expect(result.signal).toBe('SIGTERM');
+    expect(result.exitCode).toBe(143);
   });
 
   it('rejects wait() when timeout elapses before process exits', async () => {

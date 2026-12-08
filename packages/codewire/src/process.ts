@@ -284,7 +284,7 @@ export class CodewireProcessHandle implements ProcessHandle {
   private stdout = '';
   private stderr = '';
   private exit?: ProcessExit;
-  private sentSignal: string | null = null;
+  private killRequested = false;
   private stdinClosed = false;
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly startedAt = Date.now();
@@ -340,18 +340,17 @@ export class CodewireProcessHandle implements ProcessHandle {
         if (isTerminalSessionState(session.state)) {
           await this.drainOutput().catch(() => {});
           const signal =
-            this.sentSignal ??
-            (session.state === 'interrupted'
+            session.state === 'interrupted'
               ? 'SIGINT'
-              : session.state === 'stopped'
+              : session.state === 'stopped' || this.killRequested
                 ? 'SIGTERM'
-                : null);
+                : null;
 
           let exitCode: number;
           if (typeof session.exitCode === 'number') {
             exitCode =
-              this.sentSignal && session.exitCode === 0
-                ? signalExitCode(this.sentSignal)
+              this.killRequested && session.exitCode === 0
+                ? signalExitCode(signal ?? 'SIGTERM')
                 : session.exitCode;
           } else if (signal) {
             exitCode = signalExitCode(signal);
@@ -368,7 +367,7 @@ export class CodewireProcessHandle implements ProcessHandle {
         }
       } catch (error) {
         if (error instanceof CodewireError && error.status === 404) {
-          const signal = this.sentSignal;
+          const signal = this.killRequested ? 'SIGTERM' : null;
           return {
             stdout: this.stdout,
             stderr: this.stderr,
@@ -384,7 +383,7 @@ export class CodewireProcessHandle implements ProcessHandle {
             stdout: this.stdout,
             stderr: `${this.stderr}${sep}${message}`,
             exitCode: -1,
-            signal: this.sentSignal,
+            signal: this.killRequested ? 'SIGTERM' : null,
           };
         }
       }
@@ -501,10 +500,19 @@ export class CodewireProcessHandle implements ProcessHandle {
     }
   }
 
+  /**
+   * Terminate the durable session on the server.
+   *
+   * Note: `@codewire/sdk`'s `CommandHandle.kill()` stops the session with
+   * server-side termination (`SIGTERM`) semantics and does not accept an
+   * arbitrary POSIX signal. The `signal` parameter is validated for callers
+   * but is advisory; the exit status reflects the actual server termination
+   * (`SIGTERM`) rather than echoing an unhonored signal.
+   */
   async kill(signal = 'SIGTERM'): Promise<void> {
     if (this.exit) return;
-    const normalized = normalizeSignal(signal);
-    this.sentSignal = normalized;
+    normalizeSignal(signal);
+    this.killRequested = true;
     await this.handle.kill();
   }
 }
