@@ -79,7 +79,10 @@ export interface BoxLiteSandbox {
 }
 
 const DEFAULT_BASE_URL = 'https://api.boxlite.ai';
-const DEFAULT_IMAGE = 'node:22-alpine';
+// Pinned by manifest-list digest (multi-arch) so scored runs are reproducible.
+// Digest recorded 2026-12-08 from hub.docker.com (tag `22-alpine`, updated
+// 2026-12-04); bump deliberately, never silently.
+const DEFAULT_IMAGE = 'node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694';
 const DEFAULT_CPUS = 1;
 const DEFAULT_MEMORY_MIB = 512;
 const DEFAULT_TIMEOUT_MS = 30_000;
