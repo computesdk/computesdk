@@ -1,11 +1,11 @@
 /**
  * DigitalOcean Sandboxes provider — thin adapter over @digitalocean/dots/sandbox.
  *
- * Benchmark posture: one HTTP call per create/exec/FS op, cached SandboxClient
- * for keep-alive across create → first command, native files API only (no shell
- * FS fallback), honest create that waits until RUNNING. Snapshot create is
- * eventual (CREATING → waitUntilReady); restore is a new sandbox via snapshotId.
- * Preview URLs: create-time ingressPorts + getUrl → sandbox.expose(port).url.
+ * Benchmark posture: create waits until RUNNING when the API returns CREATING;
+ * exec is one streaming call; FS uses native files APIs under /workspace only
+ * (Spaces-staged transfers are an SDK/platform cost, not a shell fallback).
+ * Snapshot create is eventual (CREATING → waitUntilReady); restore matches the
+ * source size slug. Preview URLs: create-time ingressPorts + getUrl → expose().
  */
 
 import { Writable } from 'node:stream';
@@ -80,12 +80,43 @@ async function resolveTemplateName(
 ): Promise<string> {
   if (!templateIdOrName?.trim()) return fallback;
   const value = templateIdOrName.trim();
+  const cached = templateNameCache.get(value);
+  if (cached) return cached;
   try {
     const template = await client.Template.get(value);
-    return template.name || value;
+    const name = template.name || value;
+    templateNameCache.set(value, name);
+    if (template.templateId) templateNameCache.set(template.templateId, name);
+    return name;
   } catch {
     return value;
   }
+}
+
+/** Prefer an explicit size, then remembered snapshot source size, then config default. */
+async function resolveCreateSize(
+  client: SandboxClient,
+  native: DoCreateNative,
+  fallback: string,
+): Promise<string> {
+  if (native.size?.trim()) return native.size.trim();
+  if (!native.snapshotId) return fallback;
+  const remembered = snapshotSourceSizes.get(native.snapshotId);
+  if (remembered) return remembered;
+  try {
+    const snapshot = await client.Snapshot.get(native.snapshotId);
+    if (snapshot.sandboxId) {
+      const source = await client.Sandbox.get(snapshot.sandboxId);
+      const slug = source.info.sizeSlug?.trim();
+      if (slug) {
+        snapshotSourceSizes.set(native.snapshotId, slug);
+        return slug;
+      }
+    }
+  } catch {
+    // Source may already be gone; fall through to default (matches coding-base benches).
+  }
+  return fallback;
 }
 
 interface ResolvedDigitalOceanConfig {
@@ -134,6 +165,25 @@ export const DIGITALOCEAN_SIZE_SLUGS: Readonly<
 
 const PROVIDER = 'digitalocean';
 const clients = new Map<string, SandboxClient>();
+/** templateId/name → template name used by Sandbox.create (avoids a GET on every create). */
+const templateNameCache = new Map<string, string>();
+/**
+ * snapshotId → source sizeSlug. Restore must match the source size; the snapshot
+ * API does not return sizeSlug, so we remember it from create / source lookup.
+ */
+const snapshotSourceSizes = new Map<string, string>();
+
+const READY_POLL_MS = 200;
+const PREVIEW_POLL_MS = 200;
+const SNAPSHOT_READY_POLL_MS = 500;
+
+async function ensureRunning(sandbox: DoSandbox): Promise<DoSandbox> {
+  if (sandbox.state === 'SANDBOX_STATE_RUNNING') return sandbox;
+  if (sandbox.state === 'SANDBOX_STATE_CREATING') {
+    await sandbox.waitUntilRunning({ pollIntervalMs: READY_POLL_MS });
+  }
+  return sandbox;
+}
 
 function resolveConfig(config: DigitalOceanConfig): ResolvedDigitalOceanConfig {
   const token =
@@ -186,13 +236,21 @@ function requireWorkspacePath(path: string, op: string): string {
   if (typeof path !== 'string' || !path.trim()) {
     throw new Error(`DigitalOcean filesystem.${op}: path is required`);
   }
-  if (!path.startsWith('/workspace')) {
+  const p = path.trim();
+  // Relative paths → /workspace/<rel>. Absolute paths must be /workspace or under it.
+  const absolute =
+    p === '/workspace' || p.startsWith('/workspace/')
+      ? p
+      : !p.startsWith('/')
+        ? `/workspace/${p.replace(/^\/+/, '')}`
+        : null;
+  if (!absolute) {
     throw new Error(
       `DigitalOcean filesystem.${op}: path must be under /workspace (got ${JSON.stringify(path)}). ` +
         'This provider uses the native files API only — no shell FS fallback.',
     );
   }
-  return path;
+  return absolute;
 }
 
 async function downloadText(sandbox: DoSandbox, path: string): Promise<string> {
@@ -268,6 +326,12 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
     if ((options as { size?: unknown } | undefined)?.size !== undefined) {
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native DigitalOcean size');
     }
+    if ((options as { snapshotId?: unknown } | undefined)?.snapshotId !== undefined) {
+      throw new InstanceSizeError(
+        'conflict',
+        'cannot combine sizeClass with snapshotId — restore keeps the snapshot source size',
+      );
+    }
     const mapped = DIGITALOCEAN_SIZE_SLUGS[profile.sizeClass];
     if (!mapped) {
       return {
@@ -298,16 +362,20 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
           : await resolveTemplateName(client, native.templateId, resolved.template);
 
         const ingressPorts = resolveIngressPorts(native, resolved.ingressPorts);
+        const size = await resolveCreateSize(client, native, resolved.size);
 
-        const sandbox = await client.Sandbox.create({
+        const created = await client.Sandbox.create({
           template,
-          size: native.size || resolved.size,
+          size,
           allowInternetAccess: resolved.allowInternetAccess,
           envVars: native.snapshotId ? undefined : native.envs,
           restoreFromSnapshotId: native.snapshotId,
           // Fixed at create; required for getUrl/expose on non-default ports.
           ...(ingressPorts ? { ingressPorts } : {}),
         });
+        // API docs say create resolves when running; still poll if CREATING so
+        // first exec (TTI) does not race a not-ready box under burst load.
+        const sandbox = await ensureRunning(created);
 
         return { instance: sandbox, instanceId: sandbox.sandboxId };
       },
@@ -365,17 +433,17 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
       },
 
       getUrl: async (sandbox, options: { port: number; protocol?: string }) => {
-        if (options.protocol && options.protocol !== 'https') {
+        const protocol = options.protocol ?? 'https';
+        if (protocol !== 'https' && protocol !== 'wss') {
           throw new Error(
-            `DigitalOcean preview URLs are HTTPS only (got ${JSON.stringify(options.protocol)}). ` +
+            `DigitalOcean preview URLs are HTTPS (got ${JSON.stringify(options.protocol)}). ` +
               'Requests must also send Authorization: Bearer <DIGITALOCEAN_ACCESS_TOKEN>.',
           );
         }
         try {
-          // Waits until INGRESS_URL_STATE_READY by default. Port must be in
-          // create-time ingressPorts (or DO defaults when omitted).
-          const preview = await sandbox.expose(options.port);
-          return preview.url;
+          // Faster poll than SDK default (1s) — readiness is eventual but often <1s.
+          const preview = await sandbox.expose(options.port, { pollIntervalMs: PREVIEW_POLL_MS });
+          return protocol === 'wss' ? preview.url.replace(/^https:/, 'wss:') : preview.url;
         } catch (error) {
           throw new Error(
             `Failed to get DigitalOcean preview URL for port ${options.port}: ` +
@@ -390,7 +458,8 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
       },
       resume: async (sandbox) => {
         await sandbox.resume();
-        return sandbox;
+        // Resume POST can return before RUNNING; first-command benches need ready.
+        return ensureRunning(sandbox);
       },
       pauseCapabilities: { memory: true },
 
@@ -450,9 +519,17 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         const resolved = resolveConfig(config);
         const client = getClient(resolved);
         try {
+          let sourceSizeSlug: string | undefined;
+          try {
+            const source = await client.Sandbox.get(instanceId);
+            sourceSizeSlug = source.info.sizeSlug?.trim() || undefined;
+          } catch {
+            // Best-effort: restore can still try to re-fetch the source later.
+          }
           const snapshot = await client.Snapshot.create(instanceId, {
             name: sanitizeSnapshotName(options?.name),
           });
+          if (sourceSizeSlug) snapshotSourceSizes.set(snapshot.snapshotId, sourceSizeSlug);
           return {
             id: snapshot.snapshotId,
             provider: PROVIDER,
@@ -462,6 +539,7 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
               state: snapshot.state,
               sandboxId: snapshot.sandboxId,
               sizeBytes: snapshot.info.sizeBytes,
+              sizeSlug: sourceSizeSlug,
             },
           };
         } catch (error) {
@@ -500,7 +578,10 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         const resolved = resolveConfig(config);
         const client = getClient(resolved);
         const snapshot = await client.Snapshot.get(snapshotId);
-        await snapshot.waitUntilReady({ timeoutMs: options?.timeoutMs });
+        await snapshot.waitUntilReady({
+          timeoutMs: options?.timeoutMs,
+          pollIntervalMs: SNAPSHOT_READY_POLL_MS,
+        });
       },
     },
 
