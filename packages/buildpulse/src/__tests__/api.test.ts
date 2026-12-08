@@ -132,6 +132,134 @@ describe('buildpulse api mapping', () => {
     await expect(sbx.filesystem.writeFile('/tmp/x', 'hi')).rejects.toThrow(/409/);
   });
 
+  it('gets a signed preview URL by default and hands the same one out again', async () => {
+    const url = `https://3000-${SBX.id}.sbx.example/?bp_preview=abc.secret`;
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const calls = mockFetch([() => json(201, SBX), () => json(200, { id: 'abc', port: 3000, public: false, url, token: 'abc.secret', expiresAt })]);
+    const sbx = await provider().instances.create();
+    expect(await sbx.getUrl({ port: 3000 })).toBe(url);
+    expect(await sbx.getUrl({ port: 3000, protocol: 'wss' })).toBe(url.replace('https:', 'wss:'));
+    expect(calls).toHaveLength(2);
+    expect(calls[1].method).toBe('POST');
+    expect(calls[1].url).toBe(`https://api.example/api/v1/sandboxes/${SBX.id}/ports/3000/url`);
+    expect(calls[1].body).toEqual({ public: false });
+  });
+
+  it('asks for a public URL only when told to', async () => {
+    const url = `https://8080-${SBX.id}.sbx.example/`;
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const calls = mockFetch([() => json(201, SBX), () => json(200, { id: 'public', port: 8080, public: true, url, expiresAt })]);
+    const sbx = await provider().instances.create();
+    expect(await sbx.getUrl({ port: 8080, public: true })).toBe(url);
+    expect(calls[1].body).toEqual({ public: true });
+    await expect(sbx.getUrl({ port: 8080, public: true, newToken: true })).rejects.toThrow(/no token/);
+  });
+
+  it('newToken makes a new signed URL and revokes the port\'s earlier ones', async () => {
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const view = (id: string) => ({ id, port: 3000, public: false, url: `https://3000-x.sbx.example/?bp_preview=${id}.s`, token: `${id}.s`, expiresAt });
+    const calls = mockFetch([
+      () => json(201, SBX),
+      () => json(200, view('old')),
+      () => json(200, view('new')),
+      () =>
+        json(200, {
+          urls: [
+            { id: 'old', port: 3000, public: false },
+            { id: 'new', port: 3000, public: false },
+            { id: 'public', port: 3000, public: true },
+            { id: 'other', port: 4000, public: false },
+          ],
+        }),
+      () => json(200, { revoked: 1 }),
+    ]);
+    const sbx = await provider().instances.create();
+    expect(await sbx.getUrl({ port: 3000 })).toContain('bp_preview=old');
+    expect(await sbx.getUrl({ port: 3000, newToken: true })).toContain('bp_preview=new');
+    expect(calls.slice(2).map((c) => `${c.method} ${c.url.replace('https://api.example/api/v1', '')}`)).toEqual([
+      `POST /sandboxes/${SBX.id}/ports/3000/url`,
+      `GET /sandboxes/${SBX.id}/urls`,
+      `DELETE /sandboxes/${SBX.id}/ports/3000/url?id=old`,
+    ]);
+  });
+
+  it('creates from a snapshot without a template or default size', async () => {
+    const calls = mockFetch([() => json(201, SBX)]);
+    await provider().instances.create({ snapshotId: 'snap-1', templateId: 'default', name: 'from-snap' });
+    expect(calls[0].body).toEqual({ snapshotId: 'snap-1', name: 'from-snap' });
+  });
+
+  it('retries a create from a snapshot that is not ready, with a new idempotency key', async () => {
+    const calls = mockFetch([
+      () => json(409, { error: 'not ready', reason: 'snapshot_not_ready' }, { 'Retry-After': '1' }),
+      () => json(201, SBX),
+    ]);
+    const sbx = await provider().instances.create({ snapshotId: 'snap-1' });
+    expect(sbx.instanceId).toBe(SBX.id);
+    expect(calls[1].headers['Idempotency-Key']).not.toBe(calls[0].headers['Idempotency-Key']);
+  });
+
+  it('does not retry a create from a failed snapshot', async () => {
+    mockFetch([() => json(409, { error: 'failed', reason: 'snapshot_failed' })]);
+    await expect(provider().instances.create({ snapshotId: 'snap-1' })).rejects.toThrow(/snapshot_failed/);
+  });
+
+  const SNAP = { id: 'snap-1', state: 'ready', sourceSandboxId: SBX.id, memory: true, bytes: 42, createdAt: '2026-12-08T10:00:00Z' };
+
+  it('snapshots a sandbox, mapping scope disk to memory false', async () => {
+    const calls = mockFetch([() => json(201, SNAP), () => json(201, { ...SNAP, memory: false })]);
+    const p = provider();
+    const full = await p.snapshot!.create(SBX.id, { name: 'deps', metadata: { run: '7' } });
+    expect(full).toMatchObject({ id: 'snap-1', provider: 'buildpulse', metadata: { state: 'ready', memory: true, sourceSandboxId: SBX.id } });
+    expect(calls[0].url).toBe(`https://api.example/api/v1/sandboxes/${SBX.id}/snapshots`);
+    expect(calls[0].body).toEqual({ name: 'deps', metadata: { run: '7' }, waitSeconds: 45 });
+    const disk = await p.snapshot!.create(SBX.id, { scope: 'disk' });
+    expect(calls[1].body).toEqual({ memory: false, waitSeconds: 45 });
+    expect((disk as { metadata: { memory: boolean } }).metadata.memory).toBe(false);
+  });
+
+  it('waits for a starting sandbox before snapshotting it, but not past another 409', async () => {
+    const calls = mockFetch([
+      () => json(409, { error: 'starting', reason: 'starting' }),
+      () => json(200, { ...SBX, state: 'ready' }),
+      () => json(201, SNAP),
+      () => json(409, { error: 'busy', reason: 'snapshot_in_progress' }),
+    ]);
+    const p = provider();
+    expect((await p.snapshot!.create(SBX.id)).id).toBe('snap-1');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'POST']);
+    await expect(p.snapshot!.create(SBX.id)).rejects.toThrow(/snapshot_in_progress/);
+  });
+
+  it('deletes a failed snapshot and throws', async () => {
+    const calls = mockFetch([() => json(201, { ...SNAP, state: 'failed', failure: 'disk full' }), () => json(200, { ...SNAP, state: 'deleted' })]);
+    await expect(provider().snapshot!.create(SBX.id)).rejects.toThrow(/disk full/);
+    expect(calls[1].method).toBe('DELETE');
+    expect(calls[1].url).toBe('https://api.example/api/v1/snapshots/snap-1');
+  });
+
+  it('lists, waits for and deletes snapshots', async () => {
+    const calls = mockFetch([
+      () => json(200, { snapshots: [SNAP, { ...SNAP, id: 'snap-2' }], totalBytes: 84 }),
+      () => json(200, { ...SNAP, state: 'creating' }),
+      () => json(200, SNAP),
+      () => json(404, { error: 'not found', reason: 'snapshot_not_found' }),
+    ]);
+    const p = provider();
+    const rows = await p.snapshot!.list({ instanceId: SBX.id, limit: 1 });
+    expect(rows.map((r: { id: string }) => r.id)).toEqual(['snap-1']);
+    expect(calls[0].url).toBe(`https://api.example/api/v1/snapshots?sandboxId=${SBX.id}`);
+    await p.snapshot!.waitUntilReady!('snap-1', { timeoutMs: 60_000 });
+    expect(calls[1].url).toBe('https://api.example/api/v1/snapshots/snap-1?waitFor=ready&timeout=45');
+    await p.snapshot!.delete('snap-1');
+    expect(calls[3].method).toBe('DELETE');
+  });
+
+  it('waitUntilReady throws for a failed snapshot', async () => {
+    mockFetch([() => json(200, { ...SNAP, state: 'failed', failure: 'boom' })]);
+    await expect(provider().snapshot!.waitUntilReady!('snap-1')).rejects.toThrow(/failed: boom/);
+  });
+
   it('maps md to x64-2x and rules out other sizes', () => {
     const p = provider();
     expect(p.sizes.resolve('md')).toMatchObject({ status: 'supported', nativeOptions: { size: 'x64-2x' } });

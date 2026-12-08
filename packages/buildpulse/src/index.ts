@@ -13,7 +13,16 @@
 import { randomUUID } from 'node:crypto';
 import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
 
-import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  CreateSnapshotOptions,
+  FileEntry,
+  InstanceInfo,
+  ListSnapshotsOptions,
+  RunCommandOptions,
+} from '@computesdk/provider';
+import type { Snapshot } from 'computesdk';
 
 export interface BuildPulseConfig {
   /** BuildPulse API token (bp_..., with the sandbox:write scope) - falls back to BUILDPULSE_API_KEY */
@@ -42,6 +51,8 @@ export interface BuildPulseSandbox {
   baseUrl: string;
   /** Environment variables from create, applied to every command (the API has none at create). */
   envs: Record<string, string>;
+  /** Signed preview URLs this handle has made, by port, so getUrl hands the same one out again. */
+  previewUrls: Map<number, { url: string; expiresAt: number }>;
 }
 
 /** A command as the BuildPulse API returns it. */
@@ -55,6 +66,35 @@ interface CommandView {
   durationMs?: number;
 }
 
+/** A snapshot as the BuildPulse API returns it. */
+export interface BuildPulseSnapshotData {
+  id: string;
+  region?: string;
+  name?: string;
+  state: 'creating' | 'ready' | 'failed' | 'deleted' | string;
+  sourceSandboxId: string;
+  template?: string;
+  size?: string;
+  /** true: disk and memory (running processes resume); false: filesystem only. */
+  memory?: boolean;
+  bytes?: number;
+  createdAt: string;
+  readyAt?: string;
+  expiresAt?: string;
+  metadata?: Record<string, string>;
+  failure?: string;
+  [key: string]: unknown;
+}
+
+/** A preview URL as the BuildPulse API returns it. */
+interface PreviewUrlView {
+  id: string;
+  port: number;
+  public: boolean;
+  url?: string;
+  token?: string;
+}
+
 type Auth = { apiKey: string; baseUrl: string };
 type FsRunCommand = (sandbox: BuildPulseSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
@@ -65,6 +105,10 @@ const MAX_WAIT_SECONDS = 45;
 const CREATE_RETRY_MS = 3 * 60 * 1000;
 // The only size today: 2 vCPU / 4 GiB / 20 GiB disk.
 const DEFAULT_SIZE = 'x64-2x';
+// How long waitUntilReady waits for a snapshot by default.
+const SNAPSHOT_READY_MS = 5 * 60 * 1000;
+// getUrl hands out a signed URL it made before while at least this much of its life is left.
+const PREVIEW_REUSE_MS = 60 * 60 * 1000;
 const NATIVE_SIZE_FIELDS = ['cpu', 'vcpus', 'cpus', 'memory', 'memoryMiB', 'memoryMb', 'memMiB', 'size'] as const;
 
 function resolveConfig(config: BuildPulseConfig): Auth {
@@ -139,27 +183,71 @@ async function request<T>(auth: Auth, method: string, path: string, body?: unkno
 }
 
 function toSandbox(auth: Auth, data: BuildPulseSandboxData, envs: Record<string, string> = {}): BuildPulseSandbox {
-  return { id: data.id, data, envs, ...auth };
+  return { id: data.id, data, envs, previewUrls: new Map(), ...auth };
+}
+
+/** The API takes up to 16 string labels of up to 256 characters each. */
+function labels(metadata: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(metadata).slice(0, 16)) {
+    out[key] = (typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 256);
+  }
+  return out;
 }
 
 /** Maps ComputeSDK's create options onto the body of POST /api/v1/sandboxes. */
 function createBody(options: CreateInstanceOptions = {}): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   const size = (options as { size?: unknown }).size;
-  body.size = typeof size === 'string' ? size : DEFAULT_SIZE;
-  if (options.templateId) body.template = options.templateId;
+  if (options.snapshotId) {
+    // The snapshot sets the template and size (and the region its id names); naming others is a 400.
+    body.snapshotId = options.snapshotId;
+    if (typeof size === 'string') body.size = size;
+  } else {
+    body.size = typeof size === 'string' ? size : DEFAULT_SIZE;
+    if (options.templateId) body.template = options.templateId;
+  }
   if (options.name) body.name = options.name.slice(0, 64);
   if (typeof options.timeout === 'number' && options.timeout > 0) {
     body.timeoutSeconds = Math.min(86400, Math.ceil(options.timeout / 1000));
   }
-  if (options.metadata) {
-    const metadata: Record<string, string> = {};
-    for (const [key, value] of Object.entries(options.metadata).slice(0, 16)) {
-      metadata[key] = (typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 256);
-    }
-    body.metadata = metadata;
-  }
+  if (options.metadata) body.metadata = labels(options.metadata);
   return body;
+}
+
+function toSnapshot(data: BuildPulseSnapshotData): Snapshot {
+  return {
+    id: data.id,
+    provider: 'buildpulse',
+    createdAt: new Date(data.createdAt),
+    metadata: {
+      state: data.state,
+      name: data.name,
+      sourceSandboxId: data.sourceSandboxId,
+      memory: data.memory,
+      bytes: data.bytes,
+      region: data.region,
+      template: data.template,
+      size: data.size,
+      readyAt: data.readyAt,
+      expiresAt: data.expiresAt,
+      labels: data.metadata,
+      failure: data.failure,
+    },
+  };
+}
+
+/** Waits until a snapshot can start sandboxes, long-polling 45 s at a time. */
+async function waitForSnapshot(auth: Auth, snapshotId: string, timeoutMs = SNAPSHOT_READY_MS): Promise<BuildPulseSnapshotData> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const wait = Math.max(1, Math.min(MAX_WAIT_SECONDS, Math.ceil((deadline - Date.now()) / 1000)));
+    const { data } = await request<BuildPulseSnapshotData>(auth, 'GET', `/snapshots/${encodeURIComponent(snapshotId)}?waitFor=ready&timeout=${wait}`);
+    if (!data || data.state === 'deleted') throw new Error(`BuildPulse snapshot ${snapshotId} not found`);
+    if (data.state === 'ready') return data;
+    if (data.state !== 'creating') throw new Error(`BuildPulse snapshot ${snapshotId} is ${data.state}${data.failure ? `: ${data.failure}` : ''}`);
+    if (Date.now() >= deadline) throw new Error(`BuildPulse snapshot ${snapshotId} is not ready after ${Math.round(timeoutMs / 1000)} s`);
+  }
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -191,19 +279,25 @@ async function mustSucceed(run: FsRunCommand, sandbox: BuildPulseSandbox, comman
  * starting) waits for the sandbox to be ready and runs fn again. Exec holds a
  * call to a starting sandbox itself; the files endpoints do not.
  */
-async function whenReady<T>(sandbox: BuildPulseSandbox, fn: () => Promise<T>): Promise<T> {
+async function whenReady<T>(
+  auth: Auth,
+  sandboxId: string,
+  fn: () => Promise<T>,
+  retry: (error: BuildPulseApiError) => boolean = () => true,
+): Promise<T> {
   const deadline = Date.now() + CREATE_RETRY_MS;
   for (;;) {
     try {
       return await fn();
     } catch (error) {
-      if (!(error instanceof BuildPulseApiError) || error.status !== 409 || Date.now() > deadline) throw error;
+      if (!(error instanceof BuildPulseApiError) || error.status !== 409 || !retry(error) || Date.now() > deadline) throw error;
       const { data } = await request<BuildPulseSandboxData>(
-        sandbox,
+        auth,
         'GET',
-        `/sandboxes/${encodeURIComponent(sandbox.id)}?waitFor=ready&timeout=${MAX_WAIT_SECONDS}`,
+        `/sandboxes/${encodeURIComponent(sandboxId)}?waitFor=ready&timeout=${MAX_WAIT_SECONDS}`,
       );
-      if (!data || data.state !== 'ready') throw error;
+      // Still starting after the wait (a cold host can take longer): wait again, up to the deadline.
+      if (!data || (data.state !== 'ready' && data.state !== 'starting' && data.state !== 'resuming')) throw error;
     }
   }
 }
@@ -221,7 +315,7 @@ async function exec(sandbox: BuildPulseSandbox, command: string, options?: RunCo
   };
   const path = `/sandboxes/${encodeURIComponent(sandbox.id)}`;
   // A sandbox whose host is still starting can outlast one exec's wait (409).
-  const view = (await whenReady(sandbox, () => request<CommandView>(sandbox, 'POST', `${path}/exec`, body))).data;
+  const view = (await whenReady(sandbox, sandbox.id, () => request<CommandView>(sandbox, 'POST', `${path}/exec`, body))).data;
   if (!view) throw new Error(`BuildPulse sandbox ${sandbox.id} not found`);
   let current: CommandView = view;
   const until = Date.now() + timeoutSeconds * 1000 + 60_000;
@@ -261,8 +355,15 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
             if (!data) throw new Error('BuildPulse API returned no sandbox on create');
             return { instance: toSandbox(auth, data, options?.envs ?? {}), instanceId: data.id };
           } catch (error) {
-            // 503: no free capacity yet (a host is starting). Anything else is the caller's to see.
-            if (!(error instanceof BuildPulseApiError) || error.status !== 503 || Date.now() > deadline) throw error;
+            if (!(error instanceof BuildPulseApiError) || Date.now() > deadline) throw error;
+            if (error.status === 409 && error.reason === 'snapshot_not_ready') {
+              // The snapshot is still being made. Nothing was created, and the API keeps this answer
+              // under the key, so the retry takes a new one.
+              headers['Idempotency-Key'] = randomUUID();
+            } else if (error.status !== 503) {
+              // 503: no free capacity yet (a host is starting). Anything else is the caller's to see.
+              throw error;
+            }
             await sleep(Math.min(Math.max(error.retryAfterMs, 1000), 10_000));
           }
         }
@@ -304,8 +405,40 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
         };
       },
 
-      getUrl: async (): Promise<string> => {
-        throw new Error('BuildPulse sandboxes do not expose ports yet.');
+      replacesUrlTokens: true,
+
+      // A signed URL by default: it carries its token as `?bp_preview=`, so it opens for whoever holds it, in a
+      // browser (which gets a cookie and a redirect that drops the token) or from a program. `public: true` asks
+      // for a URL with no token instead. A signed URL lasts 24 hours; this handle hands the same one out again
+      // while at least an hour of it is left (the API keeps at most 50 live URLs per sandbox). `newToken: true`
+      // makes a new signed URL and revokes the port's earlier ones.
+      getUrl: async (
+        sandbox: BuildPulseSandbox,
+        options: { port: number; protocol?: string; public?: boolean; newToken?: boolean },
+      ): Promise<string> => {
+        const { port } = options;
+        if (options.newToken && options.public) throw new Error('A public BuildPulse preview URL has no token to replace');
+        const scheme = options.protocol === 'ws' || options.protocol === 'wss' ? 'wss' : 'https';
+        const withScheme = (url: string) => url.replace(/^https:/, `${scheme}:`);
+        const cached = sandbox.previewUrls.get(port);
+        if (!options.public && !options.newToken && cached && cached.expiresAt - Date.now() > PREVIEW_REUSE_MS) {
+          return withScheme(cached.url);
+        }
+        const path = `/sandboxes/${encodeURIComponent(sandbox.id)}/ports/${port}/url`;
+        const { data } = await request<PreviewUrlView & { expiresAt: string }>(sandbox, 'POST', path, { public: options.public === true });
+        if (!data?.url) throw new Error(`BuildPulse sandbox ${sandbox.id} not found`);
+        if (!options.public) {
+          sandbox.previewUrls.set(port, { url: data.url, expiresAt: Date.parse(data.expiresAt) || 0 });
+          if (options.newToken) {
+            const listed = await request<{ urls: PreviewUrlView[] }>(sandbox, 'GET', `/sandboxes/${encodeURIComponent(sandbox.id)}/urls`);
+            for (const old of listed.data?.urls ?? []) {
+              if (old.port === port && !old.public && old.id !== data.id) {
+                await request(sandbox, 'DELETE', `${path}?id=${encodeURIComponent(old.id)}`);
+              }
+            }
+          }
+        }
+        return withScheme(data.url);
       },
 
       getInstance: (sandbox: BuildPulseSandbox): BuildPulseSandbox => sandbox,
@@ -313,7 +446,7 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
       filesystem: {
         // Files move through the API directly (up to 100 MB), not through a command.
         readFile: async (sandbox: BuildPulseSandbox, path: string): Promise<string> => {
-          const { status, res } = await whenReady(sandbox, () =>
+          const { status, res } = await whenReady(sandbox, sandbox.id, () =>
             call(sandbox, 'GET', `/sandboxes/${encodeURIComponent(sandbox.id)}/files?path=${encodeURIComponent(path)}`),
           );
           if (status === 404) {
@@ -323,7 +456,7 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
           return res.text();
         },
         writeFile: async (sandbox: BuildPulseSandbox, path: string, content: string): Promise<void> => {
-          const { status, res } = await whenReady(sandbox, () =>
+          const { status, res } = await whenReady(sandbox, sandbox.id, () =>
             call(sandbox, 'PUT', `/sandboxes/${encodeURIComponent(sandbox.id)}/files?path=${encodeURIComponent(path)}`, content, {
               'Content-Type': 'application/octet-stream',
             }),
@@ -364,6 +497,57 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
         remove: async (sandbox: BuildPulseSandbox, path: string, run: FsRunCommand): Promise<void> => {
           await mustSucceed(run, sandbox, `rm -rf ${shellPath(path)}`, `remove ${path}`);
         },
+      },
+    },
+
+    snapshot: {
+      // A snapshot keeps the root disk and, by default, memory: a sandbox started from it (`snapshotId` on create)
+      // resumes its running processes. `scope: 'disk'` keeps the disk alone, and sandboxes boot fresh from it. The
+      // source pauses while it is taken (about 30 s with memory, about 1 s without) and then carries on.
+      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' },
+
+      // Waits up to 45 s for the snapshot; one still `creating` after that needs waitUntilReady().
+      create: async (config: BuildPulseConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<Snapshot> => {
+        const auth = resolveConfig(config);
+        const body: Record<string, unknown> = { waitSeconds: MAX_WAIT_SECONDS };
+        if (options?.name) body.name = options.name.slice(0, 64);
+        if (options?.metadata) body.metadata = labels(options.metadata);
+        if (options?.scope === 'disk') body.memory = false;
+        // A sandbox that is still starting (or resuming) is waited for; any other 409 is the caller's to see.
+        const { data } = await whenReady(
+          auth,
+          instanceId,
+          () => request<BuildPulseSnapshotData>(auth, 'POST', `/sandboxes/${encodeURIComponent(instanceId)}/snapshots`, body),
+          (error) => error.reason === 'starting' || error.reason === 'resuming',
+        );
+        if (!data) throw new Error(`BuildPulse sandbox ${instanceId} not found`);
+        if (data.state === 'failed') {
+          // The caller never gets its id, so do not leave it behind.
+          await request(auth, 'DELETE', `/snapshots/${encodeURIComponent(data.id)}`).catch(() => {});
+          throw new Error(`BuildPulse snapshot of sandbox ${instanceId} failed: ${data.failure ?? 'unknown error'}`);
+        }
+        return toSnapshot(data);
+      },
+
+      list: async (config: BuildPulseConfig, options?: ListSnapshotsOptions): Promise<Snapshot[]> => {
+        const auth = resolveConfig(config);
+        const source = options?.instanceId ?? options?.sandboxId;
+        const { data } = await request<{ snapshots: BuildPulseSnapshotData[] }>(
+          auth,
+          'GET',
+          `/snapshots${source ? `?sandboxId=${encodeURIComponent(source)}` : ''}`,
+        );
+        const rows = data?.snapshots ?? [];
+        return rows.slice(0, options?.limit ?? rows.length).map(toSnapshot);
+      },
+
+      // A snapshot that is already gone (404) counts as deleted.
+      delete: async (config: BuildPulseConfig, snapshotId: string): Promise<void> => {
+        await request(resolveConfig(config), 'DELETE', `/snapshots/${encodeURIComponent(snapshotId)}`);
+      },
+
+      waitUntilReady: async (config: BuildPulseConfig, snapshotId: string, options?: { timeoutMs?: number }): Promise<void> => {
+        await waitForSnapshot(resolveConfig(config), snapshotId, options?.timeoutMs);
       },
     },
   },

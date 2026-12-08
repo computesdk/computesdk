@@ -5,7 +5,7 @@ runProviderTestSuite({
   name: 'buildpulse',
   provider: buildpulse({}),
   supportsFilesystem: true,
-  supportsGetUrl: false,
+  supportsGetUrl: true,
   timeout: 120_000,
   skipIntegration: !process.env.BUILDPULSE_API_KEY,
 });

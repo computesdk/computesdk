@@ -73,8 +73,28 @@ interface BuildPulseConfig {
 
 One size, `x64-2x` (2 vCPU / 4096 MiB / 20 GiB disk): `instances.create({ sizeClass: 'md' })` selects it. Other standard tiers are `unsupported`. See [Sandbox sizes](../reference/sizes.md).
 
+## Port URLs
+
+`getUrl({ port })` returns an HTTPS URL that proxies to a port in the sandbox, for HTTP and WebSocket (`protocol: 'wss'`).
+
+```typescript
+await sandbox.runCommand('nohup python3 -m http.server 3000 >/tmp/http.log 2>&1 &');
+const url = await sandbox.getUrl({ port: 3000 });
+```
+
+The default is a signed URL that carries its token as `?bp_preview=`, so it opens as is in a browser or from a program; without the token it answers `401`. `public: true` returns a URL with no token that anyone can open. URLs last 24 hours, and the same sandbox handle returns the same signed URL while at least an hour of it is left. `newToken: true` makes a new signed URL and revokes the port's earlier ones.
+
+## Snapshots
+
+```typescript
+const snapshot = await compute.snapshot.create(sandbox.instanceId, { name: 'deps' });
+await compute.snapshot.waitUntilReady(snapshot.id);
+const fork = await compute.instances.create({ snapshotId: snapshot.id });
+```
+
+A snapshot keeps the root disk and memory, so sandboxes started from it resume its running processes; the source pauses about 30 seconds and carries on. `scope: 'disk'` keeps the disk alone: sandboxes boot fresh from it in 1 to 2 seconds and the source pauses about 1 second. One snapshot can start many sandboxes. `create()` waits up to 45 seconds; call `waitUntilReady()` for a snapshot still `creating`. Snapshot storage is free during the beta (10 snapshots, 20 GiB in all, 8 GiB each, kept 30 days).
+
 ## Limitations
 
-- `getUrl()` is not supported (no exposed ports yet).
 - Command output is returned when the command finishes; there is no streaming.
 - Beta limits per organization: 10 sandboxes running at once, 30 creates a minute.
