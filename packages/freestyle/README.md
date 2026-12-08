@@ -62,6 +62,7 @@ interface FreestyleConfig {
 | Snapshots: create, list, delete | ✅ |
 | Reconnect by id (`compute.instances.getById`) | ✅ |
 | List sandboxes | ✅ (VMs this provider created) |
+| Create-time environment variables (`create({ envs })`) | ✅ |
 | Long-running commands (`timeout` up to 24h) | ✅ |
 | Standard sizes (`sizeClass: 'lg' \| 'xl'`) and `cpu` / `memory` (MiB) | ✅ (grow-only from the 4 vCPU / 8 GiB runtime snapshot) |
 | Pause / resume (`getInstance().pause()` / `.start()`) | ✅ (default sandboxes; `ephemeral: true` VMs cannot pause) |

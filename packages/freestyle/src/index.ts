@@ -435,6 +435,8 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             // hide the sandbox from `list`.
             metadata: { ...(options?.metadata ?? {}), purpose: SANDBOX_METADATA_MARKER },
             firewall: config.firewall ?? ALLOW_ALL_OUTBOUND,
+            // Variables the VM's own processes see, in addition to a command's `env`.
+            ...(options?.envs && Object.keys(options.envs).length > 0 ? { env: options.envs } : {}),
           });
           try {
             await growResources(vm, options?.cpu, options?.memory);
