@@ -1,5 +1,11 @@
 # @computesdk/lelantos
 
+## 0.2.38
+
+### Patch Changes
+
+- 1409fac: Make `list()` return every sandbox. It read a single page from E2B's paginator, so a Lelantos account with more than one page only saw the first.
+
 ## 0.2.37
 
 ### Patch Changes
