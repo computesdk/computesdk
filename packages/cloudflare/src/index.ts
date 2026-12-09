@@ -167,7 +167,7 @@ interface BridgeTarget {
   sandboxApiKey?: string;
 }
 
-type BridgeFeature = 'files' | 'ports' | 'snapshots';
+type BridgeFeature = 'files' | 'ports' | 'snapshots' | 'start-ready';
 
 function bridgeUrl(target: BridgeTarget, path: string): string {
   const base = (target.sandboxUrl || '').replace(/\/$/, '');
@@ -660,17 +660,41 @@ function parseFindOutput(stdout: string): FileEntry[] {
 }
 
 // Cloudflare Containers custom instance types (durable_object scheduling,
-// which both the bridge and demo Workers use) take any vcpu/memoryMib/diskMb
-// up to the per-instance limit of 4 vCPU / 12 GiB / 20 GB, so xs-lg boot at
-// their exact CPU/RAM. Disk matches the platform's Cloudflare presets
-// (8192 / 12288 MB), with lg at the 20 GB (20000 MB) disk ceiling.
-const MAX_INSTANCE = { vcpus: 4, memoryMiB: 12 * 1024, diskMb: 20_000 };
-const SIZE_DISK_MB: Partial<Record<InstanceSizeClass, number>> = {
+// which both the bridge and demo Workers use) take any vcpu/memoryMib/diskMb,
+// so every size boots at its exact CPU/RAM. "Maximum resources per instance are
+// subject to your account limits"
+// (https://developers.cloudflare.com/containers/platform/limits/#custom-instance-types);
+// a default account allows 4 vCPU / 12 GiB. Disk matches the platform's
+// Cloudflare presets (8192 / 12288 MB); lg and up use 20 GB (20000 MB), the
+// documented disk maximum every account allows.
+const DEFAULT_ACCOUNT_MAX = { vcpus: 4, memoryMiB: 12 * 1024 };
+const SIZE_DISK_MB: Record<InstanceSizeClass, number> = {
   xs: 8192,
   sm: 8192,
   md: 12288,
   lg: 20_000,
+  xl: 20_000,
+  '2xl': 20_000,
+  '3xl': 20_000,
 };
+
+/**
+ * Above a default account's limit, only a bridge Worker whose start() reports
+ * start failures (`start-ready`) can turn an account below the size into a
+ * create error; older Workers return a sandbox whose container never started.
+ */
+function aboveDefaultAccount(vcpus: number, memoryMiB: number): boolean {
+  return vcpus > DEFAULT_ACCOUNT_MAX.vcpus || memoryMiB > DEFAULT_ACCOUNT_MAX.memoryMiB;
+}
+
+/**
+ * Set by the size resolver on an xl+ `sizeClass` request (create never sees
+ * `sizeClass`), so only standard sizes are gated on the bridge's `start-ready`;
+ * native vcpu/memoryMib requests pass through as before. Never sent to the Worker.
+ */
+const NEEDS_START_READY = 'cloudflareNeedsStartReady';
+const START_READY_REASON =
+  `Sizes above ${DEFAULT_ACCOUNT_MAX.vcpus} vCPU / 12 GiB need the ComputeSDK bridge Worker (sandboxUrl) at a version whose start() reports a start over the account's limits as a create error; redeploy it (npx computesdk-cloudflare).`;
 const NATIVE_SIZE_FIELDS = ['vcpu', 'memoryMib', 'diskMb'] as const;
 
 function mbToMiB(mb: number): number {
@@ -679,7 +703,7 @@ function mbToMiB(mb: number): number {
 
 export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
   name: 'cloudflare',
-  sizes: (_config, profile, options) => {
+  sizes: (config, profile, options) => {
     const field = NATIVE_SIZE_FIELDS.find((key) => options?.[key] !== undefined);
     if (field) {
       throw new InstanceSizeError('conflict', `cannot combine sizeClass with Cloudflare ${field}`);
@@ -691,15 +715,13 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
       };
     }
     const diskMb = SIZE_DISK_MB[profile.sizeClass];
-    if (diskMb === undefined || profile.vcpus > MAX_INSTANCE.vcpus || profile.memoryMiB > MAX_INSTANCE.memoryMiB) {
-      return {
-        status: 'unsupported',
-        reason: `Cloudflare Containers list at most ${MAX_INSTANCE.vcpus} vCPU / 12 GiB / 20 GB per instance (default account limit), not ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
+    const gated = aboveDefaultAccount(profile.vcpus, profile.memoryMiB);
+    if (gated && !isRemote(config)) {
+      return { status: 'unsupported', reason: START_READY_REASON };
     }
     return {
       status: 'supported',
-      nativeOptions: { vcpu: profile.vcpus, memoryMib: profile.memoryMiB, diskMb },
+      nativeOptions: { vcpu: profile.vcpus, memoryMib: profile.memoryMiB, diskMb, ...(gated && { [NEEDS_START_READY]: true }) },
       resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: mbToMiB(diskMb) },
     };
   },
@@ -717,6 +739,10 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
 
         if (options?.snapshotId !== undefined && !options.sandboxId) {
           await requireBridgeFeature(config, 'snapshots', 'snapshots');
+        }
+        if ((options as Record<string, unknown> | undefined)?.[NEEDS_START_READY] === true
+          && !(await hasBridgeFeature(bridgeTarget(config), 'start-ready'))) {
+          throw new InstanceSizeError('unsupported', START_READY_REASON);
         }
 
         if (isRemote(config)) {

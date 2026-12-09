@@ -4,8 +4,11 @@
  * Ways the mapping could fail, each covered below:
  * - Wrong shape: a class boots a different vcpu/memoryMib than its profile, or a
  *   disk other than the platform preset (8192 / 12288 MB; lg at the 20000 MB cap).
- * - Over the limit: xl/2xl/3xl (past 4 vCPU / 12 GiB per instance) resolve as
- *   supported, or reach the Worker instead of failing before any request.
+ * - Wrong refusal: xl/2xl/3xl are refused on a bridge that reports start
+ *   failures, although Cloudflare's per-instance maximum is an account limit.
+ * - Silent dead sandbox: xl+ reach a Worker whose start() returns before the
+ *   container boots (an older bridge, or a direct binding), so an account below
+ *   the size gets a sandbox that never started instead of a create error.
  * - Silent default boot: the Worker gets no vcpu/memoryMib/diskMb (it then
  *   starts `standard-1`), in remote, direct or snapshot-restore mode.
  * - Dropped field: one of the three is missing; the Worker rejects a partial set.
@@ -27,14 +30,23 @@ const supported = [
   ['lg', 4, 8192, 20000, 19073],
 ] as const;
 
-function bridgeFetch() {
+const aboveDefaultAccount = [
+  ['xl', 8, 16384, 20000, 19073],
+  ['2xl', 16, 32768, 20000, 19073],
+  ['3xl', 32, 65536, 20000, 19073],
+] as const;
+
+const CURRENT_FEATURES = ['exec-stream', 'files', 'ports', 'snapshots', 'start-ready'];
+const OLD_BRIDGE_URL = 'https://old-bridge.example.com';
+
+function bridgeFetch(features: string[] = CURRENT_FEATURES) {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const fetchMock = vi.fn(async (input: string, init: RequestInit = {}) => {
     const url = new URL(input);
     const method = init.method ?? 'GET';
     calls.push({ method, path: url.pathname, body: init.body ? JSON.parse(init.body as string) : undefined });
     if (url.pathname === '/v1/info') {
-      return Response.json({ bridge: 'computesdk', version: 1, features: ['exec-stream', 'files', 'ports', 'snapshots'] });
+      return Response.json({ bridge: 'computesdk', version: 1, features });
     }
     if (method === 'POST' && url.pathname === '/v1/sandbox') return Response.json({ id: SANDBOX_ID });
     return new Response('Not Found', { status: 404 });
@@ -61,14 +73,52 @@ describe('Cloudflare standard sizes (mock)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('lists xs-lg as supported and refuses xl+ without any request', () => {
+  it('lists every size on the bridge, and xs-lg only on a direct binding, without any request', () => {
     const { fetchMock } = bridgeFetch();
-    const list = bridge().sizes.list();
-    expect(list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass)).toEqual(['xs', 'sm', 'md', 'lg']);
-    for (const r of list.filter((r) => r.status !== 'supported')) {
-      expect(r).toMatchObject({ status: 'unsupported', reason: expect.stringContaining('4 vCPU / 12 GiB') });
+    const sizes = (list: ReturnType<ReturnType<typeof bridge>['sizes']['list']>) =>
+      list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass);
+    expect(sizes(bridge().sizes.list())).toEqual(['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl']);
+    const direct = cloudflare({ sandboxBinding: directBinding().binding }).sizes.list();
+    expect(sizes(direct)).toEqual(['xs', 'sm', 'md', 'lg']);
+    for (const r of direct.filter((r) => r.status !== 'supported')) {
+      expect(r).toMatchObject({ status: 'unsupported', reason: expect.stringContaining('bridge Worker') });
     }
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(aboveDefaultAccount)('sends %s to a bridge that reports start failures as %i vCPU / %i MiB / %i MB', async (sizeClass, vcpu, memoryMib, diskMb, diskMiB) => {
+    const { creates } = bridgeFetch();
+    const instance = await bridge().instances.create({ sizeClass });
+    expect(creates()).toHaveLength(1);
+    expect(creates()[0].body).toEqual({ vcpu, memoryMib, diskMb });
+    expect(instance.sizing?.resolved).toEqual({ vcpus: vcpu, memoryMiB: memoryMib, diskMiB });
+  });
+
+  it('refuses xl+ on an older bridge before creating anything', async () => {
+    const { creates } = bridgeFetch(['exec-stream', 'files', 'ports', 'snapshots']);
+    const old = cloudflare({ sandboxUrl: OLD_BRIDGE_URL, sandboxApiKey: 'secret' });
+    await expect(old.instances.create({ sizeClass: 'xl' })).rejects.toMatchObject({
+      name: 'InstanceSizeError', code: 'unsupported', message: expect.stringContaining('bridge Worker'),
+    });
+    expect(creates()).toHaveLength(0);
+    await old.instances.create({ sizeClass: 'lg' });
+    expect(creates()).toHaveLength(1);
+  });
+
+  it('passes native vcpu/memoryMib above 4 vCPU / 12 GiB through unchanged', async () => {
+    const { binding, stub } = directBinding();
+    await cloudflare({ sandboxBinding: binding }).instances.create({ vcpu: 8, memoryMib: 16384, diskMb: 20000 } as any);
+    expect(stub.start).toHaveBeenCalledWith({ vcpu: 8, memoryMib: 16384, diskMb: 20000 });
+    const { creates } = bridgeFetch(['exec-stream', 'files', 'ports', 'snapshots']);
+    await cloudflare({ sandboxUrl: OLD_BRIDGE_URL, sandboxApiKey: 'secret' }).instances.create({ vcpu: 8, memoryMib: 16384, diskMb: 20000 } as any);
+    expect(creates()[0].body).toEqual({ vcpu: 8, memoryMib: 16384, diskMb: 20000 });
+  });
+
+  it('refuses xl+ on a direct binding without starting anything', async () => {
+    const { binding, stub } = directBinding();
+    await expect(cloudflare({ sandboxBinding: binding }).instances.create({ sizeClass: 'xl' }))
+      .rejects.toMatchObject({ name: 'InstanceSizeError', code: 'unsupported' });
+    expect(stub.start).not.toHaveBeenCalled();
   });
 
   it.each(supported)('sends %s to the bridge as %i vCPU / %i MiB / %i MB', async (sizeClass, vcpu, memoryMib, diskMb, diskMiB) => {
@@ -93,14 +143,6 @@ describe('Cloudflare standard sizes (mock)', () => {
     const { creates } = bridgeFetch();
     await bridge().instances.create({ sizeClass: 'md', snapshotId: 'snap-1' });
     expect(creates()[0].body).toEqual({ vcpu: 2, memoryMib: 4096, diskMb: 12288, snapshotId: 'snap-1' });
-  });
-
-  it.each(['xl', '2xl', '3xl'] as const)('rejects %s before any request', async (sizeClass) => {
-    const { fetchMock } = bridgeFetch();
-    await expect(bridge().instances.create({ sizeClass })).rejects.toMatchObject({
-      name: 'InstanceSizeError', code: 'unsupported', fallback: false,
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([{ vcpu: 2 }, { memoryMib: 4096 }, { diskMb: 12288 }])('rejects sizeClass with native %j', async (native) => {

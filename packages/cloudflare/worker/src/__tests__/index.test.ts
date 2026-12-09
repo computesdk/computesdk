@@ -212,6 +212,44 @@ describe('demo-compatible routes', () => {
     expect((await worker.fetch(request('/v1/sandbox', json({ image: 'missing' })), env)).status).toBe(400);
   });
 
+  it('returns from create only once the container answers a command', async () => {
+    container.running = false;
+    container.exec.mockRejectedValueOnce(new Error('container is not ready'));
+    const response = await worker.fetch(request('/v1/sandbox', json({ vcpu: 8, memoryMib: 16384, diskMb: 20000 })), env);
+    expect(response.status).toBe(200);
+    expect(container.exec).toHaveBeenCalledTimes(2);
+    expect(container.exec).toHaveBeenLastCalledWith(['true'], expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
+  it('fails the create and destroys a container that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      container.running = false;
+      container.exec.mockRejectedValue(new Error('container is not ready'));
+      const pending = worker.fetch(request('/v1/sandbox', json({ vcpu: 8, memoryMib: 16384, diskMb: 20000 })), env);
+      await vi.advanceTimersByTimeAsync(121_000);
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain('did not become ready');
+      expect(container.destroy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails the create with the start error when the container cannot start', async () => {
+    container.running = false;
+    const limit = new Error('instance exceeds the account limit for memory');
+    container.start.mockImplementationOnce(() => {
+      container.running = false;
+    });
+    container.monitor.mockImplementationOnce(() => Promise.reject(limit));
+    const response = await worker.fetch(request('/v1/sandbox', json({ vcpu: 8, memoryMib: 16384, diskMb: 20000 })), env);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('exceeds the account limit');
+    expect(container.exec).not.toHaveBeenCalled();
+  });
+
   it('streams exec output in the demo event format', async () => {
     const response = await worker.fetch(
       request(`/v1/sandbox/${ID}/exec`, json({ argv: ['sh', '-c', 'echo'], cwd: '/tmp', timeout_ms: 1000 })),
@@ -281,7 +319,7 @@ describe('bridge routes', () => {
     expect(await response.json()).toEqual({
       bridge: 'computesdk',
       version: 1,
-      features: ['exec-stream', 'files', 'ports', 'snapshots'],
+      features: ['exec-stream', 'files', 'ports', 'snapshots', 'start-ready'],
     });
   });
 
