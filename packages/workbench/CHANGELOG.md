@@ -1,5 +1,14 @@
 # @computesdk/workbench
 
+## 33.0.68
+
+### Patch Changes
+
+- Updated dependencies [891bd8e]
+- Updated dependencies [19e91d7]
+  - @computesdk/cloudflare@2.1.30
+  - @computesdk/daytona@1.7.76
+
 ## 33.0.67
 
 ### Patch Changes
