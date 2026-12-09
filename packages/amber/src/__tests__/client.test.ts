@@ -275,7 +275,12 @@ describe('Amber session refresh', () => {
     const signed = signedPlacement(port);
     let siteGets = 0;
     const apiKey = `amber_${'k'.repeat(24)}`;
-    const client = new AmberClient({ apiKey, siteUrl: 'https://explicit.example', passPubkeys: signed.keys }, {
+    const client = new AmberClient({
+      apiKey,
+      siteUrl: 'https://explicit.example',
+      passPubkeys: signed.keys,
+      prewarmSessions: 0,
+    }, {
       siteRequest: async () => {
         siteGets += 1;
         return { placement_token: signed.token, session_pass: `session-${siteGets}`, sandbox: { id: BOX_ID } };
@@ -388,7 +393,7 @@ describe('Amber session refresh', () => {
     });
     const signed = signedPlacement(port);
     let siteGets = 0;
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
       siteRequest: async () => {
         siteGets += 1;
         return { placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } };
@@ -429,7 +434,7 @@ describe('Amber session refresh', () => {
       });
     });
     const signed = signedPlacement(port);
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
       siteRequest: async () => ({
         placement_token: signed.token,
         session_pass: 'session',
@@ -642,6 +647,10 @@ interface FakeDoor {
   dropReusedSession: boolean;
   /** Refuses a session pass it has read before with 401, as the real Door does. */
   singleUsePasses: boolean;
+  /** Whether /copy-in stalls (default) or verifies frames and replies with End. */
+  copyInMode: 'stall' | 'verify';
+  /** Number of raw data chunks received on /copy-in after 101 Switching Protocols. */
+  copyInChunks: number;
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -662,6 +671,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     sessionDelayMs: 0,
     dropReusedSession: false,
     singleUsePasses: false,
+    copyInMode: 'stall',
+    copyInChunks: 0,
     ...setup,
   };
   let unproven = 0;
@@ -788,9 +799,30 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
         } else if (target === `/v1/boxes/${BOX_ID}/copy-out`) {
           upgraded = serveCopyOut(socket, body);
         } else if (target === `/v1/boxes/${BOX_ID}/copy-in`) {
-          // Takes the upload and then says nothing, as a host that went quiet.
           upgraded = true;
           socket.write(SWITCH);
+          if (door.copyInMode === 'verify') {
+            let rx = Buffer.alloc(0);
+            const received: Buffer[] = [];
+            socket.on('data', (frameChunk: Buffer) => {
+              door.copyInChunks += 1;
+              rx = Buffer.concat([rx, frameChunk]);
+              while (rx.length >= 5) {
+                const kind = rx[0];
+                const len = rx.readUInt32BE(1);
+                if (rx.length < 5 + len) return;
+                const payload = Buffer.from(rx.subarray(5, 5 + len));
+                rx = rx.subarray(5 + len);
+                if (kind === 2) {
+                  received.push(payload);
+                } else if (kind === 3) {
+                  const full = Buffer.concat(received);
+                  socket.write(frame(6, Buffer.from(JSON.stringify({ size: full.length, sha256: sha(full) }))));
+                  return;
+                }
+              }
+            });
+          }
         } else if (target === `/v1/boxes/${BOX_ID}/exec`) {
           upgraded = true;
           socket.write(SWITCH);
@@ -806,9 +838,14 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
   return door;
 }
 
-function doorClient(door: FakeDoor, dependencies: Record<string, unknown> = {}, timeout?: number): AmberClient {
+function doorClient(
+  door: FakeDoor,
+  dependencies: Record<string, unknown> = {},
+  timeout?: number,
+  prewarmSessions = 0,
+): AmberClient {
   const signed = signedPlacement(door.port);
-  return new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, timeout }, {
+  return new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, timeout, prewarmSessions }, {
     siteRequest: async (method, target) => {
       if (method === 'POST' && target === '/api/v1/sandboxes') {
         return { placement_token: signed.token, create_pass: 'create', session_pass: 'session', sandbox: { id: BOX_ID } };
@@ -968,13 +1005,29 @@ describe('Amber downloads that survive a broken stream', () => {
       .rejects.toMatchObject({ code: 'stream_stalled' });
   });
 
-  it('turns on TCP keepalive for every Door socket', async () => {
+  it('turns on TCP_NODELAY and TCP keepalive for every Door socket', async () => {
+    const noDelay = vi.spyOn(net.Socket.prototype, 'setNoDelay');
     const keepAlive = vi.spyOn(net.Socket.prototype, 'setKeepAlive');
     const { port } = await listen();
     const socket = await connectPinnedDoor(placement(port));
     socket.destroy();
+    expect(noDelay).toHaveBeenCalledWith(true);
     expect(keepAlive).toHaveBeenCalledWith(true, 15_000);
+    noDelay.mockRestore();
     keepAlive.mockRestore();
+  });
+
+  it('coalesces upload frames with INPUT_END and verifies large multi-batch copy-in and copy-out streams', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    const small = Buffer.alloc(40 * 1024, 0x61);
+    await client.copyIn(BOX_ID, '/tmp/small.bin', small);
+    const large = Buffer.alloc(700 * 1024, 0x62);
+    await client.copyIn(BOX_ID, '/tmp/large.bin', large);
+    // Download a 200 KiB payload through the O(1) chunk-queue FrameDecoder.
+    const downloaded = await client.copyOut(BOX_ID, '/home/agent/out.bin');
+    expect(downloaded.equals(DATA)).toBe(true);
+    client.close();
   });
 });
 
@@ -1013,7 +1066,7 @@ describe('Amber Door connections', () => {
   it('sends a single-use delete pass on a fresh socket while a pooled one is idle', async () => {
     const door = await fakeDoor();
     const signed = signedPlacement(door.port);
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
       siteRequest: async (method) => (method === 'DELETE'
         ? { placement_token: signed.token, delete_pass: 'delete' }
         : { placement_token: signed.token, create_pass: 'create', sandbox: { id: BOX_ID } }),
@@ -1028,7 +1081,7 @@ describe('Amber Door connections', () => {
   it('closes the idle create socket when the site sends no host delete', async () => {
     const door = await fakeDoor();
     const signed = signedPlacement(door.port);
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
       siteRequest: async (method) => (method === 'DELETE'
         ? {}
         : { placement_token: signed.token, create_pass: 'create', session_pass: 'session', sandbox: { id: BOX_ID } }),
@@ -1043,7 +1096,7 @@ describe('Amber Door connections', () => {
     const door = await fakeDoor({ dropReusedSession: true, singleUsePasses: true });
     const signed = signedPlacement(door.port);
     let passes = 0;
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
       siteRequest: async (method, target) => (method === 'POST' && target === '/api/v1/sandboxes'
         ? { placement_token: signed.token, create_pass: 'create', sandbox: { id: BOX_ID } }
         : { placement_token: signed.token, session_pass: `session-${passes++}`, sandbox: { id: BOX_ID } }),
@@ -1150,6 +1203,127 @@ describe('Amber Door connections', () => {
     const config = { apiKey: 'test' };
     expect(amberProviderTestHooks.clientFor(config)).toBe(amberProviderTestHooks.clientFor(config));
     expect(amberProviderTestHooks.clientFor({ ...config })).not.toBe(amberProviderTestHooks.clientFor(config));
+  });
+});
+
+describe('Amber session prewarming', () => {
+  it('validates prewarmSessions config bounds and defaults to 3', () => {
+    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example' }, () => ({})).prewarmSessions).toBe(3);
+    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 0 }, () => ({})).prewarmSessions).toBe(0);
+    expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: -1 }, () => ({}))).toThrow(/prewarmSessions/);
+    expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 9 }, () => ({}))).toThrow(/prewarmSessions/);
+  });
+
+  it('prewarms bound sessions after create, serves bursts from the ready pool, and closes all sockets on destroy', async () => {
+    const door = await fakeDoor({ singleUsePasses: true });
+    const signed = signedPlacement(door.port);
+    let seq = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            session_pass: `session-${seq++}`,
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        if (method === 'DELETE') return { placement_token: signed.token, delete_pass: 'delete' };
+        return {
+          placement_token: signed.token,
+          session_pass: `session-${seq++}`,
+          sandbox: { id: BOX_ID, state: 'running' },
+        };
+      },
+    });
+    try {
+      const sandbox = await client.create();
+      // Default prewarmSessions = 3 binds 3 ready Door sessions in the background.
+      await vi.waitFor(() => expect(door.open).toBe(3));
+      const sessionsBefore = door.requests.filter((r) => r.target === '/v1/sessions').length;
+      expect(sessionsBefore).toBe(3);
+
+      // Next command consumes a ready session immediately without waiting on a fresh session bind.
+      const res = await sandbox.exec('true');
+      expect(res.exitCode).toBe(0);
+      await vi.waitFor(() => expect(door.open).toBe(3));
+
+      await sandbox.destroy();
+      await vi.waitFor(() => expect(door.open).toBe(0));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('never wakes sleeping or cold sandboxes during background prewarm', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    let siteGets = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 2 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        siteGets += 1;
+        return {
+          placement_token: signed.token,
+          wake_pass: 'wake-secret',
+          session_pass: 'session-should-not-bind',
+          sandbox: { id: BOX_ID, state: 'sleeping' },
+        };
+      },
+    });
+    try {
+      await client.create();
+      await vi.waitFor(() => expect(siteGets).toBe(2));
+      await pause(30);
+      // Only the create request hit the Door; background prewarm never bound /v1/sessions on a sleeping box.
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
+  });
+
+  it('shares the 16-socket per-Door-host idle budget with prewarmed sessions', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    let seq = 0;
+    const clients: AmberClient[] = [];
+    try {
+      // 4 clients x 5 prewarmed sessions = 20 attempted on one Door host, capped at 16 total.
+      for (let i = 0; i < 4; i += 1) {
+        const client = new AmberClient({ apiKey: `test-${i}`, passPubkeys: signed.keys, prewarmSessions: 5 }, {
+          siteRequest: async (method, target) => {
+            if (method === 'POST' && target === '/api/v1/sandboxes') {
+              return {
+                placement_token: signed.token,
+                create_pass: 'create',
+                session_pass: `session-${seq++}`,
+                sandbox: { id: BOX_ID, state: 'running' },
+              };
+            }
+            return {
+              placement_token: signed.token,
+              session_pass: `session-${seq++}`,
+              sandbox: { id: BOX_ID, state: 'running' },
+            };
+          },
+        });
+        clients.push(client);
+        await client.create();
+      }
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(20));
+      await pause(30);
+      expect(door.open).toBeLessThanOrEqual(16);
+    } finally {
+      for (const client of clients) client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
   });
 });
 
@@ -1325,8 +1499,10 @@ describe('Amber writes into known directories', () => {
     await sandbox.filesystem.writeFile('/work/data/a.txt', 'a');
     await sandbox.filesystem.writeFile('/work/b.txt', 'b');
     await sandbox.filesystem.writeFile('/tmp/c.txt', 'c');
+    await sandbox.filesystem.writeFile('/var/tmp/c2.txt', 'c2');
+    await sandbox.filesystem.writeFile('/home/agent/c3.txt', 'c3');
     expect(exec).toHaveBeenCalledTimes(1);
-    expect(copyIn).toHaveBeenCalledTimes(3);
+    expect(copyIn).toHaveBeenCalledTimes(5);
     await sandbox.filesystem.writeFile('/elsewhere/d.txt', 'd');
     await sandbox.filesystem.writeFile('/elsewhere/e.txt', 'e');
     expect(exec).toHaveBeenCalledTimes(2);

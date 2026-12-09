@@ -28,10 +28,14 @@ const PLACEMENT_AAD = Buffer.from('amber-pass-v1:placement');
 const PLACEMENT_ISSUER = 'https://sandbox.agent.cloud';
 const MAX_TOKEN_BYTES = 8 * 1024;
 const MAX_FRAME_BYTES = 64 * 1024;
+const WRITE_BATCH_BYTES = 8 * (5 + MAX_FRAME_BYTES);
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_DOOR_FILE_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_TTL_SECONDS = 3_600;
+const DEFAULT_PREWARM_SESSIONS = 3;
+const MAX_PREWARM_SESSIONS = 8;
+const PREWARM_CONCURRENCY = 4;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
 /** A stream with no bytes for this long is dropped. The host sends a keepalive frame every 30 s, even to a paused box. */
 const STALL_TIMEOUT_MS = 90_000;
@@ -139,6 +143,8 @@ export interface AmberConfig {
   ttlSeconds?: number | null;
   /** Control-plane, Door, and command timeout in milliseconds. */
   timeout?: number;
+  /** Number of ready Door sessions to pre-bind in the background per active sandbox (default 3; 0 disables). */
+  prewarmSessions?: number;
   /** Test and staging override for the pinned placement signing keys. */
   passPubkeys?: string;
 }
@@ -210,6 +216,7 @@ interface ResolvedConfig {
   ttlSeconds: number | null;
   network: 'none' | 'default' | 'public';
   size?: 'mu' | 's' | 'm' | 'l';
+  prewarmSessions: number;
   passPubkeys: string;
 }
 
@@ -224,6 +231,19 @@ interface SessionSeed {
   placement: PlacementAnswer;
   pass: string;
   used: boolean;
+}
+
+interface ParkedSession {
+  socket: tls.TLSSocket;
+  placement: PlacementAnswer;
+  since: number;
+  idleEntry: IdleDoor;
+}
+
+interface PrewarmJob {
+  epoch: number;
+  claimed: boolean;
+  promise: Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null>;
 }
 
 export interface AmberClientDependencies {
@@ -411,6 +431,10 @@ function resolveAmberConfigWithDoor(
   if (config.network !== undefined && !['none', 'default', 'public'].includes(config.network)) {
     throw safeError('Amber network must be "none", "default", or "public"');
   }
+  const prewarmSessions = config.prewarmSessions ?? DEFAULT_PREWARM_SESSIONS;
+  if (!Number.isInteger(prewarmSessions) || prewarmSessions < 0 || prewarmSessions > MAX_PREWARM_SESSIONS) {
+    throw safeError(`Amber prewarmSessions must be an integer from 0 through ${MAX_PREWARM_SESSIONS}`);
+  }
 
   return {
     apiKey,
@@ -419,6 +443,7 @@ function resolveAmberConfigWithDoor(
     ttlSeconds,
     network: config.network ?? 'default',
     size: config.size,
+    prewarmSessions,
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
   };
 }
@@ -738,6 +763,8 @@ export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAUL
       ALPNProtocols: ['http/1.1'],
       rejectUnauthorized: false,
     });
+    // Disable Nagle so small HTTP requests and frames flush immediately without delayed-ACK stalls.
+    socket.setNoDelay(true);
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -993,12 +1020,110 @@ function doorReplyError(reply: HttpReply): Error & { status?: number; code?: str
   return safeError(`Amber Door request failed (${reply.status}, ${code})`, reply.status, code);
 }
 
-function encodeFrame(kind: number, payload = Buffer.alloc(0)): Buffer {
-  if (payload.length > MAX_FRAME_BYTES) throw safeError('Amber frame exceeds 64 KiB');
-  const header = Buffer.alloc(5);
-  header[0] = kind;
-  header.writeUInt32BE(payload.length, 1);
-  return Buffer.concat([header, payload]);
+class FrameDecoder {
+  #chunks: Buffer[] = [];
+  #head = 0;
+  #headOffset = 0;
+  #available = 0;
+  readonly #header = Buffer.allocUnsafe(5);
+
+  push(chunk: Buffer): void {
+    if (!chunk.length) return;
+    this.#chunks.push(chunk);
+    this.#available += chunk.length;
+  }
+
+  private compact(): void {
+    if (this.#head > 32 && this.#head * 2 >= this.#chunks.length) {
+      this.#chunks = this.#chunks.slice(this.#head);
+      this.#head = 0;
+    }
+  }
+
+  private peekHeader(): { kind: number; length: number } {
+    const first = this.#chunks[this.#head];
+    if (first.length - this.#headOffset >= 5) {
+      return {
+        kind: first[this.#headOffset],
+        length: first.readUInt32BE(this.#headOffset + 1),
+      };
+    }
+    let copied = 0;
+    let idx = this.#head;
+    let off = this.#headOffset;
+    while (copied < 5) {
+      const buf = this.#chunks[idx];
+      const take = Math.min(5 - copied, buf.length - off);
+      buf.copy(this.#header, copied, off, off + take);
+      copied += take;
+      idx += 1;
+      off = 0;
+    }
+    return { kind: this.#header[0], length: this.#header.readUInt32BE(1) };
+  }
+
+  private skip(count: number): void {
+    let rem = count;
+    while (rem > 0) {
+      const buf = this.#chunks[this.#head];
+      const avail = buf.length - this.#headOffset;
+      if (rem < avail) {
+        this.#headOffset += rem;
+        this.#available -= rem;
+        return;
+      }
+      rem -= avail;
+      this.#available -= avail;
+      this.#head += 1;
+      this.#headOffset = 0;
+    }
+    this.compact();
+  }
+
+  private readBytes(count: number): Buffer {
+    if (count === 0) return Buffer.alloc(0);
+    const first = this.#chunks[this.#head];
+    if (first.length - this.#headOffset >= count) {
+      const start = this.#headOffset;
+      const out = first.subarray(start, start + count);
+      this.#headOffset += count;
+      this.#available -= count;
+      if (this.#headOffset === first.length) {
+        this.#head += 1;
+        this.#headOffset = 0;
+        this.compact();
+      }
+      return out;
+    }
+    const out = Buffer.allocUnsafe(count);
+    let copied = 0;
+    while (copied < count) {
+      const buf = this.#chunks[this.#head];
+      const avail = buf.length - this.#headOffset;
+      const take = Math.min(count - copied, avail);
+      buf.copy(out, copied, this.#headOffset, this.#headOffset + take);
+      copied += take;
+      this.#headOffset += take;
+      this.#available -= take;
+      if (this.#headOffset === buf.length) {
+        this.#head += 1;
+        this.#headOffset = 0;
+      }
+    }
+    this.compact();
+    return out;
+  }
+
+  next(): { kind: number; payload: Buffer } | null {
+    if (this.#available < 5) return null;
+    const { kind, length } = this.peekHeader();
+    if (length > MAX_FRAME_BYTES) {
+      throw safeError('Amber frame stream sent an oversized frame');
+    }
+    if (this.#available < 5 + length) return null;
+    this.skip(5);
+    return { kind, payload: this.readBytes(length) };
+  }
 }
 
 function endFrameError(end: Record<string, unknown>): Error | undefined {
@@ -1027,10 +1152,12 @@ function runFrameStream(
   callbacks: FrameStreamOptions = {},
 ): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
   return new Promise((resolve, reject) => {
-    let buffer = Buffer.from(earlyBytes);
+    const decoder = new FrameDecoder();
+    decoder.push(earlyBytes);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
+    let onDrain: (() => void) | undefined;
     const timer = timeoutMs === null
       ? undefined
       : setTimeout(() => finish(safeError('Amber frame stream timed out')), timeoutMs);
@@ -1049,6 +1176,10 @@ function runFrameStream(
       socket.removeListener('data', onData);
       socket.removeListener('error', onError);
       socket.removeListener('close', onClose);
+      if (onDrain) {
+        socket.removeListener('drain', onDrain);
+        onDrain = undefined;
+      }
     };
     const finish = (
       error?: Error,
@@ -1077,16 +1208,16 @@ function runFrameStream(
       }
     };
     const drain = () => {
-      while (buffer.length >= 5) {
-        const kind = buffer[0];
-        const length = buffer.readUInt32BE(1);
-        if (length > MAX_FRAME_BYTES) {
-          finish(safeError('Amber frame stream sent an oversized frame'));
+      while (!settled) {
+        let parsed: { kind: number; payload: Buffer } | null;
+        try {
+          parsed = decoder.next();
+        } catch (error) {
+          finish(error as Error);
           return;
         }
-        if (buffer.length < 5 + length) return;
-        const payload = Buffer.from(buffer.subarray(5, 5 + length));
-        buffer = buffer.subarray(5 + length);
+        if (!parsed) return;
+        const { kind, payload } = parsed;
         if (kind === 4) {
           if (payload.length) {
             if (!callbacks.discardStdout) stdout.push(payload);
@@ -1113,9 +1244,45 @@ function runFrameStream(
         }
       }
     };
+    const writeBatchedInput = (data: Buffer) => {
+      let offset = 0;
+      const pump = () => {
+        onDrain = undefined;
+        while (!settled && !socket.destroyed && offset < data.length) {
+          let batchEnd = offset;
+          let batchBytes = 0;
+          while (batchEnd < data.length) {
+            const frameLen = Math.min(MAX_FRAME_BYTES, data.length - batchEnd);
+            const encodedLen = 5 + frameLen;
+            if (batchBytes > 0 && batchBytes + encodedLen > WRITE_BATCH_BYTES) break;
+            batchBytes += encodedLen;
+            batchEnd += frameLen;
+          }
+          const isFinal = batchEnd >= data.length;
+          const out = Buffer.allocUnsafe(batchBytes + (isFinal ? INPUT_END.length : 0));
+          let pos = 0;
+          for (let at = offset; at < batchEnd; at += MAX_FRAME_BYTES) {
+            const frameLen = Math.min(MAX_FRAME_BYTES, batchEnd - at);
+            out[pos] = 2;
+            out.writeUInt32BE(frameLen, pos + 1);
+            data.copy(out, pos + 5, at, at + frameLen);
+            pos += 5 + frameLen;
+          }
+          if (isFinal) INPUT_END.copy(out, pos);
+          offset = batchEnd;
+          const ok = socket.write(out);
+          if (!ok && !isFinal) {
+            onDrain = pump;
+            socket.once('drain', pump);
+            return;
+          }
+        }
+      };
+      pump();
+    };
     const onData = (chunk: Buffer) => {
       heard();
-      buffer = Buffer.concat([buffer, chunk]);
+      decoder.push(chunk);
       drain();
     };
     const onError = () => finish(safeError('Amber frame stream connection failed', undefined, 'stream_dropped'));
@@ -1127,12 +1294,8 @@ function runFrameStream(
     drain();
     if (settled) return;
     socket.resume();
-    if (input) {
-      for (let offset = 0; offset < input.length; offset += MAX_FRAME_BYTES) {
-        socket.write(encodeFrame(2, Buffer.from(input.subarray(offset, offset + MAX_FRAME_BYTES))));
-      }
-    }
-    socket.write(INPUT_END);
+    if (input && input.length) writeBatchedInput(input);
+    else if (!socket.destroyed) socket.write(INPUT_END);
   });
 }
 
@@ -1194,10 +1357,30 @@ export class AmberClient {
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
+  readonly #readySessions = new Map<string, ParkedSession[]>();
+  readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
+  readonly #boxEpochs = new Map<string, number>();
+  readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
+  #closed = false;
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+  }
+
+  /** Closes all idle Door sockets and prewarmed sessions owned by this client. */
+  close(): void {
+    this.#closed = true;
+    for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
+      this.evictSandbox(id);
+    }
+    for (const [key, idle] of this.#idleDoors.entries()) {
+      this.#idleDoors.delete(key);
+      for (const entry of idle) {
+        entry.detach();
+        entry.socket.destroy();
+      }
+    }
   }
 
   private async requestSite(
@@ -1456,6 +1639,203 @@ export class AmberClient {
     return reply;
   }
 
+  private hasColdWakeHint(value: Record<string, unknown>): boolean {
+    if (typeof value.wake_pass === 'string' && value.wake_pass.length > 0) return true;
+    const sb = value.sandbox;
+    if (sb && typeof sb === 'object' && !Array.isArray(sb)) {
+      const state = (sb as Record<string, unknown>).state;
+      if (state === 'sleeping' || state === 'cold' || state === 'asleep') return true;
+    }
+    return false;
+  }
+
+  private epochOf(id: string): number {
+    return this.#boxEpochs.get(id) ?? 0;
+  }
+
+  private bumpEpoch(id: string): number {
+    const next = this.epochOf(id) + 1;
+    this.#boxEpochs.set(id, next);
+    return next;
+  }
+
+  /** Drops cached credentials, idle Doors, and prewarmed sessions for one sandbox. */
+  private evictSandbox(id: string): void {
+    this.bumpEpoch(id);
+    this.#prewarmJobs.delete(id);
+    const placements: PlacementAnswer[] = [];
+    const known = this.#sessions.get(id)?.placement;
+    if (known) placements.push(known);
+    this.#sessions.delete(id);
+    const ready = this.#readySessions.get(id);
+    this.#readySessions.delete(id);
+    for (const parked of ready ?? []) {
+      placements.push(parked.placement);
+      parked.idleEntry.detach();
+      parked.socket.destroy();
+    }
+    for (const placement of placements) this.dropIdleDoors(placement);
+  }
+
+  private parkReadySession(id: string, epoch: number, placement: PlacementAnswer, socket: tls.TLSSocket): void {
+    if (
+      this.#closed
+      || this.epochOf(id) !== epoch
+      || this.#config.prewarmSessions <= 0
+      || socket.destroyed
+      || !socket.writable
+      || socket.readableLength > 0
+    ) {
+      socket.destroy();
+      return;
+    }
+    const list = this.#readySessions.get(id) ?? [];
+    this.#readySessions.set(id, list);
+    const doorHost = `${placement.host}|${placement.port}`;
+    const drop = () => {
+      const at = list.indexOf(parked);
+      if (at >= 0) list.splice(at, 1);
+      if (!list.length && this.#readySessions.get(id) === list) this.#readySessions.delete(id);
+      idleEntry.detach();
+      socket.destroy();
+    };
+    const timer = setTimeout(drop, DOOR_IDLE_TTL_MS);
+    timer.unref();
+    const idleEntry: IdleDoor = {
+      socket,
+      since: Date.now(),
+      evict: drop,
+      detach: () => {
+        const hostParked = idleOnDoorHost.get(doorHost);
+        hostParked?.delete(idleEntry);
+        if (hostParked && !hostParked.size) idleOnDoorHost.delete(doorHost);
+        clearTimeout(timer);
+        socket.removeListener('data', drop);
+        socket.removeListener('end', drop);
+        socket.removeListener('close', drop);
+        socket.removeListener('error', drop);
+        socket.ref();
+      },
+    };
+    const parked: ParkedSession = { socket, placement, since: idleEntry.since, idleEntry };
+    socket.on('data', drop);
+    socket.once('end', drop);
+    socket.once('close', drop);
+    socket.once('error', drop);
+    socket.unref();
+    list.push(parked);
+    const hostParked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
+    idleOnDoorHost.set(doorHost, hostParked);
+    hostParked.add(idleEntry);
+    while (list.length > this.#config.prewarmSessions) {
+      const oldest = list.shift()!;
+      oldest.idleEntry.detach();
+      oldest.socket.destroy();
+    }
+    capIdleDoorsOnHost(doorHost);
+  }
+
+  private samePlacement(a: PlacementAnswer, b: PlacementAnswer): boolean {
+    return a.gen === b.gen && doorKey(a) === doorKey(b);
+  }
+
+  private takeReadySession(id: string): { socket: tls.TLSSocket; placement: PlacementAnswer } | undefined {
+    const list = this.#readySessions.get(id);
+    if (!list) return undefined;
+    const nowMs = Date.now();
+    const nowUnix = Math.floor(nowMs / 1000);
+    const current = this.#sessions.get(id)?.placement;
+    while (list.length) {
+      const parked = list.shift()!;
+      parked.idleEntry.detach();
+      if (
+        !parked.socket.destroyed
+        && parked.socket.writable
+        && parked.socket.readableLength === 0
+        && nowMs - parked.since < DOOR_IDLE_TTL_MS
+        && parked.placement.exp >= nowUnix + 5
+        && (!current || this.samePlacement(current, parked.placement))
+      ) {
+        if (!list.length) this.#readySessions.delete(id);
+        return { socket: parked.socket, placement: parked.placement };
+      }
+      parked.socket.destroy();
+    }
+    this.#readySessions.delete(id);
+    return undefined;
+  }
+
+  private async sessionSeedForPrewarm(id: string, epoch: number): Promise<SessionSeed | null> {
+    if (this.#closed || this.epochOf(id) !== epoch) return null;
+    const cached = this.#sessions.get(id);
+    if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000) + 5) {
+      cached.used = true;
+      return cached;
+    }
+    const siteReply = await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
+    if (this.#closed || this.epochOf(id) !== epoch) return null;
+    // Never wake sleeping/cold sandboxes during background prewarm.
+    if (this.hasColdWakeHint(siteReply)) return null;
+    const fresh = this.seedFromSite(siteReply, id);
+    fresh.used = true;
+    this.#sessions.set(id, fresh);
+    return fresh;
+  }
+
+  private async prewarmOne(
+    id: string,
+    job: PrewarmJob,
+  ): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null> {
+    const releaseSlot = await this.#prewarmSlots.acquire();
+    try {
+      if (this.#closed || this.epochOf(id) !== job.epoch) return null;
+      const seed = await this.sessionSeedForPrewarm(id, job.epoch);
+      if (!seed || this.#closed || this.epochOf(id) !== job.epoch) return null;
+      const { reply, socket } = await this.doorRequest(seed.placement, buildRawRequest({
+        method: 'POST',
+        target: '/v1/sessions',
+        host: seed.placement.sname,
+        authorization: `AmberPass ${seed.pass}`,
+      }));
+      if (reply.status !== 201 || this.#closed || this.epochOf(id) !== job.epoch) {
+        socket.destroy();
+        return null;
+      }
+      if (job.claimed) return { socket, placement: seed.placement };
+      this.parkReadySession(id, job.epoch, seed.placement, socket);
+      return null;
+    } catch {
+      return null;
+    } finally {
+      releaseSlot();
+      const jobs = this.#prewarmJobs.get(id);
+      if (jobs) {
+        jobs.delete(job);
+        if (!jobs.size) this.#prewarmJobs.delete(id);
+      }
+    }
+  }
+
+  private schedulePrewarm(id: string): void {
+    const target = this.#config.prewarmSessions;
+    if (this.#closed || target <= 0) return;
+    const ready = this.#readySessions.get(id)?.length ?? 0;
+    const inflight = this.#prewarmJobs.get(id)?.size ?? 0;
+    const needed = target - ready - inflight;
+    if (needed <= 0) return;
+    const epoch = this.epochOf(id);
+    let jobs = this.#prewarmJobs.get(id);
+    if (!jobs) {
+      jobs = new Set<PrewarmJob>();
+      this.#prewarmJobs.set(id, jobs);
+    }
+    for (let i = 0; i < needed; i += 1) {
+      const job: PrewarmJob = { epoch, claimed: false, promise: Promise.resolve(null) };
+      jobs.add(job);
+      job.promise = this.prewarmOne(id, job);
+    }
+  }
+
   private async sessionSeed(id: string): Promise<{ seed: SessionSeed; fromCache: boolean }> {
     const cached = this.#sessions.get(id);
     if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000)) {
@@ -1469,6 +1849,40 @@ export class AmberClient {
   }
 
   private async boundSession(id: string): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer; fromCache: boolean }> {
+    const ready = this.takeReadySession(id);
+    if (ready) {
+      this.schedulePrewarm(id);
+      return { socket: ready.socket, placement: ready.placement, fromCache: true };
+    }
+    const jobs = this.#prewarmJobs.get(id);
+    if (jobs?.size) {
+      const epoch = this.epochOf(id);
+      for (const job of jobs) {
+        if (!job.claimed && job.epoch === epoch) {
+          job.claimed = true;
+          jobs.delete(job);
+          if (!jobs.size) this.#prewarmJobs.delete(id);
+          const handoff = await job.promise;
+          const current = this.#sessions.get(id)?.placement;
+          if (
+            handoff
+            && !this.#closed
+            && this.epochOf(id) === epoch
+            && (!current || this.samePlacement(current, handoff.placement))
+            && !handoff.socket.destroyed
+            && handoff.socket.writable
+            && handoff.socket.readableLength === 0
+            && handoff.placement.exp >= Math.floor(Date.now() / 1000) + 5
+          ) {
+            handoff.socket.ref();
+            this.schedulePrewarm(id);
+            return { socket: handoff.socket, placement: handoff.placement, fromCache: true };
+          }
+          handoff?.socket.destroy();
+          break;
+        }
+      }
+    }
     const { seed, fromCache } = await this.sessionSeed(id);
     const { reply, socket, retriedFromPool } = await this.doorRequest(seed.placement, buildRawRequest({
       method: 'POST',
@@ -1482,6 +1896,7 @@ export class AmberClient {
         if (isMoved(reply) || ((fromCache || retriedFromPool) && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
+      this.schedulePrewarm(id);
       return { socket, placement: seed.placement, fromCache };
     } catch (error) {
       socket.destroy();
@@ -1501,7 +1916,7 @@ export class AmberClient {
         return await operation(bound.socket, bound.placement, bound.fromCache);
       } catch (error) {
         if (attempt === 0 && error instanceof RefreshSessionError) {
-          this.#sessions.delete(id);
+          this.evictSandbox(id);
           continue;
         }
         throw error;
@@ -1604,10 +2019,11 @@ export class AmberClient {
       const data = hostData(reply, id);
       data.size ??= size;
       data.expires_at ??= siteBox.expires_at;
+      this.schedulePrewarm(id);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
-        this.#sessions.delete(id);
+        this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
         await this.reconcileAllocation(requestLabel);
@@ -1660,10 +2076,11 @@ export class AmberClient {
       );
       const data = hostData(reply, id);
       data.expires_at ??= siteBox.expires_at;
+      this.schedulePrewarm(id);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
-        this.#sessions.delete(id);
+        this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
         await this.reconcileAllocation(requestLabel);
@@ -1700,7 +2117,7 @@ export class AmberClient {
 
   async destroy(id: string): Promise<void> {
     boxId(id);
-    const known = this.#sessions.get(id)?.placement;
+    this.evictSandbox(id);
     let deleted: Record<string, unknown>;
     try {
       deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
@@ -1708,8 +2125,7 @@ export class AmberClient {
       if ((error as { status?: number }).status === 404) return;
       throw error;
     } finally {
-      this.#sessions.delete(id);
-      if (known) this.dropIdleDoors(known);
+      this.evictSandbox(id);
     }
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
@@ -1818,7 +2234,7 @@ export class AmberClient {
         whole = createHash('sha256');
       }
       const offset = total;
-      const part = createHash('sha256');
+      const part = offset ? createHash('sha256') : undefined;
       let taken = 0;
       const body: Record<string, unknown> = { path: remotePath };
       if (offset) {
@@ -1837,7 +2253,7 @@ export class AmberClient {
           onStdout: (chunk) => {
             chunks.push(chunk);
             whole.update(chunk);
-            part.update(chunk);
+            part?.update(chunk);
             taken += chunk.length;
             total += chunk.length;
           },
@@ -1864,7 +2280,8 @@ export class AmberClient {
           // A stream asked from byte 0 that says it began later holds only the end of the file.
           throw safeError('Amber copy-out integrity check failed');
         } else {
-          if (end.size !== taken || end.sha256 !== part.digest('hex')) {
+          const expectedSha = (part ?? whole).digest('hex');
+          if (end.size !== taken || end.sha256 !== expectedSha) {
             throw safeError('Amber copy-out integrity check failed');
           }
           return Buffer.concat(chunks, total);

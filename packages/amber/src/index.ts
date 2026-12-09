@@ -63,7 +63,7 @@ const FORK_REQUEST_LABELS = 1;
 /** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
 const DEFAULT_LEASE_SECONDS = 3_600;
 /** Directories that every Amber sandbox has, so a write into them needs no mkdir first. */
-const BASE_DIRS = ['/', '/tmp'];
+const BASE_DIRS = ['/', '/tmp', '/var/tmp', '/home/agent'];
 /** Commands run as `agent` in this directory, so relative paths resolve here for every filesystem call. */
 const HOME_DIR = '/home/agent';
 
