@@ -54,7 +54,7 @@ describe('daytona sizeClass', () => {
   });
 
   it.each([
-    ['xs', { cpu: 1, memory: 1 }, { vcpus: 1, memoryMiB: GiB }],
+    ['xs', { cpu: 1, memory: 1 }, { vcpus: 1, memoryMiB: GiB, diskMiB: 3 * GiB }],
     ['sm', { cpu: 1, memory: 2, disk: 10 }, { vcpus: 1, memoryMiB: 2 * GiB, diskMiB: 10 * GiB }],
     ['md', { cpu: 2, memory: 4, disk: 20 }, { vcpus: 2, memoryMiB: 4 * GiB, diskMiB: 20 * GiB }],
     ['lg', { cpu: 4, memory: 8, disk: 40 }, { vcpus: 4, memoryMiB: 8 * GiB, diskMiB: 40 * GiB }],

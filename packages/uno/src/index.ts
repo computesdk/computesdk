@@ -176,7 +176,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
   // POST /api/v1/boxes takes vcpu / ram_mb / disk_gb as plain integers, so every
   // standard size is its exact profile. Plan quotas (one machine: Small 1 vCPU /
   // 1 GiB … Max 32 vCPU / 48 GiB; Enterprise: any) are the account's, not the API's.
-  sizes: (_config, profile, options) => {
+  sizes: (config, profile, options) => {
     const native = NATIVE_SHAPE_FIELDS.find(key => options?.[key] !== undefined)
     if (native) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${native}`)
     const diskMiB = STANDARD_DISK_MIB[profile.sizeClass]
@@ -189,7 +189,9 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       }
     }
     const shape = { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB }
-    if (diskMiB === undefined) return { status: 'supported', nativeOptions: shape }
+    if (diskMiB === undefined) {
+      return { status: 'supported', nativeOptions: shape, resolved: { ...shape, diskMiB: pickDiskGb(options, config.diskGb ?? 10) * 1024 } }
+    }
     return { status: 'supported', nativeOptions: { ...shape, diskMiB }, resolved: { ...shape, diskMiB } }
   },
   methods: {

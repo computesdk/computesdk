@@ -57,7 +57,7 @@ describe('CodeSandbox standard size mapping (mock-only)', () => {
       status: 'supported', requested: { sizeClass, vcpus, memoryMiB }, resolved: { vcpus: rv, memoryMiB: rm },
       nativeOptions: { vmTier: { name: tier } },
     });
-    expect(resolution.status === 'supported' && resolution.resolved.diskMiB).toBeUndefined();
+    expect(resolution.status === 'supported' && resolution.resolved.diskMiB).toBe(Math.floor(20e9 / 2 ** 20));
   });
 
   it.each(tiers)('boots %s with its vmTier forwarded to sandboxes.create', async (sizeClass, vcpus, memoryMiB, tier, rv, rm) => {

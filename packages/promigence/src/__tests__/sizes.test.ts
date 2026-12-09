@@ -79,13 +79,14 @@ describe('Promigence standard sizes (mock-only)', () => {
       if (r.status === 'supported') {
         expect(r.resolved.vcpus).toBeGreaterThanOrEqual(r.requested.vcpus);
         expect(r.resolved.memoryMiB).toBeGreaterThanOrEqual(r.requested.memoryMiB);
-        expect(r.resolved).not.toHaveProperty('diskMiB');
+        expect(r.resolved.diskMiB).toBe(PROMIGENCE_SIZE_TIERS[r.requested.sizeClass]?.shape.diskMiB);
         expect(r).not.toHaveProperty('belowStandard');
       } else {
         expect(r.reason).toMatch(/has no sm tier/);
       }
     }
     expect(Object.keys(PROMIGENCE_SIZE_TIERS)).toEqual(['xs', 'md', 'lg', 'xl', '2xl', '3xl']);
+    expect(Object.values(PROMIGENCE_SIZE_TIERS).map((t) => t.shape.diskMiB! / 1024)).toEqual([10, 10, 20, 40, 80, 160]);
   });
 
   it.each([

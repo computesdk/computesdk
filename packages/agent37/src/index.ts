@@ -197,6 +197,8 @@ async function mustSucceed(run: FsRunCommand, sandbox: Agent37Sandbox, command: 
 // every type, and a request for more cores is quietly capped, so only exact shapes are claimed.
 // https://www.agent37.com/docs/agents-api/instance-sizing
 const SHAPES = new Set(['2/4096', '4/8192', '4/16384', '4/32768']);
+/** Default disk (GB) by shape when `resources.disk` is omitted; agent37-ubuntu and agent37-android default to 12. */
+const SHAPE_DEFAULT_DISK_GB: Partial<Record<string, number>> = { '2/4096': 4, '4/8192': 6, '4/16384': 12, '4/32768': 24 };
 const NATIVE_SIZE_FIELDS = ['cpu', 'vcpus', 'cpus', 'memory', 'memoryMiB', 'memoryMb', 'memMiB'] as const;
 
 export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
@@ -220,7 +222,12 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
         reason: `Agent37 has no ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GB shape; it offers 2/4, 4/8, 4/16 and 4/32 (4 vCPU ceiling).`,
       };
     }
-    return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB } };
+    const diskGb = SHAPE_DEFAULT_DISK_GB[`${profile.vcpus}/${profile.memoryMiB}`]!;
+    return {
+      status: 'supported',
+      nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB },
+      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: Math.floor((diskGb * 1e9) / 2 ** 20) },
+    };
   },
   methods: {
     instances: {
