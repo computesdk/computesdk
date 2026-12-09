@@ -178,10 +178,25 @@ const READY_POLL_MS = 200;
 const PREVIEW_POLL_MS = 200;
 const SNAPSHOT_READY_POLL_MS = 500;
 
-/** Poll until RUNNING. Covers create (CREATING) and resume (may still report PAUSED). */
-async function ensureRunning(sandbox: DoSandbox, timeoutMs = 120_000): Promise<DoSandbox> {
+const CREATE_WAITING_STATES = new Set(['SANDBOX_STATE_CREATING']);
+const RESUME_WAITING_STATES = new Set(['SANDBOX_STATE_CREATING', 'SANDBOX_STATE_PAUSED']);
+
+/**
+ * Poll until RUNNING. Fail fast on terminal / unexpected states (matches dots
+ * `waitUntilRunning`, plus PAUSED while resume is settling).
+ */
+async function ensureRunning(
+  sandbox: DoSandbox,
+  timeoutMs = 120_000,
+  waiting: ReadonlySet<string> = CREATE_WAITING_STATES,
+): Promise<DoSandbox> {
   const deadline = Date.now() + timeoutMs;
   while (sandbox.state !== 'SANDBOX_STATE_RUNNING') {
+    if (!waiting.has(sandbox.state)) {
+      throw new Error(
+        `DigitalOcean sandbox ${sandbox.sandboxId} will not become running: ${sandbox.state}`,
+      );
+    }
     if (Date.now() >= deadline) {
       throw new Error(
         `DigitalOcean sandbox ${sandbox.sandboxId} not running in time (state ${sandbox.state})`,
@@ -367,20 +382,28 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
         const ingressPorts = resolveIngressPorts(native, resolved.ingressPorts);
         const size = await resolveCreateSize(client, native, resolved.size);
 
-        const created = await client.Sandbox.create({
-          template,
-          size,
-          allowInternetAccess: resolved.allowInternetAccess,
-          envVars: native.snapshotId ? undefined : native.envs,
-          restoreFromSnapshotId: native.snapshotId,
-          // Fixed at create; required for getUrl/expose on non-default ports.
-          ...(ingressPorts ? { ingressPorts } : {}),
-        });
-        // API docs say create resolves when running; still poll if CREATING so
-        // first exec (TTI) does not race a not-ready box under burst load.
-        const sandbox = await ensureRunning(created);
-
-        return { instance: sandbox, instanceId: sandbox.sandboxId };
+        let created: DoSandbox | undefined;
+        try {
+          created = await client.Sandbox.create({
+            template,
+            size,
+            allowInternetAccess: resolved.allowInternetAccess,
+            envVars: native.snapshotId ? undefined : native.envs,
+            restoreFromSnapshotId: native.snapshotId,
+            // Fixed at create; required for getUrl/expose on non-default ports.
+            ...(ingressPorts ? { ingressPorts } : {}),
+          });
+          // API docs say create resolves when running; still poll if CREATING so
+          // first exec (TTI) does not race a not-ready box under burst load.
+          const sandbox = await ensureRunning(created);
+          return { instance: sandbox, instanceId: sandbox.sandboxId };
+        } catch (error) {
+          // DO bills until destroy — do not leave a failed/timed-out create behind.
+          if (created?.sandboxId) {
+            await client.Sandbox.kill(created.sandboxId).catch(() => {});
+          }
+          throw error;
+        }
       },
 
       getById: async (config, instanceId) => {
@@ -465,7 +488,7 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
       resume: async (sandbox) => {
         await sandbox.resume();
         // Resume POST can return before RUNNING; first-command benches need ready.
-        return ensureRunning(sandbox);
+        return ensureRunning(sandbox, 120_000, RESUME_WAITING_STATES);
       },
       pauseCapabilities: { memory: true },
 

@@ -8,11 +8,12 @@ runProviderTestSuite({
   provider,
   supportsFilesystem: true,
   supportsGetUrl: true,
-  // Not in DO defaults (8642/8080/9090/8000/9000) — mapped to Sandbox.create ingressPorts.
-  ports: [3000],
-  // Declared when snapshot.capabilities / sandbox.pause are present (live-gated).
-  supportsSnapshots: !!provider.snapshot?.capabilities,
-  supportsPauseResume: !!provider.sandbox.pause,
+  supportsStreaming: true,
+  // 3000 is not in DO defaults — mapped to Sandbox.create ingressPorts.
+  // 8080 exercises the default-port / wss path.
+  ports: [3000, 8080],
+  supportsSnapshots: true,
+  supportsPauseResume: true,
   filesystemBasePath: '/workspace',
   skipIntegration: !process.env.DIGITALOCEAN_ACCESS_TOKEN,
   expectProcessRuntime: { streaming: 'native' },

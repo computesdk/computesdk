@@ -1383,9 +1383,6 @@ importers:
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
-      '@digitalocean/dots':
-        specifier: github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e
-        version: https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -1393,6 +1390,9 @@ importers:
       '@computesdk/test-utils':
         specifier: workspace:*
         version: link:../test-utils
+      '@digitalocean/dots':
+        specifier: github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e
+        version: https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e
       '@types/node':
         specifier: ^20.0.0
         version: 20.19.41

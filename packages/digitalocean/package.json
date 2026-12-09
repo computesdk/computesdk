@@ -30,11 +30,11 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@digitalocean/dots": "github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e",
     "computesdk": "workspace:*"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",
+    "@digitalocean/dots": "github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e",
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^1.0.0",
     "eslint": "^8.37.0",
@@ -42,6 +42,9 @@
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
     "vitest": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=20.10.0"
   },
   "keywords": [
     "computesdk",

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * The feat/sandbox-sdk tarball ships TypeScript for `@digitalocean/dots/sandbox`
- * but package exports point at `.js`. Emit those files after install until npm
- * publishes a built package.
+ * Monorepo / build helper only. The feat/sandbox-sdk tarball ships TypeScript for
+ * `@digitalocean/dots/sandbox` but package exports point at `.js`. Emit those
+ * files so typecheck and tsup (which bundles dots into dist) can resolve them.
+ * Published consumers do not need this — dots is bundled into `dist/`.
  */
 import { existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';

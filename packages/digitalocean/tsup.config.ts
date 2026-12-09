@@ -7,4 +7,18 @@ export default defineConfig({
   splitting: false,
   sourcemap: true,
   clean: true,
+  // @digitalocean/dots is consumed from a GitHub tarball that ships TypeScript
+  // only. Bundle it so `npm install @computesdk/digitalocean` works without a
+  // postinstall compile step (and so CJS consumers get a usable require()).
+  noExternal: ['@digitalocean/dots'],
+  esbuildOptions(options, context) {
+    if (context.format === 'esm') {
+      options.banner = {
+        js: [
+          "import { createRequire as __createRequire } from 'node:module';",
+          'const require = __createRequire(import.meta.url);',
+        ].join('\n'),
+      }
+    }
+  },
 })

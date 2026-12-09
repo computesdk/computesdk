@@ -8,7 +8,7 @@ DigitalOcean Sandboxes provider for ComputeSDK. Creates hardware-isolated microV
 npm install @computesdk/digitalocean
 ```
 
-The Sandbox SDK is currently consumed from the `feat/sandbox-sdk` branch of `@digitalocean/dots` until it is published on npm.
+This package bundles `@digitalocean/dots/sandbox` (Apache-2.0) until a built release is published on npm. You do not need a separate dots install.
 
 ## Setup
 
@@ -117,7 +117,7 @@ const sandbox = await compute.instances.create({ templateId: template.id });
 ## Limitations
 
 - **Preview URLs need a Bearer token** — `getUrl` returns HTTPS only; callers must send `Authorization: Bearer <token>`. Prefer a scoped preview token, not the account-wide sandbox-management token. Pausing the sandbox suspends the URL.
-- **Filesystem is `/workspace`-rooted** — paths outside `/workspace` are rejected by this provider (no shell FS fallback on the scored path).
+- **Filesystem is `/workspace`-rooted** — paths outside `/workspace` are rejected. This provider uses the native files API only.
 - **Snapshots are disk/rootfs** (`memory: false`); create is eventual — always `waitUntilReady` before restore.
 - Sandboxes bill until destroyed, including while paused.
 
