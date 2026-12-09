@@ -352,6 +352,16 @@ describe("tensorlake volumes (TLFS)", () => {
     ]);
   });
 
+  it("rejects attaching a missing volume before calling attachFileSystem", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    const sandbox = await provider.sandbox.create();
+
+    await expect(sandbox.attachVolume!("does-not-exist", "/mnt/missing")).rejects.toThrow(
+      /Filesystem not found/,
+    );
+    expect(attachedMounts).toEqual([]);
+  });
+
   it("attaches and detaches volumes at runtime", async () => {
     const provider = tensorlake({ apiKey: "test" });
     const vol = await provider.volume!.create({ name: "rt-vol" });

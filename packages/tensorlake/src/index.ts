@@ -672,7 +672,11 @@ export const tensorlake = defineProvider<
         volume: string | Volume,
         mountPath: string,
       ): Promise<void> => {
-        await ctx.sandbox.attachFileSystem(resolveFileSystemId(volume), mountPath);
+        const fileSystemId = resolveFileSystemId(volume);
+        // Validate the filesystem exists before asking the dataplane to mount it;
+        // a missing name is accepted by the API and then terminates the sandbox.
+        await filesystemClient(ctx.config).get(fileSystemId);
+        await ctx.sandbox.attachFileSystem(fileSystemId, mountPath);
       },
 
       detachVolume: async (
