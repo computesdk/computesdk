@@ -1,5 +1,11 @@
 # @computesdk/tensorlake
 
+## 0.1.51
+
+### Patch Changes
+
+- 1d94cf2: Add unified volume support (`volume.create`/`get`/`list`/`delete`, create-time `volumes` -> `fileSystems`, and runtime `attachVolume`/`detachVolume`) backed by Tensorlake TLFS (`FilesystemClient`).
+
 ## 0.1.50
 
 ### Patch Changes
