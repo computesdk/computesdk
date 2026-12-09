@@ -1055,6 +1055,35 @@ describe('Amber Door connections', () => {
     expect(passes).toBe(2);
   });
 
+  it('keeps at most 16 idle sockets to one Door host across all its boxes', async () => {
+    const server = net.createServer((socket) => socket.on('error', () => undefined));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    const client = new AmberClient({ apiKey: 'test' }, { siteRequest: vi.fn() });
+    const keep = (client as unknown as { keepDoor(placement: unknown, socket: unknown): void }).keepDoor.bind(client);
+    const placement = (sname: string, onPort = port) => ({
+      kid: 'k', iat: 0, exp: 0, sid: 's', gen: 1, mid: 'm', sname, host: '127.0.0.1', port: onPort, pin: Buffer.alloc(32),
+    });
+    const connect = () => new Promise<net.Socket>((resolve) => {
+      const socket = net.connect(port, '127.0.0.1', () => resolve(socket));
+    });
+    const parked: net.Socket[] = [];
+    for (let n = 0; n < 20; n += 1) {
+      const socket = await connect();
+      parked.push(socket);
+      keep(placement(`box-${n}.door`), socket);
+    }
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(16);
+    expect(parked.slice(0, 4).every((socket) => socket.destroyed)).toBe(true);
+    // Another Door host has a budget of its own.
+    const elsewhere = await connect();
+    keep(placement('box-x.door', port + 1), elsewhere);
+    expect(elsewhere.destroyed).toBe(false);
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(16);
+    for (const socket of [...parked, elsewhere]) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
   it('dials again once when a pooled socket ends before any reply', async () => {
     const door = await fakeDoor({ dropReusedSession: true });
     const sandbox = await doorClient(door).create();
@@ -1137,14 +1166,23 @@ describe('Amber snapshots', () => {
   it('leaves out metadata the site would refuse, and stays within 16 labels', async () => {
     const fork = vi.spyOn(AmberClient.prototype, 'fork')
       .mockImplementation(async (_parent, options) => box(CHILD_ID, options?.labels));
-    const metadata: Record<string, string> = { 'bad key': 'x', ok: 'two words', 'computesdk.snapshot': 'false' };
+    const metadata: Record<string, string> = JSON.parse(
+      '{"bad key":"x","ok":"two words","computesdk.snapshot":"false","__proto__":"a","constructor":"b","prototype":"c",'
+      + '"toString":"kept","valueOf":"kept","first-copy":"any"}',
+    );
     for (let n = 0; n < 20; n += 1) metadata[`k${n}`] = `v${n}`;
     await amber({ apiKey: 'test' }).snapshot!.create(BOX_ID, { name: 'snap-1', metadata });
     const labels = fork.mock.calls[0][1]!.labels!;
     expect(labels).not.toHaveProperty('bad key');
     expect(labels).not.toHaveProperty('ok');
     expect(labels['computesdk.snapshot']).toBe('true');
-    expect(Object.keys(labels).filter((key) => key.startsWith('k'))).toEqual(Array.from({ length: 12 }, (_, n) => `k${n}`));
+    for (const key of ['__proto__', 'constructor', 'prototype', 'first-copy']) {
+      expect(Object.prototype.hasOwnProperty.call(labels, key)).toBe(false);
+    }
+    // Keys that only an inherited property shares are ordinary labels.
+    expect(labels.toString).toBe('kept');
+    expect(labels.valueOf).toBe('kept');
+    expect(Object.keys(labels).filter((key) => /^k\d+$/.test(key))).toEqual(Array.from({ length: 10 }, (_, n) => `k${n}`));
     // fork() adds its own request label, which makes 16.
     expect(Object.keys(labels)).toHaveLength(15);
   });

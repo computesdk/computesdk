@@ -57,6 +57,7 @@ const SNAPSHOT_NAME_LABEL = 'computesdk.snapshot_name';
 const LABEL_KEY = /^[A-Za-z0-9._-]{1,64}$/;
 const LABEL_VALUE = /^[A-Za-z0-9._-]{0,64}$/;
 const MAX_LABELS = 16;
+const FORBIDDEN_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /** fork() adds one label of its own to find a fork whose reply was lost. */
 const FORK_REQUEST_LABELS = 1;
 /** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
@@ -413,7 +414,10 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
         // Metadata the site would refuse is left out, so it never makes the snapshot fail with a 400.
         const room = MAX_LABELS - Object.keys(own).length - FORK_REQUEST_LABELS;
         const extra = Object.entries(stringLabels(options?.metadata))
-          .filter(([key, value]) => LABEL_KEY.test(key) && LABEL_VALUE.test(value) && !(key in own))
+          .filter(([key, value]) => LABEL_KEY.test(key) && LABEL_VALUE.test(value) && !FORBIDDEN_LABEL_KEYS.has(key)
+            // The site keeps first-copy=any for its operator.
+            && !(key === 'first-copy' && value === 'any')
+            && !Object.prototype.hasOwnProperty.call(own, key))
           .slice(0, room);
         const labels: Record<string, string> = { ...Object.fromEntries(extra), ...own };
         // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.

@@ -43,6 +43,8 @@ const DOOR_KEEPALIVE_MS = 15_000;
 /** How long a proven Door socket waits in the idle pool, and how many wait for one box. */
 const DOOR_IDLE_TTL_MS = 60_000;
 const MAX_IDLE_PER_DOOR = 4;
+/** amber-door allows 64 open connections per source address on a host, so idle sockets to all its boxes share 16. */
+const MAX_IDLE_DOORS_PER_HOST = 16;
 /**
  * The Door allows 8 connections per source address that have not yet sent an authenticated request. Fresh dials to
  * one Door take one of 6 slots until their first reply, which leaves room for other clients in the process.
@@ -95,6 +97,10 @@ function doorKey(placement: PlacementAnswer): string {
 interface IdleDoor {
   socket: tls.TLSSocket;
   since: number;
+  /** The Door host (`host|port`) whose per-address budget the socket uses. */
+  doorHost: string;
+  /** Parking order, so the oldest socket on a host goes first. */
+  seq: number;
   detach: () => void;
 }
 const REQUEST_LABEL_KEY = 'computesdk_req';
@@ -1173,6 +1179,7 @@ export class AmberClient {
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
+  #idleSeq = 0;
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
@@ -1299,6 +1306,8 @@ export class AmberClient {
     const entry: IdleDoor = {
       socket,
       since: Date.now(),
+      doorHost: `${placement.host}|${placement.port}`,
+      seq: this.#idleSeq++,
       detach: () => {
         clearTimeout(timer);
         socket.removeListener('data', drop);
@@ -1318,6 +1327,27 @@ export class AmberClient {
       const oldest = idle.shift()!;
       oldest.detach();
       oldest.socket.destroy();
+    }
+    this.capIdleDoorsOnHost(entry.doorHost);
+  }
+
+  /** Closes the oldest idle sockets to one Door host, across all its boxes, until at most 16 are left. */
+  private capIdleDoorsOnHost(doorHost: string): void {
+    for (;;) {
+      let count = 0;
+      let oldest: { key: string; list: IdleDoor[]; entry: IdleDoor } | undefined;
+      for (const [key, list] of this.#idleDoors) {
+        for (const entry of list) {
+          if (entry.doorHost !== doorHost) continue;
+          count += 1;
+          if (!oldest || entry.seq < oldest.entry.seq) oldest = { key, list, entry };
+        }
+      }
+      if (count <= MAX_IDLE_DOORS_PER_HOST || !oldest) return;
+      oldest.list.splice(oldest.list.indexOf(oldest.entry), 1);
+      if (!oldest.list.length) this.#idleDoors.delete(oldest.key);
+      oldest.entry.detach();
+      oldest.entry.socket.destroy();
     }
   }
 
