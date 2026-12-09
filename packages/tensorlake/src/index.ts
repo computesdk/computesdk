@@ -751,6 +751,9 @@ export const tensorlake = defineProvider<
       ): Promise<void> => {
         const client = filesystemClient(config);
         try {
+          // Verify `idOrName` is a TLFS filesystem (not a Git repository) before
+          // deleting: Tensorlake's delete endpoint accepts any repository kind.
+          await client.get(idOrName);
           await withVolumeSettle(() => client.delete(idOrName));
         } catch (error) {
           if (!isFilesystemNotFound(error)) throw error;

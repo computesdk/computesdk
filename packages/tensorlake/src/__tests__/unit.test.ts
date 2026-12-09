@@ -11,7 +11,7 @@ const deletedSnapshots: string[] = [];
 const snapshots: string[] = [];
 let rejectDeletes = 0;
 const fsClients: Record<string, unknown>[] = [];
-const filesystems = new Map<string, { name: string; region?: string }>();
+const filesystems = new Map<string, { name: string; region?: string; kind?: string }>();
 const fsDeleted: string[] = [];
 let rejectFsDeletes = 0;
 const attachedMounts: Array<{ fileSystemId: string; mountPath: string }> = [];
@@ -113,7 +113,9 @@ vi.mock("tensorlake", () => {
       }
       async get(name: string) {
         const record = filesystems.get(name);
-        if (!record) throw new FakeFilesystemNotFoundError(name);
+        if (!record || (record.kind ?? "filesystem") !== "filesystem") {
+          throw new FakeFilesystemNotFoundError(name);
+        }
         return record;
       }
       async list() {
@@ -318,6 +320,11 @@ describe("tensorlake volumes (TLFS)", () => {
     expect(fsDeleted).toEqual(["bench-vol-1"]);
     // Deleting a missing volume is a no-op.
     await expect(provider.volume!.delete("missing")).resolves.toBeUndefined();
+    // Deleting a name belonging to a Git repository must not delete it.
+    filesystems.set("my-git-repo", { name: "my-git-repo", kind: "git" });
+    await expect(provider.volume!.delete("my-git-repo")).resolves.toBeUndefined();
+    expect(filesystems.has("my-git-repo")).toBe(true);
+    expect(fsDeleted).toEqual(["bench-vol-1"]);
   });
 
   it("retries volume deletion while the control plane finishes detaching", async () => {
