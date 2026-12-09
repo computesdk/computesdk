@@ -233,6 +233,34 @@ function resolveFileSystemId(volume: string | Volume): string {
   return id;
 }
 
+const MOUNT_SETTLE_POLLS = 150; // 150 * 0.2s = 30s
+
+function normalizeMountPath(path: string): string {
+  return `/${path.split("/").filter((s) => s && s !== ".").join("/")}`;
+}
+
+/** Tensorlake applies runtime attach/detach asynchronously on the dataplane;
+ *  wait until the guest mount table reflects the change before returning. */
+async function waitForMountState(
+  ctx: TensorlakeSandboxContext,
+  mountPath: string,
+  expectedMounted: boolean,
+): Promise<void> {
+  const normalized = normalizeMountPath(mountPath);
+  const check = expectedMounted
+    ? 'mountpoint -q "$1" 2>/dev/null || grep -qsF " $1 " /proc/mounts'
+    : '! mountpoint -q "$1" 2>/dev/null && ! grep -qsF " $1 " /proc/mounts';
+  const script = `i=0; while [ "$i" -lt ${MOUNT_SETTLE_POLLS} ]; do ${check} && exit 0; sleep 0.2; i=$((i+1)); done; exit 1`;
+  const result = await ctx.sandbox.run("sh", {
+    args: ["-c", script, "_", normalized],
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `Tensorlake volume ${expectedMounted ? "mount" : "unmount"} at ${normalized} did not settle`,
+    );
+  }
+}
+
 export const tensorlake = defineProvider<
   TensorlakeSandboxContext,
   TensorlakeConfig
@@ -677,6 +705,7 @@ export const tensorlake = defineProvider<
         // a missing name is accepted by the API and then terminates the sandbox.
         await filesystemClient(ctx.config).get(fileSystemId);
         await ctx.sandbox.attachFileSystem(fileSystemId, mountPath);
+        await waitForMountState(ctx, mountPath, true);
       },
 
       detachVolume: async (
@@ -684,21 +713,21 @@ export const tensorlake = defineProvider<
         volume: string | Volume,
         mountPath?: string,
       ): Promise<void> => {
-        if (mountPath) {
-          await ctx.sandbox.detachFileSystem(mountPath);
-          return;
+        let targetPath = mountPath;
+        if (!targetPath) {
+          const target = resolveFileSystemId(volume);
+          const mounted = await ctx.sandbox.listFileSystems();
+          const matches = mounted.filter((m) => m.fileSystemId === target);
+          if (matches.length > 1) {
+            throw new Error(
+              "Multiple matching Tensorlake mounts; provide mountPath to detach one.",
+            );
+          }
+          targetPath = matches[0]?.mountPath;
         }
-        const target = resolveFileSystemId(volume);
-        const mounted = await ctx.sandbox.listFileSystems();
-        const matches = mounted.filter((m) => m.fileSystemId === target);
-        if (matches.length > 1) {
-          throw new Error(
-            "Multiple matching Tensorlake mounts; provide mountPath to detach one.",
-          );
-        }
-        if (matches[0]) {
-          await ctx.sandbox.detachFileSystem(matches[0].mountPath);
-        }
+        if (!targetPath) return;
+        await ctx.sandbox.detachFileSystem(targetPath);
+        await waitForMountState(ctx, targetPath, false);
       },
 
       getInstance: (ctx: TensorlakeSandboxContext): TensorlakeSandboxContext =>

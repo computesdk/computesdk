@@ -5,6 +5,7 @@ const dirs = new Set<string>();
 const runCalls: string[][] = [];
 const startCalls: string[][] = [];
 let probeFails = false;
+let mountWaitFails = false;
 const createParams: Record<string, unknown>[] = [];
 const lifecycleCalls: string[] = [];
 const deletedSnapshots: string[] = [];
@@ -24,6 +25,11 @@ class FakeSandbox {
     const args = options?.args ?? [];
     runCalls.push([cmd, ...args]);
     if (cmd === "sh") {
+      if (args[1]?.includes("/proc/mounts")) {
+        return mountWaitFails
+          ? { stdout: "", stderr: "", exitCode: 1 }
+          : { stdout: "", stderr: "", exitCode: 0 };
+      }
       // Emulates the writable-workdir probe: pwd is "/", not writable, so the
       // probe falls back to $HOME.
       return probeFails
@@ -288,6 +294,8 @@ describe("tensorlake pause/resume", () => {
 describe("tensorlake volumes (TLFS)", () => {
   beforeEach(() => {
     createParams.length = 0;
+    runCalls.length = 0;
+    mountWaitFails = false;
     fsClients.length = 0;
     filesystems.clear();
     fsDeleted.length = 0;
@@ -381,5 +389,25 @@ describe("tensorlake volumes (TLFS)", () => {
     await expect(sandbox.detachVolume!(vol)).rejects.toThrow(/Multiple matching/);
     await sandbox.detachVolume!(vol, "/mnt/b");
     expect(detachedPaths).toEqual(["/mnt/rt", "/mnt/b"]);
+
+    // Verify guest mount/unmount settle checks ran with normalized paths.
+    const mountChecks = runCalls.filter((c) => c[0] === "sh" && c[2]?.includes("/proc/mounts"));
+    expect(mountChecks.map((c) => c[4])).toEqual(["/mnt/rt", "/mnt/rt", "/mnt/a", "/mnt/b", "/mnt/b"]);
+    expect(mountChecks[0][2]).toContain("mountpoint -q");
+    expect(mountChecks[1][2]).toContain("! mountpoint -q");
+  });
+
+  it("throws when runtime mount or unmount does not settle in the guest", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    const vol = await provider.volume!.create({ name: "slow-vol" });
+    const sandbox = await provider.sandbox.create();
+
+    mountWaitFails = true;
+    await expect(sandbox.attachVolume!(vol, "/mnt/slow/")).rejects.toThrow(
+      /mount at \/mnt\/slow did not settle/,
+    );
+    await expect(sandbox.detachVolume!(vol, "/mnt/slow/")).rejects.toThrow(
+      /unmount at \/mnt\/slow did not settle/,
+    );
   });
 });
