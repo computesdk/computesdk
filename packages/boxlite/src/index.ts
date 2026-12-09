@@ -86,8 +86,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 /** BoxLite sync-exec bounds: timeout 0.1-300 s, output capture up to 10 MiB per stream. */
 const MAX_EXEC_TIMEOUT_S = 300;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
-/** Raw bytes per writeFile chunk (base64-inflated 4/3 into the command string). */
-const WRITE_CHUNK_BYTES = 192 * 1024;
+/**
+ * Raw bytes per writeFile chunk (base64-inflated 4/3 into the `sh -c` command
+ * string). 64 KiB raw -> ~85.3 KiB base64, well below Linux's 128 KiB
+ * MAX_ARG_STRLEN on 4 KiB-page guests.
+ */
+const WRITE_CHUNK_BYTES = 64 * 1024;
 /** Statuses the API reports for a box whose VM is not up right now. */
 const STOPPED_STATUSES = new Set(['stopping', 'stopped', 'paused']);
 const ERROR_STATUSES = new Set(['failed', 'unknown']);
@@ -521,10 +525,19 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
 
         writeFile: async (sandbox: BoxLiteSandbox, path: string, content: string): Promise<void> => {
           const data = Buffer.from(content, 'utf8');
-          await mustSucceed(sandbox, `: > ${shellPath(path)}`, `create ${path}`);
-          for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
-            const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
-            await mustSucceed(sandbox, `printf %s ${escapeShellArg(chunk)} | base64 -d >> ${shellPath(path)}`, `write ${path}`);
+          const tmpPath = `${path}.tmp-${Math.random().toString(36).slice(2, 10)}`;
+          const escapedTmp = shellPath(tmpPath);
+          const escapedDest = shellPath(path);
+          await mustSucceed(sandbox, `: > ${escapedTmp}`, `create ${path}`);
+          try {
+            for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
+              const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
+              await mustSucceed(sandbox, `printf %s ${escapeShellArg(chunk)} | base64 -d >> ${escapedTmp}`, `write ${path}`);
+            }
+            await mustSucceed(sandbox, `mv -f ${escapedTmp} ${escapedDest}`, `write ${path}`);
+          } catch (err) {
+            await runShellCommand(sandbox, `rm -f ${escapedTmp}`).catch(() => {});
+            throw err;
           }
         },
 
