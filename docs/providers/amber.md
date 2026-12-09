@@ -1,7 +1,8 @@
 ---
 description: >-
   Amber Level 0 provider for ComputeSDK, with hardware-isolated microVMs,
-  verified direct transport, native fork, and integrity-checked file copies.
+  verified direct transport, snapshots, native fork, and integrity-checked file
+  copies.
 layout:
   width: default
   title:
@@ -55,11 +56,13 @@ try {
 ## Provider notes
 
 - **Sizes:** `xs` and `sm` use Amber `mu`, `md` uses `s`, `lg` uses `m`, and `xl` uses `l`. Amber Level 0 does not offer `2xl` or `3xl` discrete shapes.
-- **Networking:** the default non-public network still permits the Amber model gateway. Request `egress: 'public'` for public egress. `egress: 'none'` is rejected because it would overstate the isolation available.
-- **Files:** reads and writes use native `amber-frames` copy streams and verify both byte count and SHA-256. Writes create missing parent directories.
+- **Networking:** the default non-public network still permits the Amber model gateway. Request `egress: 'public'` for public egress. Request `egress: 'none'` for no network at all: no route out, no DNS, and no model gateway.
+- **Commands:** a timeout of 0 or less means no timeout. A command with no timeout runs until it ends. The adapter gives up a stream only when it sends nothing for 90 seconds.
+- **Files:** reads and writes use native `amber-frames` copy streams and verify both byte count and SHA-256. A broken or silent read is tried again, up to 4 streams in all. Writes create missing parent directories. Relative paths resolve against `/home/agent`.
 - **Background work:** `background: true` uses Amber's native detached command support.
 - **Leases:** sandboxes default to one hour, may be made persistent with `ttlSeconds: null`, and support `extendLifetime(ms)`.
-- **Fork:** use `sandbox.getInstance<AmberSandbox>().fork()` for a live copy-on-write child. A sandbox ID passed as `snapshotId` also forks it, but the provider does not advertise an independent snapshot resource. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides.
+- **Snapshots:** `compute.snapshot.create(id)` forks the sandbox's disk into a persistent, sleeping sandbox. `instances.create({ snapshotId })` restores it, as many times as you need, and it outlives its source. A restore keeps files on disk, but not running processes or the in-memory `/tmp`, `/run`, and `/dev/shm`. A snapshot has no lease, so delete it when you are done.
+- **Fork:** use `sandbox.getInstance<AmberSandbox>().fork()` for a live copy-on-write child. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides.
 - **URLs:** preview URLs are not exposed through the Level 0 adapter.
 
 See the [package README](https://github.com/computesdk/computesdk/tree/main/packages/amber) for configuration precedence and the complete behavior notes.

@@ -33,6 +33,70 @@ const MAX_DOOR_FILE_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_TTL_SECONDS = 3_600;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
+/** A stream with no bytes for this long is dropped. The host sends a keepalive frame every 30 s, even to a paused box. */
+const STALL_TIMEOUT_MS = 90_000;
+/** Streams a download may use in all: the first, and up to three that resume or start again. */
+const COPY_OUT_ATTEMPTS = 4;
+const COPY_OUT_BACKOFF_MS = [250, 500, 1_000];
+const COPY_OUT_RETRY_CODES = new Set(['stream_dropped', 'stream_stalled', 'service_restarting', 'service_unreachable', 'no_reply']);
+const DOOR_KEEPALIVE_MS = 15_000;
+/** How long a proven Door socket waits in the idle pool, and how many wait for one box. */
+const DOOR_IDLE_TTL_MS = 60_000;
+const MAX_IDLE_PER_DOOR = 4;
+/**
+ * The Door allows 8 connections per source address that have not yet sent an authenticated request. Fresh dials to
+ * one Door take one of 6 slots until their first reply, which leaves room for other clients in the process.
+ */
+const MAX_UNPROVEN_PER_DOOR = 6;
+/** One keep-alive pool for site calls, shared by every client in the process. Idle sockets do not hold Node open. */
+const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
+
+/** A counting semaphore. `acquire` resolves with the function that gives the slot back. */
+class Slots {
+  #free: number;
+  readonly #waiting: Array<() => void> = [];
+
+  constructor(size: number) {
+    this.#free = size;
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.#free > 0) this.#free -= 1;
+    else await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      const next = this.#waiting.shift();
+      if (next) next();
+      else this.#free += 1;
+    };
+  }
+}
+
+/** Unproven-dial slots by Door address, for the whole process: the Door counts by source address. */
+const unprovenSlots = new Map<string, Slots>();
+
+function doorSlots(placement: PlacementAnswer): Slots {
+  const key = `${placement.host}|${placement.port}`;
+  let slots = unprovenSlots.get(key);
+  if (!slots) {
+    slots = new Slots(MAX_UNPROVEN_PER_DOOR);
+    unprovenSlots.set(key, slots);
+  }
+  return slots;
+}
+
+/** A pooled socket is good only for the same box name, Door and pins it was proven against. */
+function doorKey(placement: PlacementAnswer): string {
+  return [placement.sname, placement.host, placement.port, placement.pin.toString('hex'), placement.nextPin?.toString('hex') ?? ''].join('|');
+}
+
+interface IdleDoor {
+  socket: tls.TLSSocket;
+  since: number;
+  detach: () => void;
+}
 const REQUEST_LABEL_KEY = 'computesdk_req';
 const SAFE_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
 
@@ -43,8 +107,11 @@ export interface AmberConfig {
   siteUrl?: string;
   /** Alias for siteUrl. */
   baseUrl?: string;
-  /** Default network posture. Omit for Amber's private model-gateway-only network. */
-  network?: 'default' | 'public';
+  /**
+   * Default network posture. Omit for Amber's private model-gateway-only network. `none` gives the
+   * sandbox no network at all, and `public` gives it the public internet.
+   */
+  network?: 'none' | 'default' | 'public';
   /** Default sandbox size. ComputeSDK create calls can override it. */
   size?: 'mu' | 's' | 'm' | 'l';
   /** Default sandbox lease in seconds. Null creates a persistent sandbox. */
@@ -75,7 +142,7 @@ export interface AmberCreateOptions {
   size?: 'mu' | 's' | 'm' | 'l';
   name?: string;
   labels?: Record<string, string>;
-  network?: 'default' | 'public';
+  network?: 'none' | 'default' | 'public';
   ttlSeconds?: number | null;
   readyTimeoutMs?: number;
   template?: string;
@@ -117,7 +184,7 @@ interface ResolvedConfig {
   siteUrl: string;
   timeoutMs: number;
   ttlSeconds: number | null;
-  network: 'default' | 'public';
+  network: 'none' | 'default' | 'public';
   size?: 'mu' | 's' | 'm' | 'l';
   passPubkeys: string;
 }
@@ -142,6 +209,10 @@ export interface AmberClientDependencies {
     body: Record<string, unknown> | undefined,
   ) => Promise<Record<string, unknown>>;
   connectDoor?: (placement: PlacementAnswer, timeoutMs: number) => Promise<tls.TLSSocket>;
+  /** How long a command or copy stream may send nothing before it counts as dropped. Defaults to 90 s. */
+  stallTimeoutMs?: number;
+  /** Waits before each download retry. Defaults to 250, 500 and 1000 ms. */
+  copyRetryDelaysMs?: readonly number[];
 }
 
 interface DoorTrustStat {
@@ -312,6 +383,9 @@ function resolveAmberConfigWithDoor(
   }
   if (config.size !== undefined && !['mu', 's', 'm', 'l'].includes(config.size)) {
     throw safeError('Amber size must be mu, s, m, or l');
+  }
+  if (config.network !== undefined && !['none', 'default', 'public'].includes(config.network)) {
+    throw safeError('Amber network must be "none", "default", or "public"');
   }
 
   return {
@@ -672,6 +746,8 @@ export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAUL
       settled = true;
       clearTimeout(timer);
       socket.removeListener('error', fail);
+      // A peer that vanished without a FIN is found by TCP keepalive, not by a read that never ends.
+      socket.setKeepAlive(true, DOOR_KEEPALIVE_MS);
       resolve(socket);
     });
   });
@@ -841,21 +917,23 @@ function rawExchange(socket: tls.TLSSocket, request: Buffer, timeoutMs: number):
       if (buffer.length > MAX_RESPONSE_BYTES + 16 * 1024) finish(safeError('Amber Door response is too large'));
       else tryFinish();
     };
-    const onError = () => finish(safeError('Amber Door connection failed'));
+    // `no_reply`: the connection ended before any byte of a reply, so a pooled socket that went stale can be redialled.
+    const unanswered = () => (buffer.length === 0 ? 'no_reply' : undefined);
+    const onError = () => finish(safeError('Amber Door connection failed', undefined, unanswered()));
     const onClose = () => {
       if (settled) return;
       if (parsed && !parsed.headers['content-length'] && !parsed.headers['transfer-encoding']) {
         const body = buffer.subarray(headEnd + 4);
         finish(undefined, { ...parsed, body: Buffer.from(body), earlyBytes: Buffer.alloc(0) });
       } else {
-        finish(safeError('Amber Door connection closed before its response completed'));
+        finish(safeError('Amber Door connection closed before its response completed', undefined, unanswered()));
       }
     };
     socket.on('data', onData);
     socket.once('error', onError);
     socket.once('close', onClose);
     socket.write(request, (error) => {
-      if (error) finish(safeError('Amber Door connection failed'));
+      if (error) finish(safeError('Amber Door connection failed', undefined, unanswered()));
     });
   });
 }
@@ -906,21 +984,44 @@ function endFrameError(end: Record<string, unknown>): Error | undefined {
   return safeError(`Amber sandbox operation failed (${code})`, 502, code);
 }
 
+interface FrameStreamOptions {
+  onStdout?: (chunk: Buffer) => void;
+  onStderr?: (chunk: Buffer) => void;
+  /** Drops the stream after this long with no bytes from the sandbox. Keepalive frames count. */
+  stallTimeoutMs?: number;
+  /** Resolves with an End frame that reports an error, so the caller can read its code. */
+  keepEndError?: boolean;
+  /** Hands stdout only to onStdout, so a large download is not held twice. */
+  discardStdout?: boolean;
+}
+
 function runFrameStream(
   socket: tls.TLSSocket,
   earlyBytes: Buffer,
   input: Buffer | undefined,
-  timeoutMs: number,
-  callbacks: { onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: Buffer) => void } = {},
+  timeoutMs: number | null,
+  callbacks: FrameStreamOptions = {},
 ): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
   return new Promise((resolve, reject) => {
     let buffer = Buffer.from(earlyBytes);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
-    const timer = setTimeout(() => finish(safeError('Amber frame stream timed out')), timeoutMs);
+    const timer = timeoutMs === null
+      ? undefined
+      : setTimeout(() => finish(safeError('Amber frame stream timed out')), timeoutMs);
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const heard = () => {
+      if (callbacks.stallTimeoutMs === undefined) return;
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(
+        () => finish(safeError('Amber frame stream stalled with no frames from the sandbox', undefined, 'stream_stalled')),
+        callbacks.stallTimeoutMs,
+      );
+    };
     const cleanup = () => {
       clearTimeout(timer);
+      clearTimeout(stallTimer);
       socket.removeListener('data', onData);
       socket.removeListener('error', onError);
       socket.removeListener('close', onClose);
@@ -948,7 +1049,7 @@ function runFrameStream(
         buffer = buffer.subarray(5 + length);
         if (kind === 4) {
           if (payload.length) {
-            stdout.push(payload);
+            if (!callbacks.discardStdout) stdout.push(payload);
             callbacks.onStdout?.(payload);
           }
         } else if (kind === 5) {
@@ -964,8 +1065,7 @@ function runFrameStream(
             finish(error as Error);
             return;
           }
-          const operationError = endFrameError(end);
-          finish(operationError, end);
+          finish(callbacks.keepEndError ? undefined : endFrameError(end), end);
           return;
         } else {
           finish(safeError('Amber frame stream sent an unexpected frame kind'));
@@ -974,14 +1074,16 @@ function runFrameStream(
       }
     };
     const onData = (chunk: Buffer) => {
+      heard();
       buffer = Buffer.concat([buffer, chunk]);
       drain();
     };
-    const onError = () => finish(safeError('Amber frame stream connection failed'));
-    const onClose = () => finish(safeError('Amber frame stream closed before its End frame'));
+    const onError = () => finish(safeError('Amber frame stream connection failed', undefined, 'stream_dropped'));
+    const onClose = () => finish(safeError('Amber frame stream closed before its End frame', undefined, 'stream_dropped'));
     socket.on('data', onData);
     socket.once('error', onError);
     socket.once('close', onClose);
+    heard();
     drain();
     if (settled) return;
     socket.resume();
@@ -1018,10 +1120,40 @@ function sizeTemplate(size: string): string {
   return `box-${size}`;
 }
 
+/**
+ * What a download does after a stream that began at `offset` failed: `retry` resumes after the bytes it holds,
+ * `restart` drops them and starts at byte 0, `restart_anew` does that and asks for no resume again, `raise` gives up.
+ */
+type CopyOutStep = 'retry' | 'restart' | 'restart_anew' | 'raise';
+
+function copyOutStep(error: unknown, offset: number): CopyOutStep {
+  const { status, code } = error as { status?: number; code?: string };
+  if (offset && code === 'prefix_mismatch') return 'restart';
+  if (offset && (status === 400 || code === 'usage')) return 'restart_anew';
+  if (status === 502 || status === 503 || status === 504) return 'retry';
+  if (code !== undefined && COPY_OUT_RETRY_CODES.has(code)) return 'retry';
+  return 'raise';
+}
+
+/**
+ * True when a resumed copy-out found that the file changed. A host says so with `prefix_mismatch`, and the agent's
+ * copy helper with `copy_failed` and a message that names it.
+ */
+function isPrefixMismatch(end: Record<string, unknown>): boolean {
+  const raw = end.error as Record<string, unknown> | undefined;
+  return raw?.code === 'prefix_mismatch'
+    || (raw?.code === 'copy_failed' && typeof raw.message === 'string' && raw.message.includes('prefix_mismatch'));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class AmberClient {
   readonly #config: ResolvedConfig;
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
+  readonly #idleDoors = new Map<string, IdleDoor[]>();
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
@@ -1047,6 +1179,7 @@ export class AmberClient {
           ...(encoded.length ? { 'Content-Type': 'application/json' } : {}),
           'User-Agent': 'computesdk-amber',
         },
+        agent: SITE_AGENT,
         timeout: this.#config.timeoutMs,
       }, (response) => {
         const chunks: Buffer[] = [];
@@ -1125,6 +1258,109 @@ export class AmberClient {
     }
   }
 
+  /** Puts a socket that has just had a whole keep-alive reply into the idle pool for its box's Door. */
+  private keepDoor(placement: PlacementAnswer, socket: tls.TLSSocket): void {
+    if (socket.destroyed || !socket.writable || socket.readableLength > 0) {
+      socket.destroy();
+      return;
+    }
+    const key = doorKey(placement);
+    const idle = this.#idleDoors.get(key) ?? [];
+    this.#idleDoors.set(key, idle);
+    const drop = () => {
+      const at = idle.indexOf(entry);
+      if (at >= 0) idle.splice(at, 1);
+      if (!idle.length && this.#idleDoors.get(key) === idle) this.#idleDoors.delete(key);
+      entry.detach();
+      socket.destroy();
+    };
+    // An idle HTTP/1.1 socket that says anything, or ends, is no longer fit to use.
+    const timer = setTimeout(drop, DOOR_IDLE_TTL_MS);
+    timer.unref();
+    const entry: IdleDoor = {
+      socket,
+      since: Date.now(),
+      detach: () => {
+        clearTimeout(timer);
+        socket.removeListener('data', drop);
+        socket.removeListener('end', drop);
+        socket.removeListener('close', drop);
+        socket.removeListener('error', drop);
+        socket.ref();
+      },
+    };
+    socket.on('data', drop);
+    socket.once('end', drop);
+    socket.once('close', drop);
+    socket.once('error', drop);
+    socket.unref();
+    idle.push(entry);
+    if (idle.length > MAX_IDLE_PER_DOOR) {
+      const oldest = idle.shift()!;
+      oldest.detach();
+      oldest.socket.destroy();
+    }
+  }
+
+  private takeIdleDoor(placement: PlacementAnswer): tls.TLSSocket | undefined {
+    const key = doorKey(placement);
+    const idle = this.#idleDoors.get(key);
+    while (idle?.length) {
+      const entry = idle.pop()!;
+      entry.detach();
+      if (!entry.socket.destroyed && entry.socket.writable && Date.now() - entry.since < DOOR_IDLE_TTL_MS) {
+        if (!idle.length) this.#idleDoors.delete(key);
+        return entry.socket;
+      }
+      entry.socket.destroy();
+    }
+    this.#idleDoors.delete(key);
+    return undefined;
+  }
+
+  /**
+   * A socket to the box's Door: a proven one from the idle pool, or a fresh dial. A fresh dial holds one of the
+   * Door's unproven slots until `release`, which the caller calls once the first authenticated reply is in.
+   */
+  private async openDoor(placement: PlacementAnswer): Promise<{ socket: tls.TLSSocket; pooled: boolean; release: () => void }> {
+    const pooled = this.takeIdleDoor(placement);
+    if (pooled) return { socket: pooled, pooled: true, release: () => undefined };
+    const release = await doorSlots(placement).acquire();
+    const freed = this.takeIdleDoor(placement);
+    if (freed) {
+      release();
+      return { socket: freed, pooled: true, release: () => undefined };
+    }
+    try {
+      return { socket: await this.door(placement), pooled: false, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  /**
+   * One request on a Door socket. A pooled socket that ended before any byte of a reply is redialled once: the Door
+   * never read that request. A socket whose 2xx reply leaves it open goes back to the pool.
+   */
+  private async doorRequest(
+    placement: PlacementAnswer,
+    request: Buffer,
+  ): Promise<{ reply: HttpReply; socket: tls.TLSSocket }> {
+    for (let attempt = 0; ; attempt += 1) {
+      const door = await this.openDoor(placement);
+      try {
+        return { reply: await rawExchange(door.socket, request, this.#config.timeoutMs), socket: door.socket };
+      } catch (error) {
+        door.socket.destroy();
+        if (door.pooled && attempt === 0 && (error as { code?: string }).code === 'no_reply') continue;
+        throw error;
+      } finally {
+        door.release();
+      }
+    }
+  }
+
   private async hostPassRequest(
     placement: PlacementAnswer,
     pass: string,
@@ -1133,20 +1369,20 @@ export class AmberClient {
     body?: Record<string, unknown>,
     idempotencyKey?: string,
   ): Promise<HttpReply> {
-    const socket = await this.door(placement);
-    try {
-      const raw = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
-      return await rawExchange(socket, buildRawRequest({
-        method,
-        target,
-        host: placement.sname,
-        body: raw,
-        authorization: `AmberPass ${pass}`,
-        idempotencyKey,
-      }), this.#config.timeoutMs);
-    } finally {
-      socket.destroy();
-    }
+    const raw = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    const { reply, socket } = await this.doorRequest(placement, buildRawRequest({
+      method,
+      target,
+      host: placement.sname,
+      body: raw,
+      authorization: `AmberPass ${pass}`,
+      idempotencyKey,
+    }));
+    const closes = reply.headers.connection?.some((value) => value.toLowerCase().includes('close')) ?? false;
+    // The socket that made the box is proven against its Door, so the first command can use it with no handshake.
+    if (reply.status >= 200 && reply.status < 300 && !closes && !reply.earlyBytes.length) this.keepDoor(placement, socket);
+    else socket.destroy();
+    return reply;
   }
 
   private async sessionSeed(id: string): Promise<{ seed: SessionSeed; fromCache: boolean }> {
@@ -1163,14 +1399,13 @@ export class AmberClient {
 
   private async boundSession(id: string): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer; fromCache: boolean }> {
     const { seed, fromCache } = await this.sessionSeed(id);
-    const socket = await this.door(seed.placement);
+    const { reply, socket } = await this.doorRequest(seed.placement, buildRawRequest({
+      method: 'POST',
+      target: '/v1/sessions',
+      host: seed.placement.sname,
+      authorization: `AmberPass ${seed.pass}`,
+    }));
     try {
-      const reply = await rawExchange(socket, buildRawRequest({
-        method: 'POST',
-        target: '/v1/sessions',
-        host: seed.placement.sname,
-        authorization: `AmberPass ${seed.pass}`,
-      }), this.#config.timeoutMs);
       if (reply.status !== 201) {
         if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
@@ -1218,7 +1453,7 @@ export class AmberClient {
     target: string,
     body: Record<string, unknown>,
     input?: Buffer,
-    options: { timeoutMs?: number; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: Buffer) => void } = {},
+    options: FrameStreamOptions & { timeoutMs?: number | null } = {},
   ): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
     return this.withSession(id, async (socket, placement, fromCache) => {
       const reply = await rawExchange(socket, buildRawRequest({
@@ -1232,7 +1467,13 @@ export class AmberClient {
         if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
-      return runFrameStream(socket, reply.earlyBytes, input, options.timeoutMs ?? this.#config.timeoutMs, options);
+      return runFrameStream(
+        socket,
+        reply.earlyBytes,
+        input,
+        options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs,
+        options,
+      );
     });
   }
 
@@ -1285,7 +1526,7 @@ export class AmberClient {
         labels,
       };
       const network = options.network ?? this.#config.network;
-      if (network === 'public') hostBody.network = 'public';
+      if (network === 'public' || network === 'none') hostBody.network = network;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
       const reply = await this.hostPassRequest(placement, createPass, 'POST', '/v1/boxes', hostBody, requestLabel);
       const data = hostData(reply, id);
@@ -1417,13 +1658,19 @@ export class AmberClient {
     const body: Record<string, unknown> = { argv: ['sh', '-c', command] };
     if (options.cwd !== undefined) body.cwd = options.cwd;
     if (options.env !== undefined) body.env = options.env;
-    if (options.timeoutMs !== undefined) body.timeout_ms = options.timeoutMs;
+    // ComputeSDK reads a timeout of 0 or less as none. The agent takes whole milliseconds above 0.
+    const commandTimeoutMs = options.timeoutMs !== undefined && options.timeoutMs > 0
+      ? Math.max(1, Math.ceil(options.timeoutMs))
+      : undefined;
+    if (commandTimeoutMs !== undefined) body.timeout_ms = commandTimeoutMs;
     if (options.background) body.detach = true;
     const started = Date.now();
     const outDecoder = options.onStdout ? new StringDecoder('utf8') : undefined;
     const errDecoder = options.onStderr ? new StringDecoder('utf8') : undefined;
     const stream = await this.sessionFrames(id, `/v1/boxes/${encodeURIComponent(id)}/exec`, body, undefined, {
-      timeoutMs: options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs + 10_000,
+      // With no command timeout a long command runs to its end: only a stream that goes silent is given up.
+      timeoutMs: commandTimeoutMs === undefined ? null : Math.max(this.#config.timeoutMs, commandTimeoutMs + 10_000),
+      stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS,
       onStdout: outDecoder ? (chunk) => {
         const text = outDecoder.write(chunk);
         if (text) options.onStdout!(text);
@@ -1464,23 +1711,92 @@ export class AmberClient {
       `/v1/boxes/${encodeURIComponent(id)}/copy-in`,
       { path: remotePath },
       data,
+      { timeoutMs: null, stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS },
     );
     if (stream.end.size !== data.length || stream.end.sha256 !== digest) {
       throw safeError('Amber copy-in integrity check failed');
     }
   }
 
+  /**
+   * Reads a file from the sandbox. A stream that breaks or goes silent is tried again, up to four streams, from
+   * where it broke when the sandbox can resume and from byte 0 when it cannot. Each stream is checked against the
+   * size and SHA-256 that its End frame reports.
+   */
   async copyOut(id: string, remotePath: string): Promise<Buffer> {
-    const stream = await this.sessionFrames(
-      id,
-      `/v1/boxes/${encodeURIComponent(id)}/copy-out`,
-      { path: remotePath },
-    );
-    const digest = createHash('sha256').update(stream.stdout).digest('hex');
-    if (stream.end.size !== stream.stdout.length || stream.end.sha256 !== digest) {
-      throw safeError('Amber copy-out integrity check failed');
+    const target = `/v1/boxes/${encodeURIComponent(id)}/copy-out`;
+    const delays = this.#dependencies.copyRetryDelaysMs ?? COPY_OUT_BACKOFF_MS;
+    let chunks: Buffer[] = [];
+    let total = 0;
+    let whole = createHash('sha256');
+    let resume = true;
+    let streams = 0;
+    for (;;) {
+      if (total && !resume) {
+        chunks = [];
+        total = 0;
+        whole = createHash('sha256');
+      }
+      const offset = total;
+      const part = createHash('sha256');
+      let taken = 0;
+      const body: Record<string, unknown> = { path: remotePath };
+      if (offset) {
+        body.offset = offset;
+        body.prefix_sha256 = whole.copy().digest('hex');
+      }
+      streams += 1;
+      let end: Record<string, unknown> | undefined;
+      let failure: unknown;
+      try {
+        ({ end } = await this.sessionFrames(id, target, body, undefined, {
+          timeoutMs: null,
+          stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS,
+          keepEndError: true,
+          discardStdout: true,
+          onStdout: (chunk) => {
+            chunks.push(chunk);
+            whole.update(chunk);
+            part.update(chunk);
+            taken += chunk.length;
+            total += chunk.length;
+          },
+        }));
+      } catch (error) {
+        failure = error;
+      }
+      let step: CopyOutStep;
+      if (end) {
+        const endFailure = endFrameError(end);
+        if (endFailure) {
+          // A file that changed since the first stream is copied again from byte 0. Any other failure is final.
+          if (!offset || !isPrefixMismatch(end)) throw endFailure;
+          failure = endFailure;
+          step = 'restart';
+        } else if (offset && end.offset !== offset) {
+          // A sandbox that did not say it resumed at `offset` sent the file from its start: never join the two.
+          failure = safeError('Amber copy-out could not resume from where its stream broke');
+          step = 'restart_anew';
+        } else {
+          if (end.size !== taken || end.sha256 !== part.digest('hex')) {
+            throw safeError('Amber copy-out integrity check failed');
+          }
+          return Buffer.concat(chunks, total);
+        }
+      } else {
+        step = copyOutStep(failure, offset);
+      }
+      // Every stream counts toward the cap, whether it resumes or starts again.
+      if (step === 'raise' || streams >= COPY_OUT_ATTEMPTS) throw failure;
+      if (step === 'retry') {
+        await sleep(delays[Math.min(streams, delays.length) - 1] ?? 0);
+      } else {
+        resume = resume && step === 'restart';
+        chunks = [];
+        total = 0;
+        whole = createHash('sha256');
+      }
     }
-    return stream.stdout;
   }
 }
 

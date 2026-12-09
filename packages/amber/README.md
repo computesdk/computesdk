@@ -46,7 +46,7 @@ interface AmberConfig {
   apiKey?: string;
   siteUrl?: string;
   baseUrl?: string;
-  network?: 'default' | 'public';
+  network?: 'none' | 'default' | 'public';
   size?: 'mu' | 's' | 'm' | 'l';
   ttlSeconds?: number | null;
   timeout?: number;
@@ -67,20 +67,45 @@ interface AmberConfig {
 
 `2xl` and `3xl` are unsupported because Amber Level 0's largest discrete microVM is `l`.
 
-The default Level 0 network is non-public but still permits the Amber model gateway. Use `egress: 'public'` or `network: 'public'` when the sandbox needs public egress. The adapter rejects `egress: 'none'` because that name would incorrectly promise complete zero-network isolation.
+The default Level 0 network is non-public but still permits the Amber model gateway. Use `egress: 'public'` or `network: 'public'` when the sandbox needs public egress. Use `egress: 'none'` or `network: 'none'` for a sandbox with no network at all: it has no route out, no DNS, and no model gateway. Forks keep the network of their parent.
 
 ## Commands, files, and lifecycle
 
-- `runCommand` supports `cwd`, `env`, millisecond timeouts, output callbacks, and native detached background execution.
-- Files use Amber's `copy-in` and `copy-out` frame streams. Writes create parent directories. Reads and writes reject mismatched byte counts or SHA-256 digests.
-- `mkdir`, `readdir`, `exists`, and `remove` safely quote paths, including whitespace and leading dashes.
+- `runCommand` supports `cwd`, `env`, millisecond timeouts, output callbacks, and native detached background execution. A timeout is rounded up to a whole millisecond. A timeout of 0 or less means no timeout.
+- A command with no timeout runs until it ends. The host sends a keepalive frame every 30 seconds, so the adapter gives up a command or copy stream only when it sends nothing for 90 seconds.
+- Files use Amber's `copy-in` and `copy-out` frame streams. Reads and writes reject mismatched byte counts or SHA-256 digests.
+- A read that breaks or goes silent is tried again, up to 4 streams in all. The next stream resumes where the last one broke when the sandbox can resume, and starts again at byte 0 when it cannot or when the file changed.
+- Writes create missing parent directories. A write into a directory that the adapter made or saw skips that step.
+- Every filesystem call resolves a relative path against `/home/agent`, the directory that commands run in. `mkdir`, `readdir`, `exists`, and `remove` safely quote paths, including whitespace and leading dashes.
 - Create defaults to a one-hour lease. `timeout` sets the create lease, and `extendLifetime(ms)` extends it from now.
-- `getById`, `list`, and `destroy` use the account's Amber site routes. Destroying a missing sandbox is a no-op.
+- `getById`, `list`, and `destroy` use the account's Amber site routes. `list` leaves out snapshots. Destroying a missing sandbox is a no-op.
+- One client serves all calls of one provider config. The first command after `create` uses the connection that made the sandbox. New connections to one host wait for a slot, 6 at a time, until each is authenticated.
 - Preview URLs are not exposed by this provider.
+
+## Snapshots
+
+`compute.snapshot.create(sandboxId)` forks the sandbox's disk into a persistent sandbox that is labelled as a snapshot. The source pauses for under 5 ms and keeps running. The snapshot sleeps while nobody uses it.
+
+```typescript
+const snapshot = await compute.snapshot.create(sandbox.sandboxId, { name: 'after-install' });
+const restored = await compute.instances.create({ snapshotId: snapshot.id });
+try {
+  console.log((await restored.runCommand('ls node_modules | wc -l')).stdout);
+} finally {
+  await restored.destroy();
+  await compute.snapshot.delete(snapshot.id);
+}
+```
+
+- Each restore is a new fork of the snapshot, so one snapshot restores into many sandboxes. A snapshot outlives its source.
+- A restore keeps the files on disk. It does not keep running processes, and it does not keep `/tmp`, `/run`, or `/dev/shm`, which are in memory. `snapshot.capabilities` says the same.
+- A snapshot has no lease. Delete it with `compute.snapshot.delete(id)` when you no longer need it.
+- `compute.snapshot.list({ instanceId })` lists the snapshots of one source.
+- If Amber moves a long-unused snapshot to cold storage, a restore fails with `not_ready` until the snapshot is woken.
 
 ## Native fork
 
-Amber's copy-on-write fork creates a running child rather than a separately managed snapshot object. It is available without changing ComputeSDK core through the native handle:
+Amber's copy-on-write fork is also available through the native handle, as a running child:
 
 ```typescript
 import type { AmberSandbox } from '@computesdk/amber';
@@ -94,4 +119,4 @@ try {
 }
 ```
 
-`instances.create({ snapshotId: existingAmberSandboxId })` also maps to an Amber fork. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides. The adapter does not claim ComputeSDK snapshot-manager support because Amber's primitive returns a live sandbox and has no independent snapshot resource to list.
+`instances.create({ snapshotId: existingAmberSandboxId })` also maps to an Amber fork. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides.

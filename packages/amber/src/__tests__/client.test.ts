@@ -1,3 +1,4 @@
+import * as net from 'node:net';
 import * as tls from 'node:tls';
 import {
   X509Certificate,
@@ -479,10 +480,15 @@ describe('Amber provider mapping', () => {
     ]);
   });
 
-  it('does not advertise model-gateway-only networking as zero egress', () => {
-    expect(() => amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { egress: 'none' }))
-      .toThrow(/cannot promise zero-network isolation/);
-    expect(amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { egress: 'public' }).network).toBe('public');
+  it('gives egress "none" the network with no way out, never the model-gateway network', () => {
+    const map = (options: Record<string, unknown>) => amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, options);
+    expect(map({ egress: 'none' }).network).toBe('none');
+    expect(map({ network: 'none' }).network).toBe('none');
+    expect(map({ egress: 'public' }).network).toBe('public');
+    expect(map({}).network).toBeUndefined();
+    expect(() => map({ egress: 'none', network: 'public' })).toThrow(/conflicts/);
+    expect(() => map({ network: 'trusted' })).toThrow(/must be "none", "public", or "default"/);
+    expect(() => new AmberClient({ apiKey: 'test', network: 'trusted' as 'none' })).toThrow(/Amber network must be/);
   });
 
   it('rejects explicit network overrides when snapshotId requests a fork', () => {
@@ -584,5 +590,484 @@ describe('Amber provider mapping', () => {
 
     await expect(creating).rejects.toBe(reason);
     expect(destroy).toHaveBeenCalledOnce();
+  });
+});
+
+// 200 KiB that differ at every offset, served in frames of 16 KiB.
+const DATA = Buffer.concat(Array.from({ length: 6400 }, (_, i) => createHash('sha256').update(String(i)).digest()));
+const CHANGED = Buffer.from(DATA).reverse();
+const SWITCH = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: amber-frames\r\nConnection: Upgrade\r\n\r\n';
+const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What goes wrong on one copy-out stream of the fake Door. */
+interface CopyFault {
+  /** Sends this many bytes in whole frames, then half a frame, then closes. */
+  dropAfter?: number;
+  /** Sends this many bytes, then nothing until the caller leaves. */
+  stallAfter?: number;
+  /** After this many bytes, sends only empty keepalive frames for a while. */
+  quietAfter?: number;
+  quietForMs?: number;
+  keepaliveEveryMs?: number;
+  /** The file changes (or, with null, goes away) before the stream starts. */
+  replaceWith?: Buffer | null;
+}
+
+interface FakeDoor {
+  port: number;
+  connections: number;
+  maxUnproven: number;
+  requests: Array<{ target: string; body: Record<string, unknown> }>;
+  file: Buffer | null;
+  /** How the Door answers `offset`: it resumes, its host refuses it (400 usage), or its agent ignores it. */
+  mode: 'resume' | 'old_host' | 'old_agent';
+  /** How a changed file is reported: the host's code, or the agent's copy helper. */
+  mismatchShape: 'code' | 'copy_failed';
+  faults: CopyFault[];
+  execEnd: Record<string, unknown>;
+  /** How long a command takes before its End frame, with no frames before it. */
+  execDelayMs: number;
+  sessionDelayMs: number;
+  /** Ends a reused socket at its first session request, with no reply. */
+  dropReusedSession: boolean;
+}
+
+async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
+  const door: FakeDoor = {
+    port: 0,
+    connections: 0,
+    maxUnproven: 0,
+    requests: [],
+    file: DATA,
+    mode: 'resume',
+    mismatchShape: 'code',
+    faults: [],
+    execEnd: { exit_code: 0, duration_ms: 1 },
+    execDelayMs: 0,
+    sessionDelayMs: 0,
+    dropReusedSession: false,
+    ...setup,
+  };
+  let unproven = 0;
+  const serveCopyOut = (socket: tls.TLSSocket, body: Record<string, unknown>): boolean => {
+    const fault = door.faults.shift() ?? {};
+    if ('replaceWith' in fault) door.file = fault.replaceWith ?? null;
+    const resumed = 'offset' in body;
+    if (resumed && door.mode === 'old_host') {
+      const json = JSON.stringify({ error: { code: 'usage', message: 'copyOut does not take "offset"' } });
+      socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+      return false;
+    }
+    socket.write(SWITCH);
+    void (async () => {
+      const file = door.file;
+      if (!file) {
+        socket.write(frame(6, Buffer.from(JSON.stringify({ error: { code: 'copy_failed', message: 'not found' } }))));
+        return;
+      }
+      let start = 0;
+      if (resumed && door.mode === 'resume') {
+        const offset = body.offset;
+        if (typeof offset !== 'number' || offset <= 0 || offset > file.length || sha(file.subarray(0, offset)) !== body.prefix_sha256) {
+          const error = door.mismatchShape === 'copy_failed'
+            ? { code: 'copy_failed', message: '/home/agent/out.bin: prefix_mismatch: the file changed' }
+            : { code: 'prefix_mismatch', message: 'the file changed' };
+          socket.write(frame(6, Buffer.from(JSON.stringify({ error }))));
+          return;
+        }
+        start = offset;
+      }
+      const rest = file.subarray(start);
+      let sent = 0;
+      let quieted = false;
+      for (let at = 0; at < rest.length; at += 16_384) {
+        if (fault.dropAfter !== undefined && sent >= fault.dropAfter) {
+          // Half a frame, then the connection ends. `end` flushes what was written first, as a peer that closed would.
+          socket.end(Buffer.from([4, 0, 0, 64, 0, 1, 2]));
+          return;
+        }
+        if (fault.stallAfter !== undefined && sent >= fault.stallAfter) return;
+        if (fault.quietAfter !== undefined && sent >= fault.quietAfter && !quieted) {
+          quieted = true;
+          for (let quiet = 0; quiet < (fault.quietForMs ?? 0); quiet += fault.keepaliveEveryMs ?? 100) {
+            socket.write(frame(4));
+            await pause(fault.keepaliveEveryMs ?? 100);
+          }
+        }
+        const piece = rest.subarray(at, at + 16_384);
+        socket.write(frame(4, Buffer.from(piece)));
+        sent += piece.length;
+      }
+      const end = { size: rest.length, sha256: sha(rest), ...(resumed && door.mode === 'resume' ? { offset: start } : {}) };
+      socket.write(frame(6, Buffer.from(JSON.stringify(end))));
+    })();
+    return true;
+  };
+  const { port } = await listen((socket) => {
+    door.connections += 1;
+    unproven += 1;
+    door.maxUnproven = Math.max(door.maxUnproven, unproven);
+    let proven = false;
+    const prove = () => {
+      if (proven) return;
+      proven = true;
+      unproven -= 1;
+    };
+    socket.on('close', prove);
+    socket.on('error', () => undefined);
+    let onSocket = 0;
+    let buffered = Buffer.alloc(0);
+    let upgraded = false;
+    socket.on('data', (chunk) => {
+      if (upgraded) return;
+      buffered = Buffer.concat([buffered, chunk]);
+      while (!upgraded) {
+        const headEnd = buffered.indexOf('\r\n\r\n');
+        if (headEnd < 0) return;
+        const head = buffered.subarray(0, headEnd).toString('ascii');
+        const length = Number(/\r\nContent-Length: (\d+)/i.exec(`\r\n${head}`)?.[1] ?? 0);
+        if (buffered.length < headEnd + 4 + length) return;
+        const raw = buffered.subarray(headEnd + 4, headEnd + 4 + length).toString('utf8');
+        buffered = buffered.subarray(headEnd + 4 + length);
+        const [method, target] = head.split('\r\n', 1)[0].split(' ');
+        const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+        onSocket += 1;
+        door.requests.push({ target, body });
+        if (method === 'POST' && target === '/v1/sessions') {
+          if (door.dropReusedSession && onSocket > 1) {
+            door.dropReusedSession = false;
+            socket.destroy();
+            return;
+          }
+          const reply = () => {
+            prove();
+            socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+          };
+          if (door.sessionDelayMs) setTimeout(reply, door.sessionDelayMs);
+          else reply();
+        } else if (method === 'POST' && target === '/v1/boxes') {
+          prove();
+          const json = JSON.stringify({ data: { id: BOX_ID, state: 'running' } });
+          socket.write(`HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+        } else if (target === `/v1/boxes/${BOX_ID}/copy-out`) {
+          upgraded = serveCopyOut(socket, body);
+        } else if (target === `/v1/boxes/${BOX_ID}/copy-in`) {
+          // Takes the upload and then says nothing, as a host that went quiet.
+          upgraded = true;
+          socket.write(SWITCH);
+        } else if (target === `/v1/boxes/${BOX_ID}/exec`) {
+          upgraded = true;
+          socket.write(SWITCH);
+          const end = () => socket.write(frame(6, Buffer.from(JSON.stringify(door.execEnd))));
+          if (door.execDelayMs) setTimeout(end, door.execDelayMs);
+          else end();
+        }
+      }
+    });
+  });
+  door.port = port;
+  return door;
+}
+
+function doorClient(door: FakeDoor, dependencies: Record<string, unknown> = {}, timeout?: number): AmberClient {
+  const signed = signedPlacement(door.port);
+  return new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, timeout }, {
+    siteRequest: async (method, target) => (method === 'POST' && target === '/api/v1/sandboxes'
+      ? { placement_token: signed.token, create_pass: 'create', session_pass: 'session', sandbox: { id: BOX_ID } }
+      : { placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } }),
+    copyRetryDelaysMs: [0, 0, 0],
+    ...dependencies,
+  });
+}
+
+function offsetsAsked(door: FakeDoor): Array<unknown> {
+  return door.requests.filter((request) => request.target.endsWith('/copy-out')).map((request) => request.body.offset);
+}
+
+describe('Amber command timeouts', () => {
+  it('sends whole positive timeouts, and reads zero or less as no timeout', async () => {
+    const door = await fakeDoor({ execEnd: { timed_out: true, duration_ms: 2_000 } });
+    const client = doorClient(door);
+    expect((await client.exec(BOX_ID, 'sleep 10', { timeoutMs: 2_000 })).exitCode).toBe(124);
+    await client.exec(BOX_ID, 'true', { timeoutMs: 2_400.2 });
+    await client.exec(BOX_ID, 'true', { timeoutMs: 0 });
+    await client.exec(BOX_ID, 'true', { timeoutMs: -5 });
+    await client.exec(BOX_ID, 'true');
+    const sent = door.requests.filter((request) => request.target.endsWith('/exec')).map((request) => request.body);
+    expect(sent.map((body) => body.timeout_ms)).toEqual([2_000, 2_401, undefined, undefined, undefined]);
+    expect(sent.every((body, index) => index < 2 || !('timeout_ms' in body))).toBe(true);
+  });
+
+  it('lets a command with no timeout run past the client timeout', async () => {
+    const door = await fakeDoor({ execDelayMs: 600 });
+    expect((await doorClient(door, {}, 200).exec(BOX_ID, 'sleep 0.6')).exitCode).toBe(0);
+    expect((await doorClient(door, {}, 200).exec(BOX_ID, 'sleep 0.6', { timeoutMs: 0 })).exitCode).toBe(0);
+  });
+
+  it('gives up a command whose stream goes silent', async () => {
+    const door = await fakeDoor({ execDelayMs: 1_000 });
+    await expect(doorClient(door, { stallTimeoutMs: 300 }).exec(BOX_ID, 'sleep 1'))
+      .rejects.toMatchObject({ code: 'stream_stalled' });
+  });
+});
+
+describe('Amber downloads that survive a broken stream', () => {
+  it('resumes a broken download where it broke', async () => {
+    const door = await fakeDoor({ faults: [{ dropAfter: 65_536 }] });
+    expect((await doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+    const asked = door.requests.filter((request) => request.target.endsWith('/copy-out')).map((request) => request.body);
+    expect(asked).toEqual([
+      { path: '/home/agent/out.bin' },
+      { path: '/home/agent/out.bin', offset: 65_536, prefix_sha256: sha(DATA.subarray(0, 65_536)) },
+    ]);
+  });
+
+  it.each(['old_host', 'old_agent'] as const)('gets the whole file again, and asks no more resumes, from an %s', async (mode) => {
+    const door = await fakeDoor({ mode, faults: [{ dropAfter: 65_536 }, {}, { dropAfter: 32_768 }] });
+    expect((await doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+    expect(offsetsAsked(door)).toEqual([undefined, 65_536, undefined, undefined]);
+  });
+
+  it.each(['code', 'copy_failed'] as const)('copies a file that changed again from byte 0 (%s)', async (mismatchShape) => {
+    const door = await fakeDoor({ mismatchShape, faults: [{ dropAfter: 65_536 }, { replaceWith: CHANGED }] });
+    expect((await doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).equals(CHANGED)).toBe(true);
+    expect(offsetsAsked(door)).toEqual([undefined, 65_536, undefined]);
+  });
+
+  it('does not start again when a resumed copy fails for another reason', async () => {
+    const door = await fakeDoor({ faults: [{ dropAfter: 65_536 }, { replaceWith: null }] });
+    await expect(doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).rejects.toMatchObject({ code: 'copy_failed' });
+    expect(offsetsAsked(door)).toEqual([undefined, 65_536]);
+  });
+
+  it('gives up after four streams in all, whether they resume or start again', async () => {
+    const drop = { dropAfter: 16_384 };
+    const door = await fakeDoor({
+      faults: [drop, { replaceWith: CHANGED }, drop, { replaceWith: DATA }, drop, { replaceWith: CHANGED }, drop],
+    });
+    await expect(doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).rejects.toMatchObject({ code: 'prefix_mismatch' });
+    expect(offsetsAsked(door)).toEqual([undefined, 16_384, undefined, 16_384]);
+  });
+
+  it('gives up after four broken streams', async () => {
+    const door = await fakeDoor({ faults: Array(4).fill({ dropAfter: 16_384 }) });
+    await expect(doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).rejects.toMatchObject({ code: 'stream_dropped' });
+    expect(offsetsAsked(door)).toEqual([undefined, 16_384, 32_768, 49_152]);
+  });
+
+  it('drops a silent stream and resumes it', async () => {
+    const door = await fakeDoor({ faults: [{ stallAfter: 32_768 }] });
+    const began = Date.now();
+    expect((await doorClient(door, { stallTimeoutMs: 300 }).copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+    expect(Date.now() - began).toBeLessThan(4_000);
+    expect(offsetsAsked(door)).toEqual([undefined, 32_768]);
+  });
+
+  it('raises when every stream stays silent, instead of hanging', async () => {
+    const door = await fakeDoor({ faults: Array(4).fill({ stallAfter: 0 }) });
+    await expect(doorClient(door, { stallTimeoutMs: 200 }).copyOut(BOX_ID, '/home/agent/out.bin'))
+      .rejects.toMatchObject({ code: 'stream_stalled' });
+    expect(offsetsAsked(door)).toHaveLength(4);
+  });
+
+  it('counts keepalive frames as signs of life', async () => {
+    const door = await fakeDoor({ faults: [{ quietAfter: 16_384, quietForMs: 1_200, keepaliveEveryMs: 100 }] });
+    expect((await doorClient(door, { stallTimeoutMs: 300 }).copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+    expect(offsetsAsked(door)).toEqual([undefined]);
+  });
+
+  it('drops a silent upload instead of hanging', async () => {
+    const door = await fakeDoor();
+    await expect(doorClient(door, { stallTimeoutMs: 300 }).copyIn(BOX_ID, '/home/agent/in.bin', Buffer.from('x')))
+      .rejects.toMatchObject({ code: 'stream_stalled' });
+  });
+
+  it('turns on TCP keepalive for every Door socket', async () => {
+    const keepAlive = vi.spyOn(net.Socket.prototype, 'setKeepAlive');
+    const { port } = await listen();
+    const socket = await connectPinnedDoor(placement(port));
+    socket.destroy();
+    expect(keepAlive).toHaveBeenCalledWith(true, 15_000);
+    keepAlive.mockRestore();
+  });
+});
+
+describe('Amber Door connections', () => {
+  it('runs the first command on the socket that made the sandbox', async () => {
+    const door = await fakeDoor();
+    const client = doorClient(door);
+    const sandbox = await client.create({ network: 'none' });
+    expect(door.requests.find((request) => request.target === '/v1/boxes')?.body.network).toBe('none');
+    await sandbox.exec('true');
+    expect(door.connections).toBe(1);
+    await sandbox.exec('true');
+    expect(door.connections).toBe(2);
+  });
+
+  it('dials again once when a pooled socket ends before any reply', async () => {
+    const door = await fakeDoor({ dropReusedSession: true });
+    const sandbox = await doorClient(door).create();
+    expect((await sandbox.exec('true')).exitCode).toBe(0);
+    expect(door.connections).toBe(2);
+    expect(door.requests.filter((request) => request.target === '/v1/sessions')).toHaveLength(2);
+  });
+
+  it('holds fresh dials to one Door to six until each is proven', async () => {
+    const door = await fakeDoor({ sessionDelayMs: 40 });
+    const client = doorClient(door);
+    await Promise.all(Array.from({ length: 12 }, () => client.exec(BOX_ID, 'true')));
+    expect(door.connections).toBe(12);
+    expect(door.maxUnproven).toBeGreaterThan(1);
+    expect(door.maxUnproven).toBeLessThanOrEqual(6);
+  });
+
+  it('shares one client among the calls of one provider config', () => {
+    const config = { apiKey: 'test' };
+    expect(amberProviderTestHooks.clientFor(config)).toBe(amberProviderTestHooks.clientFor(config));
+    expect(amberProviderTestHooks.clientFor({ ...config })).not.toBe(amberProviderTestHooks.clientFor(config));
+  });
+});
+
+describe('Amber snapshots', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const box = (id: string, labels?: Record<string, string>) => new AmberSandbox({} as AmberClient, {
+    id,
+    labels,
+    state: 'sleeping',
+    created_at: '2026-12-09T07:00:00.000Z',
+  });
+
+  it('says what a snapshot keeps: the disk, not the processes or the RAM-backed mounts', () => {
+    expect(amber({ apiKey: 'test' }).snapshot?.capabilities).toEqual({
+      scope: 'rootfs',
+      memory: false,
+      destroysSource: false,
+      source: 'kept',
+      excludes: ['/tmp', '/run', '/dev/shm'],
+      fork: true,
+      readiness: 'immediate',
+    });
+  });
+
+  it('makes a snapshot as a labelled fork with no lease', async () => {
+    const fork = vi.spyOn(AmberClient.prototype, 'fork')
+      .mockImplementation(async (_parent, options) => box(CHILD_ID, options?.labels));
+    const provider = amber({ apiKey: 'test' });
+    const made = await provider.snapshot!.create(BOX_ID, {
+      name: 'snap-1',
+      // A caller in plain JavaScript can pass other values. Only text becomes a label.
+      metadata: { team: 'sdk', count: 3 } as unknown as Record<string, string>,
+    });
+    expect(fork).toHaveBeenCalledWith(BOX_ID, {
+      labels: {
+        team: 'sdk',
+        'computesdk.snapshot': 'true',
+        'computesdk.source_id': BOX_ID,
+        'computesdk.snapshot_name': 'snap-1',
+      },
+      ttlSeconds: null,
+    });
+    expect(made).toMatchObject({ id: CHILD_ID, provider: 'amber', metadata: { name: 'snap-1', sourceId: BOX_ID } });
+    await provider.snapshot!.create(BOX_ID, { name: 'not a label' });
+    expect(fork.mock.calls[1][1]?.labels).not.toHaveProperty('computesdk.snapshot_name');
+  });
+
+  it('lists snapshots apart from sandboxes, by source when asked', async () => {
+    const other = 'box_cccccccccccccccc';
+    vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([
+      box(BOX_ID, { team: 'sdk' }),
+      box(CHILD_ID, { 'computesdk.snapshot': 'true', 'computesdk.source_id': BOX_ID }),
+      box(other, { 'computesdk.snapshot': 'true', 'computesdk.source_id': 'box_dddddddddddddddd' }),
+    ]);
+    const provider = amber({ apiKey: 'test' });
+    expect((await provider.snapshot!.list()).map((snapshot) => snapshot.id)).toEqual([CHILD_ID, other]);
+    expect((await provider.snapshot!.list({ instanceId: BOX_ID })).map((snapshot) => snapshot.id)).toEqual([CHILD_ID]);
+    expect((await provider.snapshot!.list({ limit: 1 })).map((snapshot) => snapshot.id)).toEqual([CHILD_ID]);
+    expect((await provider.sandbox.list()).map((sandbox) => sandbox.sandboxId)).toEqual([BOX_ID]);
+  });
+
+  it('deletes a snapshot by deleting its sandbox', async () => {
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
+    await amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID);
+    expect(destroy).toHaveBeenCalledWith(CHILD_ID);
+  });
+
+  it('restores a snapshot with a standard size under a provider-level network', async () => {
+    const fork = vi.spyOn(AmberClient.prototype, 'fork').mockResolvedValue(box(CHILD_ID));
+    const restored = await amber({ apiKey: 'test', network: 'public' }).sandbox.create({ sizeClass: 'sm', snapshotId: BOX_ID });
+    expect(restored.sandboxId).toBe(CHILD_ID);
+    expect(fork).toHaveBeenCalledWith(BOX_ID, expect.objectContaining({ size: 'mu' }), undefined);
+  });
+});
+
+describe('Amber writes into known directories', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function made() {
+    vi.spyOn(AmberClient.prototype, 'create').mockResolvedValue(new AmberSandbox({} as AmberClient, { id: BOX_ID }));
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockResolvedValue({ stdout: '', stderr: '', exitCode: 0, durationMs: 1 });
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+    const sandbox = await amber({ apiKey: 'test' }).sandbox.create();
+    exec.mockClear();
+    return { sandbox, exec, copyIn };
+  }
+
+  it('skips the mkdir round trip for a directory it made or saw', async () => {
+    const { sandbox, exec, copyIn } = await made();
+    await sandbox.filesystem.mkdir('/work/data');
+    await sandbox.filesystem.writeFile('/work/data/a.txt', 'a');
+    await sandbox.filesystem.writeFile('/work/b.txt', 'b');
+    await sandbox.filesystem.writeFile('/tmp/c.txt', 'c');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(copyIn).toHaveBeenCalledTimes(3);
+    await sandbox.filesystem.writeFile('/elsewhere/d.txt', 'd');
+    await sandbox.filesystem.writeFile('/elsewhere/e.txt', 'e');
+    expect(exec).toHaveBeenCalledTimes(2);
+    await sandbox.filesystem.remove('/work');
+    await sandbox.filesystem.writeFile('/work/data/f.txt', 'f');
+    expect(exec).toHaveBeenCalledTimes(4);
+    expect(exec.mock.calls.map((call) => call[0])).toEqual([
+      'mkdir -p -- "/work/data"',
+      'mkdir -p -- "/elsewhere"',
+      'rm -rf -- "/work"',
+      'mkdir -p -- "/work/data"',
+    ]);
+  });
+
+  it('reads every relative path from the directory commands run in', async () => {
+    const { sandbox, exec, copyIn } = await made();
+    const copyOut = vi.spyOn(AmberSandbox.prototype, 'copyOut').mockResolvedValue(Buffer.from('x'));
+    await sandbox.filesystem.mkdir('bench/fs-amber');
+    await sandbox.filesystem.writeFile('bench/fs-amber/.probe', 'x');
+    await sandbox.filesystem.readFile('bench/fs-amber/.probe');
+    await sandbox.filesystem.exists('bench/fs-amber/.probe');
+    await sandbox.filesystem.readdir('bench/fs-amber').catch(() => undefined);
+    await sandbox.filesystem.remove('./bench/../bench/fs-amber');
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/bench/fs-amber/.probe', Buffer.from('x'));
+    expect(copyOut).toHaveBeenCalledWith('/home/agent/bench/fs-amber/.probe');
+    expect(exec.mock.calls.map((call) => call[0].split(' 2>')[0])).toEqual([
+      'mkdir -p -- "/home/agent/bench/fs-amber"',
+      'test -e "/home/agent/bench/fs-amber/.probe"',
+      'cd "/home/agent/bench/fs-amber"',
+      'rm -rf -- "/home/agent/bench/fs-amber"',
+    ]);
+  });
+
+  it('makes a directory again when a command removed it', async () => {
+    const { sandbox, exec, copyIn } = await made();
+    await sandbox.filesystem.mkdir('/work');
+    copyIn.mockRejectedValueOnce(Object.assign(new Error('Amber sandbox operation failed (copy_failed)'), { code: 'copy_failed' }));
+    await sandbox.filesystem.writeFile('/work/a.txt', 'a');
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(copyIn).toHaveBeenCalledTimes(2);
+    copyIn.mockRejectedValueOnce(Object.assign(new Error('Amber sandbox operation failed (access_ended)'), { code: 'access_ended' }));
+    await expect(sandbox.filesystem.writeFile('/work/b.txt', 'b')).rejects.toMatchObject({ code: 'access_ended' });
+    expect(exec).toHaveBeenCalledTimes(2);
   });
 });

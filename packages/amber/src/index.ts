@@ -4,15 +4,20 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
+  CreateSnapshotOptions,
   FileEntry,
   InstanceInfo,
+  ListSnapshotsOptions,
   RunCommandOptions,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
+import type { Snapshot } from 'computesdk';
 import { posix } from 'node:path';
 
 import {
   AmberClient,
   AmberSandbox,
+  type AmberBoxData,
   type AmberConfig,
   type AmberCreateOptions,
 } from './client.js';
@@ -42,6 +47,82 @@ const SHAPES = {
   l: { vcpus: 8, memoryMiB: 16_384 },
 } as const;
 
+/** Labels that mark a snapshot: a persistent fork that holds the source's memory and disk. */
+const SNAPSHOT_LABEL = 'computesdk.snapshot';
+const SNAPSHOT_SOURCE_LABEL = 'computesdk.source_id';
+const SNAPSHOT_NAME_LABEL = 'computesdk.snapshot_name';
+const LABEL_VALUE = /^[A-Za-z0-9._-]{0,64}$/;
+/** Directories that every Amber sandbox has, so a write into them needs no mkdir first. */
+const BASE_DIRS = ['/', '/tmp'];
+/** Commands run as `agent` in this directory, so relative paths resolve here for every filesystem call. */
+const HOME_DIR = '/home/agent';
+
+/**
+ * A fork clones the source's disk while the source pauses for under 5 ms, and boots the copy: files survive a
+ * restore, running processes do not, and neither do the RAM-backed mounts.
+ */
+const SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  excludes: ['/tmp', '/run', '/dev/shm'],
+  fork: true,
+  readiness: 'immediate',
+};
+
+function fullPath(path: string): string {
+  return path.startsWith('/') ? posix.normalize(path) : posix.join(HOME_DIR, path);
+}
+
+/** One client for each provider config, so its sessions and Door sockets carry over between calls. */
+const clients = new WeakMap<AmberConfig, AmberClient>();
+
+function clientFor(config: AmberConfig): AmberClient {
+  let client = clients.get(config);
+  if (!client) {
+    client = new AmberClient(config);
+    clients.set(config, client);
+  }
+  return client;
+}
+
+/** Directories known to exist in each sandbox. A guess: a write that fails makes the directory and tries once more. */
+const knownDirs = new WeakMap<AmberSandbox, Set<string>>();
+
+function dirsOf(sandbox: AmberSandbox): Set<string> {
+  let dirs = knownDirs.get(sandbox);
+  if (!dirs) {
+    dirs = new Set(BASE_DIRS);
+    knownDirs.set(sandbox, dirs);
+  }
+  return dirs;
+}
+
+function rememberDir(sandbox: AmberSandbox, path: string): void {
+  const dirs = dirsOf(sandbox);
+  for (let dir = posix.normalize(path); dir.startsWith('/') && !dirs.has(dir); dir = posix.dirname(dir)) dirs.add(dir);
+}
+
+function isSnapshot(data: AmberBoxData): boolean {
+  return data.labels?.[SNAPSHOT_LABEL] === 'true';
+}
+
+function snapshotOf(data: AmberBoxData, name?: string): Snapshot {
+  return {
+    id: data.id,
+    provider: 'amber',
+    createdAt: data.created_at ? new Date(data.created_at) : new Date(),
+    metadata: {
+      name: name ?? data.labels?.[SNAPSHOT_NAME_LABEL],
+      sourceId: data.labels?.[SNAPSHOT_SOURCE_LABEL] ?? data.fork_of,
+      state: data.state,
+      size: data.size,
+      labels: data.labels,
+    },
+  };
+}
+
 function createLabels(options?: CreateInstanceOptions): Record<string, string> | undefined {
   const direct = options?.labels;
   const source = direct && typeof direct === 'object' && !Array.isArray(direct) ? direct : options?.metadata;
@@ -55,20 +136,18 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     throw new Error('Amber forked sandboxes inherit their parent network mode, so snapshotId cannot be combined with network or egress overrides.');
   }
   const rawEgress = options?.egress;
-  if (rawEgress === 'none') {
-    throw new Error(
-      'Amber Level 0 private networking still allows the Amber model gateway, so egress "none" cannot promise zero-network isolation.',
-    );
-  }
   if (Array.isArray(rawEgress)) {
     throw new Error('Amber Level 0 does not support a native hostname allowlist. Use ComputeSDK egress router options instead.');
   }
-  if (typeof rawEgress === 'string' && rawEgress !== 'public' && rawEgress !== 'default') {
+  if (typeof rawEgress === 'string' && rawEgress !== 'none' && rawEgress !== 'public' && rawEgress !== 'default') {
     throw new Error(`Amber Level 0 does not support egress mode ${JSON.stringify(rawEgress)}.`);
   }
   const rawNetwork = options?.network;
-  if (rawNetwork !== undefined && rawNetwork !== 'public' && rawNetwork !== 'default') {
-    throw new Error('Amber network must be "public" or "default".');
+  if (rawNetwork !== undefined && rawNetwork !== 'none' && rawNetwork !== 'public' && rawNetwork !== 'default') {
+    throw new Error('Amber network must be "none", "public", or "default".');
+  }
+  if (typeof rawEgress === 'string' && rawNetwork !== undefined && rawNetwork !== rawEgress) {
+    throw new Error(`Amber egress ${JSON.stringify(rawEgress)} conflicts with network ${JSON.stringify(rawNetwork)}.`);
   }
   const timeoutTtl = options?.timeout === undefined ? config.ttlSeconds : Math.max(1, Math.ceil(options.timeout / 1_000));
   return {
@@ -77,7 +156,8 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
       : (options?.size as AmberCreateOptions['size'] | undefined) ?? config.size ?? 'mu',
     name: options?.name,
     labels: createLabels(options),
-    network: rawNetwork ?? (rawEgress === 'public' ? 'public' : config.network),
+    // `none` gives the sandbox no network at all, not even the model gateway, so egress "none" is exact.
+    network: rawNetwork ?? (rawEgress === 'none' || rawEgress === 'public' ? rawEgress : config.network),
     ttlSeconds: timeoutTtl,
     readyTimeoutMs: options?.readyTimeoutMs,
     template: options?.templateId,
@@ -95,7 +175,7 @@ async function createAmberInstance(
 ): Promise<{ instance: AmberSandbox; instanceId: string }> {
   const signal = options?.signal;
   if (signal?.aborted) throw abortReason(signal);
-  const client = suppliedClient ?? new AmberClient(config);
+  const client = suppliedClient ?? clientFor(config);
   const mapped = amberCreateOptions(config, options);
   let sandbox: AmberSandbox;
   try {
@@ -170,17 +250,20 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
       create: createAmberInstance,
 
       getById: async (config, instanceId) => {
-        const sandbox = await new AmberClient(config).get(instanceId);
+        const sandbox = await clientFor(config).get(instanceId);
         return sandbox ? { instance: sandbox, instanceId: sandbox.id } : null;
       },
 
+      // Snapshots are sandboxes too, kept asleep; they are listed by `snapshot.list`, not here.
       list: async (config) => {
-        const sandboxes = await new AmberClient(config).list();
-        return sandboxes.map((sandbox) => ({ instance: sandbox, instanceId: sandbox.id }));
+        const sandboxes = await clientFor(config).list();
+        return sandboxes
+          .filter((sandbox) => !isSnapshot(sandbox.data))
+          .map((sandbox) => ({ instance: sandbox, instanceId: sandbox.id }));
       },
 
       destroy: async (config, instanceId) => {
-        await new AmberClient(config).destroy(instanceId);
+        await clientFor(config).destroy(instanceId);
       },
 
       runCommand: async (sandbox, command, options?: RunCommandOptions): Promise<CommandResult> => {
@@ -227,24 +310,46 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
 
       getInstance: (sandbox): AmberSandbox => sandbox,
 
+      // Every path is full before it reaches the sandbox: copies take only full paths, and a relative one means the
+      // same place for every call, the directory that commands run in.
       filesystem: {
         readFile: async (sandbox, path): Promise<string> => {
-          return (await sandbox.copyOut(path)).toString('utf8');
+          return (await sandbox.copyOut(fullPath(path))).toString('utf8');
         },
 
         writeFile: async (sandbox, path, content): Promise<void> => {
-          const parent = posix.dirname(path);
-          if (parent && parent !== '.') await mustRun(sandbox, `mkdir -p -- ${shellArg(parent)}`, `create parent directory for ${path}`);
-          await sandbox.copyIn(path, Buffer.from(content, 'utf8'));
+          const file = fullPath(path);
+          const parent = posix.dirname(file);
+          const data = Buffer.from(content, 'utf8');
+          const makeParent = async () => {
+            await mustRun(sandbox, `mkdir -p -- ${shellArg(parent)}`, `create parent directory for ${path}`);
+            rememberDir(sandbox, parent);
+          };
+          if (!dirsOf(sandbox).has(parent)) {
+            await makeParent();
+            await sandbox.copyIn(file, data);
+            return;
+          }
+          // The parent was made or seen before. If a command removed it since, make it again and write once more.
+          try {
+            await sandbox.copyIn(file, data);
+          } catch (error) {
+            if ((error as { code?: string }).code !== 'copy_failed') throw error;
+            knownDirs.delete(sandbox);
+            await makeParent();
+            await sandbox.copyIn(file, data);
+          }
         },
 
         mkdir: async (sandbox, path): Promise<void> => {
-          await mustRun(sandbox, `mkdir -p -- ${shellArg(path)}`, `create ${path}`);
+          const dir = fullPath(path);
+          await mustRun(sandbox, `mkdir -p -- ${shellArg(dir)}`, `create ${path}`);
+          rememberDir(sandbox, dir);
         },
 
         readdir: async (sandbox, path): Promise<FileEntry[]> => {
           const result = await sandbox.exec(
-            `cd ${shellArg(path)} 2>/dev/null || exit 9; find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\0'`,
+            `cd ${shellArg(fullPath(path))} 2>/dev/null || exit 9; find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\0'`,
           );
           if (result.exitCode === 9) throw new Error(`Amber cannot list ${path}: not a directory or not found`);
           if (result.exitCode !== 0) throw new Error(`Amber cannot list ${path}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
@@ -252,19 +357,58 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
         },
 
         exists: async (sandbox, path): Promise<boolean> => {
-          const result = await sandbox.exec(`test -e ${shellArg(path)}`);
+          const result = await sandbox.exec(`test -e ${shellArg(fullPath(path))}`);
           if (result.exitCode === 0) return true;
           if (result.exitCode === 1) return false;
           throw new Error(`Amber cannot test ${path}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
         },
 
         remove: async (sandbox, path): Promise<void> => {
-          await mustRun(sandbox, `rm -rf -- ${shellArg(path)}`, `remove ${path}`);
+          knownDirs.delete(sandbox);
+          await mustRun(sandbox, `rm -rf -- ${shellArg(fullPath(path))}`, `remove ${path}`);
         },
+      },
+    },
+
+    // Amber has no separate snapshot object. A snapshot is a persistent fork of the source's disk, labelled so it
+    // can be listed. It sleeps while unused. `create({ snapshotId })` forks it again, so one snapshot restores into
+    // many sandboxes, and it outlives its source.
+    snapshot: {
+      capabilities: SNAPSHOT_CAPABILITIES,
+
+      create: async (config, instanceId, options?: CreateSnapshotOptions): Promise<Snapshot> => {
+        const name = options?.name;
+        const labels: Record<string, string> = {
+          ...stringLabels(options?.metadata),
+          [SNAPSHOT_LABEL]: 'true',
+          [SNAPSHOT_SOURCE_LABEL]: instanceId,
+        };
+        if (name !== undefined && name !== '' && LABEL_VALUE.test(name)) labels[SNAPSHOT_NAME_LABEL] = name;
+        // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.
+        const snapshot = await clientFor(config).fork(instanceId, { labels, ttlSeconds: null });
+        return snapshotOf(snapshot.data, name);
+      },
+
+      list: async (config, options?: ListSnapshotsOptions): Promise<Snapshot[]> => {
+        const source = options?.instanceId ?? options?.sandboxId;
+        const found = (await clientFor(config).list())
+          .map((sandbox) => sandbox.data)
+          .filter((data) => isSnapshot(data) && (source === undefined || data.labels?.[SNAPSHOT_SOURCE_LABEL] === source))
+          .map((data) => snapshotOf(data));
+        return options?.limit !== undefined ? found.slice(0, options.limit) : found;
+      },
+
+      delete: async (config, snapshotId): Promise<void> => {
+        await clientFor(config).destroy(snapshotId);
       },
     },
   },
 });
+
+function stringLabels(metadata?: Record<string, unknown>): Record<string, string> {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
+  return Object.fromEntries(Object.entries(metadata).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+}
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
@@ -273,6 +417,8 @@ export const amberProviderTestHooks = {
   parseDirectory,
   amberCreateOptions,
   createAmberInstance,
+  clientFor,
+  SNAPSHOT_CAPABILITIES,
 };
 
 export default amber;

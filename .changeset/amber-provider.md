@@ -2,4 +2,4 @@
 "@computesdk/amber": patch
 ---
 
-Add the Amber Level 0 provider with verified direct transport, commands, native file copies, leases, and fork support.
+Add the Amber Level 0 provider with verified direct transport, commands, resumable native file copies, leases, snapshots, and fork support.
