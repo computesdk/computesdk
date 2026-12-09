@@ -286,6 +286,7 @@ async function whenReady<T>(
   retry: (error: BuildPulseApiError) => boolean = () => true,
 ): Promise<T> {
   const deadline = Date.now() + CREATE_RETRY_MS;
+  let sawReady = false;
   for (;;) {
     try {
       return await fn();
@@ -298,6 +299,12 @@ async function whenReady<T>(
       );
       // Still starting after the wait (a cold host can take longer): wait again, up to the deadline.
       if (!data || (data.state !== 'ready' && data.state !== 'starting' && data.state !== 'resuming')) throw error;
+      // Ready and still refused: this 409 is not about readiness. Retry once
+      // (the sandbox may have become ready between the two calls), then surface it.
+      if (data.state === 'ready') {
+        if (sawReady) throw error;
+        sawReady = true;
+      }
     }
   }
 }

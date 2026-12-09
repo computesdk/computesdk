@@ -132,6 +132,20 @@ describe('buildpulse api mapping', () => {
     await expect(sbx.filesystem.writeFile('/tmp/x', 'hi')).rejects.toThrow(/409/);
   });
 
+  it('stops after one retry when a ready sandbox keeps answering 409', async () => {
+    const calls = mockFetch([
+      () => json(201, SBX),
+      () => json(409, { error: 'a snapshot is in progress', reason: 'snapshot_in_progress' }),
+      () => json(200, { ...SBX, state: 'ready' }),
+      () => json(409, { error: 'a snapshot is in progress', reason: 'snapshot_in_progress' }),
+      () => json(200, { ...SBX, state: 'ready' }),
+    ]);
+    const sbx = await provider().instances.create();
+    await expect(sbx.filesystem.writeFile('/tmp/x', 'hi')).rejects.toThrow(/409/);
+    // create, write, wait, one retry, wait: then the error surfaces instead of spinning until the deadline.
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'PUT', 'GET', 'PUT', 'GET']);
+  });
+
   it('gets a signed preview URL by default and hands the same one out again', async () => {
     const url = `https://3000-${SBX.id}.sbx.example/?bp_preview=abc.secret`;
     const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
