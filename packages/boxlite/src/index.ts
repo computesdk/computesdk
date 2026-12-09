@@ -546,8 +546,9 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
             const commitCmd =
               `${resolveDest}` +
               `if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
-              `if [ -e "$dest" ]; then mode=$(stat -c %a "$dest" 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" "$tmp"; fi; ` +
-              `mv -f "$tmp" "$dest"`;
+              `if [ -e "$dest" ] && [ ! -f "$dest" ]; then cat "$tmp" > "$dest" && rm -f "$tmp"; ` +
+              `else if [ -f "$dest" ]; then mode=$(stat -c %a "$dest" 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" "$tmp"; fi; ` +
+              `mv -f "$tmp" "$dest"; fi`;
             await mustSucceed(sandbox, commitCmd, `write ${path}`);
           } catch (err) {
             await runShellCommand(sandbox, `${resolveDest}rm -f "$tmp"`).catch(() => {});
