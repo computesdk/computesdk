@@ -86,8 +86,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 /** BoxLite sync-exec bounds: timeout 0.1-300 s, output capture up to 10 MiB per stream. */
 const MAX_EXEC_TIMEOUT_S = 300;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
-/** Raw bytes per writeFile chunk (base64-inflated 4/3 into the command string). */
-const WRITE_CHUNK_BYTES = 192 * 1024;
+/**
+ * Raw bytes per writeFile chunk (base64-inflated 4/3 into the `sh -c` command
+ * string). 64 KiB raw -> ~85.3 KiB base64, well below Linux's 128 KiB
+ * MAX_ARG_STRLEN on 4 KiB-page guests.
+ */
+const WRITE_CHUNK_BYTES = 64 * 1024;
 /** Statuses the API reports for a box whose VM is not up right now. */
 const STOPPED_STATUSES = new Set(['stopping', 'stopped', 'paused']);
 const ERROR_STATUSES = new Set(['failed', 'unknown']);
@@ -521,10 +525,34 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
 
         writeFile: async (sandbox: BoxLiteSandbox, path: string, content: string): Promise<void> => {
           const data = Buffer.from(content, 'utf8');
-          await mustSucceed(sandbox, `: > ${shellPath(path)}`, `create ${path}`);
-          for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
-            const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
-            await mustSucceed(sandbox, `printf %s ${escapeShellArg(chunk)} | base64 -d >> ${shellPath(path)}`, `write ${path}`);
+          const suffix = `.tmp-${Math.random().toString(36).slice(2, 10)}`;
+          // Resolve symlinks inside each shell command so writeFile never
+          // depends on captured stdout (empty on async-fallback deployments)
+          // and always stages the temp file beside the target on the same fs.
+          const resolveDest =
+            `dest=${shellPath(path)}; ` +
+            `if [ -L "$dest" ]; then dest=$(readlink -f "$dest") || exit 1; fi; ` +
+            `tmp="$dest"${suffix}; `;
+          await mustSucceed(
+            sandbox,
+            `${resolveDest}if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; : > "$tmp"`,
+            `create ${path}`,
+          );
+          try {
+            for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
+              const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
+              await mustSucceed(sandbox, `${resolveDest}printf %s ${escapeShellArg(chunk)} | base64 -d >> "$tmp"`, `write ${path}`);
+            }
+            const commitCmd =
+              `${resolveDest}` +
+              `if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
+              `if [ -e "$dest" ] && [ ! -f "$dest" ]; then cat "$tmp" > "$dest" && rm -f "$tmp"; ` +
+              `else if [ -f "$dest" ]; then mode=$(stat -c %a "$dest" 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" "$tmp"; fi; ` +
+              `mv -f "$tmp" "$dest"; fi`;
+            await mustSucceed(sandbox, commitCmd, `write ${path}`);
+          } catch (err) {
+            await runShellCommand(sandbox, `${resolveDest}rm -f "$tmp"`).catch(() => {});
+            throw err;
           }
         },
 
