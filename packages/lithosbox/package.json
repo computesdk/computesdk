@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/lithosbox",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "LithosBox provider for ComputeSDK — fast microVM sandboxes for agents and untrusted code",
   "author": "LithosAI",
   "license": "MIT",
