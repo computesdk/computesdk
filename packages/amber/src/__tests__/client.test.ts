@@ -1448,6 +1448,31 @@ describe('Amber session prewarming', () => {
     await vi.waitFor(() => expect(door.open).toBe(0));
   });
 
+  it('bounds waiting for occupied unproven Door slots by caller deadline and sends zero late POST /v1/sessions', async () => {
+    const door = await fakeDoor({ sessionDelayMs: 600 });
+    const blocker = doorClient(door, {}, 5_000, 0);
+    const caller = doorClient(door, {}, 100, 0);
+    try {
+      // Occupy all 6 unproven per-Door dial slots for 600ms.
+      const occupiers = Array.from({ length: 6 }, () => blocker.exec(BOX_ID, 'true'));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(6));
+
+      // A 7th caller with a 100ms budget must time out waiting for a slot and never dispatch a 7th /v1/sessions
+      // even after the 6 occupying calls finish and release their slots.
+      const t0 = Date.now();
+      await expect(caller.exec(BOX_ID, 'true')).rejects.toThrow(/timed out/);
+      expect(Date.now() - t0).toBeLessThan(300);
+
+      await Promise.all(occupiers);
+      await pause(30);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(6);
+    } finally {
+      caller.close();
+      blocker.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
+  });
+
   it('never claims a queued unstarted prewarm when global prewarm slots are saturated', async () => {
     const hangingDoor = await fakeDoor({ hangSessions: true, createBoxId: BOX_ID });
     const fastDoor = await fakeDoor({ createBoxId: CHILD_ID });

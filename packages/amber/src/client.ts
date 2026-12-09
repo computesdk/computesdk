@@ -66,16 +66,68 @@ class Slots {
     this.#free = size;
   }
 
-  async acquire(): Promise<() => void> {
-    if (this.#free > 0) this.#free -= 1;
-    else await new Promise<void>((resolve) => this.#waiting.push(resolve));
+  private releaseOne(): void {
+    const next = this.#waiting.shift();
+    if (next) next();
+    else this.#free += 1;
+  }
+
+  async acquire(timeoutMs?: number, signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw safeError('Amber Door connection aborted, so no request was sent');
+    if (timeoutMs !== undefined && timeoutMs <= 0) throw safeError('Amber Door request timed out');
+    if (this.#free > 0) {
+      this.#free -= 1;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+        const remove = () => {
+          const at = this.#waiting.indexOf(grant);
+          if (at >= 0) this.#waiting.splice(at, 1);
+        };
+        const cleanup = () => {
+          if (timer !== undefined) clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          remove();
+          cleanup();
+          reject(safeError('Amber Door connection aborted, so no request was sent'));
+        };
+        const grant = () => {
+          if (settled) {
+            this.releaseOne();
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve();
+        };
+        if (timeoutMs !== undefined) {
+          timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            remove();
+            cleanup();
+            reject(safeError('Amber Door request timed out'));
+          }, timeoutMs);
+          timer.unref?.();
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        this.#waiting.push(grant);
+      });
+    }
     let given = false;
     return () => {
       if (given) return;
       given = true;
-      const next = this.#waiting.shift();
-      if (next) next();
-      else this.#free += 1;
+      this.releaseOne();
     };
   }
 }
@@ -928,6 +980,10 @@ function rawExchange(
     socket.destroy();
     return Promise.reject(safeError('Amber Door request aborted'));
   }
+  if (timeoutMs <= 0) {
+    socket.destroy();
+    return Promise.reject(safeError('Amber Door request timed out'));
+  }
   return new Promise((resolve, reject) => {
     let buffer = Buffer.alloc(0);
     let headEnd = -1;
@@ -1635,13 +1691,15 @@ export class AmberClient {
   private async openDoor(
     placement: PlacementAnswer,
     allowPooled: boolean,
-    timeoutMs = this.#config.timeoutMs,
+    deadlineMs: number,
     signal?: AbortSignal,
   ): Promise<{ socket: tls.TLSSocket; pooled: boolean; release: () => void }> {
     if (signal?.aborted) throw safeError('Amber Door connection aborted, so no request was sent');
     const pooled = allowPooled ? this.takeIdleDoor(placement) : undefined;
     if (pooled) return { socket: pooled, pooled: true, release: () => undefined };
-    const release = await doorSlots(placement).acquire();
+    const slotRemMs = deadlineMs - Date.now();
+    if (slotRemMs <= 0) throw safeError('Amber Door request timed out');
+    const release = await doorSlots(placement).acquire(slotRemMs, signal);
     if (signal?.aborted) {
       release();
       throw safeError('Amber Door connection aborted, so no request was sent');
@@ -1651,8 +1709,13 @@ export class AmberClient {
       release();
       return { socket: freed, pooled: true, release: () => undefined };
     }
+    const dialRemMs = deadlineMs - Date.now();
+    if (dialRemMs <= 0) {
+      release();
+      throw safeError('Amber Door request timed out');
+    }
     try {
-      return { socket: await this.door(placement, timeoutMs, signal), pooled: false, release };
+      return { socket: await this.door(placement, dialRemMs, signal), pooled: false, release };
     } catch (error) {
       release();
       throw error;
@@ -1671,10 +1734,14 @@ export class AmberClient {
     timeoutMs = this.#config.timeoutMs,
     signal?: AbortSignal,
   ): Promise<{ reply: HttpReply; socket: tls.TLSSocket; retriedFromPool: boolean }> {
+    const deadlineMs = Date.now() + timeoutMs;
     for (let attempt = 0; ; attempt += 1) {
-      const door = await this.openDoor(placement, allowPooled, timeoutMs, signal);
+      if (deadlineMs - Date.now() <= 0) throw safeError('Amber Door request timed out');
+      const door = await this.openDoor(placement, allowPooled, deadlineMs, signal);
       try {
-        const reply = await rawExchange(door.socket, request, timeoutMs, signal);
+        const exchangeRemMs = deadlineMs - Date.now();
+        if (exchangeRemMs <= 0) throw safeError('Amber Door request timed out');
+        const reply = await rawExchange(door.socket, request, exchangeRemMs, signal);
         return { reply, socket: door.socket, retriedFromPool: attempt > 0 };
       } catch (error) {
         door.socket.destroy();
@@ -1867,8 +1934,9 @@ export class AmberClient {
     id: string,
     job: PrewarmJob,
   ): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null> {
-    const releaseSlot = await this.#prewarmSlots.acquire();
+    let releaseSlot: (() => void) | undefined;
     try {
+      releaseSlot = await this.#prewarmSlots.acquire(undefined, job.controller.signal);
       if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
       job.started = true;
       const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal);
@@ -1889,7 +1957,7 @@ export class AmberClient {
     } catch {
       return null;
     } finally {
-      releaseSlot();
+      releaseSlot?.();
       const controllers = this.#prewarmControllers.get(id);
       if (controllers) {
         controllers.delete(job.controller);
