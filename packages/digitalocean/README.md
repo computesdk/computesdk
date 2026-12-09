@@ -8,7 +8,7 @@ DigitalOcean Sandboxes provider for ComputeSDK. Creates hardware-isolated microV
 npm install @computesdk/digitalocean
 ```
 
-This package bundles `@digitalocean/dots/sandbox` (Apache-2.0) until a built release is published on npm. You do not need a separate dots install.
+This package bundles `@digitalocean/dots/sandbox` (Apache-2.0) until a built release is published on npm. You do not need a separate dots install. The Apache-2.0 license text ships in `THIRD_PARTY_LICENSES/dots-LICENSE`.
 
 ## Setup
 

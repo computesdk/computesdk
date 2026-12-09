@@ -11,13 +11,10 @@
 import { posix } from 'node:path';
 import { Writable } from 'node:stream';
 import {
-  Sandbox,
   SandboxClient,
   Snapshot,
   Template,
   NotFoundError,
-  DEFAULT_SIZE,
-  DEFAULT_TEMPLATE,
   type Sandbox as DoSandbox,
   type SandboxState,
 } from '@digitalocean/dots/sandbox';
@@ -29,8 +26,16 @@ import type {
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
+  InstanceSizeManager,
+  Provider,
+  RegionManager,
   RunCommandOptions,
 } from '@computesdk/provider';
+
+/** Default template name — mirrors `@digitalocean/dots/sandbox` DEFAULT_TEMPLATE. */
+export const DEFAULT_TEMPLATE = 'coding-base';
+/** Default size slug — mirrors `@digitalocean/dots/sandbox` DEFAULT_SIZE. */
+export const DEFAULT_SIZE = 'mars-2vcpu-4gb';
 
 export interface DigitalOceanConfig {
   /** DigitalOcean API token — falls back to DIGITALOCEAN_ACCESS_TOKEN */
@@ -685,6 +690,15 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
   },
 });
 
-export const digitalocean = (config: DigitalOceanConfig = {}) => _provider(config);
-export type { DoSandbox };
-export { Sandbox, SandboxClient, Snapshot, Template, DEFAULT_SIZE, DEFAULT_TEMPLATE };
+/**
+ * Factory return type uses `Provider` (not the dots `Sandbox` class) so the
+ * published `.d.ts` does not import `@digitalocean/dots` — dots is bundled into
+ * JS and is only a build-time / monorepo dependency.
+ */
+export type DigitalOceanProvider = Provider & {
+  readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
+};
+
+export const digitalocean = (config: DigitalOceanConfig = {}): DigitalOceanProvider =>
+  _provider(config);

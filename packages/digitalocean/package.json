@@ -15,7 +15,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "THIRD_PARTY_LICENSES"
   ],
   "scripts": {
     "prepare": "node ./scripts/prepare-dots.mjs",
