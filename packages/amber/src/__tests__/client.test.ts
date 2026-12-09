@@ -110,11 +110,13 @@ describe('Amber local configuration and redaction', () => {
       fs.writeFileSync(doorPath, 'AMBER_SITE_URL=https://staging.example\n', { mode: 0o600 });
       expect(amberTestHooks.doorSettings(doorPath)).toEqual({ AMBER_SITE_URL: 'https://staging.example' });
 
+      fs.chmodSync(doorPath, 0o666);
+      expect(() => amberTestHooks.doorSettings(doorPath)).toThrow(/must not be group or world writable/);
       fs.chmodSync(doorPath, 0o620);
       expect(() => amberTestHooks.doorSettings(doorPath)).toThrow(/must not be group or world writable/);
       fs.chmodSync(doorPath, 0o600);
 
-      fs.chmodSync(amberDir, 0o720);
+      fs.chmodSync(amberDir, 0o777);
       expect(() => amberTestHooks.doorSettings(doorPath)).toThrow(/must not be group or world writable/);
       fs.chmodSync(amberDir, 0o700);
 
@@ -136,11 +138,37 @@ describe('Amber local configuration and redaction', () => {
     expect(() => amberTestHooks.verifyDoorTrust(file, { ...parent, uid: 0 }, 501)).toThrow(/owned by/);
   });
 
-  it('redacts all Amber internal hosts and raw API keys', () => {
+  it('fails closed without POSIX ownership or symlink protections', () => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'computesdk-amber-platform-'));
+    const doorPath = join(root, 'door');
+    const missingPath = join(root, 'missing');
+    try {
+      fs.writeFileSync(doorPath, 'AMBER_SITE_URL=https://staging.example\n', { mode: 0o600 });
+      expect(amberTestHooks.doorSettings(missingPath, { getuid: null })).toEqual({});
+      expect(amberTestHooks.doorSettings(missingPath, { noFollowFlag: 0 })).toEqual({});
+      expect(() => amberTestHooks.doorSettings(doorPath, { getuid: null })).toThrow(/POSIX ownership/);
+      expect(() => amberTestHooks.doorSettings(doorPath, { noFollowFlag: 0 })).toThrow(/POSIX ownership/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts secrets and infrastructure from thrown client errors', () => {
     const key = `amber_${'a'.repeat(23)}-`;
-    const clean = amberTestHooks.sanitizeErrorText(`failed at us1.sandbox.ac0.app with ${key}`);
-    expect(clean).not.toContain('ac0.app');
-    expect(clean).not.toContain('amber_');
+    const pin = 'a'.repeat(64);
+    let thrown: Error | undefined;
+    try {
+      throw amberTestHooks.safeError(
+        `Bearer bearer-secret AmberPass pass-secret failed at us1.sandbox.ac0.app on 192.0.2.10:443 [2001:db8::1]:8443 with ${key} ${pin}`,
+        502,
+        `amk_${'b'.repeat(20)}`,
+      );
+    } catch (error) {
+      thrown = error as Error & { code?: string };
+    }
+    expect(thrown?.message).toContain('[redacted]');
+    expect(thrown?.message).not.toMatch(/bearer-secret|pass-secret|ac0\.app|192\.0\.2\.10|2001:db8|amber_|a{64}/);
+    expect((thrown as Error & { code?: string }).code).toBe('[redacted]');
   });
 });
 

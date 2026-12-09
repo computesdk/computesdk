@@ -145,6 +145,12 @@ interface DoorTrustStat {
   isDirectory(): boolean;
 }
 
+interface DoorReadPlatform {
+  getuid?: (() => number) | null;
+  noFollowFlag?: number;
+  nonBlockFlag?: number;
+}
+
 export function sanitizeErrorText(text: string): string {
   return text
     .replace(/\b(?:Bearer|AmberPass)\s+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
@@ -173,10 +179,28 @@ function verifyDoorTrust(file: DoorTrustStat, parent: DoorTrustStat, currentUid:
   }
 }
 
-function readDoorFile(doorPath: string): string | undefined {
+function readDoorFile(doorPath: string, platform: DoorReadPlatform = {}): string | undefined {
+  const getuid =
+    platform.getuid !== undefined
+      ? platform.getuid
+      : typeof process.getuid === 'function'
+        ? process.getuid
+        : null;
+  const noFollow = platform.noFollowFlag ?? fsConstants.O_NOFOLLOW ?? 0;
+  const nonBlock = platform.nonBlockFlag ?? fsConstants.O_NONBLOCK ?? 0;
+  if (getuid === null || !noFollow) {
+    try {
+      lstatSync(doorPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw safeError('Amber door config requires POSIX ownership and safe symlink handling');
+    }
+    throw safeError('Amber door config requires POSIX ownership and safe symlink handling');
+  }
+
   let fd: number;
   try {
-    fd = openSync(doorPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fd = openSync(doorPath, fsConstants.O_RDONLY | noFollow | nonBlock);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw safeError('Amber door config could not be opened safely');
@@ -184,8 +208,7 @@ function readDoorFile(doorPath: string): string | undefined {
   try {
     const file = fstatSync(fd);
     const parent = lstatSync(dirname(doorPath));
-    if (typeof process.getuid !== 'function') throw safeError('Amber door config ownership cannot be verified');
-    verifyDoorTrust(file, parent, process.getuid());
+    verifyDoorTrust(file, parent, getuid());
     if (file.size > MAX_DOOR_FILE_BYTES) throw safeError('Amber door config is too large');
     const chunks: Buffer[] = [];
     let total = 0;
@@ -206,8 +229,11 @@ function readDoorFile(doorPath: string): string | undefined {
   }
 }
 
-function doorSettings(doorPath = join(homedir(), '.amber', 'door')): Record<string, string> {
-  const text = readDoorFile(doorPath);
+function doorSettings(
+  doorPath = join(homedir(), '.amber', 'door'),
+  platform: DoorReadPlatform = {},
+): Record<string, string> {
+  const text = readDoorFile(doorPath, platform);
   if (text === undefined) return {};
   const out: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
@@ -1452,6 +1478,7 @@ export const amberTestHooks = {
   cborEncode: encodeCbor,
   connectPinnedDoor,
   doorSettings,
+  safeError,
   sanitizeErrorText,
   verifyDoorCertificate,
   verifyDoorTrust,
