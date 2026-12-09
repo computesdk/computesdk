@@ -47,7 +47,7 @@ npx skills add computesdk/computesdk --skill computesdk
 
 Start with `sandbox-router` for a hosted TypeScript integration or to use
 the Router through the CLI, REST or MCP. For a direct adapter integration,
-install `computesdk`. Provider skills such as `e2b-sandbox` show both
+install `computesdk`. Provider skills such as `e2b-sandbox` and `amber-sandbox` show both
 workflows where supported.
 See [all skill installation options](skills/README.md).
 

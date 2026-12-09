@@ -1,0 +1,1390 @@
+import * as https from 'node:https';
+import * as tls from 'node:tls';
+import {
+  X509Certificate,
+  createHash,
+  createPublicKey,
+  randomBytes,
+  timingSafeEqual,
+  verify as verifySignature,
+} from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
+const PROD_PASS_PUBKEYS =
+  'pk_67639911b9e6459e:1da347fbacfd834390bcee83b7e080d54e08d136b39dc40ab38002f8f2fb178c';
+const PLACEMENT_AAD = Buffer.from('amber-pass-v1:placement');
+const PLACEMENT_ISSUER = 'https://sandbox.agent.cloud';
+const MAX_TOKEN_BYTES = 8 * 1024;
+const MAX_FRAME_BYTES = 64 * 1024;
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TTL_SECONDS = 3_600;
+const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
+
+export interface AmberConfig {
+  /** API key. Falls back to AMBER_API_KEY, then ~/.amber/key. */
+  apiKey?: string;
+  /** Amber site URL. Falls back to AMBER_SITE_URL, ~/.amber/door, then production. */
+  siteUrl?: string;
+  /** Alias for siteUrl. */
+  baseUrl?: string;
+  /** Default network posture. Omit for Amber's private model-gateway-only network. */
+  network?: 'default' | 'public';
+  /** Default sandbox lease in seconds. Null creates a persistent sandbox. */
+  ttlSeconds?: number | null;
+  /** Control-plane, Door, and command timeout in milliseconds. */
+  timeout?: number;
+  /** Test and staging override for the pinned placement signing keys. */
+  passPubkeys?: string;
+}
+
+export interface AmberBoxData {
+  id: string;
+  state?: string;
+  size?: string;
+  name?: string;
+  template?: string;
+  vcpus?: number;
+  memory_mib?: number;
+  labels?: Record<string, string>;
+  created_at?: string;
+  expires_at?: string | null;
+  ready_ms?: number;
+  fork_of?: string;
+  [key: string]: unknown;
+}
+
+export interface AmberCreateOptions {
+  size?: 'mu' | 's' | 'm' | 'l';
+  name?: string;
+  labels?: Record<string, string>;
+  network?: 'default' | 'public';
+  ttlSeconds?: number | null;
+  readyTimeoutMs?: number;
+  template?: string;
+}
+
+export interface AmberExecOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+  background?: boolean;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
+export interface AmberExecResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+  runId?: string;
+}
+
+export interface PlacementAnswer {
+  kid: string;
+  iat: number;
+  exp: number;
+  sid: string;
+  sname: string;
+  gen: number;
+  mid: string;
+  host: string;
+  port: number;
+  pin: Buffer;
+  nextPin?: Buffer;
+}
+
+interface ResolvedConfig {
+  apiKey: string;
+  siteUrl: string;
+  timeoutMs: number;
+  ttlSeconds: number | null;
+  network: 'default' | 'public';
+  passPubkeys: string;
+}
+
+interface HttpReply {
+  status: number;
+  headers: Record<string, string[]>;
+  body: Buffer;
+  earlyBytes: Buffer;
+}
+
+interface SessionSeed {
+  placement: PlacementAnswer;
+  pass: string;
+  used: boolean;
+}
+
+export interface AmberClientDependencies {
+  siteRequest?: (
+    method: string,
+    target: string,
+    body: Record<string, unknown> | undefined,
+  ) => Promise<Record<string, unknown>>;
+  connectDoor?: (placement: PlacementAnswer, timeoutMs: number) => Promise<tls.TLSSocket>;
+}
+
+function safeError(message: string, status?: number, code?: string): Error & { status?: number; code?: string } {
+  const error = new Error(message) as Error & { status?: number; code?: string };
+  error.name = 'AmberError';
+  error.status = status;
+  error.code = code;
+  return error;
+}
+
+function doorSettings(): Record<string, string> {
+  try {
+    const text = readFileSync(join(homedir(), '.amber', 'door'), 'utf8');
+    const out: Record<string, string> = {};
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const at = line.indexOf('=');
+      if (at < 1) continue;
+      const key = line.slice(0, at).trim();
+      const value = line.slice(at + 1).trim();
+      if (key === 'AMBER_SITE_URL' && value) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function validateApiKey(raw: string, source: string): string {
+  const value = raw.replace(/[ \t\r\n]+$/, '');
+  if (!value || !/^[\x21-\x7e]+$/.test(value)) {
+    throw safeError(`${source} does not contain a valid Amber API key`);
+  }
+  return value;
+}
+
+export function resolveAmberConfig(config: AmberConfig): ResolvedConfig {
+  const door = doorSettings();
+  let apiKey: string;
+  if (config.apiKey !== undefined) {
+    apiKey = validateApiKey(config.apiKey, 'apiKey');
+  } else if (process.env.AMBER_API_KEY !== undefined) {
+    apiKey = validateApiKey(process.env.AMBER_API_KEY, 'AMBER_API_KEY');
+  } else {
+    try {
+      apiKey = validateApiKey(readFileSync(join(homedir(), '.amber', 'key'), 'utf8'), '~/.amber/key');
+    } catch (error) {
+      if ((error as Error).name === 'AmberError') throw error;
+      throw safeError('Missing Amber API key. Pass apiKey, set AMBER_API_KEY, or run amber login.');
+    }
+  }
+
+  const siteUrl = config.siteUrl ?? config.baseUrl ?? process.env.AMBER_SITE_URL ?? door.AMBER_SITE_URL ?? DEFAULT_SITE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(siteUrl);
+  } catch {
+    throw safeError('Amber site URL must be a valid HTTPS URL');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw safeError('Amber site URL must be a valid HTTPS URL');
+  }
+  parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+
+  const timeoutMs = config.timeout ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw safeError('Amber timeout must be a positive integer');
+  const ttlSeconds = config.ttlSeconds === undefined ? DEFAULT_TTL_SECONDS : config.ttlSeconds;
+  if (ttlSeconds !== null && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 604_800)) {
+    throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
+  }
+
+  return {
+    apiKey,
+    siteUrl: parsed.toString().replace(/\/$/, ''),
+    timeoutMs,
+    ttlSeconds,
+    network: config.network ?? 'default',
+    passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
+  };
+}
+
+type Cbor = number | string | Buffer | Cbor[] | Map<Cbor, Cbor> | { tag: number; value: Cbor } | boolean | null;
+
+function encodeHead(major: number, value: number): Buffer {
+  if (!Number.isSafeInteger(value) || value < 0) throw safeError('Invalid CBOR integer');
+  if (value < 24) return Buffer.from([(major << 5) | value]);
+  if (value <= 0xff) return Buffer.from([(major << 5) | 24, value]);
+  if (value <= 0xffff) {
+    const out = Buffer.alloc(3);
+    out[0] = (major << 5) | 25;
+    out.writeUInt16BE(value, 1);
+    return out;
+  }
+  if (value <= 0xffffffff) {
+    const out = Buffer.alloc(5);
+    out[0] = (major << 5) | 26;
+    out.writeUInt32BE(value, 1);
+    return out;
+  }
+  const out = Buffer.alloc(9);
+  out[0] = (major << 5) | 27;
+  out.writeBigUInt64BE(BigInt(value), 1);
+  return out;
+}
+
+function encodeCbor(value: Cbor, depth = 0): Buffer {
+  if (depth > 16) throw safeError('CBOR nesting is too deep');
+  if (typeof value === 'number') {
+    return value >= 0 ? encodeHead(0, value) : encodeHead(1, -1 - value);
+  }
+  if (Buffer.isBuffer(value)) return Buffer.concat([encodeHead(2, value.length), value]);
+  if (typeof value === 'string') {
+    const raw = Buffer.from(value, 'utf8');
+    return Buffer.concat([encodeHead(3, raw.length), raw]);
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 128) throw safeError('CBOR array is too large');
+    return Buffer.concat([encodeHead(4, value.length), ...value.map((item) => encodeCbor(item, depth + 1))]);
+  }
+  if (value instanceof Map) {
+    if (value.size > 128) throw safeError('CBOR map is too large');
+    const pairs = [...value.entries()].map(([key, item]) => ({ key: encodeCbor(key, depth + 1), item }));
+    pairs.sort((a, b) => Buffer.compare(a.key, b.key));
+    return Buffer.concat([
+      encodeHead(5, pairs.length),
+      ...pairs.flatMap(({ key, item }) => [key, encodeCbor(item, depth + 1)]),
+    ]);
+  }
+  if (value && typeof value === 'object' && 'tag' in value) {
+    return Buffer.concat([encodeHead(6, value.tag), encodeCbor(value.value, depth + 1)]);
+  }
+  if (value === false) return Buffer.from([0xf4]);
+  if (value === true) return Buffer.from([0xf5]);
+  if (value === null) return Buffer.from([0xf6]);
+  throw safeError('Unsupported CBOR value');
+}
+
+class CborDecoder {
+  private offset = 0;
+
+  constructor(private readonly data: Buffer) {}
+
+  decode(): Cbor {
+    if (!this.data.length || this.data.length > MAX_TOKEN_BYTES) throw safeError('Invalid placement token');
+    const value = this.item(0);
+    if (this.offset !== this.data.length) throw safeError('Invalid placement token');
+    return value;
+  }
+
+  private take(length: number): Buffer {
+    if (length < 0 || this.offset + length > this.data.length) throw safeError('Invalid placement token');
+    const value = this.data.subarray(this.offset, this.offset + length);
+    this.offset += length;
+    return value;
+  }
+
+  private argument(info: number): number {
+    if (info < 24) return info;
+    let value: number;
+    if (info === 24) {
+      value = this.take(1)[0];
+      if (value < 24) throw safeError('Invalid placement token');
+      return value;
+    }
+    if (info === 25) {
+      value = this.take(2).readUInt16BE(0);
+      if (value <= 0xff) throw safeError('Invalid placement token');
+      return value;
+    }
+    if (info === 26) {
+      value = this.take(4).readUInt32BE(0);
+      if (value <= 0xffff) throw safeError('Invalid placement token');
+      return value;
+    }
+    if (info === 27) {
+      const wide = this.take(8).readBigUInt64BE(0);
+      if (wide <= BigInt(0xffffffff) || wide > BigInt(Number.MAX_SAFE_INTEGER)) throw safeError('Invalid placement token');
+      return Number(wide);
+    }
+    throw safeError('Invalid placement token');
+  }
+
+  private item(depth: number): Cbor {
+    if (depth > 16) throw safeError('Invalid placement token');
+    const head = this.take(1)[0];
+    const major = head >> 5;
+    const info = head & 31;
+    if (major === 0) return this.argument(info);
+    if (major === 1) return -1 - this.argument(info);
+    if (major === 2) return Buffer.from(this.take(this.argument(info)));
+    if (major === 3) {
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(this.take(this.argument(info)));
+      } catch {
+        throw safeError('Invalid placement token');
+      }
+    }
+    if (major === 4) {
+      const count = this.argument(info);
+      if (count > 128) throw safeError('Invalid placement token');
+      return Array.from({ length: count }, () => this.item(depth + 1));
+    }
+    if (major === 5) {
+      const count = this.argument(info);
+      if (count > 128) throw safeError('Invalid placement token');
+      const map = new Map<Cbor, Cbor>();
+      let previous: Buffer | undefined;
+      for (let index = 0; index < count; index += 1) {
+        const start = this.offset;
+        const key = this.item(depth + 1);
+        const encoded = this.data.subarray(start, this.offset);
+        if (previous && Buffer.compare(previous, encoded) >= 0) throw safeError('Invalid placement token');
+        previous = encoded;
+        map.set(key, this.item(depth + 1));
+      }
+      return map;
+    }
+    if (major === 6) return { tag: this.argument(info), value: this.item(depth + 1) };
+    if (major === 7 && info === 20) return false;
+    if (major === 7 && info === 21) return true;
+    if (major === 7 && info === 22) return null;
+    throw safeError('Invalid placement token');
+  }
+}
+
+function decodeCbor(data: Buffer): Cbor {
+  return new CborDecoder(data).decode();
+}
+
+function strictBase64Url(text: string): Buffer {
+  if (!text || text.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(text)) throw safeError('Invalid placement token');
+  const decoded = Buffer.from(text, 'base64url');
+  if (decoded.length > MAX_TOKEN_BYTES || decoded.toString('base64url') !== text) throw safeError('Invalid placement token');
+  return decoded;
+}
+
+function mapValue(map: Map<Cbor, Cbor>, key: Cbor): Cbor | undefined {
+  for (const [candidate, value] of map) {
+    if (candidate === key) return value;
+  }
+  return undefined;
+}
+
+function signingKeys(raw: string): Map<string, Buffer> {
+  const keys = new Map<string, Buffer>();
+  for (const entry of raw.split(',').map((part) => part.trim()).filter(Boolean)) {
+    const [claimed, hex] = entry.includes(':') ? entry.split(':', 2) : ['', entry];
+    if (!/^[0-9a-f]{64}$/.test(hex)) throw safeError('Invalid Amber placement signing key configuration');
+    const key = Buffer.from(hex, 'hex');
+    const kid = `pk_${createHash('sha256').update(key).digest().subarray(0, 8).toString('hex')}`;
+    if (claimed && claimed !== kid) throw safeError('Invalid Amber placement signing key configuration');
+    keys.set(kid, key);
+  }
+  if (!keys.size) throw safeError('Amber placement signing key set is empty');
+  return keys;
+}
+
+function isValidSni(value: string): boolean {
+  return value.length >= 3 && value.length <= 128 && value.includes('.') && value.split('.').every((label) =>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label),
+  );
+}
+
+function parseAddress(value: string): { host: string; port: number } {
+  let host = '';
+  let portText = '';
+  if (value.startsWith('[')) {
+    const close = value.indexOf(']');
+    if (close < 2 || value[close + 1] !== ':') throw safeError('Invalid placement token');
+    host = value.slice(1, close);
+    portText = value.slice(close + 2);
+    if (!/^[0-9a-fA-F:]+$/.test(host) || !host.includes(':')) throw safeError('Invalid placement token');
+  } else {
+    const parts = value.split(':');
+    if (parts.length !== 2) throw safeError('Invalid placement token');
+    [host, portText] = parts;
+    const octets = host.split('.');
+    if (octets.length !== 4 || octets.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) {
+      throw safeError('Invalid placement token');
+    }
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portText)) throw safeError('Invalid placement token');
+  const port = Number(portText);
+  if (port > 65535) throw safeError('Invalid placement token');
+  return { host, port };
+}
+
+export function verifyPlacementToken(
+  token: string,
+  expectedSandboxId: string,
+  passPubkeys = PROD_PASS_PUBKEYS,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): PlacementAnswer {
+  const decoded = decodeCbor(strictBase64Url(token));
+  if (!decoded || typeof decoded !== 'object' || !('tag' in decoded) || decoded.tag !== 18 || !Array.isArray(decoded.value)) {
+    throw safeError('Invalid placement token');
+  }
+  const [protectedBytes, unprotected, payload, signature] = decoded.value;
+  if (
+    decoded.value.length !== 4 ||
+    !Buffer.isBuffer(protectedBytes) ||
+    !(unprotected instanceof Map) ||
+    unprotected.size !== 0 ||
+    !Buffer.isBuffer(payload) ||
+    !Buffer.isBuffer(signature) ||
+    signature.length !== 64
+  ) {
+    throw safeError('Invalid placement token');
+  }
+  const protectedHeaders = decodeCbor(protectedBytes);
+  if (!(protectedHeaders instanceof Map) || protectedHeaders.size !== 2 || mapValue(protectedHeaders, 1) !== -8) {
+    throw safeError('Invalid placement token');
+  }
+  const rawKid = mapValue(protectedHeaders, 4);
+  if (!Buffer.isBuffer(rawKid)) throw safeError('Invalid placement token');
+  const kid = rawKid.toString('utf8');
+  if (!/^pk_[0-9a-f]{16}$/.test(kid)) throw safeError('Invalid placement token');
+  const publicKey = signingKeys(passPubkeys).get(kid);
+  if (!publicKey) throw safeError('Invalid placement token');
+  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), publicKey]);
+  const signed = encodeCbor(['Signature1', protectedBytes, PLACEMENT_AAD, payload]);
+  if (!verifySignature(null, signed, createPublicKey({ key: spki, format: 'der', type: 'spki' }), signature)) {
+    throw safeError('Invalid placement token');
+  }
+
+  const claims = decodeCbor(payload);
+  if (!(claims instanceof Map)) throw safeError('Invalid placement token');
+  const known = new Set(['v', 'typ', 'alg', 'iss', 'kid', 'iat', 'exp', 'sid', 'sname', 'gen', 'mid', 'addr', 'pin', 'next_pin']);
+  const values: Record<string, Cbor> = {};
+  for (const [key, value] of claims) {
+    if (typeof key !== 'string' || !known.has(key) || key in values) throw safeError('Invalid placement token');
+    values[key] = value;
+  }
+  const { v, typ, alg, iss, iat, exp, sid, sname, gen, mid, addr, pin, next_pin: nextPin } = values;
+  if (v !== 1 || typ !== 'placement' || alg !== 'Ed25519' || iss !== PLACEMENT_ISSUER || values.kid !== kid) {
+    throw safeError('Invalid placement token');
+  }
+  if (typeof iat !== 'number' || typeof exp !== 'number' || exp <= iat || exp - iat > 43_200) {
+    throw safeError('Invalid placement token');
+  }
+  if (iat > nowSeconds + 30 || nowSeconds > exp + 30) throw safeError('Invalid placement token');
+  if (typeof sid !== 'string' || !/^box_[a-z2-7]{16}$/.test(sid) || sid !== expectedSandboxId) {
+    throw safeError('Invalid placement token');
+  }
+  if (typeof sname !== 'string' || !isValidSni(sname)) throw safeError('Invalid placement token');
+  if (typeof gen !== 'number' || gen < 1 || typeof mid !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(mid)) {
+    throw safeError('Invalid placement token');
+  }
+  if (typeof addr !== 'string' || !Buffer.isBuffer(pin) || pin.length !== 32) throw safeError('Invalid placement token');
+  if (nextPin !== undefined && (!Buffer.isBuffer(nextPin) || nextPin.length !== 32)) throw safeError('Invalid placement token');
+  const { host, port } = parseAddress(addr);
+  return { kid, iat, exp, sid, sname, gen, mid, host, port, pin, nextPin: nextPin as Buffer | undefined };
+}
+
+export function verifyDoorCertificate(
+  certDer: Buffer,
+  pin: Buffer,
+  nextPin?: Buffer,
+  now = new Date(),
+): void {
+  let certificate: X509Certificate;
+  try {
+    certificate = new X509Certificate(certDer);
+  } catch {
+    throw safeError('Amber Door presented an unreadable certificate, so no request was sent');
+  }
+  const spki = certificate.publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const digest = createHash('sha256').update(spki).digest();
+  const firstMatch = pin.length === digest.length && timingSafeEqual(pin, digest);
+  const nextMatch = nextPin !== undefined && nextPin.length === digest.length && timingSafeEqual(nextPin, digest);
+  if (!firstMatch && !nextMatch) {
+    throw safeError('Amber Door certificate did not match the signed placement, so no request was sent');
+  }
+  const validFrom = Date.parse(certificate.validFrom);
+  const validTo = Date.parse(certificate.validTo);
+  if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || now.getTime() < validFrom || now.getTime() > validTo) {
+    throw safeError('Amber Door certificate is outside its validity window, so no request was sent');
+  }
+}
+
+export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<tls.TLSSocket> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const socket = tls.connect({
+      host: placement.host,
+      port: placement.port,
+      servername: placement.sname,
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      ALPNProtocols: ['http/1.1'],
+      rejectUnauthorized: false,
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(safeError('Amber Door TLS handshake timed out, so no request was sent'));
+    }, timeoutMs);
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      reject(safeError('Amber Door could not be reached, so no request was sent'));
+    };
+    socket.once('error', fail);
+    socket.once('secureConnect', () => {
+      if (settled) return;
+      try {
+        const cert = socket.getPeerCertificate(true);
+        if (!cert.raw) throw safeError('Amber Door presented no certificate, so no request was sent');
+        verifyDoorCertificate(cert.raw, placement.pin, placement.nextPin);
+        if (socket.getProtocol() !== 'TLSv1.3') throw safeError('Amber Door did not negotiate TLS 1.3, so no request was sent');
+      } catch (error) {
+        settled = true;
+        clearTimeout(timer);
+        socket.removeListener('error', fail);
+        socket.destroy();
+        reject(error);
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      socket.removeListener('error', fail);
+      resolve(socket);
+    });
+  });
+}
+
+function validHeaderValue(value: string): boolean {
+  return /^[\x20-\x7e]+$/.test(value) && !value.includes('\r') && !value.includes('\n');
+}
+
+function buildRawRequest(options: {
+  method: string;
+  target: string;
+  host: string;
+  body?: Buffer;
+  authorization?: string;
+  idempotencyKey?: string;
+  upgrade?: boolean;
+}): Buffer {
+  const body = options.body ?? Buffer.alloc(0);
+  if (
+    !/^[A-Z]+$/.test(options.method) ||
+    !options.target.startsWith('/') ||
+    !validHeaderValue(options.target) ||
+    !validHeaderValue(options.host) ||
+    (options.authorization !== undefined && !validHeaderValue(options.authorization)) ||
+    (options.idempotencyKey !== undefined && !validHeaderValue(options.idempotencyKey))
+  ) {
+    throw safeError('Amber request contains an invalid HTTP value');
+  }
+  const lines = [
+    `${options.method} ${options.target} HTTP/1.1`,
+    `Host: ${options.host}`,
+    'Accept: application/json',
+    'Accept-Encoding: identity',
+    `Content-Length: ${body.length}`,
+  ];
+  if (body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) lines.push('Content-Type: application/json');
+  if (options.upgrade) {
+    lines.push('Connection: Upgrade', 'Upgrade: amber-frames');
+  } else {
+    lines.push('Connection: keep-alive');
+    if (options.idempotencyKey) lines.push(`Idempotency-Key: ${options.idempotencyKey}`);
+  }
+  if (options.authorization) lines.push(`Authorization: ${options.authorization}`);
+  return Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'ascii'), body]);
+}
+
+function parseResponseHead(raw: Buffer): { status: number; headers: Record<string, string[]> } {
+  const lines = raw.toString('latin1').split('\r\n');
+  const match = /^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(lines.shift() ?? '');
+  if (!match) throw safeError('Amber Door returned a malformed HTTP response');
+  const headers: Record<string, string[]> = {};
+  for (const line of lines) {
+    const at = line.indexOf(':');
+    if (at < 1) throw safeError('Amber Door returned a malformed HTTP response');
+    const name = line.slice(0, at).toLowerCase();
+    if (!/^[a-z0-9-]+$/.test(name)) throw safeError('Amber Door returned a malformed HTTP response');
+    (headers[name] ??= []).push(line.slice(at + 1).trim());
+  }
+  return { status: Number(match[1]), headers };
+}
+
+function decodeChunked(data: Buffer): { body: Buffer; consumed: number } | undefined {
+  let offset = 0;
+  const pieces: Buffer[] = [];
+  let total = 0;
+  while (true) {
+    const end = data.indexOf('\r\n', offset, 'ascii');
+    if (end < 0) return undefined;
+    const sizeText = data.toString('ascii', offset, end).split(';', 1)[0].trim();
+    if (!/^[0-9a-fA-F]+$/.test(sizeText)) throw safeError('Amber Door returned malformed chunked data');
+    const size = Number.parseInt(sizeText, 16);
+    offset = end + 2;
+    if (size === 0) {
+      if (data.length < offset + 2) return undefined;
+      if (data.subarray(offset, offset + 2).equals(Buffer.from('\r\n'))) return { body: Buffer.concat(pieces), consumed: offset + 2 };
+      const trailerEnd = data.indexOf('\r\n\r\n', offset, 'ascii');
+      if (trailerEnd < 0) return undefined;
+      return { body: Buffer.concat(pieces), consumed: trailerEnd + 4 };
+    }
+    if (!Number.isSafeInteger(size) || total + size > MAX_RESPONSE_BYTES) throw safeError('Amber Door response is too large');
+    if (data.length < offset + size + 2) return undefined;
+    pieces.push(data.subarray(offset, offset + size));
+    total += size;
+    offset += size;
+    if (!data.subarray(offset, offset + 2).equals(Buffer.from('\r\n'))) {
+      throw safeError('Amber Door returned malformed chunked data');
+    }
+    offset += 2;
+  }
+}
+
+function rawExchange(socket: tls.TLSSocket, request: Buffer, timeoutMs: number): Promise<HttpReply> {
+  return new Promise((resolve, reject) => {
+    let buffer = Buffer.alloc(0);
+    let headEnd = -1;
+    let parsed: ReturnType<typeof parseResponseHead> | undefined;
+    let settled = false;
+    const timer = setTimeout(() => finish(safeError('Amber Door request timed out')), timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener('data', onData);
+      socket.removeListener('error', onError);
+      socket.removeListener('close', onClose);
+    };
+    const finish = (error?: Error, reply?: HttpReply) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(reply!);
+    };
+    const tryFinish = () => {
+      if (headEnd < 0) {
+        headEnd = buffer.indexOf('\r\n\r\n');
+        if (headEnd < 0) {
+          if (buffer.length > 16 * 1024) finish(safeError('Amber Door response headers are too large'));
+          return;
+        }
+        parsed = parseResponseHead(buffer.subarray(0, headEnd));
+      }
+      const bodyStart = headEnd + 4;
+      const rest = buffer.subarray(bodyStart);
+      if (parsed!.status === 101) {
+        const upgrades = parsed!.headers.upgrade?.flatMap((value) => value.toLowerCase().split(',').map((item) => item.trim())) ?? [];
+        if (!upgrades.includes('amber-frames')) {
+          finish(safeError('Amber Door switched to an unexpected protocol'));
+          return;
+        }
+        socket.pause();
+        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
+        return;
+      }
+      if ((parsed!.status >= 100 && parsed!.status < 200) || parsed!.status === 204 || parsed!.status === 304) {
+        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.alloc(0) });
+        return;
+      }
+      const transfer = parsed!.headers['transfer-encoding'];
+      if (transfer?.some((value) => value.toLowerCase().split(',').map((item) => item.trim()).includes('chunked'))) {
+        const decoded = decodeChunked(rest);
+        if (decoded) finish(undefined, { ...parsed!, body: decoded.body, earlyBytes: Buffer.from(rest.subarray(decoded.consumed)) });
+        return;
+      }
+      const lengths = parsed!.headers['content-length'];
+      if (lengths) {
+        if (lengths.length !== 1 || !/^\d+$/.test(lengths[0])) {
+          finish(safeError('Amber Door returned an invalid content length'));
+          return;
+        }
+        const length = Number(lengths[0]);
+        if (length > MAX_RESPONSE_BYTES) {
+          finish(safeError('Amber Door response is too large'));
+          return;
+        }
+        if (rest.length >= length) {
+          finish(undefined, {
+            ...parsed!,
+            body: Buffer.from(rest.subarray(0, length)),
+            earlyBytes: Buffer.from(rest.subarray(length)),
+          });
+        }
+      }
+    };
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (buffer.length > MAX_RESPONSE_BYTES + 16 * 1024) finish(safeError('Amber Door response is too large'));
+      else tryFinish();
+    };
+    const onError = () => finish(safeError('Amber Door connection failed'));
+    const onClose = () => {
+      if (settled) return;
+      if (parsed && !parsed.headers['content-length'] && !parsed.headers['transfer-encoding']) {
+        const body = buffer.subarray(headEnd + 4);
+        finish(undefined, { ...parsed, body: Buffer.from(body), earlyBytes: Buffer.alloc(0) });
+      } else {
+        finish(safeError('Amber Door connection closed before its response completed'));
+      }
+    };
+    socket.on('data', onData);
+    socket.once('error', onError);
+    socket.once('close', onClose);
+    socket.write(request, (error) => {
+      if (error) finish(safeError('Amber Door connection failed'));
+    });
+  });
+}
+
+function jsonObject(body: Buffer, source: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(body.toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not object');
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw safeError(`${source} returned invalid JSON`);
+  }
+}
+
+function responseCode(reply: HttpReply): string | undefined {
+  try {
+    const parsed = jsonObject(reply.body, 'Amber Door');
+    const error = parsed.error;
+    return error && typeof error === 'object' && typeof (error as Record<string, unknown>).code === 'string'
+      ? (error as Record<string, unknown>).code as string
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isMoved(reply: HttpReply): boolean {
+  return reply.status === 409 && responseCode(reply) === 'moved';
+}
+
+function doorReplyError(reply: HttpReply): Error & { status?: number; code?: string } {
+  const code = responseCode(reply) ?? 'door_error';
+  return safeError(`Amber Door request failed (${reply.status}, ${code})`, reply.status, code);
+}
+
+function encodeFrame(kind: number, payload = Buffer.alloc(0)): Buffer {
+  if (payload.length > MAX_FRAME_BYTES) throw safeError('Amber frame exceeds 64 KiB');
+  const header = Buffer.alloc(5);
+  header[0] = kind;
+  header.writeUInt32BE(payload.length, 1);
+  return Buffer.concat([header, payload]);
+}
+
+function endFrameError(end: Record<string, unknown>): Error | undefined {
+  const raw = end.error;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const code = typeof (raw as Record<string, unknown>).code === 'string'
+    ? (raw as Record<string, unknown>).code as string
+    : 'box_error';
+  return safeError(`Amber sandbox operation failed (${code})`, 502, code);
+}
+
+function runFrameStream(
+  socket: tls.TLSSocket,
+  earlyBytes: Buffer,
+  input: Buffer | undefined,
+  timeoutMs: number,
+  callbacks: { onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: Buffer) => void } = {},
+): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
+  return new Promise((resolve, reject) => {
+    let buffer = Buffer.from(earlyBytes);
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let settled = false;
+    const timer = setTimeout(() => finish(safeError('Amber frame stream timed out')), timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener('data', onData);
+      socket.removeListener('error', onError);
+      socket.removeListener('close', onClose);
+    };
+    const finish = (
+      error?: Error,
+      end?: Record<string, unknown>,
+    ) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve({ end: end!, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+    };
+    const drain = () => {
+      while (buffer.length >= 5) {
+        const kind = buffer[0];
+        const length = buffer.readUInt32BE(1);
+        if (length > MAX_FRAME_BYTES) {
+          finish(safeError('Amber frame stream sent an oversized frame'));
+          return;
+        }
+        if (buffer.length < 5 + length) return;
+        const payload = Buffer.from(buffer.subarray(5, 5 + length));
+        buffer = buffer.subarray(5 + length);
+        if (kind === 4) {
+          if (payload.length) {
+            stdout.push(payload);
+            callbacks.onStdout?.(payload);
+          }
+        } else if (kind === 5) {
+          if (payload.length) {
+            stderr.push(payload);
+            callbacks.onStderr?.(payload);
+          }
+        } else if (kind === 6) {
+          let end: Record<string, unknown>;
+          try {
+            end = jsonObject(payload, 'Amber End frame');
+          } catch (error) {
+            finish(error as Error);
+            return;
+          }
+          const operationError = endFrameError(end);
+          finish(operationError, end);
+          return;
+        } else {
+          finish(safeError('Amber frame stream sent an unexpected frame kind'));
+          return;
+        }
+      }
+    };
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      drain();
+    };
+    const onError = () => finish(safeError('Amber frame stream connection failed'));
+    const onClose = () => finish(safeError('Amber frame stream closed before its End frame'));
+    socket.on('data', onData);
+    socket.once('error', onError);
+    socket.once('close', onClose);
+    drain();
+    if (settled) return;
+    socket.resume();
+    if (input) {
+      for (let offset = 0; offset < input.length; offset += MAX_FRAME_BYTES) {
+        socket.write(encodeFrame(2, Buffer.from(input.subarray(offset, offset + MAX_FRAME_BYTES))));
+      }
+    }
+    socket.write(INPUT_END);
+  });
+}
+
+class RefreshSessionError extends Error {}
+
+function boxId(value: unknown): string {
+  if (typeof value !== 'string' || !/^box_[a-z2-7]{16}$/.test(value)) throw safeError('Amber returned an invalid sandbox ID');
+  return value;
+}
+
+function boxData(value: unknown, fallbackId?: string): AmberBoxData {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw safeError('Amber returned invalid sandbox data');
+  const copy = { ...(value as Record<string, unknown>) } as AmberBoxData;
+  copy.id = boxId(copy.id ?? fallbackId);
+  return copy;
+}
+
+function hostData(reply: HttpReply, fallbackId?: string): AmberBoxData {
+  if (reply.status < 200 || reply.status >= 300) throw doorReplyError(reply);
+  const parsed = jsonObject(reply.body, 'Amber Door');
+  return boxData(parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed, fallbackId);
+}
+
+function sizeTemplate(size: string): string {
+  return `box-${size}`;
+}
+
+export class AmberClient {
+  private readonly config: ResolvedConfig;
+  private readonly dependencies: AmberClientDependencies;
+  private readonly sessions = new Map<string, SessionSeed>();
+
+  constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
+    this.config = resolveAmberConfig(config);
+    this.dependencies = dependencies;
+  }
+
+  private async requestSite(
+    method: string,
+    target: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (this.dependencies.siteRequest) return this.dependencies.siteRequest(method, target, body);
+    const url = new URL(target, `${this.config.siteUrl}/`);
+    const encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    return new Promise((resolve, reject) => {
+      const request = https.request(url, {
+        method,
+        headers: {
+          Accept: 'application/json',
+          'Accept-Encoding': 'identity',
+          Authorization: `Bearer ${this.config.apiKey}`,
+          'Content-Length': String(encoded.length),
+          ...(encoded.length ? { 'Content-Type': 'application/json' } : {}),
+          'User-Agent': 'computesdk-amber',
+        },
+        timeout: this.config.timeoutMs,
+      }, (response) => {
+        const chunks: Buffer[] = [];
+        let length = 0;
+        response.on('data', (chunk: Buffer) => {
+          length += chunk.length;
+          if (length > MAX_RESPONSE_BYTES) {
+            request.destroy();
+            reject(safeError('Amber site response is too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => {
+          const raw = Buffer.concat(chunks);
+          let parsed: Record<string, unknown> = {};
+          if (raw.length) {
+            try {
+              parsed = jsonObject(raw, 'Amber site');
+            } catch (error) {
+              reject(error);
+              return;
+            }
+          }
+          const status = response.statusCode ?? 500;
+          if (status < 200 || status >= 300) {
+            const nested = parsed.error;
+            const code = nested && typeof nested === 'object' && typeof (nested as Record<string, unknown>).code === 'string'
+              ? (nested as Record<string, unknown>).code as string
+              : 'site_error';
+            reject(safeError(`Amber site request failed (${status}, ${code})`, status, code));
+            return;
+          }
+          resolve(parsed);
+        });
+      });
+      request.once('timeout', () => request.destroy(safeError('Amber site request timed out')));
+      request.once('error', (error) => {
+        if ((error as Error).name === 'AmberError') reject(error);
+        else reject(safeError('Amber site could not be reached'));
+      });
+      if (encoded.length) request.write(encoded);
+      request.end();
+    });
+  }
+
+  private seedFromSite(value: Record<string, unknown>, id: string): SessionSeed {
+    const token = value.placement_token;
+    const pass = value.session_pass;
+    if (typeof token !== 'string' || typeof pass !== 'string' || !pass) {
+      throw safeError('Amber site returned incomplete session credentials');
+    }
+    return {
+      placement: verifyPlacementToken(token, id, this.config.passPubkeys),
+      pass,
+      used: false,
+    };
+  }
+
+  private cacheCreateSession(value: Record<string, unknown>, id: string): PlacementAnswer {
+    const token = value.placement_token;
+    if (typeof token !== 'string') throw safeError('Amber site returned no signed placement');
+    const placement = verifyPlacementToken(token, id, this.config.passPubkeys);
+    const pass = value.session_pass;
+    if (typeof pass === 'string' && pass) this.sessions.set(id, { placement, pass, used: false });
+    return placement;
+  }
+
+  private async door(placement: PlacementAnswer): Promise<tls.TLSSocket> {
+    const connect = this.dependencies.connectDoor ?? connectPinnedDoor;
+    try {
+      return await connect(placement, this.config.timeoutMs);
+    } catch (error) {
+      if ((error as Error).name === 'AmberError') throw error;
+      throw safeError('Amber Door could not be reached, so no request was sent');
+    }
+  }
+
+  private async hostPassRequest(
+    placement: PlacementAnswer,
+    pass: string,
+    method: string,
+    target: string,
+    body?: Record<string, unknown>,
+    idempotencyKey?: string,
+  ): Promise<HttpReply> {
+    const socket = await this.door(placement);
+    try {
+      const raw = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+      return await rawExchange(socket, buildRawRequest({
+        method,
+        target,
+        host: placement.sname,
+        body: raw,
+        authorization: `AmberPass ${pass}`,
+        idempotencyKey,
+      }), this.config.timeoutMs);
+    } finally {
+      socket.destroy();
+    }
+  }
+
+  private async sessionSeed(id: string): Promise<{ seed: SessionSeed; fromCache: boolean }> {
+    const cached = this.sessions.get(id);
+    if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000)) {
+      cached.used = true;
+      return { seed: cached, fromCache: true };
+    }
+    const fresh = this.seedFromSite(await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`), id);
+    fresh.used = true;
+    this.sessions.set(id, fresh);
+    return { seed: fresh, fromCache: false };
+  }
+
+  private async boundSession(id: string): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer; fromCache: boolean }> {
+    const { seed, fromCache } = await this.sessionSeed(id);
+    const socket = await this.door(seed.placement);
+    try {
+      const reply = await rawExchange(socket, buildRawRequest({
+        method: 'POST',
+        target: '/v1/sessions',
+        host: seed.placement.sname,
+        authorization: `AmberPass ${seed.pass}`,
+      }), this.config.timeoutMs);
+      if (reply.status !== 201) {
+        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+        throw doorReplyError(reply);
+      }
+      return { socket, placement: seed.placement, fromCache };
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    }
+  }
+
+  private async withSession<T>(
+    id: string,
+    operation: (socket: tls.TLSSocket, placement: PlacementAnswer, fromCache: boolean) => Promise<T>,
+  ): Promise<T> {
+    boxId(id);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let bound: Awaited<ReturnType<AmberClient['boundSession']>> | undefined;
+      try {
+        bound = await this.boundSession(id);
+        return await operation(bound.socket, bound.placement, bound.fromCache);
+      } catch (error) {
+        if (attempt === 0 && error instanceof RefreshSessionError) {
+          this.sessions.delete(id);
+          continue;
+        }
+        throw error;
+      } finally {
+        bound?.socket.destroy();
+      }
+    }
+    throw safeError('Amber sandbox moved while refreshing its session');
+  }
+
+  private async sessionHttp(id: string, method: string, target: string): Promise<HttpReply> {
+    return this.withSession(id, async (socket, placement, fromCache) => {
+      const reply = await rawExchange(socket, buildRawRequest({ method, target, host: placement.sname }), this.config.timeoutMs);
+      if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+      return reply;
+    });
+  }
+
+  private async sessionFrames(
+    id: string,
+    target: string,
+    body: Record<string, unknown>,
+    input?: Buffer,
+    options: { timeoutMs?: number; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: Buffer) => void } = {},
+  ): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
+    return this.withSession(id, async (socket, placement, fromCache) => {
+      const reply = await rawExchange(socket, buildRawRequest({
+        method: 'POST',
+        target,
+        host: placement.sname,
+        body: Buffer.from(JSON.stringify(body)),
+        upgrade: true,
+      }), this.config.timeoutMs);
+      if (reply.status !== 101) {
+        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+        throw doorReplyError(reply);
+      }
+      return runFrameStream(socket, reply.earlyBytes, input, options.timeoutMs ?? this.config.timeoutMs, options);
+    });
+  }
+
+  private async reconcileCreate(label: string): Promise<void> {
+    try {
+      const found = await this.requestSite('GET', `/api/v1/sandboxes?label=computesdk_request=${label}`);
+      const sandboxes = Array.isArray(found.sandboxes) ? found.sandboxes : [];
+      for (const item of sandboxes) {
+        if (!item || typeof item !== 'object') continue;
+        const labels = (item as Record<string, unknown>).labels;
+        if (!labels || typeof labels !== 'object' || (labels as Record<string, unknown>).computesdk_request !== label) continue;
+        const id = (item as Record<string, unknown>).id;
+        if (typeof id === 'string' && /^box_[a-z2-7]{16}$/.test(id)) {
+          await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
+        }
+      }
+    } catch {
+      // The original create error remains the useful failure. The sweep is best effort.
+    }
+  }
+
+  async create(options: AmberCreateOptions = {}): Promise<AmberSandbox> {
+    const size = options.size ?? 'mu';
+    if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
+    const requestLabel = randomBytes(12).toString('hex');
+    const labels = { ...options.labels, computesdk_request: requestLabel };
+    const name = options.name ?? `csdk-${requestLabel.slice(0, 16)}`;
+    const ttlSeconds = options.ttlSeconds === undefined ? this.config.ttlSeconds : options.ttlSeconds;
+    const siteBody: Record<string, unknown> = { size, name, labels, ttl_seconds: ttlSeconds };
+    let placed: Record<string, unknown>;
+    try {
+      placed = await this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+    } catch (error) {
+      await this.reconcileCreate(requestLabel);
+      throw error;
+    }
+    let id: string | undefined;
+    try {
+      const siteBox = boxData(placed.sandbox);
+      id = siteBox.id;
+      const placement = this.cacheCreateSession(placed, id);
+      const createPass = placed.create_pass;
+      if (typeof createPass !== 'string' || !createPass) throw safeError('Amber site returned no create pass');
+      const hostBody: Record<string, unknown> = {
+        template: options.template ?? sizeTemplate(size),
+        name,
+        labels,
+      };
+      const network = options.network ?? this.config.network;
+      if (network === 'public') hostBody.network = 'public';
+      if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      const reply = await this.hostPassRequest(placement, createPass, 'POST', '/v1/boxes', hostBody, requestLabel);
+      const data = hostData(reply, id);
+      data.size ??= size;
+      data.expires_at ??= siteBox.expires_at;
+      return new AmberSandbox(this, data);
+    } catch (error) {
+      if (id) {
+        this.sessions.delete(id);
+        await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
+      } else {
+        await this.reconcileCreate(requestLabel);
+      }
+      throw error;
+    }
+  }
+
+  async fork(parentId: string, options: AmberCreateOptions = {}): Promise<AmberSandbox> {
+    boxId(parentId);
+    const siteBody: Record<string, unknown> = {};
+    if (options.size) siteBody.size = options.size;
+    if (options.name) siteBody.name = options.name;
+    if (options.labels) siteBody.labels = options.labels;
+    if (options.ttlSeconds !== undefined) siteBody.ttl_seconds = options.ttlSeconds;
+    const placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
+    let id: string | undefined;
+    try {
+      const siteBox = boxData(placed.sandbox);
+      id = siteBox.id;
+      const placement = this.cacheCreateSession(placed, id);
+      const forkPass = placed.fork_pass;
+      if (typeof forkPass !== 'string' || !forkPass) throw safeError('Amber site returned no fork pass');
+      const hostBody: Record<string, unknown> = {};
+      if (options.name) hostBody.name = options.name;
+      if (siteBox.labels) hostBody.labels = siteBox.labels;
+      if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      const reply = await this.hostPassRequest(
+        placement,
+        forkPass,
+        'POST',
+        `/v1/boxes/${encodeURIComponent(parentId)}/fork`,
+        hostBody,
+        randomBytes(12).toString('hex'),
+      );
+      const data = hostData(reply, id);
+      data.expires_at ??= siteBox.expires_at;
+      return new AmberSandbox(this, data);
+    } catch (error) {
+      if (id) {
+        this.sessions.delete(id);
+        await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  async list(): Promise<AmberSandbox[]> {
+    const reply = await this.requestSite('GET', '/api/v1/sandboxes');
+    const items = Array.isArray(reply.sandboxes) ? reply.sandboxes : [];
+    return items.flatMap((item) => {
+      try {
+        return [new AmberSandbox(this, boxData(item))];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  async get(id: string): Promise<AmberSandbox | null> {
+    try {
+      return new AmberSandbox(this, await this.boxInfo(id));
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    }
+  }
+
+  async boxInfo(id: string): Promise<AmberBoxData> {
+    const reply = await this.sessionHttp(id, 'GET', `/v1/boxes/${encodeURIComponent(id)}`);
+    return hostData(reply, id);
+  }
+
+  async destroy(id: string): Promise<void> {
+    boxId(id);
+    let deleted: Record<string, unknown>;
+    try {
+      deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return;
+      throw error;
+    } finally {
+      this.sessions.delete(id);
+    }
+    const token = deleted.placement_token;
+    const pass = deleted.delete_pass;
+    if (typeof token !== 'string' || typeof pass !== 'string' || !pass) return;
+    try {
+      const placement = verifyPlacementToken(token, id, this.config.passPubkeys);
+      await this.hostPassRequest(placement, pass, 'DELETE', `/v1/boxes/${encodeURIComponent(id)}`);
+    } catch {
+      // Fleet-manager deletion is authoritative. Host cleanup is best effort.
+    }
+  }
+
+  async extendLease(id: string, ttlSeconds: number | null): Promise<void> {
+    boxId(id);
+    if (ttlSeconds !== null && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 604_800)) {
+      throw safeError('Amber lease must be null or an integer from 1 through 604800');
+    }
+    await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(id)}/lease`, { ttl_seconds: ttlSeconds });
+  }
+
+  async exec(id: string, command: string, options: AmberExecOptions = {}): Promise<AmberExecResult> {
+    if (!command) throw safeError('Amber command must not be empty');
+    const body: Record<string, unknown> = { argv: ['sh', '-c', command] };
+    if (options.cwd !== undefined) body.cwd = options.cwd;
+    if (options.env !== undefined) body.env = options.env;
+    if (options.timeoutMs !== undefined) body.timeout_ms = options.timeoutMs;
+    if (options.background) body.detach = true;
+    const started = Date.now();
+    const stream = await this.sessionFrames(id, `/v1/boxes/${encodeURIComponent(id)}/exec`, body, undefined, {
+      timeoutMs: options.timeoutMs === undefined ? this.config.timeoutMs : options.timeoutMs + 10_000,
+      onStdout: options.onStdout ? (chunk) => options.onStdout!(chunk.toString('utf8')) : undefined,
+      onStderr: options.onStderr ? (chunk) => options.onStderr!(chunk.toString('utf8')) : undefined,
+    });
+    const rawExit = stream.end.exit_code;
+    const rawSignal = stream.end.signal;
+    const exitCode = stream.end.timed_out === true
+      ? 124
+      : typeof rawExit === 'number'
+        ? rawExit
+        : typeof rawSignal === 'number'
+          ? 128 + rawSignal
+          : options.background && typeof stream.end.run === 'string'
+            ? 0
+            : 125;
+    return {
+      stdout: stream.stdout.toString('utf8'),
+      stderr: stream.stderr.toString('utf8'),
+      exitCode,
+      durationMs: typeof stream.end.duration_ms === 'number' ? stream.end.duration_ms : Date.now() - started,
+      runId: typeof stream.end.run === 'string' ? stream.end.run : undefined,
+    };
+  }
+
+  async copyIn(id: string, remotePath: string, data: Buffer): Promise<void> {
+    const digest = createHash('sha256').update(data).digest('hex');
+    const stream = await this.sessionFrames(
+      id,
+      `/v1/boxes/${encodeURIComponent(id)}/copy-in`,
+      { path: remotePath },
+      data,
+    );
+    if (stream.end.size !== data.length || stream.end.sha256 !== digest) {
+      throw safeError('Amber copy-in integrity check failed');
+    }
+  }
+
+  async copyOut(id: string, remotePath: string): Promise<Buffer> {
+    const stream = await this.sessionFrames(
+      id,
+      `/v1/boxes/${encodeURIComponent(id)}/copy-out`,
+      { path: remotePath },
+    );
+    const digest = createHash('sha256').update(stream.stdout).digest('hex');
+    if (stream.end.size !== stream.stdout.length || stream.end.sha256 !== digest) {
+      throw safeError('Amber copy-out integrity check failed');
+    }
+    return stream.stdout;
+  }
+}
+
+export class AmberSandbox {
+  readonly id: string;
+  #client: AmberClient;
+  #data: AmberBoxData;
+
+  constructor(client: AmberClient, data: AmberBoxData) {
+    this.#client = client;
+    this.#data = data;
+    this.id = data.id;
+  }
+
+  get data(): AmberBoxData {
+    return { ...this.#data, labels: this.#data.labels ? { ...this.#data.labels } : undefined };
+  }
+
+  async refresh(): Promise<AmberBoxData> {
+    this.#data = await this.#client.boxInfo(this.id);
+    return this.data;
+  }
+
+  exec(command: string, options?: AmberExecOptions): Promise<AmberExecResult> {
+    return this.#client.exec(this.id, command, options);
+  }
+
+  copyIn(path: string, data: Buffer): Promise<void> {
+    return this.#client.copyIn(this.id, path, data);
+  }
+
+  copyOut(path: string): Promise<Buffer> {
+    return this.#client.copyOut(this.id, path);
+  }
+
+  fork(options?: AmberCreateOptions): Promise<AmberSandbox> {
+    return this.#client.fork(this.id, options);
+  }
+
+  extendLease(ttlSeconds: number | null): Promise<void> {
+    return this.#client.extendLease(this.id, ttlSeconds);
+  }
+
+  destroy(): Promise<void> {
+    return this.#client.destroy(this.id);
+  }
+}
+
+export const amberTestHooks = {
+  cborEncode: encodeCbor,
+  connectPinnedDoor,
+  verifyDoorCertificate,
+  verifyPlacementToken,
+};

@@ -1,0 +1,253 @@
+import * as tls from 'node:tls';
+import {
+  X509Certificate,
+  createHash,
+  generateKeyPairSync,
+  sign,
+} from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  AmberClient,
+  amberTestHooks,
+  connectPinnedDoor,
+  type PlacementAnswer,
+} from '../client.js';
+import { amber, amberProviderTestHooks } from '../index.js';
+
+const KEY = `-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIOTbTwwAlJk4opVf0IHZfWYKA7dBeIcelSMqg6Oh5CI3
+-----END PRIVATE KEY-----`;
+const CERT = `-----BEGIN CERTIFICATE-----
+MIIBMTCB5KADAgECAhRx6VuQaC/TCnmAbIaP1d6DmXb9zzAFBgMrZXAwFDESMBAG
+A1UEAwwJZG9vci50ZXN0MB4XDTI2MTIwOTAxMjAyOFoXDTM2MTIwNjAxMjAyOFow
+FDESMBAGA1UEAwwJZG9vci50ZXN0MCowBQYDK2VwAyEA/4+GNsrkk10f6iUJsXQX
+ZMEQ/DiilqL7uBWOPsxp1wijSDBGMB0GA1UdDgQWBBSff7kS67uje+8eLlGFce9P
+8myn7DAPBgNVHRMBAf8EBTADAQH/MBQGA1UdEQQNMAuCCWRvb3IudGVzdDAFBgMr
+ZXADQQAsKXpINjS7egadA0uqzrKSY0AtkwV5f9nKD0zKUZW18dLln/m2AjEIPL7f
+sBGVdt8iFP3TSb5ssQgoq5k9D4UC
+-----END CERTIFICATE-----`;
+const BOX_ID = 'box_aaaaaaaaaaaaaaaa';
+const certificate = new X509Certificate(CERT);
+const CERT_PIN = createHash('sha256')
+  .update(certificate.publicKey.export({ format: 'der', type: 'spki' }))
+  .digest();
+const openServers: tls.Server[] = [];
+
+afterEach(async () => {
+  await Promise.all(openServers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+});
+
+async function listen(handler?: (socket: tls.TLSSocket) => void): Promise<{ server: tls.Server; port: number }> {
+  const server = tls.createServer({ key: KEY, cert: CERT, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' }, handler);
+  openServers.push(server);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return { server, port: (server.address() as { port: number }).port };
+}
+
+function placement(port: number, pin = CERT_PIN, nextPin?: Buffer): PlacementAnswer {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    kid: 'pk_0000000000000000',
+    iat: now - 1,
+    exp: now + 300,
+    sid: BOX_ID,
+    sname: 'door.test',
+    gen: 1,
+    mid: 'machine_test',
+    host: '127.0.0.1',
+    port,
+    pin,
+    nextPin,
+  };
+}
+
+function signedPlacement(port: number): { token: string; keys: string } {
+  const pair = generateKeyPairSync('ed25519');
+  const publicDer = pair.publicKey.export({ format: 'der', type: 'spki' });
+  const publicRaw = publicDer.subarray(publicDer.length - 32);
+  const kid = `pk_${createHash('sha256').update(publicRaw).digest().subarray(0, 8).toString('hex')}`;
+  const encode = amberTestHooks.cborEncode;
+  const protectedBytes = encode(new Map<never, never>([[1, -8], [4, Buffer.from(kid)]] as never));
+  const now = Math.floor(Date.now() / 1000);
+  const claims = encode(new Map<never, never>([
+    ['v', 1],
+    ['typ', 'placement'],
+    ['alg', 'Ed25519'],
+    ['iss', 'https://sandbox.agent.cloud'],
+    ['kid', kid],
+    ['iat', now - 1],
+    ['exp', now + 300],
+    ['sid', BOX_ID],
+    ['sname', 'door.test'],
+    ['gen', 1],
+    ['mid', 'machine_test'],
+    ['addr', `127.0.0.1:${port}`],
+    ['pin', CERT_PIN],
+  ] as never));
+  const toSign = encode(['Signature1', protectedBytes, Buffer.from('amber-pass-v1:placement'), claims] as never);
+  const signature = sign(null, toSign, pair.privateKey);
+  const token = encode({
+    tag: 18,
+    value: [protectedBytes, new Map(), claims, signature],
+  } as never).toString('base64url');
+  return { token, keys: `${kid}:${publicRaw.toString('hex')}` };
+}
+
+describe('Amber placement and Door verification', () => {
+  it('accepts the signed primary SPKI pin', async () => {
+    const { port } = await listen();
+    const socket = await connectPinnedDoor(placement(port));
+    expect(socket.getProtocol()).toBe('TLSv1.3');
+    socket.destroy();
+  });
+
+  it('accepts next_pin during certificate rotation', async () => {
+    const { port } = await listen();
+    const socket = await connectPinnedDoor(placement(port, Buffer.alloc(32, 7), CERT_PIN));
+    expect(socket.authorized).toBe(false);
+    socket.destroy();
+  });
+
+  it('sends zero application bytes when the pin is wrong and redacts endpoint details', async () => {
+    let bytes = 0;
+    const { port } = await listen((socket) => socket.on('data', (chunk) => { bytes += chunk.length; }));
+    const wrong = Buffer.alloc(32, 9);
+    await expect(connectPinnedDoor(placement(port, wrong))).rejects.toThrow(/no request was sent/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bytes).toBe(0);
+    try {
+      await connectPinnedDoor(placement(port, wrong));
+    } catch (error) {
+      expect(String(error)).not.toContain('127.0.0.1');
+      expect(String(error)).not.toContain(wrong.toString('hex'));
+    }
+  });
+
+  it('rejects a certificate outside its validity dates', () => {
+    expect(() => amberTestHooks.verifyDoorCertificate(certificate.raw, CERT_PIN, undefined, new Date('2040-01-01T00:00:00Z')))
+      .toThrow(/validity window/);
+  });
+
+  it('rejects a tampered COSE Sign1 placement', () => {
+    const valid = signedPlacement(443);
+    const tampered = Buffer.from(valid.token, 'base64url');
+    tampered[tampered.length - 1] ^= 1;
+    expect(() => amberTestHooks.verifyPlacementToken(tampered.toString('base64url'), BOX_ID, valid.keys))
+      .toThrow(/Invalid placement token/);
+  });
+});
+
+describe('Amber session refresh', () => {
+  it('refreshes placement once after a moved response', async () => {
+    let boxRequests = 0;
+    const { port } = await listen((socket) => {
+      let buffered = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        while (true) {
+          const headEnd = buffered.indexOf('\r\n\r\n');
+          if (headEnd < 0) return;
+          const head = buffered.subarray(0, headEnd).toString('ascii');
+          const length = Number(/\r\nContent-Length: (\d+)/i.exec(`\r\n${head}`)?.[1] ?? 0);
+          if (buffered.length < headEnd + 4 + length) return;
+          buffered = buffered.subarray(headEnd + 4 + length);
+          const first = head.split('\r\n', 1)[0];
+          if (first === 'POST /v1/sessions HTTP/1.1') {
+            socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+          } else if (first === `GET /v1/boxes/${BOX_ID} HTTP/1.1`) {
+            boxRequests += 1;
+            const body = boxRequests === 1
+              ? JSON.stringify({ error: { code: 'moved' } })
+              : JSON.stringify({ data: { id: BOX_ID, state: 'running' } });
+            const status = boxRequests === 1 ? '409 Conflict' : '200 OK';
+            socket.write(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+          }
+        }
+      });
+    });
+    const signed = signedPlacement(port);
+    let siteGets = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+      siteRequest: async () => {
+        siteGets += 1;
+        return { placement_token: signed.token, session_pass: `session-${siteGets}`, sandbox: { id: BOX_ID } };
+      },
+    });
+    const sandbox = await client.get(BOX_ID);
+    expect(sandbox?.id).toBe(BOX_ID);
+    expect(boxRequests).toBe(2);
+    expect(siteGets).toBe(2);
+  });
+
+  it('removes a site allocation when host creation fails', async () => {
+    const signed = signedPlacement(443);
+    const calls: string[] = [];
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+      siteRequest: async (method, target) => {
+        calls.push(`${method} ${target}`);
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create-pass',
+            session_pass: 'session-pass',
+            sandbox: { id: BOX_ID },
+          };
+        }
+        if (method === 'DELETE' && target === `/api/v1/sandboxes/${BOX_ID}`) return {};
+        throw new Error(`Unexpected site request: ${method} ${target}`);
+      },
+      connectDoor: async () => {
+        throw new Error('host unavailable');
+      },
+    });
+
+    await expect(client.create()).rejects.toThrow(/no request was sent/);
+    expect(calls).toEqual([
+      'POST /api/v1/sandboxes',
+      `DELETE /api/v1/sandboxes/${BOX_ID}`,
+    ]);
+  });
+});
+
+describe('Amber provider mapping', () => {
+  it('maps standard sizes to Amber discrete microVM sizes', () => {
+    const provider = amber({ apiKey: 'test' });
+    const native = (size: 'xs' | 'sm' | 'md' | 'lg' | 'xl') => {
+      const resolved = provider.sizes.resolve(size);
+      expect(resolved.status).toBe('supported');
+      return resolved.status === 'supported' ? resolved.nativeOptions : undefined;
+    };
+    expect(native('xs')).toEqual({ size: 'mu' });
+    expect(native('sm')).toEqual({ size: 'mu' });
+    expect(native('md')).toEqual({ size: 's' });
+    expect(native('lg')).toEqual({ size: 'm' });
+    expect(native('xl')).toEqual({ size: 'l' });
+    expect(provider.sizes.resolve('2xl')).toMatchObject({
+      status: 'unsupported',
+      reason: 'Amber Level 0 max discrete microVM size is l (8 vCPUs / 16 GiB).',
+    });
+    expect(provider.sizes.resolve('3xl')).toMatchObject({
+      status: 'unsupported',
+      reason: 'Amber Level 0 max discrete microVM size is l (8 vCPUs / 16 GiB).',
+    });
+  });
+
+  it('quotes filesystem paths and makes leading dashes positional', () => {
+    expect(amberProviderTestHooks.shellArg('-odd name$')).toBe('"./-odd name\\$"');
+    const entries = amberProviderTestHooks.parseDirectory('f\t7\t1700000000.5\tname\twith\ttabs\0d\t0\t1700000001\tdir name\0');
+    expect(entries.map(({ name, type }) => ({ name, type }))).toEqual([
+      { name: 'name\twith\ttabs', type: 'file' },
+      { name: 'dir name', type: 'directory' },
+    ]);
+  });
+
+  it('does not advertise model-gateway-only networking as zero egress', () => {
+    expect(() => amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { egress: 'none' }))
+      .toThrow(/cannot promise zero-network isolation/);
+    expect(amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { egress: 'public' }).network).toBe('public');
+  });
+});
