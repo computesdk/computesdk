@@ -8,9 +8,17 @@ import {
   timingSafeEqual,
   verify as verifySignature,
 } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
 const PROD_PASS_PUBKEYS =
@@ -20,6 +28,7 @@ const PLACEMENT_ISSUER = 'https://sandbox.agent.cloud';
 const MAX_TOKEN_BYTES = 8 * 1024;
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_DOOR_FILE_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_TTL_SECONDS = 3_600;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
@@ -129,31 +138,88 @@ export interface AmberClientDependencies {
   connectDoor?: (placement: PlacementAnswer, timeoutMs: number) => Promise<tls.TLSSocket>;
 }
 
+interface DoorTrustStat {
+  uid: number;
+  mode: number;
+  isFile(): boolean;
+  isDirectory(): boolean;
+}
+
+export function sanitizeErrorText(text: string): string {
+  return text
+    .replace(/\b(?:Bearer|AmberPass)\s+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
+    .replace(/(?:amber_[A-Za-z0-9_-]{20,}|amk_[A-Za-z0-9_-]+)/g, '[redacted]')
+    .replace(/\b[0-9a-fA-F]{64}\b/g, '[redacted]')
+    .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ac0\.app\b/gi, '[redacted]')
+    .replace(/\[[0-9a-fA-F:]+\](?::\d{1,5})?/g, '[redacted]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[redacted]');
+}
+
 function safeError(message: string, status?: number, code?: string): Error & { status?: number; code?: string } {
-  const error = new Error(message) as Error & { status?: number; code?: string };
+  const error = new Error(sanitizeErrorText(message)) as Error & { status?: number; code?: string };
   error.name = 'AmberError';
   error.status = status;
-  error.code = code;
+  error.code = code === undefined ? undefined : sanitizeErrorText(code);
   return error;
 }
 
-function doorSettings(): Record<string, string> {
-  try {
-    const text = readFileSync(join(homedir(), '.amber', 'door'), 'utf8');
-    const out: Record<string, string> = {};
-    for (const rawLine of text.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      const at = line.indexOf('=');
-      if (at < 1) continue;
-      const key = line.slice(0, at).trim();
-      const value = line.slice(at + 1).trim();
-      if (key === 'AMBER_SITE_URL' && value) out[key] = value;
-    }
-    return out;
-  } catch {
-    return {};
+function verifyDoorTrust(file: DoorTrustStat, parent: DoorTrustStat, currentUid: number): void {
+  if (!file.isFile() || !parent.isDirectory()) throw safeError('Amber door config must be a plain file in a plain directory');
+  if (file.uid !== currentUid || parent.uid !== currentUid) {
+    throw safeError('Amber door config and its parent directory must be owned by the current user');
   }
+  if ((file.mode & 0o022) !== 0 || (parent.mode & 0o022) !== 0) {
+    throw safeError('Amber door config and its parent directory must not be group or world writable');
+  }
+}
+
+function readDoorFile(doorPath: string): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(doorPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw safeError('Amber door config could not be opened safely');
+  }
+  try {
+    const file = fstatSync(fd);
+    const parent = lstatSync(dirname(doorPath));
+    if (typeof process.getuid !== 'function') throw safeError('Amber door config ownership cannot be verified');
+    verifyDoorTrust(file, parent, process.getuid());
+    if (file.size > MAX_DOOR_FILE_BYTES) throw safeError('Amber door config is too large');
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(4_096);
+    while (true) {
+      const count = readSync(fd, scratch, 0, scratch.length, null);
+      if (count === 0) break;
+      total += count;
+      if (total > MAX_DOOR_FILE_BYTES) throw safeError('Amber door config is too large');
+      chunks.push(Buffer.from(scratch.subarray(0, count)));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } catch (error) {
+    if ((error as Error).name === 'AmberError') throw error;
+    throw safeError('Amber door config could not be read safely');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function doorSettings(doorPath = join(homedir(), '.amber', 'door')): Record<string, string> {
+  const text = readDoorFile(doorPath);
+  if (text === undefined) return {};
+  const out: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const at = line.indexOf('=');
+    if (at < 1) continue;
+    const key = line.slice(0, at).trim();
+    const value = line.slice(at + 1).trim();
+    if (key === 'AMBER_SITE_URL' && value) out[key] = value;
+  }
+  return out;
 }
 
 function validateApiKey(raw: string, source: string): string {
@@ -1385,6 +1451,9 @@ export class AmberSandbox {
 export const amberTestHooks = {
   cborEncode: encodeCbor,
   connectPinnedDoor,
+  doorSettings,
+  sanitizeErrorText,
   verifyDoorCertificate,
+  verifyDoorTrust,
   verifyPlacementToken,
 };

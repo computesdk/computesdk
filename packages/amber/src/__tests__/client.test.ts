@@ -5,6 +5,9 @@ import {
   generateKeyPairSync,
   sign,
 } from 'node:crypto';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -96,6 +99,50 @@ function signedPlacement(port: number): { token: string; keys: string } {
   } as never).toString('base64url');
   return { token, keys: `${kid}:${publicRaw.toString('hex')}` };
 }
+
+describe('Amber local configuration and redaction', () => {
+  it('fails closed on writable or symlinked door configuration', () => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'computesdk-amber-door-'));
+    const amberDir = join(root, '.amber');
+    const doorPath = join(amberDir, 'door');
+    try {
+      fs.mkdirSync(amberDir, { mode: 0o700 });
+      fs.writeFileSync(doorPath, 'AMBER_SITE_URL=https://staging.example\n', { mode: 0o600 });
+      expect(amberTestHooks.doorSettings(doorPath)).toEqual({ AMBER_SITE_URL: 'https://staging.example' });
+
+      fs.chmodSync(doorPath, 0o620);
+      expect(() => amberTestHooks.doorSettings(doorPath)).toThrow(/must not be group or world writable/);
+      fs.chmodSync(doorPath, 0o600);
+
+      fs.chmodSync(amberDir, 0o720);
+      expect(() => amberTestHooks.doorSettings(doorPath)).toThrow(/must not be group or world writable/);
+      fs.chmodSync(amberDir, 0o700);
+
+      const target = join(root, 'door-target');
+      fs.writeFileSync(target, 'AMBER_SITE_URL=https://untrusted.example\n', { mode: 0o600 });
+      fs.unlinkSync(doorPath);
+      fs.symlinkSync(target, doorPath);
+      expect(() => amberTestHooks.doorSettings(doorPath)).toThrow(/could not be opened safely/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires both door file and parent ownership', () => {
+    const file = { uid: 501, mode: 0o100600, isFile: () => true, isDirectory: () => false };
+    const parent = { uid: 501, mode: 0o040700, isFile: () => false, isDirectory: () => true };
+    expect(() => amberTestHooks.verifyDoorTrust(file, parent, 501)).not.toThrow();
+    expect(() => amberTestHooks.verifyDoorTrust({ ...file, uid: 0 }, parent, 501)).toThrow(/owned by/);
+    expect(() => amberTestHooks.verifyDoorTrust(file, { ...parent, uid: 0 }, 501)).toThrow(/owned by/);
+  });
+
+  it('redacts all Amber internal hosts and raw API keys', () => {
+    const key = `amber_${'a'.repeat(23)}-`;
+    const clean = amberTestHooks.sanitizeErrorText(`failed at us1.sandbox.ac0.app with ${key}`);
+    expect(clean).not.toContain('ac0.app');
+    expect(clean).not.toContain('amber_');
+  });
+});
 
 describe('Amber placement and Door verification', () => {
   it('accepts the signed primary SPKI pin', async () => {
@@ -210,6 +257,44 @@ describe('Amber session refresh', () => {
       'POST /api/v1/sandboxes',
       `DELETE /api/v1/sandboxes/${BOX_ID}`,
     ]);
+  });
+
+  it('does not replay exec after a post-send connection loss', async () => {
+    let execRequests = 0;
+    const { port } = await listen((socket) => {
+      let buffered = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        while (true) {
+          const headEnd = buffered.indexOf('\r\n\r\n');
+          if (headEnd < 0) return;
+          const head = buffered.subarray(0, headEnd).toString('ascii');
+          const length = Number(/\r\nContent-Length: (\d+)/i.exec(`\r\n${head}`)?.[1] ?? 0);
+          if (buffered.length < headEnd + 4 + length) return;
+          buffered = buffered.subarray(headEnd + 4 + length);
+          const first = head.split('\r\n', 1)[0];
+          if (first === 'POST /v1/sessions HTTP/1.1') {
+            socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+          } else if (first === `POST /v1/boxes/${BOX_ID}/exec HTTP/1.1`) {
+            execRequests += 1;
+            socket.destroy();
+            return;
+          }
+        }
+      });
+    });
+    const signed = signedPlacement(port);
+    let siteGets = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+      siteRequest: async () => {
+        siteGets += 1;
+        return { placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } };
+      },
+    });
+
+    await expect(client.exec(BOX_ID, 'echo once')).rejects.toThrow(/connection closed/);
+    expect(execRequests).toBe(1);
+    expect(siteGets).toBe(1);
   });
 });
 
