@@ -33,6 +33,9 @@ export interface DaytonaConfig {
 const DAYTONA_MAX_VCPUS = 64;
 const DAYTONA_MAX_MEMORY_GIB = 128;
 
+/** daytona.io/docs/en/sandboxes: a sandbox created without `resources.disk` gets 3 GiB. */
+const DAYTONA_DEFAULT_DISK_GIB = 3;
+
 /** Disk (GiB) the ComputeSDK platform requests for each Daytona size. */
 const DAYTONA_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
   sm: 10,
@@ -142,9 +145,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         ...(native?.image === undefined && options?.templateId === undefined && config.sizeImage !== undefined && { image: config.sizeImage }),
         resources: { cpu: profile.vcpus, memory: memoryGiB, ...(disk !== undefined && { disk }) },
       },
-      ...(disk !== undefined && {
-        resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: disk * 1024 },
-      }),
+      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: (disk ?? DAYTONA_DEFAULT_DISK_GIB) * 1024 },
     };
   },
   methods: {

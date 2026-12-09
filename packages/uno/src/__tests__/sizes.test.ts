@@ -55,13 +55,13 @@ afterEach(() => {
 
 // [class, vcpu, ram_mb, disk_gb sent, resolved.diskMiB]
 const shapes = [
-  ['xs', 1, 1024, 10, undefined],
+  ['xs', 1, 1024, 10, 10240],
   ['sm', 1, 2048, 10, 10240],
   ['md', 2, 4096, 20, 20480],
   ['lg', 4, 8192, 40, 40960],
   ['xl', 8, 16384, 80, 81920],
-  ['2xl', 16, 32768, 10, undefined],
-  ['3xl', 32, 65536, 10, undefined],
+  ['2xl', 16, 32768, 10, 10240],
+  ['3xl', 32, 65536, 10, 10240],
 ] as const
 
 describe('Uno standard sizes', () => {

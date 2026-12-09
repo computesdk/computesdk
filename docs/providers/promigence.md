@@ -126,16 +126,16 @@ interface PromigenceConfig {
 
 ## Standard sizes
 
-`create({ sizeClass })` picks the Promigence tier for a [standard size](../reference/sizes.md). Promigence lists eight tiers on its [pricing page](https://www.promigence.ai/pricing) (no fixed disk is listed); each standard size gets the smallest tier that is that size:
+`create({ sizeClass })` picks the Promigence tier for a [standard size](../reference/sizes.md). Promigence lists eight tiers on its [pricing page](https://www.promigence.ai/pricing) and each tier's disk in [templates.json](https://www.promigence.ai/templates.json); each standard size gets the smallest tier that is that size:
 
 | sizeClass | Tier | Promigence shape |
 |---|---|---|
-| `xs` | `xsmall` | 1 vCPU, 1 GiB |
-| `md` | `small` | 2 vCPU, 4 GiB |
-| `lg` | `medium` | 4 vCPU, 16 GiB |
-| `xl` | `large-16` | 8 vCPU, 16 GiB |
-| `2xl` | `xlarge` | 16 vCPU, 32 GiB |
-| `3xl` | `2xlarge` | 32 vCPU, 64 GiB |
+| `xs` | `xsmall` | 1 vCPU, 1 GiB, 10 GiB disk |
+| `md` | `small` | 2 vCPU, 4 GiB, 10 GiB disk |
+| `lg` | `medium` | 4 vCPU, 16 GiB, 20 GiB disk |
+| `xl` | `large-16` | 8 vCPU, 16 GiB, 40 GiB disk |
+| `2xl` | `xlarge` | 16 vCPU, 32 GiB, 80 GiB disk |
+| `3xl` | `2xlarge` | 32 vCPU, 64 GiB, 160 GiB disk |
 
 `sm` (1 vCPU, 2 GiB) is `unsupported`: the only 1-vCPU tier, `xsmall`, has 1 GiB. `small-6` (2 vCPU, 6 GiB) and `large` (8 vCPU, 32 GiB) are not a standard size's smallest tier; pass `tier` without `sizeClass` to use them.
 

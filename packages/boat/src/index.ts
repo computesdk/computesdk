@@ -155,8 +155,13 @@ export interface BoatProvider extends Provider<BoatSandbox, BoatTemplate, BoatSn
   readonly sizes: InstanceSizeManager;
 }
 
-/** docs.boat.dev/machines: vCPU / GB per machine type. xlarge needs Boat's $100/month plan. */
-const BOAT_SIZE_TYPES: Partial<Record<string, string>> = { md: 'small', lg: 'default', xl: 'large', '2xl': 'xlarge' };
+/** docs.boat.dev/machines: vCPU / GB and GB of disk for your files per machine type. xlarge needs Boat's $100/month plan. */
+const BOAT_SIZE_TYPES: Partial<Record<string, { type: string; diskGb: number }>> = {
+  md: { type: 'small', diskGb: 51 },
+  lg: { type: 'default', diskGb: 51 },
+  xl: { type: 'large', diskGb: 111 },
+  '2xl': { type: 'xlarge', diskGb: 251 },
+};
 
 const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate, BoatSnapshot>({
   name: 'boat',
@@ -168,11 +173,15 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
     if (from !== undefined) {
       return { status: 'unsupported', reason: 'A Boat fork or template keeps its source machine type; drop snapshotId/templateId/from (including createOptions.from) to create a standard size.' };
     }
-    const type = BOAT_SIZE_TYPES[profile.sizeClass];
-    if (!type) {
+    const machine = BOAT_SIZE_TYPES[profile.sizeClass];
+    if (!machine) {
       return { status: 'unsupported', reason: `Boat machine types are small (2/4), default (4/8), large (8/16) and xlarge (16/32 GB); ${profile.sizeClass} matches none.` };
     }
-    return { status: 'supported', nativeOptions: { type } };
+    return {
+      status: 'supported',
+      nativeOptions: { type: machine.type },
+      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: Math.floor((machine.diskGb * 1e9) / 2 ** 20) },
+    };
   },
   methods: {
     instances: {

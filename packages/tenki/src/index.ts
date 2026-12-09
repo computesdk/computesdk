@@ -352,6 +352,8 @@ function basename(path: string): string {
  * larger machines. The root disk mirrors the benchmarks platform's presets.
  */
 const SIZE_DISK_GB: Partial<Record<string, number>> = { sm: 5, md: 10, lg: 20, xl: 40 };
+/** luxor.ai/docs/sandbox/sessions: an unset `diskSizeGb` gets a 5 GiB root disk. */
+const DEFAULT_DISK_GB = 5;
 
 const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
@@ -372,7 +374,7 @@ const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, options)
     throw new InstanceSizeError("invalid", "diskSizeGb must be a positive integer number of GiB");
   }
   const sizeDisk = SIZE_DISK_GB[profile.sizeClass];
-  const disk = (callerDisk as number | undefined) ?? sizeDisk ?? config.diskSizeGb;
+  const disk = (callerDisk as number | undefined) ?? sizeDisk ?? config.diskSizeGb ?? DEFAULT_DISK_GB;
   return {
     status: "supported",
     nativeOptions: {
@@ -380,7 +382,7 @@ const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, options)
       memoryMb: memoryMiB,
       ...(callerDisk === undefined && sizeDisk !== undefined ? { diskSizeGb: sizeDisk } : {}),
     },
-    ...(disk === undefined ? {} : { resolved: { vcpus, memoryMiB, diskMiB: disk * 1024 } }),
+    resolved: { vcpus, memoryMiB, diskMiB: disk * 1024 },
   };
 };
 

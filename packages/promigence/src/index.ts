@@ -402,19 +402,19 @@ function toSnapshotInfo(s: SnapshotRecord) {
 }
 
 /**
- * The Promigence tier each standard size boots (www.promigence.ai/pricing lists eight shapes): the
- * smallest tier that is that size. sm (1 vCPU / 2 GiB) has none, since the only 1-vCPU tier has 1 GiB.
+ * The Promigence tier each standard size boots (www.promigence.ai/pricing lists eight shapes, and
+ * www.promigence.ai/templates.json each tier's disk): the smallest tier that is that size. sm (1 vCPU / 2 GiB) has none, since the only 1-vCPU tier has 1 GiB.
  * `small-6` (2 vCPU / 6 GiB) and `large` (8 vCPU / 32 GiB) are larger shapes of md and xl, reachable
  * with the native `tier` option.
  */
 export const PROMIGENCE_SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: Tier; shape: InstanceSizeResources }>>> =
   Object.freeze({
-    xs: Object.freeze({ tier: 'xsmall', shape: Object.freeze({ vcpus: 1, memoryMiB: 1024 }) }),
-    md: Object.freeze({ tier: 'small', shape: Object.freeze({ vcpus: 2, memoryMiB: 4096 }) }),
-    lg: Object.freeze({ tier: 'medium', shape: Object.freeze({ vcpus: 4, memoryMiB: 16384 }) }),
-    xl: Object.freeze({ tier: 'large-16', shape: Object.freeze({ vcpus: 8, memoryMiB: 16384 }) }),
-    '2xl': Object.freeze({ tier: 'xlarge', shape: Object.freeze({ vcpus: 16, memoryMiB: 32768 }) }),
-    '3xl': Object.freeze({ tier: '2xlarge', shape: Object.freeze({ vcpus: 32, memoryMiB: 65536 }) }),
+    xs: Object.freeze({ tier: 'xsmall', shape: Object.freeze({ vcpus: 1, memoryMiB: 1024, diskMiB: 10240 }) }),
+    md: Object.freeze({ tier: 'small', shape: Object.freeze({ vcpus: 2, memoryMiB: 4096, diskMiB: 10240 }) }),
+    lg: Object.freeze({ tier: 'medium', shape: Object.freeze({ vcpus: 4, memoryMiB: 16384, diskMiB: 20480 }) }),
+    xl: Object.freeze({ tier: 'large-16', shape: Object.freeze({ vcpus: 8, memoryMiB: 16384, diskMiB: 40960 }) }),
+    '2xl': Object.freeze({ tier: 'xlarge', shape: Object.freeze({ vcpus: 16, memoryMiB: 32768, diskMiB: 81920 }) }),
+    '3xl': Object.freeze({ tier: '2xlarge', shape: Object.freeze({ vcpus: 32, memoryMiB: 65536, diskMiB: 163840 }) }),
   });
 
 /**
@@ -464,9 +464,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
           'its only 1-vCPU tier is xsmall (1 vCPU, 1 GiB), which is xs.',
       };
     }
-    const resolved = entry.shape.vcpus === profile.vcpus && entry.shape.memoryMiB === profile.memoryMiB ? undefined : entry.shape;
+    const resolved = entry.shape;
     if (o.image !== undefined) {
-      return { status: 'supported', nativeOptions: { tier: entry.tier }, ...(resolved ? { resolved } : {}) };
+      return { status: 'supported', nativeOptions: { tier: entry.tier }, resolved };
     }
     const snapshot = o.templateId ?? o.snapshotId ?? config.snapshot;
     if (snapshot !== undefined) {
@@ -485,10 +485,10 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
     }
     const sizeSnapshot = sizeSnapshotOf(config, profile.sizeClass);
     if (sizeSnapshot !== undefined) {
-      return { status: 'supported', nativeOptions: { snapshotId: sizeSnapshot }, ...(resolved ? { resolved } : {}) };
+      return { status: 'supported', nativeOptions: { snapshotId: sizeSnapshot }, resolved };
     }
     if (entry.tier === BASE_TIER) {
-      return { status: 'supported', nativeOptions: {} as Record<string, string>, ...(resolved ? { resolved } : {}) };
+      return { status: 'supported', nativeOptions: {} as Record<string, string>, resolved };
     }
     return {
       status: 'requires-build',

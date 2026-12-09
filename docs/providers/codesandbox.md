@@ -63,7 +63,7 @@ To call CodeSandbox directly from your own code with your own credentials, use t
 | `2xl` | Medium | 16 vCPU / 32 GiB, size template `csdk@csdk-node22-16cpu-32gb` |
 | `3xl` | Large | 32 vCPU / 64 GiB, size template `csdk@csdk-node22-32cpu-64gb` |
 
-`xs` boots Pico, the smallest tier, and `sizing.resolved` reports its 2 GiB. XLarge (64 vCPU / 128 GiB) is never used: Large already serves `3xl`.
+`xs` boots Pico, the smallest tier, and `sizing.resolved` reports its 2 GiB. Every tier reports 20 GB of disk, the storage CodeSandbox's [pricing](https://codesandbox.io/pricing) lists per VM on every plan. XLarge (64 vCPU / 128 GiB) is never used: Large already serves `3xl`.
 
 CodeSandbox applies a tier above Small to the core count only unless the sandbox forks a template built at that tier, so `2xl` and `3xl` boot a size template. Build them once per workspace, then override the names with `sizeTemplates` if yours differ:
 

@@ -38,6 +38,9 @@ const SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: VmTierName;
   '3xl': { tier: 'Large', vcpus: 32, memoryMiB: 65536 },
 };
 
+/** codesandbox.io/pricing: 20 GB of storage per VM on every plan and tier. */
+const CODESANDBOX_DISK_MIB = Math.floor(20e9 / 2 ** 20);
+
 /**
  * CodeSandbox applies `vmTier` above Small only to the core count unless the sandbox
  * forks a template built at that tier (docs sdk/specs), so 2xl and 3xl boot these
@@ -273,9 +276,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
     if (!size) {
       return { status: 'unsupported', reason: `CodeSandbox has no VM tier for ${profile.sizeClass}.` };
     }
-    const resolved = size.vcpus === profile.vcpus && size.memoryMiB === profile.memoryMiB
-      ? undefined
-      : { vcpus: size.vcpus, memoryMiB: size.memoryMiB };
+    const resolved = { vcpus: size.vcpus, memoryMiB: size.memoryMiB, diskMiB: CODESANDBOX_DISK_MIB };
     const templateId = sizeTemplateOf(config, profile.sizeClass);
     if (templateId && (options?.templateId !== undefined || options?.snapshotId !== undefined)) {
       return {
@@ -286,7 +287,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
     return {
       status: 'supported',
       nativeOptions: { ...(templateId ? { templateId } : {}), vmTier: { name: size.tier } },
-      ...(resolved ? { resolved } : {}),
+      resolved,
     };
   },
   methods: {
