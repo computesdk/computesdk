@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 //   sized create from one must be refused;
 // - dropped field: the create path drops `resources` or `image`, or flattens
 //   them where the SDK does not read them;
-// - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 128 GiB) is refused;
+// - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 32 GiB) is refused;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources.
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), delete: vi.fn(), snapshotGet: vi.fn(), snapshotDelete: vi.fn(),
@@ -60,7 +60,6 @@ describe('daytona sizeClass', () => {
     ['lg', { cpu: 4, memory: 8, disk: 40 }, { vcpus: 4, memoryMiB: 8 * GiB, diskMiB: 40 * GiB }],
     ['xl', { cpu: 8, memory: 16, disk: 80 }, { vcpus: 8, memoryMiB: 16 * GiB, diskMiB: 80 * GiB }],
     ['2xl', { cpu: 16, memory: 32, disk: 160 }, { vcpus: 16, memoryMiB: 32 * GiB, diskMiB: 160 * GiB }],
-    ['3xl', { cpu: 32, memory: 64, disk: 320 }, { vcpus: 32, memoryMiB: 64 * GiB, diskMiB: 320 * GiB }],
   ] as const)('maps %s to exact resources on an image create', async (sizeClass, resources, resolved) => {
     const p = provider();
     const support = p.sizes.resolve(sizeClass);
@@ -96,12 +95,20 @@ describe('daytona sizeClass', () => {
     expect(mocks.create.mock.calls[0][1]).toMatchObject({ resources: { cpu: 2, memory: 4, disk: 20 } });
   });
 
-  it.each([['xl', 8, 16], ['2xl', 16, 32], ['3xl', 32, 64]] as const)(
+  it.each([['xl', 8, 16], ['2xl', 16, 32]] as const)(
     'accepts %s within the v2 sandbox limit', async (sizeClass, cpu, memory) => {
       const support = provider().sizes.resolve(sizeClass);
       expect(support).toMatchObject({ status: 'supported', nativeOptions: { resources: { cpu, memory } } });
     },
   );
+
+  it('refuses 3xl above the v2 32 GiB memory cap without creating', async () => {
+    const support = provider().sizes.resolve('3xl');
+    expect(support).toMatchObject({ status: 'unsupported', reason: expect.stringMatching(/32 GiB/) });
+    await expect(provider().instances.create({ sizeClass: '3xl' })).rejects.toThrow();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.createFromBuild).not.toHaveBeenCalled();
+  });
 
   it.each([{ snapshotId: 'snap-a' }, { snapshot: 'snap-a' }])(
     'refuses a snapshot source that fixes resources (%j)', async source => {

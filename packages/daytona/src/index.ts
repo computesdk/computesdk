@@ -29,9 +29,13 @@ export interface DaytonaConfig {
   sizeImage?: string;
 }
 
-/** Daytona v2's per-sandbox plan maximum (https://www.daytona.com/docs/limits). */
+/**
+ * Daytona v2's per-sandbox maximum (https://www.daytona.com/docs/limits). The API
+ * caps memory at 32 GiB: a 64 GiB create fails with "guaranteed memory_mib 65536
+ * exceeds the system memory_max_mib cap 32768", so 3xl is unsupported.
+ */
 const DAYTONA_MAX_VCPUS = 64;
-const DAYTONA_MAX_MEMORY_GIB = 128;
+const DAYTONA_MAX_MEMORY_GIB = 32;
 
 /** daytona.io/docs/en/sandboxes: a sandbox created without `resources.disk` gets 3 GiB. */
 const DAYTONA_DEFAULT_DISK_GIB = 3;
@@ -44,7 +48,6 @@ const DAYTONA_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>
   lg: 40,
   xl: 80,
   '2xl': 160,
-  '3xl': 320,
 });
 
 /** Pause/resume can outlast the SDK's default wait. */

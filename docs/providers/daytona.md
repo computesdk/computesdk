@@ -99,7 +99,8 @@ const sandbox = await compute.instances.create({ sizeClass: 'md' })
 | `lg` | 4 vCPU / 8 GiB / 40 GiB |
 | `xl` | 8 vCPU / 16 GiB / 80 GiB |
 | `2xl` | 16 vCPU / 32 GiB / 160 GiB |
-| `3xl` | 32 vCPU / 64 GiB / 320 GiB |
+
+`3xl` (32 vCPU / 64 GiB) is unsupported: Daytona v2 caps a sandbox at 32 GiB RAM.
 
 Without an `image`, a sized create boots `node:22`; set `sizeImage`
 in the provider config to change it. `sizeClass` cannot be combined with
