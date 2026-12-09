@@ -528,13 +528,25 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
           const tmpPath = `${path}.tmp-${Math.random().toString(36).slice(2, 10)}`;
           const escapedTmp = shellPath(tmpPath);
           const escapedDest = shellPath(path);
-          await mustSucceed(sandbox, `: > ${escapedTmp}`, `create ${path}`);
+          await mustSucceed(
+            sandbox,
+            `if [ -d ${escapedDest} ]; then echo 'Is a directory' >&2; exit 1; fi; : > ${escapedTmp}`,
+            `create ${path}`,
+          );
           try {
             for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
               const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
               await mustSucceed(sandbox, `printf %s ${escapeShellArg(chunk)} | base64 -d >> ${escapedTmp}`, `write ${path}`);
             }
-            await mustSucceed(sandbox, `mv -f ${escapedTmp} ${escapedDest}`, `write ${path}`);
+            // Reject directories, write through symlinks to preserve the link,
+            // and copy the destination's octal mode onto the temp file before
+            // atomic rename so overwrites keep execute bits.
+            const commitCmd =
+              `if [ -d ${escapedDest} ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
+              `if [ -L ${escapedDest} ]; then cat ${escapedTmp} > ${escapedDest} && rm -f ${escapedTmp}; ` +
+              `else if [ -e ${escapedDest} ]; then mode=$(stat -c %a ${escapedDest} 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" ${escapedTmp}; fi; ` +
+              `mv -f ${escapedTmp} ${escapedDest}; fi`;
+            await mustSucceed(sandbox, commitCmd, `write ${path}`);
           } catch (err) {
             await runShellCommand(sandbox, `rm -f ${escapedTmp}`).catch(() => {});
             throw err;

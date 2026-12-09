@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { boxlite } from '../index';
 
@@ -37,20 +41,46 @@ function mockBoxLiteApi(onExec: (exec: RecordedExec, callIndex: number) => { exi
   return { execs, fetchMock };
 }
 
+function runLocalSh(exec: RecordedExec): { exit_code: number; stdout: string; stderr: string } {
+  try {
+    const stdout = execFileSync(exec.command, exec.args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return { exit_code: 0, stdout, stderr: '' };
+  } catch (err: any) {
+    return {
+      exit_code: typeof err?.status === 'number' ? err.status : 1,
+      stdout: String(err?.stdout ?? ''),
+      stderr: String(err?.stderr ?? ''),
+    };
+  }
+}
+
 describe('boxlite filesystem.writeFile', () => {
+  const tmpDirs: string[] = [];
+
+  function makeTmpDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxlite-write-test-'));
+    tmpDirs.push(dir);
+    return dir;
+  }
+
   afterEach(() => {
     vi.unstubAllGlobals();
+    for (const dir of tmpDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('writes >192 KiB via chunks below 128 KiB MAX_ARG_STRLEN and atomically renames a sibling temp file', async () => {
-    const { execs } = mockBoxLiteApi(() => ({ exit_code: 0 }));
+    const dir = makeTmpDir();
+    const target = path.join(dir, 'big.txt');
+    const { execs } = mockBoxLiteApi((exec) => runLocalSh(exec));
     const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
     const sandbox = await provider.sandbox.create();
 
     const payload = 'a'.repeat(256 * 1024 + 137);
-    await sandbox.filesystem.writeFile('/workspace/big.txt', payload);
+    await sandbox.filesystem.writeFile(target, payload);
 
-    // 1 create (: > tmp) + 5 chunks (ceil(262281 / 65536)) + 1 rename (mv -f tmp dest)
+    // 1 create + 5 chunks (ceil(262281 / 65536)) + 1 commit
     expect(execs).toHaveLength(7);
 
     for (const exec of execs) {
@@ -59,61 +89,94 @@ describe('boxlite filesystem.writeFile', () => {
       expect(Buffer.byteLength(exec.args[1], 'utf8')).toBeLessThan(MAX_ARG_STRLEN);
     }
 
-    const createCmd = execs[0].args[1];
-    const tmpMatch = createCmd.match(/^: > "(\/workspace\/big\.txt\.tmp-[^"]+)"$/);
-    expect(tmpMatch).not.toBeNull();
-    const tmpPath = tmpMatch![1];
-
-    const decodedChunks: Buffer[] = [];
-    for (const chunkExec of execs.slice(1, -1)) {
-      const cmd = chunkExec.args[1];
-      expect(cmd).toContain(`>> "${tmpPath}"`);
-      expect(cmd).not.toContain('"/workspace/big.txt"');
-      const b64Match = cmd.match(/^printf %s '?([A-Za-z0-9+/=]+)'? \| base64 -d >> /);
-      expect(b64Match).not.toBeNull();
-      decodedChunks.push(Buffer.from(b64Match![1], 'base64'));
-    }
-
-    expect(Buffer.concat(decodedChunks).toString('utf8')).toBe(payload);
-    expect(execs[execs.length - 1].args[1]).toBe(`mv -f "${tmpPath}" "/workspace/big.txt"`);
+    expect(fs.readFileSync(target, 'utf8')).toBe(payload);
+    expect(fs.readdirSync(dir)).toEqual(['big.txt']);
   });
 
   it('preserves the destination and removes the temp file when a chunk write fails', async () => {
-    const { execs } = mockBoxLiteApi((_exec, idx) => {
-      // idx 0 = : > tmp, idx 1 = chunk 1, idx 2 = chunk 2 (fail), idx 3 = rm -f tmp
+    const dir = makeTmpDir();
+    const target = path.join(dir, 'existing.txt');
+    fs.writeFileSync(target, 'original contents');
+
+    const { execs } = mockBoxLiteApi((exec, idx) => {
+      // idx 0 = create tmp, idx 1 = chunk 1, idx 2 = chunk 2 (fail), idx 3 = rm -f tmp
       if (idx === 2) return { exit_code: 1, stderr: 'disk full' };
-      return { exit_code: 0 };
+      return runLocalSh(exec);
     });
     const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
     const sandbox = await provider.sandbox.create();
 
     const payload = 'b'.repeat(100 * 1024);
-    await expect(sandbox.filesystem.writeFile('/workspace/existing.txt', payload)).rejects.toThrow(
-      'Failed to write /workspace/existing.txt: disk full',
+    await expect(sandbox.filesystem.writeFile(target, payload)).rejects.toThrow(
+      `Failed to write ${target}: disk full`,
     );
 
     expect(execs).toHaveLength(4);
-    const tmpMatch = execs[0].args[1].match(/^: > "(\/workspace\/existing\.txt\.tmp-[^"]+)"$/);
-    expect(tmpMatch).not.toBeNull();
-    const tmpPath = tmpMatch![1];
-
-    // Destination was never truncated, written to, or renamed over
-    for (const exec of execs) {
-      expect(exec.args[1]).not.toContain('"/workspace/existing.txt"');
-    }
-    expect(execs[3].args[1]).toBe(`rm -f "${tmpPath}"`);
+    expect(fs.readFileSync(target, 'utf8')).toBe('original contents');
+    expect(fs.readdirSync(dir)).toEqual(['existing.txt']);
   });
 
-  it('writes empty content atomically via a sibling temp file', async () => {
-    const { execs } = mockBoxLiteApi(() => ({ exit_code: 0 }));
+  it('preserves execute permissions when overwriting an executable script', async () => {
+    const dir = makeTmpDir();
+    const script = path.join(dir, 'run.sh');
+    fs.writeFileSync(script, '#!/bin/sh\necho old\n', { mode: 0o755 });
+    fs.chmodSync(script, 0o755);
+
+    mockBoxLiteApi((exec) => runLocalSh(exec));
     const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
     const sandbox = await provider.sandbox.create();
 
-    await sandbox.filesystem.writeFile('/workspace/empty.txt', '');
+    await sandbox.filesystem.writeFile(script, '#!/bin/sh\necho new\n');
 
-    expect(execs).toHaveLength(2);
-    const tmpMatch = execs[0].args[1].match(/^: > "(\/workspace\/empty\.txt\.tmp-[^"]+)"$/);
-    expect(tmpMatch).not.toBeNull();
-    expect(execs[1].args[1]).toBe(`mv -f "${tmpMatch![1]}" "/workspace/empty.txt"`);
+    expect(fs.readFileSync(script, 'utf8')).toBe('#!/bin/sh\necho new\n');
+    expect(fs.statSync(script).mode & 0o777).toBe(0o755);
+    expect(fs.readdirSync(dir)).toEqual(['run.sh']);
+  });
+
+  it('writes through symbolic links without replacing the link', async () => {
+    const dir = makeTmpDir();
+    const realFile = path.join(dir, 'target.txt');
+    const linkFile = path.join(dir, 'link.txt');
+    fs.writeFileSync(realFile, 'before');
+    fs.symlinkSync(realFile, linkFile);
+
+    mockBoxLiteApi((exec) => runLocalSh(exec));
+    const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
+    const sandbox = await provider.sandbox.create();
+
+    await sandbox.filesystem.writeFile(linkFile, 'after');
+
+    expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(realFile, 'utf8')).toBe('after');
+    expect(fs.readdirSync(dir).sort()).toEqual(['link.txt', 'target.txt']);
+  });
+
+  it('rejects writing to an existing directory without leaving temp files behind', async () => {
+    const dir = makeTmpDir();
+    const subdir = path.join(dir, 'subdir');
+    fs.mkdirSync(subdir);
+
+    mockBoxLiteApi((exec) => runLocalSh(exec));
+    const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
+    const sandbox = await provider.sandbox.create();
+
+    await expect(sandbox.filesystem.writeFile(subdir, 'nope')).rejects.toThrow('Is a directory');
+    expect(fs.readdirSync(subdir)).toEqual([]);
+    expect(fs.readdirSync(dir)).toEqual(['subdir']);
+  });
+
+  it('writes empty content atomically via a sibling temp file', async () => {
+    const dir = makeTmpDir();
+    const target = path.join(dir, 'empty.txt');
+    fs.writeFileSync(target, 'not empty');
+
+    mockBoxLiteApi((exec) => runLocalSh(exec));
+    const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
+    const sandbox = await provider.sandbox.create();
+
+    await sandbox.filesystem.writeFile(target, '');
+
+    expect(fs.readFileSync(target, 'utf8')).toBe('');
+    expect(fs.readdirSync(dir)).toEqual(['empty.txt']);
   });
 });
