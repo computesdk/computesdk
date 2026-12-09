@@ -12,7 +12,9 @@ import { Buffer } from 'node:buffer';
  */
 
 const BRIDGE_VERSION = 1;
-const BRIDGE_FEATURES = ['exec-stream', 'files', 'ports', 'snapshots'] as const;
+// `start-ready`: start() returns once the container answers a command, and throws
+// its start failure (such as an exceeded account limit) instead of returning.
+const BRIDGE_FEATURES = ['exec-stream', 'files', 'ports', 'snapshots', 'start-ready'] as const;
 
 const DEFAULT_IMAGE = 'default';
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
@@ -21,6 +23,10 @@ const DEFAULT_INACTIVITY_TIMEOUT_MS = 10 * 60_000;
 const MAX_INACTIVITY_TIMEOUT_MS = 6 * 60 * 60_000;
 const HEARTBEAT_MS = 5_000;
 const SNAPSHOT_INDEX_NAME = 'snapshots';
+/** How long start() waits for a new container to answer before returning anyway. */
+const START_READY_TIMEOUT_MS = 120_000;
+const START_PROBE_TIMEOUT_MS = 5_000;
+const START_POLL_MS = 250;
 
 export interface BridgeEnv {
   SANDBOX_API_KEY?: string;
@@ -281,6 +287,31 @@ export class Sandbox extends DurableObject<BridgeEnv> {
       this.#exitError = error;
     });
     await container.setInactivityTimeout(inactivityTimeout(this.env));
+    await this.#waitUntilStarted(container);
+  }
+
+  /**
+   * container.start() returns before the container boots, so a failed start
+   * (an exceeded account limit, say) would otherwise surface only on the first
+   * exec(). Wait until a trivial command runs, or throw the start failure.
+   * Cloudflare sets `running` to false when a container fails to start.
+   */
+  async #waitUntilStarted(container: Container): Promise<void> {
+    const deadline = Date.now() + START_READY_TIMEOUT_MS;
+    let lastError: unknown;
+    while (Date.now() < deadline) {
+      if (!container.running) {
+        throw this.#exitError ?? new Error('Container failed to start', { cause: lastError });
+      }
+      try {
+        const probe = await container.exec(['true'], { signal: AbortSignal.timeout(START_PROBE_TIMEOUT_MS) });
+        await probe.output();
+        return;
+      } catch (error) {
+        lastError = error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
+    }
   }
 
   #running(): Container {
