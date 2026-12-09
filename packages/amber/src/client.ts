@@ -1777,6 +1777,9 @@ export class AmberClient {
           // A sandbox that did not say it resumed at `offset` sent the file from its start: never join the two.
           failure = safeError('Amber copy-out could not resume from where its stream broke');
           step = 'restart_anew';
+        } else if (!offset && end.offset !== undefined && end.offset !== 0) {
+          // A stream asked from byte 0 that says it began later holds only the end of the file.
+          throw safeError('Amber copy-out integrity check failed');
         } else {
           if (end.size !== taken || end.sha256 !== part.digest('hex')) {
             throw safeError('Amber copy-out integrity check failed');

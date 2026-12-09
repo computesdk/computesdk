@@ -399,7 +399,12 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
       },
 
       delete: async (config, snapshotId): Promise<void> => {
-        await clientFor(config).destroy(snapshotId);
+        // Snapshots and sandboxes share box IDs. The site's list names cold and sleeping boxes too, without waking them.
+        const client = clientFor(config);
+        const target = (await client.list()).find((sandbox) => sandbox.id === snapshotId);
+        if (!target) return;
+        if (!isSnapshot(target.data)) throw new Error(`Amber snapshot ${snapshotId} is a live sandbox, not a snapshot`);
+        await client.destroy(snapshotId);
       },
     },
   },

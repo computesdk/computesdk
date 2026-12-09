@@ -624,6 +624,8 @@ interface FakeDoor {
   mode: 'resume' | 'old_host' | 'old_agent';
   /** How a changed file is reported: the host's code, or the agent's copy helper. */
   mismatchShape: 'code' | 'copy_failed';
+  /** The offset that the End of a stream asked from byte 0 reports, if any. */
+  fullEndOffset: number | undefined;
   faults: CopyFault[];
   execEnd: Record<string, unknown>;
   /** How long a command takes before its End frame, with no frames before it. */
@@ -642,6 +644,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     file: DATA,
     mode: 'resume',
     mismatchShape: 'code',
+    fullEndOffset: undefined,
     faults: [],
     execEnd: { exit_code: 0, duration_ms: 1 },
     execDelayMs: 0,
@@ -699,7 +702,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
         socket.write(frame(4, Buffer.from(piece)));
         sent += piece.length;
       }
-      const end = { size: rest.length, sha256: sha(rest), ...(resumed && door.mode === 'resume' ? { offset: start } : {}) };
+      const echo = resumed ? (door.mode === 'resume' ? start : undefined) : door.fullEndOffset;
+      const end = { size: rest.length, sha256: sha(rest), ...(echo !== undefined ? { offset: echo } : {}) };
       socket.write(frame(6, Buffer.from(JSON.stringify(end))));
     })();
     return true;
@@ -833,6 +837,18 @@ describe('Amber downloads that survive a broken stream', () => {
     const door = await fakeDoor({ mismatchShape, faults: [{ dropAfter: 65_536 }, { replaceWith: CHANGED }] });
     expect((await doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).equals(CHANGED)).toBe(true);
     expect(offsetsAsked(door)).toEqual([undefined, 65_536, undefined]);
+  });
+
+  it('takes a whole-file stream whose End says it began at byte 0', async () => {
+    const door = await fakeDoor({ fullEndOffset: 0 });
+    expect((await doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+  });
+
+  it('refuses a stream asked from byte 0 whose End says it began later', async () => {
+    const door = await fakeDoor({ fullEndOffset: 4_096 });
+    await expect(doorClient(door).copyOut(BOX_ID, '/home/agent/out.bin'))
+      .rejects.toThrow('Amber copy-out integrity check failed');
+    expect(offsetsAsked(door)).toEqual([undefined]);
   });
 
   it('does not start again when a resumed copy fails for another reason', async () => {
@@ -991,9 +1007,26 @@ describe('Amber snapshots', () => {
   });
 
   it('deletes a snapshot by deleting its sandbox', async () => {
+    vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { 'computesdk.snapshot': 'true' })]);
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
     await amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID);
     expect(destroy).toHaveBeenCalledWith(CHILD_ID);
+  });
+
+  it('refuses to delete a live sandbox through snapshot.delete', async () => {
+    vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { team: 'sdk' })]);
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
+    await expect(amber({ apiKey: 'test' }).snapshot!.delete(BOX_ID))
+      .rejects.toThrow(`Amber snapshot ${BOX_ID} is a live sandbox, not a snapshot`);
+    await expect(amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID)).rejects.toThrow('is a live sandbox');
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when the snapshot is already gone', async () => {
+    vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID)]);
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
+    await expect(amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID)).resolves.toBeUndefined();
+    expect(destroy).not.toHaveBeenCalled();
   });
 
   it('restores a snapshot with a standard size under a provider-level network', async () => {
