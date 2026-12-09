@@ -118,6 +118,7 @@ interface ResolvedConfig {
   timeoutMs: number;
   ttlSeconds: number | null;
   network: 'default' | 'public';
+  size?: 'mu' | 's' | 'm' | 'l';
   passPubkeys: string;
 }
 
@@ -309,6 +310,9 @@ function resolveAmberConfigWithDoor(
   if (ttlSeconds !== null && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 604_800)) {
     throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
   }
+  if (config.size !== undefined && !['mu', 's', 'm', 'l'].includes(config.size)) {
+    throw safeError('Amber size must be mu, s, m, or l');
+  }
 
   return {
     apiKey,
@@ -316,6 +320,7 @@ function resolveAmberConfigWithDoor(
     timeoutMs,
     ttlSeconds,
     network: config.network ?? 'default',
+    size: config.size,
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
   };
 }
@@ -1253,7 +1258,7 @@ export class AmberClient {
     options: AmberCreateOptions = {},
     defaultEnvs?: Record<string, string>,
   ): Promise<AmberSandbox> {
-    const size = options.size ?? 'mu';
+    const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };

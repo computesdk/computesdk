@@ -297,10 +297,16 @@ describe('Amber session refresh', () => {
   it('removes a site allocation when host creation fails', async () => {
     const signed = signedPlacement(443);
     const calls: string[] = [];
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
-      siteRequest: async (method, target) => {
+    const client = new AmberClient({
+      apiKey: 'test',
+      siteUrl: 'https://explicit.example',
+      size: 'l',
+      passPubkeys: signed.keys,
+    }, {
+      siteRequest: async (method, target, body) => {
         calls.push(`${method} ${target}`);
         if (method === 'POST' && target === '/api/v1/sandboxes') {
+          expect(body?.size).toBe('l');
           return {
             placement_token: signed.token,
             create_pass: 'create-pass',
