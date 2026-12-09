@@ -526,32 +526,31 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         writeFile: async (sandbox: BoxLiteSandbox, path: string, content: string): Promise<void> => {
           const data = Buffer.from(content, 'utf8');
           const suffix = `.tmp-${Math.random().toString(36).slice(2, 10)}`;
-          // Resolve symlinks up front so the temp file sits beside the target
-          // on the same filesystem and `mv -f` atomically replaces the target
-          // without replacing the link itself.
-          const initResult = await mustSucceed(
-            sandbox,
+          // Resolve symlinks inside each shell command so writeFile never
+          // depends on captured stdout (empty on async-fallback deployments)
+          // and always stages the temp file beside the target on the same fs.
+          const resolveDest =
             `dest=${shellPath(path)}; ` +
-              `if [ -L "$dest" ]; then dest=$(readlink -f "$dest") || exit 1; fi; ` +
-              `if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
-              `: > "$dest"${suffix} && printf '%s' "$dest"`,
+            `if [ -L "$dest" ]; then dest=$(readlink -f "$dest") || exit 1; fi; ` +
+            `tmp="$dest"${suffix}; `;
+          await mustSucceed(
+            sandbox,
+            `${resolveDest}if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; : > "$tmp"`,
             `create ${path}`,
           );
-          const resolvedDest = initResult.stdout || path;
-          const escapedTmp = shellPath(`${resolvedDest}${suffix}`);
-          const escapedDest = shellPath(resolvedDest);
           try {
             for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
               const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
-              await mustSucceed(sandbox, `printf %s ${escapeShellArg(chunk)} | base64 -d >> ${escapedTmp}`, `write ${path}`);
+              await mustSucceed(sandbox, `${resolveDest}printf %s ${escapeShellArg(chunk)} | base64 -d >> "$tmp"`, `write ${path}`);
             }
             const commitCmd =
-              `if [ -d ${escapedDest} ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
-              `if [ -e ${escapedDest} ]; then mode=$(stat -c %a ${escapedDest} 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" ${escapedTmp}; fi; ` +
-              `mv -f ${escapedTmp} ${escapedDest}`;
+              `${resolveDest}` +
+              `if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
+              `if [ -e "$dest" ]; then mode=$(stat -c %a "$dest" 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" "$tmp"; fi; ` +
+              `mv -f "$tmp" "$dest"`;
             await mustSucceed(sandbox, commitCmd, `write ${path}`);
           } catch (err) {
-            await runShellCommand(sandbox, `rm -f ${escapedTmp}`).catch(() => {});
+            await runShellCommand(sandbox, `${resolveDest}rm -f "$tmp"`).catch(() => {});
             throw err;
           }
         },

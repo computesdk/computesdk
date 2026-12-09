@@ -143,7 +143,11 @@ describe('boxlite filesystem.writeFile', () => {
     fs.chmodSync(realFile, 0o755);
     fs.symlinkSync(realFile, linkFile);
 
-    const { execs } = mockBoxLiteApi((exec) => runLocalSh(exec));
+    const { execs } = mockBoxLiteApi((exec) => {
+      // Simulate async-fallback deployments where exec stdout is not captured.
+      const res = runLocalSh(exec);
+      return { exit_code: res.exit_code, stdout: '', stderr: res.stderr };
+    });
     const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
     const sandbox = await provider.sandbox.create();
 
@@ -152,8 +156,7 @@ describe('boxlite filesystem.writeFile', () => {
     expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(realFile, 'utf8')).toBe('after');
     expect(fs.statSync(realFile).mode & 0o777).toBe(0o755);
-    // Temp file was staged next to the resolved target and renamed with mv -f
-    expect(execs[execs.length - 1].args[1]).toContain(`mv -f "${realFile}.tmp-`);
+    expect(execs[execs.length - 1].args[1]).toContain('mv -f "$tmp" "$dest"');
     expect(fs.readdirSync(targetDir)).toEqual(['target.sh']);
     expect(fs.readdirSync(dir).sort()).toEqual(['link.sh', 'targets']);
   });
