@@ -6,21 +6,39 @@
  * Uses the official tensorlake npm SDK (0.5.7).
  */
 
-import { Sandbox, SandboxClient, SandboxStatus, OutputMode } from "tensorlake";
+import {
+  FilesystemClient,
+  FilesystemNotFoundError,
+  OutputMode,
+  Sandbox,
+  SandboxClient,
+  SandboxStatus,
+} from "tensorlake";
 import type {
   CreateAndConnectOptions,
+  FileSystemMount,
   SandboxClientOptions,
   SandboxInfo,
 } from "tensorlake";
-import { InstanceSizeError, defineProvider, instanceSizeMemoryFloorMiB } from "@computesdk/provider";
+import {
+  InstanceSizeError,
+  defineProvider,
+  instanceSizeMemoryFloorMiB,
+  isUnifiedVolumeMounts,
+  resolveVolumeRef,
+  withVolumeSettle,
+} from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
 import type {
   CodeResult,
   CommandResult,
   SandboxInfo as ComputeSandboxInfo,
   CreateInstanceOptions,
+  CreateVolumeOptions,
   FileEntry,
+  ListVolumesOptions,
   RunCommandOptions,
+  Volume,
 } from "@computesdk/provider";
 
 export interface TensorlakeConfig {
@@ -194,6 +212,27 @@ function resolveAuth(config: TensorlakeConfig): {
   return { apiKey, apiUrl };
 }
 
+function filesystemClient(config: TensorlakeConfig): FilesystemClient {
+  const { apiKey, apiUrl } = resolveAuth(config);
+  return new FilesystemClient({ apiKey, apiUrl });
+}
+
+function isFilesystemNotFound(error: unknown): boolean {
+  return (
+    error instanceof FilesystemNotFoundError ||
+    (error instanceof Error && error.name === "FilesystemNotFoundError")
+  );
+}
+
+function resolveFileSystemId(volume: string | Volume): string {
+  const ref = resolveVolumeRef(volume);
+  const id = ref.name ?? ref.id;
+  if (!id) {
+    throw new Error("Tensorlake volume reference requires a name or id");
+  }
+  return id;
+}
+
 export const tensorlake = defineProvider<
   TensorlakeSandboxContext,
   TensorlakeConfig
@@ -251,6 +290,23 @@ export const tensorlake = defineProvider<
             ? `computesdk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
             : undefined);
 
+        const unifiedVolumes = isUnifiedVolumeMounts(options?.volumes)
+          ? options.volumes
+          : undefined;
+        const nativeFileSystems = (
+          options as { fileSystems?: FileSystemMount[] } | undefined
+        )?.fileSystems;
+        const fileSystems: FileSystemMount[] | undefined = unifiedVolumes
+          ? [
+              ...(nativeFileSystems ?? []),
+              ...unifiedVolumes.map((m) => ({
+                fileSystemId: resolveFileSystemId(m.volume),
+                mountPath: m.mountPath,
+                ...(m.readOnly ? { readOnly: true } : {}),
+              })),
+            ]
+          : nativeFileSystems;
+
         const params: CreateAndConnectOptions & Partial<SandboxClientOptions> = {
           ...(image && { image }),
           ...(timeoutSecs && { timeoutSecs }),
@@ -259,6 +315,7 @@ export const tensorlake = defineProvider<
           ...(diskMb && { diskMb }),
           ...(name && { name }),
           ...(options?.snapshotId && { snapshotId: options.snapshotId }),
+          ...(fileSystems && fileSystems.length > 0 && { fileSystems }),
           proxyUrl: config.proxyUrl,
           apiKey,
           apiUrl,
@@ -610,8 +667,95 @@ export const tensorlake = defineProvider<
       },
       pauseCapabilities: { memory: true, createOptions: { ephemeral: false } },
 
+      attachVolume: async (
+        ctx: TensorlakeSandboxContext,
+        volume: string | Volume,
+        mountPath: string,
+      ): Promise<void> => {
+        await ctx.sandbox.attachFileSystem(resolveFileSystemId(volume), mountPath);
+      },
+
+      detachVolume: async (
+        ctx: TensorlakeSandboxContext,
+        volume: string | Volume,
+        mountPath?: string,
+      ): Promise<void> => {
+        if (mountPath) {
+          await ctx.sandbox.detachFileSystem(mountPath);
+          return;
+        }
+        const target = resolveFileSystemId(volume);
+        const mounted = await ctx.sandbox.listFileSystems();
+        const matches = mounted.filter((m) => m.fileSystemId === target);
+        if (matches.length > 1) {
+          throw new Error(
+            "Multiple matching Tensorlake mounts; provide mountPath to detach one.",
+          );
+        }
+        if (matches[0]) {
+          await ctx.sandbox.detachFileSystem(matches[0].mountPath);
+        }
+      },
+
       getInstance: (ctx: TensorlakeSandboxContext): TensorlakeSandboxContext =>
         ctx,
+    },
+
+    volume: {
+      create: async (
+        config: TensorlakeConfig,
+        options: CreateVolumeOptions,
+      ): Promise<Volume> => {
+        const client = filesystemClient(config);
+        const region =
+          typeof options.region === "string" ? options.region : undefined;
+        const fs = await client.create(
+          options.name,
+          region ? { region } : undefined,
+        );
+        return { id: fs.name, name: fs.name, native: fs };
+      },
+
+      get: async (
+        config: TensorlakeConfig,
+        idOrName: string,
+      ): Promise<Volume | null> => {
+        const client = filesystemClient(config);
+        try {
+          const fs = await client.get(idOrName);
+          return { id: fs.name, name: fs.name, native: fs };
+        } catch (error) {
+          if (isFilesystemNotFound(error)) return null;
+          throw error;
+        }
+      },
+
+      list: async (
+        config: TensorlakeConfig,
+        options?: ListVolumesOptions,
+      ): Promise<Volume[]> => {
+        const client = filesystemClient(config);
+        const all = await client.list();
+        const sliced =
+          options?.limit !== undefined ? all.slice(0, options.limit) : all;
+        return sliced.map((fs) => ({
+          id: fs.name,
+          name: fs.name,
+          native: fs,
+        }));
+      },
+
+      delete: async (
+        config: TensorlakeConfig,
+        idOrName: string,
+      ): Promise<void> => {
+        const client = filesystemClient(config);
+        try {
+          await withVolumeSettle(() => client.delete(idOrName));
+        } catch (error) {
+          if (!isFilesystemNotFound(error)) throw error;
+        }
+      },
     },
 
     snapshot: {

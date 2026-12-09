@@ -10,6 +10,12 @@ const lifecycleCalls: string[] = [];
 const deletedSnapshots: string[] = [];
 const snapshots: string[] = [];
 let rejectDeletes = 0;
+const fsClients: Record<string, unknown>[] = [];
+const filesystems = new Map<string, { name: string; region?: string }>();
+const fsDeleted: string[] = [];
+let rejectFsDeletes = 0;
+const attachedMounts: Array<{ fileSystemId: string; mountPath: string }> = [];
+const detachedPaths: string[] = [];
 
 class FakeSandbox {
   sandboxId = "sb-test";
@@ -69,30 +75,86 @@ class FakeSandbox {
   }
 
   async terminate() {}
+
+  async attachFileSystem(fileSystemId: string, mountPath: string) {
+    attachedMounts.push({ fileSystemId, mountPath });
+    return {};
+  }
+
+  async detachFileSystem(mountPath: string) {
+    detachedPaths.push(mountPath);
+    const idx = attachedMounts.findIndex((m) => m.mountPath === mountPath);
+    if (idx !== -1) attachedMounts.splice(idx, 1);
+    return {};
+  }
+
+  async listFileSystems() {
+    return [...attachedMounts];
+  }
 }
 
-vi.mock("tensorlake", () => ({
-  Sandbox: class {
-    static create = async (params: Record<string, unknown>) => {
-      createParams.push(params);
-      return new FakeSandbox();
-    };
-    static connect = async () => new FakeSandbox();
-    static list = async () => [];
-    static listSnapshots = async () => snapshots.map((snapshotId) => ({ snapshotId }));
-    static deleteSnapshot = async (id: string) => {
-      if (rejectDeletes > 0) {
-        rejectDeletes--;
-        throw new Error("snapshot is still in progress");
+vi.mock("tensorlake", () => {
+  class FakeFilesystemNotFoundError extends Error {
+    constructor(name: string) {
+      super(`Filesystem not found: ${name}`);
+      this.name = "FilesystemNotFoundError";
+    }
+  }
+  return {
+    FilesystemNotFoundError: FakeFilesystemNotFoundError,
+    FilesystemClient: class {
+      constructor(options?: Record<string, unknown>) {
+        fsClients.push(options ?? {});
       }
-      deletedSnapshots.push(id);
-      snapshots.splice(snapshots.indexOf(id), 1);
-    };
-  },
-  SandboxStatus: { RUNNING: "RUNNING" },
-  OutputMode: { DISCARD: "discard" },
-  ProcessStatus: {},
-}));
+      async create(name: string, options?: { region?: string }) {
+        const record = { name, ...(options?.region ? { region: options.region } : {}) };
+        filesystems.set(name, record);
+        return record;
+      }
+      async get(name: string) {
+        const record = filesystems.get(name);
+        if (!record) throw new FakeFilesystemNotFoundError(name);
+        return record;
+      }
+      async list() {
+        return [...filesystems.values()].map((f) => ({
+          name: f.name,
+          fullName: `proj/${f.name}`,
+          status: "ready",
+          kind: "filesystem",
+        }));
+      }
+      async delete(name: string) {
+        if (rejectFsDeletes > 0) {
+          rejectFsDeletes--;
+          throw new Error("volume is currently attached");
+        }
+        if (!filesystems.delete(name)) throw new FakeFilesystemNotFoundError(name);
+        fsDeleted.push(name);
+      }
+    },
+    Sandbox: class {
+      static create = async (params: Record<string, unknown>) => {
+        createParams.push(params);
+        return new FakeSandbox();
+      };
+      static connect = async () => new FakeSandbox();
+      static list = async () => [];
+      static listSnapshots = async () => snapshots.map((snapshotId) => ({ snapshotId }));
+      static deleteSnapshot = async (id: string) => {
+        if (rejectDeletes > 0) {
+          rejectDeletes--;
+          throw new Error("snapshot is still in progress");
+        }
+        deletedSnapshots.push(id);
+        snapshots.splice(snapshots.indexOf(id), 1);
+      };
+    },
+    SandboxStatus: { RUNNING: "RUNNING" },
+    OutputMode: { DISCARD: "discard" },
+    ProcessStatus: {},
+  };
+});
 
 import { tensorlake } from "../index";
 
@@ -219,4 +281,88 @@ describe("tensorlake pause/resume", () => {
     expect(deletedSnapshots).toEqual(["suspend-sb-test-a"]);
     expect(snapshots).toEqual([]);
   }, 10000);
+});
+
+describe("tensorlake volumes (TLFS)", () => {
+  beforeEach(() => {
+    createParams.length = 0;
+    fsClients.length = 0;
+    filesystems.clear();
+    fsDeleted.length = 0;
+    rejectFsDeletes = 0;
+    attachedMounts.length = 0;
+    detachedPaths.length = 0;
+  });
+
+  it("manages TLFS volumes through create, get, list, and delete", async () => {
+    const provider = tensorlake({ apiKey: "test-key", apiUrl: "https://api.example.test" });
+
+    const v1 = await provider.volume!.create({ name: "bench-vol-1" });
+    const v2 = await provider.volume!.create({ name: "bench-vol-2", region: "us-east-1" });
+    expect(v1).toMatchObject({ id: "bench-vol-1", name: "bench-vol-1" });
+    expect(v2).toMatchObject({ id: "bench-vol-2", name: "bench-vol-2" });
+    expect(fsClients[0]).toEqual({ apiKey: "test-key", apiUrl: "https://api.example.test" });
+
+    expect(await provider.volume!.get("bench-vol-1")).toMatchObject({
+      id: "bench-vol-1",
+      name: "bench-vol-1",
+    });
+    expect(await provider.volume!.get("missing")).toBeNull();
+
+    const all = await provider.volume!.list();
+    expect(all.map((v) => v.name)).toEqual(["bench-vol-1", "bench-vol-2"]);
+    const limited = await provider.volume!.list({ limit: 1 });
+    expect(limited.map((v) => v.name)).toEqual(["bench-vol-1"]);
+
+    await provider.volume!.delete("bench-vol-1");
+    expect(fsDeleted).toEqual(["bench-vol-1"]);
+    // Deleting a missing volume is a no-op.
+    await expect(provider.volume!.delete("missing")).resolves.toBeUndefined();
+  });
+
+  it("retries volume deletion while the control plane finishes detaching", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    await provider.volume!.create({ name: "settling-vol" });
+    rejectFsDeletes = 1;
+    await provider.volume!.delete("settling-vol");
+    expect(fsDeleted).toEqual(["settling-vol"]);
+  }, 10000);
+
+  it("maps unified CreateInstanceOptions.volumes to Tensorlake fileSystems", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    const vol = await provider.volume!.create({ name: "data-vol" });
+
+    await provider.sandbox.create({
+      volumes: [
+        { volume: vol, mountPath: "/mnt/data" },
+        { volume: "shared-ro", mountPath: "/mnt/ro", readOnly: true },
+      ],
+    });
+
+    expect(createParams[0].fileSystems).toEqual([
+      { fileSystemId: "data-vol", mountPath: "/mnt/data" },
+      { fileSystemId: "shared-ro", mountPath: "/mnt/ro", readOnly: true },
+    ]);
+  });
+
+  it("attaches and detaches volumes at runtime", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    const vol = await provider.volume!.create({ name: "rt-vol" });
+    const sandbox = await provider.sandbox.create();
+
+    await sandbox.attachVolume!(vol, "/mnt/rt");
+    expect(attachedMounts).toEqual([{ fileSystemId: "rt-vol", mountPath: "/mnt/rt" }]);
+
+    // Detach without mountPath resolves via listFileSystems().
+    await sandbox.detachVolume!(vol);
+    expect(detachedPaths).toEqual(["/mnt/rt"]);
+    expect(attachedMounts).toEqual([]);
+
+    // Explicit mountPath detaches directly; ambiguous mounts throw.
+    await sandbox.attachVolume!(vol, "/mnt/a");
+    await sandbox.attachVolume!(vol, "/mnt/b");
+    await expect(sandbox.detachVolume!(vol)).rejects.toThrow(/Multiple matching/);
+    await sandbox.detachVolume!(vol, "/mnt/b");
+    expect(detachedPaths).toEqual(["/mnt/rt", "/mnt/b"]);
+  });
 });
