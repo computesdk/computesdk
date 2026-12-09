@@ -705,7 +705,12 @@ export const tensorlake = defineProvider<
         // a missing name is accepted by the API and then terminates the sandbox.
         await filesystemClient(ctx.config).get(fileSystemId);
         await ctx.sandbox.attachFileSystem(fileSystemId, mountPath);
-        await waitForMountState(ctx, mountPath, true);
+        try {
+          await waitForMountState(ctx, mountPath, true);
+        } catch (error) {
+          await ctx.sandbox.detachFileSystem(mountPath).catch(() => {});
+          throw error;
+        }
       },
 
       detachVolume: async (
@@ -768,7 +773,9 @@ export const tensorlake = defineProvider<
         options?: ListVolumesOptions,
       ): Promise<Volume[]> => {
         const client = filesystemClient(config);
-        const all = await client.list();
+        const all = (await client.list()).filter(
+          (fs) => (fs.kind || "filesystem") === "filesystem",
+        );
         const sliced =
           options?.limit !== undefined ? all.slice(0, options.limit) : all;
         return sliced.map((fs) => ({

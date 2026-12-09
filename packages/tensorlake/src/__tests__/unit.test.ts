@@ -129,7 +129,7 @@ vi.mock("tensorlake", () => {
           name: f.name,
           fullName: `proj/${f.name}`,
           status: "ready",
-          kind: "filesystem",
+          kind: f.kind ?? "filesystem",
         }));
       }
       async delete(name: string) {
@@ -319,6 +319,8 @@ describe("tensorlake volumes (TLFS)", () => {
     });
     expect(await provider.volume!.get("missing")).toBeNull();
 
+    // Mixed-kind repos: Git repositories are filtered out before applying limit.
+    filesystems.set("my-git-repo", { name: "my-git-repo", kind: "git" });
     const all = await provider.volume!.list();
     expect(all.map((v) => v.name)).toEqual(["bench-vol-1", "bench-vol-2"]);
     const limited = await provider.volume!.list({ limit: 1 });
@@ -329,7 +331,6 @@ describe("tensorlake volumes (TLFS)", () => {
     // Deleting a missing volume is a no-op.
     await expect(provider.volume!.delete("missing")).resolves.toBeUndefined();
     // Deleting a name belonging to a Git repository must not delete it.
-    filesystems.set("my-git-repo", { name: "my-git-repo", kind: "git" });
     await expect(provider.volume!.delete("my-git-repo")).resolves.toBeUndefined();
     expect(filesystems.has("my-git-repo")).toBe(true);
     expect(fsDeleted).toEqual(["bench-vol-1"]);
@@ -406,6 +407,9 @@ describe("tensorlake volumes (TLFS)", () => {
     await expect(sandbox.attachVolume!(vol, "/mnt/slow/")).rejects.toThrow(
       /mount at \/mnt\/slow did not settle/,
     );
+    // Timed-out attach rolls back with a best-effort detach.
+    expect(detachedPaths).toEqual(["/mnt/slow/"]);
+    expect(attachedMounts).toEqual([]);
     await expect(sandbox.detachVolume!(vol, "/mnt/slow/")).rejects.toThrow(
       /unmount at \/mnt\/slow did not settle/,
     );
