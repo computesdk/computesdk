@@ -60,14 +60,9 @@ function validateResources(resources: Record<string, unknown>): RailwayResources
   return validated;
 }
 
-/**
- * Railway's largest listed per-sandbox size (Pro: 24 vCPU / 24 GB). Older Pro
- * limits (32 vCPU / 32 GB) are legacy; Enterprise maxima are set per agreement
- * and not listed.
- * https://docs.railway.com/sandboxes#sandbox-size
- */
-const MAX_VCPUS = 24;
-const MAX_MEMORY_GB = 24;
+// Railway caps sandbox size per plan (Pro 24 vCPU / 24 GB, Hobby 8 / 8) and sets
+// Enterprise maxima per agreement (https://docs.railway.com/sandboxes#sandbox-size),
+// so every standard size is sent and a workspace below it gets Railway's error.
 
 /** MiB to the decimal GB `resources.memoryGB` takes. */
 function mibToDecimalGB(mib: number): number {
@@ -399,18 +394,12 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
     nativeOptions: region => ({ region }),
   },
   // `resources` takes arbitrary vCPU / decimal-GB values on fresh and checkpoint
-  // creates alike, up to the plan maximum, so each size maps to its exact profile.
+  // creates alike, up to the workspace's plan maximum, so each size maps to its exact profile.
   sizes: (_config, profile, options) => {
     if (options?.resources !== undefined) {
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Railway resources');
     }
     const memoryGB = mibToDecimalGB(profile.memoryMiB);
-    if (profile.vcpus > MAX_VCPUS || memoryGB > MAX_MEMORY_GB) {
-      return {
-        status: 'unsupported',
-        reason: `Railway's largest listed sandbox size is ${MAX_VCPUS} vCPU / ${MAX_MEMORY_GB} GB (Pro), below ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
-    }
     return { status: 'supported', nativeOptions: { resources: { cpu: profile.vcpus, memoryGB } } };
   },
   methods: {

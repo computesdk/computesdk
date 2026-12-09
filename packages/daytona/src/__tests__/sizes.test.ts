@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 //   sized create from one must be refused;
 // - dropped field: the create path drops `resources` or `image`, or flattens
 //   them where the SDK does not read them;
-// - wrong refusal: a class Daytona v2 offers (up to 64 vCPU / 128 GiB) is refused;
+// - wrong refusal: a class Daytona v2 offers (Daytona publishes no per-sandbox maximum) is refused;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources.
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), delete: vi.fn(), snapshotGet: vi.fn(), snapshotDelete: vi.fn(),
@@ -97,7 +97,7 @@ describe('daytona sizeClass', () => {
   });
 
   it.each([['xl', 8, 16], ['2xl', 16, 32], ['3xl', 32, 64]] as const)(
-    'accepts %s within the v2 sandbox limit', async (sizeClass, cpu, memory) => {
+    'accepts %s (limits are per organization)', async (sizeClass, cpu, memory) => {
       const support = provider().sizes.resolve(sizeClass);
       expect(support).toMatchObject({ status: 'supported', nativeOptions: { resources: { cpu, memory } } });
     },

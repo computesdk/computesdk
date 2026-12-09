@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // - silent default boot: resources are sent without an image, so v0 boots the
 //   default snapshot (1 vCPU / 1 GiB) and ignores them; or a snapshot source
 //   wins over the requested size;
-// - wrong refusal: a class above v0's 4 vCPU / 8 GiB limit is accepted;
+// - wrong refusal: a class above a new org's 4 vCPU / 8 GiB starting limit is
+//   refused, or sent with a disk that could fail an org that allows the CPU/RAM;
 // - conflict accepted: sizeClass combined with native cpu/memory/resources;
 // - lifetime dropped: `timeout` never reaches v0's wall-clock `ttlMinutes`.
 const mocks = vi.hoisted(() => ({ create: vi.fn(), v2Create: vi.fn() }));
@@ -43,6 +44,9 @@ describe('daytona-v0 sizeClass', () => {
     ['sm', { cpu: 1, memory: 2, disk: 10 }, { vcpus: 1, memoryMiB: 2 * GiB, diskMiB: 10 * GiB }],
     ['md', { cpu: 2, memory: 4, disk: 20 }, { vcpus: 2, memoryMiB: 4 * GiB, diskMiB: 20 * GiB }],
     ['lg', { cpu: 4, memory: 8, disk: 20 }, { vcpus: 4, memoryMiB: 8 * GiB, diskMiB: 20 * GiB }],
+    ['xl', { cpu: 8, memory: 16 }, { vcpus: 8, memoryMiB: 16 * GiB, diskMiB: 3 * GiB }],
+    ['2xl', { cpu: 16, memory: 32 }, { vcpus: 16, memoryMiB: 32 * GiB, diskMiB: 3 * GiB }],
+    ['3xl', { cpu: 32, memory: 64 }, { vcpus: 32, memoryMiB: 64 * GiB, diskMiB: 3 * GiB }],
   ] as const)('maps %s to exact resources on a v0 image create', async (sizeClass, resources, resolved) => {
     const p = provider();
     const support = p.sizes.resolve(sizeClass);
@@ -68,13 +72,6 @@ describe('daytona-v0 sizeClass', () => {
 
     await daytonaV0({ apiKey: 'test-key', sizeImage: 'ubuntu:24.04' }).instances.create({ sizeClass: 'sm' });
     expect(mocks.create.mock.calls[1][0]).toMatchObject({ image: 'ubuntu:24.04', resources: { cpu: 1, memory: 2, disk: 10 } });
-  });
-
-  it.each(['xl', '2xl', '3xl'] as const)('refuses %s above the v0 sandbox limit without creating', async sizeClass => {
-    const p = provider();
-    expect(p.sizes.resolve(sizeClass)).toMatchObject({ status: 'unsupported', reason: expect.stringMatching(/4 vCPU.*8 GiB/) });
-    await expect(p.instances.create({ sizeClass })).rejects.toMatchObject({ code: 'unsupported' });
-    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it.each([{ templateId: 'snap-a' }, { snapshotId: 'snap-a' }, { snapshot: 'snap-a' }])(

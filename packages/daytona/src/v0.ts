@@ -26,14 +26,18 @@ export interface DaytonaV0Config {
   sizeImage?: string;
 }
 
-/** Daytona v0's documented per-sandbox maximum (https://www.daytona.io/docs/en/sandboxes). */
-const DAYTONA_V0_MAX_VCPUS = 4;
-const DAYTONA_V0_MAX_MEMORY_GIB = 8;
+// Daytona's 4 vCPU / 8 GB / 10 GB per sandbox (https://www.daytona.io/docs/en/sandboxes)
+// is a new organization's starting limit, not a maximum, so every standard size
+// is sent and an org held below it gets Daytona's error.
 
 /** daytona.io/docs/en/sandboxes: a sandbox created without `resources.disk` gets 3 GiB. */
 const DAYTONA_DEFAULT_DISK_GIB = 3;
 
-/** Disk (GiB) the ComputeSDK platform requests for each Daytona size; v0 rejects more than 20 GB per sandbox. */
+/**
+ * Disk (GiB) the ComputeSDK platform requests for each Daytona v0 size (20 GB is
+ * the most v0 has accepted). xl and larger send no disk and get Daytona's default,
+ * so a disk request never fails a create the org's CPU/RAM limits allow.
+ */
 const DAYTONA_V0_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
   xs: 5,
   sm: 10,
@@ -136,12 +140,6 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       };
     }
     const memoryGiB = profile.memoryMiB / 1024;
-    if (profile.vcpus > DAYTONA_V0_MAX_VCPUS || memoryGiB > DAYTONA_V0_MAX_MEMORY_GIB) {
-      return {
-        status: 'unsupported',
-        reason: `Daytona v0 sandboxes are limited to ${DAYTONA_V0_MAX_VCPUS} vCPU / ${DAYTONA_V0_MAX_MEMORY_GIB} GiB RAM.`,
-      };
-    }
     const disk = DAYTONA_V0_SIZE_DISK_GIB[profile.sizeClass];
     // v0 applies `resources` only to image-based creates; without an image it
     // boots the default snapshot at 1 vCPU / 1 GiB.

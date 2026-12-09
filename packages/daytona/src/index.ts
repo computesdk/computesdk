@@ -29,13 +29,9 @@ export interface DaytonaConfig {
   sizeImage?: string;
 }
 
-/**
- * Daytona v2's per-sandbox plan maximum (https://www.daytona.com/docs/limits).
- * Each org also has its own per-sandbox limits (dashboard → Limits): an org held
- * at 32 GiB RAM gets "memory_max_mib cap 32768" on a 3xl create.
- */
-const DAYTONA_MAX_VCPUS = 64;
-const DAYTONA_MAX_MEMORY_GIB = 128;
+// Daytona publishes no per-sandbox CPU/RAM maximum: each organization has its
+// own (dashboard → Limits), so every standard size is sent and an org held below
+// it gets Daytona's error, e.g. "memory_max_mib cap 32768" for 3xl at 32 GiB.
 
 /** daytona.io/docs/en/sandboxes: a sandbox created without `resources.disk` gets 3 GiB. */
 const DAYTONA_DEFAULT_DISK_GIB = 3;
@@ -138,12 +134,6 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       };
     }
     const memoryGiB = profile.memoryMiB / 1024;
-    if (profile.vcpus > DAYTONA_MAX_VCPUS || memoryGiB > DAYTONA_MAX_MEMORY_GIB) {
-      return {
-        status: 'unsupported',
-        reason: `Daytona sandboxes are limited to ${DAYTONA_MAX_VCPUS} vCPU / ${DAYTONA_MAX_MEMORY_GIB} GiB RAM.`,
-      };
-    }
     const disk = DAYTONA_SIZE_DISK_GIB[profile.sizeClass];
     return {
       status: 'supported',
