@@ -1,5 +1,11 @@
 # @computesdk/sail
 
+## 1.0.39
+
+### Patch Changes
+
+- fc35ecd: Disable automatic sleep for newly created and checkpoint-restored Sail sandboxes so idle gaps do not introduce implicit wake-up latency. Explicit pause/resume and configured maximum lifetimes remain available.
+
 ## 1.0.38
 
 ### Patch Changes
