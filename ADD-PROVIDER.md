@@ -370,7 +370,7 @@ Create a `README.md` for your package that includes:
 - Supported runtimes and features
 - Any limitations or caveats
 
-See [packages/e2b/README.md](e2b/README.md) for a good example.
+See [packages/e2b/README.md](packages/e2b/README.md) for a good example.
 
 ## 7. Add a Docs Page
 
@@ -671,11 +671,11 @@ and routing IDs don't change (e.g. `@computesdk/agentcore` keeps `agentcore`).
 
 | Provider | Path |
 |---|---|
-| Blaxel | [packages/blaxel](blaxel/) |
-| E2B |  [packages/e2b](e2b/) |
-| Modal | [packages/modal](modal/) |
-| Vercel | [packages/vercel](vercel/) |
+| Blaxel | [packages/blaxel](packages/blaxel/) |
+| E2B | [packages/e2b](packages/e2b/) |
+| Modal | [packages/modal](packages/modal/) |
+| Vercel | [packages/vercel](packages/vercel/) |
 
 ## Questions?
 
-Open an issue at https://github.com/computesdk/computesdk/issues or check the [@computesdk/provider README](provider/README.md) for the full API reference.
+Open an issue at https://github.com/computesdk/computesdk/issues or check the [@computesdk/provider README](packages/provider/README.md) for the full API reference.
