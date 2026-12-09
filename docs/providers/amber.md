@@ -59,7 +59,7 @@ try {
 - **Files:** reads and writes use native `amber-frames` copy streams and verify both byte count and SHA-256. Writes create missing parent directories.
 - **Background work:** `background: true` uses Amber's native detached command support.
 - **Leases:** sandboxes default to one hour, may be made persistent with `ttlSeconds: null`, and support `extendLifetime(ms)`.
-- **Fork:** use `sandbox.getInstance<AmberSandbox>().fork()` for a live copy-on-write child. A sandbox ID passed as `snapshotId` also forks it, but the provider does not advertise an independent snapshot resource.
+- **Fork:** use `sandbox.getInstance<AmberSandbox>().fork()` for a live copy-on-write child. A sandbox ID passed as `snapshotId` also forks it, but the provider does not advertise an independent snapshot resource. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides.
 - **URLs:** preview URLs are not exposed through the Level 0 adapter.
 
 See the [package README](https://github.com/computesdk/computesdk/tree/main/packages/amber) for configuration precedence and the complete behavior notes.

@@ -93,4 +93,4 @@ try {
 }
 ```
 
-`instances.create({ snapshotId: existingAmberSandboxId })` also maps to an Amber fork. The adapter does not claim ComputeSDK snapshot-manager support because Amber's primitive returns a live sandbox and has no independent snapshot resource to list.
+`instances.create({ snapshotId: existingAmberSandboxId })` also maps to an Amber fork. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides. The adapter does not claim ComputeSDK snapshot-manager support because Amber's primitive returns a live sandbox and has no independent snapshot resource to list.

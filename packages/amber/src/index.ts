@@ -51,6 +51,9 @@ function createLabels(options?: CreateInstanceOptions): Record<string, string> |
 }
 
 function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions): AmberCreateOptions {
+  if (options?.snapshotId !== undefined && (options.network !== undefined || options.egress !== undefined)) {
+    throw new Error('Amber forked sandboxes inherit their parent network mode, so snapshotId cannot be combined with network or egress overrides.');
+  }
   const rawEgress = options?.egress;
   if (rawEgress === 'none') {
     throw new Error(

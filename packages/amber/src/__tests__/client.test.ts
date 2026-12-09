@@ -8,6 +8,7 @@ import {
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -31,6 +32,7 @@ ZXADQQAsKXpINjS7egadA0uqzrKSY0AtkwV5f9nKD0zKUZW18dLln/m2AjEIPL7f
 sBGVdt8iFP3TSb5ssQgoq5k9D4UC
 -----END CERTIFICATE-----`;
 const BOX_ID = 'box_aaaaaaaaaaaaaaaa';
+const CHILD_ID = 'box_bbbbbbbbbbbbbbbb';
 const certificate = new X509Certificate(CERT);
 const CERT_PIN = createHash('sha256')
   .update(certificate.publicKey.export({ format: 'der', type: 'spki' }))
@@ -101,6 +103,17 @@ function signedPlacement(port: number): { token: string; keys: string } {
 }
 
 describe('Amber local configuration and redaction', () => {
+  it('does not touch door settings when explicit config supplies the key and site', () => {
+    const resolved = amberTestHooks.resolveAmberConfigWithDoor({
+      apiKey: 'explicit-key',
+      siteUrl: 'https://explicit.example',
+    }, () => {
+      throw new Error('door settings must not be read');
+    });
+    expect(resolved.apiKey).toBe('explicit-key');
+    expect(resolved.siteUrl).toBe('https://explicit.example');
+  });
+
   it('fails closed on writable or symlinked door configuration', () => {
     const root = fs.mkdtempSync(join(tmpdir(), 'computesdk-amber-door-'));
     const amberDir = join(root, '.amber');
@@ -168,7 +181,13 @@ describe('Amber local configuration and redaction', () => {
     }
     expect(thrown?.message).toContain('[redacted]');
     expect(thrown?.message).not.toMatch(/bearer-secret|pass-secret|ac0\.app|192\.0\.2\.10|2001:db8|amber_|a{64}/);
-    expect((thrown as Error & { code?: string }).code).toBe('[redacted]');
+    expect((thrown as Error & { code?: string }).code).toBe('internal');
+    expect(amberTestHooks.normalizeErrorCode('moved')).toBe('moved');
+    expect(amberTestHooks.normalizeErrorCode('../../secret')).toBe('internal');
+    expect(amberTestHooks.normalizeErrorCode('A'.repeat(65))).toBe('internal');
+    expect(amberTestHooks.normalizeErrorCode(key)).toBe('internal');
+    expect(amberTestHooks.normalizeErrorCode(pin)).toBe('internal');
+    expect(amberTestHooks.normalizeErrorCode('us1.sandbox.ac0.app')).toBe('internal');
   });
 });
 
@@ -246,7 +265,8 @@ describe('Amber session refresh', () => {
     });
     const signed = signedPlacement(port);
     let siteGets = 0;
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+    const apiKey = `amber_${'k'.repeat(24)}`;
+    const client = new AmberClient({ apiKey, siteUrl: 'https://explicit.example', passPubkeys: signed.keys }, {
       siteRequest: async () => {
         siteGets += 1;
         return { placement_token: signed.token, session_pass: `session-${siteGets}`, sandbox: { id: BOX_ID } };
@@ -256,6 +276,14 @@ describe('Amber session refresh', () => {
     expect(sandbox?.id).toBe(BOX_ID);
     expect(boxRequests).toBe(2);
     expect(siteGets).toBe(2);
+    const clientText = inspect(client, { depth: 10, showHidden: true });
+    const sandboxText = inspect(sandbox, { depth: 10, showHidden: true });
+    for (const text of [clientText, sandboxText]) {
+      expect(text).not.toContain(apiKey);
+      expect(text).not.toContain('session-2');
+      expect(text).not.toContain('door.test');
+      expect(text).not.toContain('127.0.0.1');
+    }
   });
 
   it('removes a site allocation when host creation fails', async () => {
@@ -284,6 +312,38 @@ describe('Amber session refresh', () => {
     expect(calls).toEqual([
       'POST /api/v1/sandboxes',
       `DELETE /api/v1/sandboxes/${BOX_ID}`,
+    ]);
+  });
+
+  it('sweeps a fork allocation after an ambiguous site failure', async () => {
+    const calls: string[] = [];
+    let requestLabel = '';
+    const client = new AmberClient({ apiKey: 'test', siteUrl: 'https://explicit.example' }, {
+      siteRequest: async (method, target, body) => {
+        calls.push(`${method} ${target}`);
+        if (method === 'POST' && target === `/api/v1/sandboxes/${BOX_ID}/fork`) {
+          const labels = body?.labels as Record<string, string>;
+          requestLabel = labels.computesdk_req;
+          expect(requestLabel).toMatch(/^[0-9a-f]{24}$/);
+          expect(requestLabel).not.toBe('caller-value');
+          expect(labels.team).toBe('sdk');
+          throw amberTestHooks.safeError('gateway timeout', 504, 'gateway_timeout');
+        }
+        if (method === 'GET' && target === `/api/v1/sandboxes?label=computesdk_req=${requestLabel}`) {
+          return { sandboxes: [{ id: CHILD_ID, labels: { computesdk_req: requestLabel } }] };
+        }
+        if (method === 'DELETE' && target === `/api/v1/sandboxes/${CHILD_ID}`) return {};
+        throw new Error(`Unexpected site request: ${method} ${target}`);
+      },
+    });
+
+    await expect(client.fork(BOX_ID, {
+      labels: { team: 'sdk', computesdk_req: 'caller-value' },
+    })).rejects.toThrow(/gateway timeout/);
+    expect(calls).toEqual([
+      `POST /api/v1/sandboxes/${BOX_ID}/fork`,
+      `GET /api/v1/sandboxes?label=computesdk_req=${requestLabel}`,
+      `DELETE /api/v1/sandboxes/${CHILD_ID}`,
     ]);
   });
 
@@ -362,5 +422,20 @@ describe('Amber provider mapping', () => {
     expect(() => amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { egress: 'none' }))
       .toThrow(/cannot promise zero-network isolation/);
     expect(amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { egress: 'public' }).network).toBe('public');
+  });
+
+  it('rejects explicit network overrides when snapshotId requests a fork', () => {
+    expect(() => amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test' },
+      { snapshotId: BOX_ID, network: 'public' },
+    )).toThrow(/inherit their parent network mode/);
+    expect(() => amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test' },
+      { snapshotId: BOX_ID, egress: 'public' },
+    )).toThrow(/inherit their parent network mode/);
+    expect(() => amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', network: 'public' },
+      { snapshotId: BOX_ID },
+    )).not.toThrow();
   });
 });

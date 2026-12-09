@@ -32,6 +32,8 @@ const MAX_DOOR_FILE_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_TTL_SECONDS = 3_600;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
+const REQUEST_LABEL_KEY = 'computesdk_req';
+const SAFE_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
 
 export interface AmberConfig {
   /** API key. Falls back to AMBER_API_KEY, then ~/.amber/key. */
@@ -161,11 +163,19 @@ export function sanitizeErrorText(text: string): string {
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[redacted]');
 }
 
+function normalizeErrorCode(value: unknown): string {
+  return typeof value === 'string'
+    && SAFE_ERROR_CODE.test(value)
+    && sanitizeErrorText(value) === value
+    ? value
+    : 'internal';
+}
+
 function safeError(message: string, status?: number, code?: string): Error & { status?: number; code?: string } {
   const error = new Error(sanitizeErrorText(message)) as Error & { status?: number; code?: string };
   error.name = 'AmberError';
   error.status = status;
-  error.code = code === undefined ? undefined : sanitizeErrorText(code);
+  error.code = code === undefined ? undefined : normalizeErrorCode(code);
   return error;
 }
 
@@ -256,8 +266,10 @@ function validateApiKey(raw: string, source: string): string {
   return value;
 }
 
-export function resolveAmberConfig(config: AmberConfig): ResolvedConfig {
-  const door = doorSettings();
+function resolveAmberConfigWithDoor(
+  config: AmberConfig,
+  loadDoorSettings: () => Record<string, string>,
+): ResolvedConfig {
   let apiKey: string;
   if (config.apiKey !== undefined) {
     apiKey = validateApiKey(config.apiKey, 'apiKey');
@@ -272,7 +284,11 @@ export function resolveAmberConfig(config: AmberConfig): ResolvedConfig {
     }
   }
 
-  const siteUrl = config.siteUrl ?? config.baseUrl ?? process.env.AMBER_SITE_URL ?? door.AMBER_SITE_URL ?? DEFAULT_SITE_URL;
+  const siteUrl = config.siteUrl
+    ?? config.baseUrl
+    ?? process.env.AMBER_SITE_URL
+    ?? loadDoorSettings().AMBER_SITE_URL
+    ?? DEFAULT_SITE_URL;
   let parsed: URL;
   try {
     parsed = new URL(siteUrl);
@@ -299,6 +315,10 @@ export function resolveAmberConfig(config: AmberConfig): ResolvedConfig {
     network: config.network ?? 'default',
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
   };
+}
+
+export function resolveAmberConfig(config: AmberConfig): ResolvedConfig {
+  return resolveAmberConfigWithDoor(config, doorSettings);
 }
 
 type Cbor = number | string | Buffer | Cbor[] | Map<Cbor, Cbor> | { tag: number; value: Cbor } | boolean | null;
@@ -842,15 +862,15 @@ function jsonObject(body: Buffer, source: string): Record<string, unknown> {
   }
 }
 
-function responseCode(reply: HttpReply): string | undefined {
+function responseCode(reply: HttpReply): string {
   try {
     const parsed = jsonObject(reply.body, 'Amber Door');
     const error = parsed.error;
-    return error && typeof error === 'object' && typeof (error as Record<string, unknown>).code === 'string'
-      ? (error as Record<string, unknown>).code as string
-      : undefined;
+    return normalizeErrorCode(error && typeof error === 'object'
+      ? (error as Record<string, unknown>).code
+      : undefined);
   } catch {
-    return undefined;
+    return 'internal';
   }
 }
 
@@ -859,7 +879,7 @@ function isMoved(reply: HttpReply): boolean {
 }
 
 function doorReplyError(reply: HttpReply): Error & { status?: number; code?: string } {
-  const code = responseCode(reply) ?? 'door_error';
+  const code = responseCode(reply);
   return safeError(`Amber Door request failed (${reply.status}, ${code})`, reply.status, code);
 }
 
@@ -874,9 +894,7 @@ function encodeFrame(kind: number, payload = Buffer.alloc(0)): Buffer {
 function endFrameError(end: Record<string, unknown>): Error | undefined {
   const raw = end.error;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const code = typeof (raw as Record<string, unknown>).code === 'string'
-    ? (raw as Record<string, unknown>).code as string
-    : 'box_error';
+  const code = normalizeErrorCode((raw as Record<string, unknown>).code);
   return safeError(`Amber sandbox operation failed (${code})`, 502, code);
 }
 
@@ -993,13 +1011,13 @@ function sizeTemplate(size: string): string {
 }
 
 export class AmberClient {
-  private readonly config: ResolvedConfig;
-  private readonly dependencies: AmberClientDependencies;
-  private readonly sessions = new Map<string, SessionSeed>();
+  readonly #config: ResolvedConfig;
+  readonly #dependencies: AmberClientDependencies;
+  readonly #sessions = new Map<string, SessionSeed>();
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
-    this.config = resolveAmberConfig(config);
-    this.dependencies = dependencies;
+    this.#config = resolveAmberConfig(config);
+    this.#dependencies = dependencies;
   }
 
   private async requestSite(
@@ -1007,8 +1025,8 @@ export class AmberClient {
     target: string,
     body?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    if (this.dependencies.siteRequest) return this.dependencies.siteRequest(method, target, body);
-    const url = new URL(target, `${this.config.siteUrl}/`);
+    if (this.#dependencies.siteRequest) return this.#dependencies.siteRequest(method, target, body);
+    const url = new URL(target, `${this.#config.siteUrl}/`);
     const encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
       const request = https.request(url, {
@@ -1016,12 +1034,12 @@ export class AmberClient {
         headers: {
           Accept: 'application/json',
           'Accept-Encoding': 'identity',
-          Authorization: `Bearer ${this.config.apiKey}`,
+          Authorization: `Bearer ${this.#config.apiKey}`,
           'Content-Length': String(encoded.length),
           ...(encoded.length ? { 'Content-Type': 'application/json' } : {}),
           'User-Agent': 'computesdk-amber',
         },
-        timeout: this.config.timeoutMs,
+        timeout: this.#config.timeoutMs,
       }, (response) => {
         const chunks: Buffer[] = [];
         let length = 0;
@@ -1048,9 +1066,9 @@ export class AmberClient {
           const status = response.statusCode ?? 500;
           if (status < 200 || status >= 300) {
             const nested = parsed.error;
-            const code = nested && typeof nested === 'object' && typeof (nested as Record<string, unknown>).code === 'string'
-              ? (nested as Record<string, unknown>).code as string
-              : 'site_error';
+            const code = normalizeErrorCode(nested && typeof nested === 'object'
+              ? (nested as Record<string, unknown>).code
+              : undefined);
             reject(safeError(`Amber site request failed (${status}, ${code})`, status, code));
             return;
           }
@@ -1074,7 +1092,7 @@ export class AmberClient {
       throw safeError('Amber site returned incomplete session credentials');
     }
     return {
-      placement: verifyPlacementToken(token, id, this.config.passPubkeys),
+      placement: verifyPlacementToken(token, id, this.#config.passPubkeys),
       pass,
       used: false,
     };
@@ -1083,16 +1101,16 @@ export class AmberClient {
   private cacheCreateSession(value: Record<string, unknown>, id: string): PlacementAnswer {
     const token = value.placement_token;
     if (typeof token !== 'string') throw safeError('Amber site returned no signed placement');
-    const placement = verifyPlacementToken(token, id, this.config.passPubkeys);
+    const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
     const pass = value.session_pass;
-    if (typeof pass === 'string' && pass) this.sessions.set(id, { placement, pass, used: false });
+    if (typeof pass === 'string' && pass) this.#sessions.set(id, { placement, pass, used: false });
     return placement;
   }
 
   private async door(placement: PlacementAnswer): Promise<tls.TLSSocket> {
-    const connect = this.dependencies.connectDoor ?? connectPinnedDoor;
+    const connect = this.#dependencies.connectDoor ?? connectPinnedDoor;
     try {
-      return await connect(placement, this.config.timeoutMs);
+      return await connect(placement, this.#config.timeoutMs);
     } catch (error) {
       if ((error as Error).name === 'AmberError') throw error;
       throw safeError('Amber Door could not be reached, so no request was sent');
@@ -1117,21 +1135,21 @@ export class AmberClient {
         body: raw,
         authorization: `AmberPass ${pass}`,
         idempotencyKey,
-      }), this.config.timeoutMs);
+      }), this.#config.timeoutMs);
     } finally {
       socket.destroy();
     }
   }
 
   private async sessionSeed(id: string): Promise<{ seed: SessionSeed; fromCache: boolean }> {
-    const cached = this.sessions.get(id);
+    const cached = this.#sessions.get(id);
     if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000)) {
       cached.used = true;
       return { seed: cached, fromCache: true };
     }
     const fresh = this.seedFromSite(await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`), id);
     fresh.used = true;
-    this.sessions.set(id, fresh);
+    this.#sessions.set(id, fresh);
     return { seed: fresh, fromCache: false };
   }
 
@@ -1144,7 +1162,7 @@ export class AmberClient {
         target: '/v1/sessions',
         host: seed.placement.sname,
         authorization: `AmberPass ${seed.pass}`,
-      }), this.config.timeoutMs);
+      }), this.#config.timeoutMs);
       if (reply.status !== 201) {
         if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
@@ -1168,7 +1186,7 @@ export class AmberClient {
         return await operation(bound.socket, bound.placement, bound.fromCache);
       } catch (error) {
         if (attempt === 0 && error instanceof RefreshSessionError) {
-          this.sessions.delete(id);
+          this.#sessions.delete(id);
           continue;
         }
         throw error;
@@ -1181,7 +1199,7 @@ export class AmberClient {
 
   private async sessionHttp(id: string, method: string, target: string): Promise<HttpReply> {
     return this.withSession(id, async (socket, placement, fromCache) => {
-      const reply = await rawExchange(socket, buildRawRequest({ method, target, host: placement.sname }), this.config.timeoutMs);
+      const reply = await rawExchange(socket, buildRawRequest({ method, target, host: placement.sname }), this.#config.timeoutMs);
       if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
       return reply;
     });
@@ -1201,30 +1219,30 @@ export class AmberClient {
         host: placement.sname,
         body: Buffer.from(JSON.stringify(body)),
         upgrade: true,
-      }), this.config.timeoutMs);
+      }), this.#config.timeoutMs);
       if (reply.status !== 101) {
         if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
-      return runFrameStream(socket, reply.earlyBytes, input, options.timeoutMs ?? this.config.timeoutMs, options);
+      return runFrameStream(socket, reply.earlyBytes, input, options.timeoutMs ?? this.#config.timeoutMs, options);
     });
   }
 
-  private async reconcileCreate(label: string): Promise<void> {
+  private async reconcileAllocation(label: string): Promise<void> {
     try {
-      const found = await this.requestSite('GET', `/api/v1/sandboxes?label=computesdk_request=${label}`);
+      const found = await this.requestSite('GET', `/api/v1/sandboxes?label=${REQUEST_LABEL_KEY}=${label}`);
       const sandboxes = Array.isArray(found.sandboxes) ? found.sandboxes : [];
       for (const item of sandboxes) {
         if (!item || typeof item !== 'object') continue;
         const labels = (item as Record<string, unknown>).labels;
-        if (!labels || typeof labels !== 'object' || (labels as Record<string, unknown>).computesdk_request !== label) continue;
+        if (!labels || typeof labels !== 'object' || (labels as Record<string, unknown>)[REQUEST_LABEL_KEY] !== label) continue;
         const id = (item as Record<string, unknown>).id;
         if (typeof id === 'string' && /^box_[a-z2-7]{16}$/.test(id)) {
           await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
         }
       }
     } catch {
-      // The original create error remains the useful failure. The sweep is best effort.
+      // The original allocation error remains the useful failure. The sweep is best effort.
     }
   }
 
@@ -1232,15 +1250,15 @@ export class AmberClient {
     const size = options.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const requestLabel = randomBytes(12).toString('hex');
-    const labels = { ...options.labels, computesdk_request: requestLabel };
+    const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const name = options.name ?? `csdk-${requestLabel.slice(0, 16)}`;
-    const ttlSeconds = options.ttlSeconds === undefined ? this.config.ttlSeconds : options.ttlSeconds;
+    const ttlSeconds = options.ttlSeconds === undefined ? this.#config.ttlSeconds : options.ttlSeconds;
     const siteBody: Record<string, unknown> = { size, name, labels, ttl_seconds: ttlSeconds };
     let placed: Record<string, unknown>;
     try {
       placed = await this.requestSite('POST', '/api/v1/sandboxes', siteBody);
     } catch (error) {
-      await this.reconcileCreate(requestLabel);
+      await this.reconcileAllocation(requestLabel);
       throw error;
     }
     let id: string | undefined;
@@ -1255,7 +1273,7 @@ export class AmberClient {
         name,
         labels,
       };
-      const network = options.network ?? this.config.network;
+      const network = options.network ?? this.#config.network;
       if (network === 'public') hostBody.network = 'public';
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
       const reply = await this.hostPassRequest(placement, createPass, 'POST', '/v1/boxes', hostBody, requestLabel);
@@ -1265,10 +1283,10 @@ export class AmberClient {
       return new AmberSandbox(this, data);
     } catch (error) {
       if (id) {
-        this.sessions.delete(id);
+        this.#sessions.delete(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
-        await this.reconcileCreate(requestLabel);
+        await this.reconcileAllocation(requestLabel);
       }
       throw error;
     }
@@ -1276,12 +1294,20 @@ export class AmberClient {
 
   async fork(parentId: string, options: AmberCreateOptions = {}): Promise<AmberSandbox> {
     boxId(parentId);
+    const requestLabel = randomBytes(12).toString('hex');
+    const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const siteBody: Record<string, unknown> = {};
     if (options.size) siteBody.size = options.size;
     if (options.name) siteBody.name = options.name;
-    if (options.labels) siteBody.labels = options.labels;
+    siteBody.labels = labels;
     if (options.ttlSeconds !== undefined) siteBody.ttl_seconds = options.ttlSeconds;
-    const placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
+    let placed: Record<string, unknown>;
+    try {
+      placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
+    } catch (error) {
+      await this.reconcileAllocation(requestLabel);
+      throw error;
+    }
     let id: string | undefined;
     try {
       const siteBox = boxData(placed.sandbox);
@@ -1299,15 +1325,17 @@ export class AmberClient {
         'POST',
         `/v1/boxes/${encodeURIComponent(parentId)}/fork`,
         hostBody,
-        randomBytes(12).toString('hex'),
+        requestLabel,
       );
       const data = hostData(reply, id);
       data.expires_at ??= siteBox.expires_at;
       return new AmberSandbox(this, data);
     } catch (error) {
       if (id) {
-        this.sessions.delete(id);
+        this.#sessions.delete(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
+      } else {
+        await this.reconcileAllocation(requestLabel);
       }
       throw error;
     }
@@ -1348,13 +1376,13 @@ export class AmberClient {
       if ((error as { status?: number }).status === 404) return;
       throw error;
     } finally {
-      this.sessions.delete(id);
+      this.#sessions.delete(id);
     }
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
     if (typeof token !== 'string' || typeof pass !== 'string' || !pass) return;
     try {
-      const placement = verifyPlacementToken(token, id, this.config.passPubkeys);
+      const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
       await this.hostPassRequest(placement, pass, 'DELETE', `/v1/boxes/${encodeURIComponent(id)}`);
     } catch {
       // Fleet-manager deletion is authoritative. Host cleanup is best effort.
@@ -1378,7 +1406,7 @@ export class AmberClient {
     if (options.background) body.detach = true;
     const started = Date.now();
     const stream = await this.sessionFrames(id, `/v1/boxes/${encodeURIComponent(id)}/exec`, body, undefined, {
-      timeoutMs: options.timeoutMs === undefined ? this.config.timeoutMs : options.timeoutMs + 10_000,
+      timeoutMs: options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs + 10_000,
       onStdout: options.onStdout ? (chunk) => options.onStdout!(chunk.toString('utf8')) : undefined,
       onStderr: options.onStderr ? (chunk) => options.onStderr!(chunk.toString('utf8')) : undefined,
     });
@@ -1478,6 +1506,8 @@ export const amberTestHooks = {
   cborEncode: encodeCbor,
   connectPinnedDoor,
   doorSettings,
+  normalizeErrorCode,
+  resolveAmberConfigWithDoor,
   safeError,
   sanitizeErrorText,
   verifyDoorCertificate,
