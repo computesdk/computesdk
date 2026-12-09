@@ -54,12 +54,13 @@ describe('daytona sizeClass', () => {
   });
 
   it.each([
-    ['xs', { cpu: 1, memory: 1 }, { vcpus: 1, memoryMiB: GiB, diskMiB: 3 * GiB }],
+    ['xs', { cpu: 1, memory: 1, disk: 5 }, { vcpus: 1, memoryMiB: GiB, diskMiB: 5 * GiB }],
     ['sm', { cpu: 1, memory: 2, disk: 10 }, { vcpus: 1, memoryMiB: 2 * GiB, diskMiB: 10 * GiB }],
     ['md', { cpu: 2, memory: 4, disk: 20 }, { vcpus: 2, memoryMiB: 4 * GiB, diskMiB: 20 * GiB }],
     ['lg', { cpu: 4, memory: 8, disk: 40 }, { vcpus: 4, memoryMiB: 8 * GiB, diskMiB: 40 * GiB }],
     ['xl', { cpu: 8, memory: 16, disk: 80 }, { vcpus: 8, memoryMiB: 16 * GiB, diskMiB: 80 * GiB }],
     ['2xl', { cpu: 16, memory: 32, disk: 160 }, { vcpus: 16, memoryMiB: 32 * GiB, diskMiB: 160 * GiB }],
+    ['3xl', { cpu: 32, memory: 64, disk: 320 }, { vcpus: 32, memoryMiB: 64 * GiB, diskMiB: 320 * GiB }],
   ] as const)('maps %s to exact resources on an image create', async (sizeClass, resources, resolved) => {
     const p = provider();
     const support = p.sizes.resolve(sizeClass);

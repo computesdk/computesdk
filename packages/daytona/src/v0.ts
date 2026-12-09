@@ -35,6 +35,7 @@ const DAYTONA_DEFAULT_DISK_GIB = 3;
 
 /** Disk (GiB) the ComputeSDK platform requests for each Daytona size; v0 rejects more than 20 GB per sandbox. */
 const DAYTONA_V0_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
+  xs: 5,
   sm: 10,
   md: 20,
   lg: 20,
