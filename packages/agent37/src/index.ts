@@ -222,7 +222,7 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
         reason: `Agent37 has no ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GB shape; it offers 2/4, 4/8, 4/16 and 4/32 (4 vCPU ceiling).`,
       };
     }
-    const diskGb = SHAPE_DEFAULT_DISK_GB[`${profile.vcpus}/${profile.memoryMiB}`]!;
+    const diskGb = megabytesToGb(options?.diskMb ?? options?.diskMiB) ?? SHAPE_DEFAULT_DISK_GB[`${profile.vcpus}/${profile.memoryMiB}`]!;
     return {
       status: 'supported',
       nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB },
