@@ -38,14 +38,14 @@ const SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: VmTierName;
   '3xl': { tier: 'Large', vcpus: 32, memoryMiB: 65536 },
 };
 
+/** codesandbox.io/pricing: 20 GB of storage per VM on every plan and tier. */
+const CODESANDBOX_DISK_MIB = Math.floor(20e9 / 2 ** 20);
+
 /**
  * CodeSandbox applies `vmTier` above Small only to the core count unless the sandbox
  * forks a template built at that tier (docs sdk/specs), so 2xl and 3xl boot these
  * template aliases, built with `csb build <dir> --vm-tier <Tier> --alias <alias>`.
  */
-/** codesandbox.io/pricing: 20 GB of storage per VM on every plan and tier. */
-const CODESANDBOX_DISK_MIB = Math.floor(20e9 / 2 ** 20);
-
 export const CODESANDBOX_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
   '2xl': 'csdk@csdk-node22-16cpu-32gb',
   '3xl': 'csdk@csdk-node22-32cpu-64gb',
