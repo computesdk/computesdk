@@ -148,6 +148,9 @@ export interface AmberCreateOptions {
   template?: string;
 }
 
+/** A fork boots from its parent's disk and keeps its parent's network mode, so it takes neither. */
+export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template'>;
+
 export interface AmberExecOptions {
   cwd?: string;
   env?: Record<string, string>;
@@ -1036,6 +1039,22 @@ function runFrameStream(
       if (error) reject(error);
       else resolve({ end: end!, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
     };
+    // A caller's output callback that throws ends the stream with its error, never as an uncaught exception.
+    const deliver = (callback: ((chunk: Buffer) => void) | undefined, payload: Buffer): boolean => {
+      if (!callback) return true;
+      try {
+        callback(payload);
+        return true;
+      } catch (thrown) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          socket.destroy();
+          reject(thrown);
+        }
+        return false;
+      }
+    };
     const drain = () => {
       while (buffer.length >= 5) {
         const kind = buffer[0];
@@ -1050,12 +1069,12 @@ function runFrameStream(
         if (kind === 4) {
           if (payload.length) {
             if (!callbacks.discardStdout) stdout.push(payload);
-            callbacks.onStdout?.(payload);
+            if (!deliver(callbacks.onStdout, payload)) return;
           }
         } else if (kind === 5) {
           if (payload.length) {
             stderr.push(payload);
-            callbacks.onStderr?.(payload);
+            if (!deliver(callbacks.onStderr, payload)) return;
           }
         } else if (kind === 6) {
           let end: Record<string, unknown>;
@@ -1302,6 +1321,17 @@ export class AmberClient {
     }
   }
 
+  /** Closes every idle socket to one box's Door, so a destroyed box holds none of the Door's per-address slots. */
+  private dropIdleDoors(placement: PlacementAnswer): void {
+    const key = doorKey(placement);
+    const idle = this.#idleDoors.get(key);
+    this.#idleDoors.delete(key);
+    for (const entry of idle ?? []) {
+      entry.detach();
+      entry.socket.destroy();
+    }
+  }
+
   private takeIdleDoor(placement: PlacementAnswer): tls.TLSSocket | undefined {
     const key = doorKey(placement);
     const idle = this.#idleDoors.get(key);
@@ -1322,11 +1352,14 @@ export class AmberClient {
    * A socket to the box's Door: a proven one from the idle pool, or a fresh dial. A fresh dial holds one of the
    * Door's unproven slots until `release`, which the caller calls once the first authenticated reply is in.
    */
-  private async openDoor(placement: PlacementAnswer): Promise<{ socket: tls.TLSSocket; pooled: boolean; release: () => void }> {
-    const pooled = this.takeIdleDoor(placement);
+  private async openDoor(
+    placement: PlacementAnswer,
+    allowPooled: boolean,
+  ): Promise<{ socket: tls.TLSSocket; pooled: boolean; release: () => void }> {
+    const pooled = allowPooled ? this.takeIdleDoor(placement) : undefined;
     if (pooled) return { socket: pooled, pooled: true, release: () => undefined };
     const release = await doorSlots(placement).acquire();
-    const freed = this.takeIdleDoor(placement);
+    const freed = allowPooled ? this.takeIdleDoor(placement) : undefined;
     if (freed) {
       release();
       return { socket: freed, pooled: true, release: () => undefined };
@@ -1340,17 +1373,20 @@ export class AmberClient {
   }
 
   /**
-   * One request on a Door socket. A pooled socket that ended before any byte of a reply is redialled once: the Door
-   * never read that request. A socket whose 2xx reply leaves it open goes back to the pool.
+   * One request on a Door socket. A pooled socket that ended before any byte of a reply is redialled once. The Door
+   * may still have read that request, so `retriedFromPool` tells the caller that a single-use pass may be spent.
+   * `allowPooled` false always dials fresh.
    */
   private async doorRequest(
     placement: PlacementAnswer,
     request: Buffer,
-  ): Promise<{ reply: HttpReply; socket: tls.TLSSocket }> {
+    allowPooled = true,
+  ): Promise<{ reply: HttpReply; socket: tls.TLSSocket; retriedFromPool: boolean }> {
     for (let attempt = 0; ; attempt += 1) {
-      const door = await this.openDoor(placement);
+      const door = await this.openDoor(placement, allowPooled);
       try {
-        return { reply: await rawExchange(door.socket, request, this.#config.timeoutMs), socket: door.socket };
+        const reply = await rawExchange(door.socket, request, this.#config.timeoutMs);
+        return { reply, socket: door.socket, retriedFromPool: attempt > 0 };
       } catch (error) {
         door.socket.destroy();
         if (door.pooled && attempt === 0 && (error as { code?: string }).code === 'no_reply') continue;
@@ -1368,8 +1404,10 @@ export class AmberClient {
     target: string,
     body?: Record<string, unknown>,
     idempotencyKey?: string,
+    keepIdle = true,
   ): Promise<HttpReply> {
     const raw = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    // Create, fork and delete passes are single-use, so they go on a fresh socket and are never replayed.
     const { reply, socket } = await this.doorRequest(placement, buildRawRequest({
       method,
       target,
@@ -1377,11 +1415,14 @@ export class AmberClient {
       body: raw,
       authorization: `AmberPass ${pass}`,
       idempotencyKey,
-    }));
+    }), false);
     const closes = reply.headers.connection?.some((value) => value.toLowerCase().includes('close')) ?? false;
     // The socket that made the box is proven against its Door, so the first command can use it with no handshake.
-    if (reply.status >= 200 && reply.status < 300 && !closes && !reply.earlyBytes.length) this.keepDoor(placement, socket);
-    else socket.destroy();
+    if (keepIdle && reply.status >= 200 && reply.status < 300 && !closes && !reply.earlyBytes.length) {
+      this.keepDoor(placement, socket);
+    } else {
+      socket.destroy();
+    }
     return reply;
   }
 
@@ -1399,7 +1440,7 @@ export class AmberClient {
 
   private async boundSession(id: string): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer; fromCache: boolean }> {
     const { seed, fromCache } = await this.sessionSeed(id);
-    const { reply, socket } = await this.doorRequest(seed.placement, buildRawRequest({
+    const { reply, socket, retriedFromPool } = await this.doorRequest(seed.placement, buildRawRequest({
       method: 'POST',
       target: '/v1/sessions',
       host: seed.placement.sname,
@@ -1407,7 +1448,8 @@ export class AmberClient {
     }));
     try {
       if (reply.status !== 201) {
-        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+        // A session pass is single-use: a pooled socket that dropped may have spent it before the replay.
+        if (isMoved(reply) || ((fromCache || retriedFromPool) && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
       return { socket, placement: seed.placement, fromCache };
@@ -1546,10 +1588,13 @@ export class AmberClient {
 
   async fork(
     parentId: string,
-    options: AmberCreateOptions = {},
+    options: AmberForkOptions = {},
     defaultEnvs?: Record<string, string>,
   ): Promise<AmberSandbox> {
     boxId(parentId);
+    if ((options as { network?: unknown }).network !== undefined) {
+      throw safeError('Amber forks keep their parent\'s network mode, so fork() does not take a network option');
+    }
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const siteBody: Record<string, unknown> = {};
@@ -1625,6 +1670,7 @@ export class AmberClient {
 
   async destroy(id: string): Promise<void> {
     boxId(id);
+    const known = this.#sessions.get(id)?.placement;
     let deleted: Record<string, unknown>;
     try {
       deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
@@ -1633,15 +1679,19 @@ export class AmberClient {
       throw error;
     } finally {
       this.#sessions.delete(id);
+      if (known) this.dropIdleDoors(known);
     }
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
     if (typeof token !== 'string' || typeof pass !== 'string' || !pass) return;
+    let placement: PlacementAnswer | undefined;
     try {
-      const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
-      await this.hostPassRequest(placement, pass, 'DELETE', `/v1/boxes/${encodeURIComponent(id)}`);
+      placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
+      await this.hostPassRequest(placement, pass, 'DELETE', `/v1/boxes/${encodeURIComponent(id)}`, undefined, undefined, false);
     } catch {
       // Fleet-manager deletion is authoritative. Host cleanup is best effort.
+    } finally {
+      if (placement) this.dropIdleDoors(placement);
     }
   }
 
@@ -1769,10 +1819,13 @@ export class AmberClient {
       if (end) {
         const endFailure = endFrameError(end);
         if (endFailure) {
-          // A file that changed since the first stream is copied again from byte 0. Any other failure is final.
-          if (!offset || !isPrefixMismatch(end)) throw endFailure;
+          // A file that changed since the first stream is copied again from byte 0. A host that is restarting or
+          // cannot reach the sandbox says so in an End frame, and the copy resumes. Any other failure is final.
+          const code = (endFailure as { code?: string }).code;
           failure = endFailure;
-          step = 'restart';
+          if (offset && isPrefixMismatch(end)) step = 'restart';
+          else if (code !== undefined && COPY_OUT_RETRY_CODES.has(code)) step = 'retry';
+          else throw endFailure;
         } else if (offset && end.offset !== offset) {
           // A sandbox that did not say it resumed at `offset` sent the file from its start: never join the two.
           failure = safeError('Amber copy-out could not resume from where its stream broke');
@@ -1844,7 +1897,7 @@ export class AmberSandbox {
     return this.#client.copyOut(this.id, path);
   }
 
-  fork(options?: AmberCreateOptions): Promise<AmberSandbox> {
+  fork(options?: AmberForkOptions): Promise<AmberSandbox> {
     return this.#client.fork(this.id, options, this.#defaultEnvs);
   }
 

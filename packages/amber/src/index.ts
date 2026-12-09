@@ -20,6 +20,7 @@ import {
   type AmberBoxData,
   type AmberConfig,
   type AmberCreateOptions,
+  type AmberForkOptions,
 } from './client.js';
 
 export {
@@ -35,6 +36,7 @@ export {
   type AmberConfig,
   type AmberCreateOptions,
   type AmberExecOptions,
+  type AmberForkOptions,
   type AmberExecResult,
   type PlacementAnswer,
 } from './client.js';
@@ -51,15 +53,22 @@ const SHAPES = {
 const SNAPSHOT_LABEL = 'computesdk.snapshot';
 const SNAPSHOT_SOURCE_LABEL = 'computesdk.source_id';
 const SNAPSHOT_NAME_LABEL = 'computesdk.snapshot_name';
+/** The site's label rules: keys and values of these characters, at most 16 labels on one sandbox. */
+const LABEL_KEY = /^[A-Za-z0-9._-]{1,64}$/;
 const LABEL_VALUE = /^[A-Za-z0-9._-]{0,64}$/;
+const MAX_LABELS = 16;
+/** fork() adds one label of its own to find a fork whose reply was lost. */
+const FORK_REQUEST_LABELS = 1;
+/** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
+const DEFAULT_LEASE_SECONDS = 3_600;
 /** Directories that every Amber sandbox has, so a write into them needs no mkdir first. */
 const BASE_DIRS = ['/', '/tmp'];
 /** Commands run as `agent` in this directory, so relative paths resolve here for every filesystem call. */
 const HOME_DIR = '/home/agent';
 
 /**
- * A fork clones the source's disk while the source pauses for under 5 ms, and boots the copy: files survive a
- * restore, running processes do not, and neither do the RAM-backed mounts.
+ * A fork clones the source's disk while the source pauses briefly, and boots the copy: files survive a restore,
+ * running processes do not, and neither do the RAM-backed mounts.
  */
 const SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
   scope: 'rootfs',
@@ -149,7 +158,10 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (typeof rawEgress === 'string' && rawNetwork !== undefined && rawNetwork !== rawEgress) {
     throw new Error(`Amber egress ${JSON.stringify(rawEgress)} conflicts with network ${JSON.stringify(rawNetwork)}.`);
   }
-  const timeoutTtl = options?.timeout === undefined ? config.ttlSeconds : Math.max(1, Math.ceil(options.timeout / 1_000));
+  // A fork with no ttl_seconds inherits its parent's lease, and a snapshot has none: so a restore names the default.
+  const timeoutTtl = options?.timeout === undefined
+    ? (config.ttlSeconds === undefined ? DEFAULT_LEASE_SECONDS : config.ttlSeconds)
+    : Math.max(1, Math.ceil(options.timeout / 1_000));
   return {
     size: options?.snapshotId !== undefined
       ? options.size as AmberCreateOptions['size'] | undefined
@@ -162,6 +174,12 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     readyTimeoutMs: options?.readyTimeoutMs,
     template: options?.templateId,
   };
+}
+
+/** A restore keeps the network of the snapshot it forks, so the provider-level network is not sent. */
+function forkOptionsOf(mapped: AmberCreateOptions): AmberForkOptions {
+  const { size, name, labels, ttlSeconds, readyTimeoutMs } = mapped;
+  return { size, name, labels, ttlSeconds, readyTimeoutMs };
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -180,7 +198,7 @@ async function createAmberInstance(
   let sandbox: AmberSandbox;
   try {
     sandbox = options?.snapshotId !== undefined
-      ? await client.fork(options.snapshotId, mapped, options.envs)
+      ? await client.fork(options.snapshotId, forkOptionsOf(mapped), options.envs)
       : await client.create(mapped, options?.envs);
   } catch (error) {
     if (signal?.aborted) throw abortReason(signal);
@@ -277,6 +295,17 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
         });
       },
 
+      // Amber's frame stream hands output over while the command writes it, so callbacks need no daemon and no port.
+      streamCommand: async (sandbox, command, options: RunCommandOptions): Promise<CommandResult> => {
+        return sandbox.exec(command, {
+          cwd: options.cwd,
+          env: options.env,
+          timeoutMs: options.timeout,
+          onStdout: options.onStdout,
+          onStderr: options.onStderr,
+        });
+      },
+
       getInfo: async (sandbox): Promise<InstanceInfo> => {
         const data = await sandbox.refresh();
         return {
@@ -284,7 +313,8 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
           provider: 'amber',
           status: statusOf(data.state),
           createdAt: data.created_at ? new Date(data.created_at) : new Date(),
-          timeout: DEFAULT_COMMAND_TIMEOUT_MS,
+          // A command with no timeout has no wall-clock deadline.
+          timeout: 0,
           metadata: {
             state: data.state,
             size: data.size,
@@ -378,12 +408,14 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
 
       create: async (config, instanceId, options?: CreateSnapshotOptions): Promise<Snapshot> => {
         const name = options?.name;
-        const labels: Record<string, string> = {
-          ...stringLabels(options?.metadata),
-          [SNAPSHOT_LABEL]: 'true',
-          [SNAPSHOT_SOURCE_LABEL]: instanceId,
-        };
-        if (name !== undefined && name !== '' && LABEL_VALUE.test(name)) labels[SNAPSHOT_NAME_LABEL] = name;
+        const own: Record<string, string> = { [SNAPSHOT_LABEL]: 'true', [SNAPSHOT_SOURCE_LABEL]: instanceId };
+        if (name !== undefined && name !== '' && LABEL_VALUE.test(name)) own[SNAPSHOT_NAME_LABEL] = name;
+        // Metadata the site would refuse is left out, so it never makes the snapshot fail with a 400.
+        const room = MAX_LABELS - Object.keys(own).length - FORK_REQUEST_LABELS;
+        const extra = Object.entries(stringLabels(options?.metadata))
+          .filter(([key, value]) => LABEL_KEY.test(key) && LABEL_VALUE.test(value) && !(key in own))
+          .slice(0, room);
+        const labels: Record<string, string> = { ...Object.fromEntries(extra), ...own };
         // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.
         const snapshot = await clientFor(config).fork(instanceId, { labels, ttlSeconds: null });
         return snapshotOf(snapshot.data, name);
@@ -414,8 +446,6 @@ function stringLabels(metadata?: Record<string, unknown>): Record<string, string
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
   return Object.fromEntries(Object.entries(metadata).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
 }
-
-const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
 export const amberProviderTestHooks = {
   shellArg,

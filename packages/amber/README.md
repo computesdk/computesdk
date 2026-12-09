@@ -84,7 +84,7 @@ The default Level 0 network is non-public but still permits the Amber model gate
 
 ## Snapshots
 
-`compute.snapshot.create(sandboxId)` forks the sandbox's disk into a persistent sandbox that is labelled as a snapshot. The source pauses for under 5 ms and keeps running. The snapshot sleeps while nobody uses it.
+`compute.snapshot.create(sandboxId)` forks the sandbox's disk into a persistent sandbox that is labelled as a snapshot. The source pauses briefly while its disk is cloned, and then keeps running. The snapshot sleeps while nobody uses it.
 
 ```typescript
 const snapshot = await compute.snapshot.create(sandbox.sandboxId, { name: 'after-install' });
@@ -99,13 +99,15 @@ try {
 
 - Each restore is a new fork of the snapshot, so one snapshot restores into many sandboxes. A snapshot outlives its source.
 - A restore keeps the files on disk. It does not keep running processes, and it does not keep `/tmp`, `/run`, or `/dev/shm`, which are in memory. `snapshot.capabilities` says the same.
-- A snapshot has no lease. Delete it with `compute.snapshot.delete(id)` when you no longer need it.
+- A snapshot has no lease. Delete it with `compute.snapshot.delete(id)` when you no longer need it. `snapshot.delete` refuses an ID that belongs to a sandbox that is not a snapshot.
+- A restore gets the one-hour default lease, or the `timeout` or `ttlSeconds` you give. It does not take the snapshot's lack of a lease.
+- `metadata` becomes labels on the snapshot. Entries that are not text, or that Amber's label rules refuse, are left out. Amber allows 16 labels on a sandbox, and the adapter uses up to 4 of them.
 - `compute.snapshot.list({ instanceId })` lists the snapshots of one source.
 - If Amber moves a long-unused snapshot to cold storage, a restore fails with `not_ready` until the snapshot is woken.
 
 ## Native fork
 
-Amber's copy-on-write fork is also available through the native handle, as a running child:
+Amber's copy-on-write fork is also available through the native handle, as a running child. A native fork with no `ttlSeconds` keeps its parent's lease. It always keeps its parent's network mode, so `fork()` refuses a `network` option:
 
 ```typescript
 import type { AmberSandbox } from '@computesdk/amber';
