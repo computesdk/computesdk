@@ -93,13 +93,15 @@ const sandbox = await compute.instances.create({ sizeClass: 'md' })
 
 | `sizeClass` | `resources` (cpu / memory / disk) |
 | --- | --- |
-| `xs` | 1 vCPU / 1 GiB / Daytona default disk (3 GiB) |
+| `xs` | 1 vCPU / 1 GiB / 5 GiB |
 | `sm` | 1 vCPU / 2 GiB / 10 GiB |
 | `md` | 2 vCPU / 4 GiB / 20 GiB |
 | `lg` | 4 vCPU / 8 GiB / 40 GiB |
 | `xl` | 8 vCPU / 16 GiB / 80 GiB |
 | `2xl` | 16 vCPU / 32 GiB / 160 GiB |
-| `3xl` | 32 vCPU / 64 GiB / Daytona default disk (3 GiB) |
+| `3xl` | 32 vCPU / 64 GiB / 320 GiB |
+
+`3xl` needs an organization whose per-sandbox limits (Daytona dashboard → Limits) allow 64 GiB RAM; an org held at 32 GiB gets `memory_max_mib cap 32768` on create.
 
 Without an `image`, a sized create boots `node:22`; set `sizeImage`
 in the provider config to change it. `sizeClass` cannot be combined with
