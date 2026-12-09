@@ -4,8 +4,8 @@
  * Ways the mapping could fail, each covered below:
  * - Wrong shape: a class boots a different vcpu/memoryMib than its profile, or a
  *   disk other than the platform preset (8192 / 12288 MB; lg at the 20000 MB cap).
- * - Wrong refusal: xl/2xl/3xl are refused although Cloudflare's per-instance
- *   maximum is an account limit, or sent with more than the 20 GB disk maximum.
+ * - Over the limit: xl/2xl/3xl (past 4 vCPU / 12 GiB per instance) resolve as
+ *   supported, or reach the Worker instead of failing before any request.
  * - Silent default boot: the Worker gets no vcpu/memoryMib/diskMb (it then
  *   starts `standard-1`), in remote, direct or snapshot-restore mode.
  * - Dropped field: one of the three is missing; the Worker rejects a partial set.
@@ -25,9 +25,6 @@ const supported = [
   ['sm', 1, 2048, 8192, 7812],
   ['md', 2, 4096, 12288, 11718],
   ['lg', 4, 8192, 20000, 19073],
-  ['xl', 8, 16384, 20000, 19073],
-  ['2xl', 16, 32768, 20000, 19073],
-  ['3xl', 32, 65536, 20000, 19073],
 ] as const;
 
 function bridgeFetch() {
@@ -64,11 +61,13 @@ describe('Cloudflare standard sizes (mock)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('lists every size as supported without any request', () => {
+  it('lists xs-lg as supported and refuses xl+ without any request', () => {
     const { fetchMock } = bridgeFetch();
     const list = bridge().sizes.list();
-    expect(list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass))
-      .toEqual(['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl']);
+    expect(list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass)).toEqual(['xs', 'sm', 'md', 'lg']);
+    for (const r of list.filter((r) => r.status !== 'supported')) {
+      expect(r).toMatchObject({ status: 'unsupported', reason: expect.stringContaining('4 vCPU / 12 GiB') });
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -94,6 +93,14 @@ describe('Cloudflare standard sizes (mock)', () => {
     const { creates } = bridgeFetch();
     await bridge().instances.create({ sizeClass: 'md', snapshotId: 'snap-1' });
     expect(creates()[0].body).toEqual({ vcpu: 2, memoryMib: 4096, diskMb: 12288, snapshotId: 'snap-1' });
+  });
+
+  it.each(['xl', '2xl', '3xl'] as const)('rejects %s before any request', async (sizeClass) => {
+    const { fetchMock } = bridgeFetch();
+    await expect(bridge().instances.create({ sizeClass })).rejects.toMatchObject({
+      name: 'InstanceSizeError', code: 'unsupported', fallback: false,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([{ vcpu: 2 }, { memoryMib: 4096 }, { diskMb: 12288 }])('rejects sizeClass with native %j', async (native) => {

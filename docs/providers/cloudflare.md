@@ -201,11 +201,8 @@ Set `vcpu`, `memoryMib`, and `diskMb` together. Without them, the sandbox uses t
 | `sm` | 1 | 2048 | 8192 |
 | `md` | 2 | 4096 | 12288 |
 | `lg` | 4 | 8192 | 20000 |
-| `xl` | 8 | 16384 | 20000 |
-| `2xl` | 16 | 32768 | 20000 |
-| `3xl` | 32 | 65536 | 20000 |
 
-Maximum resources per instance are [subject to your account limits](https://developers.cloudflare.com/containers/platform/limits/#custom-instance-types), so `xl` and larger need an account allowed that size; otherwise Cloudflare rejects the create. Disk stays at the documented 20 GB maximum. `sizeClass` works with `image` and `snapshotId` restores. It is `unsupported` with `sandboxId`, because a running container keeps the instance type it started with, and it cannot be combined with `vcpu`, `memoryMib`, or `diskMb`. `sizing.resolved.diskMiB` reports the disk in MiB (Cloudflare's MB are 1,000,000 bytes).
+`xl`, `2xl`, and `3xl` are `unsupported`: Cloudflare Containers allow at most 4 vCPU, 12 GiB memory, and 20 GB disk per instance. `sizeClass` works with `image` and `snapshotId` restores. It is `unsupported` with `sandboxId`, because a running container keeps the instance type it started with, and it cannot be combined with `vcpu`, `memoryMib`, or `diskMb`. `sizing.resolved.diskMiB` reports the disk in MiB (Cloudflare's MB are 1,000,000 bytes).
 
 ```typescript
 const sandbox = await compute.instances.create({ sizeClass: 'md' });
