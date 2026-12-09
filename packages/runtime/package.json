@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/runtime",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "description": "Runtime sandbox adapter for ComputeSDK. Run agent code in Firecracker microVMs.",
   "author": "Runtime <support@withruntime.com>",
   "license": "MIT",

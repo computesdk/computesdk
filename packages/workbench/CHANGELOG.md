@@ -1,5 +1,17 @@
 # @computesdk/workbench
 
+## 33.0.67
+
+### Patch Changes
+
+- Updated dependencies [6329d59]
+- Updated dependencies [c0cfb8f]
+  - @computesdk/boat@1.0.20
+  - @computesdk/daytona@1.7.75
+  - @computesdk/tenki@0.1.41
+  - @computesdk/upstash@0.3.49
+  - @computesdk/codesandbox@1.5.87
+
 ## 33.0.66
 
 ### Patch Changes
