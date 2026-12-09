@@ -421,7 +421,8 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
           .slice(0, room);
         const labels: Record<string, string> = { ...Object.fromEntries(extra), ...own };
         // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.
-        const snapshot = await clientFor(config).fork(instanceId, { labels, ttlSeconds: null });
+        // Snapshots sleep untouched until restored, so never prewarm Door sessions on them.
+        const snapshot = await clientFor(config).fork(instanceId, { labels, ttlSeconds: null, prewarm: false });
         return snapshotOf(snapshot.data, name);
       },
 

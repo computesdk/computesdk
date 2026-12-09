@@ -176,7 +176,10 @@ export interface AmberCreateOptions {
 }
 
 /** A fork boots from its parent's disk and keeps its parent's network mode, so it takes neither. */
-export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template'>;
+export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template'> & {
+  /** Whether to pre-bind background Door sessions on the forked sandbox. Defaults to `ttlSeconds !== null`. */
+  prewarm?: boolean;
+};
 
 export interface AmberExecOptions {
   cwd?: string;
@@ -242,6 +245,8 @@ interface ParkedSession {
 
 interface PrewarmJob {
   epoch: number;
+  controller: AbortController;
+  started: boolean;
   claimed: boolean;
   promise: Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null>;
 }
@@ -751,7 +756,14 @@ export function verifyDoorCertificate(
   }
 }
 
-export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<tls.TLSSocket> {
+export function connectPinnedDoor(
+  placement: PlacementAnswer,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<tls.TLSSocket> {
+  if (signal?.aborted) {
+    return Promise.reject(safeError('Amber Door connection aborted, so no request was sent'));
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
     const socket = tls.connect({
@@ -765,19 +777,32 @@ export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAUL
     });
     // Disable Nagle so small HTTP requests and frames flush immediately without delayed-ACK stalls.
     socket.setNoDelay(true);
+    const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.removeListener('error', fail);
+      socket.destroy();
+      reject(safeError('Amber Door connection aborted, so no request was sent'));
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      cleanupAbort();
       socket.destroy();
       reject(safeError('Amber Door TLS handshake timed out, so no request was sent'));
     }, timeoutMs);
+    timer.unref?.();
     const fail = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanupAbort();
       socket.destroy();
       reject(safeError('Amber Door could not be reached, so no request was sent'));
     };
+    signal?.addEventListener('abort', onAbort, { once: true });
     socket.once('error', fail);
     socket.once('secureConnect', () => {
       if (settled) return;
@@ -789,6 +814,7 @@ export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAUL
       } catch (error) {
         settled = true;
         clearTimeout(timer);
+        cleanupAbort();
         socket.removeListener('error', fail);
         socket.destroy();
         reject(error);
@@ -796,6 +822,7 @@ export function connectPinnedDoor(placement: PlacementAnswer, timeoutMs = DEFAUL
       }
       settled = true;
       clearTimeout(timer);
+      cleanupAbort();
       socket.removeListener('error', fail);
       // A peer that vanished without a FIN is found by TCP keepalive, not by a read that never ends.
       socket.setKeepAlive(true, DOOR_KEEPALIVE_MS);
@@ -891,20 +918,36 @@ function decodeChunked(data: Buffer): { body: Buffer; consumed: number } | undef
   }
 }
 
-function rawExchange(socket: tls.TLSSocket, request: Buffer, timeoutMs: number): Promise<HttpReply> {
+function rawExchange(
+  socket: tls.TLSSocket,
+  request: Buffer,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<HttpReply> {
+  if (signal?.aborted) {
+    socket.destroy();
+    return Promise.reject(safeError('Amber Door request aborted'));
+  }
   return new Promise((resolve, reject) => {
     let buffer = Buffer.alloc(0);
     let headEnd = -1;
     let parsed: ReturnType<typeof parseResponseHead> | undefined;
     let settled = false;
+    const onAbort = () => {
+      socket.destroy();
+      finish(safeError('Amber Door request aborted'));
+    };
     const timer = setTimeout(() => finish(safeError('Amber Door request timed out')), timeoutMs);
+    timer.unref?.();
 
     const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       socket.removeListener('data', onData);
       socket.removeListener('error', onError);
       socket.removeListener('close', onClose);
     };
+    signal?.addEventListener('abort', onAbort, { once: true });
     const finish = (error?: Error, reply?: HttpReply) => {
       if (settled) return;
       settled = true;
@@ -1359,6 +1402,7 @@ export class AmberClient {
   readonly #idleDoors = new Map<string, IdleDoor[]>();
   readonly #readySessions = new Map<string, ParkedSession[]>();
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
+  readonly #prewarmControllers = new Map<string, Set<AbortController>>();
   readonly #boxEpochs = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
   #closed = false;
@@ -1371,6 +1415,10 @@ export class AmberClient {
   /** Closes all idle Door sockets and prewarmed sessions owned by this client. */
   close(): void {
     this.#closed = true;
+    for (const controllers of this.#prewarmControllers.values()) {
+      for (const controller of controllers) controller.abort();
+    }
+    this.#prewarmControllers.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
     }
@@ -1387,11 +1435,27 @@ export class AmberClient {
     method: string,
     target: string,
     body?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
+    if (signal?.aborted) throw safeError('Amber site request aborted');
     if (this.#dependencies.siteRequest) return this.#dependencies.siteRequest(method, target, body);
     const url = new URL(target, `${this.#config.siteUrl}/`);
     const encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        request.destroy(safeError('Amber site request aborted'));
+        reject(safeError('Amber site request aborted'));
+      };
+      const done = (error?: unknown, value?: Record<string, unknown>) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        if (error !== undefined) reject(error);
+        else resolve(value!);
+      };
       const request = https.request(url, {
         method,
         headers: {
@@ -1411,7 +1475,7 @@ export class AmberClient {
           length += chunk.length;
           if (length > MAX_RESPONSE_BYTES) {
             request.destroy();
-            reject(safeError('Amber site response is too large'));
+            done(safeError('Amber site response is too large'));
             return;
           }
           chunks.push(chunk);
@@ -1423,7 +1487,7 @@ export class AmberClient {
             try {
               parsed = jsonObject(raw, 'Amber site');
             } catch (error) {
-              reject(error);
+              done(error);
               return;
             }
           }
@@ -1433,16 +1497,17 @@ export class AmberClient {
             const code = normalizeErrorCode(nested && typeof nested === 'object'
               ? (nested as Record<string, unknown>).code
               : undefined);
-            reject(safeError(`Amber site request failed (${status}, ${code})`, status, code));
+            done(safeError(`Amber site request failed (${status}, ${code})`, status, code));
             return;
           }
-          resolve(parsed);
+          done(undefined, parsed);
         });
       });
+      signal?.addEventListener('abort', onAbort, { once: true });
       request.once('timeout', () => request.destroy(safeError('Amber site request timed out')));
       request.once('error', (error) => {
-        if ((error as Error).name === 'AmberError') reject(error);
-        else reject(safeError('Amber site could not be reached'));
+        if ((error as Error).name === 'AmberError') done(error);
+        else done(safeError('Amber site could not be reached'));
       });
       if (encoded.length) request.write(encoded);
       request.end();
@@ -1471,10 +1536,11 @@ export class AmberClient {
     return placement;
   }
 
-  private async door(placement: PlacementAnswer): Promise<tls.TLSSocket> {
-    const connect = this.#dependencies.connectDoor ?? connectPinnedDoor;
+  private async door(placement: PlacementAnswer, timeoutMs = this.#config.timeoutMs, signal?: AbortSignal): Promise<tls.TLSSocket> {
+    if (signal?.aborted) throw safeError('Amber Door connection aborted, so no request was sent');
     try {
-      return await connect(placement, this.#config.timeoutMs);
+      if (this.#dependencies.connectDoor) return await this.#dependencies.connectDoor(placement, timeoutMs);
+      return await connectPinnedDoor(placement, timeoutMs, signal);
     } catch (error) {
       if ((error as Error).name === 'AmberError') throw error;
       throw safeError('Amber Door could not be reached, so no request was sent');
@@ -1568,17 +1634,24 @@ export class AmberClient {
   private async openDoor(
     placement: PlacementAnswer,
     allowPooled: boolean,
+    timeoutMs = this.#config.timeoutMs,
+    signal?: AbortSignal,
   ): Promise<{ socket: tls.TLSSocket; pooled: boolean; release: () => void }> {
+    if (signal?.aborted) throw safeError('Amber Door connection aborted, so no request was sent');
     const pooled = allowPooled ? this.takeIdleDoor(placement) : undefined;
     if (pooled) return { socket: pooled, pooled: true, release: () => undefined };
     const release = await doorSlots(placement).acquire();
+    if (signal?.aborted) {
+      release();
+      throw safeError('Amber Door connection aborted, so no request was sent');
+    }
     const freed = allowPooled ? this.takeIdleDoor(placement) : undefined;
     if (freed) {
       release();
       return { socket: freed, pooled: true, release: () => undefined };
     }
     try {
-      return { socket: await this.door(placement), pooled: false, release };
+      return { socket: await this.door(placement, timeoutMs, signal), pooled: false, release };
     } catch (error) {
       release();
       throw error;
@@ -1594,15 +1667,17 @@ export class AmberClient {
     placement: PlacementAnswer,
     request: Buffer,
     allowPooled = true,
+    timeoutMs = this.#config.timeoutMs,
+    signal?: AbortSignal,
   ): Promise<{ reply: HttpReply; socket: tls.TLSSocket; retriedFromPool: boolean }> {
     for (let attempt = 0; ; attempt += 1) {
-      const door = await this.openDoor(placement, allowPooled);
+      const door = await this.openDoor(placement, allowPooled, timeoutMs, signal);
       try {
-        const reply = await rawExchange(door.socket, request, this.#config.timeoutMs);
+        const reply = await rawExchange(door.socket, request, timeoutMs, signal);
         return { reply, socket: door.socket, retriedFromPool: attempt > 0 };
       } catch (error) {
         door.socket.destroy();
-        if (door.pooled && attempt === 0 && (error as { code?: string }).code === 'no_reply') continue;
+        if (!signal?.aborted && door.pooled && attempt === 0 && (error as { code?: string }).code === 'no_reply') continue;
         throw error;
       } finally {
         door.release();
@@ -1663,6 +1738,11 @@ export class AmberClient {
   private evictSandbox(id: string): void {
     this.bumpEpoch(id);
     this.#prewarmJobs.delete(id);
+    const controllers = this.#prewarmControllers.get(id);
+    if (controllers) {
+      this.#prewarmControllers.delete(id);
+      for (const controller of controllers) controller.abort();
+    }
     const placements: PlacementAnswer[] = [];
     const known = this.#sessions.get(id)?.placement;
     if (known) placements.push(known);
@@ -1765,15 +1845,15 @@ export class AmberClient {
     return undefined;
   }
 
-  private async sessionSeedForPrewarm(id: string, epoch: number): Promise<SessionSeed | null> {
-    if (this.#closed || this.epochOf(id) !== epoch) return null;
+  private async sessionSeedForPrewarm(id: string, epoch: number, signal: AbortSignal): Promise<SessionSeed | null> {
+    if (this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
     const cached = this.#sessions.get(id);
     if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000) + 5) {
       cached.used = true;
       return cached;
     }
-    const siteReply = await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
-    if (this.#closed || this.epochOf(id) !== epoch) return null;
+    const siteReply = await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`, undefined, signal);
+    if (this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
     // Never wake sleeping/cold sandboxes during background prewarm.
     if (this.hasColdWakeHint(siteReply)) return null;
     const fresh = this.seedFromSite(siteReply, id);
@@ -1788,16 +1868,17 @@ export class AmberClient {
   ): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null> {
     const releaseSlot = await this.#prewarmSlots.acquire();
     try {
-      if (this.#closed || this.epochOf(id) !== job.epoch) return null;
-      const seed = await this.sessionSeedForPrewarm(id, job.epoch);
-      if (!seed || this.#closed || this.epochOf(id) !== job.epoch) return null;
+      if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
+      job.started = true;
+      const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal);
+      if (!seed || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
       const { reply, socket } = await this.doorRequest(seed.placement, buildRawRequest({
         method: 'POST',
         target: '/v1/sessions',
         host: seed.placement.sname,
         authorization: `AmberPass ${seed.pass}`,
-      }));
-      if (reply.status !== 201 || this.#closed || this.epochOf(id) !== job.epoch) {
+      }), true, this.#config.timeoutMs, job.controller.signal);
+      if (reply.status !== 201 || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) {
         socket.destroy();
         return null;
       }
@@ -1808,6 +1889,11 @@ export class AmberClient {
       return null;
     } finally {
       releaseSlot();
+      const controllers = this.#prewarmControllers.get(id);
+      if (controllers) {
+        controllers.delete(job.controller);
+        if (!controllers.size) this.#prewarmControllers.delete(id);
+      }
       const jobs = this.#prewarmJobs.get(id);
       if (jobs) {
         jobs.delete(job);
@@ -1829,8 +1915,15 @@ export class AmberClient {
       jobs = new Set<PrewarmJob>();
       this.#prewarmJobs.set(id, jobs);
     }
+    let controllers = this.#prewarmControllers.get(id);
+    if (!controllers) {
+      controllers = new Set<AbortController>();
+      this.#prewarmControllers.set(id, controllers);
+    }
     for (let i = 0; i < needed; i += 1) {
-      const job: PrewarmJob = { epoch, claimed: false, promise: Promise.resolve(null) };
+      const controller = new AbortController();
+      controllers.add(controller);
+      const job: PrewarmJob = { epoch, controller, started: false, claimed: false, promise: Promise.resolve(null) };
       jobs.add(job);
       job.promise = this.prewarmOne(id, job);
     }
@@ -1849,6 +1942,7 @@ export class AmberClient {
   }
 
   private async boundSession(id: string): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer; fromCache: boolean }> {
+    const deadlineMs = Date.now() + this.#config.timeoutMs;
     const ready = this.takeReadySession(id);
     if (ready) {
       this.schedulePrewarm(id);
@@ -1858,11 +1952,44 @@ export class AmberClient {
     if (jobs?.size) {
       const epoch = this.epochOf(id);
       for (const job of jobs) {
-        if (!job.claimed && job.epoch === epoch) {
+        if (job.started && !job.claimed && job.epoch === epoch) {
           job.claimed = true;
           jobs.delete(job);
           if (!jobs.size) this.#prewarmJobs.delete(id);
-          const handoff = await job.promise;
+          const remMs = deadlineMs - Date.now();
+          if (remMs <= 0) {
+            job.controller.abort();
+            job.promise.then((late) => late?.socket.destroy(), () => undefined);
+            throw safeError('Amber Door request timed out');
+          }
+          const handoff = await new Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null>((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              job.controller.abort();
+              job.promise.then((late) => late?.socket.destroy(), () => undefined);
+              reject(safeError('Amber Door request timed out'));
+            }, remMs);
+            timer.unref?.();
+            job.promise.then(
+              (val) => {
+                if (settled) {
+                  val?.socket.destroy();
+                  return;
+                }
+                settled = true;
+                clearTimeout(timer);
+                resolve(val);
+              },
+              () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(null);
+              },
+            );
+          });
           const current = this.#sessions.get(id)?.placement;
           if (
             handoff
@@ -1883,13 +2010,16 @@ export class AmberClient {
         }
       }
     }
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) throw safeError('Amber Door request timed out');
     const { seed, fromCache } = await this.sessionSeed(id);
+    const dialTimeoutMs = Math.max(1, deadlineMs - Date.now());
     const { reply, socket, retriedFromPool } = await this.doorRequest(seed.placement, buildRawRequest({
       method: 'POST',
       target: '/v1/sessions',
       host: seed.placement.sname,
       authorization: `AmberPass ${seed.pass}`,
-    }));
+    }), true, dialTimeoutMs);
     try {
       if (reply.status !== 201) {
         // A session pass is single-use: a pooled socket that dropped may have spent it before the replay.
@@ -2066,6 +2196,7 @@ export class AmberClient {
       if (options.name) hostBody.name = options.name;
       if (siteBox.labels) hostBody.labels = siteBox.labels;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      const shouldPrewarm = options.prewarm ?? (options.ttlSeconds !== null);
       const reply = await this.hostPassRequest(
         placement,
         forkPass,
@@ -2073,10 +2204,11 @@ export class AmberClient {
         `/v1/boxes/${encodeURIComponent(parentId)}/fork`,
         hostBody,
         requestLabel,
+        shouldPrewarm,
       );
       const data = hostData(reply, id);
       data.expires_at ??= siteBox.expires_at;
-      this.schedulePrewarm(id);
+      if (shouldPrewarm) this.schedulePrewarm(id);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
