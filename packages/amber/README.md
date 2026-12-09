@@ -47,6 +47,7 @@ interface AmberConfig {
   siteUrl?: string;
   baseUrl?: string;
   network?: 'default' | 'public';
+  size?: 'mu' | 's' | 'm' | 'l';
   ttlSeconds?: number | null;
   timeout?: number;
   passPubkeys?: string;

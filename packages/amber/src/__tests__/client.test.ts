@@ -9,10 +9,11 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AmberClient,
+  AmberSandbox,
   amberTestHooks,
   connectPinnedDoor,
   type PlacementAnswer,
@@ -100,6 +101,13 @@ function signedPlacement(port: number): { token: string; keys: string } {
     value: [protectedBytes, new Map(), claims, signature],
   } as never).toString('base64url');
   return { token, keys: `${kid}:${publicRaw.toString('hex')}` };
+}
+
+function frame(kind: number, payload = Buffer.alloc(0)): Buffer {
+  const header = Buffer.alloc(5);
+  header[0] = kind;
+  header.writeUInt32BE(payload.length, 1);
+  return Buffer.concat([header, payload]);
 }
 
 describe('Amber local configuration and redaction', () => {
@@ -384,6 +392,53 @@ describe('Amber session refresh', () => {
     expect(execRequests).toBe(1);
     expect(siteGets).toBe(1);
   });
+
+  it('decodes streamed UTF-8 across stdout frame boundaries', async () => {
+    const output = Buffer.from('hello 🚀 world', 'utf8');
+    const split = Buffer.byteLength('hello ', 'utf8') + 2;
+    const { port } = await listen((socket) => {
+      let buffered = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        while (true) {
+          const headEnd = buffered.indexOf('\r\n\r\n');
+          if (headEnd < 0) return;
+          const head = buffered.subarray(0, headEnd).toString('ascii');
+          const length = Number(/\r\nContent-Length: (\d+)/i.exec(`\r\n${head}`)?.[1] ?? 0);
+          if (buffered.length < headEnd + 4 + length) return;
+          buffered = buffered.subarray(headEnd + 4 + length);
+          const first = head.split('\r\n', 1)[0];
+          if (first === 'POST /v1/sessions HTTP/1.1') {
+            socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+          } else if (first === `POST /v1/boxes/${BOX_ID}/exec HTTP/1.1`) {
+            socket.write(Buffer.concat([
+              Buffer.from('HTTP/1.1 101 Switching Protocols\r\nUpgrade: amber-frames\r\nConnection: Upgrade\r\n\r\n'),
+              frame(4, output.subarray(0, split)),
+              frame(4, output.subarray(split)),
+              frame(6, Buffer.from(JSON.stringify({ exit_code: 0, duration_ms: 1 }))),
+            ]));
+          }
+        }
+      });
+    });
+    const signed = signedPlacement(port);
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
+      siteRequest: async () => ({
+        placement_token: signed.token,
+        session_pass: 'session',
+        sandbox: { id: BOX_ID },
+      }),
+    });
+    const chunks: string[] = [];
+
+    const result = await client.exec(BOX_ID, 'printf output', {
+      onStdout: (chunk) => chunks.push(chunk),
+    });
+
+    expect(chunks.join('')).toBe('hello 🚀 world');
+    expect(chunks.join('')).not.toContain('\uFFFD');
+    expect(result.stdout).toBe('hello 🚀 world');
+  });
 });
 
 describe('Amber provider mapping', () => {
@@ -437,5 +492,91 @@ describe('Amber provider mapping', () => {
       { apiKey: 'test', network: 'public' },
       { snapshotId: BOX_ID },
     )).not.toThrow();
+  });
+
+  it('inherits a fork size unless the create call explicitly overrides it', () => {
+    expect(amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', size: 'l' },
+      { snapshotId: BOX_ID },
+    ).size).toBeUndefined();
+    expect(amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', size: 'l' },
+      { snapshotId: BOX_ID, size: 's' },
+    ).size).toBe('s');
+    expect(amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', size: 'l' },
+    ).size).toBe('l');
+  });
+
+  it('inherits create envs and lets command envs override them', async () => {
+    const exec = vi.fn().mockResolvedValue({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    });
+    let client: AmberClient;
+    const rawClient = {
+      exec,
+      create: vi.fn(async (_options, defaultEnvs) => (
+        new AmberSandbox(client, { id: BOX_ID }, defaultEnvs)
+      )),
+    };
+    client = rawClient as unknown as AmberClient;
+    const envs = { FOO: 'default', SHARED: 'default' };
+    const { instance } = await amberProviderTestHooks.createAmberInstance(
+      { apiKey: 'test' },
+      { envs },
+      client,
+    );
+    envs.FOO = 'changed';
+
+    await instance.exec('env', { env: { SHARED: 'command', BAR: 'command' } });
+
+    expect(exec).toHaveBeenCalledWith(BOX_ID, 'env', {
+      env: { FOO: 'default', SHARED: 'command', BAR: 'command' },
+    });
+  });
+
+  it('preserves a pre-aborted create signal reason without allocating', async () => {
+    const client = {
+      create: vi.fn(),
+      fork: vi.fn(),
+    } as unknown as AmberClient;
+    const controller = new AbortController();
+    const reason = new Error('cancel create');
+    controller.abort(reason);
+
+    await expect(amberProviderTestHooks.createAmberInstance(
+      { apiKey: 'test' },
+      { signal: controller.signal },
+      client,
+    )).rejects.toBe(reason);
+    expect(client.create).not.toHaveBeenCalled();
+    expect(client.fork).not.toHaveBeenCalled();
+  });
+
+  it('deletes a sandbox that finishes allocating after create is aborted', async () => {
+    const destroy = vi.fn().mockResolvedValue(undefined);
+    const sandbox = { id: CHILD_ID, destroy } as unknown as AmberSandbox;
+    let finishCreate!: (sandbox: AmberSandbox) => void;
+    const client = {
+      create: vi.fn(() => new Promise<AmberSandbox>((resolve) => {
+        finishCreate = resolve;
+      })),
+    } as unknown as AmberClient;
+    const controller = new AbortController();
+    const reason = new Error('cancel during create');
+    const creating = amberProviderTestHooks.createAmberInstance(
+      { apiKey: 'test' },
+      { signal: controller.signal },
+      client,
+    );
+
+    controller.abort(reason);
+    finishCreate(sandbox);
+
+    await expect(creating).rejects.toBe(reason);
+    expect(destroy).toHaveBeenCalledOnce();
   });
 });

@@ -19,6 +19,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
 const PROD_PASS_PUBKEYS =
@@ -44,6 +45,8 @@ export interface AmberConfig {
   baseUrl?: string;
   /** Default network posture. Omit for Amber's private model-gateway-only network. */
   network?: 'default' | 'public';
+  /** Default sandbox size. ComputeSDK create calls can override it. */
+  size?: 'mu' | 's' | 'm' | 'l';
   /** Default sandbox lease in seconds. Null creates a persistent sandbox. */
   ttlSeconds?: number | null;
   /** Control-plane, Door, and command timeout in milliseconds. */
@@ -1246,7 +1249,10 @@ export class AmberClient {
     }
   }
 
-  async create(options: AmberCreateOptions = {}): Promise<AmberSandbox> {
+  async create(
+    options: AmberCreateOptions = {},
+    defaultEnvs?: Record<string, string>,
+  ): Promise<AmberSandbox> {
     const size = options.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const requestLabel = randomBytes(12).toString('hex');
@@ -1280,7 +1286,7 @@ export class AmberClient {
       const data = hostData(reply, id);
       data.size ??= size;
       data.expires_at ??= siteBox.expires_at;
-      return new AmberSandbox(this, data);
+      return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
         this.#sessions.delete(id);
@@ -1292,7 +1298,11 @@ export class AmberClient {
     }
   }
 
-  async fork(parentId: string, options: AmberCreateOptions = {}): Promise<AmberSandbox> {
+  async fork(
+    parentId: string,
+    options: AmberCreateOptions = {},
+    defaultEnvs?: Record<string, string>,
+  ): Promise<AmberSandbox> {
     boxId(parentId);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
@@ -1329,7 +1339,7 @@ export class AmberClient {
       );
       const data = hostData(reply, id);
       data.expires_at ??= siteBox.expires_at;
-      return new AmberSandbox(this, data);
+      return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
         this.#sessions.delete(id);
@@ -1405,11 +1415,23 @@ export class AmberClient {
     if (options.timeoutMs !== undefined) body.timeout_ms = options.timeoutMs;
     if (options.background) body.detach = true;
     const started = Date.now();
+    const outDecoder = options.onStdout ? new StringDecoder('utf8') : undefined;
+    const errDecoder = options.onStderr ? new StringDecoder('utf8') : undefined;
     const stream = await this.sessionFrames(id, `/v1/boxes/${encodeURIComponent(id)}/exec`, body, undefined, {
       timeoutMs: options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs + 10_000,
-      onStdout: options.onStdout ? (chunk) => options.onStdout!(chunk.toString('utf8')) : undefined,
-      onStderr: options.onStderr ? (chunk) => options.onStderr!(chunk.toString('utf8')) : undefined,
+      onStdout: outDecoder ? (chunk) => {
+        const text = outDecoder.write(chunk);
+        if (text) options.onStdout!(text);
+      } : undefined,
+      onStderr: errDecoder ? (chunk) => {
+        const text = errDecoder.write(chunk);
+        if (text) options.onStderr!(text);
+      } : undefined,
     });
+    const outTail = outDecoder?.end();
+    if (outTail) options.onStdout!(outTail);
+    const errTail = errDecoder?.end();
+    if (errTail) options.onStderr!(errTail);
     const rawExit = stream.end.exit_code;
     const rawSignal = stream.end.signal;
     const exitCode = stream.end.timed_out === true
@@ -1461,10 +1483,16 @@ export class AmberSandbox {
   readonly id: string;
   #client: AmberClient;
   #data: AmberBoxData;
+  #defaultEnvs: Record<string, string>;
 
-  constructor(client: AmberClient, data: AmberBoxData) {
+  constructor(
+    client: AmberClient,
+    data: AmberBoxData,
+    defaultEnvs: Record<string, string> = {},
+  ) {
     this.#client = client;
     this.#data = data;
+    this.#defaultEnvs = { ...defaultEnvs };
     this.id = data.id;
   }
 
@@ -1478,7 +1506,10 @@ export class AmberSandbox {
   }
 
   exec(command: string, options?: AmberExecOptions): Promise<AmberExecResult> {
-    return this.#client.exec(this.id, command, options);
+    const env = Object.keys(this.#defaultEnvs).length || options?.env
+      ? { ...this.#defaultEnvs, ...options?.env }
+      : undefined;
+    return this.#client.exec(this.id, command, { ...options, env });
   }
 
   copyIn(path: string, data: Buffer): Promise<void> {
@@ -1490,7 +1521,7 @@ export class AmberSandbox {
   }
 
   fork(options?: AmberCreateOptions): Promise<AmberSandbox> {
-    return this.#client.fork(this.id, options);
+    return this.#client.fork(this.id, options, this.#defaultEnvs);
   }
 
   extendLease(ttlSeconds: number | null): Promise<void> {

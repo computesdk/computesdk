@@ -72,7 +72,9 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   }
   const timeoutTtl = options?.timeout === undefined ? config.ttlSeconds : Math.max(1, Math.ceil(options.timeout / 1_000));
   return {
-    size: (options?.size as AmberCreateOptions['size'] | undefined) ?? 'mu',
+    size: options?.snapshotId !== undefined
+      ? options.size as AmberCreateOptions['size'] | undefined
+      : (options?.size as AmberCreateOptions['size'] | undefined) ?? config.size ?? 'mu',
     name: options?.name,
     labels: createLabels(options),
     network: rawNetwork ?? (rawEgress === 'public' ? 'public' : config.network),
@@ -80,6 +82,35 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     readyTimeoutMs: options?.readyTimeoutMs,
     template: options?.templateId,
   };
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error('Aborted');
+}
+
+async function createAmberInstance(
+  config: AmberConfig,
+  options?: CreateInstanceOptions,
+  suppliedClient?: AmberClient,
+): Promise<{ instance: AmberSandbox; instanceId: string }> {
+  const signal = options?.signal;
+  if (signal?.aborted) throw abortReason(signal);
+  const client = suppliedClient ?? new AmberClient(config);
+  const mapped = amberCreateOptions(config, options);
+  let sandbox: AmberSandbox;
+  try {
+    sandbox = options?.snapshotId !== undefined
+      ? await client.fork(options.snapshotId, mapped, options.envs)
+      : await client.create(mapped, options?.envs);
+  } catch (error) {
+    if (signal?.aborted) throw abortReason(signal);
+    throw error;
+  }
+  if (signal?.aborted) {
+    await sandbox.destroy().catch(() => undefined);
+    throw abortReason(signal);
+  }
+  return { instance: sandbox, instanceId: sandbox.id };
 }
 
 function statusOf(state: string | undefined): InstanceInfo['status'] {
@@ -136,14 +167,7 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
   },
   methods: {
     instances: {
-      create: async (config, options) => {
-        const client = new AmberClient(config);
-        const mapped = amberCreateOptions(config, options);
-        const sandbox = options?.snapshotId
-          ? await client.fork(options.snapshotId, mapped)
-          : await client.create(mapped);
-        return { instance: sandbox, instanceId: sandbox.id };
-      },
+      create: createAmberInstance,
 
       getById: async (config, instanceId) => {
         const sandbox = await new AmberClient(config).get(instanceId);
@@ -244,6 +268,11 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
-export const amberProviderTestHooks = { shellArg, parseDirectory, amberCreateOptions };
+export const amberProviderTestHooks = {
+  shellArg,
+  parseDirectory,
+  amberCreateOptions,
+  createAmberInstance,
+};
 
 export default amber;
