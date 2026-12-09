@@ -1,5 +1,12 @@
 # @computesdk/example-basic
 
+## 0.4.157
+
+### Patch Changes
+
+- Updated dependencies [19e91d7]
+  - @computesdk/daytona@1.7.76
+
 ## 0.4.156
 
 ### Patch Changes
