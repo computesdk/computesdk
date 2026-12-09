@@ -23,7 +23,7 @@ const DEFAULT_INACTIVITY_TIMEOUT_MS = 10 * 60_000;
 const MAX_INACTIVITY_TIMEOUT_MS = 6 * 60 * 60_000;
 const HEARTBEAT_MS = 5_000;
 const SNAPSHOT_INDEX_NAME = 'snapshots';
-/** How long start() waits for a new container to answer before returning anyway. */
+/** How long start() waits for a new container to answer before failing the start. */
 const START_READY_TIMEOUT_MS = 120_000;
 const START_PROBE_TIMEOUT_MS = 5_000;
 const START_POLL_MS = 250;
@@ -294,7 +294,9 @@ export class Sandbox extends DurableObject<BridgeEnv> {
    * container.start() returns before the container boots, so a failed start
    * (an exceeded account limit, say) would otherwise surface only on the first
    * exec(). Wait until a trivial command runs, or throw the start failure.
-   * Cloudflare sets `running` to false when a container fails to start.
+   * Cloudflare sets `running` to false when a container fails to start. A
+   * container that never answers is destroyed and the start fails, so a create
+   * never hands back a container that is not running.
    */
   async #waitUntilStarted(container: Container): Promise<void> {
     const deadline = Date.now() + START_READY_TIMEOUT_MS;
@@ -312,6 +314,8 @@ export class Sandbox extends DurableObject<BridgeEnv> {
       }
       await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
     }
+    await container.destroy().catch(() => {});
+    throw this.#exitError ?? new Error(`Container did not become ready within ${START_READY_TIMEOUT_MS} ms`, { cause: lastError });
   }
 
   #running(): Container {

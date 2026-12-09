@@ -221,6 +221,22 @@ describe('demo-compatible routes', () => {
     expect(container.exec).toHaveBeenLastCalledWith(['true'], expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
+  it('fails the create and destroys a container that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      container.running = false;
+      container.exec.mockRejectedValue(new Error('container is not ready'));
+      const pending = worker.fetch(request('/v1/sandbox', json({ vcpu: 8, memoryMib: 16384, diskMb: 20000 })), env);
+      await vi.advanceTimersByTimeAsync(121_000);
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain('did not become ready');
+      expect(container.destroy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fails the create with the start error when the container cannot start', async () => {
     container.running = false;
     const limit = new Error('instance exceeds the account limit for memory');

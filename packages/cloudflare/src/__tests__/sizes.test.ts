@@ -97,10 +97,21 @@ describe('Cloudflare standard sizes (mock)', () => {
   it('refuses xl+ on an older bridge before creating anything', async () => {
     const { creates } = bridgeFetch(['exec-stream', 'files', 'ports', 'snapshots']);
     const old = cloudflare({ sandboxUrl: OLD_BRIDGE_URL, sandboxApiKey: 'secret' });
-    await expect(old.instances.create({ sizeClass: 'xl' })).rejects.toThrow(/bridge Worker/);
+    await expect(old.instances.create({ sizeClass: 'xl' })).rejects.toMatchObject({
+      name: 'InstanceSizeError', code: 'unsupported', message: expect.stringContaining('bridge Worker'),
+    });
     expect(creates()).toHaveLength(0);
     await old.instances.create({ sizeClass: 'lg' });
     expect(creates()).toHaveLength(1);
+  });
+
+  it('passes native vcpu/memoryMib above 4 vCPU / 12 GiB through unchanged', async () => {
+    const { binding, stub } = directBinding();
+    await cloudflare({ sandboxBinding: binding }).instances.create({ vcpu: 8, memoryMib: 16384, diskMb: 20000 } as any);
+    expect(stub.start).toHaveBeenCalledWith({ vcpu: 8, memoryMib: 16384, diskMb: 20000 });
+    const { creates } = bridgeFetch(['exec-stream', 'files', 'ports', 'snapshots']);
+    await cloudflare({ sandboxUrl: OLD_BRIDGE_URL, sandboxApiKey: 'secret' }).instances.create({ vcpu: 8, memoryMib: 16384, diskMb: 20000 } as any);
+    expect(creates()[0].body).toEqual({ vcpu: 8, memoryMib: 16384, diskMb: 20000 });
   });
 
   it('refuses xl+ on a direct binding without starting anything', async () => {
