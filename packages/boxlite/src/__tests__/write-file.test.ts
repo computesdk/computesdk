@@ -133,14 +133,17 @@ describe('boxlite filesystem.writeFile', () => {
     expect(fs.readdirSync(dir)).toEqual(['run.sh']);
   });
 
-  it('writes through symbolic links without replacing the link', async () => {
+  it('writes atomically through symbolic links without replacing the link or stripping target permissions', async () => {
     const dir = makeTmpDir();
-    const realFile = path.join(dir, 'target.txt');
-    const linkFile = path.join(dir, 'link.txt');
-    fs.writeFileSync(realFile, 'before');
+    const targetDir = path.join(dir, 'targets');
+    fs.mkdirSync(targetDir);
+    const realFile = path.join(targetDir, 'target.sh');
+    const linkFile = path.join(dir, 'link.sh');
+    fs.writeFileSync(realFile, 'before', { mode: 0o755 });
+    fs.chmodSync(realFile, 0o755);
     fs.symlinkSync(realFile, linkFile);
 
-    mockBoxLiteApi((exec) => runLocalSh(exec));
+    const { execs } = mockBoxLiteApi((exec) => runLocalSh(exec));
     const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
     const sandbox = await provider.sandbox.create();
 
@@ -148,6 +151,33 @@ describe('boxlite filesystem.writeFile', () => {
 
     expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(realFile, 'utf8')).toBe('after');
+    expect(fs.statSync(realFile).mode & 0o777).toBe(0o755);
+    // Temp file was staged next to the resolved target and renamed with mv -f
+    expect(execs[execs.length - 1].args[1]).toContain(`mv -f "${realFile}.tmp-`);
+    expect(fs.readdirSync(targetDir)).toEqual(['target.sh']);
+    expect(fs.readdirSync(dir).sort()).toEqual(['link.sh', 'targets']);
+  });
+
+  it('preserves a symlink target if a write through the symlink fails mid-upload', async () => {
+    const dir = makeTmpDir();
+    const realFile = path.join(dir, 'target.txt');
+    const linkFile = path.join(dir, 'link.txt');
+    fs.writeFileSync(realFile, 'keep me');
+    fs.symlinkSync(realFile, linkFile);
+
+    mockBoxLiteApi((exec, idx) => {
+      if (idx === 2) return { exit_code: 1, stderr: 'No space left on device' };
+      return runLocalSh(exec);
+    });
+    const provider = boxlite({ apiKey: 'test-key', baseUrl: 'https://api.boxlite.test' });
+    const sandbox = await provider.sandbox.create();
+
+    await expect(sandbox.filesystem.writeFile(linkFile, 'x'.repeat(100 * 1024))).rejects.toThrow(
+      'No space left on device',
+    );
+
+    expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(realFile, 'utf8')).toBe('keep me');
     expect(fs.readdirSync(dir).sort()).toEqual(['link.txt', 'target.txt']);
   });
 
