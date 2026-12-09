@@ -97,11 +97,26 @@ function doorKey(placement: PlacementAnswer): string {
 interface IdleDoor {
   socket: tls.TLSSocket;
   since: number;
-  /** The Door host (`host|port`) whose per-address budget the socket uses. */
-  doorHost: string;
-  /** Parking order, so the oldest socket on a host goes first. */
-  seq: number;
   detach: () => void;
+  /** Takes the socket out of its own client's pool and closes it. */
+  evict: () => void;
+}
+
+/**
+ * Idle sockets of every client in this process, by Door host (`host|port`), in the order they were parked.
+ * amber-door counts connections per source address, so all clients share one budget per host. Each client still
+ * reuses only the sockets in its own pool.
+ */
+const idleOnDoorHost = new Map<string, Set<IdleDoor>>();
+
+/** Closes the oldest idle sockets to one Door host, across all clients, until at most 16 are left. */
+function capIdleDoorsOnHost(doorHost: string): void {
+  const parked = idleOnDoorHost.get(doorHost);
+  while (parked && parked.size > MAX_IDLE_DOORS_PER_HOST) {
+    const oldest = parked.values().next().value as IdleDoor;
+    oldest.evict();
+    parked.delete(oldest);
+  }
 }
 const REQUEST_LABEL_KEY = 'computesdk_req';
 const SAFE_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
@@ -1179,7 +1194,6 @@ export class AmberClient {
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
-  #idleSeq = 0;
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
@@ -1303,12 +1317,15 @@ export class AmberClient {
     // An idle HTTP/1.1 socket that says anything, or ends, is no longer fit to use.
     const timer = setTimeout(drop, DOOR_IDLE_TTL_MS);
     timer.unref();
+    const doorHost = `${placement.host}|${placement.port}`;
     const entry: IdleDoor = {
       socket,
       since: Date.now(),
-      doorHost: `${placement.host}|${placement.port}`,
-      seq: this.#idleSeq++,
+      evict: drop,
       detach: () => {
+        const parked = idleOnDoorHost.get(doorHost);
+        parked?.delete(entry);
+        if (parked && !parked.size) idleOnDoorHost.delete(doorHost);
         clearTimeout(timer);
         socket.removeListener('data', drop);
         socket.removeListener('end', drop);
@@ -1323,32 +1340,15 @@ export class AmberClient {
     socket.once('error', drop);
     socket.unref();
     idle.push(entry);
+    const parked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
+    idleOnDoorHost.set(doorHost, parked);
+    parked.add(entry);
     if (idle.length > MAX_IDLE_PER_DOOR) {
       const oldest = idle.shift()!;
       oldest.detach();
       oldest.socket.destroy();
     }
-    this.capIdleDoorsOnHost(entry.doorHost);
-  }
-
-  /** Closes the oldest idle sockets to one Door host, across all its boxes, until at most 16 are left. */
-  private capIdleDoorsOnHost(doorHost: string): void {
-    for (;;) {
-      let count = 0;
-      let oldest: { key: string; list: IdleDoor[]; entry: IdleDoor } | undefined;
-      for (const [key, list] of this.#idleDoors) {
-        for (const entry of list) {
-          if (entry.doorHost !== doorHost) continue;
-          count += 1;
-          if (!oldest || entry.seq < oldest.entry.seq) oldest = { key, list, entry };
-        }
-      }
-      if (count <= MAX_IDLE_DOORS_PER_HOST || !oldest) return;
-      oldest.list.splice(oldest.list.indexOf(oldest.entry), 1);
-      if (!oldest.list.length) this.#idleDoors.delete(oldest.key);
-      oldest.entry.detach();
-      oldest.entry.socket.destroy();
-    }
+    capIdleDoorsOnHost(doorHost);
   }
 
   /** Closes every idle socket to one box's Door, so a destroyed box holds none of the Door's per-address slots. */

@@ -1084,6 +1084,43 @@ describe('Amber Door connections', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
+  it('shares the 16-socket budget per Door host across clients, but never their sockets', async () => {
+    const server = net.createServer((socket) => socket.on('error', () => undefined));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    type Pool = { keepDoor(placement: unknown, socket: unknown): void; takeIdleDoor(placement: unknown): unknown };
+    const first = new AmberClient({ apiKey: 'first' }, { siteRequest: vi.fn() }) as unknown as Pool;
+    const second = new AmberClient({ apiKey: 'second' }, { siteRequest: vi.fn() }) as unknown as Pool;
+    const placement = (sname: string) => ({
+      kid: 'k', iat: 0, exp: 0, sid: 's', gen: 1, mid: 'm', sname, host: '127.0.0.1', port, pin: Buffer.alloc(32),
+    });
+    const connect = () => new Promise<net.Socket>((resolve) => {
+      const socket = net.connect(port, '127.0.0.1', () => resolve(socket));
+    });
+    const parked: net.Socket[] = [];
+    for (const [name, client] of [['a', first], ['b', second]] as const) {
+      for (let n = 0; n < 10; n += 1) {
+        const socket = await connect();
+        parked.push(socket);
+        client.keepDoor(placement(`${name}-${n}.door`), socket);
+      }
+    }
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(16);
+    expect(parked.slice(0, 4).every((socket) => socket.destroyed)).toBe(true);
+    // A socket taken for use leaves the budget, so parking one more closes nothing, least of all the one in use.
+    expect(first.takeIdleDoor(placement('a-4.door'))).toBe(parked[4]);
+    const extra = await connect();
+    parked.push(extra);
+    second.keepDoor(placement('b-10.door'), extra);
+    expect(parked[4].destroyed).toBe(false);
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(17);
+    // A client never takes a socket that another client parked.
+    expect(second.takeIdleDoor(placement('a-9.door'))).toBeUndefined();
+    expect(first.takeIdleDoor(placement('a-9.door'))).toBe(parked[9]);
+    for (const socket of parked) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
   it('dials again once when a pooled socket ends before any reply', async () => {
     const door = await fakeDoor({ dropReusedSession: true });
     const sandbox = await doorClient(door).create();
