@@ -1378,6 +1378,43 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.5)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/digitalocean:
+    dependencies:
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@digitalocean/dots':
+        specifier: github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e
+        version: https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
   packages/docker:
     dependencies:
       '@computesdk/provider':
@@ -4318,6 +4355,35 @@ packages:
     resolution: {integrity: sha512-sl4Bm6yiMNYrZKkqqDFWN0UfnWhlS8ivKxrYl+6t0gCLrqr8y3B2IqZZbFRkfaVVp7C/baApyh71P+LeE1A2sQ==}
     engines: {node: '>=18.0.0'}
 
+  '@azure/abort-controller@1.1.0':
+    resolution: {integrity: sha512-TrRLIoSQVzfAJX9H1JeFjzAoDGcoK1IYX1UImfceTZpsyYfWr09Ss1aHW1y5TrrR3iq6RZLBwJ3E24uwPhwahw==}
+    engines: {node: '>=12.0.0'}
+
+  '@azure/abort-controller@2.2.0':
+    resolution: {integrity: sha512-fNAjWnA/nZ2jz31kxR/AqRaUT8ewHBw/WuBIosK0moMy1C9e5ValbDfFdIxJzVOOYaYkV/b2F1S4H/aHiqfVQg==}
+    engines: {node: '>=22.0.0'}
+
+  '@azure/core-auth@1.11.0':
+    resolution: {integrity: sha512-IUZydyTUkDnYdstOW9pFOOUQlBjAepK5teihDE3x6yxsPJs/hsAaaYpeGxdxrgtOiJbBKSjKW7MDk7AEhb4LRg==}
+    engines: {node: '>=22.0.0'}
+
+  '@azure/core-http@3.0.5':
+    resolution: {integrity: sha512-T8r2q/c3DxNu6mEJfPuJtptUVqwchxzjj32gKcnMi06rdiVONS9rar7kT9T2Am+XvER7uOzpsP79WsqNbdgdWg==}
+    engines: {node: '>=18.0.0'}
+    deprecated: This package is no longer supported. Please refer to https://github.com/Azure/azure-sdk-for-js/blob/490ce4dfc5b98ba290dee3b33a6d0876c5f138e2/sdk/core/README.md
+
+  '@azure/core-tracing@1.0.0-preview.13':
+    resolution: {integrity: sha512-KxDlhXyMlh2Jhj2ykX6vNEU0Vou4nHr025KoSEiz7cS3BNiHNaZcdECk/DmLkEB0as5T7b/TpRcehJ5yV6NeXQ==}
+    engines: {node: '>=12.0.0'}
+
+  '@azure/core-util@1.14.0':
+    resolution: {integrity: sha512-9n2pWK61veAuN0V20t9lOuoV4CFMdyAZ1ygZzvBGk/pBBJRib/PjL9PLXa/aI2CcPpyHfqVsxxqLCYl6uZlfDw==}
+    engines: {node: '>=22.0.0'}
+
+  '@azure/logger@1.4.0':
+    resolution: {integrity: sha512-rbAE25KUfjU/s3XHUdJgceoCP5dEOpMx85J04kF+QMdta73XkuG9JGHHinch+XIoKpBdqljin+KqURpJriSzLA==}
+    engines: {node: '>=22.0.0'}
+
   '@babel/helper-string-parser@7.27.1':
     resolution: {integrity: sha512-qMlSxKbpRlAridDExk92nSobyDdpPijUq2DW6oDnUqd0iOGxmQjyqhMIihI9+zv4LPyZdRje2cavWPbCbWm3eA==}
     engines: {node: '>=6.9.0'}
@@ -4665,6 +4731,11 @@ packages:
 
   '@daytona/toolbox-api-client@0.240.0':
     resolution: {integrity: sha512-iHq1QlLZ3dtG0Je5dUfxdfF8/ytIsjm/VphNoY/4DnrivvZt2uAhnOoVrWkyEH5M+sFwQoUyn6EjJ7eMLECTfg==}
+
+  '@digitalocean/dots@https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e':
+    resolution: {tarball: https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e}
+    version: 1.25.0
+    engines: {node: '>=20.10.0'}
 
   '@e2b/dockerfile-utils@0.1.2':
     resolution: {integrity: sha512-05xv2gW5JRlHe/AJK6bpO7ux/+1CQDKT27icQWeH1caqq7YySfQ7NwuN4WHRe5rM2jCJH79fML0JWXTkbn4d6A==}
@@ -5694,6 +5765,30 @@ packages:
 
   '@microsandbox/types@0.7.13':
     resolution: {integrity: sha512-46PiHv30/FdeES5QHS3T+mwDaBFLiUcUQ9z/RX0I5V1Za55TFtp0gstLZFpQ6mAd3FCXd/KycnGoSFYLs2GboQ==}
+
+  '@microsoft/kiota-abstractions@1.0.0-preview.97':
+    resolution: {integrity: sha512-ENazW/UmJWG5Si8jea2TfhYEsEmKEY+xDMzQW2tx4D7n7a6h6M6sVWLouz//jZ9oxMDIykXuP/fUcO7pHTdwgA==}
+
+  '@microsoft/kiota-authentication-azure@1.0.0-preview.92':
+    resolution: {integrity: sha512-Hif7sfkdVE+gMpvAVeG5fCRUcNp6n+XYWIxu18ewzV1UMn9qygpIFVepcVnG7lAdetBvtddlGiAnwTFSqdSJdQ==}
+
+  '@microsoft/kiota-bundle@1.0.0-preview.92':
+    resolution: {integrity: sha512-BZI+gF05xMmY32oTLBbBO8vM7Zy/26dSaAqPnoxEJQombjB2LmxS/fnEhc84pHoeOsMKTFOTr9DpOzRJglhNsQ==}
+
+  '@microsoft/kiota-http-fetchlibrary@1.0.0-preview.97':
+    resolution: {integrity: sha512-83+sLY6QEJ8D64+VLbrTzmmAtPq7LdD5+UwuX+E4q1ch4+Ty1EFgx9n61xM5fjG6AOVdqbWaTxhqI3C+5gIuzw==}
+
+  '@microsoft/kiota-serialization-form@1.0.0-preview.92':
+    resolution: {integrity: sha512-fW7gZOnld8a+nz6mJhWbCSC96XiTxD4nGnHYi1SmvK1uK2n74taCZ6g957Fitj+60nVQAFNJmHtvqd633y4XXg==}
+
+  '@microsoft/kiota-serialization-json@1.0.0-preview.92':
+    resolution: {integrity: sha512-3wb08c2hnBQRmxJ6RFtiGbYEk1spWyzqKenXM1Agtg3XM3MSnpxwxXWfHFvmBGKG2TTxGWaOCCsQsiJmHiI4vA==}
+
+  '@microsoft/kiota-serialization-multipart@1.0.0-preview.92':
+    resolution: {integrity: sha512-koIIAOX6gOP3vHA8s4HSq1T8CW8H5DM8+zgImI7887EDSUqo0rSFSWCVsIyQaQSgaFosxhYrdRkBrJGG2cndDw==}
+
+  '@microsoft/kiota-serialization-text@1.0.0-preview.92':
+    resolution: {integrity: sha512-1FHYgw0ZyQX6Tv0Y5JmES1j+D8Tlk5r01xtq37zoAr7RcfEzoWzV9fvYhCXbleKbofE+ozJ70tp0667UdLkAKQ==}
 
   '@miosa/sdk@3.14.0':
     resolution: {integrity: sha512-vjxxCVNzA5GLn51HfRKqEj3cSqROZ+k0GvrEj6OY95GfUFGxFAdJNAogvLrJpFPhNQ4zr5TnvCZwx+R4QOQsrw==}
@@ -6776,6 +6871,9 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
+  '@std-uritemplate/std-uritemplate@2.0.13':
+    resolution: {integrity: sha512-T1E3n3OUphqYkGWyOJt0MAUgKc1DO8TcGFdgX+iXmIOB+qXSNRVsQQDiV6S8o6blMqOOuL93hanYzH3PHyiI0g==}
+
   '@superradcompany/microsandbox-darwin-arm64@0.7.13':
     resolution: {integrity: sha512-j4o5dlEATkJhalKUuvM/CEIE3Q1NaHAi1JG6JafHDk9HMEvSKE0Rh+hAaLI4hURjrduzARTpcAKxPkSoaCG3uw==}
     engines: {node: '>= 22'}
@@ -6991,6 +7089,9 @@ packages:
   '@types/tedious@4.0.14':
     resolution: {integrity: sha512-KHPsfX/FoVbUGbyYvk1q9MMQHLPeRZhRJZdO45Q4YjvFkv4hMNghCWTvy7rdKessBsmtz4euWCWAB6/tVpI1Iw==}
 
+  '@types/tunnel@0.0.3':
+    resolution: {integrity: sha512-sOUTGn6h1SfQ+gbgqC364jLFBw2lnFqkgF3q0WovEHRLMrVD1sd5aufqi/aJObLekJO+Aq5z646U4Oxy6shXMA==}
+
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
 
@@ -7054,6 +7155,10 @@ packages:
   '@typescript-eslint/visitor-keys@6.21.0':
     resolution: {integrity: sha512-JJtkDduxLi9bivAB+cYOVMtbkqdPOhZ+ZI5LC47MIRrDV4Yn2o+ZnW10Nkmr28xRpSpdJ6Sm42Hjf2+REYXm0A==}
     engines: {node: ^16.0.0 || >=18.0.0}
+
+  '@typespec/ts-http-runtime@0.3.11':
+    resolution: {integrity: sha512-KZlacW7zFdcIOAcpNiV5U9fy0Tfgw7xdEc4rVyuUtQS+UR1Sn32PXuAz+AJ70Y0yzTWh62/pEEpFmWUJl6YySw==}
+    engines: {node: '>=22.0.0'}
 
   '@ungap/structured-clone@1.3.0':
     resolution: {integrity: sha512-WmoN8qaIAo7WTYWbAZuG8PYEhn5fkz7dZrqTBZ7dtt//lL2Gwms1IcnQ5yHqjDfX8Ft5j4YzDM23f87zBfDe9g==}
@@ -10769,6 +10874,9 @@ packages:
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
 
+  tinyduration@3.4.1:
+    resolution: {integrity: sha512-NemFoamVYn7TmtwZKZ3OiliM9fZkr6EWiTM+wKknco6POSy2gS689xx/pXip0JYp40HXpUw6k65CUYHWYUXdaA==}
+
   tinyexec@0.3.2:
     resolution: {integrity: sha512-KQQR9yN7R5+OSwaK0XQoj22pwHoTlgYqmUscPYoknOoWCWfj/5/ABTMRi69FrKU5ffPVh5QcFikpWJI/P1ocHA==}
 
@@ -10916,6 +11024,10 @@ packages:
 
   tunnel-agent@0.6.0:
     resolution: {integrity: sha512-McnNiV1l8RYeY8tBgEpuodCC1mLUdbSN+CYBL7kJsJNInOP8UjDDEwdk6Mw60vdLLrr5NHKZhMAOSrR2NZuQ+w==}
+
+  tunnel@0.0.6:
+    resolution: {integrity: sha512-1h/Lnq9yajKY2PEbBadPXj3VxsDDu844OnaAo52UVmIzIvwwtBPIuNvkjuzBlTWpfJyUbG3ez0KSBibQkj4ojg==}
+    engines: {node: '>=0.6.11 <=0.7.0 || >=0.7.3'}
 
   turndown@7.2.2:
     resolution: {integrity: sha512-1F7db8BiExOKxjSMU2b7if62D/XOyQyZbPKq/nUwopfgnHlqXHqQ0lvfUTeUIr1lZJzOPFn43dODyMSIfvWRKQ==}
@@ -11081,6 +11193,11 @@ packages:
 
   uuid@11.1.1:
     resolution: {integrity: sha512-vIYxrBCC/N/K+Js3qSN88go7kIfNPssr/hHCesKCQNAjmgvYS2oqr69kIufEG+O4+PfezOH4EbIeHCfFov8ZgQ==}
+    hasBin: true
+
+  uuid@8.3.2:
+    resolution: {integrity: sha512-+NYs2QeMWy+GWFOEm9xnn6HCDp0l7QBD7ml8zLUmJ+93Q5NF0NocErnwkTkXVFNiX3/fpC6afS8Dhb/gz7R7eg==}
+    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
     hasBin: true
 
   uuidv7@1.1.0:
@@ -11393,6 +11510,10 @@ packages:
 
   xml2js@0.4.23:
     resolution: {integrity: sha512-ySPiMjM0+pLDftHgXY4By0uswI3SPKLDw/i3UXbnO8M/p28zqexCUoPmQFrYD+/1BzhGJSs2i1ERWKJAtiLrug==}
+    engines: {node: '>=4.0.0'}
+
+  xml2js@0.5.0:
+    resolution: {integrity: sha512-drPFnkQJik/O+uPKpqSgr22mpuFHqKdbS835iAQrUC73L2F5WkboIRd63ai/2Yg6I1jzifPFKH2NTK+cfglkIA==}
     engines: {node: '>=4.0.0'}
 
   xmlbuilder@11.0.1:
@@ -11912,6 +12033,62 @@ snapshots:
       tslib: 2.9.1
 
   '@aws/lambda-invoke-store@0.3.0': {}
+
+  '@azure/abort-controller@1.1.0':
+    dependencies:
+      tslib: 2.9.1
+
+  '@azure/abort-controller@2.2.0':
+    dependencies:
+      tslib: 2.9.1
+
+  '@azure/core-auth@1.11.0':
+    dependencies:
+      '@azure/abort-controller': 2.2.0
+      '@azure/core-util': 1.14.0
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
+
+  '@azure/core-http@3.0.5':
+    dependencies:
+      '@azure/abort-controller': 1.1.0
+      '@azure/core-auth': 1.11.0
+      '@azure/core-tracing': 1.0.0-preview.13
+      '@azure/core-util': 1.14.0
+      '@azure/logger': 1.4.0
+      '@types/node-fetch': 2.6.13
+      '@types/tunnel': 0.0.3
+      form-data: 4.0.6
+      node-fetch: 2.7.0
+      process: 0.11.10
+      tslib: 2.9.1
+      tunnel: 0.0.6
+      uuid: 8.3.2
+      xml2js: 0.5.0
+    transitivePeerDependencies:
+      - encoding
+      - supports-color
+
+  '@azure/core-tracing@1.0.0-preview.13':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      tslib: 2.9.1
+
+  '@azure/core-util@1.14.0':
+    dependencies:
+      '@azure/abort-controller': 2.2.0
+      '@typespec/ts-http-runtime': 0.3.11
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
+
+  '@azure/logger@1.4.0':
+    dependencies:
+      '@typespec/ts-http-runtime': 0.3.11
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
 
   '@babel/helper-string-parser@7.27.1': {}
 
@@ -12433,6 +12610,23 @@ snapshots:
       axios: 1.21.1
     transitivePeerDependencies:
       - debug
+      - supports-color
+
+  '@digitalocean/dots@https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e':
+    dependencies:
+      '@azure/core-http': 3.0.5
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      '@microsoft/kiota-authentication-azure': 1.0.0-preview.92
+      '@microsoft/kiota-bundle': 1.0.0-preview.92
+      '@microsoft/kiota-http-fetchlibrary': 1.0.0-preview.97
+      '@microsoft/kiota-serialization-form': 1.0.0-preview.92
+      '@microsoft/kiota-serialization-json': 1.0.0-preview.92
+      '@microsoft/kiota-serialization-multipart': 1.0.0-preview.92
+      '@microsoft/kiota-serialization-text': 1.0.0-preview.92
+      dotenv: 17.4.2
+      uuid: 11.1.1
+    transitivePeerDependencies:
+      - encoding
       - supports-color
 
   '@e2b/dockerfile-utils@0.1.2': {}
@@ -13218,6 +13412,57 @@ snapshots:
       zod-from-json-schema: 0.5.2
 
   '@microsandbox/types@0.7.13': {}
+
+  '@microsoft/kiota-abstractions@1.0.0-preview.97':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@std-uritemplate/std-uritemplate': 2.0.13
+      tinyduration: 3.4.1
+      tslib: 2.9.1
+
+  '@microsoft/kiota-authentication-azure@1.0.0-preview.92':
+    dependencies:
+      '@azure/core-auth': 1.11.0
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      '@opentelemetry/api': 1.10.0
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
+
+  '@microsoft/kiota-bundle@1.0.0-preview.92':
+    dependencies:
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      '@microsoft/kiota-http-fetchlibrary': 1.0.0-preview.97
+      '@microsoft/kiota-serialization-form': 1.0.0-preview.92
+      '@microsoft/kiota-serialization-json': 1.0.0-preview.92
+      '@microsoft/kiota-serialization-multipart': 1.0.0-preview.92
+      '@microsoft/kiota-serialization-text': 1.0.0-preview.92
+
+  '@microsoft/kiota-http-fetchlibrary@1.0.0-preview.97':
+    dependencies:
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      '@opentelemetry/api': 1.10.0
+      tslib: 2.9.1
+
+  '@microsoft/kiota-serialization-form@1.0.0-preview.92':
+    dependencies:
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      tslib: 2.9.1
+
+  '@microsoft/kiota-serialization-json@1.0.0-preview.92':
+    dependencies:
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      tslib: 2.9.1
+
+  '@microsoft/kiota-serialization-multipart@1.0.0-preview.92':
+    dependencies:
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      tslib: 2.9.1
+
+  '@microsoft/kiota-serialization-text@1.0.0-preview.92':
+    dependencies:
+      '@microsoft/kiota-abstractions': 1.0.0-preview.97
+      tslib: 2.9.1
 
   '@miosa/sdk@3.14.0(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     optionalDependencies:
@@ -14465,6 +14710,8 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
+  '@std-uritemplate/std-uritemplate@2.0.13': {}
+
   '@superradcompany/microsandbox-darwin-arm64@0.7.13':
     optional: true
 
@@ -14688,6 +14935,10 @@ snapshots:
       '@types/node': 20.19.41
     optional: true
 
+  '@types/tunnel@0.0.3':
+    dependencies:
+      '@types/node': 20.19.41
+
   '@types/unist@3.0.3': {}
 
   '@types/ws@8.18.2':
@@ -14853,6 +15104,14 @@ snapshots:
     dependencies:
       '@typescript-eslint/types': 6.21.0
       eslint-visitor-keys: 3.4.3
+
+  '@typespec/ts-http-runtime@0.3.11':
+    dependencies:
+      http-proxy-agent: 7.0.2
+      https-proxy-agent: 7.0.6
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
 
   '@ungap/structured-clone@1.3.0': {}
 
@@ -16836,7 +17095,6 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   https-browserify@1.0.0: {}
 
@@ -16853,7 +17111,6 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   human-id@4.1.1: {}
 
@@ -19315,6 +19572,8 @@ snapshots:
 
   tinybench@2.9.0: {}
 
+  tinyduration@3.4.1: {}
+
   tinyexec@0.3.2: {}
 
   tinyglobby@0.2.15:
@@ -19485,6 +19744,8 @@ snapshots:
       safe-buffer: 5.2.1
     optional: true
 
+  tunnel@0.0.6: {}
+
   turndown@7.2.2:
     dependencies:
       '@mixmark-io/domino': 2.2.0
@@ -19630,6 +19891,8 @@ snapshots:
   uuid@10.0.0: {}
 
   uuid@11.1.1: {}
+
+  uuid@8.3.2: {}
 
   uuidv7@1.1.0: {}
 
@@ -20084,6 +20347,11 @@ snapshots:
   xml-naming@0.1.0: {}
 
   xml2js@0.4.23:
+    dependencies:
+      sax: 1.4.1
+      xmlbuilder: 11.0.1
+
+  xml2js@0.5.0:
     dependencies:
       sax: 1.4.1
       xmlbuilder: 11.0.1
