@@ -1407,6 +1407,47 @@ describe('Amber session prewarming', () => {
     await vi.waitFor(() => expect(door.open).toBe(0));
   });
 
+  it('does not dispatch POST /v1/sessions when sessionSeed crosses the caller deadline after a failed prewarm', async () => {
+    const door = await fakeDoor({ hangSessions: true });
+    const signed = signedPlacement(door.port);
+    let seq = 0;
+    let siteGets = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1, timeout: 150 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            session_pass: `session-${seq++}`,
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        siteGets += 1;
+        // Cross the caller's remaining deadline while fetching a fresh session seed.
+        await pause(180);
+        return {
+          placement_token: signed.token,
+          session_pass: `session-${seq++}`,
+          sandbox: { id: BOX_ID, state: 'running' },
+        };
+      },
+    });
+    try {
+      await client.create();
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(1));
+      // Wait briefly so the hanging prewarm finishes (times out to null) right before exec's deadline,
+      // forcing boundSession into sessionSeed which then crosses deadlineMs.
+      await pause(40);
+      await expect(client.exec(BOX_ID, 'true')).rejects.toThrow(/timed out/);
+      expect(siteGets).toBe(1);
+      // Zero late POST /v1/sessions may be dispatched after sessionSeed crosses deadlineMs.
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
+  });
+
   it('never claims a queued unstarted prewarm when global prewarm slots are saturated', async () => {
     const hangingDoor = await fakeDoor({ hangSessions: true, createBoxId: BOX_ID });
     const fastDoor = await fakeDoor({ createBoxId: CHILD_ID });

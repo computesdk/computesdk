@@ -1436,6 +1436,7 @@ export class AmberClient {
     target: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
+    timeoutMs = this.#config.timeoutMs,
   ): Promise<Record<string, unknown>> {
     if (signal?.aborted) throw safeError('Amber site request aborted');
     if (this.#dependencies.siteRequest) return this.#dependencies.siteRequest(method, target, body);
@@ -1467,7 +1468,7 @@ export class AmberClient {
           'User-Agent': 'computesdk-amber',
         },
         agent: SITE_AGENT,
-        timeout: this.#config.timeoutMs,
+        timeout: timeoutMs,
       }, (response) => {
         const chunks: Buffer[] = [];
         let length = 0;
@@ -1929,13 +1930,16 @@ export class AmberClient {
     }
   }
 
-  private async sessionSeed(id: string): Promise<{ seed: SessionSeed; fromCache: boolean }> {
+  private async sessionSeed(id: string, timeoutMs = this.#config.timeoutMs): Promise<{ seed: SessionSeed; fromCache: boolean }> {
     const cached = this.#sessions.get(id);
     if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000)) {
       cached.used = true;
       return { seed: cached, fromCache: true };
     }
-    const fresh = this.seedFromSite(await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`), id);
+    const fresh = this.seedFromSite(
+      await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`, undefined, undefined, timeoutMs),
+      id,
+    );
     fresh.used = true;
     this.#sessions.set(id, fresh);
     return { seed: fresh, fromCache: false };
@@ -2012,8 +2016,9 @@ export class AmberClient {
     }
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) throw safeError('Amber Door request timed out');
-    const { seed, fromCache } = await this.sessionSeed(id);
-    const dialTimeoutMs = Math.max(1, deadlineMs - Date.now());
+    const { seed, fromCache } = await this.sessionSeed(id, remainingMs);
+    const dialTimeoutMs = deadlineMs - Date.now();
+    if (dialTimeoutMs <= 0) throw safeError('Amber Door request timed out');
     const { reply, socket, retriedFromPool } = await this.doorRequest(seed.placement, buildRawRequest({
       method: 'POST',
       target: '/v1/sessions',
