@@ -61,10 +61,10 @@ interface LithosBoxConfig {
 
 ## Commands
 
-`runCommand` runs a shell command and returns its output. A command whose
-`timeout` is longer than 100 seconds, or that passes `onStdout` / `onStderr`,
-runs through the streaming exec API, which has no time limit and delivers output
-as it is written. `background: true` starts a process that outlives the call.
+`runCommand` runs a shell command and returns its output. A command that
+sets `timeout`, or that passes `onStdout` / `onStderr`, runs through the
+streaming exec API, which has no time limit, kills the command when its
+`timeout` passes and delivers output as it is written. `background: true` starts a process that outlives the call.
 
 ## Filesystem
 

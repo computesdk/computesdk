@@ -121,6 +121,25 @@ describe('runCommand', () => {
     expect(r).toMatchObject({ stdout: 'ab', stderr: 'e', exitCode: 3 })
   })
 
+  it('streams a short timeout so the API enforces it', async () => {
+    responder = (c) => {
+      if (c.url.endsWith('/vms')) return { status: 201, body: vm() }
+      if (c.body.stream) return { status: 200, body: { exec_id: 'ex-1', next_seq: 0 } }
+      return { status: 200, body: { next_seq: 0, chunks: [], exit: { reason: 'timeout' } } }
+    }
+    const sb = await provider().sandbox.create()
+    const r = await sb.runCommand('sleep 10', { timeout: 2_000 })
+    expect(calls[1].body).toMatchObject({ stream: true, timeout_s: 2 })
+    expect(r.exitCode).toBe(124)
+  })
+
+  it('reads a zero timeout as none and runs it synchronously', async () => {
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
+    const sb = await provider().sandbox.create()
+    await sb.runCommand('true', { timeout: 0 })
+    expect(calls[1].body).toEqual({ args: ['sh', '-c', 'true'] })
+  })
+
   it('applies env and cwd inside the shell script', async () => {
     responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
     const sb = await provider().sandbox.create()
@@ -132,6 +151,15 @@ describe('runCommand', () => {
     responder = () => ({ status: 201, body: vm() })
     const sb = await provider().sandbox.create()
     await expect(sb.runCommand('true', { env: { 'x;rm -rf /': '1' } })).rejects.toThrow(/Invalid environment variable name/)
+  })
+})
+
+describe('filesystem', () => {
+  it('lists only a directory, so a regular file is not read as one', async () => {
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', stderr: '', exit_code: 1 } }
+    const sb = await provider().sandbox.create()
+    await expect(sb.filesystem.readdir('/etc/hosts')).rejects.toThrow(/Cannot read directory/)
+    expect(calls[1].body.args[2]).toBe('test -d "/etc/hosts" && ls -la -- "/etc/hosts/"')
   })
 })
 

@@ -61,8 +61,7 @@ export interface LithosBoxSandbox {
 
 export const DEFAULT_API_URL = 'https://api.sandbox.lithosai.cloud'
 
-/** The synchronous exec endpoint stops commands after 110 s; longer ones stream. */
-const SYNC_EXEC_LIMIT_MS = 100_000
+/** The synchronous exec endpoint stops commands after 110 s. */
 const REQUEST_TIMEOUT_MS = 120_000
 const CREATE_TIMEOUT_MS = 300_000
 const DEFAULT_TEMPLATE_WAIT_MS = 15 * 60_000
@@ -337,7 +336,7 @@ async function streamedExec(
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const path = `/vms/${sandbox.id}/exec`
   const start: Record<string, unknown> = { args, stream: true }
-  if (timeoutMs !== undefined) start.timeout_s = Math.max(1, Math.round(timeoutMs / 1000))
+  if (timeoutMs !== undefined && timeoutMs > 0) start.timeout_s = Math.ceil(timeoutMs / 1000)
   const started = await sandbox.api.request<StreamRead>('POST', path, start)
   if (!started?.exec_id) throw new Error('LithosBox API did not start a streamed exec')
   const out: Buffer[] = []
@@ -401,8 +400,9 @@ async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: 
   if (options?.background) script = backgroundWrapper(script)
   const args = ['sh', '-c', script]
   const timeoutMs = options?.timeout
-  const wantsStream = (timeoutMs !== undefined && timeoutMs > SYNC_EXEC_LIMIT_MS) ||
-    Boolean(options?.onStdout || options?.onStderr)
+  // The synchronous exec API takes no deadline, so any timeout runs streamed,
+  // where the API kills the command when `timeout_s` passes.
+  const wantsStream = (timeoutMs !== undefined && timeoutMs > 0) || Boolean(options?.onStdout || options?.onStderr)
   const streaming = !options?.background && wantsStream
 
   if (streaming) {
@@ -412,7 +412,7 @@ async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: 
 
   try {
     const r = await sandbox.api.request<ExecResponse>('POST', `/vms/${sandbox.id}/exec`, { args },
-      Math.min(timeoutMs ?? REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS) + 5_000)
+      REQUEST_TIMEOUT_MS + 5_000)
     return {
       stdout: r?.stdout ?? '',
       stderr: r?.stderr ?? '',
@@ -705,7 +705,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         },
 
         readdir: async (sandbox: LithosBoxSandbox, path: string): Promise<FileEntry[]> => {
-          const r = await runCommand(sandbox, `ls -la "${escapeShellArg(path)}"`)
+          const r = await runCommand(sandbox, `test -d "${escapeShellArg(path)}" && ls -la -- "${escapeShellArg(path)}/"`)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Cannot read directory: ${path}`)
           const entries: FileEntry[] = []
           for (const line of r.stdout.split('\n')) {
