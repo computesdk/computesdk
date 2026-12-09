@@ -475,6 +475,15 @@ export const sail = defineProvider<Sailbox, SailConfig>({
             maxLifetimeSeconds: lifetimeSeconds(options.timeout),
             name,
             client,
+          }).then(async (box) => {
+            // Checkpoint restores cannot take a create-time autosleep override.
+            try {
+              await box.setAutoSleep({ automatic: false });
+              return box;
+            } catch (error) {
+              await client.terminateSailbox(box.sailboxId).catch(() => undefined);
+              throw error;
+            }
           });
           const sandbox = await createWithAbortCleanup(restore, options.signal, client);
           return { instance: sandbox, instanceId: sandbox.sailboxId };
@@ -500,6 +509,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
           ...(options?.memoryGib === undefined ? {} : { memoryLimitGib: options.memoryGib }),
           env: options?.envs,
           volumes,
+          autoSleep: { automatic: false },
           maxLifetimeSeconds: lifetimeSeconds(options?.timeout),
         });
         const sandbox = await createWithAbortCleanup(creation, options?.signal, client);
