@@ -89,13 +89,22 @@ describe('Mosaic standard size mapping (mock-only)', () => {
     ]);
   });
 
+  it('sizes direct OCI image boots directly across supported create shapes', async () => {
+    await provider().instances.create({ sizeClass: 'md', image: 'python:3.12-slim' });
+    await provider().instances.create({ sizeClass: 'xl', image: 'ghcr.io/org/app:latest' });
+    expect(bodies).toEqual([
+      expect.objectContaining({ image: 'python:3.12-slim', vcpu: 2, memory_mb: 4096 }),
+      expect.objectContaining({ image: 'ghcr.io/org/app:latest', vcpu: 8, memory_mb: 16384 }),
+    ]);
+  });
+
   it.each([
     [{}, { sizeClass: '3xl' }],
     [{}, { sizeClass: 'xl', templateId: 'node-22' }],
     [{ template: 'node-22' }, { sizeClass: '2xl' }],
     [{}, { sizeClass: 'xs', templateId: 'node-20' }],
     [{}, { sizeClass: 'md', snapshotId: 'snap-1' }],
-    [{}, { sizeClass: 'md', image: 'python:3.12-slim' }],
+    [{}, { sizeClass: 'md', image: 'my-toolchain' }],
     [{}, { sizeClass: 'md', templateId: 'my-env' }],
     [{ template: 'my-env' }, { sizeClass: 'sm' }],
   ])('refuses as unsupported without creating: config %j, options %j', async (config, options) => {

@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { RequestQueue } from './request-queue.js';
 import { defineProvider, escapeShellArg, startShellProcess, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -18,17 +20,31 @@ import type {
 const PROVIDER = 'mosaic' as const;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 32;
-// A queued request gives up its place rather than wait indefinitely, so a
-// caller whose requests are all long-running keeps its concurrency: the queue
-// smooths a burst of connection setups, it does not cap throughput.
-const REQUEST_QUEUE_GRACE_MS = 1_000;
 const COMMAND_HTTP_TIMEOUT_BUFFER_MS = 5_000;
+// Commands with a timeout at or above this threshold run as durable processes
+// and are polled with transient-error retries so a dropped HTTP connection
+// cannot abort a long build. Short commands keep synchronous /exec for 1-RTT
+// latency.
+const DETACHED_COMMAND_THRESHOLD_MS = 60_000;
+const PROCESS_HTTP_TIMEOUT_MS = 30_000;
+const PROCESS_KILL_TIMEOUT_MS = 5_000;
+const PROCESS_POLL_INITIAL_MS = 200;
+const PROCESS_POLL_MAX_MS = 1_000;
+const PROCESS_MAX_TRANSIENT_RETRIES = 5;
+const PROCESS_RETRY_BASE_MS = 500;
+const PROCESS_RETRY_MAX_MS = 5_000;
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 520, 521, 522, 523, 524]);
 const BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 const BUILD_POLL_INTERVAL_MS = 2_000;
-const WORKSPACE = '/workspace';
-/** One files-API request carries at most 8 MiB, in either direction. */
+// The guest file API serves these roots only (mar-daemon normalize_scoped_path);
+// anything else goes through the shell instead.
+const FILE_API_ROOTS = ['/workspace', '/tmp', '/app', '/opt', '/mnt'];
+const FILE_API_PREFIXES = ['/home/', '/shared/'];
+/** One files-API read range carries at most 8 MiB; write in 6 MiB pieces below it. */
 const FILE_CHUNK_BYTES = 8 * 1024 * 1024;
-/** Exec bodies are capped at 64 KiB; a shell write above this goes through the files API. */
+const FILE_WRITE_PIECE_BYTES = 6 * 1024 * 1024;
+const FILE_MAX_BYTES = 256 * 1024 * 1024;
+/** Exec bodies are capped at 64 KiB; a shell write above this stages through /tmp. */
 const INLINE_WRITE_MAX_BYTES = 32 * 1024;
 /** Mosaic's stock templates. Anything else is one of the caller's environments. */
 const STOCK_TEMPLATES = [
@@ -61,6 +77,12 @@ export interface MosaicConfig {
    * handshakes. Defaults to 32; Infinity restores the unbounded behaviour.
    */
   maxConcurrentRequests?: number;
+  /**
+   * Optional command priority in the process-shared request queue. `exec-first`
+   * lets queued commands pass queued create/read/cleanup calls. It keeps the
+   * same concurrency threshold and one-second grace. Defaults to `fifo`.
+   */
+  requestQueuePolicy?: 'fifo' | 'exec-first';
   /** Give sandboxes egress. On by default; installs and fetches need it. */
   networkEnabled?: boolean;
   /** How long a preview URL from getUrl stays valid. */
@@ -147,6 +169,27 @@ interface MarExecResponse {
   tti_ms: number;
 }
 
+interface MarProcessInfo {
+  id: string;
+  state: string;
+  exit_code: number | null;
+  termination?: {
+    signal?: string;
+    oom_killed?: boolean;
+    timed_out?: boolean;
+  };
+}
+
+interface MarProcessLogs {
+  process_id?: string;
+  stdout: string;
+  stderr: string;
+  next_stdout_offset: number;
+  next_stderr_offset: number;
+  state: string;
+  draining?: boolean;
+}
+
 interface MarVmInfo {
   id: string;
   template: string;
@@ -192,39 +235,248 @@ class MosaicApiError extends Error {
   }
 }
 
+class CommandTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Mosaic command timed out after ${timeoutMs}ms`);
+    this.name = 'CommandTimeoutError';
+  }
+}
+
+function isTransientTransportError(error: unknown, allowInFlightConflict = false): boolean {
+  if (error instanceof CommandTimeoutError) return false;
+  if (error instanceof MosaicApiError) {
+    if (TRANSIENT_HTTP_STATUSES.has(error.status)) return true;
+    return allowInFlightConflict && error.status === 409 && error.message.includes('idempotency_key_in_flight');
+  }
+  if (error instanceof TypeError) return true;
+  return error instanceof Error && (error.name === 'AbortError' || error.message === 'Mosaic API request timed out');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isDetachedStartUnsupportedError(error: unknown): boolean {
+  if (!(error instanceof MosaicApiError)) return false;
+  if (error.status === 409 && error.message.includes('keep_no_output')) return true;
+  if (error.status === 400 && error.message.includes('isolated live recovery')) return true;
+  return false;
+}
+
+async function withTransientRetries<T>(
+  fn: (attemptTimeoutMs: number) => Promise<T>,
+  deadline: number,
+  timeoutMs: number,
+  allowInFlightConflict = false,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new CommandTimeoutError(timeoutMs);
+    try {
+      return await fn(Math.min(PROCESS_HTTP_TIMEOUT_MS, remaining));
+    } catch (error) {
+      if (error instanceof CommandTimeoutError) throw error;
+      const afterErrorRemaining = deadline - Date.now();
+      if (afterErrorRemaining <= 0) throw new CommandTimeoutError(timeoutMs);
+      if (!isTransientTransportError(error, allowInFlightConflict) || attempt >= PROCESS_MAX_TRANSIENT_RETRIES) {
+        throw error;
+      }
+      const delay = Math.min(PROCESS_RETRY_MAX_MS, PROCESS_RETRY_BASE_MS * 2 ** attempt);
+      await sleep(Math.min(delay, afterErrorRemaining));
+    }
+  }
+}
+
+async function killProcessBestEffort(config: MosaicConfig, processPath: string): Promise<void> {
+  try {
+    await request<void>(config, processPath, { method: 'DELETE' }, PROCESS_KILL_TIMEOUT_MS);
+  } catch {
+    // Best-effort cleanup after a command timeout.
+  }
+}
+
+async function execDetached(
+  sandbox: MosaicSandbox,
+  command: string,
+  options: RunCommandOptions,
+  timeoutMs: number,
+): Promise<CommandResult> {
+  const started = performance.now();
+  const deadline = Date.now() + timeoutMs;
+  const idempotencyKey = randomUUID();
+  const basePath = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes`;
+  const cmd = commandWithOptions(command, options);
+
+  let startedProcess: MarProcessInfo;
+  try {
+    startedProcess = await withTransientRetries(
+      (attemptTimeoutMs) =>
+        request<MarProcessInfo>(
+          sandbox.config,
+          basePath,
+          {
+            method: 'POST',
+            headers: { 'idempotency-key': idempotencyKey },
+            body: JSON.stringify({
+              cmd,
+              timeout_ms: timeoutMs,
+              pty: false,
+            }),
+          },
+          attemptTimeoutMs,
+          'exec',
+        ),
+      deadline,
+      timeoutMs,
+      true,
+    );
+  } catch (error) {
+    // Edge refuses keyed /processes for keep_no_output orgs and isolated live
+    // recovery refuses daemon-owned process deadlines, both before launch.
+    if (isDetachedStartUnsupportedError(error)) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw new CommandTimeoutError(timeoutMs);
+      return exec(sandbox, command, { ...options, timeout: remainingMs });
+    }
+    throw error;
+  }
+
+  const processPath = `${basePath}/${encodeURIComponent(startedProcess.id)}`;
+  // Close stdin explicitly so commands reading stdin receive EOF on both Linux and Windows.
+  if (startedProcess.state === 'running') {
+    try {
+      await withTransientRetries(
+        (attemptTimeoutMs) =>
+          request<void>(
+            sandbox.config,
+            `${processPath}/input`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ data: '', close: true }),
+            },
+            attemptTimeoutMs,
+            'exec',
+          ),
+        deadline,
+        timeoutMs,
+      );
+    } catch (error) {
+      if (!(error instanceof MosaicApiError && (error.status === 400 || error.status === 404 || error.status === 409))) {
+        await killProcessBestEffort(sandbox.config, processPath);
+        throw error;
+      }
+    }
+  }
+  let stdout = '';
+  let stderr = '';
+  let stdoutOffset = 0;
+  let stderrOffset = 0;
+  let idlePolls = 0;
+
+  for (;;) {
+    let logs: MarProcessLogs;
+    try {
+      logs = await withTransientRetries(
+        (attemptTimeoutMs) =>
+          request<MarProcessLogs>(
+            sandbox.config,
+            `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
+            { method: 'GET' },
+            attemptTimeoutMs,
+            'exec',
+          ),
+        deadline,
+        timeoutMs,
+      );
+    } catch (error) {
+      await killProcessBestEffort(sandbox.config, processPath);
+      throw error;
+    }
+
+    if (logs.stdout) {
+      stdout += logs.stdout;
+      options.onStdout?.(logs.stdout);
+    }
+    if (logs.stderr) {
+      stderr += logs.stderr;
+      options.onStderr?.(logs.stderr);
+    }
+    stdoutOffset = logs.next_stdout_offset;
+    stderrOffset = logs.next_stderr_offset;
+
+    if (logs.state === 'finished' && !logs.draining) break;
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      await killProcessBestEffort(sandbox.config, processPath);
+      throw new CommandTimeoutError(timeoutMs);
+    }
+
+    idlePolls = logs.stdout || logs.stderr ? 0 : idlePolls + 1;
+    const delay = Math.min(
+      PROCESS_POLL_MAX_MS,
+      PROCESS_POLL_INITIAL_MS * 2 ** Math.min(Math.max(idlePolls - 1, 0), 32),
+    );
+    await sleep(Math.min(delay, remaining));
+  }
+
+  // Once finished, drain any trailing output written between the guest's log
+  // read and its exit-file check, then read the final exit code. Each attempt
+  // stays bounded by PROCESS_HTTP_TIMEOUT_MS and PROCESS_MAX_TRANSIENT_RETRIES
+  // without misreporting an already-finished command as timed out.
+  for (let drainPass = 0; drainPass < 10; drainPass += 1) {
+    const trailing = await withTransientRetries(
+      (attemptTimeoutMs) =>
+        request<MarProcessLogs>(
+          sandbox.config,
+          `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
+          { method: 'GET' },
+          attemptTimeoutMs,
+          'exec',
+        ),
+      Number.POSITIVE_INFINITY,
+      timeoutMs,
+    );
+    if (trailing.stdout) {
+      stdout += trailing.stdout;
+      options.onStdout?.(trailing.stdout);
+    }
+    if (trailing.stderr) {
+      stderr += trailing.stderr;
+      options.onStderr?.(trailing.stderr);
+    }
+    const advanced = trailing.next_stdout_offset > stdoutOffset || trailing.next_stderr_offset > stderrOffset;
+    stdoutOffset = trailing.next_stdout_offset;
+    stderrOffset = trailing.next_stderr_offset;
+    if (!trailing.stdout && !trailing.stderr && !advanced) break;
+  }
+
+  const info = await withTransientRetries(
+    (attemptTimeoutMs) =>
+      request<MarProcessInfo>(
+        sandbox.config,
+        processPath,
+        { method: 'GET' },
+        attemptTimeoutMs,
+        'exec',
+      ),
+    Number.POSITIVE_INFINITY,
+    timeoutMs,
+  );
+  if (info.termination?.timed_out) {
+    throw new CommandTimeoutError(timeoutMs);
+  }
+  return {
+    stdout,
+    stderr,
+    exitCode: info.exit_code ?? 1,
+    durationMs: performance.now() - started,
+  };
+}
+
 // The connections a burst opens belong to the process, not to one provider
 // object, so the count is shared; the limit is the caller's own.
-let inFlight = 0;
-const queued: Array<() => void> = [];
-
-/**
- * Waits for room among the in-flight requests, or for the grace period,
- * whichever comes first.
- */
-async function takeRequestSlot(limit: number): Promise<void> {
-  if (inFlight < limit) {
-    inFlight += 1;
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    const proceed = () => {
-      clearTimeout(timer);
-      const waiting = queued.indexOf(proceed);
-      if (waiting >= 0) queued.splice(waiting, 1);
-      resolve();
-    };
-    const timer = setTimeout(proceed, REQUEST_QUEUE_GRACE_MS);
-    // Node keeps the process alive for a pending timer it does not need to.
-    (timer as unknown as { unref?: () => void }).unref?.();
-    queued.push(proceed);
-  });
-  inFlight += 1;
-}
-
-function releaseRequestSlot(): void {
-  inFlight -= 1;
-  queued.shift()?.();
-}
+const requestQueue = new RequestQueue();
 
 function env(name: string): string | undefined {
   return typeof process === 'undefined' ? undefined : process.env?.[name];
@@ -243,6 +495,7 @@ function resolvedConfig(config: MosaicConfig): Required<MosaicConfig> {
     vcpu: config.vcpu ?? 2,
     requestTimeoutMs: config.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxConcurrentRequests: config.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS,
+    requestQueuePolicy: config.requestQueuePolicy ?? 'fifo',
     networkEnabled: config.networkEnabled ?? true,
     previewExpiresInSeconds: config.previewExpiresInSeconds ?? 3600,
     sizeTemplates: config.sizeTemplates ?? {},
@@ -254,19 +507,27 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
   timeoutMs?: number,
+  operation: 'other' | 'exec' = 'other',
 ): Promise<T> {
   const resolved = resolvedConfig(config);
+  const upstreamSignal = init.signal ?? undefined;
   // The slot is taken before the deadline starts, so time spent queueing is
   // not charged against the caller's timeout.
-  await takeRequestSlot(resolved.maxConcurrentRequests);
+  const releaseRequestSlot = await requestQueue.acquire(
+    resolved.maxConcurrentRequests,
+    operation === 'exec' && resolved.requestQueuePolicy === 'exec-first',
+    upstreamSignal,
+  );
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error('Mosaic API request timed out')),
     timeoutMs ?? resolved.requestTimeoutMs,
   );
-  const upstreamSignal = init.signal;
   const abort = () => controller.abort(upstreamSignal?.reason);
   upstreamSignal?.addEventListener('abort', abort, { once: true });
+  // The signal may have fired after the queue handed off its slot and before
+  // this continuation installed its listener.
+  if (upstreamSignal?.aborted) abort();
   try {
     const response = await fetch(`${resolved.baseUrl}${path}`, {
       ...init,
@@ -309,22 +570,30 @@ function vcpuFor(config: Required<MosaicConfig>, options?: CreateInstanceOptions
   return options?.vcpus ?? options?.cpus ?? options?.cpu ?? config.vcpu;
 }
 
+function isOciImageRef(value: string): boolean {
+  return value.includes(':') || value.includes('/') || value.includes('@');
+}
+
 /**
- * Mosaic boots either a stock template or one of the caller's own
- * environments, which are named. ComputeSDK spells the second one three ways
- * — `snapshotId`, `image`, or a `templateId` that is not stock — and they all
- * mean the same request here.
+ * Mosaic boots a stock template, a named snapshot/environment (`snapshot_id`),
+ * or a container image directly (`image`). Bare `options.image` names without
+ * `:`, `/`, or `@` stay on `snapshot_id` for backward compatibility with named
+ * environments.
  */
 function bootFrom(
   config: Required<MosaicConfig>,
   options?: CreateInstanceOptions,
-): { template?: string; snapshot_id?: string } {
-  const environment =
-    options?.snapshotId ||
-    options?.image ||
-    (options?.templateId && !isStockTemplate(options.templateId) ? options.templateId : undefined);
-  if (environment) return { snapshot_id: environment };
-  if (options?.templateId) return { template: options.templateId };
+): { template?: string; snapshot_id?: string; image?: string } {
+  if (options?.snapshotId) return { snapshot_id: options.snapshotId };
+  const image = typeof options?.image === 'string' && options.image.trim().length > 0
+    ? options.image.trim()
+    : undefined;
+  if (image) return isOciImageRef(image) ? { image } : { snapshot_id: image };
+  if (options?.templateId) {
+    return isStockTemplate(options.templateId)
+      ? { template: options.templateId }
+      : { snapshot_id: options.templateId };
+  }
   if (options?.runtime === 'python') return { template: 'python-3.11' };
   if (options?.runtime === 'node') return { template: 'node-20' };
   return isStockTemplate(config.template)
@@ -415,6 +684,7 @@ async function exec(
       }),
     },
     httpTimeoutMs,
+    'exec',
   );
   options?.onStdout?.(result.stdout);
   options?.onStderr?.(result.stderr);
@@ -426,18 +696,72 @@ async function exec(
   };
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\"'\"'")}'`;
+}
+
+// Quotes a file path for the shell, expanding a leading `~` or `~/` to $HOME
+// as an unquoted path would; `~user` stays literal.
+function shellPath(path: string): string {
+  if (path === '~') return '"$HOME"';
+  if (path.startsWith('~/')) return `"$HOME"/${shellQuote(path.slice(2))}`;
+  return shellQuote(path);
+}
+
 /**
- * The files API is scoped to /workspace, where a sandbox's work belongs and
- * where it is fastest and binary-safe. Anything outside it — /tmp, /etc — is
- * still a legitimate place for a command to have written, so those paths go
- * through the shell instead of failing.
+ * The absolute path the file API would act on, or null when the path is one
+ * the API refuses or would read differently from the shell, so the shell must
+ * handle it. Relative paths resolve against /workspace, where commands run.
  */
-function inWorkspace(path: string): boolean {
-  return !path.startsWith('/') || path === WORKSPACE || path.startsWith(`${WORKSPACE}/`);
+export function fileApiPath(path: string): string | null {
+  if (typeof path !== 'string' || path.length === 0 || path.includes('\0')) return null;
+  if (path.startsWith('~') || path.endsWith('/') || path === '.' || path.endsWith('/.')) return null;
+  const parts: string[] = [];
+  for (const part of (path.startsWith('/') ? path : `/workspace/${path}`).split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') return null;
+    parts.push(part);
+  }
+  const absolute = `/${parts.join('/')}`;
+  // The guest links E2B's /home/user to /workspace but refuses it as a scope.
+  if (absolute === '/home/user' || absolute.startsWith('/home/user/')) return null;
+  const served = FILE_API_ROOTS.some((root) => absolute === root || absolute.startsWith(`${root}/`))
+    || FILE_API_PREFIXES.some((prefix) => absolute.startsWith(prefix) && absolute.length > prefix.length);
+  return served ? absolute : null;
 }
 
 function filesPath(sandbox: MosaicSandbox, suffix: string): string {
   return `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/files${suffix}`;
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return error instanceof MosaicApiError && error.status === 404 && /path_not_found/.test(error.message);
+}
+
+function isPathRefusalError(error: unknown): boolean {
+  if (!(error instanceof MosaicApiError)) return false;
+  if (error.status === 400) return true;
+  if (error.status === 403) return !/insufficient_scope/.test(error.message);
+  return false;
+}
+
+function isUnscopedFileError(error: unknown): boolean {
+  return error instanceof MosaicApiError && error.status === 400 && /invalid_path on /.test(error.message);
+}
+
+async function routeFileOp<T>(
+  path: string,
+  native: (target: string) => Promise<T>,
+  fallback: () => Promise<T>,
+): Promise<T> {
+  const target = fileApiPath(path);
+  if (!target) return fallback();
+  try {
+    return await native(target);
+  } catch (error) {
+    if (isUnscopedFileError(error)) return fallback();
+    throw error;
+  }
 }
 
 /** Reads through the files API in 8 MiB ranges, pinned to the first range's version. */
@@ -448,12 +772,15 @@ async function readViaFilesApi(sandbox: MosaicSandbox, path: string): Promise<Bu
   for (;;) {
     const query = new URLSearchParams({ path, offset: String(offset), length: String(FILE_CHUNK_BYTES) });
     if (version) query.set('version', version);
-    const range = await request<{ content_base64: string; size: number; total_size?: number; version?: string; eof?: boolean }>(
+    const range = await request<{ content_base64: string; size: number; offset?: number; total_size?: number; version?: string; eof?: boolean }>(
       sandbox.config,
       filesPath(sandbox, `/content?${query}`),
       { method: 'GET' },
     );
     const bytes = Buffer.from(range.content_base64, 'base64');
+    if (version !== undefined && range.version !== undefined && range.version !== version) {
+      throw new Error(`Failed to read ${path}: the file changed while it was read`);
+    }
     parts.push(bytes);
     offset += bytes.length;
     version = range.version ?? version;
@@ -463,11 +790,57 @@ async function readViaFilesApi(sandbox: MosaicSandbox, path: string): Promise<Bu
   return Buffer.concat(parts);
 }
 
-async function putFile(sandbox: MosaicSandbox, path: string, bytes: Buffer): Promise<void> {
-  await request<void>(sandbox.config, filesPath(sandbox, '/content'), {
-    method: 'PUT',
-    body: JSON.stringify({ path, content_base64: bytes.toString('base64'), create_parents: true }),
-  });
+/** Writes in place in 6 MiB pieces (truncating then appending) to preserve inode/owner/mode. */
+async function writeViaFilesApi(sandbox: MosaicSandbox, path: string, bytes: Buffer): Promise<void> {
+  if (bytes.length > FILE_MAX_BYTES) {
+    throw new Error(`Failed to write ${path}: content is ${bytes.length} bytes; max is ${FILE_MAX_BYTES}`);
+  }
+  let offset = 0;
+  do {
+    const piece = bytes.subarray(offset, offset + FILE_WRITE_PIECE_BYTES);
+    await request<void>(sandbox.config, filesPath(sandbox, '/content'), {
+      method: 'PUT',
+      body: JSON.stringify({
+        path,
+        content_base64: piece.toString('base64'),
+        create_parents: true,
+        ...(offset > 0 ? { append: true } : {}),
+      }),
+    });
+    offset += FILE_WRITE_PIECE_BYTES;
+  } while (offset < bytes.length);
+}
+
+async function listViaFilesApi(sandbox: MosaicSandbox, path: string): Promise<MarFileEntry[]> {
+  const listing = await request<{ entries?: MarFileEntry[] }>(
+    sandbox.config,
+    filesPath(sandbox, `?${new URLSearchParams({ path })}`),
+    { method: 'GET' },
+  );
+  return listing?.entries ?? [];
+}
+
+function withoutDirectorySuffix(path: string): string {
+  for (let stripped = path; ;) {
+    if (stripped.length > 1 && stripped.endsWith('/')) stripped = stripped.slice(0, -1);
+    else if (stripped.endsWith('/.')) stripped = stripped.slice(0, -2);
+    else return stripped;
+  }
+}
+
+async function confirmedAbsent(sandbox: MosaicSandbox, target: string): Promise<boolean> {
+  for (let path = target; ;) {
+    const slash = path.lastIndexOf('/');
+    const parent = fileApiPath(path.slice(0, slash) || '/');
+    if (!parent) return false;
+    try {
+      const name = path.slice(slash + 1);
+      return !(await listViaFilesApi(sandbox, parent)).some((entry) => entry.name === name);
+    } catch (error) {
+      if (!isMissingFileError(error)) return false;
+      path = parent;
+    }
+  }
 }
 
 type Exec = (sandbox: MosaicSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
@@ -483,6 +856,20 @@ async function shell(
     throw new Error(`${failure}: ${result.stderr.trim() || `exit ${result.exitCode}`}`);
   }
   return result.stdout;
+}
+
+async function withStagingDirectory<T>(
+  sandbox: MosaicSandbox,
+  failure: string,
+  runCommand: Exec,
+  use: (staged: string) => Promise<T>,
+): Promise<T> {
+  const directory = (await shell(runCommand, sandbox, 'mktemp -d /tmp/.mosaic-stage-XXXXXXXX', failure)).trim();
+  try {
+    return await use(`${directory}/data`);
+  } finally {
+    await runCommand(sandbox, `rm -rf -- ${shellQuote(directory)}`).catch(() => undefined);
+  }
 }
 
 function sizeTemplateOf(config: MosaicConfig, sizeClass: InstanceSizeClass): string | undefined {
@@ -503,7 +890,11 @@ function resolveSize(config: MosaicConfig, profile: InstanceSizeProfile, options
   if (profile.vcpus > MAX_SHAPE.vcpus || profile.memoryMiB > MAX_SHAPE.memoryMiB) {
     return { status: 'unsupported', reason: `Mosaic's largest shape is ${MAX_SHAPE.vcpus} vCPU / ${MAX_SHAPE.memoryMiB} MiB, below ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.` };
   }
-  const restore = options?.snapshotId || options?.image ||
+  const image = typeof options?.image === 'string' && options.image.trim().length > 0
+    ? options.image.trim()
+    : undefined;
+  const ociImage = image && isOciImageRef(image) ? image : undefined;
+  const restore = options?.snapshotId || (image && !ociImage ? image : undefined) ||
     (options?.templateId && !isStockTemplate(options.templateId) ? options.templateId : undefined);
   if (restore) {
     return { status: 'unsupported', reason: 'A Mosaic snapshot or environment restores at the shape it was captured at and cannot be resized; drop snapshotId/image/templateId to boot a standard size.' };
@@ -511,13 +902,16 @@ function resolveSize(config: MosaicConfig, profile: InstanceSizeProfile, options
   const shape = { vcpus: profile.vcpus, memoryMb: profile.memoryMiB };
   const sizeTemplate = sizeTemplateOf(config, profile.sizeClass);
   if (sizeTemplate) {
-    if (options?.templateId) {
-      return { status: 'unsupported', reason: `Mosaic stock templates have no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB shape; drop templateId to boot the '${sizeTemplate}' size environment.` };
+    if (options?.templateId || ociImage) {
+      return { status: 'unsupported', reason: `Mosaic stock templates have no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB shape; drop templateId/image to boot the '${sizeTemplate}' size environment.` };
     }
     return { status: 'supported', nativeOptions: { templateId: sizeTemplate, ...shape } };
   }
   if (!CREATE_SHAPES.some(([vcpus, memoryMiB]) => vcpus === profile.vcpus && memoryMiB === profile.memoryMiB)) {
     return { status: 'unsupported', reason: `Mosaic has no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB create shape (its smallest is 1 vCPU / 2048 MiB); set sizeTemplates.${profile.sizeClass} to an environment built at that shape.` };
+  }
+  if (ociImage) {
+    return { status: 'supported', nativeOptions: shape };
   }
   const largeShape = profile.vcpus > 4;
   const runtimeTemplate = options?.runtime === 'python' || options?.runtime === 'node';
@@ -565,11 +959,11 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
             }),
             signal: options?.signal,
           },
-          options?.timeout,
+          options?.timeout ?? (boot.image && config.requestTimeoutMs === undefined ? 210_000 : undefined),
         );
         const sandbox = sandboxHandle({
           id: created.id,
-          template: boot.template ?? boot.snapshot_id ?? resolved.template,
+          template: boot.image ?? boot.template ?? boot.snapshot_id ?? resolved.template,
           memoryMb,
           vcpu,
           state: created.state,
@@ -607,7 +1001,12 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       },
 
       runCommand: async (sandbox, command, options): Promise<CommandResult> => {
-        if (!options?.background) return exec(sandbox, command, options);
+        if (!options?.background) {
+          if (options?.timeout !== undefined && options.timeout >= DETACHED_COMMAND_THRESHOLD_MS) {
+            return execDetached(sandbox, command, options, options.timeout);
+          }
+          return exec(sandbox, command, options);
+        }
         // exec waits for the command's whole process group, so a trailing `&`
         // hangs until the timeout; the shell tier launches it in its own
         // session and returns once it runs. Unlike a durable process (which
@@ -670,127 +1069,147 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
 
       filesystem: {
         readFile: async (sandbox, path, runCommand): Promise<string> => {
-          if (!inWorkspace(path)) {
-            return shell(runCommand, sandbox, `cat "${escapeShellArg(path)}"`, `Failed to read ${path}`);
+          const target = fileApiPath(path);
+          if (!target) {
+            return shell(runCommand, sandbox, `cat -- ${shellPath(path)}`, `Failed to read ${path}`);
           }
           try {
-            return (await readViaFilesApi(sandbox, path)).toString('utf8');
+            return (await readViaFilesApi(sandbox, target)).toString('utf8');
           } catch (error) {
-            // The files API refuses to follow a symlink; the shell reads
-            // through it, and reports a missing file the same way.
+            // The files API refuses to follow a symlink or unscoped path; the
+            // shell reads through it, and reports a missing file the same way.
             if (!(error instanceof MosaicApiError) || error.status >= 500) throw error;
-            return shell(runCommand, sandbox, `cat "${escapeShellArg(path)}"`, `Failed to read ${path}`);
+            return shell(runCommand, sandbox, `cat -- ${shellPath(path)}`, `Failed to read ${path}`);
           }
         },
 
         writeFile: async (sandbox, path, content, runCommand): Promise<void> => {
           const bytes = Buffer.from(content, 'utf8');
-          const workspace = inWorkspace(path);
-          if (!workspace && bytes.length <= INLINE_WRITE_MAX_BYTES) {
-            const directory = path.slice(0, path.lastIndexOf('/')) || '/';
-            await shell(
-              runCommand,
-              sandbox,
-              `mkdir -p "${escapeShellArg(directory)}" && printf %s "${escapeShellArg(bytes.toString('base64'))}" | base64 -d > "${escapeShellArg(path)}"`,
-              `Failed to write ${path}`,
-            );
-            return;
-          }
-          if (workspace && bytes.length <= FILE_CHUNK_BYTES) {
-            await putFile(sandbox, path, bytes);
-            return;
-          }
-          // Too big for one exec or one files request: upload the parts under
-          // /workspace, then join them at the destination in the guest.
-          const staging = `${WORKSPACE}/.computesdk-upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-          const parts: string[] = [];
-          try {
-            for (let offset = 0; offset < bytes.length || parts.length === 0; offset += FILE_CHUNK_BYTES) {
-              const part = `${staging}/${String(parts.length).padStart(6, '0')}`;
-              await putFile(sandbox, part, bytes.subarray(offset, offset + FILE_CHUNK_BYTES));
-              parts.push(part);
-            }
-            const absolute = path.startsWith('/') ? path : `${WORKSPACE}/${path}`;
-            const directory = absolute.slice(0, absolute.lastIndexOf('/')) || '/';
-            await shell(
-              runCommand,
-              sandbox,
-              `mkdir -p "${escapeShellArg(directory)}" && cat "${escapeShellArg(staging)}"/* > "${escapeShellArg(absolute)}"`,
-              `Failed to write ${path}`,
-            );
-          } finally {
-            await runCommand(sandbox, `rm -rf "${escapeShellArg(staging)}"`).catch(() => undefined);
-          }
-        },
-
-        mkdir: async (sandbox, path, runCommand): Promise<void> => {
-          if (!inWorkspace(path)) {
-            await shell(runCommand, sandbox, `mkdir -p "${escapeShellArg(path)}"`, `Failed to create ${path}`);
-            return;
-          }
-          await request<void>(
-            sandbox.config,
-            `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/files/mkdir`,
-            { method: 'POST', body: JSON.stringify({ path, recursive: true }) },
-          );
-        },
-
-        readdir: async (sandbox, path, runCommand): Promise<FileEntry[]> => {
-          if (!inWorkspace(path)) {
-            const listing = await shell(
-              runCommand,
-              sandbox,
-              `ls -Ap --time-style=+%s -l "${escapeShellArg(path)}"`,
-              `Failed to list ${path}`,
-            );
-            return listing
-              .split('\n')
-              .slice(1)
-              .flatMap((line) => {
-                const parts = line.trim().split(/\s+/);
-                if (parts.length < 7) return [];
-                const name = parts.slice(6).join(' ');
-                return [
-                  {
-                    name: name.replace(/\/$/, ''),
-                    type: name.endsWith('/') ? ('directory' as const) : ('file' as const),
-                    size: Number.parseInt(parts[4], 10) || 0,
-                    modified: new Date(Number.parseInt(parts[5], 10) * 1000),
-                  },
-                ];
+          return routeFileOp(
+            path,
+            (target) => writeViaFilesApi(sandbox, target, bytes),
+            async () => {
+              const quoted = shellPath(path);
+              const parent = `mkdir -p -- "$(dirname -- ${quoted})"`;
+              if (bytes.length <= INLINE_WRITE_MAX_BYTES) {
+                await shell(
+                  runCommand,
+                  sandbox,
+                  `${parent} && printf %s ${shellQuote(bytes.toString('base64'))} | base64 -d > ${quoted}`,
+                  `Failed to write ${path}`,
+                );
+                return;
+              }
+              await withStagingDirectory(sandbox, `Failed to write ${path}`, runCommand, async (staged) => {
+                await writeViaFilesApi(sandbox, staged, bytes);
+                await shell(
+                  runCommand,
+                  sandbox,
+                  `${parent} && cat -- ${shellQuote(staged)} > ${quoted}`,
+                  `Failed to write ${path}`,
+                );
               });
-          }
-          const listing = await request<{ entries: MarFileEntry[] }>(
-            sandbox.config,
-            `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/files?path=${encodeURIComponent(path)}`,
-            { method: 'GET' },
+            },
           );
-          return listing.entries.map((entry) => ({
-            name: entry.name,
-            type: entry.kind === 'directory' ? ('directory' as const) : ('file' as const),
-            size: entry.size,
-            modified: new Date(Math.round(entry.modified_at_ns / 1_000_000)),
-          }));
         },
 
-        exists: async (sandbox, path, runCommand): Promise<boolean> => {
-          const result = await runCommand(
-            sandbox,
-            `test -e "${escapeShellArg(path)}"`,
-          );
-          return result.exitCode === 0;
-        },
+        mkdir: async (sandbox, path, runCommand): Promise<void> =>
+          routeFileOp(
+            path,
+            async (target) => {
+              await request<void>(sandbox.config, filesPath(sandbox, '/mkdir'), {
+                method: 'POST',
+                body: JSON.stringify({ path: target, recursive: true }),
+              });
+            },
+            async () => {
+              await shell(runCommand, sandbox, `mkdir -p -- ${shellPath(path)}`, `Failed to create ${path}`);
+            },
+          ),
+
+        readdir: async (sandbox, path, runCommand): Promise<FileEntry[]> =>
+          routeFileOp(
+            path,
+            async (target) =>
+              (await listViaFilesApi(sandbox, target)).map((entry) => ({
+                name: entry.name,
+                type: entry.kind === 'directory' ? ('directory' as const) : ('file' as const),
+                size: entry.size,
+                modified: new Date(Math.round(entry.modified_at_ns / 1_000_000)),
+              })),
+            async () => {
+              const listing = await withStagingDirectory(sandbox, `Failed to list ${path}`, runCommand, async (staged) => {
+                const directory = staged.slice(0, staged.lastIndexOf('/'));
+                await shell(
+                  runCommand,
+                  sandbox,
+                  `CDPATH= cd -P -- ${shellPath(path)} && find . -mindepth 1 -maxdepth 1 ! -samefile ${shellQuote(directory)} `
+                  + `-printf '%y\\t%s\\t%T@\\t%f\\0' > ${shellQuote(staged)}`,
+                  `Failed to list ${path}`,
+                );
+                return (await readViaFilesApi(sandbox, staged)).toString('utf8');
+              });
+              return listing.split('\0').filter(Boolean).map((line): FileEntry => {
+                const [kind, size, modified, ...name] = line.split('\t');
+                return {
+                  name: name.join('\t'),
+                  type: kind === 'd' ? 'directory' : 'file',
+                  size: Number(size),
+                  modified: new Date(Number(modified) * 1000),
+                };
+              }).sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+            },
+          ),
+
+        exists: async (sandbox, path, runCommand): Promise<boolean> =>
+          routeFileOp(
+            path,
+            async (target) => {
+              const slash = target.lastIndexOf('/');
+              const parent = fileApiPath(target.slice(0, slash) || '/');
+              try {
+                if (parent) {
+                  const name = target.slice(slash + 1);
+                  return (await listViaFilesApi(sandbox, parent)).some((entry) => entry.name === name);
+                }
+                await listViaFilesApi(sandbox, target);
+                return true;
+              } catch (error) {
+                if (isMissingFileError(error)) {
+                  if (parent) return false;
+                  return (await runCommand(sandbox, `test -e ${shellPath(path)}`)).exitCode === 0;
+                }
+                if (!isPathRefusalError(error)) throw error;
+                return (await runCommand(sandbox, `test -e ${shellPath(path)}`)).exitCode === 0;
+              }
+            },
+            async () => (await runCommand(sandbox, `test -e ${shellPath(path)}`)).exitCode === 0,
+          ),
 
         remove: async (sandbox, path, runCommand): Promise<void> => {
-          if (!inWorkspace(path)) {
-            await shell(runCommand, sandbox, `rm -rf "${escapeShellArg(path)}"`, `Failed to remove ${path}`);
-            return;
+          const native = async (target: string) => {
+            try {
+              await request<void>(
+                sandbox.config,
+                filesPath(sandbox, `/content?${new URLSearchParams({ path: target, recursive: 'true' })}`),
+                { method: 'DELETE' },
+              );
+            } catch (error) {
+              // Like `rm -rf`, removing a path that is already gone succeeds.
+              if (await confirmedAbsent(sandbox, target)) return;
+              throw error;
+            }
+          };
+          const directory = withoutDirectorySuffix(path);
+          if (directory !== path && fileApiPath(directory) === '/workspace') {
+            return native('/workspace');
           }
-          await request<void>(
-            sandbox.config,
-            `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/files/content?path=${encodeURIComponent(path)}&recursive=true`,
-            { method: 'DELETE' },
-          );
+          return routeFileOp(path, native, async () => {
+            const quoted = shellPath(path);
+            const guard = `if [ ! -L ${quoted} ] && [ ${quoted} -ef /workspace ]; `
+              + `then echo 'rm: refusing to remove the workspace root' >&2; exit 1; fi; `;
+            await shell(runCommand, sandbox, `${guard}rm -rf -- ${quoted}`, `Failed to remove ${path}`);
+          });
         },
       },
 
