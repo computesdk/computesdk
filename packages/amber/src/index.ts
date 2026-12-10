@@ -108,36 +108,38 @@ type ResolvedAmberConfig = ReturnType<typeof resolveAmberConfig>;
 type AmberProviderFactory = ReturnType<typeof defineProvider<AmberSandbox, AmberConfig>>;
 type AmberProviderConfig = Parameters<AmberProviderFactory>[0];
 
-function isSerializableConfig(config: AmberConfig): boolean {
-  const prototype = Object.getPrototypeOf(config);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  for (const key of Reflect.ownKeys(config)) {
-    if (typeof key !== 'string' || !SERIAL_CONFIG_KEYS.has(key)) return false;
-    const descriptor = Object.getOwnPropertyDescriptor(config, key);
-    if (!descriptor || !('value' in descriptor)) return false;
-    const type = typeof descriptor.value;
-    if (
-      descriptor.value !== null
-      && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint')
-    ) return false;
-  }
-  return true;
-}
-
-function eagerClientConfig(rawConfig: AmberProviderConfig): AmberConfig | undefined {
+function extractSerializableConfig(
+  rawConfig: unknown,
+  options: { allowProcessRuntime?: boolean } = {},
+): AmberConfig | undefined {
   if (!rawConfig || typeof rawConfig !== 'object') return undefined;
   const prototype = Object.getPrototypeOf(rawConfig);
   if (prototype !== Object.prototype && prototype !== null) return undefined;
   const snapshot: Record<string, unknown> = {};
   for (const key of Reflect.ownKeys(rawConfig)) {
-    if (typeof key !== 'string' || (key !== 'processRuntime' && !SERIAL_CONFIG_KEYS.has(key))) return undefined;
+    const isProcessRuntime = key === 'processRuntime';
+    if (
+      typeof key !== 'string'
+      || (!SERIAL_CONFIG_KEYS.has(key) && !(options.allowProcessRuntime && isProcessRuntime))
+    ) return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(rawConfig, key);
     if (!descriptor || !('value' in descriptor)) return undefined;
     const type = typeof descriptor.value;
-    if (descriptor.value !== null && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint')) return undefined;
-    if (key !== 'processRuntime') snapshot[key] = descriptor.value;
+    if (
+      descriptor.value !== null
+      && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint')
+    ) return undefined;
+    if (!isProcessRuntime) snapshot[key] = descriptor.value;
   }
   return snapshot as AmberConfig;
+}
+
+function isSerializableConfig(config: AmberConfig): boolean {
+  return extractSerializableConfig(config) !== undefined;
+}
+
+function eagerClientConfig(rawConfig: AmberProviderConfig): AmberConfig | undefined {
+  return extractSerializableConfig(rawConfig, { allowProcessRuntime: true });
 }
 
 function serialClientKey(resolved: ResolvedAmberConfig): string {
@@ -558,7 +560,7 @@ export const amber: AmberProviderFactory = (rawConfig = {}) => {
     }
   }
   const providerClientFor = (config: AmberConfig): AmberClient => {
-    bound ??= eagerConfig === undefined ? new AmberClient(config) : clientFor(config);
+    bound ??= eagerConfig === undefined ? new AmberClient(config) : clientFor(eagerConfig);
     return bound;
   };
   return defineProvider<AmberSandbox, AmberConfig>(makeProviderDefinition(providerClientFor))(rawConfig);

@@ -694,6 +694,31 @@ describe('Amber provider mapping', () => {
     }
   });
 
+  it('shares a serial client when credentials appear after provider construction', async () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const createClients: AmberClient[] = [];
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      return new AmberSandbox(this, { id: BOX_ID });
+    });
+    try {
+      delete process.env.AMBER_API_KEY;
+      const first = amber({ processRuntime: 'shell' });
+      const second = amber({ processRuntime: 'shell' });
+
+      process.env.AMBER_API_KEY = 'late-serial-key';
+      await first.sandbox.create();
+      await second.sandbox.create();
+
+      expect(createClients).toHaveLength(2);
+      expect(createClients[1]).toBe(createClients[0]);
+    } finally {
+      create.mockRestore();
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+    }
+  });
+
   it('keeps sandbox and snapshot cleanup bound across 5000 later creates', async () => {
     const previousKey = process.env.AMBER_API_KEY;
     const previousSite = process.env.AMBER_SITE_URL;
