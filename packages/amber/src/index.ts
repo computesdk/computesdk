@@ -103,15 +103,25 @@ const SERIAL_CONFIG_KEYS = new Set([
   'passPubkeys',
 ]);
 
-function serialClientKey(config: AmberConfig): string | undefined {
+type ResolvedAmberConfig = ReturnType<typeof resolveAmberConfig>;
+
+function isSerializableConfig(config: AmberConfig): boolean {
   const prototype = Object.getPrototypeOf(config);
-  if (prototype !== Object.prototype && prototype !== null) return undefined;
-  if (Object.keys(config).some((key) => !SERIAL_CONFIG_KEYS.has(key))) return undefined;
-  if (Object.values(config).some((value) => {
-    const type = typeof value;
-    return value !== null && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint');
-  })) return undefined;
-  const resolved = resolveAmberConfig(config);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  for (const key of Reflect.ownKeys(config)) {
+    if (typeof key !== 'string' || !SERIAL_CONFIG_KEYS.has(key)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(config, key);
+    if (!descriptor || !('value' in descriptor)) return false;
+    const type = typeof descriptor.value;
+    if (
+      descriptor.value !== null
+      && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint')
+    ) return false;
+  }
+  return true;
+}
+
+function serialClientKey(resolved: ResolvedAmberConfig): string {
   return JSON.stringify([
     resolved.siteUrl,
     createHash('sha256').update(resolved.apiKey).digest('hex'),
@@ -125,26 +135,38 @@ function serialClientKey(config: AmberConfig): string | undefined {
 }
 
 function clientFor(config: AmberConfig): AmberClient {
-  let client = clients.get(config);
-  if (client) return client;
-  const key = serialClientKey(config);
-  if (key !== undefined) {
-    client = serialClients.get(key);
+  if (isSerializableConfig(config)) {
+    const resolved = resolveAmberConfig(config);
+    const key = serialClientKey(resolved);
+    let client = serialClients.get(key);
     if (client) {
       serialClients.delete(key);
       serialClients.set(key, client);
-      clients.set(config, client);
       return client;
     }
-  }
-  client = new AmberClient(config);
-  clients.set(config, client);
-  if (key !== undefined) {
+    const snapshot: AmberConfig = Object.freeze({
+      apiKey: resolved.apiKey,
+      siteUrl: resolved.siteUrl,
+      network: resolved.network,
+      ...(resolved.size ? { size: resolved.size } : {}),
+      ttlSeconds: resolved.ttlSeconds,
+      prewarmSessions: resolved.prewarmSessions,
+      timeout: resolved.timeoutMs,
+      passPubkeys: resolved.passPubkeys,
+    });
+    client = new AmberClient(snapshot);
     serialClients.set(key, client);
     if (serialClients.size > MAX_SERIAL_CLIENTS) {
       const oldest = serialClients.keys().next().value;
       if (oldest !== undefined) serialClients.delete(oldest);
     }
+    return client;
+  }
+
+  let client = clients.get(config);
+  if (!client) {
+    client = new AmberClient(config);
+    clients.set(config, client);
   }
   return client;
 }

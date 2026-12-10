@@ -2017,7 +2017,6 @@ export class AmberClient {
     const deadlineMs = Date.now() + this.#config.timeoutMs;
     const ready = this.takeReadySession(id);
     if (ready) {
-      this.schedulePrewarm(id);
       return { socket: ready.socket, placement: ready.placement, fromCache: true };
     }
     const jobs = this.#prewarmJobs.get(id);
@@ -2074,7 +2073,6 @@ export class AmberClient {
             && handoff.placement.exp >= Math.floor(Date.now() / 1000) + 5
           ) {
             handoff.socket.ref();
-            this.schedulePrewarm(id);
             return { socket: handoff.socket, placement: handoff.placement, fromCache: true };
           }
           handoff?.socket.destroy();
@@ -2099,7 +2097,6 @@ export class AmberClient {
         if (isMoved(reply) || ((fromCache || retriedFromPool) && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
-      this.schedulePrewarm(id);
       return { socket, placement: seed.placement, fromCache };
     } catch (error) {
       socket.destroy();
@@ -2113,10 +2110,13 @@ export class AmberClient {
   ): Promise<T> {
     boxId(id);
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const epoch = this.epochOf(id);
       let bound: Awaited<ReturnType<AmberClient['boundSession']>> | undefined;
       try {
         bound = await this.boundSession(id);
-        return await operation(bound.socket, bound.placement, bound.fromCache);
+        const result = await operation(bound.socket, bound.placement, bound.fromCache);
+        if (this.epochOf(id) === epoch) this.schedulePrewarm(id);
+        return result;
       } catch (error) {
         if (attempt === 0 && error instanceof RefreshSessionError) {
           this.evictSandbox(id);

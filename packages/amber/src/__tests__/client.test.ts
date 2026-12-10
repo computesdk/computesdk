@@ -17,6 +17,7 @@ import {
   AmberSandbox,
   amberTestHooks,
   connectPinnedDoor,
+  type AmberConfig,
   type PlacementAnswer,
 } from '../client.js';
 import { amber, amberProviderTestHooks } from '../index.js';
@@ -1222,6 +1223,74 @@ describe('Amber Door connections', () => {
     )));
     expect(clients.size).toBe(1);
   });
+
+  it('keeps accessor configs out of the normalized client cache', () => {
+    let reads = 0;
+    const config = Object.defineProperties({}, {
+      apiKey: {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return reads <= 2 ? 'getter-key-a' : 'getter-key-b';
+        },
+      },
+      siteUrl: { enumerable: true, value: 'https://getter-cache.example' },
+    }) as AmberConfig;
+
+    const accessorClient = amberProviderTestHooks.clientFor(config);
+    expect(reads).toBe(2);
+    expect(amberProviderTestHooks.clientFor({
+      apiKey: 'getter-key-a',
+      siteUrl: 'https://getter-cache.example',
+    })).not.toBe(accessorClient);
+    expect(amberProviderTestHooks.clientFor({
+      apiKey: 'getter-key-b',
+      siteUrl: 'https://getter-cache.example',
+    })).not.toBe(accessorClient);
+  });
+
+  it('resolves an environment-backed config again after the API key rotates', () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const previousSite = process.env.AMBER_SITE_URL;
+    const config = {};
+    try {
+      process.env.AMBER_SITE_URL = 'https://env-cache.example';
+      process.env.AMBER_API_KEY = 'env-key-a';
+      const first = amberProviderTestHooks.clientFor(config);
+      process.env.AMBER_API_KEY = 'env-key-b';
+      expect(amberProviderTestHooks.clientFor(config)).not.toBe(first);
+    } finally {
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+      if (previousSite === undefined) delete process.env.AMBER_SITE_URL;
+      else process.env.AMBER_SITE_URL = previousSite;
+    }
+  });
+
+  it('separates every security-relevant resolved config field in the client cache', () => {
+    const base: AmberConfig = {
+      apiKey: 'fields-key-a',
+      siteUrl: 'https://fields-a.example',
+      network: 'default',
+      size: 'm',
+      ttlSeconds: 123,
+      prewarmSessions: 2,
+      timeout: 4_321,
+      passPubkeys: 'fields-pubkeys-a',
+    };
+    const configs: AmberConfig[] = [
+      base,
+      { ...base, siteUrl: 'https://fields-b.example' },
+      { ...base, apiKey: 'fields-key-b' },
+      { ...base, network: 'public' },
+      { ...base, size: 'l' },
+      { ...base, ttlSeconds: 124 },
+      { ...base, prewarmSessions: 3 },
+      { ...base, timeout: 4_322 },
+      { ...base, passPubkeys: 'fields-pubkeys-b' },
+    ];
+    expect(new Set(configs.map((config) => amberProviderTestHooks.clientFor(config))).size).toBe(configs.length);
+  });
 });
 
 describe('Amber session prewarming', () => {
@@ -1232,8 +1301,8 @@ describe('Amber session prewarming', () => {
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 9 }, () => ({}))).toThrow(/prewarmSessions/);
   });
 
-  it('stages one session without a site GET or TLS dial, then replenishes to 3 after first exec', async () => {
-    const door = await fakeDoor({ singleUsePasses: true });
+  it('keeps first-exec TTI free of site GETs, then replenishes to 3 after the stream finishes', async () => {
+    const door = await fakeDoor({ singleUsePasses: true, execDelayMs: 80 });
     const signed = signedPlacement(door.port);
     let seq = 0;
     let siteGets = 0;
@@ -1263,7 +1332,13 @@ describe('Amber session prewarming', () => {
       expect(siteGets).toBe(0);
       expect(door.connections).toBe(1);
 
-      const res = await sandbox.exec('true');
+      const firstExec = sandbox.exec('true');
+      await vi.waitFor(() => expect(door.requests.some((r) => r.target === `/v1/boxes/${BOX_ID}/exec`)).toBe(true));
+      await pause(20);
+      expect(siteGets).toBe(0);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(1);
+
+      const res = await firstExec;
       expect(res.exitCode).toBe(0);
       await vi.waitFor(() => expect(door.open).toBe(3));
       expect(siteGets).toBe(3);
