@@ -1478,7 +1478,12 @@ function handleAuthFor(
 ): MiosaAuth {
   const known = sandboxTransport.get(sandboxId);
   if (known === "account") return { apiKey: auth.apiKey, baseUrl: auth.baseUrl };
-  if (known === "regional") return regionalAuth(config, auth);
+  if (
+    known === "regional" &&
+    (auth.runner !== undefined || usesDefaultAccountApi(config))
+  ) {
+    return regionalAuth(config, auth);
+  }
   return auth;
 }
 
@@ -3176,7 +3181,9 @@ const createMiosaProvider = defineProvider<
           }
         };
 
-        if (known === "regional") {
+        const canUseRegional =
+          auth.runner !== undefined || usesDefaultAccountApi(config);
+        if (known === "regional" && canUseRegional) {
           return await getFromRegionalEndpoint();
         }
 

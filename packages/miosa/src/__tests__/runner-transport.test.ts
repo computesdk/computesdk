@@ -1838,6 +1838,30 @@ describe("regional sandbox endpoint", () => {
         "429 rate_limited",
       );
     });
+
+    it("should not route a custom baseUrl getById to the public regional runner via a cached regional entry", async () => {
+      const id = "31000000-0000-0000-0000-000000000010";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id }),
+      });
+      await miosa({ apiKey: API_KEY }).sandbox.create();
+
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord({ id })));
+      const privateProvider = miosa({
+        apiKey: "msk_private_key_123",
+        baseUrl: "https://private.miosa.internal",
+      });
+      const found = await privateProvider.sandbox.getById(id);
+
+      expect(found?.sandboxId).toBe(id);
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://private.miosa.internal/sandboxes/${id}`,
+        expect.objectContaining({ method: "GET" }),
+      );
+    });
   });
 
   describe("snapshots on regional sandboxes", () => {
