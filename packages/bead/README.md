@@ -2,7 +2,7 @@
 
 bead provider for ComputeSDK: E2B-compatible Firecracker microVMs with standard sizes, streaming commands, filesystem access, pause/resume, snapshots and per-port preview URLs.
 
-[bead](https://bead.run) serves E2B's API. This provider wraps the `e2b` npm SDK and points it at bead: control calls go to `https://api.bead.run`, and commands and files go to each machine's own domain from the create or connect answer, so no call falls back to `api.e2b.app`.
+[bead](https://bead.run) serves E2B's API. This provider wraps the `e2b` npm SDK and points every call at bead: control calls always go to `https://api.bead.run`, and commands and files to each machine's own domain from the create or connect answer.
 
 bead runs in the EU (Falkenstein, Germany). A US region is planned.
 
@@ -21,7 +21,7 @@ npm install @computesdk/bead
 export BEAD_API_KEY="$(cat ~/.config/bead/org.key)"
 ```
 
-`E2B_API_KEY` is not read, so the same process can use `@computesdk/e2b` for E2B and this provider for bead, and an E2B key is never sent to bead.
+The key comes only from `apiKey` or `BEAD_API_KEY`, so the same process can use `@computesdk/e2b` for E2B and this provider for bead. The provider refuses to run while `E2B_SANDBOX_URL` is set, because the `e2b` SDK would send bead's command and file traffic there.
 
 ## Quick Start
 
@@ -61,7 +61,7 @@ interface BeadConfig {
 - **Filesystem**: read, write, list, mkdir, exists, remove
 - **Pause/resume**: pause keeps memory and the filesystem; `resume()` reconnects
 - **Snapshots**: capture a running machine (disk and memory; it keeps running), list and delete them, and start new machines from them (below)
-- **Preview URLs**: `getUrl({ port })` returns the port's preview URL (below)
+- **Preview URLs**: `getUrl({ port })` returns the port's preview URL (below); `protocol: 'wss'` gives the same URL with that scheme
 - **Standard sizes**: `sizeClass` picks a bead machine size
 
 ### Preview URLs

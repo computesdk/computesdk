@@ -3,7 +3,7 @@
  *
  * bead (https://bead.run) serves E2B's API, so this provider is the `e2b` SDK pointed at bead: `api.bead.run` for
  * every control call, and each machine's own `domain` (from the create or connect answer) for commands and files.
- * The key comes from BEAD_API_KEY; E2B_API_KEY is not read, so an E2B key is never sent to bead.
+ * The key comes only from `apiKey` or BEAD_API_KEY, and every connection setting is bead's own.
  * Commands go over envd, as with E2B, and stream their output as it arrives. Snapshots use bead's own
  * `/snapshots` API, and `templateId` / `snapshotId` take a bead snapshot ID or name.
  */
@@ -43,14 +43,26 @@ export const BEAD_SIZES: Readonly<Partial<Record<InstanceSizeClass, { cpuCount: 
 const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
 
-const apiKeyOf = (config: BeadConfig) => config.apiKey || env('BEAD_API_KEY') || '';
+/** The bead key, from `apiKey` or BEAD_API_KEY only. */
+const apiKeyOf = (config: BeadConfig) => {
+  const key = config.apiKey || env('BEAD_API_KEY');
+  if (!key) {
+    throw new Error(`Missing bead API key. Provide 'apiKey' in config or set the BEAD_API_KEY environment variable (create one with \`bead enroll\`).`);
+  }
+  return key;
+};
 const apiUrlOf = (config: BeadConfig) => `https://api.${config.domain || BEAD_DOMAIN}`;
-/** The connection options of every e2b SDK call: without them the SDK would go to api.e2b.app. */
-const connectionOptions = (config: BeadConfig) => ({
-  apiKey: apiKeyOf(config),
-  domain: config.domain || BEAD_DOMAIN,
-  apiUrl: apiUrlOf(config),
-});
+/**
+ * The connection options of every e2b SDK call, all of them bead's: the key, `api.bead.run` and bead's domain, and
+ * debug off (E2B_DEBUG would send envd traffic to localhost). The SDK reads E2B_SANDBOX_URL whatever it is given,
+ * so a set E2B_SANDBOX_URL is refused rather than sent bead's traffic.
+ */
+const connectionOptions = (config: BeadConfig) => {
+  if (env('E2B_SANDBOX_URL')) {
+    throw new Error('E2B_SANDBOX_URL is set, and the e2b SDK would send bead command and file traffic there. Unset it to use bead.');
+  }
+  return { apiKey: apiKeyOf(config), domain: config.domain || BEAD_DOMAIN, apiUrl: apiUrlOf(config), debug: false };
+};
 
 /** A bead control-plane call the e2b SDK does not make (previews, snapshots). Returns null for a 404. */
 async function beadApi<T>(config: BeadConfig, method: string, path: string, body?: unknown): Promise<T | null> {
@@ -70,29 +82,43 @@ interface BeadSnapshot {
   localUsable?: boolean;
   name?: string | null;
   sourceSandboxId?: string;
-  createdAt?: string;
   [key: string]: unknown;
 }
 
-/** Runs a command over envd; a non-zero exit is returned, not thrown. */
+/** Exit code reported for a command killed by its timeout, as `@computesdk/e2b` reports it. */
+const TIMEOUT_EXIT_CODE = 124;
+
+/** Runs a command over envd; a non-zero exit is returned, not thrown. A `timeout` kills the command and reports 124. */
 async function runCommand(sandbox: E2BSandbox, command: string, options: RunCommandOptions = {}): Promise<CommandResult> {
   const startTime = Date.now();
-  const commandOptions = {
-    cwd: options.cwd, envs: options.env, timeoutMs: options.timeout ?? 0,
+  const result = (exit: { stdout: string; stderr: string; exitCode: number }): CommandResult =>
+    ({ stdout: exit.stdout, stderr: exit.stderr, exitCode: exit.exitCode, durationMs: Date.now() - startTime });
+  // timeoutMs 0 turns off the SDK's own 60 s stream limit; the command's timeout is enforced below.
+  const handle = await sandbox.commands.run(command, {
+    background: true, timeoutMs: 0, cwd: options.cwd, envs: options.env,
     onStdout: options.onStdout, onStderr: options.onStderr,
-  };
-  try {
-    if (options.background) {
-      await sandbox.commands.run(command, { ...commandOptions, background: true });
-      return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
-    }
-    const result = await sandbox.commands.run(command, commandOptions);
-    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - startTime };
-  } catch (error) {
-    if (error instanceof CommandExitError) {
-      return { stdout: error.stdout, stderr: error.stderr, exitCode: error.exitCode, durationMs: Date.now() - startTime };
-    }
+  });
+  if (options.background) {
+    await handle.disconnect();
+    return result({ stdout: '', stderr: '', exitCode: 0 });
+  }
+  const exited = handle.wait().catch((error: unknown) => {
+    if (error instanceof CommandExitError) return error;
     throw error;
+  });
+  if (options.timeout === undefined) return result(await exited);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), options.timeout); });
+  try {
+    const exit = await Promise.race([exited, deadline]);
+    if (exit) return result(exit);
+    exited.catch(() => {}); // the output stream ends with the kill
+    const { stdout, stderr } = handle;
+    await handle.disconnect();
+    await handle.kill().catch(() => {});
+    return result({ stdout, stderr, exitCode: TIMEOUT_EXIT_CODE });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -123,9 +149,6 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
   methods: {
     instances: {
       create: async (config: BeadConfig, options?: CreateInstanceOptions) => {
-        if (!apiKeyOf(config)) {
-          throw new Error(`Missing bead API key. Provide 'apiKey' in config or set the BEAD_API_KEY environment variable (create one with \`bead enroll\`).`);
-        }
         const {
           timeout, envs, name: _name, metadata, templateId, snapshotId,
           sandboxId: _sandboxId, namespace: _namespace, directory: _directory, ...providerOptions
@@ -198,7 +221,8 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         if (!config) throw new Error('This bead sandbox was not opened through the bead provider.');
         const preview = await beadApi<{ url: string }>(config, 'GET', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/preview/${options.port}`);
         if (!preview?.url) throw new Error(`bead returned no preview URL for port ${options.port}`);
-        return preview.url;
+        // The capability is in the query string, so a `protocol` (e.g. wss) changes only the scheme.
+        return options.protocol ? preview.url.replace(/^https?:/, `${options.protocol.replace(/:$/, '')}:`) : preview.url;
       },
 
       filesystem: {
@@ -248,6 +272,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           snapshot = await beadApi<BeadSnapshot>(config, 'GET', `/snapshots/${encodeURIComponent(snapshot.snapshotId)}`)
             ?? { ...snapshot, status: 'deleted' };
         }
+        // createdAt is when the capture was confirmed usable.
         return { id: snapshot.snapshotId, provider: 'bead', createdAt: new Date(), metadata: { name: options?.name, status: snapshot.status } };
       },
       // GET /snapshots pages at 100 with limit + afterID.
