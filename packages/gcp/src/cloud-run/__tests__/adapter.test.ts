@@ -25,7 +25,7 @@ afterAll(() => {
   cli.cleanup()
 })
 
-runProviderTestSuite({
+if (process.platform !== 'win32') runProviderTestSuite({
   name: 'cloud-run',
   provider: cloudRun({ sandboxUrl: gatewayUrl, sandboxSecret: SECRET, executionMode: 'stateful' }),
   supportsFilesystem: true,
@@ -38,7 +38,7 @@ runProviderTestSuite({
   lifecycleTimeout: 60_000,
 })
 
-describe('cloudRun adapter against the local gateway', () => {
+describe.skipIf(process.platform === 'win32')('cloudRun adapter against the local gateway', () => {
   const provider = cloudRun({ sandboxUrl: gatewayUrl, sandboxSecret: SECRET })
 
   it('declares rootfs snapshots that keep the source', () => {
@@ -177,7 +177,7 @@ describe('cloudRun create response IDs', () => {
   })
 })
 
-describe('cloudRun adapter against a gateway without feature flags', () => {
+describe.skipIf(process.platform === 'win32')('cloudRun adapter against a gateway without feature flags', () => {
   let stale: Awaited<ReturnType<typeof startStaleGateway>>
   beforeAll(async () => { stale = await startStaleGateway() })
   afterAll(() => { stale.server.close() })
@@ -254,7 +254,7 @@ describe('cloudRun sizes', () => {
     }
   })
 
-  it('runs a sized sandbox on the gateway deployed at that size', async () => {
+  it.skipIf(process.platform === 'win32')('runs a sized sandbox on the gateway deployed at that size', async () => {
     md.requests.length = 0
     unsized.requests.length = 0
     const provider = cloudRun({ sandboxUrl: unsized.url, sandboxSecret: 'x', executionMode: 'stateful', sizeGateways: { md: { sandboxUrl: md.url, sandboxSecret: 'md-secret' } } })

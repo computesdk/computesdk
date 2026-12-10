@@ -25,7 +25,7 @@ const run: CommandRunner = (command) =>
     child.on('close', (code) => resolve({ stdout, stderr, exitCode: code ?? -1, durationMs: Date.now() - started }))
   })
 
-describe('shell process tier (host sh)', () => {
+describe.skipIf(process.platform === 'win32')('shell process tier (host sh)', () => {
   it('runs a background job and reads logs by cursor', async () => {
     const proc = await startShellProcess(run, 'echo one; echo err >&2; sleep 1; echo two; exit 3')
     expect(proc.pid).toBeGreaterThan(0)

@@ -17,7 +17,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "rimraf dist dist-runtime && tsc -p tsconfig.runtime.json && tsc && cp -r dist-runtime dist/runtime",
+    "build": "rimraf dist dist-runtime && tsc -p tsconfig.runtime.json && tsc && node -e \"require('fs').cpSync('dist-runtime','dist/runtime',{recursive:true})\"",
     "dev": "tsc --watch",
     "lint": "eslint",
     "test:integration": "pnpm run build && node --test test/integration/seed-script.test.cjs test/integration/egress-shim.test.cjs",

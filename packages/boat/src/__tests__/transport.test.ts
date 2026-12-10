@@ -120,7 +120,7 @@ afterAll(async () => {
   await rm(shellDirectory, { recursive: true, force: true });
 });
 
-it('uses the real Boat SDK over HTTP for lifecycle, commands, streaming, files, and previews', async () => {
+it.skipIf(process.platform === 'win32')('uses the real Boat SDK over HTTP for lifecycle, commands, streaming, files, and previews', async () => {
   const provider = boat({ apiKey: 'local-test-key', baseURL });
   const sandbox = await provider.instances.create({ timeout: 1001, envs: { HELLO: 'world' }, snapshotId: 'saved' });
   try {

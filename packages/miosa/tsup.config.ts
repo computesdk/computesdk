@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "tsup";
 import type { Plugin } from "esbuild";
 
@@ -8,7 +9,7 @@ const runnerEntryPerFormat: Plugin = {
   setup(build) {
     if (build.initialOptions.format !== "cjs") return;
     build.onResolve({ filter: /^\.\/runner-entry$/ }, () => ({
-      path: new URL("./src/runner-entry.cjs.ts", import.meta.url).pathname,
+      path: fileURLToPath(new URL("./src/runner-entry.cjs.ts", import.meta.url)),
     }));
   },
 };

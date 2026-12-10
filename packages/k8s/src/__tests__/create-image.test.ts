@@ -16,6 +16,11 @@ describe('k8s create image', () => {
     expect(imageForCreate('node', { image: '   ' }, 'acme/base:3')).toBe('acme/base:3');
   });
 
+  it('treats a whitespace-only configured image as unset', () => {
+    expect(imageForCreate('node', {}, '   ')).toBe('node:20-alpine');
+    expect(imageForCreate('python', { image: ' ' }, ' ')).toBe('python:3.11-slim');
+  });
+
   it('falls back to the configured image, then the runtime default', () => {
     expect(imageForCreate('python', {}, 'python:3.12-slim')).toBe('python:3.12-slim');
     expect(imageForCreate('python')).toBe('python:3.11-slim');

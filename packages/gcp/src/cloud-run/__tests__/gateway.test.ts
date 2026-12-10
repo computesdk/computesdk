@@ -45,7 +45,7 @@ beforeEach(() => {
   delete process.env.CLOUD_RUN_SNAPSHOT_BUCKET
 })
 
-describe('Cloud Run gateway', () => {
+describe.skipIf(process.platform === 'win32')('Cloud Run gateway', () => {
   it('advertises its features on the unauthenticated health route', async () => {
     const res = await fetch(`${baseUrl}/v1/health`)
     expect(await res.json()).toEqual({

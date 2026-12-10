@@ -130,7 +130,8 @@ for (const entry of readdirSync(packages, { withFileTypes: true })) {
 const outdated = [];
 for (const [path, content] of expected) {
   const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  if (current === content) continue;
+  // Windows checkouts may use CRLF; compare line-ending-insensitively.
+  if (current.replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n')) continue;
   if (current && !current.includes(marker)) throw new Error(`Refusing to overwrite handcrafted skill: ${path}`);
   if (check) outdated.push(path);
   else {

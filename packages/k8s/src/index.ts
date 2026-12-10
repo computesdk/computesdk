@@ -5,7 +5,7 @@ import {
   Exec,
   type V1Pod,
 } from '@kubernetes/client-node';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, imageForCreate as sharedImageForCreate } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -110,8 +110,10 @@ export function imageForCreate(
   options?: Pick<CreateInstanceOptions, 'image'>,
   configured?: string,
 ): string {
-  const requested = typeof options?.image === 'string' ? options.image.trim() : '';
-  return requested || imageForRuntime(runtime, configured);
+  // Shared precedence, with `templateId` deliberately not consulted here:
+  // k8s boots pods from an image reference, and its template concept is the
+  // configured image / runtime default.
+  return sharedImageForCreate({ image: options?.image }, imageForRuntime(runtime, configured)) ?? imageForRuntime(runtime);
 }
 
 function serviceNameForPod(podName: string): string {

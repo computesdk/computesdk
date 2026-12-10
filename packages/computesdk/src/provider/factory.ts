@@ -52,6 +52,7 @@ import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions,
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
+import { applyCreateOptionsDeclaration, type CreateOptionsDeclaration } from './create-options.js';
 import type { SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
@@ -428,6 +429,8 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
   sizes?: InstanceSizeResolver<TConfig>;
   /** Pure local standard-region placement and native request resolution. */
   regions?: RegionResolver<TConfig>;
+  /** Declarative create-option translation the factory applies before `create` (see `CreateOptionsDeclaration`). */
+  createOptions?: CreateOptionsDeclaration;
   methods: {
     /** Instance lifecycle methods (canonical key). */
     instances?: InstanceMethods<TInstance, TConfig>;
@@ -1143,7 +1146,8 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     private providerName: string,
     private methods: InstanceMethods<TInstance, TConfig>,
     private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager },
-    private runtimeMode: 'shell' | 'daemond' = 'shell'
+    private runtimeMode: 'shell' | 'daemond' = 'shell',
+    private createOptions?: CreateOptionsDeclaration
   ) {
     if (methods.pause && methods.resume) {
       this.pause = methods.pauseCapabilities ?? { memory: false };
@@ -1208,6 +1212,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
       const { regionClass: _regionClass, regionMode: _regionMode, ...nativeRequest } = options!;
       options = applyRegionPatch(nativeRequest, resolved.nativeOptions);
     }
+    options = applyCreateOptionsDeclaration(options, this.createOptions);
     return { options, sizing, regionPlacement };
   }
 
@@ -1420,7 +1425,8 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
       providerConfig.name,
       instanceMethods,
       this,
-      processRuntime
+      processRuntime,
+      providerConfig.createOptions
     );
     this.sandbox = this.instances;
 
