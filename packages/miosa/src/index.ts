@@ -3373,7 +3373,10 @@ const createMiosaProvider = defineProvider<
           } catch (error) {
             if (!(error instanceof MiosaApiError && error.status === 404))
               throw error;
-            if (sandbox.runner) {
+            if (
+              sandbox.runner &&
+              sandboxTransport.get(record.id) !== "account"
+            ) {
               try {
                 const client = await getRunnerClient(sandbox);
                 const runnerRecord = await client.get(record.id);

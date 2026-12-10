@@ -1862,6 +1862,35 @@ describe("regional sandbox endpoint", () => {
         expect.objectContaining({ method: "GET" }),
       );
     });
+
+    it("should not probe the regional runner in getInfo when an account-API sandbox is destroyed", async () => {
+      const id = "b1000000-0000-0000-0000-000000000011";
+      let destroyed = false;
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/exec")) {
+          return jsonResponse({
+            data: { stdout: "ok\n", stderr: "", exit_code: 0 },
+          });
+        }
+        if (url.includes("/fs/download")) {
+          return jsonResponse({ error: { code: "NOT_FOUND" } }, 404);
+        }
+        return destroyed
+          ? jsonResponse({ error: { code: "NOT_FOUND" } }, 404)
+          : jsonResponse(sandboxRecord({ id }));
+      });
+      runnerSpies.get.mockReset().mockRejectedValueOnce(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.getById(id);
+      await sandbox!.runCommand("echo ok");
+      destroyed = true;
+      runnerSpies.get.mockReset().mockRejectedValue(new Error("connect failed"));
+
+      const info = await sandbox!.getInfo();
+      expect(info.status).toBe("stopped");
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+    });
   });
 
   describe("snapshots on regional sandboxes", () => {
