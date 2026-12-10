@@ -14,7 +14,7 @@ const runLocal = (command: string): Promise<CommandResult> =>
     });
   });
 
-describe('ShellFileSystem', () => {
+describe.skipIf(process.platform === 'win32')('ShellFileSystem', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'csdk-shellfs-'));
   const fs = new ShellFileSystem(runLocal);
   afterAll(() => rmSync(root, { recursive: true, force: true }));

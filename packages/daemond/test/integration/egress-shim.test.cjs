@@ -140,7 +140,7 @@ function sendRawUntilBody(sock, data, expected) {
   });
 }
 
-describe('egress shim', () => {
+describe('egress shim', { skip: process.platform === 'win32' ? 'daemond requires a POSIX host (Unix socket runtime)' : false }, () => {
   test('host matching and url helpers', () => {
     const shim = require(SHIM);
     assert.equal(shim.matchCredentialedHost('api.openai.com', ['api.openai.com']), true);

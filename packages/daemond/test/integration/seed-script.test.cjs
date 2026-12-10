@@ -1,4 +1,9 @@
-const test = require("node:test");
+const nodeTest = require("node:test");
+// daemond requires a POSIX host (Unix socket runtime); skip cleanly on Windows.
+const test = (name, ...args) => {
+  const skip = process.platform === "win32" ? "daemond requires a POSIX host (Unix socket runtime)" : false;
+  return typeof args[0] === "function" ? nodeTest(name, { skip }, ...args) : nodeTest(name, { ...args[0], skip }, ...args.slice(1));
+};
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const net = require("node:net");

@@ -55,7 +55,7 @@ function makeProviderMethods(runCommand: (sandbox: unknown, command: string) => 
   }
 }
 
-describe('daemonSeedScriptCommand', () => {
+describe.skipIf(process.platform === 'win32')('daemonSeedScriptCommand', () => {
   it('emits a node bootstrap prelude before invoking the launcher', () => {
     const command = daemonSeedScriptCommand({ ssePort: 38989 }, 'echo hi')
     expect(command).toContain('command -v node')
@@ -106,7 +106,7 @@ describe('parseSeedInvocationOutput', () => {
   })
 })
 
-describe('seed launcher end-to-end', () => {
+describe.skipIf(process.platform === 'win32')('seed launcher end-to-end', () => {
   const daemonPids: number[] = []
   afterAll(() => {
     for (const pid of daemonPids) {
@@ -156,7 +156,7 @@ describe('seed launcher end-to-end', () => {
   }, 30_000)
 })
 
-describe('node bootstrap in a sandbox without node', () => {
+describe.skipIf(process.platform === 'win32')('node bootstrap in a sandbox without node', () => {
   it('downloads node via the fetch chain and the launcher output parses', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'daemond-home-'))
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'daemond-bin-'))
@@ -260,7 +260,7 @@ describe('node bootstrap in a sandbox without node', () => {
   }, 60_000)
 })
 
-describe('factory daemon bootstrap failure', () => {
+describe.skipIf(process.platform === 'win32')('factory daemon bootstrap failure', () => {
   it('surfaces a daemond capability error instead of opaque parse failure', async () => {
     const methods = makeProviderMethods(async (_sandbox: unknown, command: string) => {
       if (command.includes('daemon bootstrap failed')) {
