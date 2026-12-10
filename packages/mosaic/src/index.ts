@@ -323,7 +323,9 @@ async function execDetached(
     // Edge refuses keyed /processes for keep_no_output orgs and isolated live
     // recovery refuses daemon-owned process deadlines, both before launch.
     if (isDetachedStartUnsupportedError(error)) {
-      return exec(sandbox, command, options);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw new CommandTimeoutError(timeoutMs);
+      return exec(sandbox, command, { ...options, timeout: remainingMs });
     }
     throw error;
   }
