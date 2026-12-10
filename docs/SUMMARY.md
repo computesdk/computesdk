@@ -53,6 +53,7 @@
   * [Arker](providers/arker.md)
   * [AWS Bedrock AgentCore](providers/agentcore.md)
   * [AWS EC2](providers/aws-ec2.md)
+  * [bead](providers/bead.md)
   * [Beam](providers/beam.md)
   * [Blaxel](providers/blaxel.md)
   * [Boat](providers/boat.md)
