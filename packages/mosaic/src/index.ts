@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { RequestQueue } from './request-queue.js';
 import { defineProvider, escapeShellArg, startShellProcess, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -19,10 +20,6 @@ import type {
 const PROVIDER = 'mosaic' as const;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 32;
-// A queued request gives up its place rather than wait indefinitely, so a
-// caller whose requests are all long-running keeps its concurrency: the queue
-// smooths a burst of connection setups, it does not cap throughput.
-const REQUEST_QUEUE_GRACE_MS = 1_000;
 const COMMAND_HTTP_TIMEOUT_BUFFER_MS = 5_000;
 // Commands with a timeout at or above this threshold run as durable processes
 // and are polled with transient-error retries so a dropped HTTP connection
@@ -75,6 +72,12 @@ export interface MosaicConfig {
    * handshakes. Defaults to 32; Infinity restores the unbounded behaviour.
    */
   maxConcurrentRequests?: number;
+  /**
+   * Optional command priority in the process-shared request queue. `exec-first`
+   * lets queued commands pass queued create/read/cleanup calls. It keeps the
+   * same concurrency threshold and one-second grace. Defaults to `fifo`.
+   */
+  requestQueuePolicy?: 'fifo' | 'exec-first';
   /** Give sandboxes egress. On by default; installs and fetches need it. */
   networkEnabled?: boolean;
   /** How long a preview URL from getUrl stays valid. */
@@ -316,6 +319,7 @@ async function execDetached(
             }),
           },
           attemptTimeoutMs,
+          'exec',
         ),
       deadline,
       timeoutMs,
@@ -346,6 +350,7 @@ async function execDetached(
               body: JSON.stringify({ data: '', close: true }),
             },
             attemptTimeoutMs,
+            'exec',
           ),
         deadline,
         timeoutMs,
@@ -373,6 +378,7 @@ async function execDetached(
             `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
             { method: 'GET' },
             attemptTimeoutMs,
+            'exec',
           ),
         deadline,
         timeoutMs,
@@ -421,6 +427,7 @@ async function execDetached(
           `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
           { method: 'GET' },
           attemptTimeoutMs,
+          'exec',
         ),
       Number.POSITIVE_INFINITY,
       timeoutMs,
@@ -446,6 +453,7 @@ async function execDetached(
         processPath,
         { method: 'GET' },
         attemptTimeoutMs,
+        'exec',
       ),
     Number.POSITIVE_INFINITY,
     timeoutMs,
@@ -463,37 +471,7 @@ async function execDetached(
 
 // The connections a burst opens belong to the process, not to one provider
 // object, so the count is shared; the limit is the caller's own.
-let inFlight = 0;
-const queued: Array<() => void> = [];
-
-/**
- * Waits for room among the in-flight requests, or for the grace period,
- * whichever comes first.
- */
-async function takeRequestSlot(limit: number): Promise<void> {
-  if (inFlight < limit) {
-    inFlight += 1;
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    const proceed = () => {
-      clearTimeout(timer);
-      const waiting = queued.indexOf(proceed);
-      if (waiting >= 0) queued.splice(waiting, 1);
-      resolve();
-    };
-    const timer = setTimeout(proceed, REQUEST_QUEUE_GRACE_MS);
-    // Node keeps the process alive for a pending timer it does not need to.
-    (timer as unknown as { unref?: () => void }).unref?.();
-    queued.push(proceed);
-  });
-  inFlight += 1;
-}
-
-function releaseRequestSlot(): void {
-  inFlight -= 1;
-  queued.shift()?.();
-}
+const requestQueue = new RequestQueue();
 
 function env(name: string): string | undefined {
   return typeof process === 'undefined' ? undefined : process.env?.[name];
@@ -512,6 +490,7 @@ function resolvedConfig(config: MosaicConfig): Required<MosaicConfig> {
     vcpu: config.vcpu ?? 2,
     requestTimeoutMs: config.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxConcurrentRequests: config.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS,
+    requestQueuePolicy: config.requestQueuePolicy ?? 'fifo',
     networkEnabled: config.networkEnabled ?? true,
     previewExpiresInSeconds: config.previewExpiresInSeconds ?? 3600,
     sizeTemplates: config.sizeTemplates ?? {},
@@ -523,19 +502,27 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
   timeoutMs?: number,
+  operation: 'other' | 'exec' = 'other',
 ): Promise<T> {
   const resolved = resolvedConfig(config);
+  const upstreamSignal = init.signal ?? undefined;
   // The slot is taken before the deadline starts, so time spent queueing is
   // not charged against the caller's timeout.
-  await takeRequestSlot(resolved.maxConcurrentRequests);
+  const releaseRequestSlot = await requestQueue.acquire(
+    resolved.maxConcurrentRequests,
+    operation === 'exec' && resolved.requestQueuePolicy === 'exec-first',
+    upstreamSignal,
+  );
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error('Mosaic API request timed out')),
     timeoutMs ?? resolved.requestTimeoutMs,
   );
-  const upstreamSignal = init.signal;
   const abort = () => controller.abort(upstreamSignal?.reason);
   upstreamSignal?.addEventListener('abort', abort, { once: true });
+  // The signal may have fired after the queue handed off its slot and before
+  // this continuation installed its listener.
+  if (upstreamSignal?.aborted) abort();
   try {
     const response = await fetch(`${resolved.baseUrl}${path}`, {
       ...init,
@@ -684,6 +671,7 @@ async function exec(
       }),
     },
     httpTimeoutMs,
+    'exec',
   );
   options?.onStdout?.(result.stdout);
   options?.onStderr?.(result.stderr);

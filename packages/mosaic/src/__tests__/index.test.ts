@@ -869,4 +869,50 @@ describe('Mosaic ComputeSDK provider', () => {
       expect(killed).toBe(true);
     }
   });
+
+  it('prioritizes queued exec requests when requestQueuePolicy is exec-first and honors abort while queued', async () => {
+    let releaseFirst!: () => void;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => { markFirstEntered = resolve; });
+    const order: string[] = [];
+    let createCalls = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        createCalls += 1;
+        const call = createCalls;
+        order.push(`create-${call}`);
+        if (call === 2) {
+          markFirstEntered();
+          await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        }
+        return json({ id: `sbx-q-${call}`, state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-q-1/exec' && init?.method === 'POST') {
+        order.push('exec');
+        return json({ stdout: 'ok\n', stderr: '', exit_code: 0, duration_ms: 1 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const provider = mosaic({ ...config, maxConcurrentRequests: 1, requestQueuePolicy: 'exec-first' });
+    const seed = await provider.sandbox.create();
+    order.length = 0;
+
+    // Hold the single slot with create-2, then queue create-3, an aborted create-4, and an exec.
+    const firstCreate = provider.sandbox.create();
+    await firstEntered;
+    const secondCreate = provider.sandbox.create();
+    const abortController = new AbortController();
+    const abortedCreate = provider.sandbox.create({ signal: abortController.signal });
+    abortController.abort(new Error('caller cancelled'));
+    const prioritizedExec = seed.runCommand('echo hi');
+
+    await expect(abortedCreate).rejects.toThrow(/abort|caller cancelled/i);
+    releaseFirst();
+    await Promise.all([firstCreate, secondCreate, prioritizedExec]);
+
+    expect(order).toEqual(['create-2', 'exec', 'create-3']);
+  });
 });
