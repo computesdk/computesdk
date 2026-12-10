@@ -2902,7 +2902,7 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       bindSessionOnCreate: true,
       requireBoundSession: true,
       singleUsePasses: true,
-      createDelayMs: 80,
+      createDelayMs: 250,
       createBoxIds: burstIds,
     });
     const tokens = new Map<string, string>();

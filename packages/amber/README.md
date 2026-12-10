@@ -76,7 +76,8 @@ The default Level 0 network is non-public but still permits the Amber model gate
 - Files use Amber's `copy-in` and `copy-out` frame streams. Reads and writes reject mismatched byte counts or SHA-256 digests.
 - A read that breaks or goes silent is tried again, up to 4 streams in all. The next stream resumes where the last one broke when the sandbox can resume, and starts again at byte 0 when it cannot or when the file changed.
 - Writes create missing parent directories. A write into a directory that the adapter made or saw skips that step.
-- Every filesystem call resolves a relative path against `/home/agent`, the directory that commands run in. `mkdir`, `readdir`, `exists`, and `remove` safely quote paths, including whitespace and leading dashes.
+- Every filesystem call resolves a relative path against the sandbox home directory (`/home/amber` by default, or the configured `person.home`, or `/home/agent` when `person: null`), the directory that commands run in. `mkdir`, `readdir`, `exists`, and `remove` safely quote paths, including whitespace and leading dashes.
+- Pass `templateId` to `instances.create()` (or `template` in native `AmberCreateOptions`) to boot a sandbox from an Amber template. Template slugs must match `/^[A-Za-z0-9_-]{1,64}$/` (1 to 64 ASCII letters, digits, dashes, and underscores, with no dot).
 - Create defaults to a one-hour lease. `timeout` sets the create lease, and `extendLifetime(ms)` extends it from now.
 - `getById`, `list`, and `destroy` use the account's Amber site routes. `list` leaves out snapshots. Destroying a missing sandbox is a no-op.
 - One client serves all calls of one provider config. The first command after `create` uses the connection that made the sandbox. New connections to one host wait for a slot, 24 at a time, until each is authenticated.
@@ -107,7 +108,7 @@ try {
 
 ## Native fork
 
-Amber's copy-on-write fork is also available through the native handle, as a running child. A native fork with no `ttlSeconds` keeps its parent's lease. It always keeps its parent's network mode, so `fork()` refuses a `network` option:
+Amber's copy-on-write fork is also available through the native handle, as a running child. A native fork with no `ttlSeconds` keeps its parent's lease. Forks inherit their parent's network mode, user/home directory, and disk image, so `fork()` refuses `network`, `person`, and `template` options:
 
 ```typescript
 import type { AmberSandbox } from '@computesdk/amber';
@@ -121,4 +122,4 @@ try {
 }
 ```
 
-`instances.create({ snapshotId: existingAmberSandboxId })` also maps to an Amber fork. Forks inherit the parent's network mode, so `snapshotId` cannot be combined with `network` or `egress` overrides.
+`instances.create({ snapshotId: existingAmberSandboxId })` also maps to an Amber fork. Forks inherit the parent's network mode, user/home directory, and disk image, so `snapshotId` cannot be combined with `network`, `egress`, `person`, or `templateId` overrides.
