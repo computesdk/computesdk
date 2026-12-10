@@ -18,5 +18,6 @@
     "benchmarks"
   ],
   "privacyPolicyUrl": "https://www.computesdk.com/privacy",
-  "documentationUrl": "https://docs.computesdk.com/platform/mcp"
+  "documentationUrl": "https://docs.computesdk.com/platform/mcp",
+  "icon": "./.claude-plugin/icon.png"
 }
