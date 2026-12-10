@@ -818,4 +818,55 @@ describe('Mosaic ComputeSDK provider', () => {
       expect(execCalls).toBe(1);
     }
   });
+
+  it('does not retry non-transport errors such as invalid env var names', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-env-err', state: 'running', tti_ms: 5 });
+      }
+      fetchCalls += 1;
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    await expect(
+      sandbox.runCommand('echo hi', { timeout: 60_000, env: { 'BAD-NAME': '1' } }),
+    ).rejects.toThrow(/Invalid environment variable name/);
+    expect(fetchCalls).toBe(0);
+  });
+
+  it('kills the detached process best-effort when polling or stdin-close fails after start', async () => {
+    for (const failureStage of ['stdin-close', 'poll'] as const) {
+      let killed = false;
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+          return json({ id: 'sbx-kill', state: 'running', tti_ms: 5 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes' && init?.method === 'POST') {
+          return json({ id: 'proc-kill', state: 'running', exit_code: null }, 201);
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes/proc-kill/input' && init?.method === 'POST') {
+          if (failureStage === 'stdin-close') {
+            return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
+          }
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes/proc-kill/logs' && init?.method === 'GET') {
+          return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes/proc-kill' && init?.method === 'DELETE') {
+          killed = true;
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`Unexpected request: ${init?.method} ${url}`);
+      }) as typeof fetch;
+
+      const sandbox = await mosaic(config).sandbox.create();
+      await expect(sandbox.runCommand('long-task', { timeout: 60_000 })).rejects.toThrow(/500/);
+      expect(killed).toBe(true);
+    }
+  });
 });

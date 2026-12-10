@@ -240,7 +240,8 @@ function isTransientTransportError(error: unknown, allowInFlightConflict = false
     if (TRANSIENT_HTTP_STATUSES.has(error.status)) return true;
     return allowInFlightConflict && error.status === 409 && error.message.includes('idempotency_key_in_flight');
   }
-  return error instanceof Error;
+  if (error instanceof TypeError) return true;
+  return error instanceof Error && (error.name === 'AbortError' || error.message === 'Mosaic API request timed out');
 }
 
 function sleep(ms: number): Promise<void> {
@@ -296,6 +297,7 @@ async function execDetached(
   const deadline = Date.now() + timeoutMs;
   const idempotencyKey = randomUUID();
   const basePath = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes`;
+  const cmd = commandWithOptions(command, options);
 
   let startedProcess: MarProcessInfo;
   try {
@@ -308,7 +310,7 @@ async function execDetached(
             method: 'POST',
             headers: { 'idempotency-key': idempotencyKey },
             body: JSON.stringify({
-              cmd: commandWithOptions(command, options),
+              cmd,
               timeout_ms: timeoutMs,
               pty: false,
             }),
@@ -349,11 +351,8 @@ async function execDetached(
         timeoutMs,
       );
     } catch (error) {
-      if (error instanceof CommandTimeoutError) {
-        await killProcessBestEffort(sandbox.config, processPath);
-        throw error;
-      }
       if (!(error instanceof MosaicApiError && (error.status === 400 || error.status === 404 || error.status === 409))) {
+        await killProcessBestEffort(sandbox.config, processPath);
         throw error;
       }
     }
@@ -379,9 +378,7 @@ async function execDetached(
         timeoutMs,
       );
     } catch (error) {
-      if (error instanceof CommandTimeoutError) {
-        await killProcessBestEffort(sandbox.config, processPath);
-      }
+      await killProcessBestEffort(sandbox.config, processPath);
       throw error;
     }
 
