@@ -15,7 +15,7 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
     const url = new URL(req.url!, 'http://localhost');
     const json = (code: number, data: unknown) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(data));
     if (url.pathname === '/v1/sandboxes/test-files') {
-      json(200, { id: 'test-files', name: 'files', status: 'running', createdAt: '2026-12-01T00:00:00Z' });
+      json(200, { id: 'test-files', name: 'files', status: 'running', filesystemIncarnationId: '00000000-0000-4000-8000-000000000001', filesystemIncarnationProvenance: 'fresh', filesystemIncarnationReadiness: 'ready', createdAt: '2026-12-01T00:00:00Z' });
       return;
     }
     const route = url.pathname.split('/runtime/')[1];
