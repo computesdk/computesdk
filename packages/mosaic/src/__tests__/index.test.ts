@@ -937,4 +937,30 @@ describe('Mosaic ComputeSDK provider', () => {
 
     expect(order).toEqual(['create-2', 'exec', 'create-3']);
   });
+
+  it('keeps bare options.image on snapshot_id for backward compatibility while routing OCI refs to image', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-img', state: 'running', tti_ms: 5 }),
+    });
+    const provider = mosaic(config);
+    await provider.sandbox.create({ image: 'my-toolchain' });
+    await provider.sandbox.create({ image: 'python:3.12-slim' });
+    expect(calls[0].body.snapshot_id).toBe('my-toolchain');
+    expect(calls[0].body.image).toBeUndefined();
+    expect(calls[1].body.image).toBe('python:3.12-slim');
+    expect(calls[1].body.snapshot_id).toBeUndefined();
+  });
+
+  it('falls back to shell test -e when exists() receives a non-404 4xx from the files API', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-ex', state: 'running', tti_ms: 5 }),
+      'GET /v1/sandboxes/sbx-ex/files': () =>
+        json({ error: 'symlink_forbidden', message: 'refusing to follow symlink' }, 403),
+      'POST /v1/sandboxes/sbx-ex/exec': () =>
+        json({ stdout: '', stderr: '', exit_code: 0, duration_ms: 1 }),
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    expect(await sandbox.filesystem.exists('/workspace/link/file')).toBe(true);
+    expect(calls.at(-1)?.body.cmd).toBe("test -e '/workspace/link/file'");
+  });
 });

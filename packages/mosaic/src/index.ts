@@ -570,9 +570,15 @@ function vcpuFor(config: Required<MosaicConfig>, options?: CreateInstanceOptions
   return options?.vcpus ?? options?.cpus ?? options?.cpu ?? config.vcpu;
 }
 
+function isOciImageRef(value: string): boolean {
+  return value.includes(':') || value.includes('/') || value.includes('@');
+}
+
 /**
  * Mosaic boots a stock template, a named snapshot/environment (`snapshot_id`),
- * or a container image directly (`image`).
+ * or a container image directly (`image`). Bare `options.image` names without
+ * `:`, `/`, or `@` stay on `snapshot_id` for backward compatibility with named
+ * environments.
  */
 function bootFrom(
   config: Required<MosaicConfig>,
@@ -582,7 +588,7 @@ function bootFrom(
   const image = typeof options?.image === 'string' && options.image.trim().length > 0
     ? options.image.trim()
     : undefined;
-  if (image) return { image };
+  if (image) return isOciImageRef(image) ? { image } : { snapshot_id: image };
   if (options?.templateId) {
     return isStockTemplate(options.templateId)
       ? { template: options.templateId }
@@ -877,7 +883,11 @@ function resolveSize(config: MosaicConfig, profile: InstanceSizeProfile, options
   if (profile.vcpus > MAX_SHAPE.vcpus || profile.memoryMiB > MAX_SHAPE.memoryMiB) {
     return { status: 'unsupported', reason: `Mosaic's largest shape is ${MAX_SHAPE.vcpus} vCPU / ${MAX_SHAPE.memoryMiB} MiB, below ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.` };
   }
-  const restore = options?.snapshotId || options?.image ||
+  const image = typeof options?.image === 'string' && options.image.trim().length > 0
+    ? options.image.trim()
+    : undefined;
+  const ociImage = image && isOciImageRef(image) ? image : undefined;
+  const restore = options?.snapshotId || (image && !ociImage ? image : undefined) ||
     (options?.templateId && !isStockTemplate(options.templateId) ? options.templateId : undefined);
   if (restore) {
     return { status: 'unsupported', reason: 'A Mosaic snapshot or environment restores at the shape it was captured at and cannot be resized; drop snapshotId/image/templateId to boot a standard size.' };
@@ -885,13 +895,16 @@ function resolveSize(config: MosaicConfig, profile: InstanceSizeProfile, options
   const shape = { vcpus: profile.vcpus, memoryMb: profile.memoryMiB };
   const sizeTemplate = sizeTemplateOf(config, profile.sizeClass);
   if (sizeTemplate) {
-    if (options?.templateId) {
-      return { status: 'unsupported', reason: `Mosaic stock templates have no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB shape; drop templateId to boot the '${sizeTemplate}' size environment.` };
+    if (options?.templateId || ociImage) {
+      return { status: 'unsupported', reason: `Mosaic stock templates have no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB shape; drop templateId/image to boot the '${sizeTemplate}' size environment.` };
     }
     return { status: 'supported', nativeOptions: { templateId: sizeTemplate, ...shape } };
   }
   if (!CREATE_SHAPES.some(([vcpus, memoryMiB]) => vcpus === profile.vcpus && memoryMiB === profile.memoryMiB)) {
     return { status: 'unsupported', reason: `Mosaic has no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB create shape (its smallest is 1 vCPU / 2048 MiB); set sizeTemplates.${profile.sizeClass} to an environment built at that shape.` };
+  }
+  if (ociImage) {
+    return { status: 'supported', nativeOptions: shape };
   }
   const largeShape = profile.vcpus > 4;
   const runtimeTemplate = options?.runtime === 'python' || options?.runtime === 'node';
@@ -1155,8 +1168,8 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
                 await listViaFilesApi(sandbox, target);
                 return true;
               } catch (error) {
-                if (!isMissingFileError(error)) throw error;
-                if (parent) return false;
+                if (!(error instanceof MosaicApiError) || error.status >= 500) throw error;
+                if (parent && isMissingFileError(error)) return false;
                 return (await runCommand(sandbox, `test -e ${shellPath(path)}`)).exitCode === 0;
               }
             },
