@@ -279,6 +279,13 @@ function mapVolumes(
   return volumes as Array<{ name: string; mount_path: string; read_only: boolean }>;
 }
 
+function maxLifetimeSecondsFor(timeoutMs?: number): number | undefined {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return undefined;
+  }
+  return Math.max(1, Math.ceil(timeoutMs / 1000));
+}
+
 class MosaicApiError extends Error {
   constructor(
     readonly status: number,
@@ -997,6 +1004,14 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         const memoryMb = memoryFor(resolved, options);
         const vcpu = vcpuFor(resolved, options);
         const volumes = mapVolumes(options?.volumes);
+        const maxLifetimeSeconds = maxLifetimeSecondsFor(options?.timeout);
+        const defaultCreateHttpTimeoutMs = boot.image ? 210_000 : DEFAULT_TIMEOUT_MS;
+        const createHttpTimeoutMs = config.requestTimeoutMs !== undefined
+          ? undefined
+          : Math.max(
+              defaultCreateHttpTimeoutMs,
+              typeof options?.timeout === 'number' && Number.isFinite(options.timeout) ? options.timeout : 0,
+            );
         const created = await request<MarCreateResponse>(
           config,
           '/v1/sandboxes',
@@ -1012,10 +1027,11 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
               network_enabled: resolved.networkEnabled,
               ...(options?.metadata ? { metadata: options.metadata } : {}),
               ...(volumes ? { volumes } : {}),
+              ...(maxLifetimeSeconds !== undefined ? { max_lifetime_seconds: maxLifetimeSeconds } : {}),
             }),
             signal: options?.signal,
           },
-          options?.timeout ?? (boot.image && config.requestTimeoutMs === undefined ? 210_000 : undefined),
+          createHttpTimeoutMs,
         );
         const sandbox = sandboxHandle({
           id: created.id,

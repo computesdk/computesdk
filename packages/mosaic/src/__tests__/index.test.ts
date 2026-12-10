@@ -1051,4 +1051,48 @@ describe('Mosaic ComputeSDK provider', () => {
       { name: 'datasets', mount_path: '/mnt/data', read_only: false },
     ]);
   });
+
+  it.each([
+    { timeout: 240_000, expected: 240 },
+    { timeout: 5_100, expected: 6 },
+    { timeout: 250, expected: 1 },
+  ])('forwards create timeout $timeout ms as max_lifetime_seconds=$expected', async ({ timeout, expected }) => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-deadline', state: 'running', tti_ms: 8 }),
+    });
+
+    await mosaic(config).sandbox.create({ templateId: 'node-20', timeout });
+    expect(calls[0].body.max_lifetime_seconds).toBe(expected);
+  });
+
+  it('omits max_lifetime_seconds when create timeout is non-positive or absent', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-no-deadline', state: 'running', tti_ms: 8 }),
+    });
+
+    const provider = mosaic(config);
+    await provider.sandbox.create({ templateId: 'node-20' });
+    await provider.sandbox.create({ templateId: 'node-20', timeout: 0 });
+    await provider.sandbox.create({ templateId: 'node-20', timeout: -5_000 });
+    expect(calls[0].body).not.toHaveProperty('max_lifetime_seconds');
+    expect(calls[1].body).not.toHaveProperty('max_lifetime_seconds');
+    expect(calls[2].body).not.toHaveProperty('max_lifetime_seconds');
+  });
+
+  it('does not shorten create HTTP wait below caller timeout when requestTimeoutMs is unset', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-long-create', state: 'running', tti_ms: 8 }),
+    });
+
+    await mosaic(config).sandbox.create({ image: 'python:3.12-slim', timeout: 600_000 });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(true);
+
+    setTimeoutSpy.mockClear();
+    await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
+      image: 'python:3.12-slim',
+      timeout: 600_000,
+    });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 45_000)).toBe(true);
+  });
 });
