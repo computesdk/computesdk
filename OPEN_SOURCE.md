@@ -29,7 +29,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Arker** | `ARKER_API_KEY` | Sandboxed VMs with persistent filesystems, forked from golden images |
 | **AWS Bedrock AgentCore** | `AWS_REGION` + AWS SDK credential chain (or `profile` / `credentials`) | Managed Code Interpreter sessions, no infrastructure to provision |
 | **AWS EC2** | `AWS_REGION` + AWS SDK credential chain (or a `credentials` provider) | On-demand or Spot instances from a launch template; commands over SSM |
-| **bead** | `BEAD_API_KEY` | E2B-compatible Firecracker microVMs with standard sizes, files, preview URLs and pause/resume |
+| **bead** | `BEAD_API_KEY` | E2B-compatible Firecracker microVMs with standard sizes, streaming, files, preview URLs, pause/resume and snapshots |
 | **Beam** | `BEAM_TOKEN`, `BEAM_WORKSPACE_ID` | Serverless cloud sandboxes |
 | **Blaxel** | `BL_API_KEY`, `BL_WORKSPACE` | Agent sandboxes with custom images |
 | **Boat** | `BOAT_API_KEY` | Ubuntu cloud sandboxes with command streaming, named snapshots, file transfers, and protected preview URLs |
@@ -339,7 +339,7 @@ See individual provider READMEs for details:
 - **[@computesdk/agent37](./packages/agent37)** - Persistent agent sandboxes with signed URLs for any port, plus dedicated-core VMs
 - **[@computesdk/archil](./packages/archil)** - Disk-attached command-execution sandboxes
 - **[@computesdk/aws](./packages/aws)** - AWS providers; `@computesdk/aws/ec2`: on-demand or Spot EC2 instances, commands over SSM Run Command; `@computesdk/aws/agentcore`: Bedrock AgentCore Code Interpreter sessions
-- **[@computesdk/bead](./packages/bead)** - E2B-compatible Firecracker microVMs with standard sizes, files, preview URLs and pause/resume
+- **[@computesdk/bead](./packages/bead)** - E2B-compatible Firecracker microVMs with standard sizes, streaming, files, preview URLs, pause/resume and snapshots
 - **[@computesdk/beam](./packages/beam)** - Serverless cloud sandboxes
 - **[@computesdk/blaxel](./packages/blaxel)** - Agent sandboxes with custom images
 - **[@computesdk/boat](./packages/boat)** - Boat Ubuntu cloud sandboxes with reconnecting command streams, named snapshots/templates, signed file transfers, and HTTPS previews

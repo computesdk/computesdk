@@ -4,6 +4,8 @@
  * bead (https://bead.run) serves E2B's API, so this provider is the `e2b` SDK pointed at bead: `api.bead.run` for
  * every control call, and each machine's own `domain` (from the create or connect answer) for commands and files.
  * The key comes from BEAD_API_KEY; E2B_API_KEY is not read, so an E2B key is never sent to bead.
+ * Commands go over envd, as with E2B, and stream their output as it arrives. Snapshots use bead's own
+ * `/snapshots` API, and `templateId` / `snapshotId` take a bead snapshot ID or name.
  */
 
 import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
@@ -49,6 +51,50 @@ const connectionOptions = (config: BeadConfig) => ({
   domain: config.domain || BEAD_DOMAIN,
   apiUrl: apiUrlOf(config),
 });
+
+/** A bead control-plane call the e2b SDK does not make (previews, snapshots). Returns null for a 404. */
+async function beadApi<T>(config: BeadConfig, method: string, path: string, body?: unknown): Promise<T | null> {
+  const headers: Record<string, string> = { 'X-API-Key': apiKeyOf(config) };
+  if (method !== 'GET') headers['Idempotency-Key'] = crypto.randomUUID();
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${apiUrlOf(config)}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`bead ${method} ${path.split('?')[0]} failed: ${res.status} ${await res.text()}`);
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+interface BeadSnapshot {
+  snapshotId: string;
+  status: string;
+  localUsable?: boolean;
+  name?: string | null;
+  sourceSandboxId?: string;
+  createdAt?: string;
+  [key: string]: unknown;
+}
+
+/** Runs a command over envd; a non-zero exit is returned, not thrown. */
+async function runCommand(sandbox: E2BSandbox, command: string, options: RunCommandOptions = {}): Promise<CommandResult> {
+  const startTime = Date.now();
+  const commandOptions = {
+    cwd: options.cwd, envs: options.env, timeoutMs: options.timeout ?? 0,
+    onStdout: options.onStdout, onStderr: options.onStderr,
+  };
+  try {
+    if (options.background) {
+      await sandbox.commands.run(command, { ...commandOptions, background: true });
+      return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
+    }
+    const result = await sandbox.commands.run(command, commandOptions);
+    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - startTime };
+  } catch (error) {
+    if (error instanceof CommandExitError) {
+      return { stdout: error.stdout, stderr: error.stderr, exitCode: error.exitCode, durationMs: Date.now() - startTime };
+    }
+    throw error;
+  }
+}
 
 /** The config each machine was opened with, for the preview call in getUrl. */
 const configOf = new WeakMap<E2BSandbox, BeadConfig>();
@@ -120,23 +166,12 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         await E2BSandbox.kill(sandboxId, connectionOptions(config));
       },
 
-      runCommand: async (sandbox: E2BSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        const startTime = Date.now();
-        const commandOptions = { cwd: options?.cwd, envs: options?.env, timeoutMs: options?.timeout ?? 0 };
-        try {
-          if (options?.background) {
-            await sandbox.commands.run(command, { ...commandOptions, background: true });
-            return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
-          }
-          const result = await sandbox.commands.run(command, commandOptions);
-          return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - startTime };
-        } catch (error) {
-          if (error instanceof CommandExitError) {
-            return { stdout: error.stdout, stderr: error.stderr, exitCode: error.exitCode, durationMs: Date.now() - startTime };
-          }
-          throw error;
-        }
-      },
+      runCommand: (sandbox: E2BSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
+        runCommand(sandbox, command, options),
+
+      // envd streams stdout and stderr as the command writes them.
+      streamCommand: (sandbox: E2BSandbox, command: string, options: RunCommandOptions): Promise<CommandResult> =>
+        runCommand(sandbox, command, options),
 
       getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => {
         const info = await sandbox.getInfo();
@@ -161,11 +196,9 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       getUrl: async (sandbox: E2BSandbox, options: { port: number; protocol?: string }): Promise<string> => {
         const config = configOf.get(sandbox);
         if (!config) throw new Error('This bead sandbox was not opened through the bead provider.');
-        const res = await fetch(`${apiUrlOf(config)}/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/preview/${options.port}`, {
-          headers: { 'X-API-Key': apiKeyOf(config) },
-        });
-        if (!res.ok) throw new Error(`Failed to get bead preview URL for port ${options.port}: ${res.status} ${await res.text()}`);
-        return (await res.json() as { url: string }).url;
+        const preview = await beadApi<{ url: string }>(config, 'GET', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/preview/${options.port}`);
+        if (!preview?.url) throw new Error(`bead returned no preview URL for port ${options.port}`);
+        return preview.url;
       },
 
       filesystem: {
@@ -195,6 +228,42 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       pauseCapabilities: { memory: true },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
+    },
+
+    snapshot: {
+      // Disk, memory and device state; the source keeps running. Restore with `create({ snapshotId })`.
+      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      create: async (config: BeadConfig, sandboxId: string, options?: { name?: string }) => {
+        // waitUntil localUsable: bead answers once the snapshot can be restored on its host, or at its request
+        // deadline (about 13 s) with the snapshot as it then stands; only then is it polled.
+        let snapshot = await beadApi<BeadSnapshot>(config, 'POST', '/snapshots', {
+          sourceSandboxId: sandboxId, waitUntil: 'localUsable', ...(options?.name && { name: options.name }),
+        });
+        if (!snapshot?.snapshotId) throw new Error(`Failed to create bead snapshot of ${sandboxId}: no snapshot ID in the answer`);
+        const deadline = Date.now() + 600_000;
+        while (!snapshot.localUsable && snapshot.status !== 'ready') {
+          if (!['capturing', 'publishing'].includes(snapshot.status)) throw new Error(`bead snapshot ${snapshot.snapshotId} is ${snapshot.status}`);
+          if (Date.now() > deadline) throw new Error(`bead snapshot ${snapshot.snapshotId} was not usable within 600 s`);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          snapshot = await beadApi<BeadSnapshot>(config, 'GET', `/snapshots/${encodeURIComponent(snapshot.snapshotId)}`)
+            ?? { ...snapshot, status: 'deleted' };
+        }
+        return { id: snapshot.snapshotId, provider: 'bead', createdAt: new Date(), metadata: { name: options?.name, status: snapshot.status } };
+      },
+      // GET /snapshots pages at 100 with limit + afterID.
+      list: async (config: BeadConfig) => {
+        const all: BeadSnapshot[] = [];
+        for (;;) {
+          const after = all.length ? `&afterID=${encodeURIComponent(all[all.length - 1].snapshotId)}` : '';
+          const page = await beadApi<BeadSnapshot[]>(config, 'GET', `/snapshots?limit=100${after}`) ?? [];
+          all.push(...page);
+          if (page.length < 100) return all.map((s) => ({ ...s, id: s.snapshotId, provider: 'bead' as const }));
+        }
+      },
+      // A 404 means already gone, which is what delete asked for.
+      delete: async (config: BeadConfig, snapshotId: string) => {
+        await beadApi(config, 'DELETE', `/snapshots/${encodeURIComponent(snapshotId)}`);
+      },
     },
   },
 });
