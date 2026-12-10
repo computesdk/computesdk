@@ -20,10 +20,13 @@ import {
   AmberClient,
   AmberSandbox,
   resolveAmberConfig,
+  validateAmberPerson,
   type AmberBoxData,
   type AmberConfig,
+  type AmberCopyInOptions,
   type AmberCreateOptions,
   type AmberForkOptions,
+  type AmberPerson,
 } from './client.js';
 
 export {
@@ -32,15 +35,18 @@ export {
   amberTestHooks,
   connectPinnedDoor,
   resolveAmberConfig,
+  validateAmberPerson,
   verifyDoorCertificate,
   verifyPlacementToken,
   type AmberBoxData,
   type AmberClientDependencies,
   type AmberConfig,
+  type AmberCopyInOptions,
   type AmberCreateOptions,
   type AmberExecOptions,
   type AmberForkOptions,
   type AmberExecResult,
+  type AmberPerson,
   type PlacementAnswer,
 } from './client.js';
 
@@ -67,8 +73,8 @@ const FORK_REQUEST_LABELS = 1;
 const DEFAULT_LEASE_SECONDS = 3_600;
 /** Directories that every Amber sandbox has, so a write into them needs no mkdir first. */
 const BASE_DIRS = ['/', '/tmp', '/var/tmp', '/home/agent'];
-/** Commands run as `agent` in this directory, so relative paths resolve here for every filesystem call. */
-const HOME_DIR = '/home/agent';
+/** Default ComputeSDK sandbox user (`V1-12`), which receives passwordless sudo inside the microVM boundary. */
+const DEFAULT_PERSON: AmberPerson = Object.freeze({ name: 'amber', home: '/home/amber' });
 
 /**
  * A fork clones the source's disk while the source pauses briefly, and boots the copy: files survive a restore,
@@ -84,10 +90,6 @@ const SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
   readiness: 'immediate',
 };
 
-function fullPath(path: string): string {
-  return path.startsWith('/') ? posix.normalize(path) : posix.join(HOME_DIR, path);
-}
-
 /** One client for each provider config, so its sessions and Door sockets carry over between calls. */
 const clients = new WeakMap<AmberConfig, AmberClient>();
 const serialClients = new Map<string, AmberClient>();
@@ -101,12 +103,36 @@ const SERIAL_CONFIG_KEYS = new Set([
   'ttlSeconds',
   'timeout',
   'prewarmSessions',
+  'person',
   'passPubkeys',
 ]);
 
 type ResolvedAmberConfig = ReturnType<typeof resolveAmberConfig>;
 type AmberProviderFactory = ReturnType<typeof defineProvider<AmberSandbox, AmberConfig>>;
 type AmberProviderConfig = Parameters<AmberProviderFactory>[0];
+
+function extractSerializablePerson(rawPerson: unknown): { ok: true; value: unknown } | { ok: false } {
+  if (rawPerson === undefined || rawPerson === null) return { ok: true, value: rawPerson };
+  const type = typeof rawPerson;
+  if (type === 'function' || type === 'symbol' || type === 'bigint') return { ok: false };
+  if (type !== 'object') return { ok: true, value: rawPerson };
+  if (Array.isArray(rawPerson)) return { ok: false };
+  const prototype = Object.getPrototypeOf(rawPerson);
+  if (prototype !== Object.prototype && prototype !== null) return { ok: false };
+  const copy: Record<string, unknown> = {};
+  for (const key of Reflect.ownKeys(rawPerson)) {
+    if (typeof key !== 'string') return { ok: false };
+    const descriptor = Object.getOwnPropertyDescriptor(rawPerson, key);
+    if (!descriptor || !('value' in descriptor)) return { ok: false };
+    const fieldType = typeof descriptor.value;
+    if (
+      descriptor.value !== null
+      && (fieldType === 'object' || fieldType === 'function' || fieldType === 'symbol' || fieldType === 'bigint')
+    ) return { ok: false };
+    copy[key] = descriptor.value;
+  }
+  return { ok: true, value: copy };
+}
 
 function extractSerializableConfig(
   rawConfig: unknown,
@@ -124,6 +150,12 @@ function extractSerializableConfig(
     ) return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(rawConfig, key);
     if (!descriptor || !('value' in descriptor)) return undefined;
+    if (key === 'person') {
+      const extracted = extractSerializablePerson(descriptor.value);
+      if (!extracted.ok) return undefined;
+      snapshot.person = extracted.value;
+      continue;
+    }
     const type = typeof descriptor.value;
     if (
       descriptor.value !== null
@@ -143,6 +175,11 @@ function eagerClientConfig(rawConfig: AmberProviderConfig): AmberConfig | undefi
 }
 
 function serialClientKey(resolved: ResolvedAmberConfig): string {
+  const personKey = resolved.person === undefined
+    ? 'unset'
+    : resolved.person === null
+      ? null
+      : [resolved.person.name, resolved.person.home];
   return JSON.stringify([
     resolved.siteUrl,
     createHash('sha256').update(resolved.apiKey).digest('hex'),
@@ -152,6 +189,7 @@ function serialClientKey(resolved: ResolvedAmberConfig): string {
     resolved.prewarmSessions,
     resolved.timeoutMs,
     resolved.passPubkeys,
+    personKey,
   ]);
 }
 
@@ -174,6 +212,9 @@ function clientFor(config: AmberConfig): AmberClient {
       prewarmSessions: resolved.prewarmSessions,
       timeout: resolved.timeoutMs,
       passPubkeys: resolved.passPubkeys,
+      ...(resolved.person !== undefined
+        ? { person: resolved.person === null ? null : Object.freeze({ ...resolved.person }) }
+        : {}),
     });
     client = new AmberClient(snapshot);
     serialClients.set(key, client);
@@ -195,18 +236,48 @@ function clientFor(config: AmberConfig): AmberClient {
 /** Directories known to exist in each sandbox. A guess: a write that fails makes the directory and tries once more. */
 const knownDirs = new WeakMap<AmberSandbox, Set<string>>();
 
+function normalizeDirPath(path: string): string {
+  const normalized = posix.normalize(path);
+  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+}
+
+function addDirAncestors(dirs: Set<string>, path: string): void {
+  for (let dir = normalizeDirPath(path); dir.startsWith('/') && !dirs.has(dir); dir = posix.dirname(dir)) {
+    dirs.add(dir);
+  }
+}
+
 function dirsOf(sandbox: AmberSandbox): Set<string> {
   let dirs = knownDirs.get(sandbox);
   if (!dirs) {
     dirs = new Set(BASE_DIRS);
+    addDirAncestors(dirs, sandbox.homeDir);
     knownDirs.set(sandbox, dirs);
   }
   return dirs;
 }
 
 function rememberDir(sandbox: AmberSandbox, path: string): void {
-  const dirs = dirsOf(sandbox);
-  for (let dir = posix.normalize(path); dir.startsWith('/') && !dirs.has(dir); dir = posix.dirname(dir)) dirs.add(dir);
+  addDirAncestors(dirsOf(sandbox), path);
+}
+
+function forgetDir(sandbox: AmberSandbox, target: string): void {
+  const dirs = knownDirs.get(sandbox);
+  if (!dirs) return;
+  const cleaned = normalizeDirPath(target);
+  const prefix = cleaned === '/' ? '/' : `${cleaned}/`;
+  for (const entry of [...dirs]) {
+    if (entry !== '/' && (entry === cleaned || entry.startsWith(prefix))) {
+      dirs.delete(entry);
+    }
+  }
+}
+
+async function resolveSandboxPath(sandbox: AmberSandbox, path: string): Promise<string> {
+  if (path.startsWith('/')) return posix.normalize(path);
+  const home = await sandbox.resolveHomeDir();
+  addDirAncestors(dirsOf(sandbox), home);
+  return posix.join(home, path);
 }
 
 function isSnapshot(data: AmberBoxData): boolean {
@@ -240,6 +311,9 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (options?.snapshotId !== undefined && (options.network !== undefined || options.egress !== undefined)) {
     throw new Error('Amber forked sandboxes inherit their parent network mode, so snapshotId cannot be combined with network or egress overrides.');
   }
+  if (options?.snapshotId !== undefined && options.person !== undefined) {
+    throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with person overrides.');
+  }
   const rawEgress = options?.egress;
   if (Array.isArray(rawEgress)) {
     throw new Error('Amber Level 0 does not support a native hostname allowlist. Use ComputeSDK egress router options instead.');
@@ -254,6 +328,18 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (typeof rawEgress === 'string' && rawNetwork !== undefined && rawNetwork !== rawEgress) {
     throw new Error(`Amber egress ${JSON.stringify(rawEgress)} conflicts with network ${JSON.stringify(rawNetwork)}.`);
   }
+  const rawPerson = options?.snapshotId !== undefined
+    ? undefined
+    : options?.person !== undefined
+      ? options.person
+      : config.person !== undefined
+        ? config.person
+        : DEFAULT_PERSON;
+  const person = rawPerson === undefined
+    ? undefined
+    : rawPerson === null
+      ? null
+      : validateAmberPerson(rawPerson);
   // A fork with no ttl_seconds inherits its parent's lease, and a snapshot has none: so a restore names the default.
   const timeoutTtl = options?.timeout === undefined
     ? (config.ttlSeconds === undefined ? DEFAULT_LEASE_SECONDS : config.ttlSeconds)
@@ -269,6 +355,7 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     ttlSeconds: timeoutTtl,
     readyTimeoutMs: options?.readyTimeoutMs,
     template: options?.templateId,
+    ...(person !== undefined ? { person } : {}),
   };
 }
 
@@ -444,11 +531,12 @@ const makeProviderDefinition = (
       // same place for every call, the directory that commands run in.
       filesystem: {
         readFile: async (sandbox, path): Promise<string> => {
-          return (await sandbox.copyOut(fullPath(path))).toString('utf8');
+          const target = await resolveSandboxPath(sandbox, path);
+          return (await sandbox.copyOut(target)).toString('utf8');
         },
 
         writeFile: async (sandbox, path, content): Promise<void> => {
-          const file = fullPath(path);
+          const file = await resolveSandboxPath(sandbox, path);
           const parent = posix.dirname(file);
           const data = Buffer.from(content, 'utf8');
           const makeParent = async () => {
@@ -472,14 +560,15 @@ const makeProviderDefinition = (
         },
 
         mkdir: async (sandbox, path): Promise<void> => {
-          const dir = fullPath(path);
+          const dir = await resolveSandboxPath(sandbox, path);
           await mustRun(sandbox, `mkdir -p -- ${shellArg(dir)}`, `create ${path}`);
           rememberDir(sandbox, dir);
         },
 
         readdir: async (sandbox, path): Promise<FileEntry[]> => {
+          const dir = await resolveSandboxPath(sandbox, path);
           const result = await sandbox.exec(
-            `cd ${shellArg(fullPath(path))} 2>/dev/null || exit 9; find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\0'`,
+            `cd ${shellArg(dir)} 2>/dev/null || exit 9; find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\0'`,
           );
           if (result.exitCode === 9) throw new Error(`Amber cannot list ${path}: not a directory or not found`);
           if (result.exitCode !== 0) throw new Error(`Amber cannot list ${path}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
@@ -487,15 +576,17 @@ const makeProviderDefinition = (
         },
 
         exists: async (sandbox, path): Promise<boolean> => {
-          const result = await sandbox.exec(`test -e ${shellArg(fullPath(path))}`);
+          const target = await resolveSandboxPath(sandbox, path);
+          const result = await sandbox.exec(`test -e ${shellArg(target)}`);
           if (result.exitCode === 0) return true;
           if (result.exitCode === 1) return false;
           throw new Error(`Amber cannot test ${path}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
         },
 
         remove: async (sandbox, path): Promise<void> => {
-          knownDirs.delete(sandbox);
-          await mustRun(sandbox, `rm -rf -- ${shellArg(fullPath(path))}`, `remove ${path}`);
+          const target = await resolveSandboxPath(sandbox, path);
+          forgetDir(sandbox, target);
+          await mustRun(sandbox, `rm -rf -- ${shellArg(target)}`, `remove ${path}`);
         },
       },
     },
@@ -577,6 +668,7 @@ export const amberProviderTestHooks = {
   amberCreateOptions,
   createAmberInstance,
   clientFor,
+  DEFAULT_PERSON,
   SNAPSHOT_CAPABILITIES,
 };
 
