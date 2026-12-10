@@ -209,6 +209,9 @@ describe('Amber local configuration and redaction', () => {
     expect(amberTestHooks.normalizeErrorCode(key)).toBe('internal');
     expect(amberTestHooks.normalizeErrorCode(pin)).toBe('internal');
     expect(amberTestHooks.normalizeErrorCode('us1.sandbox.ac0.app')).toBe('internal');
+    expect(
+      amberTestHooks.sanitizeErrorText('header X-Amber-Session-Pass: secret_token_123/abc+= and x-amber-session-pass: second~token failed'),
+    ).toBe('header X-Amber-Session-Pass: [redacted] and X-Amber-Session-Pass: [redacted] failed');
   });
 });
 
@@ -263,7 +266,7 @@ describe('Amber session refresh', () => {
       let buffered = Buffer.alloc(0);
       socket.on('data', (chunk) => {
         buffered = Buffer.concat([buffered, chunk]);
-        while (true) {
+        for (;;) {
           const headEnd = buffered.indexOf('\r\n\r\n');
           if (headEnd < 0) return;
           const head = buffered.subarray(0, headEnd).toString('ascii');
@@ -385,7 +388,7 @@ describe('Amber session refresh', () => {
       let buffered = Buffer.alloc(0);
       socket.on('data', (chunk) => {
         buffered = Buffer.concat([buffered, chunk]);
-        while (true) {
+        for (;;) {
           const headEnd = buffered.indexOf('\r\n\r\n');
           if (headEnd < 0) return;
           const head = buffered.subarray(0, headEnd).toString('ascii');
@@ -424,7 +427,7 @@ describe('Amber session refresh', () => {
       let buffered = Buffer.alloc(0);
       socket.on('data', (chunk) => {
         buffered = Buffer.concat([buffered, chunk]);
-        while (true) {
+        for (;;) {
           const headEnd = buffered.indexOf('\r\n\r\n');
           if (headEnd < 0) return;
           const head = buffered.subarray(0, headEnd).toString('ascii');
@@ -544,14 +547,13 @@ describe('Amber provider mapping', () => {
       exitCode: 0,
       durationMs: 1,
     });
-    let client: AmberClient;
-    const rawClient = {
+    const rawClient: Record<string, unknown> = {
       exec,
-      create: vi.fn(async (_options, defaultEnvs) => (
-        new AmberSandbox(client, { id: BOX_ID }, defaultEnvs)
-      )),
     };
-    client = rawClient as unknown as AmberClient;
+    const client = rawClient as unknown as AmberClient;
+    rawClient.create = vi.fn(async (_options, defaultEnvs) => (
+      new AmberSandbox(client, { id: BOX_ID }, defaultEnvs)
+    ));
     const envs = { FOO: 'default', SHARED: 'default' };
     const { instance } = await amberProviderTestHooks.createAmberInstance(
       { apiKey: 'test' },
@@ -811,7 +813,7 @@ interface FakeDoor {
   port: number;
   connections: number;
   maxUnproven: number;
-  requests: Array<{ target: string; body: Record<string, unknown> }>;
+  requests: Array<{ method: string; target: string; body: Record<string, unknown>; headers: Record<string, string> }>;
   file: Buffer | null;
   /** How the Door answers `offset`: it resumes, its host refuses it (400 usage), or its agent ignores it. */
   mode: 'resume' | 'old_host' | 'old_agent';
@@ -838,10 +840,24 @@ interface FakeDoor {
   copyInChunks: number;
   /** Whether /v1/sessions hangs indefinitely without replying. */
   hangSessions: boolean;
+  /** Simulates sequence-91 inline session binding on POST /v1/boxes and /fork via X-Amber-Session-Pass. */
+  bindSessionOnCreate: boolean;
+  /** Rejects box session operations on sockets that do not hold a bound session. */
+  requireBoundSession: boolean;
+  /** Sends Connection: close on POST /v1/boxes replies. */
+  closeOnCreate: boolean;
+  /** Simulates a hanging Door on DELETE /v1/boxes/{id}. */
+  hangDelete: boolean;
   /** Sandbox ID returned by POST /v1/boxes (defaults to BOX_ID). */
   createBoxId: string;
   /** Sandbox IDs returned by consecutive POST /v1/boxes requests. */
   createBoxIds?: string[];
+  /** Current per-box lifecycle state served by GET /v1/boxes/{id}. */
+  boxStates: Map<string, string>;
+  /** Optional override for GET /v1/boxes/{id} payload. */
+  boxGetData?: (id: string, state: string) => Record<string, unknown>;
+  /** When true, echoes requested `body.person` in POST /v1/boxes response `data`. */
+  confirmPersonOnCreate?: boolean;
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -865,7 +881,12 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     copyInMode: 'stall',
     copyInChunks: 0,
     hangSessions: false,
+    bindSessionOnCreate: false,
+    requireBoundSession: false,
+    closeOnCreate: false,
+    hangDelete: false,
     createBoxId: BOX_ID,
+    boxStates: new Map<string, string>(),
     ...setup,
   };
   let unproven = 0;
@@ -949,6 +970,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     let onSocket = 0;
     let buffered = Buffer.alloc(0);
     let upgraded = false;
+    let socketSessionBound = false;
     socket.on('data', (chunk) => {
       if (upgraded) return;
       buffered = Buffer.concat([buffered, chunk]);
@@ -960,11 +982,23 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
         if (buffered.length < headEnd + 4 + length) return;
         const raw = buffered.subarray(headEnd + 4, headEnd + 4 + length).toString('utf8');
         buffered = buffered.subarray(headEnd + 4 + length);
-        const [method, target] = head.split('\r\n', 1)[0].split(' ');
+        const headLines = head.split('\r\n');
+        const [method, target] = headLines[0].split(' ');
+        const headers: Record<string, string> = {};
+        for (const line of headLines.slice(1)) {
+          const at = line.indexOf(':');
+          if (at > 0) headers[line.slice(0, at).trim().toLowerCase()] = line.slice(at + 1).trim();
+        }
         const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
         onSocket += 1;
-        door.requests.push({ target, body });
+        door.requests.push({ method, target, body, headers });
         if (method === 'POST' && target === '/v1/sessions') {
+          if (socketSessionBound) {
+            prove();
+            const conflict = JSON.stringify({ error: { code: 'usage', message: 'this connection already holds a bound session' } });
+            socket.write(`HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(conflict)}\r\nConnection: close\r\n\r\n${conflict}`);
+            continue;
+          }
           const pass = /\r\nAuthorization: AmberPass (\S+)/i.exec(head)?.[1] ?? '';
           if (door.singleUsePasses && spent.has(pass)) {
             prove();
@@ -982,25 +1016,71 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           }
           const reply = () => {
             prove();
+            socketSessionBound = true;
             socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
           };
           if (door.sessionDelayMs) setTimeout(reply, door.sessionDelayMs);
           else reply();
         } else if (method === 'POST' && target === '/v1/boxes') {
           prove();
+          const inlinePass = headers['x-amber-session-pass'];
+          let boundHeader = '';
+          if (door.bindSessionOnCreate && inlinePass && (!door.singleUsePasses || !spent.has(inlinePass))) {
+            spent.add(inlinePass);
+            socketSessionBound = true;
+            boundHeader = 'X-Amber-Session-Bound: 1\r\n';
+          }
           const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
-          const json = JSON.stringify({ data: { id, state: 'running' } });
-          socket.write(`HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
-        } else if (method === 'POST' && target === `/v1/boxes/${BOX_ID}/fork`) {
+          door.boxStates.set(id, 'running');
+          const json = JSON.stringify({
+            data: {
+              id,
+              state: 'running',
+              ...(typeof body.name === 'string' ? { name: body.name } : {}),
+              ...(door.confirmPersonOnCreate && body.person ? { person: body.person } : {}),
+            },
+          });
+          const connection = door.closeOnCreate ? 'close' : 'keep-alive';
+          socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: ${connection}\r\n\r\n${json}`);
+          if (door.closeOnCreate) socket.end();
+        } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/fork$/.test(target)) {
           prove();
-          const json = JSON.stringify({ data: { id: CHILD_ID, state: 'running' } });
-          socket.write(`HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
-        } else if (method === 'DELETE' && target === `/v1/boxes/${BOX_ID}`) {
+          const inlinePass = headers['x-amber-session-pass'];
+          let boundHeader = '';
+          if (door.bindSessionOnCreate && inlinePass && (!door.singleUsePasses || !spent.has(inlinePass))) {
+            spent.add(inlinePass);
+            socketSessionBound = true;
+            boundHeader = 'X-Amber-Session-Bound: 1\r\n';
+          }
+          door.boxStates.set(CHILD_ID, 'running');
+          const json = JSON.stringify({ data: { id: CHILD_ID, state: 'running', ...(typeof body.name === 'string' ? { name: body.name } : {}) } });
+          socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+        } else if (method === 'DELETE' && /^\/v1\/boxes\/box_[a-z2-7]{16}$/.test(target)) {
           prove();
+          if (door.hangDelete) return;
           socket.write('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+        } else if (door.requireBoundSession && !socketSessionBound) {
+          prove();
+          socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+        } else if (method === 'GET' && /^\/v1\/boxes\/box_[a-z2-7]{16}$/.test(target)) {
+          prove();
+          const boxTargetId = target.split('/')[3];
+          const state = door.boxStates.get(boxTargetId) ?? 'running';
+          const data = door.boxGetData
+            ? door.boxGetData(boxTargetId, state)
+            : { id: boxTargetId, state, created_at: '2026-12-10T00:00:00Z' };
+          const json = JSON.stringify({ data });
+          socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+        } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/(pause|resume)$/.test(target)) {
+          prove();
+          const [, , , boxTargetId, action] = target.split('/');
+          const state = action === 'pause' ? 'suspended' : 'running';
+          door.boxStates.set(boxTargetId, state);
+          const json = JSON.stringify({ data: { id: boxTargetId, state } });
+          socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (target === `/v1/boxes/${BOX_ID}/copy-out`) {
           upgraded = serveCopyOut(socket, body);
-        } else if (target === `/v1/boxes/${BOX_ID}/copy-in`) {
+        } else if (/^\/v1\/boxes\/box_[a-z2-7]{16}\/copy-in$/.test(target)) {
           upgraded = true;
           socket.write(SWITCH);
           if (door.copyInMode === 'verify') {
@@ -1253,15 +1333,15 @@ describe('Amber Door connections', () => {
     expect(door.open).toBe(1);
     expect(kept).toHaveBeenCalledTimes(1);
     await unused.destroy();
-    // The single-use delete pass goes on a fresh socket, which never goes back in the pool.
-    expect(door.connections).toBe(2);
+    // The single-use delete pass goes asynchronously on a fresh socket, which never goes back in the pool.
+    await vi.waitFor(() => expect(door.connections).toBe(2));
     expect(kept).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(door.open).toBe(0));
     const used = await client.create();
     await used.exec('true');
     await used.destroy();
+    await vi.waitFor(() => expect(door.requests.filter((request) => request.method === 'DELETE' && request.target === `/v1/boxes/${BOX_ID}`)).toHaveLength(2));
     await vi.waitFor(() => expect(door.open).toBe(0));
-    expect(door.requests.filter((request) => request.target === `/v1/boxes/${BOX_ID}` && !('path' in request.body))).toHaveLength(2);
     kept.mockRestore();
   });
 
@@ -1276,7 +1356,7 @@ describe('Amber Door connections', () => {
     const sandbox = await client.create();
     expect(door.open).toBe(1);
     await sandbox.destroy();
-    expect(door.connections).toBe(2);
+    await vi.waitFor(() => expect(door.connections).toBe(2));
     await vi.waitFor(() => expect(door.open).toBe(0));
   });
 
@@ -1472,6 +1552,10 @@ describe('Amber Door connections', () => {
       { ...base, prewarmSessions: 3 },
       { ...base, timeout: 4_322 },
       { ...base, passPubkeys: 'fields-pubkeys-b' },
+      { ...base, person: null },
+      { ...base, person: { name: 'amber', home: '/home/amber' } },
+      { ...base, person: { name: 'rc', home: '/Users/rc' } },
+      { ...base, person: { name: 'amber', home: '/workspace/amber' } },
     ];
     expect(new Set(configs.map((config) => amberProviderTestHooks.clientFor(config))).size).toBe(configs.length);
   });
@@ -1507,7 +1591,7 @@ describe('Amber session prewarming', () => {
       },
     });
     try {
-      for (const _id of ids) await client.create();
+      for (let i = 0; i < ids.length; i += 1) await client.create();
       expect(amberTestHooks.clientState(client).sessionSeeds).toBe(2_048);
 
       for (const id of ids) await client.destroy(id);
@@ -1881,7 +1965,7 @@ describe('Amber session prewarming', () => {
     });
     try {
       // Saturate all 4 client prewarm slots with one staged session for each hanging sandbox.
-      for (const _id of hangingIds) await client.create();
+      for (let i = 0; i < hangingIds.length; i += 1) await client.create();
       await vi.waitFor(() => expect(hangingDoor.requests.filter((r) => r.target === '/v1/sessions').length).toBe(4));
       // This sandbox's staged prewarm is queued behind the 4 saturated slots (started === false).
       const fastBox = await client.create();
@@ -2165,5 +2249,644 @@ describe('Amber writes into known directories', () => {
     copyIn.mockRejectedValueOnce(Object.assign(new Error('Amber sandbox operation failed (access_ended)'), { code: 'access_ended' }));
     await expect(sandbox.filesystem.writeFile('/work/b.txt', 'b')).rejects.toMatchObject({ code: 'access_ended' });
     expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts only the removed subtree from knownDirs and keeps parent and sibling directories cached', async () => {
+    const { sandbox, exec, copyIn } = await made();
+    await sandbox.filesystem.mkdir('/work/sub/deep');
+    await sandbox.filesystem.mkdir('/elsewhere');
+    exec.mockClear();
+
+    await sandbox.filesystem.remove('/work/sub/');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenLastCalledWith('rm -rf -- "/work/sub/"');
+
+    // Sibling /work (above /work/sub), /elsewhere, and base dirs remain cached without extra mkdir calls.
+    await sandbox.filesystem.writeFile('/work/kept.txt', 'kept');
+    await sandbox.filesystem.writeFile('/elsewhere/kept.txt', 'kept');
+    await sandbox.filesystem.writeFile('/tmp/kept.txt', 'kept');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(copyIn).toHaveBeenCalledTimes(3);
+
+    // Removed target /work/sub and descendant /work/sub/deep require mkdir again.
+    await sandbox.filesystem.writeFile('/work/sub/deep/recreated.txt', 'recreated');
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(exec).toHaveBeenLastCalledWith('mkdir -p -- "/work/sub/deep"');
+  });
+});
+
+describe('Amber Wave A + sequence-91 client capabilities', () => {
+  it('defaults control-plane and Door timeout to 120_000 ms for burst workloads', () => {
+    const resolved = amberTestHooks.resolveAmberConfigWithDoor(
+      { apiKey: 'test', siteUrl: 'https://explicit.example' },
+      () => ({}),
+    );
+    expect(resolved.timeoutMs).toBe(120_000);
+  });
+
+  it('validates person strictly fail-closed matching amber_api::rules and reserved system roots', async () => {
+    for (const good of [
+      { name: 'amber', home: '/home/amber' },
+      { name: 'rc', home: '/Users/rc' },
+      { name: '_rc', home: '/workspace/rc' },
+      { name: 'rc-2_a', home: '/opt/amber' },
+      { name: 'a'.repeat(32), home: `/${'a'.repeat(254)}` },
+    ]) {
+      expect(amberTestHooks.validateAmberPerson(good)).toEqual(good);
+    }
+
+    const forbiddenRoots = [
+      'bin', 'boot', 'dev', 'etc', 'lib', 'lib64', 'proc', 'root',
+      'run', 'sbin', 'srv', 'sys', 'tmp', 'usr', 'var',
+    ];
+    for (const root of forbiddenRoots) {
+      expect(() => amberTestHooks.validateAmberPerson({ name: 'amber', home: `/${root}` })).toThrow(/person\.home/);
+      expect(() => amberTestHooks.validateAmberPerson({ name: 'amber', home: `/${root}/amber` })).toThrow(/person\.home/);
+    }
+
+    for (const bad of [
+      null,
+      undefined,
+      'amber',
+      [],
+      { name: 'amber', home: '/home/amber', extra: true },
+      { name: 'root', home: '/home/amber' },
+      { name: 'agent', home: '/home/amber' },
+      { name: 'owner', home: '/home/amber' },
+      { name: '', home: '/home/amber' },
+      { name: 'Amber', home: '/home/amber' },
+      { name: '1amber', home: '/home/amber' },
+      { name: '-amber', home: '/home/amber' },
+      { name: 'amber.1', home: '/home/amber' },
+      { name: 'r\u00e9', home: '/home/amber' },
+      { name: 'a'.repeat(33), home: '/home/amber' },
+      { name: 'amber', home: '' },
+      { name: 'amber', home: '/' },
+      { name: 'amber', home: 'home/amber' },
+      { name: 'amber', home: '/home/amber/' },
+      { name: 'amber', home: '/home//amber' },
+      { name: 'amber', home: '/home/./amber' },
+      { name: 'amber', home: '/home/../amber' },
+      { name: 'amber', home: '/home/amber\0x' },
+      { name: 'amber', home: '/home/amber:x' },
+      { name: 'amber', home: '/home/amber\nx' },
+      { name: 'amber', home: '/home/amber\rx' },
+      { name: 'amber', home: '/home/amber\tx' },
+      { name: 'amber', home: '/home/amber\x7fx' },
+      { name: 'amber', home: '/home/amber\x85x' },
+      { name: 'amber', home: '/home/amber\ud800' },
+      { name: 'amber', home: '/home/amber\ud800x' },
+      { name: 'amber', home: '/home/\udfffamber' },
+      { name: 'amber', home: `/${'a'.repeat(255)}` },
+    ]) {
+      expect(() => amberTestHooks.validateAmberPerson(bad)).toThrow();
+    }
+
+    const siteRequest = vi.fn();
+    const client = new AmberClient({ apiKey: 'test' }, { siteRequest });
+    await expect(client.create({ person: { name: 'root', home: '/home/amber' } }))
+      .rejects.toThrow(/person\.name/);
+    await expect(client.fork(BOX_ID, { person: { name: 'amber', home: '/home/amber' } } as never))
+      .rejects.toThrow(/fork\(\) does not take a person option/);
+    expect(siteRequest).not.toHaveBeenCalled();
+  });
+
+  it('forwards configured or per-create person to POST /v1/boxes, confirms homeDir on 201 Created, and lazily probes external sandboxes', async () => {
+    const thirdId = 'box_cccccccccccccccc';
+    const externalId = 'box_dddddddddddddddd';
+    const door = await fakeDoor({
+      bindSessionOnCreate: true,
+      requireBoundSession: true,
+      createBoxIds: [BOX_ID, CHILD_ID, thirdId],
+    });
+    const signed = signedPlacement(door.port, BOX_ID);
+    const childSigned = signedPlacement(door.port, CHILD_ID);
+    const thirdSigned = signedPlacement(door.port, thirdId);
+    const externalSigned = signedPlacement(door.port, externalId);
+    const ids = [
+      { id: BOX_ID, token: signed.token },
+      { id: CHILD_ID, token: childSigned.token },
+      { id: thirdId, token: thirdSigned.token },
+      { id: externalId, token: externalSigned.token },
+    ];
+    let idx = 0;
+    const siteBodies: Array<Record<string, unknown> | undefined> = [];
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: signed.keys,
+      prewarmSessions: 0,
+      person: { name: 'amber', home: '/home/amber' },
+    }, {
+      siteRequest: async (method, target, body) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          siteBodies.push(body);
+          const current = ids[idx++];
+          return {
+            placement_token: current.token,
+            create_pass: `create-${idx}`,
+            session_pass: `session-${idx}`,
+            sandbox: { id: current.id, state: 'running' },
+          };
+        }
+        const match = ids.find((entry) => target.includes(entry.id)) ?? ids[0];
+        return {
+          placement_token: match.token,
+          session_pass: `session-extra-${idx++}`,
+          sandbox: { id: match.id, state: 'running' },
+        };
+      },
+    });
+    try {
+      const first = await client.create({ name: 'box-one' });
+      const second = await client.create({ name: 'box-two', person: null });
+      const third = await client.create({ name: 'box-three', person: { name: 'rc', home: '/Users/rc' } });
+
+      // 201 Created from POST /v1/boxes authoritatively confirms `person.home` with 0 pwd probes!
+      expect(first.name).toBe('box-one');
+      expect(first.homeDirKnown).toBe(true);
+      expect(first.homeDir).toBe('/home/amber');
+      await expect(first.resolveHomeDir()).resolves.toBe('/home/amber');
+
+      expect(second.name).toBe('box-two');
+      expect(second.homeDirKnown).toBe(true);
+      expect(second.homeDir).toBe('/home/agent');
+      await expect(second.resolveHomeDir()).resolves.toBe('/home/agent');
+
+      expect(third.name).toBe('box-three');
+      expect(third.homeDirKnown).toBe(true);
+      expect(third.homeDir).toBe('/Users/rc');
+      await expect(third.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(0);
+
+      // External out-of-process sandbox fetched via get() starts unconfirmed (homeDirKnown === false) and probes pwd once lazily.
+      const external = await client.get(externalId);
+      expect(external).not.toBeNull();
+      expect(external!.homeDirKnown).toBe(false);
+      door.execStdout = ['/Users/rc\n'];
+      await expect(external!.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(external!.homeDirKnown).toBe(true);
+      expect(external!.homeDir).toBe('/Users/rc');
+      await expect(external!.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(1);
+
+      // Site allocation payload never carries microVM person paths.
+      expect(siteBodies.every((b) => b !== undefined && !('person' in b))).toBe(true);
+      const creates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
+      expect(creates.map((r) => r.body.person)).toEqual([
+        { name: 'amber', home: '/home/amber' },
+        undefined,
+        { name: 'rc', home: '/Users/rc' },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('binds X-Amber-Session-Pass in 1 RTT on sequence-91 create & fork and skips extra /v1/sessions', async () => {
+    const door = await fakeDoor({
+      bindSessionOnCreate: true,
+      requireBoundSession: true,
+      singleUsePasses: true,
+    });
+    const parentSigned = signedPlacement(door.port, BOX_ID);
+    const childSigned = signedPlacement(door.port, CHILD_ID);
+    let passSeq = 0;
+    let siteGets = 0;
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: parentSigned.keys,
+      prewarmSessions: 2,
+    }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: parentSigned.token,
+            create_pass: 'create-pass',
+            session_pass: `inline-create-${passSeq++}`,
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        if (method === 'POST' && target === `/api/v1/sandboxes/${BOX_ID}/fork`) {
+          return {
+            placement_token: childSigned.token,
+            fork_pass: 'fork-pass',
+            session_pass: `inline-fork-${passSeq++}`,
+            sandbox: { id: CHILD_ID, state: 'running' },
+          };
+        }
+        siteGets += 1;
+        const id = target.endsWith(CHILD_ID) ? CHILD_ID : BOX_ID;
+        return {
+          placement_token: id === CHILD_ID ? childSigned.token : parentSigned.token,
+          session_pass: `replenish-${passSeq++}`,
+          sandbox: { id, state: 'running' },
+        };
+      },
+    });
+    try {
+      const parent = await client.create();
+      await pause(30);
+      // Zero POST /v1/sessions and zero site GETs after create: the create socket is already bound!
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
+      expect(door.requests[0]?.headers['x-amber-session-pass']).toBe('inline-create-0');
+      expect(siteGets).toBe(0);
+      expect(door.connections).toBe(1);
+
+      const firstExec = await parent.exec('true');
+      expect(firstExec.exitCode).toBe(0);
+      // First exec ran directly on the bound create socket (still 1 connection before background replenish).
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(2));
+      expect(siteGets).toBe(2);
+
+      // Fork also binds X-Amber-Session-Pass in 1 RTT and runs its first exec without POST /v1/sessions.
+      const sessionsBeforeFork = door.requests.filter((r) => r.target === '/v1/sessions').length;
+      const child = await parent.fork({ name: 'forked-child' });
+      expect(child.name).toBe('forked-child');
+      const forkReq = door.requests.find((r) => r.target === `/v1/boxes/${BOX_ID}/fork`);
+      expect(forkReq?.headers['x-amber-session-pass']).toBe('inline-fork-3');
+      await pause(30);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(sessionsBeforeFork);
+      expect((await child.exec('true')).exitCode).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('reuses the inline-bound create socket even when prewarmSessions is 0, and marks seed used on Connection: close', async () => {
+    const door = await fakeDoor({
+      bindSessionOnCreate: true,
+      requireBoundSession: true,
+      singleUsePasses: true,
+    });
+    const client = doorClient(door, {}, undefined, 0);
+    try {
+      const sandbox = await client.create();
+      expect((await sandbox.exec('true')).exitCode).toBe(0);
+      expect(door.connections).toBe(1);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+
+    // If a sequence-91 Door binds the pass but closes the socket, seed.used is still marked true so exec fetches a fresh pass.
+    const closingDoor = await fakeDoor({
+      bindSessionOnCreate: true,
+      requireBoundSession: true,
+      singleUsePasses: true,
+      closeOnCreate: true,
+    });
+    const signed = signedPlacement(closingDoor.port);
+    let siteGets = 0;
+    const closingClient = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: signed.keys,
+      prewarmSessions: 0,
+    }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            session_pass: 'spent-on-create',
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        siteGets += 1;
+        return {
+          placement_token: signed.token,
+          session_pass: `fresh-${siteGets}`,
+          sandbox: { id: BOX_ID, state: 'running' },
+        };
+      },
+    });
+    try {
+      const sandbox = await closingClient.create();
+      expect((await sandbox.exec('true')).exitCode).toBe(0);
+      expect(siteGets).toBe(1);
+      expect(closingDoor.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(1);
+    } finally {
+      closingClient.close();
+    }
+  });
+
+  it('supports explicit pause(), polling/zero-RTT waitUntilPaused(), resume(), and preserves size/name across pause, resume, and refresh', async () => {
+    const door = await fakeDoor({ bindSessionOnCreate: true, requireBoundSession: true });
+    const signed = signedPlacement(door.port, BOX_ID);
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: signed.keys,
+      prewarmSessions: 0,
+    }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            session_pass: 'session-create',
+            sandbox: {
+              id: BOX_ID,
+              state: 'running',
+              size: 'm',
+              name: 'pausable-box',
+              expires_at: '2026-12-10T01:00:00Z',
+            },
+          };
+        }
+        return { placement_token: signed.token, session_pass: 'session-next', sandbox: { id: BOX_ID } };
+      },
+    });
+    try {
+      await expect(client.pause('bad_id')).rejects.toThrow(/invalid sandbox ID/);
+      await expect(client.resume('bad_id')).rejects.toThrow(/invalid sandbox ID/);
+
+      const sandbox = await client.create({ name: 'pausable-box', size: 'm' });
+      expect(sandbox.name).toBe('pausable-box');
+      expect(sandbox.data.size).toBe('m');
+      expect(sandbox.data.expires_at).toBe('2026-12-10T01:00:00Z');
+
+      await expect(sandbox.waitUntilPaused({ timeoutMs: -1 })).rejects.toThrow(/timeoutMs/);
+      await expect(sandbox.waitUntilPaused({ pollIntervalMs: 0 })).rejects.toThrow(/pollIntervalMs/);
+
+      // Calling waitUntilPaused() while running polls until deadline and throws a timeout error.
+      await expect(sandbox.waitUntilPaused({ timeoutMs: 35, pollIntervalMs: 10 }))
+        .rejects.toThrow('Amber timed out waiting for sandbox to pause');
+      const timeoutPolls = door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`).length;
+      expect(timeoutPolls).toBeGreaterThanOrEqual(2);
+      // Host GET reply carried created_at and omitted expires_at, size, and name: expires_at clears while size & name survive!
+      expect(sandbox.name).toBe('pausable-box');
+      expect(sandbox.data.size).toBe('m');
+      expect(sandbox.data.expires_at).toBeUndefined();
+
+      const paused = await sandbox.pause();
+      expect(paused.state).toBe('suspended');
+      expect(paused.size).toBe('m');
+      expect(paused.name).toBe('pausable-box');
+      expect(sandbox.name).toBe('pausable-box');
+      expect(sandbox.data.size).toBe('m');
+
+      // Zero extra Door RTTs when already known 'suspended' OR 'paused'!
+      const requestsBeforeWait = door.requests.length;
+      const waited = await sandbox.waitUntilPaused();
+      expect(waited.state).toBe('suspended');
+      expect(waited.size).toBe('m');
+      expect(waited.name).toBe('pausable-box');
+      const pausedStateSandbox = new AmberSandbox(client, { id: BOX_ID, state: 'paused', size: 's', name: 'already-paused' });
+      const waitedPaused = await pausedStateSandbox.waitUntilPaused();
+      expect(waitedPaused.state).toBe('paused');
+      expect(waitedPaused.size).toBe('s');
+      expect(door.requests).toHaveLength(requestsBeforeWait);
+
+      const resumed = await sandbox.resume();
+      expect(resumed.state).toBe('running');
+      expect(resumed.size).toBe('m');
+      expect(resumed.name).toBe('pausable-box');
+      expect(sandbox.name).toBe('pausable-box');
+      expect(sandbox.data.size).toBe('m');
+
+      // Multi-poll transition: running -> running -> suspended (and then running -> paused).
+      let pollCount = 0;
+      door.boxGetData = (id) => {
+        pollCount += 1;
+        return {
+          id,
+          state: pollCount < 3 ? 'running' : 'suspended',
+          created_at: '2026-12-10T00:00:00Z',
+        };
+      };
+      const getsBeforeMultiPoll = door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`).length;
+      const autoPaused = await sandbox.waitUntilPaused({ timeoutMs: 2_000, pollIntervalMs: 10 });
+      expect(autoPaused.state).toBe('suspended');
+      expect(autoPaused.size).toBe('m');
+      expect(autoPaused.name).toBe('pausable-box');
+      expect(
+        door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`).length - getsBeforeMultiPoll,
+      ).toBe(3);
+
+      await sandbox.resume();
+      let pausedPollCount = 0;
+      door.boxGetData = (id) => {
+        pausedPollCount += 1;
+        return {
+          id,
+          state: pausedPollCount < 2 ? 'running' : 'paused',
+          created_at: '2026-12-10T00:00:00Z',
+        };
+      };
+      const transitionedToPaused = await sandbox.waitUntilPaused({ timeoutMs: 2_000, pollIntervalMs: 10 });
+      expect(transitionedToPaused.state).toBe('paused');
+
+      // Terminal state ('deleting') fails fast without waiting for timeoutMs.
+      await sandbox.resume();
+      door.boxGetData = (id) => ({ id, state: 'deleting', created_at: '2026-12-10T00:00:00Z' });
+      const failFastStart = Date.now();
+      await expect(sandbox.waitUntilPaused({ timeoutMs: 5_000, pollIntervalMs: 50 }))
+        .rejects.toThrow('Amber sandbox cannot pause from terminal state "deleting"');
+      expect(Date.now() - failFastStart).toBeLessThan(300);
+
+      const lifecycleCalls = door.requests.filter((r) => r.target.endsWith('/pause') || r.target.endsWith('/resume'));
+      expect(lifecycleCalls.map((r) => ({ method: r.method, target: r.target, body: r.body }))).toEqual([
+        { method: 'POST', target: `/v1/boxes/${BOX_ID}/pause`, body: {} },
+        { method: 'POST', target: `/v1/boxes/${BOX_ID}/resume`, body: {} },
+        { method: 'POST', target: `/v1/boxes/${BOX_ID}/resume`, body: {} },
+        { method: 'POST', target: `/v1/boxes/${BOX_ID}/resume`, body: {} },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('caps background destroy() Door DELETEs to 2 per Door so a burst of 8 hanging destroys never blocks foreground create()', async () => {
+    const burstIds = Array.from({ length: 8 }, (_, idx) => trackedBoxId(idx + 1));
+    const fgId = trackedBoxId(99);
+    const door = await fakeDoor({
+      hangDelete: true,
+      createBoxIds: [fgId],
+    });
+    const tokens = new Map<string, string>();
+    let sharedKeys = '';
+    for (const id of [...burstIds, fgId]) {
+      const signed = signedPlacement(door.port, id);
+      tokens.set(id, signed.token);
+      sharedKeys = signed.keys;
+    }
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: sharedKeys,
+      timeout: 2_000,
+      prewarmSessions: 0,
+    }, {
+      siteRequest: async (method, target) => {
+        if (method === 'DELETE' && target.startsWith('/api/v1/sandboxes/')) {
+          const id = decodeURIComponent(target.slice('/api/v1/sandboxes/'.length));
+          return { placement_token: tokens.get(id), delete_pass: `del-${id}` };
+        }
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: tokens.get(fgId),
+            create_pass: 'create-fg',
+            session_pass: 'session-fg',
+            sandbox: { id: fgId, state: 'running' },
+          };
+        }
+        return {};
+      },
+    });
+    try {
+      await Promise.all(burstIds.map((id) => client.destroy(id)));
+      await vi.waitFor(() => expect(
+        door.requests.filter((r) => r.method === 'DELETE'),
+      ).toHaveLength(2));
+
+      // Only 2 of 6 unproven Door slots are occupied by hanging background DELETEs; foreground create() finishes immediately!
+      const started = Date.now();
+      const fg = await client.create({ name: 'foreground-box' });
+      const elapsed = Date.now() - started;
+      expect(fg.id).toBe(fgId);
+      expect(fg.name).toBe('foreground-box');
+      expect(elapsed).toBeLessThan(500);
+      expect(door.requests.filter((r) => r.method === 'DELETE')).toHaveLength(2);
+    } finally {
+      client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
+  });
+
+  it('fails closed on non-zero or forbidden pwd in resolveHomeDir() and never poisons #boxHomes or fork_of', async () => {
+    const siblingId = 'box_eeeeeeeeeeeeeeee';
+    const inheritedChildId = 'box_ffffffffffffffff';
+    const door = await fakeDoor({ bindSessionOnCreate: true, requireBoundSession: true });
+    const parentSigned = signedPlacement(door.port, BOX_ID);
+    const childSigned = signedPlacement(door.port, CHILD_ID);
+    const siblingSigned = signedPlacement(door.port, siblingId);
+    const inheritedSigned = signedPlacement(door.port, inheritedChildId);
+    const tokenFor = (id: string) => (
+      id === CHILD_ID
+        ? childSigned.token
+        : id === siblingId
+          ? siblingSigned.token
+          : id === inheritedChildId
+            ? inheritedSigned.token
+            : parentSigned.token
+    );
+    let passSeq = 0;
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: parentSigned.keys,
+      prewarmSessions: 0,
+    }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: parentSigned.token,
+            create_pass: 'create',
+            session_pass: `pass-${passSeq++}`,
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        if (method === 'GET' && target === '/api/v1/sandboxes') {
+          return { sandboxes: [{ id: inheritedChildId, state: 'running', fork_of: BOX_ID }] };
+        }
+        const id = target.includes(CHILD_ID)
+          ? CHILD_ID
+          : target.includes(siblingId)
+            ? siblingId
+            : target.includes(inheritedChildId)
+              ? inheritedChildId
+              : BOX_ID;
+        return {
+          placement_token: tokenFor(id),
+          session_pass: `pass-${passSeq++}`,
+          sandbox: { id, state: 'running' },
+        };
+      },
+    });
+    try {
+      // 1. Transient non-zero pwd exit throws fail-closed without caching /home/agent, so retry succeeds.
+      door.execEnd = { exit_code: 1, duration_ms: 1 };
+      door.execStdout = [];
+      const unknownChild = new AmberSandbox(client, { id: CHILD_ID, fork_of: BOX_ID }, {}, null);
+      await expect(unknownChild.resolveHomeDir()).rejects.toThrow('Amber could not resolve sandbox home directory');
+      expect(amberTestHooks.clientState(client).boxHomes).toBe(0);
+
+      // 2. Untrusted child reporting forbidden /etc, /root, colon, or multiline pwd fails closed and never poisons fork_of!
+      door.execEnd = { exit_code: 0, duration_ms: 1 };
+      for (const maliciousOut of ['/etc\n', '/root\n', '/home/amber:x\n', '/home/amber\n/etc\n', '/home/amber\r\n']) {
+        door.execStdout = [maliciousOut];
+        await expect(unknownChild.resolveHomeDir()).rejects.toThrow('Amber could not resolve sandbox home directory');
+        expect(amberTestHooks.clientState(client).boxHomes).toBe(0);
+      }
+
+      // 3. Valid /home/amber\n succeeds and records ONLY CHILD_ID (never parent BOX_ID!).
+      door.execStdout = ['/home/amber\n'];
+      await expect(unknownChild.resolveHomeDir()).resolves.toBe('/home/amber');
+      expect(amberTestHooks.clientState(client).boxHomes).toBe(1);
+
+      // Sibling of BOX_ID does NOT inherit CHILD_ID's probed home because BOX_ID was never written by CHILD_ID!
+      door.boxGetData = (id, state) => ({ id, state, fork_of: BOX_ID, created_at: '2026-12-10T00:00:00Z' });
+      door.execStdout = ['/home/agent\n'];
+      const fetchedSibling = await client.get(siblingId);
+      expect(fetchedSibling).not.toBeNull();
+      await expect(fetchedSibling!.resolveHomeDir()).resolves.toBe('/home/agent');
+
+      // 4. Parent->child inheritance DOES apply on get() and list() when parent BOX_ID was created with a known person.
+      const execCallsBefore = door.requests.filter((r) => r.target.endsWith('/exec')).length;
+      const createdParent = await client.create({ person: { name: 'rc', home: '/Users/rc' } });
+      expect(createdParent.homeDirKnown).toBe(true);
+      expect(createdParent.homeDir).toBe('/Users/rc');
+      const listed = await client.list();
+      expect(listed[0]?.id).toBe(inheritedChildId);
+      expect(listed[0]?.homeDir).toBe('/Users/rc');
+      await expect(listed[0]!.resolveHomeDir()).resolves.toBe('/Users/rc');
+      const fetchedInherited = await client.get(inheritedChildId);
+      expect(fetchedInherited?.homeDir).toBe('/Users/rc');
+      await expect(fetchedInherited!.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(execCallsBefore);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('returns from destroy() immediately without waiting for hanging Door cleanup and unrefs background sockets', async () => {
+    const door = await fakeDoor({ hangDelete: true });
+    const unrefSpy = vi.spyOn(net.Socket.prototype, 'unref');
+    const client = doorClient(door, {}, 60_000, 0);
+    try {
+      const sandbox = await client.create();
+      unrefSpy.mockClear();
+      const started = Date.now();
+      await sandbox.destroy();
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(100);
+      await vi.waitFor(() => expect(unrefSpy).toHaveBeenCalled());
+      await vi.waitFor(() => expect(
+        door.requests.some((r) => r.method === 'DELETE' && r.target === `/v1/boxes/${BOX_ID}`),
+      ).toBe(true));
+    } finally {
+      unrefSpy.mockRestore();
+      client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
+  });
+
+  it('includes create_parents: true on copyIn only when explicitly requested (sequence-90 safe by default)', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      await sandbox.copyIn('/home/agent/a.txt', Buffer.from('a'));
+      await sandbox.copyIn('/home/agent/b.txt', Buffer.from('b'), { createParents: false });
+      await sandbox.copyIn('/home/agent/deep/c.txt', Buffer.from('c'), { createParents: true });
+
+      const copies = door.requests.filter((r) => r.target === `/v1/boxes/${BOX_ID}/copy-in`).map((r) => r.body);
+      expect(copies).toEqual([
+        { path: '/home/agent/a.txt' },
+        { path: '/home/agent/b.txt' },
+        { path: '/home/agent/deep/c.txt', create_parents: true },
+      ]);
+      expect('create_parents' in copies[0]).toBe(false);
+      expect('create_parents' in copies[1]).toBe(false);
+    } finally {
+      client.close();
+    }
   });
 });

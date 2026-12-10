@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
+const DEFAULT_AGENT_HOME = '/home/agent';
 const PROD_PASS_PUBKEYS =
   'pk_67639911b9e6459e:1da347fbacfd834390bcee83b7e080d54e08d136b39dc40ab38002f8f2fb178c';
 const PLACEMENT_AAD = Buffer.from('amber-pass-v1:placement');
@@ -31,7 +32,9 @@ const MAX_FRAME_BYTES = 64 * 1024;
 const WRITE_BATCH_BYTES = 8 * (5 + MAX_FRAME_BYTES);
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_DOOR_FILE_BYTES = 64 * 1024;
-const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_WAIT_PAUSED_TIMEOUT_MS = 15_000;
+const DEFAULT_WAIT_PAUSED_POLL_MS = 100;
 const DEFAULT_TTL_SECONDS = 3_600;
 const DEFAULT_PREWARM_SESSIONS = 3;
 const MAX_PREWARM_SESSIONS = 8;
@@ -55,9 +58,31 @@ const MAX_TRACKED_BOXES = 2_048;
  * one Door take one of 6 slots until their first reply, which leaves room for other clients in the process.
  */
 const MAX_UNPROVEN_PER_DOOR = 6;
+/** Background Door DELETEs take at most 2 unproven slots per Door so foreground traffic always has at least 4 free. */
+const MAX_BG_DELETES_PER_DOOR = 2;
 /** One keep-alive pool for site calls, shared by every client in the process. Idle sockets do not hold Node open. */
 const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 128, keepAliveMsecs: 15_000 });
 const CLIENT_TEST_STATE = Symbol('AmberClient test state');
+const REMEMBER_BOX_HOME = Symbol('AmberClient remember box home');
+const PERSON_NAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
+const RESERVED_PERSON_NAMES = new Set(['agent', 'owner', 'root']);
+const RESERVED_PERSON_HOME_ROOTS = new Set([
+  'bin',
+  'boot',
+  'dev',
+  'etc',
+  'lib',
+  'lib64',
+  'proc',
+  'root',
+  'run',
+  'sbin',
+  'srv',
+  'sys',
+  'tmp',
+  'usr',
+  'var',
+]);
 
 /** A counting semaphore. `acquire` resolves with the function that gives the slot back. */
 class Slots {
@@ -136,6 +161,7 @@ class Slots {
 
 /** Unproven-dial slots by Door address, for the whole process: the Door counts by source address. */
 const unprovenSlots = new Map<string, Slots>();
+const bgDeleteSlots = new Map<string, Slots>();
 
 function doorSlots(placement: PlacementAnswer): Slots {
   const key = `${placement.host}|${placement.port}`;
@@ -143,6 +169,16 @@ function doorSlots(placement: PlacementAnswer): Slots {
   if (!slots) {
     slots = new Slots(MAX_UNPROVEN_PER_DOOR);
     unprovenSlots.set(key, slots);
+  }
+  return slots;
+}
+
+function doorBgDeleteSlots(placement: PlacementAnswer): Slots {
+  const key = `${placement.host}|${placement.port}`;
+  let slots = bgDeleteSlots.get(key);
+  if (!slots) {
+    slots = new Slots(MAX_BG_DELETES_PER_DOOR);
+    bgDeleteSlots.set(key, slots);
   }
   return slots;
 }
@@ -179,6 +215,11 @@ function capIdleDoorsOnHost(doorHost: string): void {
 const REQUEST_LABEL_KEY = 'computesdk_req';
 const SAFE_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
 
+export interface AmberPerson {
+  name: string;
+  home: string;
+}
+
 export interface AmberConfig {
   /** API key. Falls back to AMBER_API_KEY, then ~/.amber/key. */
   apiKey?: string;
@@ -199,6 +240,8 @@ export interface AmberConfig {
   timeout?: number;
   /** Number of ready Door sessions to pre-bind in the background per active sandbox (default 3; 0 disables). */
   prewarmSessions?: number;
+  /** Default non-root user and home directory created inside new microVMs (`null` keeps `agent`). */
+  person?: AmberPerson | null;
   /** Test and staging override for the pinned placement signing keys. */
   passPubkeys?: string;
 }
@@ -227,13 +270,26 @@ export interface AmberCreateOptions {
   ttlSeconds?: number | null;
   readyTimeoutMs?: number;
   template?: string;
+  person?: AmberPerson | null;
 }
 
-/** A fork boots from its parent's disk and keeps its parent's network mode, so it takes neither. */
-export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template'> & {
+/** A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. */
+export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person'> & {
   /** Whether to pre-bind background Door sessions on the forked sandbox. Defaults to `ttlSeconds !== null`. */
   prewarm?: boolean;
 };
+
+export interface AmberCopyInOptions {
+  /** When true, asks a sequence-91+ host to create missing parent directories automatically. */
+  createParents?: boolean;
+}
+
+export interface AmberWaitUntilPausedOptions {
+  /** Maximum time in milliseconds to wait for the sandbox to reach a paused state. Defaults to 15_000. */
+  timeoutMs?: number;
+  /** Delay in milliseconds between `refresh()` polls while waiting. Defaults to 100. */
+  pollIntervalMs?: number;
+}
 
 export interface AmberExecOptions {
   cwd?: string;
@@ -274,6 +330,7 @@ interface ResolvedConfig {
   network: 'none' | 'default' | 'public';
   size?: 'mu' | 's' | 'm' | 'l';
   prewarmSessions: number;
+  person?: AmberPerson | null;
   passPubkeys: string;
 }
 
@@ -334,6 +391,7 @@ interface DoorReadPlatform {
 export function sanitizeErrorText(text: string): string {
   return text
     .replace(/\b(?:Bearer|AmberPass)\s+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
+    .replace(/\bX-Amber-Session-Pass:\s*[A-Za-z0-9._~+/=-]+/gi, 'X-Amber-Session-Pass: [redacted]')
     .replace(/(?:amber_[A-Za-z0-9_-]{20,}|amk_[A-Za-z0-9_-]+)/g, '[redacted]')
     .replace(/\b[0-9a-fA-F]{64}\b/g, '[redacted]')
     .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ac0\.app\b/gi, '[redacted]')
@@ -401,7 +459,7 @@ function readDoorFile(doorPath: string, platform: DoorReadPlatform = {}): string
     const chunks: Buffer[] = [];
     let total = 0;
     const scratch = Buffer.allocUnsafe(4_096);
-    while (true) {
+    for (;;) {
       const count = readSync(fd, scratch, 0, scratch.length, null);
       if (count === 0) break;
       total += count;
@@ -442,6 +500,101 @@ function validateApiKey(raw: string, source: string): string {
     throw safeError(`${source} does not contain a valid Amber API key`);
   }
   return value;
+}
+
+function hasUnsafeHomeCodeUnit(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    // Reject `:` (/etc/passwd delimiter) and ASCII/C1 control characters (0x00..0x1F, 0x7F..0x9F).
+    if (code === 0x3a || code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+    // Reject lone UTF-16 surrogates while allowing valid surrogate pairs.
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateAmberHomeDir(home: unknown, field = 'Amber person.home'): string {
+  if (
+    typeof home !== 'string'
+    || !home.startsWith('/')
+    || Buffer.byteLength(home, 'utf8') > 255
+    || hasUnsafeHomeCodeUnit(home)
+  ) {
+    throw safeError(
+      `${field} must be a normalized absolute POSIX path of at most 255 bytes without colons, control characters, or lone surrogates`,
+    );
+  }
+  const parts = home.slice(1).split('/');
+  if (
+    parts.length === 0
+    || parts.some((part) => part.length === 0 || part === '.' || part === '..')
+  ) {
+    throw safeError(`${field} must be a normalized absolute POSIX path without empty, ".", or ".." segments`);
+  }
+  if (RESERVED_PERSON_HOME_ROOTS.has(parts[0])) {
+    throw safeError(`${field} must be outside system directory /${parts[0]}`);
+  }
+  return home;
+}
+
+export function validateAmberPerson(value: unknown): AmberPerson {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw safeError('Amber person must be an object with name and home strings, or null');
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    if (key !== 'name' && key !== 'home') {
+      throw safeError('Amber person accepts only name and home fields');
+    }
+  }
+  const record = value as Record<string, unknown>;
+  const { name, home } = record;
+  if (typeof name !== 'string' || !PERSON_NAME_PATTERN.test(name) || RESERVED_PERSON_NAMES.has(name)) {
+    throw safeError(
+      'Amber person.name must match /^[a-z_][a-z0-9_-]{0,31}$/ and must not be "root", "agent", or "owner"',
+    );
+  }
+  return { name, home: validateAmberHomeDir(home, 'Amber person.home') };
+}
+
+function resolveOptionalPerson(value: unknown): AmberPerson | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return validateAmberPerson(value);
+}
+
+function extractBoxPersonHome(data: AmberBoxData): string | undefined {
+  if (typeof data.home === 'string') {
+    try {
+      return validateAmberHomeDir(data.home, 'Amber sandbox home');
+    } catch {
+      return undefined;
+    }
+  }
+  const raw = data.person;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rawHome = (raw as Record<string, unknown>).home;
+  if (typeof rawHome !== 'string') return undefined;
+  try {
+    return validateAmberHomeDir(rawHome, 'Amber sandbox home');
+  } catch {
+    return undefined;
+  }
+}
+
+function isPausedBoxState(state: string | undefined): boolean {
+  return state === 'suspended' || state === 'paused';
+}
+
+function isTerminalUnpausableBoxState(state: string | undefined): boolean {
+  return state === 'deleting' || state === 'deleted' || state === 'failed' || state === 'error' || state === 'lost';
 }
 
 function resolveAmberConfigWithDoor(
@@ -494,6 +647,7 @@ function resolveAmberConfigWithDoor(
   if (!Number.isInteger(prewarmSessions) || prewarmSessions < 0 || prewarmSessions > MAX_PREWARM_SESSIONS) {
     throw safeError(`Amber prewarmSessions must be an integer from 0 through ${MAX_PREWARM_SESSIONS}`);
   }
+  const person = resolveOptionalPerson(config.person);
 
   return {
     apiKey,
@@ -503,6 +657,7 @@ function resolveAmberConfigWithDoor(
     network: config.network ?? 'default',
     size: config.size,
     prewarmSessions,
+    person,
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
   };
 }
@@ -814,6 +969,7 @@ export function connectPinnedDoor(
   placement: PlacementAnswer,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal?: AbortSignal,
+  unrefSocket = false,
 ): Promise<tls.TLSSocket> {
   if (signal?.aborted) {
     return Promise.reject(safeError('Amber Door connection aborted, so no request was sent'));
@@ -829,6 +985,7 @@ export function connectPinnedDoor(
       ALPNProtocols: ['http/1.1'],
       rejectUnauthorized: false,
     });
+    if (unrefSocket) socket.unref?.();
     // Disable Nagle so small HTTP requests and frames flush immediately without delayed-ACK stalls.
     socket.setNoDelay(true);
     const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
@@ -896,6 +1053,7 @@ function buildRawRequest(options: {
   body?: Buffer;
   authorization?: string;
   idempotencyKey?: string;
+  sessionPass?: string;
   upgrade?: boolean;
 }): Buffer {
   const body = options.body ?? Buffer.alloc(0);
@@ -905,7 +1063,8 @@ function buildRawRequest(options: {
     !validHeaderValue(options.target) ||
     !validHeaderValue(options.host) ||
     (options.authorization !== undefined && !validHeaderValue(options.authorization)) ||
-    (options.idempotencyKey !== undefined && !validHeaderValue(options.idempotencyKey))
+    (options.idempotencyKey !== undefined && !validHeaderValue(options.idempotencyKey)) ||
+    (options.sessionPass !== undefined && !validHeaderValue(options.sessionPass))
   ) {
     throw safeError('Amber request contains an invalid HTTP value');
   }
@@ -922,6 +1081,7 @@ function buildRawRequest(options: {
   } else {
     lines.push('Connection: keep-alive');
     if (options.idempotencyKey) lines.push(`Idempotency-Key: ${options.idempotencyKey}`);
+    if (options.sessionPass) lines.push(`X-Amber-Session-Pass: ${options.sessionPass}`);
   }
   if (options.authorization) lines.push(`Authorization: ${options.authorization}`);
   return Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'ascii'), body]);
@@ -946,7 +1106,7 @@ function decodeChunked(data: Buffer): { body: Buffer; consumed: number } | undef
   let offset = 0;
   const pieces: Buffer[] = [];
   let total = 0;
-  while (true) {
+  for (;;) {
     const end = data.indexOf('\r\n', offset, 'ascii');
     if (end < 0) return undefined;
     const sizeText = data.toString('ascii', offset, end).split(';', 1)[0].trim();
@@ -1457,10 +1617,12 @@ export class AmberClient {
   readonly #config: ResolvedConfig;
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
+  readonly #boxHomes = new Map<string, string>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
   readonly #readySessions = new Map<string, ParkedSession[]>();
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
   readonly #prewarmControllers = new Map<string, Set<AbortController>>();
+  readonly #deleteControllers = new Set<AbortController>();
   readonly #boxEpochs = new Map<string, number>();
   readonly #activeBoxOps = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
@@ -1472,15 +1634,21 @@ export class AmberClient {
     this.#dependencies = dependencies;
   }
 
+  [REMEMBER_BOX_HOME](id: string, homeDir: string): void {
+    this.rememberBoxHome(id, homeDir);
+  }
+
   [CLIENT_TEST_STATE](id?: string): {
     boxEpochs: number;
     sessionSeeds: number;
+    boxHomes: number;
     activeBoxOps: number;
     epoch: number | undefined;
   } {
     return {
       boxEpochs: this.#boxEpochs.size,
       sessionSeeds: this.#sessions.size,
+      boxHomes: this.#boxHomes.size,
       activeBoxOps: this.#activeBoxOps.size,
       epoch: id === undefined ? undefined : this.#boxEpochs.get(id),
     };
@@ -1489,10 +1657,13 @@ export class AmberClient {
   /** Closes all idle Door sockets and prewarmed sessions owned by this client. */
   close(): void {
     this.#closed = true;
+    for (const controller of this.#deleteControllers) controller.abort();
+    this.#deleteControllers.clear();
     for (const controllers of this.#prewarmControllers.values()) {
       for (const controller of controllers) controller.abort();
     }
     this.#prewarmControllers.clear();
+    this.#boxHomes.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
     }
@@ -1602,13 +1773,30 @@ export class AmberClient {
     };
   }
 
-  private cacheCreateSession(value: Record<string, unknown>, id: string): PlacementAnswer {
+  private cacheCreateSession(value: Record<string, unknown>, id: string): {
+    placement: PlacementAnswer;
+    seed?: SessionSeed;
+  } {
     const token = value.placement_token;
     if (typeof token !== 'string') throw safeError('Amber site returned no signed placement');
     const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
     const pass = value.session_pass;
-    if (typeof pass === 'string' && pass) this.rememberSession(id, { placement, pass, used: false });
-    return placement;
+    let seed: SessionSeed | undefined;
+    if (typeof pass === 'string' && pass) {
+      seed = { placement, pass, used: false };
+      this.rememberSession(id, seed);
+    }
+    return { placement, seed };
+  }
+
+  private rememberBoxHome(id: string, homeDir: string): void {
+    this.#boxHomes.delete(id);
+    this.#boxHomes.set(id, homeDir);
+    while (this.#boxHomes.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#boxHomes.keys().next().value;
+      if (oldest === undefined) break;
+      this.#boxHomes.delete(oldest);
+    }
   }
 
   private rememberSession(id: string, seed: SessionSeed): void {
@@ -1625,11 +1813,19 @@ export class AmberClient {
     }
   }
 
-  private async door(placement: PlacementAnswer, timeoutMs = this.#config.timeoutMs, signal?: AbortSignal): Promise<tls.TLSSocket> {
+  private async door(
+    placement: PlacementAnswer,
+    timeoutMs = this.#config.timeoutMs,
+    signal?: AbortSignal,
+    unrefSocket = false,
+  ): Promise<tls.TLSSocket> {
     if (signal?.aborted) throw safeError('Amber Door connection aborted, so no request was sent');
     try {
-      if (this.#dependencies.connectDoor) return await this.#dependencies.connectDoor(placement, timeoutMs);
-      return await connectPinnedDoor(placement, timeoutMs, signal);
+      const socket = this.#dependencies.connectDoor
+        ? await this.#dependencies.connectDoor(placement, timeoutMs)
+        : await connectPinnedDoor(placement, timeoutMs, signal, unrefSocket);
+      if (unrefSocket) socket.unref?.();
+      return socket;
     } catch (error) {
       if ((error as Error).name === 'AmberError') throw error;
       throw safeError('Amber Door could not be reached, so no request was sent');
@@ -1725,10 +1921,14 @@ export class AmberClient {
     allowPooled: boolean,
     deadlineMs: number,
     signal?: AbortSignal,
+    unrefSocket = false,
   ): Promise<{ socket: tls.TLSSocket; pooled: boolean; release: () => void }> {
     if (signal?.aborted) throw safeError('Amber Door connection aborted, so no request was sent');
     const pooled = allowPooled ? this.takeIdleDoor(placement) : undefined;
-    if (pooled) return { socket: pooled, pooled: true, release: () => undefined };
+    if (pooled) {
+      if (unrefSocket) pooled.unref?.();
+      return { socket: pooled, pooled: true, release: () => undefined };
+    }
     const slotRemMs = deadlineMs - Date.now();
     if (slotRemMs <= 0) throw safeError('Amber Door request timed out');
     const release = await doorSlots(placement).acquire(slotRemMs, signal);
@@ -1739,6 +1939,7 @@ export class AmberClient {
     const freed = allowPooled ? this.takeIdleDoor(placement) : undefined;
     if (freed) {
       release();
+      if (unrefSocket) freed.unref?.();
       return { socket: freed, pooled: true, release: () => undefined };
     }
     const dialRemMs = deadlineMs - Date.now();
@@ -1747,7 +1948,7 @@ export class AmberClient {
       throw safeError('Amber Door request timed out');
     }
     try {
-      return { socket: await this.door(placement, dialRemMs, signal), pooled: false, release };
+      return { socket: await this.door(placement, dialRemMs, signal, unrefSocket), pooled: false, release };
     } catch (error) {
       release();
       throw error;
@@ -1765,11 +1966,12 @@ export class AmberClient {
     allowPooled = true,
     timeoutMs = this.#config.timeoutMs,
     signal?: AbortSignal,
+    unrefSocket = false,
   ): Promise<{ reply: HttpReply; socket: tls.TLSSocket; retriedFromPool: boolean }> {
     const deadlineMs = Date.now() + timeoutMs;
     for (let attempt = 0; ; attempt += 1) {
       if (deadlineMs - Date.now() <= 0) throw safeError('Amber Door request timed out');
-      const door = await this.openDoor(placement, allowPooled, deadlineMs, signal);
+      const door = await this.openDoor(placement, allowPooled, deadlineMs, signal, unrefSocket);
       try {
         const exchangeRemMs = deadlineMs - Date.now();
         if (exchangeRemMs <= 0) throw safeError('Amber Door request timed out');
@@ -1793,25 +1995,61 @@ export class AmberClient {
     body?: Record<string, unknown>,
     idempotencyKey?: string,
     keepIdle = true,
-  ): Promise<HttpReply> {
+    options: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      unrefSocket?: boolean;
+      bindSession?: { id: string; epoch: number; seed?: SessionSeed };
+    } = {},
+  ): Promise<{ reply: HttpReply; sessionParked: boolean }> {
     const raw = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    const seed = keepIdle ? options.bindSession?.seed : undefined;
     // Create, fork and delete passes are single-use, so they go on a fresh socket and are never replayed.
-    const { reply, socket } = await this.doorRequest(placement, buildRawRequest({
-      method,
-      target,
-      host: placement.sname,
-      body: raw,
-      authorization: `AmberPass ${pass}`,
-      idempotencyKey,
-    }), false);
+    const { reply, socket } = await this.doorRequest(
+      placement,
+      buildRawRequest({
+        method,
+        target,
+        host: placement.sname,
+        body: raw,
+        authorization: `AmberPass ${pass}`,
+        idempotencyKey,
+        sessionPass: seed && !seed.used ? seed.pass : undefined,
+      }),
+      false,
+      options.timeoutMs ?? this.#config.timeoutMs,
+      options.signal,
+      options.unrefSocket ?? false,
+    );
+    const boundValues = reply.headers['x-amber-session-bound'];
+    const sessionBound = Boolean(
+      seed
+      && reply.status >= 200
+      && reply.status < 300
+      && boundValues?.length === 1
+      && boundValues[0] === '1',
+    );
+    if (sessionBound && seed) seed.used = true;
     const closes = reply.headers.connection?.some((value) => value.toLowerCase().includes('close')) ?? false;
-    // The socket that made the box is proven against its Door, so the first command can use it with no handshake.
-    if (keepIdle && reply.status >= 200 && reply.status < 300 && !closes && !reply.earlyBytes.length) {
+    const reusable = keepIdle
+      && reply.status >= 200
+      && reply.status < 300
+      && !closes
+      && !reply.earlyBytes.length
+      && !socket.destroyed
+      && socket.writable
+      && socket.readableLength === 0;
+    // A sequence-91+ Door binds the create/fork socket directly to a session; older Doors leave it as an idle Door socket.
+    if (reusable) {
+      if (sessionBound && options.bindSession) {
+        this.parkReadySession(options.bindSession.id, options.bindSession.epoch, placement, socket, true);
+        return { reply, sessionParked: true };
+      }
       this.keepDoor(placement, socket);
     } else {
       socket.destroy();
     }
-    return reply;
+    return { reply, sessionParked: false };
   }
 
   private hasColdWakeHint(value: Record<string, unknown>): boolean {
@@ -1882,11 +2120,20 @@ export class AmberClient {
     this.pruneBoxEpochs();
   }
 
-  private parkReadySession(id: string, epoch: number, placement: PlacementAnswer, socket: tls.TLSSocket): void {
+  private parkReadySession(
+    id: string,
+    epoch: number,
+    placement: PlacementAnswer,
+    socket: tls.TLSSocket,
+    allowWhenPrewarmDisabled = false,
+  ): void {
+    const maxReady = allowWhenPrewarmDisabled
+      ? Math.max(1, this.#config.prewarmSessions)
+      : this.#config.prewarmSessions;
     if (
       this.#closed
       || this.epochOf(id) !== epoch
-      || this.#config.prewarmSessions <= 0
+      || maxReady <= 0
       || socket.destroyed
       || !socket.writable
       || socket.readableLength > 0
@@ -1932,7 +2179,7 @@ export class AmberClient {
     const hostParked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
     idleOnDoorHost.set(doorHost, hostParked);
     hostParked.add(idleEntry);
-    while (list.length > this.#config.prewarmSessions) {
+    while (list.length > maxReady) {
       const oldest = list.shift()!;
       oldest.idleEntry.detach();
       oldest.socket.destroy();
@@ -2194,9 +2441,19 @@ export class AmberClient {
     }
   }
 
-  private async sessionHttp(id: string, method: string, target: string): Promise<HttpReply> {
+  private async sessionHttp(
+    id: string,
+    method: string,
+    target: string,
+    body?: Record<string, unknown>,
+  ): Promise<HttpReply> {
+    const encoded = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     return this.withSession(id, async (socket, placement, fromCache) => {
-      const reply = await rawExchange(socket, buildRawRequest({ method, target, host: placement.sname }), this.#config.timeoutMs);
+      const reply = await rawExchange(
+        socket,
+        buildRawRequest({ method, target, host: placement.sname, body: encoded }),
+        this.#config.timeoutMs,
+      );
       if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
       return reply;
     });
@@ -2255,6 +2512,8 @@ export class AmberClient {
   ): Promise<AmberSandbox> {
     const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
+    const rawPerson = options.person !== undefined ? options.person : this.#config.person;
+    const person = resolveOptionalPerson(rawPerson);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const name = options.name ?? `csdk-${requestLabel.slice(0, 16)}`;
@@ -2271,7 +2530,8 @@ export class AmberClient {
     try {
       const siteBox = boxData(placed.sandbox);
       id = siteBox.id;
-      const placement = this.cacheCreateSession(placed, id);
+      const epoch = this.epochOf(id);
+      const { placement, seed } = this.cacheCreateSession(placed, id);
       const createPass = placed.create_pass;
       if (typeof createPass !== 'string' || !createPass) throw safeError('Amber site returned no create pass');
       const hostBody: Record<string, unknown> = {
@@ -2282,14 +2542,34 @@ export class AmberClient {
       const network = options.network ?? this.#config.network;
       if (network === 'public' || network === 'none') hostBody.network = network;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
-      const reply = await this.hostPassRequest(placement, createPass, 'POST', '/v1/boxes', hostBody, requestLabel);
+      if (person) hostBody.person = { name: person.name, home: person.home };
+      const { reply, sessionParked } = await this.hostPassRequest(
+        placement,
+        createPass,
+        'POST',
+        '/v1/boxes',
+        hostBody,
+        requestLabel,
+        true,
+        { bindSession: { id, epoch, seed } },
+      );
       const data = hostData(reply, id);
       data.size ??= size;
+      data.name ??= siteBox.name ?? name;
       data.expires_at ??= siteBox.expires_at;
-      this.schedulePrewarm(id, 1);
-      return new AmberSandbox(this, data, defaultEnvs);
+      // Every Amber Level 0 Door enforces strict `CreateBox` schema validation (`additionalProperties: false` /
+      // `#[serde(deny_unknown_fields)]`) and synchronously provisions `person.home` inside the microVM before
+      // returning `201 Created` (failing closed with 4xx/5xx otherwise), while `Box` replies intentionally omit
+      // `person` metadata. An explicit `data.home` / `data.person.home` overrides if ever returned.
+      const homeDir = person
+        ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? person.home)
+        : DEFAULT_AGENT_HOME;
+      this.rememberBoxHome(id, homeDir);
+      if (!sessionParked) this.schedulePrewarm(id, 1);
+      return new AmberSandbox(this, data, defaultEnvs, homeDir);
     } catch (error) {
       if (id) {
+        this.#boxHomes.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -2307,6 +2587,9 @@ export class AmberClient {
     boxId(parentId);
     if ((options as { network?: unknown }).network !== undefined) {
       throw safeError('Amber forks keep their parent\'s network mode, so fork() does not take a network option');
+    }
+    if ((options as { person?: unknown }).person !== undefined) {
+      throw safeError('Amber forks keep their parent\'s user and home directory, so fork() does not take a person option');
     }
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
@@ -2326,7 +2609,8 @@ export class AmberClient {
     try {
       const siteBox = boxData(placed.sandbox);
       id = siteBox.id;
-      const placement = this.cacheCreateSession(placed, id);
+      const epoch = this.epochOf(id);
+      const { placement, seed } = this.cacheCreateSession(placed, id);
       const forkPass = placed.fork_pass;
       if (typeof forkPass !== 'string' || !forkPass) throw safeError('Amber site returned no fork pass');
       const hostBody: Record<string, unknown> = {};
@@ -2334,7 +2618,7 @@ export class AmberClient {
       if (siteBox.labels) hostBody.labels = siteBox.labels;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
       const shouldPrewarm = options.prewarm ?? (options.ttlSeconds !== null);
-      const reply = await this.hostPassRequest(
+      const { reply, sessionParked } = await this.hostPassRequest(
         placement,
         forkPass,
         'POST',
@@ -2342,13 +2626,20 @@ export class AmberClient {
         hostBody,
         requestLabel,
         shouldPrewarm,
+        shouldPrewarm ? { bindSession: { id, epoch, seed } } : {},
       );
       const data = hostData(reply, id);
+      if (siteBox.name !== undefined || options.name !== undefined) {
+        data.name ??= siteBox.name ?? options.name;
+      }
       data.expires_at ??= siteBox.expires_at;
-      if (shouldPrewarm) this.schedulePrewarm(id, 1);
-      return new AmberSandbox(this, data, defaultEnvs);
+      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.#boxHomes.get(parentId);
+      if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
+      if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
+      return new AmberSandbox(this, data, defaultEnvs, inheritedHome ?? null);
     } catch (error) {
       if (id) {
+        this.#boxHomes.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -2363,7 +2654,11 @@ export class AmberClient {
     const items = Array.isArray(reply.sandboxes) ? reply.sandboxes : [];
     return items.flatMap((item) => {
       try {
-        return [new AmberSandbox(this, boxData(item))];
+        const data = boxData(item);
+        const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
+        const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
+        if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
+        return [new AmberSandbox(this, data, {}, knownHome ?? null)];
       } catch {
         return [];
       }
@@ -2372,7 +2667,11 @@ export class AmberClient {
 
   async get(id: string): Promise<AmberSandbox | null> {
     try {
-      return new AmberSandbox(this, await this.boxInfo(id));
+      const data = await this.boxInfo(id);
+      const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
+      const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
+      if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
+      return new AmberSandbox(this, data, {}, knownHome ?? null);
     } catch (error) {
       if ((error as { status?: number }).status === 404) return null;
       throw error;
@@ -2384,8 +2683,21 @@ export class AmberClient {
     return hostData(reply, id);
   }
 
+  async pause(id: string): Promise<AmberBoxData> {
+    boxId(id);
+    const reply = await this.sessionHttp(id, 'POST', `/v1/boxes/${encodeURIComponent(id)}/pause`, {});
+    return hostData(reply, id);
+  }
+
+  async resume(id: string): Promise<AmberBoxData> {
+    boxId(id);
+    const reply = await this.sessionHttp(id, 'POST', `/v1/boxes/${encodeURIComponent(id)}/resume`, {});
+    return hostData(reply, id);
+  }
+
   async destroy(id: string): Promise<void> {
     boxId(id);
+    this.#boxHomes.delete(id);
     this.evictSandbox(id);
     let deleted: Record<string, unknown>;
     try {
@@ -2394,20 +2706,53 @@ export class AmberClient {
       if ((error as { status?: number }).status === 404) return;
       throw error;
     } finally {
+      this.#boxHomes.delete(id);
       this.evictSandbox(id);
     }
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
-    if (typeof token !== 'string' || typeof pass !== 'string' || !pass) return;
-    let placement: PlacementAnswer | undefined;
+    if (typeof token !== 'string' || typeof pass !== 'string' || !pass || this.#closed) return;
+    let placement: PlacementAnswer;
     try {
       placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
-      await this.hostPassRequest(placement, pass, 'DELETE', `/v1/boxes/${encodeURIComponent(id)}`, undefined, undefined, false);
     } catch {
-      // Fleet-manager deletion is authoritative. Host cleanup is best effort.
-    } finally {
-      if (placement) this.dropIdleDoors(placement);
+      return;
     }
+    this.dropIdleDoors(placement);
+    const cleanupTimeoutMs = Math.min(this.#config.timeoutMs, 5_000);
+    const deadlineMs = Date.now() + cleanupTimeoutMs;
+    const controller = new AbortController();
+    this.#deleteControllers.add(controller);
+    // Fleet-manager deletion is authoritative; Door teardown runs asynchronously behind a 2-slot per-Door
+    // cap so foreground creates/execs are never starved of unproven Door slots, and never keeps Node alive.
+    void (async () => {
+      const releaseBgSlot = await doorBgDeleteSlots(placement).acquire(cleanupTimeoutMs, controller.signal);
+      try {
+        const remMs = deadlineMs - Date.now();
+        if (remMs <= 0) return;
+        await this.hostPassRequest(
+          placement,
+          pass,
+          'DELETE',
+          `/v1/boxes/${encodeURIComponent(id)}`,
+          undefined,
+          undefined,
+          false,
+          {
+            timeoutMs: remMs,
+            signal: controller.signal,
+            unrefSocket: true,
+          },
+        );
+      } finally {
+        releaseBgSlot();
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.#deleteControllers.delete(controller);
+        this.dropIdleDoors(placement);
+      });
   }
 
   async extendLease(id: string, ttlSeconds: number | null): Promise<void> {
@@ -2469,12 +2814,20 @@ export class AmberClient {
     };
   }
 
-  async copyIn(id: string, remotePath: string, data: Buffer): Promise<void> {
+  async copyIn(
+    id: string,
+    remotePath: string,
+    data: Buffer,
+    options?: AmberCopyInOptions,
+  ): Promise<void> {
     const digest = createHash('sha256').update(data).digest('hex');
+    const body: Record<string, unknown> = options?.createParents === true
+      ? { path: remotePath, create_parents: true }
+      : { path: remotePath };
     const stream = await this.sessionFrames(
       id,
       `/v1/boxes/${encodeURIComponent(id)}/copy-in`,
-      { path: remotePath },
+      body,
       data,
       { timeoutMs: null, stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS },
     );
@@ -2577,24 +2930,134 @@ export class AmberSandbox {
   #client: AmberClient;
   #data: AmberBoxData;
   #defaultEnvs: Record<string, string>;
+  #homeDir: string;
+  #homeDirKnown: boolean;
+  #homeDirProbe?: Promise<string>;
 
   constructor(
     client: AmberClient,
     data: AmberBoxData,
     defaultEnvs: Record<string, string> = {},
+    homeDir?: string | null,
   ) {
     this.#client = client;
     this.#data = data;
     this.#defaultEnvs = { ...defaultEnvs };
     this.id = data.id;
+    const dataHome = extractBoxPersonHome(data);
+    if (typeof homeDir === 'string') {
+      this.#homeDir = validateAmberHomeDir(homeDir, 'Amber sandbox home');
+      this.#homeDirKnown = true;
+    } else if (dataHome !== undefined) {
+      this.#homeDir = dataHome;
+      this.#homeDirKnown = true;
+    } else if (homeDir === null) {
+      this.#homeDir = DEFAULT_AGENT_HOME;
+      this.#homeDirKnown = false;
+    } else {
+      this.#homeDir = DEFAULT_AGENT_HOME;
+      this.#homeDirKnown = true;
+    }
+  }
+
+  get name(): string | undefined {
+    return this.#data.name;
+  }
+
+  get homeDir(): string {
+    return this.#homeDir;
+  }
+
+  get homeDirKnown(): boolean {
+    return this.#homeDirKnown;
   }
 
   get data(): AmberBoxData {
     return { ...this.#data, labels: this.#data.labels ? { ...this.#data.labels } : undefined };
   }
 
+  resolveHomeDir(): Promise<string> {
+    if (this.#homeDirKnown) return Promise.resolve(this.#homeDir);
+    this.#homeDirProbe ??= (async () => {
+      try {
+        const result = await this.exec('pwd');
+        if (result.exitCode !== 0) {
+          throw safeError('Amber could not resolve sandbox home directory');
+        }
+        const raw = result.stdout.replace(/\n$/, '');
+        let validated: string;
+        try {
+          validated = validateAmberHomeDir(raw, 'Amber sandbox home');
+        } catch {
+          throw safeError('Amber could not resolve sandbox home directory');
+        }
+        this.#homeDir = validated;
+        this.#homeDirKnown = true;
+        if (this.#client && typeof this.#client === 'object' && REMEMBER_BOX_HOME in this.#client) {
+          this.#client[REMEMBER_BOX_HOME](this.id, this.#homeDir);
+        }
+        return this.#homeDir;
+      } finally {
+        this.#homeDirProbe = undefined;
+      }
+    })();
+    return this.#homeDirProbe;
+  }
+
   async refresh(): Promise<AmberBoxData> {
-    this.#data = await this.#client.boxInfo(this.id);
+    const fresh = await this.#client.boxInfo(this.id);
+    const preservedSize = fresh.size === undefined ? this.#data.size : fresh.size;
+    const preservedName = fresh.name === undefined ? this.#data.name : fresh.name;
+    this.#data = 'created_at' in fresh
+      ? {
+        ...fresh,
+        ...(preservedSize !== undefined ? { size: preservedSize } : {}),
+        ...(preservedName !== undefined ? { name: preservedName } : {}),
+      }
+      : {
+        ...this.#data,
+        ...fresh,
+        ...(preservedSize !== undefined ? { size: preservedSize } : {}),
+        ...(preservedName !== undefined ? { name: preservedName } : {}),
+      };
+    return this.data;
+  }
+
+  async pause(): Promise<AmberBoxData> {
+    this.#data = { ...this.#data, ...(await this.#client.pause(this.id)) };
+    return this.data;
+  }
+
+  async waitUntilPaused(options?: AmberWaitUntilPausedOptions): Promise<AmberBoxData> {
+    if (options?.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)) {
+      throw safeError('Amber waitUntilPaused timeoutMs must be a non-negative number');
+    }
+    if (options?.pollIntervalMs !== undefined && (!Number.isFinite(options.pollIntervalMs) || options.pollIntervalMs <= 0)) {
+      throw safeError('Amber waitUntilPaused pollIntervalMs must be a positive number');
+    }
+    if (isPausedBoxState(this.#data.state)) return this.data;
+    if (isTerminalUnpausableBoxState(this.#data.state)) {
+      throw safeError(`Amber sandbox cannot pause from terminal state "${this.#data.state}"`);
+    }
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_WAIT_PAUSED_TIMEOUT_MS;
+    const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_WAIT_PAUSED_POLL_MS;
+    const deadlineMs = Date.now() + timeoutMs;
+    for (;;) {
+      const refreshed = await this.refresh();
+      if (isPausedBoxState(refreshed.state)) return refreshed;
+      if (isTerminalUnpausableBoxState(refreshed.state)) {
+        throw safeError(`Amber sandbox cannot pause from terminal state "${refreshed.state}"`);
+      }
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw safeError('Amber timed out waiting for sandbox to pause');
+      }
+      await sleep(Math.min(pollIntervalMs, remainingMs));
+    }
+  }
+
+  async resume(): Promise<AmberBoxData> {
+    this.#data = { ...this.#data, ...(await this.#client.resume(this.id)) };
     return this.data;
   }
 
@@ -2605,8 +3068,8 @@ export class AmberSandbox {
     return this.#client.exec(this.id, command, { ...options, env });
   }
 
-  copyIn(path: string, data: Buffer): Promise<void> {
-    return this.#client.copyIn(this.id, path, data);
+  copyIn(path: string, data: Buffer, options?: AmberCopyInOptions): Promise<void> {
+    return this.#client.copyIn(this.id, path, data, options);
   }
 
   copyOut(path: string): Promise<Buffer> {
@@ -2614,6 +3077,9 @@ export class AmberSandbox {
   }
 
   fork(options?: AmberForkOptions): Promise<AmberSandbox> {
+    if (this.#homeDirKnown && this.#client && typeof this.#client === 'object' && REMEMBER_BOX_HOME in this.#client) {
+      this.#client[REMEMBER_BOX_HOME](this.id, this.#homeDir);
+    }
     return this.#client.fork(this.id, options, this.#defaultEnvs);
   }
 
@@ -2634,6 +3100,7 @@ export const amberTestHooks = {
   resolveAmberConfigWithDoor,
   safeError,
   sanitizeErrorText,
+  validateAmberPerson,
   clientState: (client: AmberClient, id?: string) => client[CLIENT_TEST_STATE](id),
   verifyDoorCertificate,
   verifyDoorTrust,
