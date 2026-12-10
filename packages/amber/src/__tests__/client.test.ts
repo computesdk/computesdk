@@ -2950,12 +2950,14 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     await vi.waitFor(() => expect(door.open).toBe(0));
   });
 
-  it('forwards template in siteBody and hostBody only when explicitly provided and rejects invalid template slugs', async () => {
+  it('sends template to the site only when given, gives the host box-<size> by default, and rejects invalid template slugs', async () => {
     const firstId = trackedBoxId(301);
     const secondId = trackedBoxId(302);
-    const door = await fakeDoor({ createBoxIds: [firstId, secondId] });
+    const thirdId = trackedBoxId(303);
+    const door = await fakeDoor({ createBoxIds: [firstId, secondId, thirdId] });
     const firstSigned = signedPlacement(door.port, firstId);
     const secondSigned = signedPlacement(door.port, secondId);
+    const thirdSigned = signedPlacement(door.port, thirdId);
     const siteBodies: Array<Record<string, unknown>> = [];
     let idx = 0;
     const client = new AmberClient({
@@ -2966,7 +2968,11 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       siteRequest: async (method, target, body) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
           siteBodies.push({ ...body });
-          const current = idx++ === 0 ? { id: firstId, token: firstSigned.token } : { id: secondId, token: secondSigned.token };
+          const current = [
+            { id: firstId, token: firstSigned.token },
+            { id: secondId, token: secondSigned.token },
+            { id: thirdId, token: thirdSigned.token },
+          ][idx++];
           return {
             placement_token: current.token,
             create_pass: `create-${current.id}`,
@@ -2980,15 +2986,18 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     try {
       await client.create({ name: 'default-box' });
       await client.create({ name: 'oci-box', template: 'ubuntu-24-04' });
+      await client.create({ name: 'small-box', size: 's' });
 
-      expect(siteBodies).toHaveLength(2);
+      expect(siteBodies).toHaveLength(3);
       expect('template' in siteBodies[0]).toBe(false);
       expect(siteBodies[1].template).toBe('ubuntu-24-04');
+      expect('template' in siteBodies[2]).toBe(false);
 
       const hostCreates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
-      expect(hostCreates).toHaveLength(2);
-      expect('template' in hostCreates[0].body).toBe(false);
+      expect(hostCreates).toHaveLength(3);
+      expect(hostCreates[0].body.template).toBe('box-mu');
       expect(hostCreates[1].body.template).toBe('ubuntu-24-04');
+      expect(hostCreates[2].body.template).toBe('box-s');
 
       for (const bad of [
         '',
@@ -3007,8 +3016,8 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       await expect(client.fork(firstId, { template: 'ubuntu-24-04' } as never))
         .rejects.toThrow("Amber forks keep their parent's disk image");
       // Invalid calls fail closed before sending any site or Door request.
-      expect(siteBodies).toHaveLength(2);
-      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(2);
+      expect(siteBodies).toHaveLength(3);
+      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(3);
     } finally {
       client.close();
     }

@@ -2542,11 +2542,13 @@ export class AmberClient {
       const { placement, seed } = this.cacheCreateSession(placed, id);
       const createPass = placed.create_pass;
       if (typeof createPass !== 'string' || !createPass) throw safeError('Amber site returned no create pass');
+      // The host keeps its box-<size> default: a Level 0 host takes the template from the signed pass, and an older
+      // host reads it from the body, as it did before templates could be named.
       const hostBody: Record<string, unknown> = {
         name,
         labels,
+        template: template ?? `box-${size}`,
       };
-      if (template !== undefined) hostBody.template = template;
       const network = options.network ?? this.#config.network;
       if (network === 'public' || network === 'none') hostBody.network = network;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
