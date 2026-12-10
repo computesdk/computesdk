@@ -333,7 +333,7 @@ async function execDetached(
         await killProcessBestEffort(sandbox.config, processPath);
         throw error;
       }
-      if (!(error instanceof MosaicApiError && (error.status === 404 || error.status === 409))) {
+      if (!(error instanceof MosaicApiError && (error.status === 400 || error.status === 404 || error.status === 409))) {
         throw error;
       }
     }
