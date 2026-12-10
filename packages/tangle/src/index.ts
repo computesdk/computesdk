@@ -3,9 +3,46 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus } from '@tangle-network/sandbox';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+
+// A large JSON file write cannot cross the gateway's 1 MiB request limit.
+// Multipart uploads also handle smaller strings whose JSON escaping exceeds it.
+const MULTIPART_THRESHOLD = 1024 * 1024;
+
+async function writeText(sandbox: SandboxInstance, path: string, content: string): Promise<void> {
+  if (Buffer.byteLength(content) < MULTIPART_THRESHOLD) {
+    try {
+      await sandbox.write(path, content);
+      return;
+    } catch (error) {
+      if (!(error instanceof SandboxError && error.status === 413)) throw error;
+    }
+  }
+  await sandbox.fs.uploadData(path, Buffer.from(content, 'utf8'));
+}
+
+async function readText(sandbox: SandboxInstance, path: string): Promise<string> {
+  try {
+    return await sandbox.read(path);
+  } catch (error) {
+    if (!(error instanceof SandboxError && error.status === 413 && error.code === 'FILE_TOO_LARGE')) throw error;
+  }
+  // The SDK's binary download checks the transfer and scopes the path exactly as
+  // it does for other filesystem calls. Preserve the text API's strict UTF-8 and BOM.
+  const dir = await mkdtemp(join(tmpdir(), 'computesdk-tangle-read-'));
+  const file = join(dir, 'content');
+  try {
+    await sandbox.fs.download(path, file);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file));
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+}
 
 const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
 /** The most the runtime allows per command; the SDK accepts whole ms from 100 to 600000 and defaults to 30 s. */
@@ -218,8 +255,8 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
       getInstance: (sandbox) => sandbox,
 
       filesystem: {
-        readFile: (sandbox, path) => sandbox.read(path),
-        writeFile: async (sandbox, path, content) => { await sandbox.write(path, content); },
+        readFile: readText,
+        writeFile: writeText,
         mkdir: (sandbox, path) => sandbox.fs.mkdir(path, { recursive: true }),
         readdir: async (sandbox, path): Promise<FileEntry[]> => (await sandbox.fs.list(path)).map((entry) => ({
           name: entry.name,
