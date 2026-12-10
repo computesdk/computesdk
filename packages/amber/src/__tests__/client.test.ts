@@ -40,9 +40,14 @@ const certificate = new X509Certificate(CERT);
 const CERT_PIN = createHash('sha256')
   .update(certificate.publicKey.export({ format: 'der', type: 'spki' }))
   .digest();
+const placementKeyPair = generateKeyPairSync('ed25519');
+const placementPublicDer = placementKeyPair.publicKey.export({ format: 'der', type: 'spki' });
+const placementPublicRaw = placementPublicDer.subarray(placementPublicDer.length - 32);
+const placementKid = `pk_${createHash('sha256').update(placementPublicRaw).digest().subarray(0, 8).toString('hex')}`;
 const openServers: tls.Server[] = [];
 
 afterEach(async () => {
+  amberProviderTestHooks.clearInstanceOwners();
   await Promise.all(openServers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
@@ -73,23 +78,19 @@ function placement(port: number, pin = CERT_PIN, nextPin?: Buffer): PlacementAns
   };
 }
 
-function signedPlacement(port: number): { token: string; keys: string } {
-  const pair = generateKeyPairSync('ed25519');
-  const publicDer = pair.publicKey.export({ format: 'der', type: 'spki' });
-  const publicRaw = publicDer.subarray(publicDer.length - 32);
-  const kid = `pk_${createHash('sha256').update(publicRaw).digest().subarray(0, 8).toString('hex')}`;
+function signedPlacement(port: number, id = BOX_ID): { token: string; keys: string } {
   const encode = amberTestHooks.cborEncode;
-  const protectedBytes = encode(new Map<never, never>([[1, -8], [4, Buffer.from(kid)]] as never));
+  const protectedBytes = encode(new Map<never, never>([[1, -8], [4, Buffer.from(placementKid)]] as never));
   const now = Math.floor(Date.now() / 1000);
   const claims = encode(new Map<never, never>([
     ['v', 1],
     ['typ', 'placement'],
     ['alg', 'Ed25519'],
     ['iss', 'https://sandbox.agent.cloud'],
-    ['kid', kid],
+    ['kid', placementKid],
     ['iat', now - 1],
     ['exp', now + 300],
-    ['sid', BOX_ID],
+    ['sid', id],
     ['sname', 'door.test'],
     ['gen', 1],
     ['mid', 'machine_test'],
@@ -97,12 +98,23 @@ function signedPlacement(port: number): { token: string; keys: string } {
     ['pin', CERT_PIN],
   ] as never));
   const toSign = encode(['Signature1', protectedBytes, Buffer.from('amber-pass-v1:placement'), claims] as never);
-  const signature = sign(null, toSign, pair.privateKey);
+  const signature = sign(null, toSign, placementKeyPair.privateKey);
   const token = encode({
     tag: 18,
     value: [protectedBytes, new Map(), claims, signature],
   } as never).toString('base64url');
-  return { token, keys: `${kid}:${publicRaw.toString('hex')}` };
+  return { token, keys: `${placementKid}:${placementPublicRaw.toString('hex')}` };
+}
+
+function trackedBoxId(index: number): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  let value = index;
+  let suffix = '';
+  for (let digit = 0; digit < 16; digit += 1) {
+    suffix = `${alphabet[value % alphabet.length]}${suffix}`;
+    value = Math.floor(value / alphabet.length);
+  }
+  return `box_${suffix}`;
 }
 
 function frame(kind: number, payload = Buffer.alloc(0)): Buffer {
@@ -596,6 +608,49 @@ describe('Amber provider mapping', () => {
 
     await expect(creating).rejects.toBe(reason);
     expect(destroy).toHaveBeenCalledOnce();
+  });
+
+  it('destroys an existing wrapper with its original client after environment credentials rotate', async () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const previousSite = process.env.AMBER_SITE_URL;
+    const createClients: AmberClient[] = [];
+    const destroyClients: AmberClient[] = [];
+    let createCount = 0;
+    let destroyCount = 0;
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      const id = createCount === 0 ? BOX_ID : CHILD_ID;
+      createCount += 1;
+      return new AmberSandbox(this, { id });
+    });
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockImplementation(async function (this: AmberClient) {
+      destroyClients.push(this);
+      destroyCount += 1;
+      if (destroyCount === 1) throw new Error('transient destroy failure');
+    });
+    try {
+      process.env.AMBER_API_KEY = 'owner-key-a';
+      process.env.AMBER_SITE_URL = 'https://owner-a.example';
+      const original = await amber({}).sandbox.create();
+
+      process.env.AMBER_API_KEY = 'owner-key-b';
+      process.env.AMBER_SITE_URL = 'https://owner-b.example';
+      await amber({}).sandbox.create();
+
+      expect(createClients).toHaveLength(2);
+      expect(createClients[1]).not.toBe(createClients[0]);
+      await expect(original.destroy()).rejects.toThrow('transient destroy failure');
+      await original.destroy();
+      expect(destroyClients).toEqual([createClients[0], createClients[0]]);
+      expect(destroyClients[0]).not.toBe(createClients[1]);
+    } finally {
+      create.mockRestore();
+      destroy.mockRestore();
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+      if (previousSite === undefined) delete process.env.AMBER_SITE_URL;
+      else process.env.AMBER_SITE_URL = previousSite;
+    }
   });
 });
 
@@ -1299,6 +1354,92 @@ describe('Amber session prewarming', () => {
     expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 0 }, () => ({})).prewarmSessions).toBe(0);
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: -1 }, () => ({}))).toThrow(/prewarmSessions/);
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 9 }, () => ({}))).toThrow(/prewarmSessions/);
+  });
+
+  it('bounds retained session seeds and epochs across more than 2048 sandbox lifecycles', async () => {
+    const ids = Array.from({ length: 2_050 }, (_, index) => trackedBoxId(index + 1));
+    const door = await fakeDoor({ createBoxIds: ids });
+    const keys = signedPlacement(door.port).keys;
+    let createIndex = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 0 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          const id = ids[createIndex];
+          createIndex += 1;
+          return {
+            placement_token: signedPlacement(door.port, id).token,
+            create_pass: `create-${createIndex}`,
+            session_pass: `session-${createIndex}`,
+            sandbox: { id, state: 'running' },
+          };
+        }
+        if (method === 'DELETE') return {};
+        throw new Error(`unexpected site request: ${method} ${target}`);
+      },
+    });
+    try {
+      for (const _id of ids) await client.create();
+      expect(amberTestHooks.clientState(client).sessionSeeds).toBe(2_048);
+
+      for (const id of ids) await client.destroy(id);
+      const state = amberTestHooks.clientState(client);
+      expect(state.sessionSeeds).toBe(0);
+      expect(state.boxEpochs).toBeLessThanOrEqual(2_048);
+    } finally {
+      client.close();
+    }
+  }, 60_000);
+
+  it('protects an in-flight prewarm epoch while pruning and advances it after reuse', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    let resolveSeed!: (value: Record<string, unknown>) => void;
+    let seedRequests = 0;
+    const pendingSeed = new Promise<Record<string, unknown>>((resolve) => {
+      resolveSeed = resolve;
+    });
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        if (method === 'GET' && target === `/api/v1/sandboxes/${BOX_ID}`) {
+          seedRequests += 1;
+          return pendingSeed;
+        }
+        if (method === 'DELETE') return {};
+        throw new Error(`unexpected site request: ${method} ${target}`);
+      },
+    });
+    try {
+      await client.create();
+      await vi.waitFor(() => {
+        expect(seedRequests).toBe(1);
+        expect(amberTestHooks.clientState(client).activeBoxOps).toBe(1);
+      });
+
+      await client.destroy(BOX_ID);
+      const invalidatedEpoch = amberTestHooks.clientState(client, BOX_ID).epoch;
+      expect(invalidatedEpoch).toBeTypeOf('number');
+      for (let index = 1; index <= 2_050; index += 1) await client.destroy(trackedBoxId(index));
+
+      const underPressure = amberTestHooks.clientState(client, BOX_ID);
+      expect(underPressure.activeBoxOps).toBe(1);
+      expect(underPressure.epoch).toBe(invalidatedEpoch);
+      expect(underPressure.boxEpochs).toBeLessThanOrEqual(2_048);
+
+      resolveSeed({});
+      await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(0));
+      await client.destroy(BOX_ID);
+      expect(amberTestHooks.clientState(client, BOX_ID).epoch).toBeGreaterThan(invalidatedEpoch!);
+    } finally {
+      resolveSeed({});
+      client.close();
+    }
   });
 
   it('keeps first-exec TTI free of site GETs, then replenishes to 3 after the stream finishes', async () => {
