@@ -113,7 +113,7 @@ export function imageForCreate(
   // Shared precedence, with `templateId` deliberately not consulted here:
   // k8s boots pods from an image reference, and its template concept is the
   // configured image / runtime default.
-  return sharedImageForCreate({ image: options?.image }, imageForRuntime(runtime, configured)) as string;
+  return sharedImageForCreate({ image: options?.image }, imageForRuntime(runtime, configured)) ?? imageForRuntime(runtime);
 }
 
 function serviceNameForPod(podName: string): string {
