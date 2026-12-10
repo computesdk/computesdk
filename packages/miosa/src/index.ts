@@ -3202,12 +3202,7 @@ const createMiosaProvider = defineProvider<
         } catch (error) {
           if (error instanceof MiosaApiError && error.status === 404) {
             if (known !== "account" && auth.runner !== undefined) {
-              try {
-                return await getFromRegionalEndpoint();
-              } catch (runnerError) {
-                if (refusedBeforeProvisioning(runnerError)) return null;
-                throw runnerError;
-              }
+              return await getFromRegionalEndpoint();
             }
             return null;
           }

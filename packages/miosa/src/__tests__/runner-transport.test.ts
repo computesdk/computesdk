@@ -1820,6 +1820,24 @@ describe("regional sandbox endpoint", () => {
         "421 misdirected",
       );
     });
+
+    it("should rethrow transient runner errors from getById instead of reporting null", async () => {
+      const id = "31000000-0000-0000-0000-00000000000f";
+      fetchMock.mockResolvedValue(
+        jsonResponse({ error: { code: "NOT_FOUND" } }, 404),
+      );
+      runnerSpies.get.mockReset().mockRejectedValue(
+        Object.assign(new Error("runner request failed with 429 rate_limited"), {
+          status: 429,
+          code: "rate_limited",
+        }),
+      );
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(provider.sandbox.getById(id)).rejects.toThrow(
+        "429 rate_limited",
+      );
+    });
   });
 
   describe("snapshots on regional sandboxes", () => {
