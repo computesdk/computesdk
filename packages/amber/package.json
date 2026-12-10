@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/amber",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Amber provider for ComputeSDK, secure Level 0 microVM sandboxes with verified direct Door transport",
   "author": "Amber",
   "license": "MIT",
