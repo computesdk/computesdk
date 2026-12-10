@@ -306,36 +306,35 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'));
   });
 
-  it('stays 100% backward-compatible on relative paths when an older host ignores requested person and runs in /home/agent', async () => {
-    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
-      this: AmberClient,
-      options: AmberCreateOptions = {},
-    ) {
-      // Simulate a sequence-90 host that ignored `options.person` and omitted `person`/`home` in its Box reply.
-      return new AmberSandbox(this, { id: BOX_A, name: options.name }, undefined, options.person ? null : '/home/agent');
+  it('probes pwd lazily once for unconfirmed external sandboxes fetched via getById while skipping probes on absolute paths', async () => {
+    vi.spyOn(AmberClient.prototype, 'get').mockImplementation(async function (this: AmberClient, id: string) {
+      return new AmberSandbox(this, { id, state: 'running' }, undefined, null);
     });
     const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockImplementation(async (cmd) => ({
-      stdout: cmd === 'pwd' ? '/home/agent\n' : '',
+      stdout: cmd === 'pwd' ? '/Users/rc\n' : '',
       stderr: '',
       exitCode: 0,
       durationMs: 1,
     }));
     const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
 
-    const provider = amber({ apiKey: 'test-seq90-compat' });
-    const sb = await provider.sandbox.create({ name: 'seq90-box' });
+    const provider = amber({ apiKey: 'test-external-get' });
+    const sb = (await provider.sandbox.getById(BOX_A))!;
+    expect(sb.getInstance().homeDirKnown).toBe(false);
 
     // Absolute paths never run a pwd probe.
     await sb.filesystem.writeFile('/tmp/fast.txt', 'abs');
     expect(exec).not.toHaveBeenCalled();
     expect(copyIn).toHaveBeenCalledWith('/tmp/fast.txt', Buffer.from('abs'));
 
-    // First relative path probes pwd once, discovers /home/agent (not /home/amber), and caches it for subsequent relative paths.
+    // First relative path probes pwd once, seeds /Users/rc into knownDirs (no mkdir), and caches for subsequent relative paths.
     await sb.filesystem.writeFile('rel1.txt', 'one');
     await sb.filesystem.writeFile('rel2.txt', 'two');
+    expect(sb.getInstance().homeDirKnown).toBe(true);
+    expect(sb.getInstance().homeDir).toBe('/Users/rc');
     expect(exec).toHaveBeenCalledTimes(1);
     expect(exec).toHaveBeenCalledWith('pwd');
-    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel1.txt', Buffer.from('one'));
-    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel2.txt', Buffer.from('two'));
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel1.txt', Buffer.from('one'));
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel2.txt', Buffer.from('two'));
   });
 });

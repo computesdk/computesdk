@@ -2351,23 +2351,23 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     expect(siteRequest).not.toHaveBeenCalled();
   });
 
-  it('forwards configured or per-create person to POST /v1/boxes, probes pwd lazily when unconfirmed, and trusts confirmed response metadata', async () => {
+  it('forwards configured or per-create person to POST /v1/boxes, confirms homeDir on 201 Created, and lazily probes external sandboxes', async () => {
     const thirdId = 'box_cccccccccccccccc';
-    const fourthId = 'box_dddddddddddddddd';
+    const externalId = 'box_dddddddddddddddd';
     const door = await fakeDoor({
       bindSessionOnCreate: true,
       requireBoundSession: true,
-      createBoxIds: [BOX_ID, CHILD_ID, thirdId, fourthId],
+      createBoxIds: [BOX_ID, CHILD_ID, thirdId],
     });
     const signed = signedPlacement(door.port, BOX_ID);
     const childSigned = signedPlacement(door.port, CHILD_ID);
     const thirdSigned = signedPlacement(door.port, thirdId);
-    const fourthSigned = signedPlacement(door.port, fourthId);
+    const externalSigned = signedPlacement(door.port, externalId);
     const ids = [
       { id: BOX_ID, token: signed.token },
       { id: CHILD_ID, token: childSigned.token },
       { id: thirdId, token: thirdSigned.token },
-      { id: fourthId, token: fourthSigned.token },
+      { id: externalId, token: externalSigned.token },
     ];
     let idx = 0;
     const siteBodies: Array<Record<string, unknown> | undefined> = [];
@@ -2401,41 +2401,33 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       const second = await client.create({ name: 'box-two', person: null });
       const third = await client.create({ name: 'box-three', person: { name: 'rc', home: '/Users/rc' } });
 
+      // 201 Created from POST /v1/boxes authoritatively confirms `person.home` with 0 pwd probes!
       expect(first.name).toBe('box-one');
-      expect(first.homeDirKnown).toBe(false);
-      // Opt-out person: null always runs as agent (/home/agent), confirmed immediately with 0 pwd probes.
+      expect(first.homeDirKnown).toBe(true);
+      expect(first.homeDir).toBe('/home/amber');
+      await expect(first.resolveHomeDir()).resolves.toBe('/home/amber');
+
       expect(second.name).toBe('box-two');
       expect(second.homeDirKnown).toBe(true);
       expect(second.homeDir).toBe('/home/agent');
       await expect(second.resolveHomeDir()).resolves.toBe('/home/agent');
-      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(0);
 
-      // Sequence-90 backward compatibility: if an older host ignored `person`, lazy pwd probe resolves `/home/agent`!
-      door.execStdout = ['/home/agent\n'];
-      await expect(first.resolveHomeDir()).resolves.toBe('/home/agent');
-      expect(first.homeDirKnown).toBe(true);
-      expect(first.homeDir).toBe('/home/agent');
-
-      // Sequence-91 host without person field in Box JSON: lazy pwd probe resolves `/Users/rc` once and caches it.
       expect(third.name).toBe('box-three');
-      expect(third.homeDirKnown).toBe(false);
-      door.execStdout = ['/Users/rc\n'];
-      await expect(third.resolveHomeDir()).resolves.toBe('/Users/rc');
       expect(third.homeDirKnown).toBe(true);
       expect(third.homeDir).toBe('/Users/rc');
-      const execCountAfterProbes = door.requests.filter((r) => r.target.endsWith('/exec')).length;
-      expect(execCountAfterProbes).toBe(2);
-      await expect(first.resolveHomeDir()).resolves.toBe('/home/agent');
       await expect(third.resolveHomeDir()).resolves.toBe('/Users/rc');
-      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(execCountAfterProbes);
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(0);
 
-      // Host that confirms `person` in POST /v1/boxes response metadata confirms homeDir immediately with 0 pwd probes!
-      door.confirmPersonOnCreate = true;
-      const fourth = await client.create({ name: 'box-four', person: { name: 'rc', home: '/Users/rc' } });
-      expect(fourth.homeDirKnown).toBe(true);
-      expect(fourth.homeDir).toBe('/Users/rc');
-      await expect(fourth.resolveHomeDir()).resolves.toBe('/Users/rc');
-      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(execCountAfterProbes);
+      // External out-of-process sandbox fetched via get() starts unconfirmed (homeDirKnown === false) and probes pwd once lazily.
+      const external = await client.get(externalId);
+      expect(external).not.toBeNull();
+      expect(external!.homeDirKnown).toBe(false);
+      door.execStdout = ['/Users/rc\n'];
+      await expect(external!.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(external!.homeDirKnown).toBe(true);
+      expect(external!.homeDir).toBe('/Users/rc');
+      await expect(external!.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(1);
 
       // Site allocation payload never carries microVM person paths.
       expect(siteBodies.every((b) => b !== undefined && !('person' in b))).toBe(true);
@@ -2443,7 +2435,6 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(creates.map((r) => r.body.person)).toEqual([
         { name: 'amber', home: '/home/amber' },
         undefined,
-        { name: 'rc', home: '/Users/rc' },
         { name: 'rc', home: '/Users/rc' },
       ]);
     } finally {
@@ -2837,16 +2828,14 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(fetchedSibling).not.toBeNull();
       await expect(fetchedSibling!.resolveHomeDir()).resolves.toBe('/home/agent');
 
-      // 4. Parent->child inheritance DOES apply on get() and list() once parent BOX_ID's home is confirmed.
+      // 4. Parent->child inheritance DOES apply on get() and list() when parent BOX_ID was created with a known person.
+      const execCallsBefore = door.requests.filter((r) => r.target.endsWith('/exec')).length;
       const createdParent = await client.create({ person: { name: 'rc', home: '/Users/rc' } });
-      expect(createdParent.homeDirKnown).toBe(false);
-      door.execStdout = ['/Users/rc\n'];
-      await expect(createdParent.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(createdParent.homeDirKnown).toBe(true);
       expect(createdParent.homeDir).toBe('/Users/rc');
       const listed = await client.list();
       expect(listed[0]?.id).toBe(inheritedChildId);
       expect(listed[0]?.homeDir).toBe('/Users/rc');
-      const execCallsBefore = door.requests.filter((r) => r.target.endsWith('/exec')).length;
       await expect(listed[0]!.resolveHomeDir()).resolves.toBe('/Users/rc');
       const fetchedInherited = await client.get(inheritedChildId);
       expect(fetchedInherited?.homeDir).toBe('/Users/rc');

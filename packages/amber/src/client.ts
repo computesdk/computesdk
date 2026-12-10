@@ -2557,14 +2557,16 @@ export class AmberClient {
       data.size ??= size;
       data.name ??= siteBox.name ?? name;
       data.expires_at ??= siteBox.expires_at;
-      // Only trust `person.home` eagerly when confirmed by response metadata; otherwise let `resolveHomeDir()`
-      // lazily probe `pwd` once on first relative path so older hosts that ignore `person` still resolve `/home/agent`.
-      const confirmedHome = person
-        ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox))
+      // Every Amber Level 0 Door enforces strict `CreateBox` schema validation (`additionalProperties: false` /
+      // `#[serde(deny_unknown_fields)]`) and synchronously provisions `person.home` inside the microVM before
+      // returning `201 Created` (failing closed with 4xx/5xx otherwise), while `Box` replies intentionally omit
+      // `person` metadata. An explicit `data.home` / `data.person.home` overrides if ever returned.
+      const homeDir = person
+        ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? person.home)
         : DEFAULT_AGENT_HOME;
-      if (confirmedHome !== undefined) this.rememberBoxHome(id, confirmedHome);
+      this.rememberBoxHome(id, homeDir);
       if (!sessionParked) this.schedulePrewarm(id, 1);
-      return new AmberSandbox(this, data, defaultEnvs, confirmedHome ?? null);
+      return new AmberSandbox(this, data, defaultEnvs, homeDir);
     } catch (error) {
       if (id) {
         this.#boxHomes.delete(id);
