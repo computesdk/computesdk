@@ -3347,7 +3347,7 @@ const createMiosaProvider = defineProvider<
         // also repairs fields the compact create response may have omitted.
         let record = sandbox.record;
         let missing = false;
-        if (sandboxTransport.get(record.id) === "regional") {
+        if (sandbox.runner && sandboxTransport.get(record.id) === "regional") {
           try {
             const client = await getRunnerClient(sandbox);
             const runnerRecord = await client.get(record.id);

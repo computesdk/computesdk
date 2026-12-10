@@ -1848,7 +1848,7 @@ describe("regional sandbox endpoint", () => {
       });
       await miosa({ apiKey: API_KEY }).sandbox.create();
 
-      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord({ id })));
+      fetchMock.mockImplementation(async () => jsonResponse(sandboxRecord({ id })));
       const privateProvider = miosa({
         apiKey: "msk_private_key_123",
         baseUrl: "https://private.miosa.internal",
@@ -1856,6 +1856,8 @@ describe("regional sandbox endpoint", () => {
       const found = await privateProvider.sandbox.getById(id);
 
       expect(found?.sandboxId).toBe(id);
+      const info = await found!.getInfo();
+      expect(info.status).toBe("running");
       expect(runnerSpies.get).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalledWith(
         `https://private.miosa.internal/sandboxes/${id}`,
