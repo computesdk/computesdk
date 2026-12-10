@@ -353,6 +353,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
       }
       return { placement: 'per-account', regions: { 'us-east': ['use'] } };
     },
+    catalog: () => ({ placement: 'per-account', regions: { 'us-east': ['use'], 'us-west': ['usw'] } }),
   },
   sizes: (config, profile, options) => {
     const opts = options as Record<string, unknown> | undefined;

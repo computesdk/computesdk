@@ -1,7 +1,40 @@
-/** Standard US placement areas. `us` asks for anywhere in the United States. */
-export type RegionClass = 'us' | 'us-east' | 'us-central' | 'us-south' | 'us-west';
+/**
+ * Standard global placement areas. Broad continent/country umbrellas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af`)
+ * match any sub-area within that umbrella; narrow sub-areas match only themselves.
+ */
+export type RegionClass =
+  | 'us' | 'us-east' | 'us-central' | 'us-south' | 'us-west'
+  | 'ca' | 'ca-east' | 'ca-central' | 'ca-west'
+  | 'eu' | 'eu-west' | 'eu-central' | 'eu-north' | 'eu-south'
+  | 'ap' | 'ap-east' | 'ap-southeast' | 'ap-northeast' | 'ap-south'
+  | 'sa' | 'sa-east'
+  | 'me' | 'me-central' | 'me-south'
+  | 'af' | 'af-south';
 
-export const REGION_CLASSES: readonly RegionClass[] = Object.freeze(['us', 'us-east', 'us-central', 'us-south', 'us-west']);
+export const US_REGION_CLASSES: readonly RegionClass[] = Object.freeze([
+  'us', 'us-east', 'us-central', 'us-south', 'us-west',
+]);
+
+export const REGION_CLASSES: readonly RegionClass[] = Object.freeze([
+  'us', 'us-east', 'us-central', 'us-south', 'us-west',
+  'ca', 'ca-east', 'ca-central', 'ca-west',
+  'eu', 'eu-west', 'eu-central', 'eu-north', 'eu-south',
+  'ap', 'ap-east', 'ap-southeast', 'ap-northeast', 'ap-south',
+  'sa', 'sa-east',
+  'me', 'me-central', 'me-south',
+  'af', 'af-south',
+]);
+
+/** Broad umbrella areas mapped to themselves plus the narrower sub-areas they encompass. */
+export const REGION_UMBRELLAS: Readonly<Partial<Record<RegionClass, readonly RegionClass[]>>> = Object.freeze({
+  us: US_REGION_CLASSES,
+  ca: Object.freeze(['ca', 'ca-east', 'ca-central', 'ca-west'] as const),
+  eu: Object.freeze(['eu', 'eu-west', 'eu-central', 'eu-north', 'eu-south'] as const),
+  ap: Object.freeze(['ap', 'ap-east', 'ap-southeast', 'ap-northeast', 'ap-south'] as const),
+  sa: Object.freeze(['sa', 'sa-east'] as const),
+  me: Object.freeze(['me', 'me-central', 'me-south'] as const),
+  af: Object.freeze(['af', 'af-south'] as const),
+});
 
 /**
  * How a provider decides where an instance runs.
@@ -28,8 +61,9 @@ export const REGION_MODES: readonly RegionMode[] = Object.freeze(['prefer', 'onl
 export interface RegionSupport {
   readonly placement: RegionPlacementKind;
   /**
-   * Provider region ids by standard region, preferred first. A `us` key only promises
-   * somewhere in the US, so it serves a `us` request and never an area request.
+   * Provider region ids by standard region, preferred first. A broad umbrella key
+   * (such as `us` or `eu`) only promises somewhere in that umbrella, so it serves
+   * that umbrella request and never a narrower sub-area request.
    */
   readonly regions: Readonly<Partial<Record<RegionClass, readonly string[]>>>;
   readonly reason?: string;
@@ -73,6 +107,12 @@ export interface RegionManager {
   readonly routed?: boolean;
   /** `options` are the create options, for adapters where some (e.g. attaching to an existing instance) bypass region selection. */
   support(options?: import('./types/universal-instance').CreateInstanceOptions): RegionSupport;
+  /**
+   * All regions this provider offers across any valid config/credential.
+   * Defaults to `support()` when the adapter does not distinguish per-config placement
+   * from provider-wide availability (e.g. `selectable` and `fixed` adapters).
+   */
+  catalog(): RegionSupport;
   resolve(regionClass: RegionClass, options?: import('./types/universal-instance').CreateInstanceOptions): RegionResolution;
 }
 
@@ -96,10 +136,18 @@ export function getRegionClass(value: unknown): RegionClass {
   return value;
 }
 
-/** Provider ids that serve `requested`: every declared id for `us`, only that area's ids otherwise. */
+/**
+ * Provider ids that serve `requested`:
+ * - For a broad umbrella (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af`), every declared id under that
+ *   umbrella in the adapter's declared preference order.
+ * - For a narrow sub-area (e.g. `us-east`), only that sub-area's declared ids.
+ */
 export function regionIdsFor(support: RegionSupport, requested: RegionClass): string[] {
-  const ids = requested === 'us'
-    ? Object.values(support.regions).flatMap(list => list ?? [])
+  const umbrella = REGION_UMBRELLAS[requested];
+  const ids = umbrella
+    ? Object.entries(support.regions)
+        .filter(([area]) => (umbrella as readonly string[]).includes(area))
+        .flatMap(([, list]) => list ?? [])
     : [...(support.regions[requested] ?? [])];
   return [...new Set(ids)];
 }

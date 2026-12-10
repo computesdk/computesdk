@@ -161,7 +161,23 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
   regions: {
     support: (_config, options) => hasFailover((options as { failoverRegions?: unknown } | undefined)?.failoverRegions)
       ? { placement: 'unknown', regions: {}, reason: 'Vercel failoverRegions can move the sandbox outside the requested area; drop failoverRegions to place by regionClass.' }
-      : { placement: 'selectable', regions: { 'us-east': ['iad1', 'cle1'], 'us-west': ['sfo1', 'pdx1'] } },
+      : {
+          placement: 'selectable',
+          regions: {
+            'us-east': ['iad1', 'cle1'],
+            'us-west': ['sfo1', 'pdx1'],
+            'ca-central': ['yul1'],
+            'eu-west': ['dub1', 'lhr1', 'cdg1'],
+            'eu-central': ['fra1'],
+            'eu-north': ['arn1'],
+            'ap-south': ['bom1'],
+            'ap-east': ['hkg1'],
+            'ap-northeast': ['hnd1', 'icn1', 'kix1'],
+            'ap-southeast': ['sin1', 'syd1'],
+            'sa-east': ['gru1'],
+            'af-south': ['cpt1'],
+          },
+        },
     nativeOptions: region => ({ region }),
   },
   methods: {

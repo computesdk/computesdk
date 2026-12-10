@@ -152,8 +152,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
   name: 'pethost',
   // https://pethost.dev/sandboxes/ (FAQ, "Where do sandboxes run?"): one region, in the EU.
   regions: {
-    support: () => ({ placement: 'fixed', regions: {}, reason: 'Pethost sandboxes run in one region, in the EU; none runs in the US.' }),
-    nativeOptions: () => ({}),
+    support: () => ({ placement: 'fixed', regions: { eu: ['eu'] } }),
   },
   sizes: (_config, profile) => {
     const size = SIZES[profile.sizeClass];

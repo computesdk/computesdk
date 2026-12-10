@@ -125,6 +125,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         ? { placement: 'per-account', regions: { [region.area]: [region.id] } }
         : { placement: 'unknown', regions: {}, reason: `E2B domain ${domain} is not a known region.` };
     },
+    catalog: () => ({ placement: 'per-account', regions: { 'us-west': ['us-west-1'] } }),
   },
   sizes: (config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
