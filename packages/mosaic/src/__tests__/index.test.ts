@@ -789,4 +789,33 @@ describe('Mosaic ComputeSDK provider', () => {
     await rejection;
     expect(killed).toBe(true);
   });
+
+  it('falls back to /exec when POST /processes is refused before launch for keep_no_output or isolated live recovery', async () => {
+    for (const refusal of [
+      { status: 409, body: JSON.stringify({ error: 'keep_no_output' }) },
+      { status: 400, body: JSON.stringify({ error: 'process deadlines is outside the isolated live recovery subset' }) },
+    ]) {
+      let execCalls = 0;
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+          return json({ id: 'sbx-fb', state: 'running', tti_ms: 5 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-fb/processes' && init?.method === 'POST') {
+          return new Response(refusal.body, { status: refusal.status });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-fb/exec' && init?.method === 'POST') {
+          execCalls += 1;
+          return json({ stdout: 'fallback-ok\n', stderr: '', exit_code: 0, duration_ms: 12 });
+        }
+        throw new Error(`Unexpected request: ${init?.method} ${url}`);
+      }) as typeof fetch;
+
+      const sandbox = await mosaic(config).sandbox.create();
+      const result = await sandbox.runCommand('long-task', { timeout: 60_000 });
+      expect(result.stdout).toBe('fallback-ok\n');
+      expect(result.exitCode).toBe(0);
+      expect(execCalls).toBe(1);
+    }
+  });
 });

@@ -247,6 +247,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isDetachedStartUnsupportedError(error: unknown): boolean {
+  if (!(error instanceof MosaicApiError)) return false;
+  if (error.status === 409 && error.message.includes('keep_no_output')) return true;
+  if (error.status === 400 && error.message.includes('isolated live recovery')) return true;
+  return false;
+}
+
 async function withTransientRetries<T>(
   fn: (attemptTimeoutMs: number) => Promise<T>,
   deadline: number,
@@ -259,11 +266,12 @@ async function withTransientRetries<T>(
     try {
       return await fn(Math.min(PROCESS_HTTP_TIMEOUT_MS, remaining));
     } catch (error) {
+      if (error instanceof CommandTimeoutError) throw error;
+      const afterErrorRemaining = deadline - Date.now();
+      if (afterErrorRemaining <= 0) throw new CommandTimeoutError(timeoutMs);
       if (!isTransientTransportError(error, allowInFlightConflict) || attempt >= PROCESS_MAX_TRANSIENT_RETRIES) {
         throw error;
       }
-      const afterErrorRemaining = deadline - Date.now();
-      if (afterErrorRemaining <= 0) throw new CommandTimeoutError(timeoutMs);
       const delay = Math.min(PROCESS_RETRY_MAX_MS, PROCESS_RETRY_BASE_MS * 2 ** attempt);
       await sleep(Math.min(delay, afterErrorRemaining));
     }
@@ -289,26 +297,36 @@ async function execDetached(
   const idempotencyKey = randomUUID();
   const basePath = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes`;
 
-  const startedProcess = await withTransientRetries(
-    (attemptTimeoutMs) =>
-      request<MarProcessInfo>(
-        sandbox.config,
-        basePath,
-        {
-          method: 'POST',
-          headers: { 'idempotency-key': idempotencyKey },
-          body: JSON.stringify({
-            cmd: commandWithOptions(command, options),
-            timeout_ms: timeoutMs,
-            pty: false,
-          }),
-        },
-        attemptTimeoutMs,
-      ),
-    deadline,
-    timeoutMs,
-    true,
-  );
+  let startedProcess: MarProcessInfo;
+  try {
+    startedProcess = await withTransientRetries(
+      (attemptTimeoutMs) =>
+        request<MarProcessInfo>(
+          sandbox.config,
+          basePath,
+          {
+            method: 'POST',
+            headers: { 'idempotency-key': idempotencyKey },
+            body: JSON.stringify({
+              cmd: commandWithOptions(command, options),
+              timeout_ms: timeoutMs,
+              pty: false,
+            }),
+          },
+          attemptTimeoutMs,
+        ),
+      deadline,
+      timeoutMs,
+      true,
+    );
+  } catch (error) {
+    // Edge refuses keyed /processes for keep_no_output orgs and isolated live
+    // recovery refuses daemon-owned process deadlines, both before launch.
+    if (isDetachedStartUnsupportedError(error)) {
+      return exec(sandbox, command, options);
+    }
+    throw error;
+  }
 
   const processPath = `${basePath}/${encodeURIComponent(startedProcess.id)}`;
   // Close stdin explicitly so commands reading stdin receive EOF on both Linux and Windows.
