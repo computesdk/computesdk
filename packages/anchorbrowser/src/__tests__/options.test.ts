@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({
+  NotFoundError: class NotFoundError extends Error {},
   createAnchorbrowserClient: vi.fn((config: unknown) => ({ config })),
   createSession: vi.fn(async (_options: unknown) => ({ data: { id: 'session-id', cdp_url: 'wss://anchor.example' } })),
   getSession: vi.fn(async (_options: unknown) => ({ data: { session_id: 'session-id', status: 'running' } })),
@@ -27,6 +28,7 @@ const sdk = vi.hoisted(() => ({
 }));
 
 vi.mock('anchorbrowser', () => ({
+  NotFoundError: sdk.NotFoundError,
   createAnchorbrowserClient: sdk.createAnchorbrowserClient,
   Sessions: {
     createSession: sdk.createSession,
@@ -289,10 +291,16 @@ describe('anchorbrowser extensions', () => {
     });
   });
 
-  it('returns null when the extension lookup fails', async () => {
-    sdk.getExtension.mockRejectedValueOnce(new Error('404'));
+  it('returns null when the extension is not found', async () => {
+    sdk.getExtension.mockRejectedValueOnce(new sdk.NotFoundError('Extension not found'));
 
     expect(await anchorbrowser({ apiKey: 'test' }).extension!.get('missing')).toBeNull();
+  });
+
+  it('rethrows extension lookup errors that are not a not-found response', async () => {
+    sdk.getExtension.mockRejectedValueOnce(new Error('429 rate limited'));
+
+    await expect(anchorbrowser({ apiKey: 'test' }).extension!.get('extension-id')).rejects.toThrow('429 rate limited');
   });
 
   it('deletes an extension by id', async () => {

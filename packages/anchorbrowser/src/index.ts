@@ -8,6 +8,7 @@
 import {
   createAnchorbrowserClient,
   Extensions,
+  NotFoundError,
   Profiles,
   Recordings,
   Sessions,
@@ -437,8 +438,9 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
             extensionId: found.id,
             name: found.name ?? found.manifest?.name,
           } satisfies BrowserExtension;
-        } catch {
-          return null;
+        } catch (error) {
+          if (error instanceof NotFoundError) return null;
+          throw error;
         }
       },
 
