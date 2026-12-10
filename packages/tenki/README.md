@@ -94,6 +94,7 @@ const provider = luxor({ apiKey: process.env.LUXOR_API_KEY, user: 'root' });
 
 - `runCommand`, including background commands, runs as that account, with its uid, groups, `HOME`, `USER` and `LOGNAME`. `"root"` gets uid 0 with full capabilities.
 - File calls (`readFile`, `writeFile`, `mkdir`, `readdir`, `remove`) have exactly that account's permissions and reach any path it can, not only the workdir. Files they create are owned by that account. `exists` runs `test -e` as that account.
+- Commands still start in the sandbox workdir (`/home/tenki`) unless you pass `cwd`, so the account must be able to enter it; `root` always can. A command that cannot start returns a negative exit code with an explanation in `stderr`.
 - An unknown account fails the call. A Luxor host or guest that does not support running as another user rejects the call instead of falling back to the default user.
 - Unset or empty keeps the default behavior.
 

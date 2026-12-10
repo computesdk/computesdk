@@ -287,9 +287,54 @@ describe('luxor provider (mocked SDK)', () => {
       ['writeFile', '/tmp/probe.sh', { user: 'root' }],
       ['readFile', '/tmp/probe.sh', { user: 'root' }],
       ['mkdir', '/tmp/d', { user: 'root' }],
-      ['list', '/tmp', { user: 'root' }],
+      ['list', '/tmp', { user: 'root', includeHidden: true }],
       ['remove', '/tmp/probe.sh', { user: 'root' }],
     ]);
+  });
+
+  it('explains a command that could not start as the configured user', async () => {
+    const provider = tenki({ apiKey: 'tk_test', user: 'nobody' });
+    const sandbox = await provider.sandbox.create();
+    vi.spyOn(sharedSession, 'exec').mockResolvedValue(
+      { stdout: new Uint8Array(), stderr: new Uint8Array(), exitCode: -1, durationMs: 3, status: 'FAILED' } as any,
+    );
+    const fg = await sandbox.runCommand('id -u');
+    expect(fg.exitCode).toBe(-1);
+    expect(fg.stderr).toContain('could not start the command as user "nobody"');
+    const bg = await sandbox.runCommand('server', { background: true });
+    expect(bg.exitCode).toBe(-1);
+    expect(bg.stderr).toContain('could not start the command as user "nobody"');
+  });
+
+  it('starts exec in cwd as the configured user, and only then', async () => {
+    const userSandbox = await tenki({ apiKey: 'tk_test', user: 'nobody' }).sandbox.create();
+    await userSandbox.runCommand('ls', { cwd: '/srv' });
+    expect(lastExec?.options).toMatchObject({ user: 'nobody', cwd: '/srv' });
+    expect(lastExec?.args).toEqual(['-lc', `cd '/srv' && ls`]);
+    await userSandbox.runCommand('ls', { cwd: '/srv', background: true });
+    expect(lastExec?.options).toMatchObject({ user: 'nobody', cwd: '/srv' });
+    await userSandbox.runCommand('ls');
+    expect(lastExec?.options).not.toHaveProperty('cwd');
+
+    const defaultSandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    await defaultSandbox.runCommand('ls', { cwd: '/srv' });
+    expect(lastExec?.options).not.toHaveProperty('cwd');
+  });
+
+  it('keeps stderr and the background result unchanged without a user', async () => {
+    const provider = tenki({ apiKey: 'tk_test' });
+    const sandbox = await provider.sandbox.create();
+    vi.spyOn(sharedSession, 'exec').mockResolvedValue(
+      { stdout: new Uint8Array(), stderr: new Uint8Array(), exitCode: -1, durationMs: 3, status: 'FAILED' } as any,
+    );
+    expect((await sandbox.runCommand('id -u')).stderr).toBe('');
+    expect(await sandbox.runCommand('server', { background: true })).toEqual({ stdout: '', stderr: '', exitCode: 0, durationMs: 0 });
+  });
+
+  it('rejects a non-string user with a clear error', async () => {
+    const provider = tenki({ apiKey: 'tk_test', user: 0 as any });
+    const sandbox = await provider.sandbox.create();
+    await expect(sandbox.runCommand('ls')).rejects.toThrow('"user" must be a string');
   });
 
   it('a rejected user surfaces the error instead of falling back', async () => {

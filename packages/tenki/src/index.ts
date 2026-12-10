@@ -158,7 +158,24 @@ function holdSession(session: Session, config: LuxorConfig): Session {
 
 /** The configured guest account, or undefined to act as the default user. */
 function resolveUser(config: LuxorConfig): string | undefined {
-  return config.user?.trim() || undefined;
+  if (config.user === undefined || config.user === null) return undefined;
+  if (typeof config.user !== "string") {
+    throw new TypeError(`Luxor provider option "user" must be a string, got ${typeof config.user}`);
+  }
+  return config.user.trim() || undefined;
+}
+
+/**
+ * A command that could not start as the configured user (for example an
+ * account that cannot enter the sandbox workdir) ends with a negative exit
+ * code and no output. Say why instead of returning a bare failure.
+ */
+function startFailureHint(user: string | undefined, exitCode: number, stderr: string): string {
+  if (!user || exitCode >= 0 || stderr) return stderr;
+  return (
+    `Luxor could not start the command as user "${user}" (exit ${exitCode}). ` +
+    "The account must be able to enter the working directory: cwd if given, else the sandbox workdir (/home/tenki)."
+  );
 }
 
 /** `{ user }` when a guest account is configured; empty otherwise, so calls stay unchanged. */
@@ -243,13 +260,25 @@ function shellQuote(value: string): string {
 async function runShell(session: Session, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const config = sessionConfig.get(session) ?? {};
   const asUser = userOptions(session);
+  // As a configured user, also start exec in cwd: exec otherwise starts in the
+  // workdir, which that account may not be able to enter.
+  const execOptions = asUser.user && options?.cwd ? { ...asUser, cwd: options.cwd } : asUser;
   const line = options?.cwd ? `cd ${shellQuote(options.cwd)} && ${command}` : command;
 
   if (options?.background) {
     // Detach stdio so the background process does not hold the exec output
     // stream open (a bare `&` would keep exec waiting forever).
     const detached = `{ ${line} ; } >/dev/null 2>&1 </dev/null &`;
-    await session.exec("sh", { args: ["-lc", detached], env: options?.env, ...asUser });
+    const started = await session.exec("sh", { args: ["-lc", detached], env: options?.env, ...execOptions });
+    if (asUser.user && started.exitCode !== 0) {
+      // The detaching shell itself failed, so nothing runs in the background.
+      return {
+        stdout: "",
+        stderr: startFailureHint(asUser.user, started.exitCode, stderrText(started)),
+        exitCode: started.exitCode,
+        durationMs: started.durationMs,
+      };
+    }
     return { stdout: "", stderr: "", exitCode: 0, durationMs: 0 };
   }
 
@@ -275,7 +304,7 @@ async function runShell(session: Session, command: string, options?: RunCommandO
     timeoutMs: options?.timeout ?? config.timeout,
     env: options?.env,
     onOutput,
-    ...asUser,
+    ...execOptions,
   });
 
   if (onOutput) {
@@ -287,7 +316,7 @@ async function runShell(session: Session, command: string, options?: RunCommandO
   }
 
   const timedOut = result.status === "TIMED_OUT";
-  const stderr = stderrText(result);
+  const stderr = startFailureHint(asUser.user, result.exitCode, stderrText(result));
   return {
     stdout: stdoutText(result),
     stderr: timedOut ? [stderr, "Luxor command timed out."].filter(Boolean).join("\n") : stderr,
@@ -529,7 +558,10 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
         readdir: (sandbox, path): Promise<FileEntry[]> =>
           nativeOrShell(
             async () => {
-              const entries = await sandbox.list(path, userOptions(sandbox));
+              // As a configured user, list dotfiles too, like the shell
+              // fallback (`find`) this path replaces outside the workdir.
+              const asUser = userOptions(sandbox);
+              const entries = await sandbox.list(path, asUser.user ? { ...asUser, includeHidden: true } : {});
               return entries.map((entry) => ({
                 name: basename(entry.path),
                 type: entry.isDir ? ("directory" as const) : ("file" as const),
