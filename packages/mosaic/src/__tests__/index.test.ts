@@ -549,11 +549,15 @@ describe('Mosaic ComputeSDK provider', () => {
         const headers = init.headers as Record<string, string>;
         expect(headers['idempotency-key']).toBeTruthy();
         expect(JSON.parse(String(init.body))).toEqual({
-          cmd: 'exec </dev/null\nbuild.sh',
+          cmd: 'build.sh',
           timeout_ms: 600_000,
           pty: false,
         });
         return json({ id: 'proc-1', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-long/processes/proc-1/input' && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({ data: '', close: true });
+        return new Response(null, { status: 204 });
       }
       if (url.pathname === '/v1/sandboxes/sbx-long/processes/proc-1/logs') {
         logQueries.push(url.search);
@@ -652,6 +656,9 @@ describe('Mosaic ComputeSDK provider', () => {
         }
         return json({ id: 'proc-retry', state: 'running', exit_code: null });
       }
+      if (url.pathname === '/v1/sandboxes/sbx-retry/processes/proc-retry/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
       if (url.pathname === '/v1/sandboxes/sbx-retry/processes/proc-retry/logs') {
         pollAttempts += 1;
         if (pollAttempts === 1) throw new TypeError('fetch failed: ECONNRESET');
@@ -707,6 +714,9 @@ describe('Mosaic ComputeSDK provider', () => {
       if (url.pathname === '/v1/sandboxes/sbx-err/processes' && init?.method === 'POST') {
         return json({ id: 'proc-err', state: 'running', exit_code: null });
       }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-err/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
       if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-err/logs') {
         pollCalls += 1;
         return json({ error: 'not_found', message: 'sandbox destroyed' }, 404);
@@ -723,6 +733,9 @@ describe('Mosaic ComputeSDK provider', () => {
       const url = new URL(String(input));
       if (url.pathname === '/v1/sandboxes/sbx-err/processes' && init?.method === 'POST') {
         return json({ id: 'proc-flaky', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-flaky/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
       }
       if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-flaky/logs') {
         transientCalls += 1;
@@ -749,6 +762,9 @@ describe('Mosaic ComputeSDK provider', () => {
       }
       if (url.pathname === '/v1/sandboxes/sbx-to/processes' && init?.method === 'POST') {
         return json({ id: 'proc-to', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-to/processes/proc-to/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
       }
       if (url.pathname === '/v1/sandboxes/sbx-to/processes/proc-to/logs') {
         return json({

@@ -298,7 +298,7 @@ async function execDetached(
           method: 'POST',
           headers: { 'idempotency-key': idempotencyKey },
           body: JSON.stringify({
-            cmd: `exec </dev/null\n${commandWithOptions(command, options)}`,
+            cmd: commandWithOptions(command, options),
             timeout_ms: timeoutMs,
             pty: false,
           }),
@@ -311,6 +311,33 @@ async function execDetached(
   );
 
   const processPath = `${basePath}/${encodeURIComponent(startedProcess.id)}`;
+  // Close stdin explicitly so commands reading stdin receive EOF on both Linux and Windows.
+  if (startedProcess.state === 'running') {
+    try {
+      await withTransientRetries(
+        (attemptTimeoutMs) =>
+          request<void>(
+            sandbox.config,
+            `${processPath}/input`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ data: '', close: true }),
+            },
+            attemptTimeoutMs,
+          ),
+        deadline,
+        timeoutMs,
+      );
+    } catch (error) {
+      if (error instanceof CommandTimeoutError) {
+        await killProcessBestEffort(sandbox.config, processPath);
+        throw error;
+      }
+      if (!(error instanceof MosaicApiError && (error.status === 404 || error.status === 409))) {
+        throw error;
+      }
+    }
+  }
   let stdout = '';
   let stderr = '';
   let stdoutOffset = 0;
@@ -365,9 +392,10 @@ async function execDetached(
     await sleep(Math.min(delay, remaining));
   }
 
-  // Allow a brief grace window to drain any trailing output written between
-  // the guest's log read and its exit-file check, then read the final exit code.
-  const finishDeadline = Math.max(deadline, Date.now() + PROCESS_HTTP_TIMEOUT_MS);
+  // Once finished, drain any trailing output written between the guest's log
+  // read and its exit-file check, then read the final exit code. Each attempt
+  // stays bounded by PROCESS_HTTP_TIMEOUT_MS and PROCESS_MAX_TRANSIENT_RETRIES
+  // without misreporting an already-finished command as timed out.
   for (let drainPass = 0; drainPass < 10; drainPass += 1) {
     const trailing = await withTransientRetries(
       (attemptTimeoutMs) =>
@@ -377,7 +405,7 @@ async function execDetached(
           { method: 'GET' },
           attemptTimeoutMs,
         ),
-      finishDeadline,
+      Number.POSITIVE_INFINITY,
       timeoutMs,
     );
     if (trailing.stdout) {
@@ -402,7 +430,7 @@ async function execDetached(
         { method: 'GET' },
         attemptTimeoutMs,
       ),
-    finishDeadline,
+    Number.POSITIVE_INFINITY,
     timeoutMs,
   );
   if (info.termination?.timed_out) {
