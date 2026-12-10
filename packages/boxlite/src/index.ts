@@ -109,7 +109,10 @@ interface ResolvedConfig extends BoxLiteAuth {
 }
 
 // The routing-slot prefix is per credential and stable; remember it per process.
-const prefixCache = new Map<string, string>();
+// Values are in-flight promises so concurrent cold-cache callers share one
+// discovery request instead of stampeding GET /v1/me. Failed flights are
+// evicted so the next caller retries discovery.
+const prefixCache = new Map<string, Promise<string>>();
 
 export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
   const env = typeof process !== 'undefined' ? process.env : undefined;
@@ -140,24 +143,34 @@ export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
 async function resolvePrefix(auth: BoxLiteAuth): Promise<string> {
   const cacheKey = `${auth.baseUrl}|${auth.apiKey}`;
   const cached = prefixCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached) return cached;
 
-  const res = await fetch(`${auth.baseUrl}/v1/me`, {
-    headers: { Authorization: `Bearer ${auth.apiKey}`, 'User-Agent': 'computesdk-boxlite' },
-  });
-  const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`BoxLite API error (${res.status}) on GET /v1/me: ${errorMessage(text, res.statusText)}`);
-  }
-  let prefix = '';
+  const flight = (async () => {
+    const res = await fetch(`${auth.baseUrl}/v1/me`, {
+      headers: { Authorization: `Bearer ${auth.apiKey}`, 'User-Agent': 'computesdk-boxlite' },
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`BoxLite API error (${res.status}) on GET /v1/me: ${errorMessage(text, res.statusText)}`);
+    }
+    let prefix = '';
+    try {
+      const me = JSON.parse(text) as { path_prefix?: string | null };
+      prefix = (me.path_prefix || '').replace(/^\/+|\/+$/g, '');
+    } catch {
+      prefix = '';
+    }
+    return prefix;
+  })();
+  prefixCache.set(cacheKey, flight);
   try {
-    const me = JSON.parse(text) as { path_prefix?: string | null };
-    prefix = (me.path_prefix || '').replace(/^\/+|\/+$/g, '');
-  } catch {
-    prefix = '';
+    return await flight;
+  } catch (err) {
+    // Evict only our own failed flight: a later caller may already have
+    // installed a new one, and blindly deleting would discard it.
+    if (prefixCache.get(cacheKey) === flight) prefixCache.delete(cacheKey);
+    throw err;
   }
-  prefixCache.set(cacheKey, prefix);
-  return prefix;
 }
 
 async function boxesRoot(auth: BoxLiteAuth): Promise<string> {
