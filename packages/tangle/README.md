@@ -52,11 +52,11 @@ try {
 - `runCommand` with `cwd`, `env`, `timeout` and `background`; a foreground `timeout` defaults to 600000 ms (10 minutes), the runtime's maximum, and must be a whole number of ms from 100 to 600000; a background command has no limit unless `timeout` is set
 - `filesystem`: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`
 - `getUrl`, through the SDK's port exposure
+- `snapshot.create`, `list`, `delete` and `instances.create({ snapshotId })` capture and restore the workspace under `/home/agent`. Capture keeps the source running. Capture always saves workspace files, including when the caller supplies the optional `full` scope hint. Restored processes start fresh. The handle includes the source ID and works across SDK clients.
 - `getInstance()` returns the native `SandboxInstance` for other SDK features
 
 ## Not supported
 
-- `snapshotId` on create throws; use the native SDK for snapshots.
 - `runtime` names throw; pick an image such as `node:22` or `python:3.12-slim`.
 
 ## Tests

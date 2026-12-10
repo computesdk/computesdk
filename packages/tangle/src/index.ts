@@ -48,9 +48,25 @@ function client(config: TangleConfig): Sandbox {
   return new Sandbox({ apiKey, baseUrl: config.baseUrl || env('TANGLE_SANDBOX_BASE_URL') || DEFAULT_BASE_URL });
 }
 
+// Native snapshots are scoped to a source sandbox. Keep both IDs in the public handle so
+// a second process can restore or delete it after the source instance has been retired.
+function snapshotSource(id: string): { fromSandboxId: string; fromSnapshot: string } {
+  const match = /^([A-Za-z0-9_-][A-Za-z0-9._-]*):([A-Za-z0-9_-][A-Za-z0-9._-]*)$/.exec(id);
+  if (!match) throw new TypeError('Expected a snapshot ID returned by the Tangle provider.');
+  return { fromSandboxId: match[1], fromSnapshot: match[2] };
+}
+
+function workspaceSnapshot(sandboxId: string, snapshot: { snapshotId: string; createdAt: Date; tags: string[]; sizeBytes?: number }) {
+  return {
+    id: `${sandboxId}:${snapshot.snapshotId}`, provider: 'tangle', createdAt: snapshot.createdAt,
+    metadata: { sandboxId, snapshotId: snapshot.snapshotId, tags: snapshot.tags, sizeBytes: snapshot.sizeBytes },
+  };
+}
+
 function createOptions(config: TangleConfig, options: CreateInstanceOptions): CreateSandboxOptions {
-  if (options.snapshotId !== undefined) {
-    throw new Error('The Tangle provider does not restore snapshots; use getInstance() for native snapshot APIs.');
+  const source = options.snapshotId === undefined ? undefined : snapshotSource(options.snapshotId);
+  if (source && options.templateId !== undefined) {
+    throw new TypeError('Choose one Tangle create source: snapshotId or templateId.');
   }
   if (options.runtime !== undefined) {
     throw new Error('Tangle does not map runtime names; select an image such as "node:22" or "python:3.12-slim".');
@@ -70,6 +86,7 @@ function createOptions(config: TangleConfig, options: CreateInstanceOptions): Cr
   const idempotencyKey = typeof options.idempotencyKey === 'string' ? options.idempotencyKey : randomUUID();
   return {
     name: options.name ?? `computesdk-${createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 8)}`,
+    ...source,
     ...(agent !== undefined ? { agent } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
@@ -229,6 +246,38 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
         })),
         exists: (sandbox, path) => sandbox.fs.exists(path),
         remove: (sandbox, path) => sandbox.fs.delete(path, { recursive: true }),
+      },
+    },
+    snapshot: {
+      capabilities: { scope: 'volume', path: '/home/agent', memory: false, destroysSource: false, fork: true },
+      create: async (config, sandboxId, options) => {
+        // ComputeSDK treats scope as a hint. Every capture has the advertised volume scope.
+        if (options?.metadata && Object.keys(options.metadata).length) throw new Error('Tangle workspace snapshots accept tags, not custom metadata.');
+        const sandbox = await client(config).get(sandboxId);
+        if (!sandbox) throw new Error(`Tangle sandbox ${sandboxId} was not found.`);
+        const snapshot = await sandbox.snapshot({ tags: options?.name ? ['name:' + options.name] : [], idempotencyKey: randomUUID() });
+        return workspaceSnapshot(sandboxId, snapshot);
+      },
+      list: async (config, options) => {
+        const sandboxId = options?.instanceId ?? options?.sandboxId;
+        const result = await client(config).listSnapshots({ sandboxId });
+        if (!result.complete) throw new Error('Tangle could not list all snapshots. Retry or filter by source instance ID.');
+        const rows = options?.limit === undefined ? result.snapshots : result.snapshots.slice(0, options.limit);
+        return rows.map(row => workspaceSnapshot(row.sandboxId, row));
+      },
+      delete: async (config, id) => {
+        const { fromSandboxId, fromSnapshot } = snapshotSource(id);
+        // This endpoint also accepts retained snapshots whose source can no longer be loaded with get().
+        const response = await client(config).fetch(`/v1/sandboxes/${fromSandboxId}/snapshots/${fromSnapshot}`, { method: 'DELETE' });
+        if (response.status === 404) { await response.body?.cancel(); return; }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`Tangle could not delete snapshot ${id} (HTTP ${response.status}).`);
+        }
+        const receipt = await response.json() as { outcome?: string };
+        if (receipt.outcome !== 'deleted' && receipt.outcome !== 'already_absent') {
+          throw new Error(`Tangle did not confirm deletion of snapshot ${id}.`);
+        }
       },
     },
   },
