@@ -35,6 +35,8 @@ export interface AnchorBrowserConfig {
   baseURL?: string;
   /** Optional request timeout (ms) */
   timeout?: number;
+  /** Run sessions on Anchor's Mac hardware — availability is limited per account */
+  hardware?: 'mac';
 }
 
 /**
@@ -127,14 +129,18 @@ function buildProxyParams(proxy: ProxyConfig): NonNullable<NonNullable<SessionCr
 }
 
 /**
- * Map ComputeSDK session options to Anchor Browser create-session params
+ * Map ComputeSDK session options to Anchor Browser create-session params.
+ * `stealth: true` with a proxy also turns on Anchor's CAPTCHA solver (the
+ * solver needs an active proxy), `proxies: true` maps to a US Anchor proxy,
+ * and the provider's `hardware` config is sent on every session.
  */
-function mapSessionOptions(options?: CreateBrowserSessionOptions): SessionCreateParams {
-  if (!options) return {};
-
+function mapSessionOptions(options?: CreateBrowserSessionOptions, hardware?: AnchorBrowserConfig['hardware']): SessionCreateParams {
   const params: SessionCreateParams = {};
-  const session: NonNullable<SessionCreateParams['session']> = {};
+  const session: NonNullable<SessionCreateParams['session']> & { hardware?: 'mac' } = {};
   const browser: NonNullable<SessionCreateParams['browser']> = {};
+
+  if (hardware) session.hardware = hardware;
+  if (!options) return hardware ? { session } : {};
 
   if (options.viewport) {
     browser.viewport = { width: options.viewport.width, height: options.viewport.height };
@@ -159,10 +165,15 @@ function mapSessionOptions(options?: CreateBrowserSessionOptions): SessionCreate
     session.tags = Object.entries(options.userMetadata).map(([k, v]) => `${k}:${v}`);
   }
 
-  if (typeof options.proxies === 'boolean') {
-    session.proxy = { active: options.proxies, type: 'anchor_proxy' };
+  if (options.proxies === true) {
+    session.proxy = { active: true, type: 'anchor_proxy', country_code: 'us' };
+  } else if (options.proxies === false) {
+    session.proxy = { active: false, type: 'anchor_proxy' };
   } else if (Array.isArray(options.proxies) && options.proxies.length > 0) {
     session.proxy = buildProxyParams(options.proxies[0]!);
+  }
+  if (options.stealth && session.proxy?.active) {
+    browser.captcha_solver = { active: true };
   }
 
   if (Object.keys(browser).length > 0) params.browser = browser;
@@ -227,7 +238,7 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       create: async (config, options) => {
         const client = createClient(config);
         const { apiKey, baseURL } = resolveConfig(config);
-        const response = await client.sessions.create(mapSessionOptions(options));
+        const response = await client.sessions.create(mapSessionOptions(options, config.hardware));
         const data = response.data;
         if (!data?.id) {
           throw new Error('Anchor Browser session creation returned no session id');
