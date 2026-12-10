@@ -47,7 +47,6 @@ const placementKid = `pk_${createHash('sha256').update(placementPublicRaw).diges
 const openServers: tls.Server[] = [];
 
 afterEach(async () => {
-  amberProviderTestHooks.clearInstanceOwners();
   await Promise.all(openServers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
@@ -616,7 +615,7 @@ describe('Amber provider mapping', () => {
     const createClients: AmberClient[] = [];
     const destroyClients: AmberClient[] = [];
     let createCount = 0;
-    let destroyCount = 0;
+    let failedOriginalDestroy = false;
     const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
       createClients.push(this);
       const id = createCount === 0 ? BOX_ID : CHILD_ID;
@@ -625,8 +624,10 @@ describe('Amber provider mapping', () => {
     });
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockImplementation(async function (this: AmberClient) {
       destroyClients.push(this);
-      destroyCount += 1;
-      if (destroyCount === 1) throw new Error('transient destroy failure');
+      if (this === createClients[0] && !failedOriginalDestroy) {
+        failedOriginalDestroy = true;
+        throw new Error('transient destroy failure');
+      }
     });
     try {
       process.env.AMBER_API_KEY = 'owner-key-a';
@@ -635,14 +636,17 @@ describe('Amber provider mapping', () => {
 
       process.env.AMBER_API_KEY = 'owner-key-b';
       process.env.AMBER_SITE_URL = 'https://owner-b.example';
-      await amber({}).sandbox.create();
+      const rotatedProvider = amber({});
+      await rotatedProvider.sandbox.create();
 
       expect(createClients).toHaveLength(2);
       expect(createClients[1]).not.toBe(createClients[0]);
+      await rotatedProvider.sandbox.destroy(original.sandboxId);
+      expect(destroyClients).toEqual([createClients[1]]);
       await expect(original.destroy()).rejects.toThrow('transient destroy failure');
       await original.destroy();
-      expect(destroyClients).toEqual([createClients[0], createClients[0]]);
-      expect(destroyClients[0]).not.toBe(createClients[1]);
+      expect(destroyClients).toEqual([createClients[1], createClients[0], createClients[0]]);
+      expect(destroyClients[1]).not.toBe(createClients[1]);
     } finally {
       create.mockRestore();
       destroy.mockRestore();
