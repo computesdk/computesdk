@@ -224,8 +224,8 @@ describe('Mosaic ComputeSDK provider', () => {
   it('falls back to the shell for paths the files API cannot reach', async () => {
     const commands: string[] = [];
     gateway({
-      'POST /v1/sandboxes': () => json({ id: 'sbx-tmp', state: 'running', tti_ms: 1 }),
-      'POST /v1/sandboxes/sbx-tmp/exec': (body) => {
+      'POST /v1/sandboxes': () => json({ id: 'sbx-etc', state: 'running', tti_ms: 1 }),
+      'POST /v1/sandboxes/sbx-etc/exec': (body) => {
         commands.push(body.cmd);
         return json({ stdout: 'outside\n', stderr: '', exit_code: 0, tti_ms: 1 });
       },
@@ -233,8 +233,8 @@ describe('Mosaic ComputeSDK provider', () => {
 
     const sandbox = await mosaic(config).sandbox.create();
 
-    expect(await sandbox.filesystem.readFile('/tmp/note')).toBe('outside\n');
-    expect(commands[0]).toBe('cat "/tmp/note"');
+    expect(await sandbox.filesystem.readFile('/etc/note')).toBe('outside\n');
+    expect(commands[0]).toBe("cat -- '/etc/note'");
   });
 
   it('checkpoints a sandbox as a named snapshot', async () => {
@@ -472,24 +472,47 @@ describe('Mosaic ComputeSDK provider', () => {
     const sandbox = await mosaic(config).sandbox.create();
 
     expect(await sandbox.filesystem.readFile('/workspace/link.txt')).toBe('payload');
-    expect(calls.at(-1)?.body.cmd).toContain('cat "/workspace/link.txt"');
+    expect(calls.at(-1)?.body.cmd).toContain("cat -- '/workspace/link.txt'");
   });
 
   it('writes a file too big for one exec body through staged uploads', async () => {
     const calls = gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-up', state: 'running' }),
       'PUT /v1/sandboxes/sbx-up/files/content': () => json({ path: 'part', size: 1 }),
-      'POST /v1/sandboxes/sbx-up/exec': () => json({ stdout: '', stderr: '', exit_code: 0 }),
+      'POST /v1/sandboxes/sbx-up/exec': (body) => {
+        if (body.cmd.startsWith('mktemp -d')) {
+          return json({ stdout: '/tmp/.mosaic-stage-12345678\n', stderr: '', exit_code: 0 });
+        }
+        return json({ stdout: '', stderr: '', exit_code: 0 });
+      },
     });
 
     const sandbox = await mosaic(config).sandbox.create();
-    await sandbox.filesystem.writeFile('/tmp/bench/big.txt', 'x'.repeat(100 * 1024));
+    await sandbox.filesystem.writeFile('/var/tmp/big.txt', 'x'.repeat(100 * 1024));
 
     const execs = calls.filter((call) => call.method === 'POST' && call.url.endsWith('/exec'));
     expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
     expect(execs.every((call) => JSON.stringify(call.body).length < 1024)).toBe(true);
-    expect(execs[0].body.cmd).toMatch(/cat "\/workspace\/\.computesdk-upload-[^"]+"\/\* > "\/tmp\/bench\/big\.txt"/);
-    expect(execs[1].body.cmd).toMatch(/^rm -rf "\/workspace\/\.computesdk-upload-/);
+    expect(execs[1].body.cmd).toContain("cat -- '/tmp/.mosaic-stage-12345678/data' > '/var/tmp/big.txt'");
+    expect(execs[2].body.cmd).toBe("rm -rf -- '/tmp/.mosaic-stage-12345678'");
+  });
+
+  it('routes /tmp natively through the files API, uses native exists, and treats absent remove as idempotent', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-native', state: 'running' }),
+      'PUT /v1/sandboxes/sbx-native/files/content': () => json({ path: '/tmp/a.txt', size: 2 }),
+      'GET /v1/sandboxes/sbx-native/files': () =>
+        json({ entries: [{ name: 'a.txt', path: '/tmp/a.txt', kind: 'file', size: 2, modified_at_ns: 1_000_000 }] }),
+      'DELETE /v1/sandboxes/sbx-native/files/content': () =>
+        json({ error: 'delete_failed', message: 'not found' }, 404),
+    });
+
+    const sandbox = await mosaic(config).sandbox.create();
+    await sandbox.filesystem.writeFile('/tmp/a.txt', 'hi');
+    expect(await sandbox.filesystem.exists('/tmp/a.txt')).toBe(true);
+    expect(await sandbox.filesystem.exists('/tmp/missing.txt')).toBe(false);
+    await expect(sandbox.filesystem.remove('/tmp/missing.txt')).resolves.toBeUndefined();
+    expect(calls.some((call) => call.url.endsWith('/exec'))).toBe(false);
   });
 
   it('pauses and resumes the same sandbox through its native handle', async () => {
