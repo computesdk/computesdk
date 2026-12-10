@@ -79,7 +79,7 @@ The default Level 0 network is non-public but still permits the Amber model gate
 - Every filesystem call resolves a relative path against `/home/agent`, the directory that commands run in. `mkdir`, `readdir`, `exists`, and `remove` safely quote paths, including whitespace and leading dashes.
 - Create defaults to a one-hour lease. `timeout` sets the create lease, and `extendLifetime(ms)` extends it from now.
 - `getById`, `list`, and `destroy` use the account's Amber site routes. `list` leaves out snapshots. Destroying a missing sandbox is a no-op.
-- One client serves all calls of one provider config. The first command after `create` uses the connection that made the sandbox. New connections to one host wait for a slot, 6 at a time, until each is authenticated.
+- One client serves all calls of one provider config. The first command after `create` uses the connection that made the sandbox. New connections to one host wait for a slot, 24 at a time, until each is authenticated.
 - Preview URLs are not exposed by this provider.
 
 ## Snapshots
