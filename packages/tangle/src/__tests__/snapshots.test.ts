@@ -10,7 +10,8 @@ it('restores and deletes a workspace through a new client after the source is go
   const createdAt = '2026-11-15T09:30:30.000Z';
   const snapshot = { sandboxId, snapshotId, createdAt, tags: ['name:build'] };
   const ready = { status: 'running', filesystemIncarnationReadiness: 'ready', filesystemIncarnationProvenance: 'fresh',
-    filesystemIncarnationId: '11111111-1111-4111-8111-111111111111', createdAt, capabilities: [] };
+    filesystemIncarnationId: '11111111-1111-4111-8111-111111111111', createdAt, capabilities: [],
+    connection: { runtimeUrl: 'http://127.0.0.1:1' } };
   let sourcePresent = true;
   let deleteStatus = 200;
   let complete = true;
