@@ -337,4 +337,43 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel1.txt', Buffer.from('one'));
     expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel2.txt', Buffer.from('two'));
   });
+
+  it('forwards trimmed non-empty templateId to client.create, omits blank templateId, and rejects invalid templateId slugs', async () => {
+    const createCalls: AmberCreateOptions[] = [];
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      createCalls.push({ ...options });
+      return new AmberSandbox(this, { id: BOX_A, template: options.template }, undefined, '/home/amber');
+    });
+
+    const provider = amber({ apiKey: 'test-template-id' });
+    await provider.sandbox.create();
+    await provider.sandbox.create({ templateId: '   ' });
+    await provider.sandbox.create({ templateId: 'ubuntu-24-04' });
+    await provider.sandbox.create({ sizeClass: 'md', templateId: '  ubuntu-24-04  ' });
+
+    expect(createCalls).toHaveLength(4);
+    expect('template' in createCalls[0]).toBe(false);
+    expect('template' in createCalls[1]).toBe(false);
+    expect(createCalls[2]).toMatchObject({ size: 'mu', template: 'ubuntu-24-04' });
+    expect(createCalls[3]).toMatchObject({ size: 's', template: 'ubuntu-24-04' });
+
+    for (const invalid of ['../ubuntu', '.bad', 'ubuntu.24', 'ubuntu-24.04', 'bad slug', `a${'b'.repeat(64)}`, 42 as unknown as string]) {
+      await expect(provider.sandbox.create({ templateId: invalid })).rejects.toThrow('Amber template must match');
+    }
+    expect(createCalls).toHaveLength(4);
+
+    // The service's rule (crates/amber-api/src/rules.rs, template_name): letters of either case, digits, dashes and
+    // underscores, 1 to 64 of them. A dot is never part of a name.
+    for (const valid of ['Ubuntu_24-04', '-ubuntu', '_ubuntu', 'u', 't'.repeat(64)]) {
+      await provider.sandbox.create({ templateId: valid });
+      expect(createCalls.at(-1)).toMatchObject({ template: valid });
+    }
+    createCalls.length = 4;
+    await expect(provider.sandbox.create({ snapshotId: SNAP_A, templateId: 'ubuntu-24-04' }))
+      .rejects.toThrow(/snapshotId cannot be combined with templateId/);
+    expect(createCalls).toHaveLength(4);
+  });
 });

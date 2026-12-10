@@ -50,21 +50,24 @@ const DOOR_KEEPALIVE_MS = 15_000;
 /** How long a proven Door socket waits in the idle pool, and how many wait for one box. */
 const DOOR_IDLE_TTL_MS = 60_000;
 const MAX_IDLE_PER_DOOR = 4;
-/** amber-door allows 64 open connections per source address on a host, so idle sockets to all its boxes share 16. */
-const MAX_IDLE_DOORS_PER_HOST = 16;
+/** amber-door allows 256 open connections per source address on a host, so idle sockets to all its boxes share 128. */
+const MAX_IDLE_DOORS_PER_HOST = 128;
 const MAX_TRACKED_BOXES = 2_048;
 /**
- * The Door allows 8 connections per source address that have not yet sent an authenticated request. Fresh dials to
- * one Door take one of 6 slots until their first reply, which leaves room for other clients in the process.
+ * The Door allows 32 connections per source address that have not yet sent an authenticated request. Fresh dials to
+ * one Door take one of 24 slots until their first reply, which leaves room for other clients in the process.
  */
-const MAX_UNPROVEN_PER_DOOR = 6;
-/** Background Door DELETEs take at most 2 unproven slots per Door so foreground traffic always has at least 4 free. */
+const MAX_UNPROVEN_PER_DOOR = 24;
+/** Background Door DELETEs take at most 2 unproven slots per Door so foreground traffic always has at least 22 free. */
 const MAX_BG_DELETES_PER_DOOR = 2;
 /** One keep-alive pool for site calls, shared by every client in the process. Idle sockets do not hold Node open. */
 const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 128, keepAliveMsecs: 15_000 });
 const CLIENT_TEST_STATE = Symbol('AmberClient test state');
 const REMEMBER_BOX_HOME = Symbol('AmberClient remember box home');
 const PERSON_NAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
+// The service's own rule for a template name (summationai/amber, crates/amber-api/src/rules.rs, template_name):
+// 1 to 64 ASCII letters, digits, dashes and underscores. No dot, so a name is never a path or a dotted file.
+const TEMPLATE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVED_PERSON_NAMES = new Set(['agent', 'owner', 'root']);
 const RESERVED_PERSON_HOME_ROOTS = new Set([
   'bin',
@@ -203,7 +206,7 @@ interface IdleDoor {
  */
 const idleOnDoorHost = new Map<string, Set<IdleDoor>>();
 
-/** Closes the oldest idle sockets to one Door host, across all clients, until at most 16 are left. */
+/** Closes the oldest idle sockets to one Door host, across all clients, until at most 128 are left. */
 function capIdleDoorsOnHost(doorHost: string): void {
   const parked = idleOnDoorHost.get(doorHost);
   while (parked && parked.size > MAX_IDLE_DOORS_PER_HOST) {
@@ -562,6 +565,13 @@ export function validateAmberPerson(value: unknown): AmberPerson {
     );
   }
   return { name, home: validateAmberHomeDir(home, 'Amber person.home') };
+}
+
+export function validateAmberTemplate(value: unknown): string {
+  if (typeof value !== 'string' || !TEMPLATE_SLUG_PATTERN.test(value)) {
+    throw safeError('Amber template must match /^[A-Za-z0-9_-]{1,64}$/');
+  }
+  return value;
 }
 
 function resolveOptionalPerson(value: unknown): AmberPerson | null | undefined {
@@ -1580,10 +1590,6 @@ function hostData(reply: HttpReply, fallbackId?: string): AmberBoxData {
   return boxData(parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed, fallbackId);
 }
 
-function sizeTemplate(size: string): string {
-  return `box-${size}`;
-}
-
 /**
  * What a download does after a stream that began at `offset` failed: `retry` resumes after the bytes it holds,
  * `restart` drops them and starts at byte 0, `restart_anew` does that and asks for no resume again, `raise` gives up.
@@ -2512,6 +2518,7 @@ export class AmberClient {
   ): Promise<AmberSandbox> {
     const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
+    const template = options.template === undefined ? undefined : validateAmberTemplate(options.template);
     const rawPerson = options.person !== undefined ? options.person : this.#config.person;
     const person = resolveOptionalPerson(rawPerson);
     const requestLabel = randomBytes(12).toString('hex');
@@ -2519,6 +2526,7 @@ export class AmberClient {
     const name = options.name ?? `csdk-${requestLabel.slice(0, 16)}`;
     const ttlSeconds = options.ttlSeconds === undefined ? this.#config.ttlSeconds : options.ttlSeconds;
     const siteBody: Record<string, unknown> = { size, name, labels, ttl_seconds: ttlSeconds };
+    if (template !== undefined) siteBody.template = template;
     let placed: Record<string, unknown>;
     try {
       placed = await this.requestSite('POST', '/api/v1/sandboxes', siteBody);
@@ -2534,10 +2542,12 @@ export class AmberClient {
       const { placement, seed } = this.cacheCreateSession(placed, id);
       const createPass = placed.create_pass;
       if (typeof createPass !== 'string' || !createPass) throw safeError('Amber site returned no create pass');
+      // The host keeps its box-<size> default: a Level 0 host takes the template from the signed pass, and an older
+      // host reads it from the body, as it did before templates could be named.
       const hostBody: Record<string, unknown> = {
-        template: options.template ?? sizeTemplate(size),
         name,
         labels,
+        template: template ?? `box-${size}`,
       };
       const network = options.network ?? this.#config.network;
       if (network === 'public' || network === 'none') hostBody.network = network;
@@ -2590,6 +2600,9 @@ export class AmberClient {
     }
     if ((options as { person?: unknown }).person !== undefined) {
       throw safeError('Amber forks keep their parent\'s user and home directory, so fork() does not take a person option');
+    }
+    if ((options as { template?: unknown }).template !== undefined) {
+      throw safeError('Amber forks keep their parent\'s disk image, so fork() does not take a template option');
     }
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
@@ -3101,6 +3114,7 @@ export const amberTestHooks = {
   safeError,
   sanitizeErrorText,
   validateAmberPerson,
+  validateAmberTemplate,
   clientState: (client: AmberClient, id?: string) => client[CLIENT_TEST_STATE](id),
   verifyDoorCertificate,
   verifyDoorTrust,

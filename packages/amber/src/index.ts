@@ -21,6 +21,7 @@ import {
   AmberSandbox,
   resolveAmberConfig,
   validateAmberPerson,
+  validateAmberTemplate,
   type AmberBoxData,
   type AmberConfig,
   type AmberCreateOptions,
@@ -35,6 +36,7 @@ export {
   connectPinnedDoor,
   resolveAmberConfig,
   validateAmberPerson,
+  validateAmberTemplate,
   verifyDoorCertificate,
   verifyPlacementToken,
   type AmberBoxData,
@@ -314,6 +316,20 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (options?.snapshotId !== undefined && options.person !== undefined) {
     throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with person overrides.');
   }
+  let template: string | undefined;
+  if (options?.templateId !== undefined) {
+    if (typeof options.templateId !== 'string') {
+      validateAmberTemplate(options.templateId);
+    } else {
+      const trimmedTemplate = options.templateId.trim();
+      if (trimmedTemplate.length > 0) {
+        template = validateAmberTemplate(trimmedTemplate);
+      }
+    }
+  }
+  if (options?.snapshotId !== undefined && template !== undefined) {
+    throw new Error('Amber forked sandboxes inherit their parent disk image, so snapshotId cannot be combined with templateId overrides.');
+  }
   const rawEgress = options?.egress;
   if (Array.isArray(rawEgress)) {
     throw new Error('Amber Level 0 does not support a native hostname allowlist. Use ComputeSDK egress router options instead.');
@@ -354,7 +370,7 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     network: rawNetwork ?? (rawEgress === 'none' || rawEgress === 'public' ? rawEgress : config.network),
     ttlSeconds: timeoutTtl,
     readyTimeoutMs: options?.readyTimeoutMs,
-    template: options?.templateId,
+    ...(template !== undefined ? { template } : {}),
     ...(person !== undefined ? { person } : {}),
   };
 }

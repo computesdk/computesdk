@@ -830,6 +830,7 @@ interface FakeDoor {
   /** Sockets to the Door that are still open. */
   open: number;
   sessionDelayMs: number;
+  createDelayMs: number;
   /** Ends a reused socket at its first session request, with no reply. */
   dropReusedSession: boolean;
   /** Refuses a session pass it has read before with 401, as the real Door does. */
@@ -876,6 +877,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     execStdout: [],
     open: 0,
     sessionDelayMs: 0,
+    createDelayMs: 0,
     dropReusedSession: false,
     singleUsePasses: false,
     copyInMode: 'stall',
@@ -1022,27 +1024,31 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           if (door.sessionDelayMs) setTimeout(reply, door.sessionDelayMs);
           else reply();
         } else if (method === 'POST' && target === '/v1/boxes') {
-          prove();
-          const inlinePass = headers['x-amber-session-pass'];
-          let boundHeader = '';
-          if (door.bindSessionOnCreate && inlinePass && (!door.singleUsePasses || !spent.has(inlinePass))) {
-            spent.add(inlinePass);
-            socketSessionBound = true;
-            boundHeader = 'X-Amber-Session-Bound: 1\r\n';
-          }
           const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
-          door.boxStates.set(id, 'running');
-          const json = JSON.stringify({
-            data: {
-              id,
-              state: 'running',
-              ...(typeof body.name === 'string' ? { name: body.name } : {}),
-              ...(door.confirmPersonOnCreate && body.person ? { person: body.person } : {}),
-            },
-          });
-          const connection = door.closeOnCreate ? 'close' : 'keep-alive';
-          socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: ${connection}\r\n\r\n${json}`);
-          if (door.closeOnCreate) socket.end();
+          const reply = () => {
+            prove();
+            const inlinePass = headers['x-amber-session-pass'];
+            let boundHeader = '';
+            if (door.bindSessionOnCreate && inlinePass && (!door.singleUsePasses || !spent.has(inlinePass))) {
+              spent.add(inlinePass);
+              socketSessionBound = true;
+              boundHeader = 'X-Amber-Session-Bound: 1\r\n';
+            }
+            door.boxStates.set(id, 'running');
+            const json = JSON.stringify({
+              data: {
+                id,
+                state: 'running',
+                ...(typeof body.name === 'string' ? { name: body.name } : {}),
+                ...(door.confirmPersonOnCreate && body.person ? { person: body.person } : {}),
+              },
+            });
+            const connection = door.closeOnCreate ? 'close' : 'keep-alive';
+            socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: ${connection}\r\n\r\n${json}`);
+            if (door.closeOnCreate) socket.end();
+          };
+          if (door.createDelayMs) setTimeout(reply, door.createDelayMs);
+          else reply();
         } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/fork$/.test(target)) {
           prove();
           const inlinePass = headers['x-amber-session-pass'];
@@ -1390,7 +1396,7 @@ describe('Amber Door connections', () => {
     expect(passes).toBe(2);
   });
 
-  it('keeps at most 16 idle sockets to one Door host across all its boxes', async () => {
+  it('keeps at most 128 idle sockets to one Door host across all its boxes', async () => {
     const server = net.createServer((socket) => socket.on('error', () => undefined));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as net.AddressInfo;
@@ -1403,23 +1409,23 @@ describe('Amber Door connections', () => {
       const socket = net.connect(port, '127.0.0.1', () => resolve(socket));
     });
     const parked: net.Socket[] = [];
-    for (let n = 0; n < 20; n += 1) {
+    for (let n = 0; n < 132; n += 1) {
       const socket = await connect();
       parked.push(socket);
       keep(placement(`box-${n}.door`), socket);
     }
-    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(16);
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(128);
     expect(parked.slice(0, 4).every((socket) => socket.destroyed)).toBe(true);
     // Another Door host has a budget of its own.
     const elsewhere = await connect();
     keep(placement('box-x.door', port + 1), elsewhere);
     expect(elsewhere.destroyed).toBe(false);
-    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(16);
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(128);
     for (const socket of [...parked, elsewhere]) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
   });
 
-  it('shares the 16-socket budget per Door host across clients, but never their sockets', async () => {
+  it('shares the 128-socket budget per Door host across clients, but never their sockets', async () => {
     const server = net.createServer((socket) => socket.on('error', () => undefined));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as net.AddressInfo;
@@ -1434,21 +1440,21 @@ describe('Amber Door connections', () => {
     });
     const parked: net.Socket[] = [];
     for (const [name, client] of [['a', first], ['b', second]] as const) {
-      for (let n = 0; n < 10; n += 1) {
+      for (let n = 0; n < 66; n += 1) {
         const socket = await connect();
         parked.push(socket);
         client.keepDoor(placement(`${name}-${n}.door`), socket);
       }
     }
-    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(16);
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(128);
     expect(parked.slice(0, 4).every((socket) => socket.destroyed)).toBe(true);
     // A socket taken for use leaves the budget, so parking one more closes nothing, least of all the one in use.
     expect(first.takeIdleDoor(placement('a-4.door'))).toBe(parked[4]);
     const extra = await connect();
     parked.push(extra);
-    second.keepDoor(placement('b-10.door'), extra);
+    second.keepDoor(placement('b-66.door'), extra);
     expect(parked[4].destroyed).toBe(false);
-    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(17);
+    expect(parked.filter((socket) => !socket.destroyed)).toHaveLength(129);
     // A client never takes a socket that another client parked.
     expect(second.takeIdleDoor(placement('a-9.door'))).toBeUndefined();
     expect(first.takeIdleDoor(placement('a-9.door'))).toBe(parked[9]);
@@ -1472,13 +1478,13 @@ describe('Amber Door connections', () => {
     expect(siteRequest).not.toHaveBeenCalled();
   });
 
-  it('holds fresh dials to one Door to six until each is proven', async () => {
+  it('holds fresh dials to one Door to 24 until each is proven', async () => {
     const door = await fakeDoor({ sessionDelayMs: 40 });
     const client = doorClient(door);
-    await Promise.all(Array.from({ length: 12 }, () => client.exec(BOX_ID, 'true')));
-    expect(door.connections).toBe(12);
-    expect(door.maxUnproven).toBeGreaterThan(1);
-    expect(door.maxUnproven).toBeLessThanOrEqual(6);
+    await Promise.all(Array.from({ length: 36 }, () => client.exec(BOX_ID, 'true')));
+    expect(door.connections).toBe(36);
+    expect(door.maxUnproven).toBeGreaterThan(6);
+    expect(door.maxUnproven).toBeLessThanOrEqual(24);
   });
 
   it('shares one client across 100 separately-created equivalent provider configs', () => {
@@ -1739,16 +1745,16 @@ describe('Amber session prewarming', () => {
     await vi.waitFor(() => expect(door.open).toBe(0));
   });
 
-  it('shares the 16-socket per-Door-host idle budget with prewarmed sessions', async () => {
+  it('shares the 128-socket per-Door-host idle budget with prewarmed sessions', async () => {
     const door = await fakeDoor();
     const signed = signedPlacement(door.port);
     let seq = 0;
     const clients: AmberClient[] = [];
     const sandboxes: AmberSandbox[] = [];
     try {
-      // Each create stages one session. First use expands every client to its configured target of five.
-      for (let i = 0; i < 4; i += 1) {
-        const client = new AmberClient({ apiKey: `test-${i}`, passPubkeys: signed.keys, prewarmSessions: 5 }, {
+      // Each create stages one session. First use expands every client to its configured target of eight (18 * 8 = 144 > 128).
+      for (let i = 0; i < 18; i += 1) {
+        const client = new AmberClient({ apiKey: `test-${i}`, passPubkeys: signed.keys, prewarmSessions: 8 }, {
           siteRequest: async (method, target) => {
             if (method === 'POST' && target === '/api/v1/sandboxes') {
               return {
@@ -1768,11 +1774,11 @@ describe('Amber session prewarming', () => {
         clients.push(client);
         sandboxes.push(await client.create());
       }
-      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(4));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(18));
       await Promise.all(sandboxes.map((sandbox) => sandbox.exec('true')));
-      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(24));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(162));
       await pause(30);
-      expect(door.open).toBeLessThanOrEqual(16);
+      expect(door.open).toBeLessThanOrEqual(128);
     } finally {
       for (const client of clients) client.close();
     }
@@ -1893,19 +1899,19 @@ describe('Amber session prewarming', () => {
     const blocker = doorClient(door, {}, 5_000, 0);
     const caller = doorClient(door, {}, 100, 0);
     try {
-      // Occupy all 6 unproven per-Door dial slots for 600ms.
-      const occupiers = Array.from({ length: 6 }, () => blocker.exec(BOX_ID, 'true'));
-      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(6));
+      // Occupy all 24 unproven per-Door dial slots for 600ms.
+      const occupiers = Array.from({ length: 24 }, () => blocker.exec(BOX_ID, 'true'));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(24));
 
-      // A 7th caller with a 100ms budget must time out waiting for a slot and never dispatch a 7th /v1/sessions
-      // even after the 6 occupying calls finish and release their slots.
+      // A 25th caller with a 100ms budget must time out waiting for a slot and never dispatch a 25th /v1/sessions
+      // even after the 24 occupying calls finish and release their slots.
       const t0 = Date.now();
       await expect(caller.exec(BOX_ID, 'true')).rejects.toThrow(/timed out/);
       expect(Date.now() - t0).toBeLessThan(300);
 
       await Promise.all(occupiers);
       await pause(30);
-      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(6);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(24);
     } finally {
       caller.close();
       blocker.close();
@@ -2737,7 +2743,7 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
         door.requests.filter((r) => r.method === 'DELETE'),
       ).toHaveLength(2));
 
-      // Only 2 of 6 unproven Door slots are occupied by hanging background DELETEs; foreground create() finishes immediately!
+      // Only 2 of 24 unproven Door slots are occupied by hanging background DELETEs; foreground create() finishes immediately!
       const started = Date.now();
       const fg = await client.create({ name: 'foreground-box' });
       const elapsed = Date.now() - started;
@@ -2888,5 +2894,133 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     } finally {
       client.close();
     }
+  });
+
+  it('completes a concurrent 24-box Door create burst in one unproven wave without 6-way serialization or 16-socket idle eviction', async () => {
+    const burstIds = Array.from({ length: 24 }, (_, idx) => trackedBoxId(idx + 200));
+    const door = await fakeDoor({
+      bindSessionOnCreate: true,
+      requireBoundSession: true,
+      singleUsePasses: true,
+      createDelayMs: 250,
+      createBoxIds: burstIds,
+    });
+    const tokens = new Map<string, string>();
+    let sharedKeys = '';
+    for (const id of burstIds) {
+      const signed = signedPlacement(door.port, id);
+      tokens.set(id, signed.token);
+      sharedKeys = signed.keys;
+    }
+    let nextIdx = 0;
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: sharedKeys,
+      prewarmSessions: 0,
+    }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          const id = burstIds[nextIdx++];
+          return {
+            placement_token: tokens.get(id),
+            create_pass: `create-${id}`,
+            session_pass: `session-${id}`,
+            sandbox: { id, state: 'running' },
+          };
+        }
+        throw new Error(`unexpected site call ${method} ${target}`);
+      },
+    });
+    try {
+      const sandboxes = await Promise.all(burstIds.map((_, idx) => client.create({ name: `burst-${idx}` })));
+      expect(sandboxes).toHaveLength(24);
+      // All 24 POST /v1/boxes dials proceed concurrently in a single wave (no 6-slot serialization)
+      // and all 24 pre-bound 1-RTT create sockets remain parked (no 16-socket per-host eviction).
+      expect(door.maxUnproven).toBe(24);
+      expect(door.connections).toBe(24);
+      expect(door.open).toBe(24);
+
+      const results = await Promise.all(sandboxes.map((sandbox) => sandbox.exec('true')));
+      expect(results.every((res) => res.exitCode === 0)).toBe(true);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
+      expect(door.connections).toBe(24);
+    } finally {
+      client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
+  });
+
+  it('sends template to the site only when given, gives the host box-<size> by default, and rejects invalid template slugs', async () => {
+    const firstId = trackedBoxId(301);
+    const secondId = trackedBoxId(302);
+    const thirdId = trackedBoxId(303);
+    const door = await fakeDoor({ createBoxIds: [firstId, secondId, thirdId] });
+    const firstSigned = signedPlacement(door.port, firstId);
+    const secondSigned = signedPlacement(door.port, secondId);
+    const thirdSigned = signedPlacement(door.port, thirdId);
+    const siteBodies: Array<Record<string, unknown>> = [];
+    let idx = 0;
+    const client = new AmberClient({
+      apiKey: 'test',
+      passPubkeys: firstSigned.keys,
+      prewarmSessions: 0,
+    }, {
+      siteRequest: async (method, target, body) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          siteBodies.push({ ...body });
+          const current = [
+            { id: firstId, token: firstSigned.token },
+            { id: secondId, token: secondSigned.token },
+            { id: thirdId, token: thirdSigned.token },
+          ][idx++];
+          return {
+            placement_token: current.token,
+            create_pass: `create-${current.id}`,
+            session_pass: `session-${current.id}`,
+            sandbox: { id: current.id, state: 'running' },
+          };
+        }
+        return {};
+      },
+    });
+    try {
+      await client.create({ name: 'default-box' });
+      await client.create({ name: 'oci-box', template: 'ubuntu-24-04' });
+      await client.create({ name: 'small-box', size: 's' });
+
+      expect(siteBodies).toHaveLength(3);
+      expect('template' in siteBodies[0]).toBe(false);
+      expect(siteBodies[1].template).toBe('ubuntu-24-04');
+      expect('template' in siteBodies[2]).toBe(false);
+
+      const hostCreates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
+      expect(hostCreates).toHaveLength(3);
+      expect(hostCreates[0].body.template).toBe('box-mu');
+      expect(hostCreates[1].body.template).toBe('ubuntu-24-04');
+      expect(hostCreates[2].body.template).toBe('box-s');
+
+      for (const bad of [
+        '',
+        '   ',
+        '.ubuntu',
+        'ubuntu.24',
+        'ubuntu-24.04',
+        '../ubuntu',
+        'ubuntu/24.04',
+        'ubuntu 24',
+        `a${'b'.repeat(64)}`,
+        123 as unknown as string,
+      ]) {
+        await expect(client.create({ template: bad })).rejects.toThrow('Amber template must match');
+      }
+      await expect(client.fork(firstId, { template: 'ubuntu-24-04' } as never))
+        .rejects.toThrow("Amber forks keep their parent's disk image");
+      // Invalid calls fail closed before sending any site or Door request.
+      expect(siteBodies).toHaveLength(3);
+      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(3);
+    } finally {
+      client.close();
+    }
+    await vi.waitFor(() => expect(door.open).toBe(0));
   });
 });
