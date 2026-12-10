@@ -630,13 +630,15 @@ describe('Amber provider mapping', () => {
       }
     });
     try {
+      const shared = {};
       process.env.AMBER_API_KEY = 'owner-key-a';
       process.env.AMBER_SITE_URL = 'https://owner-a.example';
-      const original = await amber({}).sandbox.create();
+      const originalProvider = amber(shared);
 
       process.env.AMBER_API_KEY = 'owner-key-b';
       process.env.AMBER_SITE_URL = 'https://owner-b.example';
-      const rotatedProvider = amber({});
+      const rotatedProvider = amber(shared);
+      const original = await originalProvider.sandbox.create();
       await rotatedProvider.sandbox.create();
 
       expect(createClients).toHaveLength(2);
@@ -649,6 +651,104 @@ describe('Amber provider mapping', () => {
       expect(destroyClients[1]).not.toBe(createClients[1]);
     } finally {
       create.mockRestore();
+      destroy.mockRestore();
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+      if (previousSite === undefined) delete process.env.AMBER_SITE_URL;
+      else process.env.AMBER_SITE_URL = previousSite;
+    }
+  });
+
+  it('does not read accessor-backed config while constructing a provider', async () => {
+    let reads = 0;
+    let key = 'lazy-accessor-key-a';
+    const createClients: AmberClient[] = [];
+    const config = Object.defineProperties({}, {
+      apiKey: {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return key;
+        },
+      },
+      siteUrl: { enumerable: true, value: 'https://lazy-accessor.example' },
+    }) as AmberConfig;
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      return new AmberSandbox(this, { id: BOX_ID });
+    });
+    try {
+      const first = amber(config);
+      expect(reads).toBe(0);
+      await first.sandbox.create();
+      expect(reads).toBe(2);
+
+      key = 'lazy-accessor-key-b';
+      const second = amber(config);
+      expect(reads).toBe(2);
+      await second.sandbox.create();
+      expect(reads).toBe(4);
+      expect(createClients[1]).not.toBe(createClients[0]);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('keeps sandbox and snapshot cleanup bound across 5000 later creates', async () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const previousSite = process.env.AMBER_SITE_URL;
+    const createClients: AmberClient[] = [];
+    const forkClients: AmberClient[] = [];
+    const listClients: AmberClient[] = [];
+    const destroyClients: AmberClient[] = [];
+    let createCount = 0;
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      const id = createCount === 0 ? BOX_ID : trackedBoxId(createCount + 1);
+      createCount += 1;
+      return new AmberSandbox(this, { id });
+    });
+    const fork = vi.spyOn(AmberClient.prototype, 'fork').mockImplementation(async function (this: AmberClient) {
+      forkClients.push(this);
+      return new AmberSandbox(this, {
+        id: CHILD_ID,
+        labels: { 'computesdk.snapshot': 'true', 'computesdk.source_id': BOX_ID },
+      });
+    });
+    const list = vi.spyOn(AmberClient.prototype, 'list').mockImplementation(async function (this: AmberClient) {
+      listClients.push(this);
+      return [new AmberSandbox(this, {
+        id: CHILD_ID,
+        labels: { 'computesdk.snapshot': 'true', 'computesdk.source_id': BOX_ID },
+      })];
+    });
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockImplementation(async function (this: AmberClient) {
+      destroyClients.push(this);
+    });
+    try {
+      process.env.AMBER_API_KEY = 'retained-key-a';
+      process.env.AMBER_SITE_URL = 'https://retained-a.example';
+      const originalProvider = amber({});
+      const original = await originalProvider.sandbox.create();
+      const snapshot = await originalProvider.snapshot!.create(original.sandboxId);
+
+      process.env.AMBER_API_KEY = 'retained-key-b';
+      process.env.AMBER_SITE_URL = 'https://retained-b.example';
+      const churnProvider = amber({});
+      await Promise.all(Array.from({ length: 5_000 }, () => churnProvider.sandbox.create()));
+
+      const originalClient = createClients[0];
+      expect(new Set(createClients.slice(1))).toEqual(new Set([createClients[1]]));
+      expect(createClients[1]).not.toBe(originalClient);
+      expect(forkClients).toEqual([originalClient]);
+      await original.destroy();
+      await originalProvider.snapshot!.delete(snapshot.id);
+      expect(listClients).toEqual([originalClient]);
+      expect(destroyClients).toEqual([originalClient, originalClient]);
+    } finally {
+      create.mockRestore();
+      fork.mockRestore();
+      list.mockRestore();
       destroy.mockRestore();
       if (previousKey === undefined) delete process.env.AMBER_API_KEY;
       else process.env.AMBER_API_KEY = previousKey;

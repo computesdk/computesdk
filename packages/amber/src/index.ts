@@ -8,6 +8,7 @@ import type {
   FileEntry,
   InstanceInfo,
   ListSnapshotsOptions,
+  ProviderConfig,
   RunCommandOptions,
   SnapshotCapabilities,
 } from '@computesdk/provider';
@@ -91,8 +92,6 @@ function fullPath(path: string): string {
 const clients = new WeakMap<AmberConfig, AmberClient>();
 const serialClients = new Map<string, AmberClient>();
 const MAX_SERIAL_CLIENTS = 64;
-const instanceOwners = new WeakMap<AmberConfig, Map<string, AmberClient>>();
-const MAX_INSTANCE_OWNERS = 4_096;
 const SERIAL_CONFIG_KEYS = new Set([
   'apiKey',
   'siteUrl',
@@ -106,6 +105,8 @@ const SERIAL_CONFIG_KEYS = new Set([
 ]);
 
 type ResolvedAmberConfig = ReturnType<typeof resolveAmberConfig>;
+type AmberProviderFactory = ReturnType<typeof defineProvider<AmberSandbox, AmberConfig>>;
+type AmberProviderConfig = Parameters<AmberProviderFactory>[0];
 
 function isSerializableConfig(config: AmberConfig): boolean {
   const prototype = Object.getPrototypeOf(config);
@@ -121,6 +122,22 @@ function isSerializableConfig(config: AmberConfig): boolean {
     ) return false;
   }
   return true;
+}
+
+function eagerClientConfig(rawConfig: AmberProviderConfig): AmberConfig | undefined {
+  if (!rawConfig || typeof rawConfig !== 'object') return undefined;
+  const prototype = Object.getPrototypeOf(rawConfig);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  const snapshot: Record<string, unknown> = {};
+  for (const key of Reflect.ownKeys(rawConfig)) {
+    if (typeof key !== 'string' || (key !== 'processRuntime' && !SERIAL_CONFIG_KEYS.has(key))) return undefined;
+    const descriptor = Object.getOwnPropertyDescriptor(rawConfig, key);
+    if (!descriptor || !('value' in descriptor)) return undefined;
+    const type = typeof descriptor.value;
+    if (descriptor.value !== null && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint')) return undefined;
+    if (key !== 'processRuntime') snapshot[key] = descriptor.value;
+  }
+  return snapshot as AmberConfig;
 }
 
 function serialClientKey(resolved: ResolvedAmberConfig): string {
@@ -171,18 +188,6 @@ function clientFor(config: AmberConfig): AmberClient {
     clients.set(config, client);
   }
   return client;
-}
-
-function rememberOwner(config: AmberConfig, instanceId: string, client: AmberClient): void {
-  const owners = instanceOwners.get(config) ?? new Map<string, AmberClient>();
-  instanceOwners.set(config, owners);
-  owners.delete(instanceId);
-  owners.set(instanceId, client);
-  while (owners.size > MAX_INSTANCE_OWNERS) {
-    const oldest = owners.keys().next().value;
-    if (oldest === undefined) break;
-    owners.delete(oldest);
-  }
 }
 
 /** Directories known to exist in each sandbox. A guess: a write that fails makes the directory and tries once more. */
@@ -297,7 +302,6 @@ async function createAmberInstance(
     await sandbox.destroy().catch(() => undefined);
     throw abortReason(signal);
   }
-  rememberOwner(config, sandbox.id, client);
   return { instance: sandbox, instanceId: sandbox.id };
 }
 
@@ -338,7 +342,9 @@ function parseDirectory(raw: string): FileEntry[] {
   });
 }
 
-export const amber = defineProvider<AmberSandbox, AmberConfig>({
+const makeProviderDefinition = (
+  providerClientFor: (config: AmberConfig) => AmberClient,
+): ProviderConfig<AmberSandbox, AmberConfig> => ({
   name: 'amber',
   sizes: (_config, profile) => {
     const native = profile.sizeClass === 'xs' || profile.sizeClass === 'sm'
@@ -355,30 +361,25 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
   },
   methods: {
     instances: {
-      create: createAmberInstance,
+      create: async (config, options) => createAmberInstance(config, options, providerClientFor(config)),
 
       getById: async (config, instanceId) => {
-        const client = clientFor(config);
+        const client = providerClientFor(config);
         const sandbox = await client.get(instanceId);
-        if (sandbox) rememberOwner(config, sandbox.id, client);
         return sandbox ? { instance: sandbox, instanceId: sandbox.id } : null;
       },
 
       // Snapshots are sandboxes too, kept asleep; they are listed by `snapshot.list`, not here.
       list: async (config) => {
-        const client = clientFor(config);
+        const client = providerClientFor(config);
         const sandboxes = await client.list();
-        for (const sandbox of sandboxes) rememberOwner(config, sandbox.id, client);
         return sandboxes
           .filter((sandbox) => !isSnapshot(sandbox.data))
           .map((sandbox) => ({ instance: sandbox, instanceId: sandbox.id }));
       },
 
       destroy: async (config, instanceId) => {
-        const owners = instanceOwners.get(config);
-        const client = owners?.get(instanceId) ?? clientFor(config);
-        await client.destroy(instanceId);
-        owners?.delete(instanceId);
+        await providerClientFor(config).destroy(instanceId);
       },
 
       runCommand: async (sandbox, command, options?: RunCommandOptions): Promise<CommandResult> => {
@@ -518,17 +519,15 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
         const labels: Record<string, string> = { ...Object.fromEntries(extra), ...own };
         // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.
         // Snapshots sleep untouched until restored, so never prewarm Door sessions on them.
-        const client = clientFor(config);
+        const client = providerClientFor(config);
         const snapshot = await client.fork(instanceId, { labels, ttlSeconds: null, prewarm: false });
-        rememberOwner(config, snapshot.id, client);
         return snapshotOf(snapshot.data, name);
       },
 
       list: async (config, options?: ListSnapshotsOptions): Promise<Snapshot[]> => {
         const source = options?.instanceId ?? options?.sandboxId;
-        const client = clientFor(config);
+        const client = providerClientFor(config);
         const sandboxes = await client.list();
-        for (const sandbox of sandboxes) rememberOwner(config, sandbox.id, client);
         const found = sandboxes
           .map((sandbox) => sandbox.data)
           .filter((data) => isSnapshot(data) && (source === undefined || data.labels?.[SNAPSHOT_SOURCE_LABEL] === source))
@@ -538,20 +537,32 @@ export const amber = defineProvider<AmberSandbox, AmberConfig>({
 
       delete: async (config, snapshotId): Promise<void> => {
         // Snapshots and sandboxes share box IDs. The site's list names cold and sleeping boxes too, without waking them.
-        const owners = instanceOwners.get(config);
-        const client = owners?.get(snapshotId) ?? clientFor(config);
+        const client = providerClientFor(config);
         const target = (await client.list()).find((sandbox) => sandbox.id === snapshotId);
-        if (!target) {
-          owners?.delete(snapshotId);
-          return;
-        }
+        if (!target) return;
         if (!isSnapshot(target.data)) throw new Error(`Amber snapshot ${snapshotId} is a live sandbox, not a snapshot`);
         await client.destroy(snapshotId);
-        owners?.delete(snapshotId);
       },
     },
   },
 });
+
+export const amber: AmberProviderFactory = (rawConfig = {}) => {
+  let bound: AmberClient | undefined;
+  const eagerConfig = eagerClientConfig(rawConfig);
+  if (eagerConfig) {
+    try {
+      bound = clientFor(eagerConfig);
+    } catch {
+      // Preserve lazy validation: sizes and snapshot capabilities do not require credentials.
+    }
+  }
+  const providerClientFor = (config: AmberConfig): AmberClient => {
+    bound ??= eagerConfig === undefined ? new AmberClient(config) : clientFor(config);
+    return bound;
+  };
+  return defineProvider<AmberSandbox, AmberConfig>(makeProviderDefinition(providerClientFor))(rawConfig);
+};
 
 function stringLabels(metadata?: Record<string, unknown>): Record<string, string> {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
