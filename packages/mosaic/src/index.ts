@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { defineProvider, escapeShellArg, startShellProcess, InstanceSizeError } from '@computesdk/provider';
 import type {
@@ -23,6 +24,19 @@ const DEFAULT_MAX_CONCURRENT_REQUESTS = 32;
 // smooths a burst of connection setups, it does not cap throughput.
 const REQUEST_QUEUE_GRACE_MS = 1_000;
 const COMMAND_HTTP_TIMEOUT_BUFFER_MS = 5_000;
+// Commands with a timeout at or above this threshold run as durable processes
+// and are polled with transient-error retries so a dropped HTTP connection
+// cannot abort a long build. Short commands keep synchronous /exec for 1-RTT
+// latency.
+const DETACHED_COMMAND_THRESHOLD_MS = 60_000;
+const PROCESS_HTTP_TIMEOUT_MS = 30_000;
+const PROCESS_KILL_TIMEOUT_MS = 5_000;
+const PROCESS_POLL_INITIAL_MS = 200;
+const PROCESS_POLL_MAX_MS = 1_000;
+const PROCESS_MAX_TRANSIENT_RETRIES = 5;
+const PROCESS_RETRY_BASE_MS = 500;
+const PROCESS_RETRY_MAX_MS = 5_000;
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 520, 521, 522, 523, 524]);
 const BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 const BUILD_POLL_INTERVAL_MS = 2_000;
 const WORKSPACE = '/workspace';
@@ -147,6 +161,27 @@ interface MarExecResponse {
   tti_ms: number;
 }
 
+interface MarProcessInfo {
+  id: string;
+  state: string;
+  exit_code: number | null;
+  termination?: {
+    signal?: string;
+    oom_killed?: boolean;
+    timed_out?: boolean;
+  };
+}
+
+interface MarProcessLogs {
+  process_id?: string;
+  stdout: string;
+  stderr: string;
+  next_stdout_offset: number;
+  next_stderr_offset: number;
+  state: string;
+  draining?: boolean;
+}
+
 interface MarVmInfo {
   id: string;
   template: string;
@@ -190,6 +225,195 @@ class MosaicApiError extends Error {
     super(message);
     this.name = 'MosaicApiError';
   }
+}
+
+class CommandTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Mosaic command timed out after ${timeoutMs}ms`);
+    this.name = 'CommandTimeoutError';
+  }
+}
+
+function isTransientTransportError(error: unknown, allowInFlightConflict = false): boolean {
+  if (error instanceof CommandTimeoutError) return false;
+  if (error instanceof MosaicApiError) {
+    if (TRANSIENT_HTTP_STATUSES.has(error.status)) return true;
+    return allowInFlightConflict && error.status === 409 && error.message.includes('idempotency_key_in_flight');
+  }
+  return error instanceof Error;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTransientRetries<T>(
+  fn: (attemptTimeoutMs: number) => Promise<T>,
+  deadline: number,
+  timeoutMs: number,
+  allowInFlightConflict = false,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new CommandTimeoutError(timeoutMs);
+    try {
+      return await fn(Math.min(PROCESS_HTTP_TIMEOUT_MS, remaining));
+    } catch (error) {
+      if (!isTransientTransportError(error, allowInFlightConflict) || attempt >= PROCESS_MAX_TRANSIENT_RETRIES) {
+        throw error;
+      }
+      const afterErrorRemaining = deadline - Date.now();
+      if (afterErrorRemaining <= 0) throw new CommandTimeoutError(timeoutMs);
+      const delay = Math.min(PROCESS_RETRY_MAX_MS, PROCESS_RETRY_BASE_MS * 2 ** attempt);
+      await sleep(Math.min(delay, afterErrorRemaining));
+    }
+  }
+}
+
+async function killProcessBestEffort(config: MosaicConfig, processPath: string): Promise<void> {
+  try {
+    await request<void>(config, processPath, { method: 'DELETE' }, PROCESS_KILL_TIMEOUT_MS);
+  } catch {
+    // Best-effort cleanup after a command timeout.
+  }
+}
+
+async function execDetached(
+  sandbox: MosaicSandbox,
+  command: string,
+  options: RunCommandOptions,
+  timeoutMs: number,
+): Promise<CommandResult> {
+  const started = performance.now();
+  const deadline = Date.now() + timeoutMs;
+  const idempotencyKey = randomUUID();
+  const basePath = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes`;
+
+  const startedProcess = await withTransientRetries(
+    (attemptTimeoutMs) =>
+      request<MarProcessInfo>(
+        sandbox.config,
+        basePath,
+        {
+          method: 'POST',
+          headers: { 'idempotency-key': idempotencyKey },
+          body: JSON.stringify({
+            cmd: `exec </dev/null\n${commandWithOptions(command, options)}`,
+            timeout_ms: timeoutMs,
+            pty: false,
+          }),
+        },
+        attemptTimeoutMs,
+      ),
+    deadline,
+    timeoutMs,
+    true,
+  );
+
+  const processPath = `${basePath}/${encodeURIComponent(startedProcess.id)}`;
+  let stdout = '';
+  let stderr = '';
+  let stdoutOffset = 0;
+  let stderrOffset = 0;
+  let idlePolls = 0;
+
+  for (;;) {
+    let logs: MarProcessLogs;
+    try {
+      logs = await withTransientRetries(
+        (attemptTimeoutMs) =>
+          request<MarProcessLogs>(
+            sandbox.config,
+            `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
+            { method: 'GET' },
+            attemptTimeoutMs,
+          ),
+        deadline,
+        timeoutMs,
+      );
+    } catch (error) {
+      if (error instanceof CommandTimeoutError) {
+        await killProcessBestEffort(sandbox.config, processPath);
+      }
+      throw error;
+    }
+
+    if (logs.stdout) {
+      stdout += logs.stdout;
+      options.onStdout?.(logs.stdout);
+    }
+    if (logs.stderr) {
+      stderr += logs.stderr;
+      options.onStderr?.(logs.stderr);
+    }
+    stdoutOffset = logs.next_stdout_offset;
+    stderrOffset = logs.next_stderr_offset;
+
+    if (logs.state === 'finished' && !logs.draining) break;
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      await killProcessBestEffort(sandbox.config, processPath);
+      throw new CommandTimeoutError(timeoutMs);
+    }
+
+    idlePolls = logs.stdout || logs.stderr ? 0 : idlePolls + 1;
+    const delay = Math.min(
+      PROCESS_POLL_MAX_MS,
+      PROCESS_POLL_INITIAL_MS * 2 ** Math.min(Math.max(idlePolls - 1, 0), 32),
+    );
+    await sleep(Math.min(delay, remaining));
+  }
+
+  // Allow a brief grace window to drain any trailing output written between
+  // the guest's log read and its exit-file check, then read the final exit code.
+  const finishDeadline = Math.max(deadline, Date.now() + PROCESS_HTTP_TIMEOUT_MS);
+  for (let drainPass = 0; drainPass < 10; drainPass += 1) {
+    const trailing = await withTransientRetries(
+      (attemptTimeoutMs) =>
+        request<MarProcessLogs>(
+          sandbox.config,
+          `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
+          { method: 'GET' },
+          attemptTimeoutMs,
+        ),
+      finishDeadline,
+      timeoutMs,
+    );
+    if (trailing.stdout) {
+      stdout += trailing.stdout;
+      options.onStdout?.(trailing.stdout);
+    }
+    if (trailing.stderr) {
+      stderr += trailing.stderr;
+      options.onStderr?.(trailing.stderr);
+    }
+    const advanced = trailing.next_stdout_offset > stdoutOffset || trailing.next_stderr_offset > stderrOffset;
+    stdoutOffset = trailing.next_stdout_offset;
+    stderrOffset = trailing.next_stderr_offset;
+    if (!trailing.stdout && !trailing.stderr && !advanced) break;
+  }
+
+  const info = await withTransientRetries(
+    (attemptTimeoutMs) =>
+      request<MarProcessInfo>(
+        sandbox.config,
+        processPath,
+        { method: 'GET' },
+        attemptTimeoutMs,
+      ),
+    finishDeadline,
+    timeoutMs,
+  );
+  if (info.termination?.timed_out) {
+    throw new CommandTimeoutError(timeoutMs);
+  }
+  return {
+    stdout,
+    stderr,
+    exitCode: info.exit_code ?? 1,
+    durationMs: performance.now() - started,
+  };
 }
 
 // The connections a burst opens belong to the process, not to one provider
@@ -607,7 +831,12 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       },
 
       runCommand: async (sandbox, command, options): Promise<CommandResult> => {
-        if (!options?.background) return exec(sandbox, command, options);
+        if (!options?.background) {
+          if (options?.timeout !== undefined && options.timeout >= DETACHED_COMMAND_THRESHOLD_MS) {
+            return execDetached(sandbox, command, options, options.timeout);
+          }
+          return exec(sandbox, command, options);
+        }
         // exec waits for the command's whole process group, so a trailing `&`
         // hangs until the timeout; the shell tier launches it in its own
         // session and returns once it runs. Unlike a durable process (which
