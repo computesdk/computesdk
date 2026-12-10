@@ -566,21 +566,23 @@ function vcpuFor(config: Required<MosaicConfig>, options?: CreateInstanceOptions
 }
 
 /**
- * Mosaic boots either a stock template or one of the caller's own
- * environments, which are named. ComputeSDK spells the second one three ways
- * — `snapshotId`, `image`, or a `templateId` that is not stock — and they all
- * mean the same request here.
+ * Mosaic boots a stock template, a named snapshot/environment (`snapshot_id`),
+ * or a container image directly (`image`).
  */
 function bootFrom(
   config: Required<MosaicConfig>,
   options?: CreateInstanceOptions,
-): { template?: string; snapshot_id?: string } {
-  const environment =
-    options?.snapshotId ||
-    options?.image ||
-    (options?.templateId && !isStockTemplate(options.templateId) ? options.templateId : undefined);
-  if (environment) return { snapshot_id: environment };
-  if (options?.templateId) return { template: options.templateId };
+): { template?: string; snapshot_id?: string; image?: string } {
+  if (options?.snapshotId) return { snapshot_id: options.snapshotId };
+  const image = typeof options?.image === 'string' && options.image.trim().length > 0
+    ? options.image.trim()
+    : undefined;
+  if (image) return { image };
+  if (options?.templateId) {
+    return isStockTemplate(options.templateId)
+      ? { template: options.templateId }
+      : { snapshot_id: options.templateId };
+  }
   if (options?.runtime === 'python') return { template: 'python-3.11' };
   if (options?.runtime === 'node') return { template: 'node-20' };
   return isStockTemplate(config.template)
@@ -822,11 +824,11 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
             }),
             signal: options?.signal,
           },
-          options?.timeout,
+          options?.timeout ?? (boot.image && config.requestTimeoutMs === undefined ? 210_000 : undefined),
         );
         const sandbox = sandboxHandle({
           id: created.id,
-          template: boot.template ?? boot.snapshot_id ?? resolved.template,
+          template: boot.image ?? boot.template ?? boot.snapshot_id ?? resolved.template,
           memoryMb,
           vcpu,
           state: created.state,

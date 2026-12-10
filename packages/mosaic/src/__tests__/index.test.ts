@@ -94,7 +94,7 @@ describe('Mosaic ComputeSDK provider', () => {
     expect(calls[0].body.network_enabled).toBe(false);
   });
 
-  it('boots an environment when the template is not a stock one', async () => {
+  it('boots an environment when the template is not stock and passes OCI image directly', async () => {
     const calls = gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-env', state: 'running', tti_ms: 1 }),
     });
@@ -104,11 +104,10 @@ describe('Mosaic ComputeSDK provider', () => {
     await provider.sandbox.create({ image: 'python:3.12-slim' });
     await provider.sandbox.create({ snapshotId: 'snap-123' });
 
-    expect(calls.map((call) => call.body.snapshot_id)).toEqual([
-      'my-toolchain',
-      'python:3.12-slim',
-      'snap-123',
-    ]);
+    expect(calls[0].body.snapshot_id).toBe('my-toolchain');
+    expect(calls[1].body.image).toBe('python:3.12-slim');
+    expect(calls[1].body.snapshot_id).toBeUndefined();
+    expect(calls[2].body.snapshot_id).toBe('snap-123');
     expect(calls.every((call) => call.body.template === undefined)).toBe(true);
   });
 
