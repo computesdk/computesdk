@@ -738,6 +738,13 @@ function isMissingFileError(error: unknown): boolean {
   return error instanceof MosaicApiError && error.status === 404 && /path_not_found/.test(error.message);
 }
 
+function isPathRefusalError(error: unknown): boolean {
+  if (!(error instanceof MosaicApiError)) return false;
+  if (error.status === 400) return true;
+  if (error.status === 403) return !/insufficient_scope/.test(error.message);
+  return false;
+}
+
 function isUnscopedFileError(error: unknown): boolean {
   return error instanceof MosaicApiError && error.status === 400 && /invalid_path on /.test(error.message);
 }
@@ -1168,8 +1175,11 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
                 await listViaFilesApi(sandbox, target);
                 return true;
               } catch (error) {
-                if (!(error instanceof MosaicApiError) || error.status >= 500) throw error;
-                if (parent && isMissingFileError(error)) return false;
+                if (isMissingFileError(error)) {
+                  if (parent) return false;
+                  return (await runCommand(sandbox, `test -e ${shellPath(path)}`)).exitCode === 0;
+                }
+                if (!isPathRefusalError(error)) throw error;
                 return (await runCommand(sandbox, `test -e ${shellPath(path)}`)).exitCode === 0;
               }
             },

@@ -963,4 +963,17 @@ describe('Mosaic ComputeSDK provider', () => {
     expect(await sandbox.filesystem.exists('/workspace/link/file')).toBe(true);
     expect(calls.at(-1)?.body.cmd).toBe("test -e '/workspace/link/file'");
   });
+
+  it('rethrows sandbox_not_found from exists() without falling back to /exec', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-gone', state: 'running', tti_ms: 5 }),
+      'GET /v1/sandboxes/sbx-gone/files': () =>
+        json({ error: 'sandbox_not_found', message: 'sandbox expired' }, 404),
+      'POST /v1/sandboxes/sbx-gone/exec': () =>
+        json({ error: 'insufficient_scope' }, 403),
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    await expect(sandbox.filesystem.exists('/workspace/a.txt')).rejects.toThrow(/sandbox_not_found/);
+    expect(calls.some((call) => call.url.endsWith('/exec'))).toBe(false);
+  });
 });
