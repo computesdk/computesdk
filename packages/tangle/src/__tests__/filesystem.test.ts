@@ -43,6 +43,10 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
       json(200, { success: true, data: { path, size: files.get(path)!.length } });
     } else if (route === 'files/read') {
       const { path } = JSON.parse(body.toString());
+      if (path === 'oversize') {
+        json(413, { error: { code: 'FILE_TOO_LARGE', message: 'JSON read exceeds limit' } });
+        return;
+      }
       const bytes = files.get(path);
       if (!bytes) { json(404, { error: { code: 'NOT_FOUND', message: 'missing' } }); return; }
       if (bytes.length > 10 * 1024 * 1024) { json(413, { success: false, error: { code: 'FILE_TOO_LARGE', message: 'JSON read exceeds limit' } }); return; }
@@ -50,6 +54,11 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
     } else if (route?.startsWith('fs/download/')) {
       const path = decodeURIComponent(route.slice('fs/download/'.length));
       downloads.push(path);
+      if (path === 'oversize') {
+        // A declared oversized response must fail before the client consumes its body.
+        res.writeHead(200, { 'content-length': 256 * 1024 * 1024 + 1 }).end();
+        return;
+      }
       const bytes = files.get(path)!;
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length }).end(bytes);
     } else { json(404, { error: 'unexpected route: ' + url.pathname }); }
@@ -70,6 +79,7 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
     expect(downloads).toEqual(['large #1']);
     await expect(box.filesystem.readFile('absent')).rejects.toMatchObject({ status: 404 });
     expect(downloads).toHaveLength(1);
+    await expect(box.filesystem.readFile('oversize')).rejects.toThrow('exceeds maxBytes');
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

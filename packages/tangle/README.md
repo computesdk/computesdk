@@ -50,7 +50,7 @@ try {
 
 - `instances.create`, `getById`, `list` (deleted sandboxes omitted), `destroy`
 - `runCommand` with `cwd`, `env`, `timeout` and `background`; a foreground `timeout` defaults to 600000 ms (10 minutes), the runtime's maximum, and must be a whole number of ms from 100 to 600000; a background command has no limit unless `timeout` is set
-- `filesystem`: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`
+- `filesystem`: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`. Text reads accept up to 256 MiB of UTF-8 data. Reads above the inline limit use temporary space on the client for one file. For larger files, use the native SDK’s `fs.download` with an explicit byte limit.
 - `getUrl`, through the SDK's port exposure
 - `getInstance()` returns the native `SandboxInstance` for other SDK features
 

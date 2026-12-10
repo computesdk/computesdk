@@ -3,7 +3,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus } from '@tangle-network/sandbox';
@@ -13,6 +14,8 @@ import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, Run
 // A large JSON file write cannot cross the gateway's 1 MiB request limit.
 // Multipart uploads also handle smaller strings whose JSON escaping exceeds it.
 const MULTIPART_THRESHOLD = 1024 * 1024;
+// readFile materializes a string in the caller. Larger files need the native streaming/file API.
+const MAX_TEXT_READ_BYTES = 256 * 1024 * 1024;
 
 async function writeText(sandbox: SandboxInstance, path: string, content: string): Promise<void> {
   if (Buffer.byteLength(content) < MULTIPART_THRESHOLD) {
@@ -37,8 +40,11 @@ async function readText(sandbox: SandboxInstance, path: string): Promise<string>
   const dir = await mkdtemp(join(tmpdir(), 'computesdk-tangle-read-'));
   const file = join(dir, 'content');
   try {
-    await sandbox.fs.download(path, file);
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file));
+    await sandbox.fs.download(path, file, { maxBytes: MAX_TEXT_READ_BYTES });
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    let text = '';
+    for await (const bytes of createReadStream(file)) text += decoder.decode(bytes, { stream: true });
+    return text + decoder.decode();
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
