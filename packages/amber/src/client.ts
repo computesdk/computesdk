@@ -33,6 +33,8 @@ const WRITE_BATCH_BYTES = 8 * (5 + MAX_FRAME_BYTES);
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_DOOR_FILE_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_WAIT_PAUSED_TIMEOUT_MS = 15_000;
+const DEFAULT_WAIT_PAUSED_POLL_MS = 100;
 const DEFAULT_TTL_SECONDS = 3_600;
 const DEFAULT_PREWARM_SESSIONS = 3;
 const MAX_PREWARM_SESSIONS = 8;
@@ -280,6 +282,13 @@ export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' |
 export interface AmberCopyInOptions {
   /** When true, asks a sequence-91+ host to create missing parent directories automatically. */
   createParents?: boolean;
+}
+
+export interface AmberWaitUntilPausedOptions {
+  /** Maximum time in milliseconds to wait for the sandbox to reach a paused state. Defaults to 15_000. */
+  timeoutMs?: number;
+  /** Delay in milliseconds between `refresh()` polls while waiting. Defaults to 100. */
+  pollIntervalMs?: number;
 }
 
 export interface AmberExecOptions {
@@ -562,13 +571,30 @@ function resolveOptionalPerson(value: unknown): AmberPerson | null | undefined {
 }
 
 function extractBoxPersonHome(data: AmberBoxData): string | undefined {
+  if (typeof data.home === 'string') {
+    try {
+      return validateAmberHomeDir(data.home, 'Amber sandbox home');
+    } catch {
+      return undefined;
+    }
+  }
   const raw = data.person;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rawHome = (raw as Record<string, unknown>).home;
+  if (typeof rawHome !== 'string') return undefined;
   try {
-    return validateAmberPerson(raw).home;
+    return validateAmberHomeDir(rawHome, 'Amber sandbox home');
   } catch {
     return undefined;
   }
+}
+
+function isPausedBoxState(state: string | undefined): boolean {
+  return state === 'suspended' || state === 'paused';
+}
+
+function isTerminalUnpausableBoxState(state: string | undefined): boolean {
+  return state === 'deleting' || state === 'deleted' || state === 'failed' || state === 'error' || state === 'lost';
 }
 
 function resolveAmberConfigWithDoor(
@@ -2531,10 +2557,14 @@ export class AmberClient {
       data.size ??= size;
       data.name ??= siteBox.name ?? name;
       data.expires_at ??= siteBox.expires_at;
-      const homeDir = person ? person.home : DEFAULT_AGENT_HOME;
-      this.rememberBoxHome(id, homeDir);
+      // Only trust `person.home` eagerly when confirmed by response metadata; otherwise let `resolveHomeDir()`
+      // lazily probe `pwd` once on first relative path so older hosts that ignore `person` still resolve `/home/agent`.
+      const confirmedHome = person
+        ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox))
+        : DEFAULT_AGENT_HOME;
+      if (confirmedHome !== undefined) this.rememberBoxHome(id, confirmedHome);
       if (!sessionParked) this.schedulePrewarm(id, 1);
-      return new AmberSandbox(this, data, defaultEnvs, homeDir);
+      return new AmberSandbox(this, data, defaultEnvs, confirmedHome ?? null);
     } catch (error) {
       if (id) {
         this.#boxHomes.delete(id);
@@ -2936,6 +2966,10 @@ export class AmberSandbox {
     return this.#homeDir;
   }
 
+  get homeDirKnown(): boolean {
+    return this.#homeDirKnown;
+  }
+
   get data(): AmberBoxData {
     return { ...this.#data, labels: this.#data.labels ? { ...this.#data.labels } : undefined };
   }
@@ -2992,13 +3026,32 @@ export class AmberSandbox {
     return this.data;
   }
 
-  async waitUntilPaused(): Promise<AmberBoxData> {
-    if (this.#data.state === 'suspended') return this.data;
-    const refreshed = await this.refresh();
-    if (refreshed.state !== 'suspended') {
-      throw safeError('Amber sandbox is not paused');
+  async waitUntilPaused(options?: AmberWaitUntilPausedOptions): Promise<AmberBoxData> {
+    if (options?.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)) {
+      throw safeError('Amber waitUntilPaused timeoutMs must be a non-negative number');
     }
-    return refreshed;
+    if (options?.pollIntervalMs !== undefined && (!Number.isFinite(options.pollIntervalMs) || options.pollIntervalMs <= 0)) {
+      throw safeError('Amber waitUntilPaused pollIntervalMs must be a positive number');
+    }
+    if (isPausedBoxState(this.#data.state)) return this.data;
+    if (isTerminalUnpausableBoxState(this.#data.state)) {
+      throw safeError(`Amber sandbox cannot pause from terminal state "${this.#data.state}"`);
+    }
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_WAIT_PAUSED_TIMEOUT_MS;
+    const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_WAIT_PAUSED_POLL_MS;
+    const deadlineMs = Date.now() + timeoutMs;
+    for (;;) {
+      const refreshed = await this.refresh();
+      if (isPausedBoxState(refreshed.state)) return refreshed;
+      if (isTerminalUnpausableBoxState(refreshed.state)) {
+        throw safeError(`Amber sandbox cannot pause from terminal state "${refreshed.state}"`);
+      }
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw safeError('Amber timed out waiting for sandbox to pause');
+      }
+      await sleep(Math.min(pollIntervalMs, remainingMs));
+    }
   }
 
   async resume(): Promise<AmberBoxData> {

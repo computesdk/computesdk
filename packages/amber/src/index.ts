@@ -46,6 +46,7 @@ export {
   type AmberForkOptions,
   type AmberExecResult,
   type AmberPerson,
+  type AmberWaitUntilPausedOptions,
   type PlacementAnswer,
 } from './client.js';
 
@@ -250,7 +251,7 @@ function dirsOf(sandbox: AmberSandbox): Set<string> {
   let dirs = knownDirs.get(sandbox);
   if (!dirs) {
     dirs = new Set(BASE_DIRS);
-    addDirAncestors(dirs, sandbox.homeDir);
+    if (sandbox.homeDirKnown) addDirAncestors(dirs, sandbox.homeDir);
     knownDirs.set(sandbox, dirs);
   }
   return dirs;

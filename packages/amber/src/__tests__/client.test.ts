@@ -856,6 +856,8 @@ interface FakeDoor {
   boxStates: Map<string, string>;
   /** Optional override for GET /v1/boxes/{id} payload. */
   boxGetData?: (id: string, state: string) => Record<string, unknown>;
+  /** When true, echoes requested `body.person` in POST /v1/boxes response `data`. */
+  confirmPersonOnCreate?: boolean;
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -1030,7 +1032,14 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           }
           const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
           door.boxStates.set(id, 'running');
-          const json = JSON.stringify({ data: { id, state: 'running', ...(typeof body.name === 'string' ? { name: body.name } : {}) } });
+          const json = JSON.stringify({
+            data: {
+              id,
+              state: 'running',
+              ...(typeof body.name === 'string' ? { name: body.name } : {}),
+              ...(door.confirmPersonOnCreate && body.person ? { person: body.person } : {}),
+            },
+          });
           const connection = door.closeOnCreate ? 'close' : 'keep-alive';
           socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: ${connection}\r\n\r\n${json}`);
           if (door.closeOnCreate) socket.end();
@@ -2342,16 +2351,23 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     expect(siteRequest).not.toHaveBeenCalled();
   });
 
-  it('forwards configured or per-create person to POST /v1/boxes and allows per-create null opt-out', async () => {
-    const door = await fakeDoor({ createBoxIds: [BOX_ID, CHILD_ID, 'box_cccccccccccccccc'] });
+  it('forwards configured or per-create person to POST /v1/boxes, probes pwd lazily when unconfirmed, and trusts confirmed response metadata', async () => {
+    const thirdId = 'box_cccccccccccccccc';
+    const fourthId = 'box_dddddddddddddddd';
+    const door = await fakeDoor({
+      bindSessionOnCreate: true,
+      requireBoundSession: true,
+      createBoxIds: [BOX_ID, CHILD_ID, thirdId, fourthId],
+    });
     const signed = signedPlacement(door.port, BOX_ID);
     const childSigned = signedPlacement(door.port, CHILD_ID);
-    const thirdId = 'box_cccccccccccccccc';
     const thirdSigned = signedPlacement(door.port, thirdId);
+    const fourthSigned = signedPlacement(door.port, fourthId);
     const ids = [
       { id: BOX_ID, token: signed.token },
       { id: CHILD_ID, token: childSigned.token },
       { id: thirdId, token: thirdSigned.token },
+      { id: fourthId, token: fourthSigned.token },
     ];
     let idx = 0;
     const siteBodies: Array<Record<string, unknown> | undefined> = [];
@@ -2372,7 +2388,12 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
             sandbox: { id: current.id, state: 'running' },
           };
         }
-        return {};
+        const match = ids.find((entry) => target.includes(entry.id)) ?? ids[0];
+        return {
+          placement_token: match.token,
+          session_pass: `session-extra-${idx++}`,
+          sandbox: { id: match.id, state: 'running' },
+        };
       },
     });
     try {
@@ -2381,11 +2402,40 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       const third = await client.create({ name: 'box-three', person: { name: 'rc', home: '/Users/rc' } });
 
       expect(first.name).toBe('box-one');
-      expect(first.homeDir).toBe('/home/amber');
+      expect(first.homeDirKnown).toBe(false);
+      // Opt-out person: null always runs as agent (/home/agent), confirmed immediately with 0 pwd probes.
       expect(second.name).toBe('box-two');
+      expect(second.homeDirKnown).toBe(true);
       expect(second.homeDir).toBe('/home/agent');
+      await expect(second.resolveHomeDir()).resolves.toBe('/home/agent');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(0);
+
+      // Sequence-90 backward compatibility: if an older host ignored `person`, lazy pwd probe resolves `/home/agent`!
+      door.execStdout = ['/home/agent\n'];
+      await expect(first.resolveHomeDir()).resolves.toBe('/home/agent');
+      expect(first.homeDirKnown).toBe(true);
+      expect(first.homeDir).toBe('/home/agent');
+
+      // Sequence-91 host without person field in Box JSON: lazy pwd probe resolves `/Users/rc` once and caches it.
       expect(third.name).toBe('box-three');
+      expect(third.homeDirKnown).toBe(false);
+      door.execStdout = ['/Users/rc\n'];
+      await expect(third.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(third.homeDirKnown).toBe(true);
       expect(third.homeDir).toBe('/Users/rc');
+      const execCountAfterProbes = door.requests.filter((r) => r.target.endsWith('/exec')).length;
+      expect(execCountAfterProbes).toBe(2);
+      await expect(first.resolveHomeDir()).resolves.toBe('/home/agent');
+      await expect(third.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(execCountAfterProbes);
+
+      // Host that confirms `person` in POST /v1/boxes response metadata confirms homeDir immediately with 0 pwd probes!
+      door.confirmPersonOnCreate = true;
+      const fourth = await client.create({ name: 'box-four', person: { name: 'rc', home: '/Users/rc' } });
+      expect(fourth.homeDirKnown).toBe(true);
+      expect(fourth.homeDir).toBe('/Users/rc');
+      await expect(fourth.resolveHomeDir()).resolves.toBe('/Users/rc');
+      expect(door.requests.filter((r) => r.target.endsWith('/exec'))).toHaveLength(execCountAfterProbes);
 
       // Site allocation payload never carries microVM person paths.
       expect(siteBodies.every((b) => b !== undefined && !('person' in b))).toBe(true);
@@ -2393,6 +2443,7 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(creates.map((r) => r.body.person)).toEqual([
         { name: 'amber', home: '/home/amber' },
         undefined,
+        { name: 'rc', home: '/Users/rc' },
         { name: 'rc', home: '/Users/rc' },
       ]);
     } finally {
@@ -2527,7 +2578,7 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     }
   });
 
-  it('supports explicit pause(), zero-RTT waitUntilPaused(), resume(), and preserves size/name across pause, resume, and refresh', async () => {
+  it('supports explicit pause(), polling/zero-RTT waitUntilPaused(), resume(), and preserves size/name across pause, resume, and refresh', async () => {
     const door = await fakeDoor({ bindSessionOnCreate: true, requireBoundSession: true });
     const signed = signedPlacement(door.port, BOX_ID);
     const client = new AmberClient({
@@ -2562,9 +2613,14 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(sandbox.data.size).toBe('m');
       expect(sandbox.data.expires_at).toBe('2026-12-10T01:00:00Z');
 
-      // Calling waitUntilPaused() while running refreshes once and fails closed.
-      await expect(sandbox.waitUntilPaused()).rejects.toThrow('Amber sandbox is not paused');
-      expect(door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`)).toHaveLength(1);
+      await expect(sandbox.waitUntilPaused({ timeoutMs: -1 })).rejects.toThrow(/timeoutMs/);
+      await expect(sandbox.waitUntilPaused({ pollIntervalMs: 0 })).rejects.toThrow(/pollIntervalMs/);
+
+      // Calling waitUntilPaused() while running polls until deadline and throws a timeout error.
+      await expect(sandbox.waitUntilPaused({ timeoutMs: 35, pollIntervalMs: 10 }))
+        .rejects.toThrow('Amber timed out waiting for sandbox to pause');
+      const timeoutPolls = door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`).length;
+      expect(timeoutPolls).toBeGreaterThanOrEqual(2);
       // Host GET reply carried created_at and omitted expires_at, size, and name: expires_at clears while size & name survive!
       expect(sandbox.name).toBe('pausable-box');
       expect(sandbox.data.size).toBe('m');
@@ -2577,12 +2633,16 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(sandbox.name).toBe('pausable-box');
       expect(sandbox.data.size).toBe('m');
 
+      // Zero extra Door RTTs when already known 'suspended' OR 'paused'!
       const requestsBeforeWait = door.requests.length;
       const waited = await sandbox.waitUntilPaused();
       expect(waited.state).toBe('suspended');
       expect(waited.size).toBe('m');
       expect(waited.name).toBe('pausable-box');
-      // Zero extra Door RTTs when already known suspended!
+      const pausedStateSandbox = new AmberSandbox(client, { id: BOX_ID, state: 'paused', size: 's', name: 'already-paused' });
+      const waitedPaused = await pausedStateSandbox.waitUntilPaused();
+      expect(waitedPaused.state).toBe('paused');
+      expect(waitedPaused.size).toBe('s');
       expect(door.requests).toHaveLength(requestsBeforeWait);
 
       const resumed = await sandbox.resume();
@@ -2592,17 +2652,51 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(sandbox.name).toBe('pausable-box');
       expect(sandbox.data.size).toBe('m');
 
-      // If the host suspends the box asynchronously (e.g. idle autopause), waitUntilPaused() refreshes once and succeeds.
-      door.boxStates.set(BOX_ID, 'suspended');
-      const autoPaused = await sandbox.waitUntilPaused();
+      // Multi-poll transition: running -> running -> suspended (and then running -> paused).
+      let pollCount = 0;
+      door.boxGetData = (id) => {
+        pollCount += 1;
+        return {
+          id,
+          state: pollCount < 3 ? 'running' : 'suspended',
+          created_at: '2026-12-10T00:00:00Z',
+        };
+      };
+      const getsBeforeMultiPoll = door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`).length;
+      const autoPaused = await sandbox.waitUntilPaused({ timeoutMs: 2_000, pollIntervalMs: 10 });
       expect(autoPaused.state).toBe('suspended');
       expect(autoPaused.size).toBe('m');
       expect(autoPaused.name).toBe('pausable-box');
-      expect(door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`)).toHaveLength(2);
+      expect(
+        door.requests.filter((r) => r.method === 'GET' && r.target === `/v1/boxes/${BOX_ID}`).length - getsBeforeMultiPoll,
+      ).toBe(3);
+
+      await sandbox.resume();
+      let pausedPollCount = 0;
+      door.boxGetData = (id) => {
+        pausedPollCount += 1;
+        return {
+          id,
+          state: pausedPollCount < 2 ? 'running' : 'paused',
+          created_at: '2026-12-10T00:00:00Z',
+        };
+      };
+      const transitionedToPaused = await sandbox.waitUntilPaused({ timeoutMs: 2_000, pollIntervalMs: 10 });
+      expect(transitionedToPaused.state).toBe('paused');
+
+      // Terminal state ('deleting') fails fast without waiting for timeoutMs.
+      await sandbox.resume();
+      door.boxGetData = (id) => ({ id, state: 'deleting', created_at: '2026-12-10T00:00:00Z' });
+      const failFastStart = Date.now();
+      await expect(sandbox.waitUntilPaused({ timeoutMs: 5_000, pollIntervalMs: 50 }))
+        .rejects.toThrow('Amber sandbox cannot pause from terminal state "deleting"');
+      expect(Date.now() - failFastStart).toBeLessThan(300);
 
       const lifecycleCalls = door.requests.filter((r) => r.target.endsWith('/pause') || r.target.endsWith('/resume'));
       expect(lifecycleCalls.map((r) => ({ method: r.method, target: r.target, body: r.body }))).toEqual([
         { method: 'POST', target: `/v1/boxes/${BOX_ID}/pause`, body: {} },
+        { method: 'POST', target: `/v1/boxes/${BOX_ID}/resume`, body: {} },
+        { method: 'POST', target: `/v1/boxes/${BOX_ID}/resume`, body: {} },
         { method: 'POST', target: `/v1/boxes/${BOX_ID}/resume`, body: {} },
       ]);
     } finally {
@@ -2743,8 +2837,11 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(fetchedSibling).not.toBeNull();
       await expect(fetchedSibling!.resolveHomeDir()).resolves.toBe('/home/agent');
 
-      // 4. Parent->child inheritance DOES apply on get() and list() when parent BOX_ID itself was created with a known person.
+      // 4. Parent->child inheritance DOES apply on get() and list() once parent BOX_ID's home is confirmed.
       const createdParent = await client.create({ person: { name: 'rc', home: '/Users/rc' } });
+      expect(createdParent.homeDirKnown).toBe(false);
+      door.execStdout = ['/Users/rc\n'];
+      await expect(createdParent.resolveHomeDir()).resolves.toBe('/Users/rc');
       expect(createdParent.homeDir).toBe('/Users/rc');
       const listed = await client.list();
       expect(listed[0]?.id).toBe(inheritedChildId);

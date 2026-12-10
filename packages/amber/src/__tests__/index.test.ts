@@ -305,4 +305,37 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     expect(exec).toHaveBeenCalledTimes(3);
     expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'));
   });
+
+  it('stays 100% backward-compatible on relative paths when an older host ignores requested person and runs in /home/agent', async () => {
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      // Simulate a sequence-90 host that ignored `options.person` and omitted `person`/`home` in its Box reply.
+      return new AmberSandbox(this, { id: BOX_A, name: options.name }, undefined, options.person ? null : '/home/agent');
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockImplementation(async (cmd) => ({
+      stdout: cmd === 'pwd' ? '/home/agent\n' : '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    }));
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+
+    const provider = amber({ apiKey: 'test-seq90-compat' });
+    const sb = await provider.sandbox.create({ name: 'seq90-box' });
+
+    // Absolute paths never run a pwd probe.
+    await sb.filesystem.writeFile('/tmp/fast.txt', 'abs');
+    expect(exec).not.toHaveBeenCalled();
+    expect(copyIn).toHaveBeenCalledWith('/tmp/fast.txt', Buffer.from('abs'));
+
+    // First relative path probes pwd once, discovers /home/agent (not /home/amber), and caches it for subsequent relative paths.
+    await sb.filesystem.writeFile('rel1.txt', 'one');
+    await sb.filesystem.writeFile('rel2.txt', 'two');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledWith('pwd');
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel1.txt', Buffer.from('one'));
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel2.txt', Buffer.from('two'));
+  });
 });
