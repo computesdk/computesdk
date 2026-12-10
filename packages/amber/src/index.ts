@@ -23,7 +23,6 @@ import {
   validateAmberPerson,
   type AmberBoxData,
   type AmberConfig,
-  type AmberCopyInOptions,
   type AmberCreateOptions,
   type AmberForkOptions,
   type AmberPerson,
@@ -395,7 +394,15 @@ async function createAmberInstance(
 }
 
 function statusOf(state: string | undefined): InstanceInfo['status'] {
-  if (state === 'deleted' || state === 'stopped' || state === 'sleeping' || state === 'cold') return 'stopped';
+  if (
+    state === 'suspended'
+    || state === 'paused'
+    || state === 'deleting'
+    || state === 'deleted'
+    || state === 'stopped'
+    || state === 'sleeping'
+    || state === 'cold'
+  ) return 'stopped';
   if (state === 'failed' || state === 'error' || state === 'lost') return 'error';
   return 'running';
 }

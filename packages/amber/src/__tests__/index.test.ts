@@ -210,4 +210,99 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
       person: { name: 'rc', home: '/Users/rc' },
     })).not.toBe(accessorClient);
   });
+
+  it('maps suspended, paused, and deleting states to status "stopped" in getInfo() while preserving size and name', async () => {
+    let currentState = 'running';
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      return new AmberSandbox(
+        this,
+        {
+          id: BOX_A,
+          state: currentState,
+          size: options.size ?? 'm',
+          name: options.name ?? 'lifecycle-box',
+          created_at: '2026-12-10T00:00:00Z',
+        },
+        undefined,
+        options.person ? options.person.home : '/home/agent',
+      );
+    });
+    vi.spyOn(AmberClient.prototype, 'pause').mockImplementation(async () => {
+      currentState = 'suspended';
+      return { id: BOX_A, state: 'suspended' };
+    });
+    vi.spyOn(AmberClient.prototype, 'resume').mockImplementation(async () => {
+      currentState = 'running';
+      return { id: BOX_A, state: 'running' };
+    });
+    const boxInfo = vi.spyOn(AmberClient.prototype, 'boxInfo').mockImplementation(async () => ({
+      id: BOX_A,
+      state: currentState,
+      created_at: '2026-12-10T00:00:00Z',
+    }));
+
+    const provider = amber({ apiKey: 'test-status' });
+    const sandbox = await provider.sandbox.create({ name: 'lifecycle-box', size: 'm' });
+    const native = sandbox.getInstance();
+
+    await native.pause();
+    expect(boxInfo).not.toHaveBeenCalled();
+    const waited = await native.waitUntilPaused();
+    expect(waited.state).toBe('suspended');
+    expect(waited.size).toBe('m');
+    expect(waited.name).toBe('lifecycle-box');
+    expect(boxInfo).not.toHaveBeenCalled();
+
+    const suspendedInfo = await sandbox.getInfo();
+    expect(suspendedInfo.status).toBe('stopped');
+    expect(suspendedInfo.metadata).toMatchObject({
+      state: 'suspended',
+      size: 'm',
+      name: 'lifecycle-box',
+    });
+
+    for (const stoppedState of ['paused', 'deleting']) {
+      currentState = stoppedState;
+      const info = await sandbox.getInfo();
+      expect(info.status).toBe('stopped');
+      expect(info.metadata).toMatchObject({ state: stoppedState, size: 'm', name: 'lifecycle-box' });
+    }
+
+    await native.resume();
+    const runningInfo = await sandbox.getInfo();
+    expect(runningInfo.status).toBe('running');
+    expect(runningInfo.metadata).toMatchObject({
+      state: 'running',
+      size: 'm',
+      name: 'lifecycle-box',
+    });
+  });
+
+  it('fails closed on relative filesystem operations when pwd probe fails or returns a forbidden root', async () => {
+    vi.spyOn(AmberClient.prototype, 'fork').mockImplementation(async function (this: AmberClient) {
+      return new AmberSandbox(this, { id: RESTORED_A, fork_of: LEGACY_SNAP }, undefined, null);
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec')
+      .mockResolvedValueOnce({ stdout: '', stderr: 'transient fault', exitCode: 1, durationMs: 1 })
+      .mockResolvedValueOnce({ stdout: '/etc\n', stderr: '', exitCode: 0, durationMs: 1 })
+      .mockResolvedValueOnce({ stdout: '/home/agent\n', stderr: '', exitCode: 0, durationMs: 1 });
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+
+    const provider = amber({ apiKey: 'test-pwd-fail-closed' });
+    const restored = await provider.sandbox.create({ snapshotId: LEGACY_SNAP });
+
+    await expect(restored.filesystem.writeFile('secret.txt', 'x'))
+      .rejects.toThrow('Amber could not resolve sandbox home directory');
+    await expect(restored.filesystem.writeFile('secret.txt', 'x'))
+      .rejects.toThrow('Amber could not resolve sandbox home directory');
+    expect(copyIn).not.toHaveBeenCalled();
+
+    // Once pwd returns a valid home directory, relative paths succeed without having been poisoned earlier.
+    await restored.filesystem.writeFile('secret.txt', 'x');
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'));
+  });
 });
