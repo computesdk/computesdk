@@ -1397,6 +1397,22 @@ function isNotFoundError(error: unknown): boolean {
   );
 }
 
+/** True when the regional runner rejects a sandbox id it does not own:
+ * either 404 or 421 misdirected with no runnerUrl (when no runner tag owns
+ * the id). A 421 that still carries runnerUrl means a runner owns it and
+ * redirects were exhausted. Excludes MiosaApiError 421 USE_HOST_TRANSFER_URL
+ * from the control plane's /fs/* routes. */
+function isRunnerNotOwnedError(error: unknown): boolean {
+  if (isNotFoundError(error)) return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    !(error instanceof MiosaApiError) &&
+    (error as { status?: unknown }).status === 421 &&
+    !(error as { runnerUrl?: unknown }).runnerUrl
+  );
+}
+
 /** The control plane and the runner both refuse a destroy while another
  * lifecycle operation (create, exec, stop, snapshot) is still running on
  * the sandbox. The refusal comes back as code/message `SANDBOX_BUSY` on
@@ -1462,7 +1478,12 @@ function handleAuthFor(
 ): MiosaAuth {
   const known = sandboxTransport.get(sandboxId);
   if (known === "account") return { apiKey: auth.apiKey, baseUrl: auth.baseUrl };
-  if (known === "regional") return regionalAuth(config, auth);
+  if (
+    known === "regional" &&
+    (auth.runner !== undefined || usesDefaultAccountApi(config))
+  ) {
+    return regionalAuth(config, auth);
+  }
   return auth;
 }
 
@@ -1495,7 +1516,7 @@ async function fsOnRunner<T>(
     // ownership - a regional sandbox still attaching 404s on both
     // endpoints - so "account" is learned only when that call succeeds.
     if (
-      !isNotFoundError(error) ||
+      !isRunnerNotOwnedError(error) ||
       sandboxTransport.get(sandbox.record.id) === "regional"
     ) {
       throw error;
@@ -2052,6 +2073,7 @@ function toMs(timeoutSec: number | null | undefined): number {
 function toStatus(state: string | null | undefined): InstanceInfo["status"] {
   switch (state) {
     case "running":
+    case "ready":
     case "starting":
     case "creating":
     case "pending":
@@ -2128,7 +2150,7 @@ async function execInSandbox(
         // origin so later calls on this handle and id go there directly. A
         // sandbox recorded as regional never takes this path.
         if (
-          !isNotFoundError(error) ||
+          !isRunnerNotOwnedError(error) ||
           sandboxTransport.get(sandbox.record.id) === "regional"
         ) {
           throw error;
@@ -3115,8 +3137,56 @@ const createMiosaProvider = defineProvider<
       getById: async (config: MiosaConfig, requestedId: string) => {
         const auth = resolveAuth(config);
         // A lazy handle's placeholder id names no sandbox yet. Looking it up
-        // creates the sandbox first, so the caller gets a real one.
+        // creates the sandbox first, so the caller gets a real one. If it is
+        // still a placeholder (e.g. another tenant's id), no remote sandbox
+        // exists under that id on either endpoint.
         const sandboxId = await resolveSandboxId(auth.apiKey, requestedId);
+        if (isPlaceholderId(sandboxId)) return null;
+        const known = sandboxTransport.get(sandboxId);
+
+        const getFromRegionalEndpoint = async () => {
+          const rAuth = regionalAuth(config, auth);
+          const client = await getRunnerClient(rAuth);
+          try {
+            const runnerRecord = await client.get(sandboxId);
+            const id = runnerRecord.instance_id || sandboxId;
+            sandboxTransport.set(id, "regional");
+            const record: MiosaSandboxRecord = {
+              id,
+              slug: id,
+              name: null,
+              state:
+                runnerRecord.state === "ready" ? "running" : runnerRecord.state,
+              template_id: null,
+              cpu_count: null,
+              memory_mb: null,
+              timeout_sec: null,
+              metadata: null,
+              preview_url: null,
+              preview_domain: null,
+              created_at: new Date().toISOString(),
+            };
+            const knownRunnerUrl = sandboxRunnerUrl.get(id);
+            return {
+              instance: withLifecycle({
+                record,
+                ...rAuth,
+                ...(knownRunnerUrl ? { runnerUrl: knownRunnerUrl } : {}),
+              }),
+              instanceId: id,
+            };
+          } catch (runnerError) {
+            if (isRunnerNotOwnedError(runnerError)) return null;
+            throw runnerError;
+          }
+        };
+
+        const canUseRegional =
+          auth.runner !== undefined || usesDefaultAccountApi(config);
+        if (known === "regional" && canUseRegional) {
+          return await getFromRegionalEndpoint();
+        }
+
         try {
           const payload = await miosaRequest<unknown>(
             auth,
@@ -3137,8 +3207,12 @@ const createMiosaProvider = defineProvider<
             instanceId: record.id,
           };
         } catch (error) {
-          if (error instanceof MiosaApiError && error.status === 404)
+          if (error instanceof MiosaApiError && error.status === 404) {
+            if (known !== "account" && auth.runner !== undefined) {
+              return await getFromRegionalEndpoint();
+            }
             return null;
+          }
           throw error;
         }
       },
@@ -3214,7 +3288,12 @@ const createMiosaProvider = defineProvider<
               await run();
               return false;
             } catch (error) {
-              if (isNotFoundError(error)) return true;
+              if (
+                isNotFoundError(error) ||
+                (known !== "regional" && isRunnerNotOwnedError(error))
+              ) {
+                return true;
+              }
               if (!isSandboxBusyError(error) || Date.now() >= busyDeadline) {
                 throw error;
               }
@@ -3268,19 +3347,58 @@ const createMiosaProvider = defineProvider<
         // also repairs fields the compact create response may have omitted.
         let record = sandbox.record;
         let missing = false;
-        try {
-          const payload = await miosaRequest<unknown>(
-            { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
-            "GET",
-            `/sandboxes/${record.id}`,
-          );
-          record = unwrapSandbox(payload);
-          sandbox.record = record;
-        } catch (error) {
-          if (!(error instanceof MiosaApiError && error.status === 404)) throw error;
-          // Already destroyed: report it as stopped rather than echoing the
-          // last known running state back to the caller.
-          missing = true;
+        if (sandbox.runner && sandboxTransport.get(record.id) === "regional") {
+          try {
+            const client = await getRunnerClient(sandbox);
+            const runnerRecord = await client.get(record.id);
+            record = {
+              ...record,
+              state:
+                runnerRecord.state === "ready" ? "running" : runnerRecord.state,
+            };
+            sandbox.record = record;
+          } catch (error) {
+            if (!isRunnerNotOwnedError(error)) throw error;
+            missing = true;
+          }
+        } else {
+          try {
+            const payload = await miosaRequest<unknown>(
+              { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
+              "GET",
+              `/sandboxes/${record.id}`,
+            );
+            record = unwrapSandbox(payload);
+            sandbox.record = record;
+          } catch (error) {
+            if (!(error instanceof MiosaApiError && error.status === 404))
+              throw error;
+            if (
+              sandbox.runner &&
+              sandboxTransport.get(record.id) !== "account"
+            ) {
+              try {
+                const client = await getRunnerClient(sandbox);
+                const runnerRecord = await client.get(record.id);
+                sandboxTransport.set(record.id, "regional");
+                record = {
+                  ...record,
+                  state:
+                    runnerRecord.state === "ready"
+                      ? "running"
+                      : runnerRecord.state,
+                };
+                sandbox.record = record;
+              } catch (runnerError) {
+                if (!isRunnerNotOwnedError(runnerError)) throw runnerError;
+                missing = true;
+              }
+            } else {
+              // Already destroyed: report it as stopped rather than echoing the
+              // last known running state back to the caller.
+              missing = true;
+            }
+          }
         }
 
         return {
