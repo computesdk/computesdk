@@ -1398,16 +1398,18 @@ function isNotFoundError(error: unknown): boolean {
 }
 
 /** True when the regional runner rejects a sandbox id it does not own:
- * either 404 or 421 misdirected (after RunnerClient exhausted any runner_url
- * follows, or when no runner tag owns the id). Excludes MiosaApiError 421
- * USE_HOST_TRANSFER_URL from the control plane's /fs/* routes. */
+ * either 404 or 421 misdirected with no runnerUrl (when no runner tag owns
+ * the id). A 421 that still carries runnerUrl means a runner owns it and
+ * redirects were exhausted. Excludes MiosaApiError 421 USE_HOST_TRANSFER_URL
+ * from the control plane's /fs/* routes. */
 function isRunnerNotOwnedError(error: unknown): boolean {
   if (isNotFoundError(error)) return true;
   return (
     typeof error === "object" &&
     error !== null &&
     !(error instanceof MiosaApiError) &&
-    (error as { status?: unknown }).status === 421
+    (error as { status?: unknown }).status === 421 &&
+    !(error as { runnerUrl?: unknown }).runnerUrl
   );
 }
 
@@ -3284,7 +3286,12 @@ const createMiosaProvider = defineProvider<
               await run();
               return false;
             } catch (error) {
-              if (isRunnerNotOwnedError(error)) return true;
+              if (
+                isNotFoundError(error) ||
+                (known !== "regional" && isRunnerNotOwnedError(error))
+              ) {
+                return true;
+              }
               if (!isSandboxBusyError(error) || Date.now() >= busyDeadline) {
                 throw error;
               }

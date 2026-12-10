@@ -1803,6 +1803,23 @@ describe("regional sandbox endpoint", () => {
       await expect(provider.sandbox.destroy(id)).resolves.toBeUndefined();
       expect(runnerSpies.destroySandbox).toHaveBeenCalledWith(id);
     });
+
+    it("should not treat 421 misdirected on destroy as gone for a sandbox recorded as regional", async () => {
+      const id = "31000000-0000-0000-0000-00000000000e";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id }),
+      });
+      runnerSpies.destroySandbox.mockRejectedValueOnce(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      await provider.sandbox.create();
+
+      await expect(provider.sandbox.destroy(id)).rejects.toThrow(
+        "421 misdirected",
+      );
+    });
   });
 
   describe("snapshots on regional sandboxes", () => {
