@@ -1006,12 +1006,10 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         const volumes = mapVolumes(options?.volumes);
         const maxLifetimeSeconds = maxLifetimeSecondsFor(options?.timeout);
         const defaultCreateHttpTimeoutMs = boot.image ? 210_000 : DEFAULT_TIMEOUT_MS;
-        const createHttpTimeoutMs = config.requestTimeoutMs !== undefined
-          ? undefined
-          : Math.max(
-              defaultCreateHttpTimeoutMs,
-              typeof options?.timeout === 'number' && Number.isFinite(options.timeout) ? options.timeout : 0,
-            );
+        const createHttpTimeoutMs = Math.max(
+          config.requestTimeoutMs ?? defaultCreateHttpTimeoutMs,
+          typeof options?.timeout === 'number' && Number.isFinite(options.timeout) ? options.timeout : 0,
+        );
         const created = await request<MarCreateResponse>(
           config,
           '/v1/sandboxes',
@@ -1403,10 +1401,10 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       },
 
       list: async (config, options?: ListVolumesOptions) => {
-        const result = await request<{ volumes: MarVolumeInfo[] }>(config, '/v1/volumes', {
+        const result = await request<{ volumes?: MarVolumeInfo[] }>(config, '/v1/volumes', {
           method: 'GET',
         });
-        const volumes = result.volumes.map(asVolume);
+        const volumes = (result.volumes ?? []).map(asVolume);
         return options?.limit !== undefined ? volumes.slice(0, options.limit) : volumes;
       },
 

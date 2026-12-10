@@ -1079,7 +1079,16 @@ describe('Mosaic ComputeSDK provider', () => {
     expect(calls[2].body).not.toHaveProperty('max_lifetime_seconds');
   });
 
-  it('does not shorten create HTTP wait below caller timeout when requestTimeoutMs is unset', async () => {
+  it('volume.list returns empty array when gateway omits volumes field', async () => {
+    gateway({
+      'GET /v1/volumes': () => json({}),
+    });
+
+    const sdk = mosaic(config);
+    expect(await sdk.volume.list()).toEqual([]);
+  });
+
+  it('does not shorten create HTTP wait below caller timeout or requestTimeoutMs floor', async () => {
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-long-create', state: 'running', tti_ms: 8 }),
@@ -1092,6 +1101,13 @@ describe('Mosaic ComputeSDK provider', () => {
     await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
       image: 'python:3.12-slim',
       timeout: 600_000,
+    });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(true);
+
+    setTimeoutSpy.mockClear();
+    await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
+      image: 'python:3.12-slim',
+      timeout: 10_000,
     });
     expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 45_000)).toBe(true);
   });
