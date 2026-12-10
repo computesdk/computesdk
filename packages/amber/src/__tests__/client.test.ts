@@ -17,6 +17,7 @@ import {
   AmberSandbox,
   amberTestHooks,
   connectPinnedDoor,
+  type AmberConfig,
   type PlacementAnswer,
 } from '../client.js';
 import { amber, amberProviderTestHooks } from '../index.js';
@@ -39,6 +40,10 @@ const certificate = new X509Certificate(CERT);
 const CERT_PIN = createHash('sha256')
   .update(certificate.publicKey.export({ format: 'der', type: 'spki' }))
   .digest();
+const placementKeyPair = generateKeyPairSync('ed25519');
+const placementPublicDer = placementKeyPair.publicKey.export({ format: 'der', type: 'spki' });
+const placementPublicRaw = placementPublicDer.subarray(placementPublicDer.length - 32);
+const placementKid = `pk_${createHash('sha256').update(placementPublicRaw).digest().subarray(0, 8).toString('hex')}`;
 const openServers: tls.Server[] = [];
 
 afterEach(async () => {
@@ -72,23 +77,19 @@ function placement(port: number, pin = CERT_PIN, nextPin?: Buffer): PlacementAns
   };
 }
 
-function signedPlacement(port: number): { token: string; keys: string } {
-  const pair = generateKeyPairSync('ed25519');
-  const publicDer = pair.publicKey.export({ format: 'der', type: 'spki' });
-  const publicRaw = publicDer.subarray(publicDer.length - 32);
-  const kid = `pk_${createHash('sha256').update(publicRaw).digest().subarray(0, 8).toString('hex')}`;
+function signedPlacement(port: number, id = BOX_ID): { token: string; keys: string } {
   const encode = amberTestHooks.cborEncode;
-  const protectedBytes = encode(new Map<never, never>([[1, -8], [4, Buffer.from(kid)]] as never));
+  const protectedBytes = encode(new Map<never, never>([[1, -8], [4, Buffer.from(placementKid)]] as never));
   const now = Math.floor(Date.now() / 1000);
   const claims = encode(new Map<never, never>([
     ['v', 1],
     ['typ', 'placement'],
     ['alg', 'Ed25519'],
     ['iss', 'https://sandbox.agent.cloud'],
-    ['kid', kid],
+    ['kid', placementKid],
     ['iat', now - 1],
     ['exp', now + 300],
-    ['sid', BOX_ID],
+    ['sid', id],
     ['sname', 'door.test'],
     ['gen', 1],
     ['mid', 'machine_test'],
@@ -96,12 +97,23 @@ function signedPlacement(port: number): { token: string; keys: string } {
     ['pin', CERT_PIN],
   ] as never));
   const toSign = encode(['Signature1', protectedBytes, Buffer.from('amber-pass-v1:placement'), claims] as never);
-  const signature = sign(null, toSign, pair.privateKey);
+  const signature = sign(null, toSign, placementKeyPair.privateKey);
   const token = encode({
     tag: 18,
     value: [protectedBytes, new Map(), claims, signature],
   } as never).toString('base64url');
-  return { token, keys: `${kid}:${publicRaw.toString('hex')}` };
+  return { token, keys: `${placementKid}:${placementPublicRaw.toString('hex')}` };
+}
+
+function trackedBoxId(index: number): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  let value = index;
+  let suffix = '';
+  for (let digit = 0; digit < 16; digit += 1) {
+    suffix = `${alphabet[value % alphabet.length]}${suffix}`;
+    value = Math.floor(value / alphabet.length);
+  }
+  return `box_${suffix}`;
 }
 
 function frame(kind: number, payload = Buffer.alloc(0)): Buffer {
@@ -596,6 +608,179 @@ describe('Amber provider mapping', () => {
     await expect(creating).rejects.toBe(reason);
     expect(destroy).toHaveBeenCalledOnce();
   });
+
+  it('destroys an existing wrapper with its original client after environment credentials rotate', async () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const previousSite = process.env.AMBER_SITE_URL;
+    const createClients: AmberClient[] = [];
+    const destroyClients: AmberClient[] = [];
+    let createCount = 0;
+    let failedOriginalDestroy = false;
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      const id = createCount === 0 ? BOX_ID : CHILD_ID;
+      createCount += 1;
+      return new AmberSandbox(this, { id });
+    });
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockImplementation(async function (this: AmberClient) {
+      destroyClients.push(this);
+      if (this === createClients[0] && !failedOriginalDestroy) {
+        failedOriginalDestroy = true;
+        throw new Error('transient destroy failure');
+      }
+    });
+    try {
+      const shared = {};
+      process.env.AMBER_API_KEY = 'owner-key-a';
+      process.env.AMBER_SITE_URL = 'https://owner-a.example';
+      const originalProvider = amber(shared);
+
+      process.env.AMBER_API_KEY = 'owner-key-b';
+      process.env.AMBER_SITE_URL = 'https://owner-b.example';
+      const rotatedProvider = amber(shared);
+      const original = await originalProvider.sandbox.create();
+      await rotatedProvider.sandbox.create();
+
+      expect(createClients).toHaveLength(2);
+      expect(createClients[1]).not.toBe(createClients[0]);
+      await rotatedProvider.sandbox.destroy(original.sandboxId);
+      expect(destroyClients).toEqual([createClients[1]]);
+      await expect(original.destroy()).rejects.toThrow('transient destroy failure');
+      await original.destroy();
+      expect(destroyClients).toEqual([createClients[1], createClients[0], createClients[0]]);
+      expect(destroyClients[1]).not.toBe(createClients[1]);
+    } finally {
+      create.mockRestore();
+      destroy.mockRestore();
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+      if (previousSite === undefined) delete process.env.AMBER_SITE_URL;
+      else process.env.AMBER_SITE_URL = previousSite;
+    }
+  });
+
+  it('does not read accessor-backed config while constructing a provider', async () => {
+    let reads = 0;
+    let key = 'lazy-accessor-key-a';
+    const createClients: AmberClient[] = [];
+    const config = Object.defineProperties({}, {
+      apiKey: {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return key;
+        },
+      },
+      siteUrl: { enumerable: true, value: 'https://lazy-accessor.example' },
+    }) as AmberConfig;
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      return new AmberSandbox(this, { id: BOX_ID });
+    });
+    try {
+      const first = amber(config);
+      expect(reads).toBe(0);
+      await first.sandbox.create();
+      expect(reads).toBe(2);
+
+      key = 'lazy-accessor-key-b';
+      const second = amber(config);
+      expect(reads).toBe(2);
+      await second.sandbox.create();
+      expect(reads).toBe(4);
+      expect(createClients[1]).not.toBe(createClients[0]);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('shares a serial client when credentials appear after provider construction', async () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const createClients: AmberClient[] = [];
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      return new AmberSandbox(this, { id: BOX_ID });
+    });
+    try {
+      delete process.env.AMBER_API_KEY;
+      const first = amber({ processRuntime: 'shell' });
+      const second = amber({ processRuntime: 'shell' });
+
+      process.env.AMBER_API_KEY = 'late-serial-key';
+      await first.sandbox.create();
+      await second.sandbox.create();
+
+      expect(createClients).toHaveLength(2);
+      expect(createClients[1]).toBe(createClients[0]);
+    } finally {
+      create.mockRestore();
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+    }
+  });
+
+  it('keeps sandbox and snapshot cleanup bound across 5000 later creates', async () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const previousSite = process.env.AMBER_SITE_URL;
+    const createClients: AmberClient[] = [];
+    const forkClients: AmberClient[] = [];
+    const listClients: AmberClient[] = [];
+    const destroyClients: AmberClient[] = [];
+    let createCount = 0;
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
+      createClients.push(this);
+      const id = createCount === 0 ? BOX_ID : trackedBoxId(createCount + 1);
+      createCount += 1;
+      return new AmberSandbox(this, { id });
+    });
+    const fork = vi.spyOn(AmberClient.prototype, 'fork').mockImplementation(async function (this: AmberClient) {
+      forkClients.push(this);
+      return new AmberSandbox(this, {
+        id: CHILD_ID,
+        labels: { 'computesdk.snapshot': 'true', 'computesdk.source_id': BOX_ID },
+      });
+    });
+    const list = vi.spyOn(AmberClient.prototype, 'list').mockImplementation(async function (this: AmberClient) {
+      listClients.push(this);
+      return [new AmberSandbox(this, {
+        id: CHILD_ID,
+        labels: { 'computesdk.snapshot': 'true', 'computesdk.source_id': BOX_ID },
+      })];
+    });
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockImplementation(async function (this: AmberClient) {
+      destroyClients.push(this);
+    });
+    try {
+      process.env.AMBER_API_KEY = 'retained-key-a';
+      process.env.AMBER_SITE_URL = 'https://retained-a.example';
+      const originalProvider = amber({});
+      const original = await originalProvider.sandbox.create();
+      const snapshot = await originalProvider.snapshot!.create(original.sandboxId);
+
+      process.env.AMBER_API_KEY = 'retained-key-b';
+      process.env.AMBER_SITE_URL = 'https://retained-b.example';
+      const churnProvider = amber({});
+      await Promise.all(Array.from({ length: 5_000 }, () => churnProvider.sandbox.create()));
+
+      const originalClient = createClients[0];
+      expect(new Set(createClients.slice(1))).toEqual(new Set([createClients[1]]));
+      expect(createClients[1]).not.toBe(originalClient);
+      expect(forkClients).toEqual([originalClient]);
+      await original.destroy();
+      await originalProvider.snapshot!.delete(snapshot.id);
+      expect(listClients).toEqual([originalClient]);
+      expect(destroyClients).toEqual([originalClient, originalClient]);
+    } finally {
+      create.mockRestore();
+      fork.mockRestore();
+      list.mockRestore();
+      destroy.mockRestore();
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+      if (previousSite === undefined) delete process.env.AMBER_SITE_URL;
+      else process.env.AMBER_SITE_URL = previousSite;
+    }
+  });
 });
 
 // 200 KiB that differ at every offset, served in frames of 16 KiB.
@@ -655,6 +840,8 @@ interface FakeDoor {
   hangSessions: boolean;
   /** Sandbox ID returned by POST /v1/boxes (defaults to BOX_ID). */
   createBoxId: string;
+  /** Sandbox IDs returned by consecutive POST /v1/boxes requests. */
+  createBoxIds?: string[];
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -682,6 +869,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     ...setup,
   };
   let unproven = 0;
+  let createBoxIndex = 0;
   const spent = new Set<string>();
   const serveCopyOut = (socket: tls.TLSSocket, body: Record<string, unknown>): boolean => {
     const fault = door.faults.shift() ?? {};
@@ -800,7 +988,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           else reply();
         } else if (method === 'POST' && target === '/v1/boxes') {
           prove();
-          const json = JSON.stringify({ data: { id: door.createBoxId, state: 'running' } });
+          const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
+          const json = JSON.stringify({ data: { id, state: 'running' } });
           socket.write(`HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'POST' && target === `/v1/boxes/${BOX_ID}/fork`) {
           prove();
@@ -1212,10 +1401,79 @@ describe('Amber Door connections', () => {
     expect(door.maxUnproven).toBeLessThanOrEqual(6);
   });
 
-  it('shares one client among the calls of one provider config', () => {
-    const config = { apiKey: 'test' };
-    expect(amberProviderTestHooks.clientFor(config)).toBe(amberProviderTestHooks.clientFor(config));
-    expect(amberProviderTestHooks.clientFor({ ...config })).not.toBe(amberProviderTestHooks.clientFor(config));
+  it('shares one client across 100 separately-created equivalent provider configs', () => {
+    const clients = new Set(Array.from({ length: 100 }, () => (
+      amberProviderTestHooks.clientFor({ apiKey: 'burst-cache-test', network: 'public' })
+    )));
+    expect(clients.size).toBe(1);
+  });
+
+  it('keeps accessor configs out of the normalized client cache', () => {
+    let reads = 0;
+    const config = Object.defineProperties({}, {
+      apiKey: {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return reads <= 2 ? 'getter-key-a' : 'getter-key-b';
+        },
+      },
+      siteUrl: { enumerable: true, value: 'https://getter-cache.example' },
+    }) as AmberConfig;
+
+    const accessorClient = amberProviderTestHooks.clientFor(config);
+    expect(reads).toBe(2);
+    expect(amberProviderTestHooks.clientFor({
+      apiKey: 'getter-key-a',
+      siteUrl: 'https://getter-cache.example',
+    })).not.toBe(accessorClient);
+    expect(amberProviderTestHooks.clientFor({
+      apiKey: 'getter-key-b',
+      siteUrl: 'https://getter-cache.example',
+    })).not.toBe(accessorClient);
+  });
+
+  it('resolves an environment-backed config again after the API key rotates', () => {
+    const previousKey = process.env.AMBER_API_KEY;
+    const previousSite = process.env.AMBER_SITE_URL;
+    const config = {};
+    try {
+      process.env.AMBER_SITE_URL = 'https://env-cache.example';
+      process.env.AMBER_API_KEY = 'env-key-a';
+      const first = amberProviderTestHooks.clientFor(config);
+      process.env.AMBER_API_KEY = 'env-key-b';
+      expect(amberProviderTestHooks.clientFor(config)).not.toBe(first);
+    } finally {
+      if (previousKey === undefined) delete process.env.AMBER_API_KEY;
+      else process.env.AMBER_API_KEY = previousKey;
+      if (previousSite === undefined) delete process.env.AMBER_SITE_URL;
+      else process.env.AMBER_SITE_URL = previousSite;
+    }
+  });
+
+  it('separates every security-relevant resolved config field in the client cache', () => {
+    const base: AmberConfig = {
+      apiKey: 'fields-key-a',
+      siteUrl: 'https://fields-a.example',
+      network: 'default',
+      size: 'm',
+      ttlSeconds: 123,
+      prewarmSessions: 2,
+      timeout: 4_321,
+      passPubkeys: 'fields-pubkeys-a',
+    };
+    const configs: AmberConfig[] = [
+      base,
+      { ...base, siteUrl: 'https://fields-b.example' },
+      { ...base, apiKey: 'fields-key-b' },
+      { ...base, network: 'public' },
+      { ...base, size: 'l' },
+      { ...base, ttlSeconds: 124 },
+      { ...base, prewarmSessions: 3 },
+      { ...base, timeout: 4_322 },
+      { ...base, passPubkeys: 'fields-pubkeys-b' },
+    ];
+    expect(new Set(configs.map((config) => amberProviderTestHooks.clientFor(config))).size).toBe(configs.length);
   });
 });
 
@@ -1227,10 +1485,97 @@ describe('Amber session prewarming', () => {
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 9 }, () => ({}))).toThrow(/prewarmSessions/);
   });
 
-  it('prewarms bound sessions after create, serves bursts from the ready pool, and closes all sockets on destroy', async () => {
-    const door = await fakeDoor({ singleUsePasses: true });
+  it('bounds retained session seeds and epochs across more than 2048 sandbox lifecycles', async () => {
+    const ids = Array.from({ length: 2_050 }, (_, index) => trackedBoxId(index + 1));
+    const door = await fakeDoor({ createBoxIds: ids });
+    const keys = signedPlacement(door.port).keys;
+    let createIndex = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 0 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          const id = ids[createIndex];
+          createIndex += 1;
+          return {
+            placement_token: signedPlacement(door.port, id).token,
+            create_pass: `create-${createIndex}`,
+            session_pass: `session-${createIndex}`,
+            sandbox: { id, state: 'running' },
+          };
+        }
+        if (method === 'DELETE') return {};
+        throw new Error(`unexpected site request: ${method} ${target}`);
+      },
+    });
+    try {
+      for (const _id of ids) await client.create();
+      expect(amberTestHooks.clientState(client).sessionSeeds).toBe(2_048);
+
+      for (const id of ids) await client.destroy(id);
+      const state = amberTestHooks.clientState(client);
+      expect(state.sessionSeeds).toBe(0);
+      expect(state.boxEpochs).toBeLessThanOrEqual(2_048);
+    } finally {
+      client.close();
+    }
+  }, 60_000);
+
+  it('protects an in-flight prewarm epoch while pruning and advances it after reuse', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    let resolveSeed!: (value: Record<string, unknown>) => void;
+    let seedRequests = 0;
+    const pendingSeed = new Promise<Record<string, unknown>>((resolve) => {
+      resolveSeed = resolve;
+    });
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return {
+            placement_token: signed.token,
+            create_pass: 'create',
+            sandbox: { id: BOX_ID, state: 'running' },
+          };
+        }
+        if (method === 'GET' && target === `/api/v1/sandboxes/${BOX_ID}`) {
+          seedRequests += 1;
+          return pendingSeed;
+        }
+        if (method === 'DELETE') return {};
+        throw new Error(`unexpected site request: ${method} ${target}`);
+      },
+    });
+    try {
+      await client.create();
+      await vi.waitFor(() => {
+        expect(seedRequests).toBe(1);
+        expect(amberTestHooks.clientState(client).activeBoxOps).toBe(1);
+      });
+
+      await client.destroy(BOX_ID);
+      const invalidatedEpoch = amberTestHooks.clientState(client, BOX_ID).epoch;
+      expect(invalidatedEpoch).toBeTypeOf('number');
+      for (let index = 1; index <= 2_050; index += 1) await client.destroy(trackedBoxId(index));
+
+      const underPressure = amberTestHooks.clientState(client, BOX_ID);
+      expect(underPressure.activeBoxOps).toBe(1);
+      expect(underPressure.epoch).toBe(invalidatedEpoch);
+      expect(underPressure.boxEpochs).toBeLessThanOrEqual(2_048);
+
+      resolveSeed({});
+      await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(0));
+      await client.destroy(BOX_ID);
+      expect(amberTestHooks.clientState(client, BOX_ID).epoch).toBeGreaterThan(invalidatedEpoch!);
+    } finally {
+      resolveSeed({});
+      client.close();
+    }
+  });
+
+  it('keeps first-exec TTI free of site GETs, then replenishes to 3 after the stream finishes', async () => {
+    const door = await fakeDoor({ singleUsePasses: true, execDelayMs: 80 });
     const signed = signedPlacement(door.port);
     let seq = 0;
+    let siteGets = 0;
     const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
@@ -1242,6 +1587,7 @@ describe('Amber session prewarming', () => {
           };
         }
         if (method === 'DELETE') return { placement_token: signed.token, delete_pass: 'delete' };
+        siteGets += 1;
         return {
           placement_token: signed.token,
           session_pass: `session-${seq++}`,
@@ -1251,15 +1597,22 @@ describe('Amber session prewarming', () => {
     });
     try {
       const sandbox = await client.create();
-      // Default prewarmSessions = 3 binds 3 ready Door sessions in the background.
-      await vi.waitFor(() => expect(door.open).toBe(3));
-      const sessionsBefore = door.requests.filter((r) => r.target === '/v1/sessions').length;
-      expect(sessionsBefore).toBe(3);
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(1));
+      expect(door.open).toBe(1);
+      expect(siteGets).toBe(0);
+      expect(door.connections).toBe(1);
 
-      // Next command consumes a ready session immediately without waiting on a fresh session bind.
-      const res = await sandbox.exec('true');
+      const firstExec = sandbox.exec('true');
+      await vi.waitFor(() => expect(door.requests.some((r) => r.target === `/v1/boxes/${BOX_ID}/exec`)).toBe(true));
+      await pause(20);
+      expect(siteGets).toBe(0);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(1);
+
+      const res = await firstExec;
       expect(res.exitCode).toBe(0);
       await vi.waitFor(() => expect(door.open).toBe(3));
+      expect(siteGets).toBe(3);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(4);
 
       await sandbox.destroy();
       await vi.waitFor(() => expect(door.open).toBe(0));
@@ -1292,7 +1645,7 @@ describe('Amber session prewarming', () => {
     });
     try {
       await client.create();
-      await vi.waitFor(() => expect(siteGets).toBe(2));
+      await vi.waitFor(() => expect(siteGets).toBe(1));
       await pause(30);
       // Only the create request hit the Door; background prewarm never bound /v1/sessions on a sleeping box.
       expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
@@ -1307,8 +1660,9 @@ describe('Amber session prewarming', () => {
     const signed = signedPlacement(door.port);
     let seq = 0;
     const clients: AmberClient[] = [];
+    const sandboxes: AmberSandbox[] = [];
     try {
-      // 4 clients x 5 prewarmed sessions = 20 attempted on one Door host, capped at 16 total.
+      // Each create stages one session. First use expands every client to its configured target of five.
       for (let i = 0; i < 4; i += 1) {
         const client = new AmberClient({ apiKey: `test-${i}`, passPubkeys: signed.keys, prewarmSessions: 5 }, {
           siteRequest: async (method, target) => {
@@ -1328,9 +1682,11 @@ describe('Amber session prewarming', () => {
           },
         });
         clients.push(client);
-        await client.create();
+        sandboxes.push(await client.create());
       }
-      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(20));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(4));
+      await Promise.all(sandboxes.map((sandbox) => sandbox.exec('true')));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(24));
       await pause(30);
       expect(door.open).toBeLessThanOrEqual(16);
     } finally {
@@ -1474,7 +1830,13 @@ describe('Amber session prewarming', () => {
   });
 
   it('never claims a queued unstarted prewarm when global prewarm slots are saturated', async () => {
-    const hangingDoor = await fakeDoor({ hangSessions: true, createBoxId: BOX_ID });
+    const hangingIds = [
+      BOX_ID,
+      'box_cccccccccccccccc',
+      'box_dddddddddddddddd',
+      'box_eeeeeeeeeeeeeeee',
+    ];
+    const hangingDoor = await fakeDoor({ hangSessions: true, createBoxIds: hangingIds });
     const fastDoor = await fakeDoor({ createBoxId: CHILD_ID });
     const pair = generateKeyPairSync('ed25519');
     const pubDer = pair.publicKey.export({ format: 'der', type: 'spki' });
@@ -1498,8 +1860,8 @@ describe('Amber session prewarming', () => {
     const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 4, timeout: 10_000 }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
-          const id = createIndex === 0 ? BOX_ID : CHILD_ID;
-          const port = createIndex === 0 ? hangingDoor.port : fastDoor.port;
+          const id = hangingIds[createIndex] ?? CHILD_ID;
+          const port = createIndex < hangingIds.length ? hangingDoor.port : fastDoor.port;
           createIndex += 1;
           return {
             placement_token: signFor(id, port),
@@ -1518,10 +1880,10 @@ describe('Amber session prewarming', () => {
       },
     });
     try {
-      // Saturate all 4 global #prewarmSlots on the hanging Door.
-      await client.create();
+      // Saturate all 4 client prewarm slots with one staged session for each hanging sandbox.
+      for (const _id of hangingIds) await client.create();
       await vi.waitFor(() => expect(hangingDoor.requests.filter((r) => r.target === '/v1/sessions').length).toBe(4));
-      // Create a 2nd sandbox whose background prewarms are queued behind the 4 saturated slots (started === false).
+      // This sandbox's staged prewarm is queued behind the 4 saturated slots (started === false).
       const fastBox = await client.create();
       const t0 = Date.now();
       const res = await fastBox.exec('true');

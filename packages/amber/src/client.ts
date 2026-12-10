@@ -49,13 +49,15 @@ const DOOR_IDLE_TTL_MS = 60_000;
 const MAX_IDLE_PER_DOOR = 4;
 /** amber-door allows 64 open connections per source address on a host, so idle sockets to all its boxes share 16. */
 const MAX_IDLE_DOORS_PER_HOST = 16;
+const MAX_TRACKED_BOXES = 2_048;
 /**
  * The Door allows 8 connections per source address that have not yet sent an authenticated request. Fresh dials to
  * one Door take one of 6 slots until their first reply, which leaves room for other clients in the process.
  */
 const MAX_UNPROVEN_PER_DOOR = 6;
 /** One keep-alive pool for site calls, shared by every client in the process. Idle sockets do not hold Node open. */
-const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
+const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 128, keepAliveMsecs: 15_000 });
+const CLIENT_TEST_STATE = Symbol('AmberClient test state');
 
 /** A counting semaphore. `acquire` resolves with the function that gives the slot back. */
 class Slots {
@@ -1460,12 +1462,28 @@ export class AmberClient {
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
   readonly #prewarmControllers = new Map<string, Set<AbortController>>();
   readonly #boxEpochs = new Map<string, number>();
+  readonly #activeBoxOps = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
+  #nextEpoch = 0;
   #closed = false;
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+  }
+
+  [CLIENT_TEST_STATE](id?: string): {
+    boxEpochs: number;
+    sessionSeeds: number;
+    activeBoxOps: number;
+    epoch: number | undefined;
+  } {
+    return {
+      boxEpochs: this.#boxEpochs.size,
+      sessionSeeds: this.#sessions.size,
+      activeBoxOps: this.#activeBoxOps.size,
+      epoch: id === undefined ? undefined : this.#boxEpochs.get(id),
+    };
   }
 
   /** Closes all idle Door sockets and prewarmed sessions owned by this client. */
@@ -1589,8 +1607,22 @@ export class AmberClient {
     if (typeof token !== 'string') throw safeError('Amber site returned no signed placement');
     const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
     const pass = value.session_pass;
-    if (typeof pass === 'string' && pass) this.#sessions.set(id, { placement, pass, used: false });
+    if (typeof pass === 'string' && pass) this.rememberSession(id, { placement, pass, used: false });
     return placement;
+  }
+
+  private rememberSession(id: string, seed: SessionSeed): void {
+    const now = Math.floor(Date.now() / 1_000);
+    for (const [knownId, known] of this.#sessions) {
+      if (known.placement.exp <= now) this.#sessions.delete(knownId);
+    }
+    this.#sessions.delete(id);
+    this.#sessions.set(id, seed);
+    while (this.#sessions.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#sessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.#sessions.delete(oldest);
+    }
   }
 
   private async door(placement: PlacementAnswer, timeoutMs = this.#config.timeoutMs, signal?: AbortSignal): Promise<tls.TLSSocket> {
@@ -1797,9 +1829,33 @@ export class AmberClient {
   }
 
   private bumpEpoch(id: string): number {
-    const next = this.epochOf(id) + 1;
+    const next = ++this.#nextEpoch;
+    this.#boxEpochs.delete(id);
     this.#boxEpochs.set(id, next);
+    this.pruneBoxEpochs();
     return next;
+  }
+
+  private pruneBoxEpochs(): void {
+    if (this.#boxEpochs.size <= MAX_TRACKED_BOXES) return;
+    for (const id of this.#boxEpochs.keys()) {
+      if (this.#boxEpochs.size <= MAX_TRACKED_BOXES) break;
+      if (this.#activeBoxOps.has(id) || this.#readySessions.has(id) || this.#prewarmJobs.has(id)) continue;
+      this.#boxEpochs.delete(id);
+    }
+  }
+
+  private beginBoxOp(id: string): () => void {
+    this.#activeBoxOps.set(id, (this.#activeBoxOps.get(id) ?? 0) + 1);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const count = this.#activeBoxOps.get(id);
+      if (count === undefined || count <= 1) this.#activeBoxOps.delete(id);
+      else this.#activeBoxOps.set(id, count - 1);
+      this.pruneBoxEpochs();
+    };
   }
 
   /** Drops cached credentials, idle Doors, and prewarmed sessions for one sandbox. */
@@ -1823,6 +1879,7 @@ export class AmberClient {
       parked.socket.destroy();
     }
     for (const placement of placements) this.dropIdleDoors(placement);
+    this.pruneBoxEpochs();
   }
 
   private parkReadySession(id: string, epoch: number, placement: PlacementAnswer, socket: tls.TLSSocket): void {
@@ -1926,7 +1983,7 @@ export class AmberClient {
     if (this.hasColdWakeHint(siteReply)) return null;
     const fresh = this.seedFromSite(siteReply, id);
     fresh.used = true;
-    this.#sessions.set(id, fresh);
+    this.rememberSession(id, fresh);
     return fresh;
   }
 
@@ -1934,6 +1991,7 @@ export class AmberClient {
     id: string,
     job: PrewarmJob,
   ): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer } | null> {
+    const endBoxOp = this.beginBoxOp(id);
     let releaseSlot: (() => void) | undefined;
     try {
       releaseSlot = await this.#prewarmSlots.acquire(undefined, job.controller.signal);
@@ -1968,11 +2026,12 @@ export class AmberClient {
         jobs.delete(job);
         if (!jobs.size) this.#prewarmJobs.delete(id);
       }
+      endBoxOp();
     }
   }
 
-  private schedulePrewarm(id: string): void {
-    const target = this.#config.prewarmSessions;
+  private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions): void {
+    const target = Math.min(requestedTarget, this.#config.prewarmSessions);
     if (this.#closed || target <= 0) return;
     const ready = this.#readySessions.get(id)?.length ?? 0;
     const inflight = this.#prewarmJobs.get(id)?.size ?? 0;
@@ -2009,7 +2068,7 @@ export class AmberClient {
       id,
     );
     fresh.used = true;
-    this.#sessions.set(id, fresh);
+    this.rememberSession(id, fresh);
     return { seed: fresh, fromCache: false };
   }
 
@@ -2017,7 +2076,6 @@ export class AmberClient {
     const deadlineMs = Date.now() + this.#config.timeoutMs;
     const ready = this.takeReadySession(id);
     if (ready) {
-      this.schedulePrewarm(id);
       return { socket: ready.socket, placement: ready.placement, fromCache: true };
     }
     const jobs = this.#prewarmJobs.get(id);
@@ -2074,7 +2132,6 @@ export class AmberClient {
             && handoff.placement.exp >= Math.floor(Date.now() / 1000) + 5
           ) {
             handoff.socket.ref();
-            this.schedulePrewarm(id);
             return { socket: handoff.socket, placement: handoff.placement, fromCache: true };
           }
           handoff?.socket.destroy();
@@ -2099,7 +2156,6 @@ export class AmberClient {
         if (isMoved(reply) || ((fromCache || retriedFromPool) && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
-      this.schedulePrewarm(id);
       return { socket, placement: seed.placement, fromCache };
     } catch (error) {
       socket.destroy();
@@ -2112,22 +2168,30 @@ export class AmberClient {
     operation: (socket: tls.TLSSocket, placement: PlacementAnswer, fromCache: boolean) => Promise<T>,
   ): Promise<T> {
     boxId(id);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      let bound: Awaited<ReturnType<AmberClient['boundSession']>> | undefined;
-      try {
-        bound = await this.boundSession(id);
-        return await operation(bound.socket, bound.placement, bound.fromCache);
-      } catch (error) {
-        if (attempt === 0 && error instanceof RefreshSessionError) {
-          this.evictSandbox(id);
-          continue;
+    const endBoxOp = this.beginBoxOp(id);
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const epoch = this.epochOf(id);
+        let bound: Awaited<ReturnType<AmberClient['boundSession']>> | undefined;
+        try {
+          bound = await this.boundSession(id);
+          const result = await operation(bound.socket, bound.placement, bound.fromCache);
+          if (this.epochOf(id) === epoch) this.schedulePrewarm(id);
+          return result;
+        } catch (error) {
+          if (attempt === 0 && error instanceof RefreshSessionError) {
+            this.evictSandbox(id);
+            continue;
+          }
+          throw error;
+        } finally {
+          bound?.socket.destroy();
         }
-        throw error;
-      } finally {
-        bound?.socket.destroy();
       }
+      throw safeError('Amber sandbox moved while refreshing its session');
+    } finally {
+      endBoxOp();
     }
-    throw safeError('Amber sandbox moved while refreshing its session');
   }
 
   private async sessionHttp(id: string, method: string, target: string): Promise<HttpReply> {
@@ -2222,7 +2286,7 @@ export class AmberClient {
       const data = hostData(reply, id);
       data.size ??= size;
       data.expires_at ??= siteBox.expires_at;
-      this.schedulePrewarm(id);
+      this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
@@ -2281,7 +2345,7 @@ export class AmberClient {
       );
       const data = hostData(reply, id);
       data.expires_at ??= siteBox.expires_at;
-      if (shouldPrewarm) this.schedulePrewarm(id);
+      if (shouldPrewarm) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
@@ -2570,6 +2634,7 @@ export const amberTestHooks = {
   resolveAmberConfigWithDoor,
   safeError,
   sanitizeErrorText,
+  clientState: (client: AmberClient, id?: string) => client[CLIENT_TEST_STATE](id),
   verifyDoorCertificate,
   verifyDoorTrust,
   verifyPlacementToken,
