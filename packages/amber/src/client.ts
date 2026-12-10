@@ -55,7 +55,7 @@ const MAX_IDLE_DOORS_PER_HOST = 16;
  */
 const MAX_UNPROVEN_PER_DOOR = 6;
 /** One keep-alive pool for site calls, shared by every client in the process. Idle sockets do not hold Node open. */
-const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
+const SITE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 128, keepAliveMsecs: 15_000 });
 
 /** A counting semaphore. `acquire` resolves with the function that gives the slot back. */
 class Slots {
@@ -1971,8 +1971,8 @@ export class AmberClient {
     }
   }
 
-  private schedulePrewarm(id: string): void {
-    const target = this.#config.prewarmSessions;
+  private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions): void {
+    const target = Math.min(requestedTarget, this.#config.prewarmSessions);
     if (this.#closed || target <= 0) return;
     const ready = this.#readySessions.get(id)?.length ?? 0;
     const inflight = this.#prewarmJobs.get(id)?.size ?? 0;
@@ -2222,7 +2222,7 @@ export class AmberClient {
       const data = hostData(reply, id);
       data.size ??= size;
       data.expires_at ??= siteBox.expires_at;
-      this.schedulePrewarm(id);
+      this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {
@@ -2281,7 +2281,7 @@ export class AmberClient {
       );
       const data = hostData(reply, id);
       data.expires_at ??= siteBox.expires_at;
-      if (shouldPrewarm) this.schedulePrewarm(id);
+      if (shouldPrewarm) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs);
     } catch (error) {
       if (id) {

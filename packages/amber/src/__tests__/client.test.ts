@@ -655,6 +655,8 @@ interface FakeDoor {
   hangSessions: boolean;
   /** Sandbox ID returned by POST /v1/boxes (defaults to BOX_ID). */
   createBoxId: string;
+  /** Sandbox IDs returned by consecutive POST /v1/boxes requests. */
+  createBoxIds?: string[];
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -682,6 +684,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     ...setup,
   };
   let unproven = 0;
+  let createBoxIndex = 0;
   const spent = new Set<string>();
   const serveCopyOut = (socket: tls.TLSSocket, body: Record<string, unknown>): boolean => {
     const fault = door.faults.shift() ?? {};
@@ -800,7 +803,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           else reply();
         } else if (method === 'POST' && target === '/v1/boxes') {
           prove();
-          const json = JSON.stringify({ data: { id: door.createBoxId, state: 'running' } });
+          const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
+          const json = JSON.stringify({ data: { id, state: 'running' } });
           socket.write(`HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'POST' && target === `/v1/boxes/${BOX_ID}/fork`) {
           prove();
@@ -1212,10 +1216,11 @@ describe('Amber Door connections', () => {
     expect(door.maxUnproven).toBeLessThanOrEqual(6);
   });
 
-  it('shares one client among the calls of one provider config', () => {
-    const config = { apiKey: 'test' };
-    expect(amberProviderTestHooks.clientFor(config)).toBe(amberProviderTestHooks.clientFor(config));
-    expect(amberProviderTestHooks.clientFor({ ...config })).not.toBe(amberProviderTestHooks.clientFor(config));
+  it('shares one client across 100 separately-created equivalent provider configs', () => {
+    const clients = new Set(Array.from({ length: 100 }, () => (
+      amberProviderTestHooks.clientFor({ apiKey: 'burst-cache-test', network: 'public' })
+    )));
+    expect(clients.size).toBe(1);
   });
 });
 
@@ -1227,10 +1232,11 @@ describe('Amber session prewarming', () => {
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 9 }, () => ({}))).toThrow(/prewarmSessions/);
   });
 
-  it('prewarms bound sessions after create, serves bursts from the ready pool, and closes all sockets on destroy', async () => {
+  it('stages one session without a site GET or TLS dial, then replenishes to 3 after first exec', async () => {
     const door = await fakeDoor({ singleUsePasses: true });
     const signed = signedPlacement(door.port);
     let seq = 0;
+    let siteGets = 0;
     const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
@@ -1242,6 +1248,7 @@ describe('Amber session prewarming', () => {
           };
         }
         if (method === 'DELETE') return { placement_token: signed.token, delete_pass: 'delete' };
+        siteGets += 1;
         return {
           placement_token: signed.token,
           session_pass: `session-${seq++}`,
@@ -1251,15 +1258,16 @@ describe('Amber session prewarming', () => {
     });
     try {
       const sandbox = await client.create();
-      // Default prewarmSessions = 3 binds 3 ready Door sessions in the background.
-      await vi.waitFor(() => expect(door.open).toBe(3));
-      const sessionsBefore = door.requests.filter((r) => r.target === '/v1/sessions').length;
-      expect(sessionsBefore).toBe(3);
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(1));
+      expect(door.open).toBe(1);
+      expect(siteGets).toBe(0);
+      expect(door.connections).toBe(1);
 
-      // Next command consumes a ready session immediately without waiting on a fresh session bind.
       const res = await sandbox.exec('true');
       expect(res.exitCode).toBe(0);
       await vi.waitFor(() => expect(door.open).toBe(3));
+      expect(siteGets).toBe(3);
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(4);
 
       await sandbox.destroy();
       await vi.waitFor(() => expect(door.open).toBe(0));
@@ -1292,7 +1300,7 @@ describe('Amber session prewarming', () => {
     });
     try {
       await client.create();
-      await vi.waitFor(() => expect(siteGets).toBe(2));
+      await vi.waitFor(() => expect(siteGets).toBe(1));
       await pause(30);
       // Only the create request hit the Door; background prewarm never bound /v1/sessions on a sleeping box.
       expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
@@ -1307,8 +1315,9 @@ describe('Amber session prewarming', () => {
     const signed = signedPlacement(door.port);
     let seq = 0;
     const clients: AmberClient[] = [];
+    const sandboxes: AmberSandbox[] = [];
     try {
-      // 4 clients x 5 prewarmed sessions = 20 attempted on one Door host, capped at 16 total.
+      // Each create stages one session. First use expands every client to its configured target of five.
       for (let i = 0; i < 4; i += 1) {
         const client = new AmberClient({ apiKey: `test-${i}`, passPubkeys: signed.keys, prewarmSessions: 5 }, {
           siteRequest: async (method, target) => {
@@ -1328,9 +1337,11 @@ describe('Amber session prewarming', () => {
           },
         });
         clients.push(client);
-        await client.create();
+        sandboxes.push(await client.create());
       }
-      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(20));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(4));
+      await Promise.all(sandboxes.map((sandbox) => sandbox.exec('true')));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions').length).toBe(24));
       await pause(30);
       expect(door.open).toBeLessThanOrEqual(16);
     } finally {
@@ -1474,7 +1485,13 @@ describe('Amber session prewarming', () => {
   });
 
   it('never claims a queued unstarted prewarm when global prewarm slots are saturated', async () => {
-    const hangingDoor = await fakeDoor({ hangSessions: true, createBoxId: BOX_ID });
+    const hangingIds = [
+      BOX_ID,
+      'box_cccccccccccccccc',
+      'box_dddddddddddddddd',
+      'box_eeeeeeeeeeeeeeee',
+    ];
+    const hangingDoor = await fakeDoor({ hangSessions: true, createBoxIds: hangingIds });
     const fastDoor = await fakeDoor({ createBoxId: CHILD_ID });
     const pair = generateKeyPairSync('ed25519');
     const pubDer = pair.publicKey.export({ format: 'der', type: 'spki' });
@@ -1498,8 +1515,8 @@ describe('Amber session prewarming', () => {
     const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 4, timeout: 10_000 }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
-          const id = createIndex === 0 ? BOX_ID : CHILD_ID;
-          const port = createIndex === 0 ? hangingDoor.port : fastDoor.port;
+          const id = hangingIds[createIndex] ?? CHILD_ID;
+          const port = createIndex < hangingIds.length ? hangingDoor.port : fastDoor.port;
           createIndex += 1;
           return {
             placement_token: signFor(id, port),
@@ -1518,10 +1535,10 @@ describe('Amber session prewarming', () => {
       },
     });
     try {
-      // Saturate all 4 global #prewarmSlots on the hanging Door.
-      await client.create();
+      // Saturate all 4 client prewarm slots with one staged session for each hanging sandbox.
+      for (const _id of hangingIds) await client.create();
       await vi.waitFor(() => expect(hangingDoor.requests.filter((r) => r.target === '/v1/sessions').length).toBe(4));
-      // Create a 2nd sandbox whose background prewarms are queued behind the 4 saturated slots (started === false).
+      // This sandbox's staged prewarm is queued behind the 4 saturated slots (started === false).
       const fastBox = await client.create();
       const t0 = Date.now();
       const res = await fastBox.exec('true');

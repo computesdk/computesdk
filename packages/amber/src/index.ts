@@ -12,11 +12,13 @@ import type {
   SnapshotCapabilities,
 } from '@computesdk/provider';
 import type { Snapshot } from 'computesdk';
+import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
 import {
   AmberClient,
   AmberSandbox,
+  resolveAmberConfig,
   type AmberBoxData,
   type AmberConfig,
   type AmberCreateOptions,
@@ -87,12 +89,62 @@ function fullPath(path: string): string {
 
 /** One client for each provider config, so its sessions and Door sockets carry over between calls. */
 const clients = new WeakMap<AmberConfig, AmberClient>();
+const serialClients = new Map<string, AmberClient>();
+const MAX_SERIAL_CLIENTS = 64;
+const SERIAL_CONFIG_KEYS = new Set([
+  'apiKey',
+  'siteUrl',
+  'baseUrl',
+  'network',
+  'size',
+  'ttlSeconds',
+  'timeout',
+  'prewarmSessions',
+  'passPubkeys',
+]);
+
+function serialClientKey(config: AmberConfig): string | undefined {
+  const prototype = Object.getPrototypeOf(config);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  if (Object.keys(config).some((key) => !SERIAL_CONFIG_KEYS.has(key))) return undefined;
+  if (Object.values(config).some((value) => {
+    const type = typeof value;
+    return value !== null && (type === 'object' || type === 'function' || type === 'symbol' || type === 'bigint');
+  })) return undefined;
+  const resolved = resolveAmberConfig(config);
+  return JSON.stringify([
+    resolved.siteUrl,
+    createHash('sha256').update(resolved.apiKey).digest('hex'),
+    resolved.network,
+    resolved.size,
+    resolved.ttlSeconds,
+    resolved.prewarmSessions,
+    resolved.timeoutMs,
+    resolved.passPubkeys,
+  ]);
+}
 
 function clientFor(config: AmberConfig): AmberClient {
   let client = clients.get(config);
-  if (!client) {
-    client = new AmberClient(config);
-    clients.set(config, client);
+  if (client) return client;
+  const key = serialClientKey(config);
+  if (key !== undefined) {
+    client = serialClients.get(key);
+    if (client) {
+      serialClients.delete(key);
+      serialClients.set(key, client);
+      clients.set(config, client);
+      return client;
+    }
+  }
+  client = new AmberClient(config);
+  clients.set(config, client);
+  if (key !== undefined) {
+    serialClients.set(key, client);
+    if (serialClients.size > MAX_SERIAL_CLIENTS) {
+      const oldest = serialClients.keys().next().value;
+      if (oldest !== undefined) serialClients.delete(oldest);
+    }
   }
   return client;
 }
