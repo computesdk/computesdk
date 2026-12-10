@@ -102,6 +102,8 @@ interface LuxorConfig {
   cpuCores?: number;
   memoryMb?: number;
   diskSizeGb?: number;
+  /** Guest account that commands and file calls act as, such as "root". Unset or empty keeps the image's default user. */
+  user?: string;
 }
 ```
 
@@ -121,5 +123,6 @@ interface LuxorConfig {
 ### Notes
 
 * Workspace API keys infer their workspace server-side. Set `workspaceId`, or `LUXOR_WORKSPACE_ID` / `LUXORAI_WORKSPACE_ID` / `TENKI_WORKSPACE_ID`, only when using trusted service credentials that require explicit scope.
+* Set `user` (for example `luxor({ user: "root" })`) to run every command, background ones included, as that guest account, with its uid, groups, `HOME`, `USER` and `LOGNAME`. File calls then have exactly that account's permissions and reach any path it can, not only the workdir (`/home/tenki`). An unknown account, or a Luxor host or guest without support for it, fails the call instead of falling back to the default user.
 * Background commands (`{ background: true }`) detach stdio automatically; a bare `&` would hold the exec output stream open.
 * Snapshots and pause/resume are wired to the unified surface. Use `sandbox.getInstance()` for additional native SDK controls such as SSH, tunnels, and git.

@@ -3777,8 +3777,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@luxorai/sandbox':
-        specifier: ^1.11.0
-        version: 1.11.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^1.12.0
+        version: 1.12.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -5820,8 +5820,8 @@ packages:
     resolution: {integrity: sha512-qC72D4+CDdjGqJvkFMMEAtancHUQ7/d/tAiHf64z8MopFDmcrtbcJuerDtFceuAfQJ2pDSfCKCtbqoGBNnwg0w==}
     engines: {node: '>=8'}
 
-  '@luxorai/sandbox@1.11.0':
-    resolution: {integrity: sha512-y3VjJT1Wxy1y1vF3aYkpSDLfS9fG22GI/9hPk61mLkX3ePiOJh5Gy1+dbdXsozDdYrMVCaXMy5kHeirS90Am1Q==}
+  '@luxorai/sandbox@1.12.0':
+    resolution: {integrity: sha512-6VWePlj82WOW+s5P4pWn3wFTJNeAF5eLJALDqVthE+LhGMgT9rQETPYkFJrcyCV420kHqNYCmUH5AMhXHlG1Gg==}
     engines: {node: '>=22'}
 
   '@manypkg/find-root@1.1.0':
@@ -13420,7 +13420,7 @@ snapshots:
     dependencies:
       '@lukeed/csprng': 1.1.0
 
-  '@luxorai/sandbox@1.11.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@luxorai/sandbox@1.12.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
       '@bufbuild/protobuf': 2.12.1
       '@connectrpc/connect': 2.1.2(@bufbuild/protobuf@2.12.1)

@@ -12,7 +12,8 @@ class SessionNotFoundError extends Error {}
 
 let lastCreateOptions: any = null;
 let lastClientOptions: any = null;
-let lastExec: { command: string; args?: string[]; env?: Record<string, string> } | null = null;
+let lastExec: { command: string; args?: string[]; env?: Record<string, string>; options?: any } | null = null;
+let fsCalls: Array<{ method: string; path: string; options: any }> = [];
 let execOutputChunks: Array<{ data: Uint8Array; isStderr: boolean }> | null = null;
 
 class FakeSession {
@@ -30,7 +31,7 @@ class FakeSession {
   private dirs = new Set<string>(['/work']);
 
   async exec(command: string, options?: any) {
-    lastExec = { command, args: options?.args, env: options?.env };
+    lastExec = { command, args: options?.args, env: options?.env, options };
     const line: string = options?.args?.[1] ?? '';
     // Emulate `test -e "<path>"` against the fake filesystem.
     const testMatch = line.match(/^test -e "(.+)"$/);
@@ -62,19 +63,23 @@ class FakeSession {
     return { port, previewUrl: `https://sbx-123-${port}.sb.tenki.sh` };
   }
 
-  async writeFile(path: string, data: Uint8Array | string) {
-    if (path.startsWith('/tmp/')) throw new Error(`[permission_denied] guest_error: path outside workdir: ${path} (workdir: /home/tenki)`);
+  async writeFile(path: string, data: Uint8Array | string, options?: any) {
+    fsCalls.push({ method: 'writeFile', path, options });
+    if (path.startsWith('/tmp/') && !options?.user) throw new Error(`[permission_denied] guest_error: path outside workdir: ${path} (workdir: /home/tenki)`);
     this.files.set(path, typeof data === 'string' ? enc.encode(data) : data);
   }
-  async readFile(path: string): Promise<Uint8Array> {
+  async readFile(path: string, options?: any): Promise<Uint8Array> {
+    fsCalls.push({ method: 'readFile', path, options });
     const v = this.files.get(path);
     if (!v) throw new Error('not found');
     return v;
   }
-  async mkdir(path: string) {
+  async mkdir(path: string, options?: any) {
+    fsCalls.push({ method: 'mkdir', path, options });
     this.dirs.add(path);
   }
-  async remove(path: string) {
+  async remove(path: string, options?: any) {
+    fsCalls.push({ method: 'remove', path, options });
     this.files.delete(path);
     this.dirs.delete(path);
   }
@@ -88,7 +93,8 @@ class FakeSession {
       modifiedUnixNs: 1_700_000_000_000_000_000n,
     };
   }
-  async list(_path: string) {
+  async list(path: string, options?: any) {
+    fsCalls.push({ method: 'list', path, options });
     return [
       { path: '/work/a.txt', size: 5n, mode: 0o644, isDir: false, modifiedUnixNs: 1_700_000_000_000_000_000n },
       { path: '/work/sub', size: 0n, mode: 0o755, isDir: true, modifiedUnixNs: 1_700_000_000_000_000_000n },
@@ -173,6 +179,7 @@ describe('luxor provider (mocked SDK)', () => {
     lastCreateOptions = null;
     lastClientOptions = null;
     lastExec = null;
+    fsCalls = [];
     execOutputChunks = null;
     shouldNotFind = false;
     sharedSession.closed = false;
@@ -227,6 +234,71 @@ describe('luxor provider (mocked SDK)', () => {
     expect(exec).toHaveBeenCalledTimes(2);
     expect(lines[0]).toBe(`mkdir -p "$(dirname '/tmp/a b.txt')" && : > '/tmp/a b.txt'`);
     expect(lines[1]).toBe(`printf '%s' '${Buffer.from('hi').toString('base64')}' | base64 -d >> '/tmp/a b.txt'`);
+  });
+
+  it('without a user, exec and file calls do not pass one', async () => {
+    const provider = tenki({ apiKey: 'tk_test' });
+    const sandbox = await provider.sandbox.create();
+    await sandbox.runCommand('id -u');
+    expect(lastExec?.options).not.toHaveProperty('user');
+    await sandbox.filesystem.writeFile('/work/u.txt', 'x');
+    await sandbox.filesystem.readFile('/work/u.txt');
+    await sandbox.filesystem.mkdir('/work/d');
+    await sandbox.filesystem.readdir('/work');
+    await sandbox.filesystem.remove('/work/u.txt');
+    expect(fsCalls.map((c) => c.method)).toEqual(['writeFile', 'readFile', 'mkdir', 'list', 'remove']);
+    for (const call of fsCalls) expect(call.options ?? {}).not.toHaveProperty('user');
+  });
+
+  it('an empty or blank user keeps the default user', async () => {
+    for (const user of ['', '   ']) {
+      const provider = tenki({ apiKey: 'tk_test', user });
+      const sandbox = await provider.sandbox.create();
+      await sandbox.runCommand('id -u');
+      expect(lastExec?.options).not.toHaveProperty('user');
+      await sandbox.filesystem.mkdir('/work/d');
+      expect(fsCalls.at(-1)?.options ?? {}).not.toHaveProperty('user');
+    }
+  });
+
+  it('runs commands as the configured user, in the foreground and background', async () => {
+    const provider = tenki({ apiKey: 'tk_test', user: ' root ' });
+    const sandbox = await provider.sandbox.create();
+    await sandbox.runCommand('id -u', { env: { A: '1' } });
+    expect(lastExec).toMatchObject({ command: 'sh', args: ['-lc', 'id -u'], env: { A: '1' } });
+    expect(lastExec?.options.user).toBe('root');
+    await sandbox.runCommand('sleep 1', { background: true });
+    expect(lastExec?.options.user).toBe('root');
+    expect(await sandbox.filesystem.exists('/work')).toBe(true);
+    expect(lastExec?.options.user).toBe('root');
+  });
+
+  it('file calls act as the configured user and reach paths outside the workdir natively', async () => {
+    const provider = tenki({ apiKey: 'tk_test', user: 'root' });
+    const sandbox = await provider.sandbox.create();
+    const exec = vi.spyOn(sharedSession, 'exec');
+    await sandbox.filesystem.writeFile('/tmp/probe.sh', 'echo hi');
+    expect(await sandbox.filesystem.readFile('/tmp/probe.sh')).toBe('echo hi');
+    await sandbox.filesystem.mkdir('/tmp/d');
+    await sandbox.filesystem.readdir('/tmp');
+    await sandbox.filesystem.remove('/tmp/probe.sh');
+    expect(exec).not.toHaveBeenCalled();
+    expect(fsCalls.map((c) => [c.method, c.path, c.options])).toEqual([
+      ['writeFile', '/tmp/probe.sh', { user: 'root' }],
+      ['readFile', '/tmp/probe.sh', { user: 'root' }],
+      ['mkdir', '/tmp/d', { user: 'root' }],
+      ['list', '/tmp', { user: 'root' }],
+      ['remove', '/tmp/probe.sh', { user: 'root' }],
+    ]);
+  });
+
+  it('a rejected user surfaces the error instead of falling back', async () => {
+    const provider = tenki({ apiKey: 'tk_test', user: 'nobody-here' });
+    const sandbox = await provider.sandbox.create();
+    vi.spyOn(sharedSession, 'writeFile').mockRejectedValue(new Error('[invalid_argument] unknown user "nobody-here"'));
+    const exec = vi.spyOn(sharedSession, 'exec');
+    await expect(sandbox.filesystem.writeFile('/tmp/x', 'y')).rejects.toThrow('unknown user');
+    expect(exec).not.toHaveBeenCalled();
   });
 
   it('has the right name', () => {

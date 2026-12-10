@@ -43,6 +43,15 @@ export interface LuxorConfig {
   cpuCores?: number;
   memoryMb?: number;
   diskSizeGb?: number;
+  /**
+   * Guest account that commands and file calls act as, such as "root".
+   * Commands run with that account's uid, groups, HOME, USER and LOGNAME, and
+   * file calls get exactly its permissions (any path it can reach, not only the
+   * workdir). Unset or empty keeps the image's default user, whose file calls
+   * are scoped to the workdir. Needs a Luxor host and guest that support running
+   * as another user; older ones reject the call rather than ignore the option.
+   */
+  user?: string;
 }
 
 /** @deprecated Use {@link LuxorConfig}; Tenki is now Luxor. */
@@ -147,6 +156,17 @@ function holdSession(session: Session, config: LuxorConfig): Session {
   return rememberSession(session, config);
 }
 
+/** The configured guest account, or undefined to act as the default user. */
+function resolveUser(config: LuxorConfig): string | undefined {
+  return config.user?.trim() || undefined;
+}
+
+/** `{ user }` when a guest account is configured; empty otherwise, so calls stay unchanged. */
+function userOptions(session: Session): { user?: string } {
+  const user = resolveUser(sessionConfig.get(session) ?? {});
+  return user ? { user } : {};
+}
+
 function mapStatus(state: SessionState): InstanceInfo["status"] {
   switch (state) {
     case "RUNNING":
@@ -222,13 +242,14 @@ function shellQuote(value: string): string {
  */
 async function runShell(session: Session, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const config = sessionConfig.get(session) ?? {};
+  const asUser = userOptions(session);
   const line = options?.cwd ? `cd ${shellQuote(options.cwd)} && ${command}` : command;
 
   if (options?.background) {
     // Detach stdio so the background process does not hold the exec output
     // stream open (a bare `&` would keep exec waiting forever).
     const detached = `{ ${line} ; } >/dev/null 2>&1 </dev/null &`;
-    await session.exec("sh", { args: ["-lc", detached], env: options?.env });
+    await session.exec("sh", { args: ["-lc", detached], env: options?.env, ...asUser });
     return { stdout: "", stderr: "", exitCode: 0, durationMs: 0 };
   }
 
@@ -254,6 +275,7 @@ async function runShell(session: Session, command: string, options?: RunCommandO
     timeoutMs: options?.timeout ?? config.timeout,
     env: options?.env,
     onOutput,
+    ...asUser,
   });
 
   if (onOutput) {
@@ -275,8 +297,9 @@ async function runShell(session: Session, command: string, options?: RunCommandO
 }
 
 /**
- * Luxor's data-plane filesystem API is scoped to the sandbox workdir
- * (/home/tenki) and rejects other paths, though the guest can reach them.
+ * Without a configured user, Luxor's data-plane filesystem API is scoped to
+ * the sandbox workdir (/home/tenki) and rejects other paths, though the guest
+ * can reach them. With one, file calls reach any path that account can.
  */
 function isOutsideWorkdir(err: unknown): boolean {
   return err instanceof Error && err.message.includes("path outside workdir");
@@ -486,26 +509,27 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
       // plane, so we bypass the shell-based fallback (and its escaping
       // hazards). The runCommand parameter is intentionally unused.
       filesystem: {
-        // Paths outside the workdir fall back to the shell.
+        // File calls act as the configured user, if any. Without one, paths
+        // outside the workdir fall back to the shell.
         readFile: (sandbox, path) =>
           nativeOrShell(
-            async () => new TextDecoder().decode(await sandbox.readFile(path)),
+            async () => new TextDecoder().decode(await sandbox.readFile(path, userOptions(sandbox))),
             () => shellReadFile(sandbox, path),
           ),
         writeFile: (sandbox, path, content) =>
           nativeOrShell(
-            () => sandbox.writeFile(path, content),
+            () => sandbox.writeFile(path, content, userOptions(sandbox)),
             () => shellWriteFile(sandbox, path, content),
           ),
         mkdir: (sandbox, path) =>
           nativeOrShell(
-            () => sandbox.mkdir(path),
+            () => sandbox.mkdir(path, userOptions(sandbox)),
             async () => { await shellOrThrow(sandbox, `mkdir -p ${shellQuote(path)}`); },
           ),
         readdir: (sandbox, path): Promise<FileEntry[]> =>
           nativeOrShell(
             async () => {
-              const entries = await sandbox.list(path);
+              const entries = await sandbox.list(path, userOptions(sandbox));
               return entries.map((entry) => ({
                 name: basename(entry.path),
                 type: entry.isDir ? ("directory" as const) : ("file" as const),
@@ -524,7 +548,7 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
         },
         remove: (sandbox, path) =>
           nativeOrShell(
-            () => sandbox.remove(path),
+            () => sandbox.remove(path, userOptions(sandbox)),
             async () => { await shellOrThrow(sandbox, `rm -rf ${shellQuote(path)}`); },
           ),
       },
