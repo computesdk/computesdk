@@ -19,18 +19,11 @@
  */
 
 import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, drainPaginator, escapeShellArg } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
 
 type E2BExecutionResult = { stdout?: string; stderr?: string; exitCode?: number };
-
-/** Drains an E2B-compatible paginator (`hasNext` / `nextItems`) into one list. */
-async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
-  const items: T[] = [];
-  while (paginator.hasNext) items.push(...await paginator.nextItems());
-  return items;
-}
 
 /**
  * A genuine non-zero command exit carries a structured result. The e2b SDK
@@ -271,7 +264,7 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
       list: async (config: LelantosConfig) => {
         try {
           // E2B-compatible listing paginates; read every page, not just the first.
-          const items = await drain(E2BSandbox.list(connectOpts(config)));
+          const items = await drainPaginator(E2BSandbox.list(connectOpts(config)));
           return items.map((sandbox) => {
             const listedSandbox = sandbox as unknown as E2BSandbox & { id?: string; sandboxId?: string };
             const sandboxId = listedSandbox.id || listedSandbox.sandboxId || 'lelantos-unknown';

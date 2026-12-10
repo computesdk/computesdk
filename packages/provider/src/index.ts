@@ -61,6 +61,8 @@ export type {
 // Export utilities
 export { calculateBackoff, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from './utils';
 export type { VolumeRef } from './utils';
+export { drainPaginator, imageForCreate } from './create-options';
+export type { CreateOptionsDeclaration, Paginator } from './create-options';
 
 // Export the process-API streaming helper for providers that stream natively
 export {

@@ -3,7 +3,7 @@
  */
 
 import { Sandbox as E2BSandbox, Template as E2BTemplate, Volume as E2BVolume } from 'e2b';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, type RegionClass } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, drainPaginator, InstanceSizeError, type RegionClass } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
@@ -22,13 +22,6 @@ type E2BSnapshotResult = string | { id?: string; templateId?: string };
 type SnapshotCapableE2BSandbox = E2BSandbox & {
   createSnapshot: (options?: { name?: string }) => Promise<E2BSnapshotResult>;
 };
-
-/** Drains a paginator from the e2b SDK (`hasNext` / `nextItems`). */
-async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
-  const items: T[] = [];
-  while (paginator.hasNext) items.push(...await paginator.nextItems());
-  return items;
-}
 
 export interface E2BConfig {
   /** E2B API key - if not provided, will fallback to E2B_API_KEY environment variable */
@@ -112,6 +105,9 @@ function missingSizeTemplate(config: E2BConfig, templateId: unknown, error: unkn
 
 export const e2b = defineProvider<E2BSandbox, E2BConfig>({
   name: 'e2b',
+  // Standard fields this create never reads; the factory strips them so
+  // they cannot ride the `...providerOptions` spread onto the E2B wire.
+  createOptions: { strip: ['name', 'sandboxId', 'namespace', 'directory'] },
   // Each E2B region is its own deployment with its own key, picked by the domain (E2B_DOMAIN or a native `domain`).
   regions: {
     support: (config, options) => {
@@ -167,8 +163,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           let sandboxId: string;
 
           const {
-            timeout: _timeout, envs, name: _name, metadata, templateId, snapshotId,
-            sandboxId: _sandboxId, namespace: _namespace, directory: _directory,
+            timeout: _timeout, envs, metadata, templateId, snapshotId,
             volumes, ...providerOptions
           } = options || {};
 
@@ -224,7 +219,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
 
       list: async (config: E2BConfig) => {
         try {
-          const items = await drain(E2BSandbox.list(connectionOptions(config)));
+          const items = await drainPaginator(E2BSandbox.list(connectionOptions(config)));
           return items.map((sandbox) => {
             const listedSandbox = sandbox as unknown as E2BSandbox & { id?: string; sandboxId?: string };
             const sandboxId = listedSandbox.id || listedSandbox.sandboxId || 'e2b-unknown';
@@ -322,7 +317,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         }
       },
       list: async (config: E2BConfig) => {
-        return drain(E2BSandbox.listSnapshots(connectionOptions(config)));
+        return drainPaginator(E2BSandbox.listSnapshots(connectionOptions(config)));
       },
       delete: async (config: E2BConfig, snapshotId: string) => {
         // false = already gone, which is what delete asked for.

@@ -8,7 +8,7 @@
  */
 
 import { Sandbox as E2BSandbox, Template as E2BTemplate } from 'e2b';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, drainPaginator, InstanceSizeError } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
@@ -26,13 +26,6 @@ type E2BFileEntry = {
 type SnapshotCapableE2BSandbox = E2BSandbox & {
   createSnapshot: (options?: { name?: string }) => Promise<{ snapshotId: string }>;
 };
-
-/** Drains a paginator from the e2b SDK (`hasNext` / `nextItems`). */
-async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
-  const items: T[] = [];
-  while (paginator.hasNext) items.push(...await paginator.nextItems());
-  return items;
-}
 
 export interface LumiCageConfig {
   /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY. */
@@ -152,7 +145,7 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
 
       list: async (config: LumiCageConfig) => {
         try {
-          const items = await drain(E2BSandbox.list(connectionOptions(config)));
+          const items = await drainPaginator(E2BSandbox.list(connectionOptions(config)));
           return items.map((sandbox) => {
             const listedSandbox = sandbox as unknown as E2BSandbox & { id?: string; sandboxId?: string };
             const sandboxId = listedSandbox.sandboxId || listedSandbox.id || 'lumicage-unknown';
@@ -245,7 +238,7 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
           throw new Error(`Failed to create LumiCage snapshot: ${error instanceof Error ? error.message : String(error)}`);
         }
       },
-      list: async (config: LumiCageConfig) => drain(E2BSandbox.listSnapshots(connectionOptions(config))),
+      list: async (config: LumiCageConfig) => drainPaginator(E2BSandbox.listSnapshots(connectionOptions(config))),
       delete: async (config: LumiCageConfig, snapshotId: string) => {
         // false = already gone, which is what delete asked for.
         await E2BSandbox.deleteSnapshot(snapshotId, connectionOptions(config));
