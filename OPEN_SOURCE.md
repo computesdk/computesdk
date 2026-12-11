@@ -44,6 +44,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **DigitalOcean** | `DIGITALOCEAN_ACCESS_TOKEN` (+ optional `DIGITALOCEAN_API_URL`) | Hardware-isolated microVM sandboxes with native exec and `/workspace` files |
 | **E2B** | `E2B_API_KEY` | Data science, Python/Node.js, interactive terminals |
 | **EC2 Firecrab** | `EC2_FIRECRAB_MICRO_NETWORK_ID` (+ `EC2_FIRECRAB_API_URL`, `EC2_FIRECRAB_TEMPLATE`, `EC2_FIRECRAB_SSH_PROXY_COMMAND`) | Self-hosted Firecracker microVMs on EC2 |
+| **Floo** | `FLOO_KEY` (+ optional `FLOO_ORG_ID`) | Isolated cloud sandboxes from any container image, with filesystem access and HTTPS port tunnels |
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
 | **Groundbox** | `GROUNDBOX_API_KEY` | Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes |
@@ -284,6 +285,7 @@ npm install @computesdk/daytona          # Daytona provider
 npm install @computesdk/digitalocean     # DigitalOcean Sandboxes provider
 npm install @computesdk/e2b              # E2B provider
 npm install @computesdk/ec2-firecrab     # Firecracker microVMs on self-hosted EC2
+npm install @computesdk/floo           # Floo provider
 npm install @computesdk/freestyle        # Freestyle provider
 npm install @computesdk/givemeanode      # givemeanode provider
 npm install @computesdk/gravixlayer      # GravixLayer provider
@@ -352,6 +354,7 @@ See individual provider READMEs for details:
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
 - **[@computesdk/digitalocean](./packages/digitalocean)** - DigitalOcean Sandboxes: hardware-isolated microVMs with native exec and `/workspace` files
 - **[@computesdk/e2b](./packages/e2b)** - Data science, Python/Node.js, terminals
+- **[@computesdk/floo](./packages/floo)** - Isolated cloud sandboxes from any container image, with filesystem access and HTTPS port tunnels
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
 - **[@computesdk/groundbox](./packages/groundbox)** - Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes
