@@ -35,6 +35,8 @@ export interface E2BConfig {
   apiKey?: string;
   /** Deployment domain used for both create and subsequent operations. */
   domain?: string;
+  /** Explicit control-plane URL; takes precedence over the URL derived from domain. */
+  apiUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
   /** Team template to boot per standard `sizeClass`; defaults to {@link E2B_SIZE_TEMPLATES}. */
@@ -90,12 +92,37 @@ export interface E2BTemplateInfo {
 }
 
 const apiKeyOf = (config: E2BConfig) => config.apiKey || (typeof process !== 'undefined' && process.env?.E2B_API_KEY) || '';
-const connectionOptions = (config: E2BConfig) => ({
-  apiKey: apiKeyOf(config),
-  ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
-});
-const apiUrl = (config: E2BConfig) => connectionOptions(config).apiUrl
-  || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`;
+type NativeConnectionOptions = Pick<E2BConfig, 'apiKey' | 'apiUrl' | 'domain'> & {
+  validateApiKey?: boolean;
+};
+
+const normalizeApiUrl = (url: string) => new URL(url).href.replace(/\/+$/, '');
+
+const connectionOptions = (provider: E2BConfig, native: NativeConnectionOptions = {}) => {
+  if (provider.domain && native.domain != null && native.domain.toLowerCase() !== provider.domain.toLowerCase()) {
+    throw new Error('Create domain conflicts with the configured E2B domain; use a separate provider for another deployment.');
+  }
+  const boundUrl = provider.apiUrl || (provider.domain && `https://api.${provider.domain}`);
+  if (boundUrl && native.apiUrl != null && normalizeApiUrl(native.apiUrl) !== normalizeApiUrl(boundUrl)) {
+    throw new Error('Create apiUrl conflicts with the configured E2B endpoint; use a separate provider for another deployment.');
+  }
+  const config = {
+    domain: provider.domain ?? native.domain,
+    apiUrl: provider.apiUrl ?? native.apiUrl,
+    apiKey: native.apiKey ?? provider.apiKey,
+  };
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const domain = config.domain || env?.E2B_DOMAIN || 'e2b.app';
+  const customBackend = config.apiUrl || domain !== 'e2b.app' || (!config.domain && env?.E2B_API_URL);
+  return {
+    apiKey: apiKeyOf(config),
+    ...(customBackend ? { validateApiKey: native.validateApiKey ?? false } : {}),
+    ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
+    ...(config.apiUrl ? { apiUrl: config.apiUrl } : {}),
+  };
+};
+const apiUrl = (config: E2BConfig) => (connectionOptions(config).apiUrl
+  || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`).replace(/\/+$/, '');
 
 function sizeTemplateOf(config: E2BConfig, sizeClass: InstanceSizeClass): string | undefined {
   const name = config.sizeTemplates?.[sizeClass] ?? E2B_SIZE_TEMPLATES[sizeClass];
@@ -116,7 +143,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
   regions: {
     support: (config, options) => {
       const native = options as { domain?: unknown; apiUrl?: unknown } | undefined;
-      if (native?.apiUrl || (!config.domain && !native?.domain && process.env.E2B_API_URL)) {
+      if (native?.apiUrl || config.apiUrl || (!config.domain && !native?.domain && process.env.E2B_API_URL)) {
         return { placement: 'unknown', regions: {}, reason: 'An E2B apiUrl override does not say which region it serves.' };
       }
       const domain = (typeof native?.domain === 'string' && native.domain) || config.domain || process.env.E2B_DOMAIN || 'e2b.app';
@@ -163,10 +190,6 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        if (!apiKey.startsWith('e2b_')) {
-          throw new Error(`Invalid E2B API key format. E2B API keys should start with 'e2b_'.`);
-        }
-
         const timeout = options?.timeout ?? config.timeout ?? 300000;
 
         try {
@@ -186,8 +209,8 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
           const createOpts: Record<string, any> = {
-            ...connectionOptions({ ...config, domain: (providerOptions as { domain?: string }).domain ?? config.domain }),
             timeoutMs: timeout, envs, metadata, ...providerOptions,
+            ...connectionOptions(config, providerOptions as NativeConnectionOptions),
             // Unified mounts → e2b's [{name, path}] wire shape.
             ...(unifiedVolumes && {
               volumeMounts: unifiedVolumes.map((m: any) => ({
