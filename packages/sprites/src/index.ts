@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { defineProvider, escapeShellArg, ShellFileSystem, startShellProcess } from '@computesdk/provider';
+import { shQuote } from 'computesdk';
 
 import type {
   CommandResult,
@@ -410,7 +411,8 @@ async function runForeground(sandbox: SpritesSandbox, command: string, options?:
 const S2_WRITE_CHUNK_BYTES = 8 * 1024 * 1024;
 
 async function s2WriteFile(sandbox: SpritesSandbox, filePath: string, content: string): Promise<void> {
-  const p = escapeShellArg(filePath);
+  // Single-quoted: these scripts run under `bash -c`, so the path must not be shell-parsed.
+  const p = shQuote(filePath);
   const bytes = Buffer.from(content, 'utf8');
   for (let offset = 0, first = true; first || offset < bytes.length; offset += S2_WRITE_CHUNK_BYTES, first = false) {
     const chunk = bytes.subarray(offset, offset + S2_WRITE_CHUNK_BYTES);
@@ -476,7 +478,7 @@ async function s2ExecRaw(sandbox: SpritesSandbox, argv: string[]): Promise<{ std
 }
 
 async function s2ReadFile(sandbox: SpritesSandbox, filePath: string): Promise<string> {
-  const p = escapeShellArg(filePath);
+  const p = shQuote(filePath);
   const check = `[ -f ${p} ] || { echo ENOENT >&2; exit 2; }; `;
   const fail = (exitCode: number | null, stderr: string): never => {
     if (stderr.includes('ENOENT')) throw new Error(`ENOENT: no such file or directory, open '${filePath}'`);
