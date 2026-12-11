@@ -145,6 +145,46 @@ it('requires positive remote readiness, bounds stalled reads and surfaces perman
   }
 }, 15_000);
 
+it('lists all customer captures when only platform backups were excluded, and refuses partial or unknown coverage', async () => {
+  const source = 'source';
+  const makeRow = (snapshotId: string, countsTowardLimit: boolean) => ({
+    sandboxId: source, snapshotId, countsTowardLimit, sandboxExists: false, createdAt: new Date().toISOString(), tags: [],
+  });
+  const service = makeRow('service-periodic', false);
+  const customer = makeRow('customer', true);
+  let inventory = [service, customer];
+  let extra: Record<string, unknown> = {};
+  const queries: string[] = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, 'http://localhost');
+    queries.push(req.url!);
+    const all = url.searchParams.get('includePlatform') === 'true';
+    const omitted = all ? 0 : inventory.filter(row => !row.countsTowardLimit).length;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      snapshots: all ? inventory : inventory.filter(row => row.countsTowardLimit), complete: omitted === 0,
+      retryable: false, olderNotListed: 0, excluded: { platform: { count: omitted, bytes: 69_330 } }, ...extra,
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const reader = tangle({ baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, apiKey: 'test-only' });
+    const list = () => reader.snapshot!.list({ instanceId: source });
+    expect((await list()).map(row => row.id)).toEqual(['source:customer']);
+    inventory = [service];
+    expect(await list()).toEqual([]);
+    for (extra of [{ retryable: true }, { olderNotListed: 1 }, { retryable: undefined },
+      { olderNotListed: undefined }, { excluded: undefined }, { excluded: { platform: { count: 0 } } }]) {
+      await expect(list()).rejects.toThrow(/could not list all/);
+    }
+    expect(new Set(queries)).toEqual(new Set(['/v1/snapshots?sandboxId=source']));
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 it.skipIf(!process.env.TANGLE_API_KEY)('retains captured bytes after source deletion', async () => {
   const writer = tangle({ agent: false });
   const reader = tangle({ agent: false });

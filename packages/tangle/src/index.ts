@@ -59,7 +59,14 @@ function snapshotSource(id: string): { fromSandboxId: string; fromSnapshot: stri
 }
 
 type WorkspaceCapture = Pick<SnapshotResult, 'snapshotId' | 'sizeBytes' | 'remoteSync'> & { createdAt: Date | string; tags?: string[] };
-type AccountCapture = WorkspaceCapture & { sandboxId: string; sandboxExists: boolean };
+type AccountCapture = WorkspaceCapture & { sandboxId: string; sandboxExists: boolean; countsTowardLimit?: boolean };
+type AccountCaptureList = {
+  complete: boolean;
+  snapshots: AccountCapture[];
+  retryable?: boolean;
+  olderNotListed?: number;
+  excluded?: { platform?: { count?: number } };
+};
 
 function workspaceSnapshot(sandboxId: string, snapshot: WorkspaceCapture) {
   const tags = snapshot.tags ?? [];
@@ -86,7 +93,7 @@ async function accountSnapshots(sdk: Sandbox, sandboxId?: string, signal?: Abort
     if ([408, 429, 500, 502, 503, 504].includes(response.status)) throw new SnapshotListingUnavailable(message);
     throw new Error(message);
   }
-  const listing = await response.json() as { complete: boolean; snapshots: AccountCapture[] };
+  const listing = await response.json() as AccountCaptureList;
   if (!Array.isArray(listing.snapshots) || typeof listing.complete !== 'boolean') throw new Error('Invalid Tangle snapshot listing.');
   return listing;
 }
@@ -319,8 +326,14 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
       list: async (config, options) => {
         const sandboxId = options?.instanceId ?? options?.sandboxId;
         const result = await accountSnapshots(client(config), sandboxId);
-        if (!result.complete) throw new Error('Tangle could not list all snapshots. Retry or filter by source instance ID.');
-        const rows = options?.limit === undefined ? result.snapshots : result.snapshots.slice(0, options.limit);
+        // The default view omits platform backups. This alone sets complete=false, even after every cell and source answered.
+        const omitted = result.excluded?.platform?.count ?? 0;
+        const onlyPlatformOmitted = result.retryable === false && result.olderNotListed === 0 && Number.isSafeInteger(omitted) && omitted > 0;
+        if (result.retryable === true || (result.olderNotListed ?? 0) > 0 || (!result.complete && !onlyPlatformOmitted)) {
+          throw new Error('Tangle could not list all snapshots. Retry or filter by source instance ID.');
+        }
+        const customer = result.snapshots.filter(row => row.countsTowardLimit !== false);
+        const rows = options?.limit === undefined ? customer : customer.slice(0, options.limit);
         return rows.map(row => workspaceSnapshot(row.sandboxId, row));
       },
       delete: async (config, id) => {
