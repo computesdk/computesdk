@@ -40,7 +40,7 @@ const env = (name: string): string | undefined =>
   typeof process !== 'undefined' ? process.env?.[name] : undefined;
 
 // The native client tracks in-flight creates to distribute a burst across runners.
-// Each provider owns its own configuration object and releases it on collection.
+// A weak key lets the native client go when its provider configuration is collected.
 const clients = new WeakMap<TangleConfig, { apiKey: string; baseUrl: string; sdk: Sandbox }>();
 
 /** Credentials are checked when a call needs them; constructing the SDK client does no I/O. */
