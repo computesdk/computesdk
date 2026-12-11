@@ -1,7 +1,7 @@
 ---
 description: >-
   Platinum provider for ComputeSDK - microVM sandboxes with CPU and memory chosen
-  per create, shell command execution and preview URLs.
+  per create, a native filesystem, disk snapshots, volumes and preview URLs.
 layout:
   width: default
   title:
@@ -24,7 +24,7 @@ layout:
 
 # Platinum
 
-[Platinum](https://www.platinum.dev) provider for ComputeSDK - microVM sandboxes with CPU and memory chosen per create, shell command execution and preview URLs.
+[Platinum](https://www.platinum.dev) provider for ComputeSDK - microVM sandboxes with CPU and memory chosen per create, a native filesystem, disk snapshots, volumes and preview URLs.
 
 ## Installation & Setup
 
@@ -85,7 +85,44 @@ pt template build csdk-node22 --image node:22-slim --entrypoint none --cpu 1 --r
 
 `sizeClass` maps `sm`, `md`, `lg` and `xl` to Platinum's per-create `cpu` and `ram_mb`, so one template serves every size. `xs` and `2xl` are not declared. CPU and memory caps per sandbox and per organization depend on the organization's tier.
 
+## Lifetime
+
+The create option `timeout` (ms) becomes Platinum's hard lifetime, `ttl_seconds`: the sandbox is deleted that long after create, plus a quarter (at most 2 hours) of slack, and at least 60 seconds. A timeout whose lifetime would pass 24 hours, Platinum's longest, sets none. Without a `timeout` a sandbox has no fixed lifetime. `getInfo().timeout` reports the lifetime, or `0`.
+
+`config.timeout` is different: how long create waits for the sandbox to reach `running`.
+
+## Filesystem
+
+`sandbox.filesystem` uses Platinum's files API. A small file is one request. A file over 32 MiB is written in 16 MiB parts, 8 at a time, joined in the sandbox by one command, and a file over 16 MiB is read in parallel 16 MiB ranges.
+
+## Snapshots
+
+```typescript
+const snapshot = await compute.snapshot.create(sandbox.sandboxId);
+const copy = await compute.sandbox.create({ snapshotId: snapshot.id, timeout: 600_000 });
+await compute.snapshot.delete(snapshot.id);
+```
+
+Snapshots capture the root filesystem, not memory: a restored sandbox boots cold, and `/tmp` (tmpfs) comes back empty. The source keeps running, and one snapshot restores into any number of sandboxes. A sandbox from a snapshot keeps its source's disk and size, so `snapshotId` takes only `name` and `timeout`; template, image, envs, metadata, volumes, size and placement options are refused.
+
+`snapshot.list()` walks the organization's live sandboxes; `list({ instanceId })` reads one sandbox's snapshots.
+
+## Volumes
+
+```typescript
+const volume = await compute.volume.create({ name: 'data' });
+const sandbox = await compute.sandbox.create({ volumes: [{ volume, mountPath: '/mnt/data' }] });
+```
+
+`volume` in a mount is what `volume.create()` returned, or a volume id or name; `readOnly: true` mounts it read-only. `volume.delete()` waits while a just-destroyed sandbox still holds the volume.
+
+## Pause and resume
+
+`sandbox.pause()` and `sandbox.resume()` are Platinum's stop and start: memory, processes and disk are kept, and resume continues them. Each returns once the sandbox is `stopped` / `running`.
+
 ## Limitations
 
-- `snapshotId` and create-time `volumes` are rejected; use the Platinum SDK for snapshots (`sandbox.clone()`) and volume mounts.
+- A snapshot is deleted with its sandbox unless durable snapshots are on for the organization, so restoring after the source is destroyed needs them. `snapshot.list()` cannot see durable snapshots whose sandbox is deleted; delete those by id.
+- A sandbox from a snapshot carries none of the source's volume mounts.
+- A pause saves memory unless the host cannot; then the sandbox keeps only its disk and cold-boots on resume.
 - One `runCommand` call is capped at 85 seconds by Platinum's exec API. Run longer work as a background command.
