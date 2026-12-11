@@ -16,6 +16,8 @@ const runnerSpies = vi.hoisted(() => ({
   fsRead: vi.fn(),
   fsWrite: vi.fn(),
   fsRemove: vi.fn(),
+  fsUpload: undefined as ReturnType<typeof vi.fn> | undefined,
+  fsDownload: undefined as ReturnType<typeof vi.fn> | undefined,
 }));
 
 vi.mock("@miosa/sdk", async (importOriginal) => {
@@ -31,6 +33,12 @@ vi.mock("@miosa/sdk", async (importOriginal) => {
         read: runnerSpies.fsRead,
         write: runnerSpies.fsWrite,
         remove: runnerSpies.fsRemove,
+        get upload() {
+          return runnerSpies.fsUpload;
+        },
+        get download() {
+          return runnerSpies.fsDownload;
+        },
         decode: (bytes: { data: string }) =>
           new Uint8Array(Buffer.from(bytes.data, "base64")),
       },
@@ -96,6 +104,8 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
     runnerSpies.fsRead.mockReset();
     runnerSpies.fsWrite.mockReset();
     runnerSpies.fsRemove.mockReset();
+    runnerSpies.fsUpload = undefined;
+    runnerSpies.fsDownload = undefined;
   });
 
   afterEach(async () => {
@@ -645,16 +655,65 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
       expect(requestBody(fetchMock).snapshot_id).toBe("snap-soma-2");
     });
 
-    it("should route OCI image creates directly to account API with default runnerMode", async () => {
+    it("should route custom OCI image creates directly to account API with default runnerMode", async () => {
       delete process.env.MIOSA_RUNNER_MODE;
       fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
 
       const provider = miosa({ apiKey: API_KEY });
-      await provider.instances.create({ image: "ubuntu:24.04" });
+      await provider.instances.create({ image: "python:3.12-slim" });
 
       expect(runnerSpies.createSandbox).not.toHaveBeenCalled();
-      expect(requestBody(fetchMock).image).toBe("ubuntu:24.04");
+      expect(requestBody(fetchMock).image).toBe("python:3.12-slim");
     });
+
+    it.each([
+      "ubuntu:24.04",
+      "ubuntu:noble",
+      "ubuntu:latest",
+      "docker.io/library/ubuntu:24.04",
+    ])(
+      "should allow built-in OCI image %s to route through the regional runner",
+      async (image) => {
+        delete process.env.MIOSA_RUNNER_MODE;
+        const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000040";
+        runnerSpies.createSandbox.mockResolvedValueOnce({
+          id: runnerSandboxId,
+          runnerUrl: "https://3.run-us.miosa.ai",
+          data: sandboxRecord({ id: runnerSandboxId }),
+        });
+
+        const provider = miosa({ apiKey: API_KEY });
+        const sandbox = await provider.instances.create({ image });
+
+        expect(sandbox.sandboxId).toBe(runnerSandboxId);
+        expect(runnerSpies.createSandbox).toHaveBeenCalledWith(
+          expect.objectContaining({ image }),
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["small", "medium", "large"] as const)(
+      "should allow named size %s to route through the regional runner",
+      async (size) => {
+        delete process.env.MIOSA_RUNNER_MODE;
+        const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000041";
+        runnerSpies.createSandbox.mockResolvedValueOnce({
+          id: runnerSandboxId,
+          runnerUrl: "https://3.run-us.miosa.ai",
+          data: sandboxRecord({ id: runnerSandboxId }),
+        });
+
+        const provider = miosa({ apiKey: API_KEY });
+        const sandbox = await provider.instances.create({ size } as never);
+
+        expect(sandbox.sandboxId).toBe(runnerSandboxId);
+        expect(runnerSpies.createSandbox).toHaveBeenCalledWith(
+          expect.objectContaining({ size }),
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
 
     it("should wait out 409 RESOURCE_NOT_RUNNING on a freshly restored account sandbox during readFile", async () => {
       const freshRecord = sandboxRecord({
@@ -1134,6 +1193,90 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
       expect(putReq[1].method).toBe("PUT");
       expect(putReq[1].headers).toEqual({ "x-transfer-token": "signed-tok" });
       expect(putReq[1].body).toBe("wrapped-payload");
+    });
+
+    it("should prefer pooled client.filesystem.upload and download over fetch when available", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000037";
+      const bigPayload = "P".repeat(1024 * 1024 + 128);
+      const uploadSpy = vi.fn().mockResolvedValue({ route: "raw" });
+      const downloadSpy = vi
+        .fn()
+        .mockResolvedValue(new TextEncoder().encode(bigPayload));
+      runnerSpies.fsUpload = uploadSpy;
+      runnerSpies.fsDownload = downloadSpy;
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile("/workspace/pooled-16m.bin", bigPayload);
+      const readBack = await sandbox.filesystem.readFile(
+        "/workspace/pooled-16m.bin",
+      );
+
+      expect(readBack).toBe(bigPayload);
+      expect(uploadSpy).toHaveBeenCalledWith(
+        runnerSandboxId,
+        "/workspace/pooled-16m.bin",
+        bigPayload,
+        {
+          filename: "pooled-16m.bin",
+          contentLength: Buffer.byteLength(bigPayload, "utf8"),
+        },
+      );
+      expect(downloadSpy).toHaveBeenCalledWith(
+        runnerSandboxId,
+        "/workspace/pooled-16m.bin",
+      );
+      expect(runnerSpies.fsWrite).not.toHaveBeenCalled();
+      expect(runnerSpies.fsRead).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("should fall back to pooled download on too_large refusal and to fs.write on 404 upload", async () => {
+      delete process.env.MIOSA_RUNNER_MODE;
+      const runnerSandboxId = "31b2c3d4-0000-0000-0000-000000000038";
+      const bigPayload = "Q".repeat(1024 * 1024 + 32);
+      const uploadSpy = vi
+        .fn()
+        .mockRejectedValue(Object.assign(new Error("not_found"), { status: 404 }));
+      const downloadSpy = vi
+        .fn()
+        .mockResolvedValue(new TextEncoder().encode("streamed-back"));
+      runnerSpies.fsUpload = uploadSpy;
+      runnerSpies.fsDownload = downloadSpy;
+
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: runnerSandboxId,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id: runnerSandboxId }),
+      });
+      runnerSpies.fsWrite.mockResolvedValueOnce({});
+      runnerSpies.fsRead.mockResolvedValueOnce({ refusal: "too_large" });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create();
+
+      await sandbox.filesystem.writeFile("/workspace/fallback.bin", bigPayload);
+      expect(runnerSpies.fsWrite).toHaveBeenCalledWith(
+        runnerSandboxId,
+        "/workspace/fallback.bin",
+        bigPayload,
+      );
+
+      const content = await sandbox.filesystem.readFile("/workspace/large-read.bin");
+      expect(content).toBe("streamed-back");
+      expect(downloadSpy).toHaveBeenCalledWith(
+        runnerSandboxId,
+        "/workspace/large-read.bin",
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 });

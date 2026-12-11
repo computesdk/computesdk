@@ -458,8 +458,7 @@ describe("lazy create", () => {
 
       expect(runnerPaths()).toEqual([
         "POST /api/v1/sandboxes",
-        `GET /api/v1/sandboxes/${REAL_ID}`,
-        `POST /api/v1/sandboxes/${REAL_ID}/exec/stream`,
+        `POST /api/v1/sandboxes/${REAL_ID}/exec`,
       ]);
       expect(second.stdout).toBe("from-exec\n");
       expect(creates()).toHaveLength(1);
@@ -474,8 +473,7 @@ describe("lazy create", () => {
 
       expect(runnerPaths()).toEqual([
         "POST /api/v1/sandboxes",
-        `GET /api/v1/sandboxes/${REAL_ID}`,
-        `POST /api/v1/sandboxes/${REAL_ID}/exec/stream`,
+        `POST /api/v1/sandboxes/${REAL_ID}/exec`,
       ]);
       expect(creates()).toHaveLength(1);
       expect(result.stdout).toBe("from-exec\n");
@@ -496,7 +494,7 @@ describe("lazy create", () => {
         expect(creates()).toHaveLength(1);
         expect(creates()[0]?.body).not.toHaveProperty("run");
         expect(runnerPaths()).toContain(
-          `POST /api/v1/sandboxes/${REAL_ID}/exec/stream`
+          `POST /api/v1/sandboxes/${REAL_ID}/exec`
         );
         expect(result.stdout).toBe("from-exec\n");
       }
@@ -506,8 +504,8 @@ describe("lazy create", () => {
       useRunners(() => execOk());
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create({
-        vcpus: 8,
-        memory: 16384,
+        vcpus: 16,
+        memory: 32768,
       });
 
       const result = await sandbox.runCommand("node -v");
@@ -518,7 +516,7 @@ describe("lazy create", () => {
       const sent = JSON.parse(
         String((createCall?.[1] as { body: string }).body)
       ) as Record<string, unknown>;
-      expect(sent).toMatchObject({ size: "large" });
+      expect(sent).toMatchObject({ size: "xl" });
       expect(sent).not.toHaveProperty("run");
       expect(accountApiCalls()).toContain(`POST /sandboxes/${REAL_ID}/exec`);
       expect(result.stdout).toBe("from-account-api\n");
@@ -843,7 +841,7 @@ describe("lazy create", () => {
       );
       useRunners(() => execOk());
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
-      const sandbox = await provider.sandbox.create({ vcpus: 8 });
+      const sandbox = await provider.sandbox.create({ vcpus: 16 });
 
       const error = await sandbox.runCommand("node -v").then(
         () => undefined,
@@ -1185,7 +1183,7 @@ describe("lazy create", () => {
     it("should destroy a sandbox on the account API when that is where its create landed", async () => {
       useRunners(() => execOk());
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
-      const sandbox = await provider.sandbox.create({ vcpus: 8 });
+      const sandbox = await provider.sandbox.create({ vcpus: 16 });
       await sandbox.runCommand("node -v");
 
       await sandbox.destroy();
