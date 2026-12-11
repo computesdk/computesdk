@@ -109,10 +109,10 @@ export interface RegionManager {
   support(options?: import('./types/universal-instance').CreateInstanceOptions): RegionSupport;
   /**
    * All regions this provider offers across any valid config/credential.
-   * Defaults to `support()` when the adapter does not distinguish per-config placement
-   * from provider-wide availability (e.g. `selectable` and `fixed` adapters).
+   * Always provided by `createRegionManager()` (defaulting to `support()`); optional on
+   * hand-written or legacy managers so callers should fall back to `support()`.
    */
-  catalog(): RegionSupport;
+  catalog?(): RegionSupport;
   resolve(regionClass: RegionClass, options?: import('./types/universal-instance').CreateInstanceOptions): RegionResolution;
 }
 

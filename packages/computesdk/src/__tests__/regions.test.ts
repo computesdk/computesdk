@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compute, type DirectProvider } from '../compute';
 import { defineProvider } from '../provider/factory';
 import { createRegionManager, type RegionResolver } from '../provider/regions';
-import { REGION_CLASSES, REGION_UMBRELLAS, US_REGION_CLASSES, RegionError, regionIdsFor, type RegionClass } from '../regions';
+import { REGION_CLASSES, REGION_UMBRELLAS, US_REGION_CLASSES, RegionError, isRegionManager, regionIdsFor, type RegionClass, type RegionManager } from '../regions';
 import { platform } from '../router/provider';
 
 const selectable: RegionResolver<unknown> = {
@@ -62,7 +62,7 @@ describe('standard regions', () => {
 
   it('exposes catalog() defaulting to support() and allowing per-account providers to list all offered regions', () => {
     const selectableMgr = createRegionManager({}, selectable);
-    expect(selectableMgr.catalog()).toEqual(selectableMgr.support());
+    expect(selectableMgr.catalog?.()).toEqual(selectableMgr.support());
 
     const perAccountMgr = createRegionManager({ region: 'aws-us-east-1' }, {
       support: (cfg: { region?: string }) => cfg.region === 'aws-us-east-1'
@@ -74,12 +74,20 @@ describe('standard regions', () => {
       }),
     });
     expect(perAccountMgr.support().regions).toEqual({ 'us-east': ['aws-us-east-1'] });
-    expect(perAccountMgr.catalog().regions).toEqual({
+    expect(perAccountMgr.catalog?.().regions).toEqual({
       'us-east': ['aws-us-east-1'],
       'us-west': ['aws-us-west-2'],
       'us-central': ['gcp-us-central1'],
     });
     expect(perAccountMgr.resolve('us-west')).toMatchObject({ status: 'unsupported' });
+
+    const legacyMgr: RegionManager = {
+      contract: 'computesdk.regions.v1',
+      support: () => ({ placement: 'fixed', regions: { 'us-east': ['iad1'] } }),
+      resolve: () => ({ status: 'unsupported', requested: 'us-west', placement: 'fixed', reason: 'fixed', provenance: 'adapter-declared' }),
+    };
+    expect(isRegionManager(legacyMgr)).toBe(true);
+    expect((legacyMgr.catalog?.() ?? legacyMgr.support()).regions).toEqual({ 'us-east': ['iad1'] });
   });
 
   it('maps an area to the first declared id, and us to any declared id', () => {
