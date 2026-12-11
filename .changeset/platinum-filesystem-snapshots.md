@@ -10,3 +10,5 @@ Add a native filesystem, snapshots, volumes, pause/resume and lifetimes to the P
 - `volume` manages volumes that create-time `volumes` mount.
 - `pause`/`resume` keep memory.
 - With the hosted API, calls about a sandbox go to its own region's API host; with any other `apiUrl`, every call stays on it.
+- Create options that are not ComputeSDK's own go to `POST /v1/sandboxes` as given, so any Platinum create field works without an adapter release; ComputeSDK's own options are never sent as they are.
+- `template` builds a template from an image, lists templates and deletes them.

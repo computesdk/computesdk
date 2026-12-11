@@ -61,17 +61,38 @@ With the hosted API (`https://api.platinum.dev`), calls about a sandbox go strai
 | `timeout` | `ttl_seconds` | Hard lifetime: the sandbox is **deleted** this long after create, in whole seconds rounded up, and at least 60 s. A timeout over 24 h, Platinum's longest lifetime, is refused. Without `timeout` a sandbox has no lifetime. |
 | `volumes` | `volumes` | `[{ volume, mountPath, readOnly? }]`; `volume` is what `compute.volume.create()` returned, or a volume id or name. |
 | `snapshotId` | `POST /v1/sandboxes/from-snapshot` | A new sandbox from a snapshot. Takes `name` and `timeout` (set before it boots); it boots the snapshot's disk at its source's size, so template, image, envs, metadata, volumes, size and placement options are refused. A sandbox that does not come up is deleted. |
-| `cpu`, `ram_mb`, `disk_gb`, `region`, `pool`, `pool_fallback`, `auto_stop_minutes`, `auto_archive_days`, `auto_delete_days`, `backup_interval_min` | same | Passed through to `POST /v1/sandboxes`. |
+| Platinum's own fields (`cpu`, `ram_mb`, `disk_gb`, `region`, `network`, `auto_stop_minutes`, ...) | same | Sent as given: see [Platinum create options](#platinum-create-options). |
 
 Create resolves once the sandbox is `running`. `config.timeout` is how long create waits for that; the create option `timeout` is the sandbox's lifetime.
+
+## Platinum create options
+
+Any create option that is not one of ComputeSDK's own goes to `POST /v1/sandboxes` as it is, after the mapped fields, so every Platinum create field works without an adapter release:
+
+```typescript
+await compute.sandbox.create({
+  templateId: 'csdk-node22',
+  cpu: 2, ram_mb: 4096, disk_gb: 20,
+  network: { denyOut: ['0.0.0.0/0'] },
+  auto_stop_minutes: 30,
+});
+```
+
+ComputeSDK's own options (`timeout`, `envs`, `name`, `metadata`, `templateId`, `image`, `snapshotId`, `volumes`, `sizeClass`, `runtime`, `namespace`, `directory`, `signal`, other providers' resource names, ...) are mapped or ignored, never sent as they are; ComputeSDK's `runtime` is the language, not Platinum's execution backend. A Platinum option given as well wins over the mapped one, e.g. `ttl_seconds` over `timeout`. A create from a snapshot takes only `ttl_seconds` and `auto_resume` of these and refuses the rest.
 
 ## Node.js template
 
 `pt-base` does not include Node.js. Build a template from a pinned Node image once per organization and pass its name as `templateId`:
 
+```typescript
+const template = await compute.template.create({ name: 'csdk-node22', image: 'node:22-slim', default_ram_mb: 1024 });
+```
+
 ```bash
 pt template build csdk-node22 --image node:22-slim --entrypoint none --cpu 1 --ram 1024 --wait
 ```
+
+`template.create` builds from the image (`POST /v1/templates/from-image`) and returns once the build is `ready`, or throws with the build log when it fails. It runs nothing at boot (`entrypoint: 'none'`) unless you pass an `entrypoint`; other build fields (`version`, `default_cpu`, `default_disk_gb`, `size_mb`, ...) go to the API as given. `template.list()` includes the global templates such as `pt-base`, and `template.delete(id)` takes a template id.
 
 Platinum enforces template minimums on `cpu` and `ram_mb`, so keep the template's defaults at or below the smallest size you request.
 

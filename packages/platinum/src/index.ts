@@ -16,8 +16,8 @@ import type {
 import { defineProvider, escapeShellArg, InstanceSizeError, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 
 import type {
-  CommandResult, CreateInstanceOptions, CreateSnapshotOptions, CreateVolumeOptions, FileEntry, InstanceInfo,
-  ListSnapshotsOptions, ListVolumesOptions, RunCommandOptions, VolumeMount,
+  CommandResult, CreateInstanceOptions, CreateSnapshotOptions, CreateTemplateOptions, CreateVolumeOptions, FileEntry,
+  InstanceInfo, ListSnapshotsOptions, ListTemplatesOptions, ListVolumesOptions, RunCommandOptions, VolumeMount,
 } from '@computesdk/provider';
 
 export interface PlatinumConfig {
@@ -39,6 +39,40 @@ export interface PlatinumSnapshot {
   metadata: Record<string, unknown>;
 }
 
+/**
+ * A template build from a Docker image (POST /v1/templates/from-image). Fields beyond these go to the API as given,
+ * so a new build field needs no change here.
+ */
+export interface PlatinumCreateTemplateOptions extends CreateTemplateOptions {
+  /** The image to build from; pin a tag, e.g. `node:22-slim`. Required. */
+  image?: string;
+  /** What runs at boot: `'none'` by default here (sandboxes run commands), or a command such as a server. */
+  entrypoint?: string;
+  version?: string;
+  default_cpu?: number;
+  default_ram_mb?: number;
+  default_disk_gb?: number;
+  size_mb?: number;
+}
+
+/** A template, as `template.create` and `template.list` return it. */
+export interface PlatinumTemplate {
+  id: string;
+  name: string;
+  provider: 'platinum';
+  /** `ready`, `building` or `failed`. */
+  state: string;
+  version?: string;
+  image?: string;
+  region?: string;
+  defaultCpu?: number;
+  defaultRamMb?: number;
+  defaultDiskGb?: number;
+  /** A template every organization can use, such as `pt-base`. */
+  global: boolean;
+  createdAt?: Date;
+}
+
 /** A volume, as `volume.create`, `get` and `list` return it; `native` is the API's volume object. */
 export interface PlatinumVolumeInfo {
   id: string;
@@ -46,14 +80,30 @@ export interface PlatinumVolumeInfo {
   native: VolumeData;
 }
 
-/** Platinum create fields passed through to `POST /v1/sandboxes` unchanged. */
-const NATIVE_FIELDS = [
-  'cpu', 'ram_mb', 'disk_gb', 'region', 'pool', 'pool_fallback',
-  'auto_stop_minutes', 'auto_archive_days', 'auto_delete_days', 'backup_interval_min',
-] as const;
+/**
+ * ComputeSDK's own create options (CreateInstanceOptions): mapped onto Platinum's spec below, or read by ComputeSDK
+ * itself, and never sent as they are. Every other option is Platinum's own and goes to POST /v1/sandboxes untouched,
+ * so a Platinum create field needs no change here. `runtime` is ComputeSDK's language runtime, not Platinum's
+ * execution backend of the same name. Of the resource names, `cpu` is Platinum's and passes through; the rest are
+ * other providers' (Platinum's are cpu, ram_mb and disk_gb).
+ */
+const COMPUTESDK_OPTIONS = new Set([
+  'timeout', 'templateId', 'snapshotId', 'metadata', 'envs', 'name', 'image', 'volumes', 'signal',
+  'sizeClass', 'regionClass', 'regionMode', 'ephemeral', 'runtime', 'egress', 'namespace', 'directory',
+  'sandboxId', 'instanceId', 'provider', 'kind',
+  'cpuLimit', 'cpus', 'vcpus', 'memory', 'memoryMiB', 'memMiB', 'memoryMb', 'diskMiB', 'diskMb',
+  'resources', 'launch_parameters', 'deploymentPlan', 'size', 'vmTier',
+]);
 
-/** Create options a sandbox from a snapshot cannot take: it boots the snapshot's disk, at its source's size, on the host that holds it. */
-const NOT_FROM_SNAPSHOT = ['templateId', 'image', 'envs', 'metadata', 'volumes', ...NATIVE_FIELDS] as const;
+/** Platinum's own create options, as given. */
+function platinumOptionsOf(options: CreateInstanceOptions): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(options).filter(([key, value]) => !COMPUTESDK_OPTIONS.has(key) && value !== undefined));
+}
+
+/** ComputeSDK options a sandbox from a snapshot cannot take: it boots the snapshot's disk, at its source's size, on the host that holds it. */
+const NOT_FROM_SNAPSHOT = ['templateId', 'image', 'envs', 'metadata', 'volumes'] as const;
+/** Platinum options a sandbox from a snapshot takes: the ones PATCH /v1/sandboxes/:id sets. Any other is refused. */
+const PATCHED_FROM_SNAPSHOT = new Set(['ttl_seconds', 'auto_resume']);
 
 const SIZE_CLASSES = new Set(['sm', 'md', 'lg', 'xl']);
 
@@ -83,6 +133,10 @@ const SNAPSHOT_REQUEST_TIMEOUT_MS = 210_000;
 /** A snapshot that outlasts the hold is the host's to finish within its command's 15 min limit. */
 const SNAPSHOT_COMMAND_LIMIT_MS = 15 * 60_000;
 const SNAPSHOT_POLL_MS = 3_000;
+
+/** How long template.create waits for a build to end `ready` or `failed`. */
+const TEMPLATE_BUILD_WAIT_MS = 15 * 60_000;
+const TEMPLATE_POLL_MS = 2_000;
 
 /*
  * Snapshot rows are regional: each region's control plane keeps the rows of its own sandboxes. The calls that name
@@ -167,24 +221,24 @@ function volumesOf(volumes: unknown): SandboxSpec['volumes'] {
   return mounts;
 }
 
-/** Maps ComputeSDK's create options onto Platinum's sandbox spec. */
+/** Maps ComputeSDK's create options onto Platinum's sandbox spec, then adds Platinum's own options as given. */
 function specOf(config: PlatinumConfig, options: CreateInstanceOptions = {}): SandboxSpec {
   const spec: Record<string, unknown> = {};
+  // A string is an image ref; an object is Platinum's inline image spec, sent as it is.
   if (typeof options.image === 'string') spec.image = { base_image: options.image };
+  else if (options.image && typeof options.image === 'object') spec.image = options.image;
   // Sending both lets the API refuse the pair (400) rather than one being dropped silently.
   const template = options.templateId ?? (spec.image ? undefined : config.template);
   if (template) spec.template = template;
   if (options.name) spec.name = options.name;
   if (options.envs && Object.keys(options.envs).length > 0) spec.env = options.envs;
   if (options.metadata) spec.metadata = options.metadata;
-  for (const field of NATIVE_FIELDS) {
-    if (options[field] !== undefined) spec[field] = options[field];
-  }
   const volumes = volumesOf(options.volumes);
   if (volumes) spec.volumes = volumes;
   const ttl = ttlOf(options.timeout);
   if (ttl !== undefined) spec.ttl_seconds = ttl;
-  return spec as SandboxSpec;
+  // After the mapped fields: a Platinum option of the same name (`ttl_seconds`, `env`) is the caller's last word.
+  return { ...spec, ...platinumOptionsOf(options) } as SandboxSpec;
 }
 
 function isGiven(value: unknown): boolean {
@@ -275,7 +329,11 @@ function snapshotOf(row: SandboxSnapshotRow): PlatinumSnapshot {
  * has its lifetime from the start. Without one, the API holds the POST until the sandbox runs: one round trip.
  */
 async function createFromSnapshot(config: PlatinumConfig, client: Platinum, options: CreateInstanceOptions): Promise<PlatinumSandbox> {
-  const refused = NOT_FROM_SNAPSHOT.filter((key) => isGiven(options[key]));
+  const platinumOptions = platinumOptionsOf(options);
+  const refused = [
+    ...NOT_FROM_SNAPSHOT.filter((key) => isGiven(options[key])),
+    ...Object.keys(platinumOptions).filter((key) => !PATCHED_FROM_SNAPSHOT.has(key)),
+  ];
   if (refused.length > 0) {
     throw new Error(
       `Platinum creates a sandbox from a snapshot with the snapshot's disk and its source's size, on the host that holds it; ` +
@@ -287,6 +345,7 @@ async function createFromSnapshot(config: PlatinumConfig, client: Platinum, opti
   if (options.name) patch.name = options.name;
   const ttl = ttlOf(options.timeout);
   if (ttl !== undefined) patch.ttl_seconds = ttl;
+  Object.assign(patch, platinumOptions);
   const patching = Object.keys(patch).length > 0;
 
   const snapshotId = options.snapshotId as string;
@@ -409,13 +468,32 @@ function infoStatus(state: SandboxState['state']): InstanceInfo['status'] {
   return 'running';
 }
 
+function templateOf(row: Record<string, unknown>): PlatinumTemplate {
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+  const count = (value: unknown) => (typeof value === 'number' ? value : undefined);
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    provider: 'platinum',
+    state: String(row.state),
+    version: text(row.version),
+    image: text(row.image),
+    region: text(row.region),
+    defaultCpu: count(row.defaultCpu),
+    defaultRamMb: count(row.defaultRamMb),
+    defaultDiskGb: count(row.defaultDiskGb),
+    global: typeof row.global === 'boolean' ? row.global : row.orgId === null,
+    ...(text(row.createdAt) && { createdAt: new Date(text(row.createdAt) as string) }),
+  };
+}
+
 /** Plain data: the SDK's `Volume` handle carries the client, and with it the API key. */
 function volumeInfo(volume: { toJSON(): VolumeData }): PlatinumVolumeInfo {
   const native = volume.toJSON();
   return { id: native.id, name: native.name, native };
 }
 
-export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, never, PlatinumSnapshot, PlatinumVolumeInfo>({
+export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, PlatinumTemplate, PlatinumSnapshot, PlatinumVolumeInfo>({
   name: 'platinum',
   sizes: (_config, profile, options) => {
     if (options?.ram_mb !== undefined) {
@@ -583,6 +661,58 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, never, P
             if (!(error instanceof NotFoundError)) throw error;
           }
         },
+      },
+    },
+
+    template: {
+      // Builds a template from an image and waits for the build to end. Templates are global: the default host serves them.
+      create: async (config: PlatinumConfig, options: PlatinumCreateTemplateOptions): Promise<PlatinumTemplate> => {
+        const { name, description, metadata, image, ...buildFields } = options;
+        if (!name?.trim()) throw new Error('A Platinum template name is required.');
+        if (!image) throw new Error('A Platinum template is built from an image: pass `image`, e.g. `node:22-slim`.');
+        if (description !== undefined || metadata !== undefined) {
+          throw new Error('Platinum templates have no description or metadata.');
+        }
+        const client = clientOf(config);
+        const queued = await client.request<{ id: string }>('POST', '/v1/templates/from-image', {
+          entrypoint: 'none', ...buildFields, name, image,
+        });
+        const deadline = Date.now() + TEMPLATE_BUILD_WAIT_MS;
+        for (;;) {
+          const row = await client.templates.get(queued.id).catch((error: unknown) => {
+            // Just queued: a moment before the row is readable everywhere.
+            if (error instanceof NotFoundError) return { state: 'building' } as Record<string, unknown>;
+            throw error;
+          });
+          if (row.state === 'ready') return templateOf(row);
+          if (row.state === 'failed') {
+            const logs = typeof row.buildLogs === 'string' ? row.buildLogs.trim().slice(-2000) : '';
+            throw new Error(`Platinum template ${name} (${queued.id}) failed to build${logs ? `:\n${logs}` : '.'}`);
+          }
+          if (Date.now() >= deadline) {
+            throw new Error(
+              `Platinum template ${name} (${queued.id}) is still building after ${TEMPLATE_BUILD_WAIT_MS / 60_000} min. ` +
+                'The build goes on; template.list() shows it ready.',
+            );
+          }
+          await sleep(TEMPLATE_POLL_MS);
+        }
+      },
+
+      // The organization's templates and the global ones, such as `pt-base`.
+      list: async (config: PlatinumConfig, options?: ListTemplatesOptions): Promise<PlatinumTemplate[]> => {
+        const templates = (await clientOf(config).templates.list()).map((row) => templateOf(row));
+        return options?.limit !== undefined ? templates.slice(0, options.limit) : templates;
+      },
+
+      // Refused (409) while a build is in flight or a live sandbox uses the template.
+      delete: async (config: PlatinumConfig, templateId: string): Promise<void> => {
+        try {
+          await clientOf(config).templates.delete(templateId);
+        } catch (error) {
+          // Already gone is what delete asked for.
+          if (!(error instanceof NotFoundError)) throw error;
+        }
       },
     },
 

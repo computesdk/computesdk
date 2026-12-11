@@ -140,6 +140,34 @@ const sdk = vi.hoisted(() => {
     async *[Symbol.asyncIterator]() { for (const v of volumes.values()) yield volumeHandle(v); },
   }));
 
+  // Templates are global: one table, whatever host answers.
+  const templateRows = new Map<string, Record<string, unknown>>();
+  const templateFromImage = vi.fn(async (body: Record<string, unknown>) => {
+    const name = String(body.name);
+    const failed = name.startsWith('broken');
+    const id = `tpl_${name}`;
+    templateRows.set(id, {
+      id, name, version: '1.0.0', state: failed ? 'failed' : 'ready', image: body.image, orgId: 'org_1',
+      defaultCpu: 1, defaultRamMb: 512, defaultDiskGb: 2, createdAt: '2026-12-11T00:00:00.000Z',
+      buildLogs: failed ? 'STEP 2/3: RUN apt-get install nope\nE: Unable to locate package nope' : null,
+    });
+    return { id, name, image: body.image, state: 'building' };
+  });
+  const templates = {
+    get: vi.fn(async (id: string) => {
+      const found = templateRows.get(id);
+      if (!found) throw new NotFoundError('template not found');
+      return found;
+    }),
+    list: vi.fn(async () => [
+      ...templateRows.values(),
+      { id: 'tpl_base', name: 'pt-base', version: '1.0.0', state: 'ready', orgId: null, global: true, createdAt: '2026-01-01T00:00:00.000Z' },
+    ]),
+    delete: vi.fn(async (id: string) => {
+      if (!templateRows.delete(id)) throw new NotFoundError('template not found');
+    }),
+  };
+
   class VolumeMountSpec {
     constructor(readonly volume: string, readonly subdirPath = '', readonly isReadOnly = false) {}
     readOnly() { return new VolumeMountSpec(this.volume, this.subdirPath, true); }
@@ -163,6 +191,7 @@ const sdk = vi.hoisted(() => {
       if (method === 'POST' && path === '/v1/sandboxes/from-snapshot') return fromSnapshotPost(this.apiUrl, (_body as { snapshot_id: string }).snapshot_id, opts);
       const snap = /^\/v1\/sandboxes\/([^/]+)\/snapshot$/.exec(path);
       if (method === 'POST' && snap) return snapshotPost(this.apiUrl, decodeURIComponent(snap[1]), opts);
+      if (method === 'POST' && path === '/v1/templates/from-image') return templateFromImage(_body as Record<string, unknown>);
       throw new Error(`unexpected ${method} ${path}`);
     }
     sandboxes = {
@@ -177,12 +206,13 @@ const sdk = vi.hoisted(() => {
       delete: (id: string) => snapshotDelete(this.apiUrl, id),
     };
     volumes = { create: volumeCreate, get: volumeGet, list: volumeList, delete: volumeDelete };
+    templates = templates;
   }
 
   return {
     HOME, US_EAST, PlatinumError, NotFoundError, VolumeBusyError, Platinum, Sandbox, VolumeMountSpec, clients, rows, row,
     create, get, del, update, exec, expose, stop, resume, waitState, disk, files, readRangeImpl, place, held, snapshotPost, fromSnapshotPost,
-    snapshotGet, snapshotDelete, volumes, volumeCreate, volumeDelete,
+    snapshotGet, snapshotDelete, volumes, volumeCreate, volumeDelete, templateRows, templateFromImage, templates,
   };
 });
 
@@ -244,6 +274,32 @@ describe('Platinum provider (mock-only)', () => {
     expect(sdk.create.mock.calls[1][0]).toEqual({ image: { base_image: 'node:22-slim' } });
     await provider().instances.create({ image: 'node:22-slim', templateId: 'other' });
     expect(sdk.create.mock.calls[2][0]).toEqual({ image: { base_image: 'node:22-slim' }, template: 'other' });
+  });
+
+  it("sends Platinum's own create options, known or not, to the API as given", async () => {
+    await provider().instances.create({
+      timeout: 60_000, gpus: 1, network: { denyOut: ['0.0.0.0/0'] }, auto_resume: false, ttl_seconds: 900,
+      a_future_field: { enabled: true }, cpu: 2, ram_mb: 2048, region: 'eu-west', pool: 'general',
+    });
+    expect(sdk.create.mock.calls[0][0]).toEqual({
+      // ttl_seconds came from timeout, and the caller's own ttl_seconds replaced it: theirs is the last word.
+      ttl_seconds: 900, gpus: 1, network: { denyOut: ['0.0.0.0/0'] }, auto_resume: false,
+      a_future_field: { enabled: true }, cpu: 2, ram_mb: 2048, region: 'eu-west', pool: 'general',
+    });
+    sdk.create.mockClear();
+    const inline = { base_image: 'python:3.13-slim', steps: [{ op: 'pip', packages: ['numpy'] }] };
+    await provider().instances.create({ image: inline as never });
+    expect(sdk.create.mock.calls[0][0]).toEqual({ image: inline });
+  });
+
+  it('never sends a ComputeSDK option to the API', async () => {
+    await provider().instances.create({
+      runtime: 'node', namespace: 'team', directory: '/work', ephemeral: true, egress: 'none', sandboxId: 'sbx_other',
+      instanceId: 'sbx_other', provider: 'platinum', kind: 'sandbox', signal: new AbortController().signal,
+      cpuLimit: 2, cpus: 2, vcpus: 2, memory: 4096, memoryMiB: 4096, memMiB: 4096, memoryMb: 4096, diskMiB: 1, diskMb: 1,
+      resources: { vcpus: 2 }, launch_parameters: { resource_size_request: 'SMALL' }, deploymentPlan: 'nano', size: 'large', vmTier: 2,
+    } as never);
+    expect(sdk.create.mock.calls[0][0]).toEqual({});
   });
 
   it('maps timeout to the exact lifetime, at least 60 s, and refuses one past 24 h', async () => {
@@ -610,6 +666,18 @@ describe('Platinum snapshots (mock-only)', () => {
     expect(sdk.fromSnapshotPost).not.toHaveBeenCalled();
     expect(sdk.create).not.toHaveBeenCalled();
   });
+
+  it('refuses a Platinum option a sandbox from a snapshot cannot take, and sets the ones it can', async () => {
+    await expect(provider().instances.create({ snapshotId: 'snap_x', gpus: 1, network: { denyOut: [] } }))
+      .rejects.toThrow(/gpus, network cannot be combined with snapshotId/);
+    expect(sdk.fromSnapshotPost).not.toHaveBeenCalled();
+
+    sdk.held.set('snap_patch', sdk.HOME);
+    sdk.fromSnapshotPost.mockResolvedValueOnce({ id: 'sbx_from_snap_patch', state: 'resuming' });
+    await provider().instances.create({ snapshotId: 'snap_patch', ttl_seconds: 900, auto_resume: false });
+    expect(sdk.update).toHaveBeenCalledWith('sbx_from_snap_patch', { ttl_seconds: 900, auto_resume: false }, sdk.HOME);
+    sdk.held.delete('snap_patch');
+  });
 });
 
 describe('Platinum volumes (mock-only)', () => {
@@ -674,5 +742,37 @@ describe('Platinum volumes (mock-only)', () => {
     await expect(provider().instances.create({
       volumes: [{ volume: 'a', mountPath: '/data' }, { volume: 'b', mountPath: '/data' }],
     })).rejects.toThrow(/Two volumes have the mount path \/data/);
+  });
+});
+
+describe('Platinum templates (mock-only)', () => {
+  it('builds a template from an image and waits for it to be ready', async () => {
+    const template = await provider().template!.create({ name: 'node22', image: 'node:22-slim', default_cpu: 2, a_future_field: 1 } as never);
+    // `entrypoint: 'none'` unless the caller names one; other build fields go as given.
+    expect(sdk.templateFromImage).toHaveBeenCalledWith({ entrypoint: 'none', default_cpu: 2, a_future_field: 1, name: 'node22', image: 'node:22-slim' });
+    expect(template).toEqual({
+      id: 'tpl_node22', name: 'node22', provider: 'platinum', state: 'ready', version: '1.0.0', image: 'node:22-slim',
+      region: undefined, defaultCpu: 1, defaultRamMb: 512, defaultDiskGb: 2, global: false, createdAt: new Date('2026-12-11T00:00:00.000Z'),
+    });
+    await provider().template!.create({ name: 'server', image: 'node:22-slim', entrypoint: 'node server.js' } as never);
+    expect(sdk.templateFromImage).toHaveBeenLastCalledWith(expect.objectContaining({ entrypoint: 'node server.js' }));
+  });
+
+  it("fails a build with the build's own log, and refuses what Platinum templates do not have", async () => {
+    await expect(provider().template!.create({ name: 'broken', image: 'node:22-slim' } as never))
+      .rejects.toThrow(/Platinum template broken \(tpl_broken\) failed to build:\nSTEP 2\/3.*\nE: Unable to locate package nope/);
+    await expect(provider().template!.create({ name: 'x' })).rejects.toThrow(/pass `image`/);
+    await expect(provider().template!.create({ name: 'x', image: 'node:22-slim', description: 'd' } as never))
+      .rejects.toThrow(/no description or metadata/);
+  });
+
+  it('lists templates, global ones included, and deletes by id', async () => {
+    await provider().template!.create({ name: 'listed', image: 'node:22-slim' } as never);
+    const listed = await provider().template!.list();
+    expect(listed.map((t) => [t.name, t.global])).toEqual(expect.arrayContaining([['listed', false], ['pt-base', true]]));
+    expect(await provider().template!.list({ limit: 1 })).toHaveLength(1);
+    await provider().template!.delete('tpl_listed');
+    expect(sdk.templates.delete).toHaveBeenCalledWith('tpl_listed');
+    await provider().template!.delete('tpl_listed'); // already gone
   });
 });

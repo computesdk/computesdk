@@ -81,11 +81,28 @@ With the hosted API (`https://api.platinum.dev`), calls about a sandbox go strai
 
 Without `templateId` or `image`, Platinum boots its minimal `pt-base` template, which does not include Node.js. Build a Node template once per organization:
 
-```bash
-pt template build csdk-node22 --image node:22-slim --entrypoint none --cpu 1 --ram 1024 --wait
+```typescript
+const template = await compute.template.create({ name: 'csdk-node22', image: 'node:22-slim', default_ram_mb: 1024 });
 ```
 
+`template.create` builds from the image and returns once the build is `ready`, or throws with the build log when it fails. It runs nothing at boot (`entrypoint: 'none'`) unless you pass an `entrypoint`; other build fields go to the API as given. `template.list()` includes the global templates such as `pt-base`, and `template.delete(id)` takes a template id.
+
 `sizeClass` maps `sm`, `md`, `lg` and `xl` to Platinum's per-create `cpu` and `ram_mb`, so one template serves every size. `xs` and `2xl` are not declared. CPU and memory caps per sandbox and per organization depend on the organization's tier.
+
+## Platinum create options
+
+Any create option that is not one of ComputeSDK's own goes to `POST /v1/sandboxes` as it is, after the mapped fields, so every Platinum create field works without an adapter release:
+
+```typescript
+await compute.sandbox.create({
+  templateId: 'csdk-node22',
+  cpu: 2, ram_mb: 4096, disk_gb: 20,
+  network: { denyOut: ['0.0.0.0/0'] },
+  auto_stop_minutes: 30,
+});
+```
+
+ComputeSDK's own options (`timeout`, `envs`, `name`, `metadata`, `templateId`, `image`, `snapshotId`, `volumes`, `sizeClass`, `runtime`, `namespace`, `directory`, `signal`, other providers' resource names, ...) are mapped or ignored, never sent as they are; ComputeSDK's `runtime` is the language, not Platinum's execution backend. A Platinum option given as well wins over the mapped one, e.g. `ttl_seconds` over `timeout`. A create from a snapshot takes only `ttl_seconds` and `auto_resume` of these and refuses the rest.
 
 ## Lifetime
 
