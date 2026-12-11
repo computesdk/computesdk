@@ -101,20 +101,23 @@ describe('volumes', () => {
     ])
   })
 
-  it('deletes by name and waits while a just-destroyed machine still holds it', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('deletes by name; a volume a live machine holds fails at once as volumeHeld', async () => {
     const calls = mockFetch([
       () => [200, { volumes: [vol()] }],
       () => [409, { error: 'VOLUME_IN_USE', message: 'the volume is attached to another computer' }],
+    ])
+    const err = await uno({ apiKey: 'k', baseUrl: api }).volume!.delete('bench-vol-x').catch(e => e)
+    expect(err).toMatchObject({ code: 'VOLUME_IN_USE', volumeHeld: true })
+    expect(calls.slice(1).map(c => `${c.method} ${c.url}`)).toEqual([`DELETE ${api}/api/v1/volumes/7`])
+  })
+
+  it('deletes by name', async () => {
+    const calls = mockFetch([
+      () => [200, { volumes: [vol()] }],
       () => [204, undefined],
     ])
-    const p = uno({ apiKey: 'k', baseUrl: api }).volume!.delete('bench-vol-x')
-    await vi.advanceTimersByTimeAsync(1_500)
-    await p
-    expect(calls.slice(1).map(c => `${c.method} ${c.url}`)).toEqual([
-      `DELETE ${api}/api/v1/volumes/7`,
-      `DELETE ${api}/api/v1/volumes/7`,
-    ])
+    await uno({ apiKey: 'k', baseUrl: api }).volume!.delete('bench-vol-x')
+    expect(calls.slice(1).map(c => `${c.method} ${c.url}`)).toEqual([`DELETE ${api}/api/v1/volumes/7`])
   })
 
   it('treats deleting a missing volume as done', async () => {

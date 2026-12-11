@@ -96,7 +96,7 @@ interface UnoConfig {
 
 - `volume.create({ name, sizeBytes? })` makes a disk that lives apart from machines: deleting a machine keeps the volume and its data. Its size counts toward your plan's disk.
 - `instances.create({ volumes: [{ volume, mountPath }] })` attaches it as a second disk, formatted ext4 and mounted at `mountPath` (for example `/data`), owned by user `uno`. The machine is created on the server where the volume is, and boots from its disk instead of a warm snapshot: about a second longer.
-- A volume is attached to one machine at a time; a second machine asking for it gets `VOLUME_IN_USE`. Once the machine is destroyed, the volume is free for the next one.
+- A volume is attached to one machine at a time; a second machine asking for it gets `VOLUME_IN_USE` at once (the error has `volumeHeld: true`, so it is not retried). The API itself waits a few seconds for a machine destroyed a moment ago to let go of the volume. Once the machine is destroyed, the volume is free for the next one.
 - A machine with a volume can be paused and resumed. Snapshots and forks of such a machine are refused with `VOLUME_ATTACHED`: they would copy memory that has the volume mounted.
 - `volume.delete(idOrName)` waits while a just-destroyed machine still lets go of the volume.
 

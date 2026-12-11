@@ -126,7 +126,13 @@ export class UnoError extends Error {
   ) {
     super(message)
     this.name = 'UnoError'
+    // The API already waits for a just-destroyed machine to let go of a
+    // volume, so VOLUME_IN_USE means a live machine holds it: retrying
+    // won't help (withVolumeSettle stops on volumeHeld).
+    this.volumeHeld = code === 'VOLUME_IN_USE'
   }
+
+  readonly volumeHeld: boolean
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

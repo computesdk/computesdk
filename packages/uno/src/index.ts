@@ -10,7 +10,7 @@
  * @see https://uno.place/docs/api
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
 import type {
   CommandResult,
   InstanceSizeClass,
@@ -490,7 +490,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
           // Machines asked for a region the plan lacks (or one with no free
           // capacity) fall back to the plan's region; a volume does the same,
           // and the machine that mounts it is placed next to it.
-          if (!region || !/REGION_(UNAVAILABLE|FULL)/.test(String((err as Error)?.message ?? err))) throw err
+          if (!region || !(err instanceof UnoError && (err.code === 'REGION_UNAVAILABLE' || err.code === 'REGION_FULL'))) throw err
           v = await client.createVolume({ name: options.name, size_gb: sizeGb })
         }
         return toVolume(v)
@@ -507,8 +507,9 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         const client = getClient(config)
         const v = await findVolume(client, idOrName)
         if (!v) return
-        // A machine destroyed a moment ago may still hold the volume.
-        await withVolumeSettle(() => client.deleteVolume(v.id), { deadlineMs: 60_000, intervalMs: 1_000 })
+        // The API itself waits for a machine destroyed a moment ago to let go;
+        // VOLUME_IN_USE here means a live machine holds the volume.
+        await client.deleteVolume(v.id)
       },
     },
   },
