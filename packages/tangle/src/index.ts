@@ -26,6 +26,8 @@ export interface TangleConfig {
   image?: string;
   /** Set false for command and file workloads that do not need a managed agent. */
   agent?: boolean;
+  /** Tangle isolation runtime. Omit to let the platform place the sandbox. */
+  runtimeBackend?: CreateSandboxOptions['runtime'];
   /** Default CPU cores. */
   cpu?: number;
   /** Default memory in MB. */
@@ -55,6 +57,10 @@ function createOptions(config: TangleConfig, options: CreateInstanceOptions): Cr
   if (options.runtime !== undefined) {
     throw new Error('Tangle does not map runtime names; select an image such as "node:22" or "python:3.12-slim".');
   }
+  const runtimeBackend: unknown = options.runtimeBackend === undefined ? config.runtimeBackend : options.runtimeBackend;
+  if (runtimeBackend !== undefined && runtimeBackend !== 'docker' && runtimeBackend !== 'firecracker') {
+    throw new TypeError('Tangle runtimeBackend must be docker or firecracker.');
+  }
   // A saved template brings its own image, so the configured default image does not override it.
   const environment = options.image ?? (options.templateId === undefined ? config.image : undefined);
   const cpuCores = options.cpu ?? config.cpu;
@@ -71,6 +77,7 @@ function createOptions(config: TangleConfig, options: CreateInstanceOptions): Cr
   return {
     name: options.name ?? `computesdk-${createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 8)}`,
     ...(agent !== undefined ? { agent } : {}),
+    ...(runtimeBackend !== undefined ? { runtime: runtimeBackend } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
     ...(cpuCores !== undefined || memoryMB !== undefined || diskGB !== undefined

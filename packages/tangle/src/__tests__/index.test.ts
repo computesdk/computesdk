@@ -15,7 +15,7 @@ runProviderTestSuite({
   skipIntegration: !process.env.TANGLE_API_KEY,
 });
 
-it('sends the selected agent mode on create and preserves the server default', async () => {
+it('sends explicit agent and runtime choices on create and preserves the server defaults', async () => {
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/sandboxes') {
@@ -33,16 +33,20 @@ it('sends the selected agent mode on create and preserves the server default', a
   try {
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const defaults = tangle({ apiKey: 'test-only', baseUrl });
-    const commands = tangle({ apiKey: 'test-only', baseUrl, agent: false });
+    const commands = tangle({ apiKey: 'test-only', baseUrl, agent: false, runtimeBackend: 'docker' });
     const refusal = { status: 400, code: 'VALIDATION_ERROR' };
     await expect(defaults.instances.create({})).rejects.toMatchObject(refusal);
-    await expect(defaults.instances.create({ agent: false })).rejects.toMatchObject(refusal);
+    await expect(defaults.instances.create({ agent: false, runtimeBackend: 'docker' })).rejects.toMatchObject(refusal);
     await expect(commands.instances.create({})).rejects.toMatchObject(refusal);
-    await expect(commands.instances.create({ agent: true })).rejects.toMatchObject(refusal);
+    await expect(commands.instances.create({ agent: true, runtimeBackend: 'firecracker' })).rejects.toMatchObject(refusal);
     await expect(defaults.instances.create({ agent: 'false' })).rejects.toThrow(/agent must be a boolean/);
+    await expect(commands.instances.create({ runtimeBackend: 'unrecognized' })).rejects.toThrow(/runtimeBackend/);
+    await expect(commands.instances.create({ runtime: 'node' })).rejects.toThrow(/does not map runtime names/);
     expect(requests).toHaveLength(4);
     expect(requests[0]).not.toHaveProperty('agent');
+    expect(requests[0]).not.toHaveProperty('runtime');
     expect(requests.slice(1).map(request => request.agent)).toEqual([false, false, true]);
+    expect(requests.slice(1).map(request => request.runtime)).toEqual(['docker', 'docker', 'firecracker']);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
