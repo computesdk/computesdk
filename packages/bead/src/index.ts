@@ -172,8 +172,10 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
 
       getById: async (config: BeadConfig, sandboxId: string) => {
+        // Resolved first, so a missing key or a set E2B_SANDBOX_URL is thrown, not reported as not found.
+        const connection = connectionOptions(config);
         try {
-          return opened(await E2BSandbox.connect(sandboxId, connectionOptions(config)), config);
+          return opened(await E2BSandbox.connect(sandboxId, connection), config);
         } catch { return null; }
       },
 
