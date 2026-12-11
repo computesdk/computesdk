@@ -1,5 +1,13 @@
 # @computesdk/cloudflare
 
+## 2.1.31
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
 ## 2.1.30
 
 ### Patch Changes
