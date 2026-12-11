@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/digitalocean",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "DigitalOcean Sandboxes provider for ComputeSDK — hardware-isolated microVMs via @digitalocean/dots/sandbox",
   "author": "DigitalOcean",
   "license": "MIT",

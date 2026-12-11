@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/render",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "description": "Render sandbox adapter for ComputeSDK. Stream commands, transfer files, and manage snapshots.",
   "author": "ComputeSDK",
   "license": "MIT",

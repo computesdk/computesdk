@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/boxlite",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "BoxLite provider for ComputeSDK - hardware-isolated micro-VMs over the BoxLite REST API, with synchronous exec and lazy VM boot",
   "author": "BoxLite",
   "license": "MIT",

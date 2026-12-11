@@ -1,5 +1,13 @@
 # @computesdk/orble
 
+## 1.0.11
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
 ## 1.0.10
 
 ### Patch Changes

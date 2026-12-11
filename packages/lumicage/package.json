@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/lumicage",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "LumiCage sandbox adapter for ComputeSDK. E2B-compatible sandboxes in Singapore with pause/resume, snapshots and per-port preview URLs.",
   "author": "LumiCage",
   "license": "MIT",
