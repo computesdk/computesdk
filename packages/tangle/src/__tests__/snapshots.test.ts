@@ -9,13 +9,14 @@ it('restores and deletes a workspace through a new client after the source is go
   const snapshotId = 'ab'.repeat(32);
   const createdAt = '2026-11-15T09:30:30.000Z';
   const name = 'build: release/東京';
-  const snapshot = { sandboxId, snapshotId, createdAt, tags: [] as string[] };
+  const snapshot = { sandboxId, snapshotId, createdAt, tags: [] as string[], remoteSync: 'pending', sandboxExists: true };
   const ready = { status: 'running', filesystemIncarnationReadiness: 'ready', filesystemIncarnationProvenance: 'fresh',
     filesystemIncarnationId: '11111111-1111-4111-8111-111111111111', createdAt, capabilities: [],
     connection: { runtimeUrl: 'http://127.0.0.1:1' } };
   let sourcePresent = true;
   let deleteStatus = 200;
   let complete = true;
+  let reads = 0;
   const restores: Record<string, unknown>[] = [];
   const captures: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {
@@ -36,7 +37,11 @@ it('restores and deletes a workspace through a new client after the source is go
       snapshot.tags = body.tags;
       res.end(JSON.stringify(snapshot));
     } else if (req.method === 'GET' && url.pathname === '/v1/snapshots' && url.searchParams.get('sandboxId') === sandboxId) {
-      res.end(JSON.stringify({ snapshots: [snapshot], complete }));
+      reads++;
+      // Retiring the source can leave a gap in the account listing. Partial results can still prove membership.
+      const rows = reads === 1 ? [] : reads === 2 ? [{ ...snapshot, sandboxId: 'other', remoteSync: 'synced' }, snapshot]
+        : [{ ...snapshot, sandboxExists: sourcePresent, remoteSync: 'synced' }];
+      res.end(JSON.stringify({ snapshots: rows, complete: reads === 3 ? false : complete }));
     } else if (req.method === 'POST' && url.pathname === '/v1/sandboxes') {
       restores.push(body);
       res.end(JSON.stringify({ id: 'restored-' + restores.length, ...ready }));
@@ -53,15 +58,17 @@ it('restores and deletes a workspace through a new client after the source is go
   try {
     const config = { baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, apiKey: 'test-only', agent: false };
     const writer = tangle(config);
-    expect(writer.snapshot?.capabilities).toMatchObject({ scope: 'volume', memory: false, path: '/home/agent', destroysSource: false });
+    expect(writer.snapshot?.capabilities).toMatchObject({ scope: 'volume', memory: false, path: '/home/agent', destroysSource: false, readiness: 'eventual' });
     const captured = await writer.snapshot!.create(sandboxId, { name, scope: 'full' });
     expect(captures).toHaveLength(1);
-    expect(captured.metadata?.name).toBe(name);
+    expect(captured.metadata).toMatchObject({ name, remoteSync: 'pending' });
     sourcePresent = false;
     const reader = tangle(config);
+    await reader.snapshot!.waitUntilReady!(captured.id, { timeoutMs: 4_000 });
+    expect(reads).toBe(3);
     const [listed] = await reader.snapshot!.list({ instanceId: sandboxId });
     expect(listed.id).toBe(captured.id);
-    expect(listed.metadata?.name).toBe(name);
+    expect(listed.metadata).toMatchObject({ name, remoteSync: 'synced' });
     const children = await Promise.all([0, 1].map(() => reader.instances.create({ snapshotId: listed.id, cpu: 2 })));
     expect(new Set(children.map(child => child.instanceId)).size).toBe(2);
     expect(restores).toHaveLength(2);
@@ -82,6 +89,52 @@ it('restores and deletes a workspace through a new client after the source is go
   }
 });
 
+it('requires positive remote readiness, bounds stalled reads and surfaces permanent failures', async () => {
+  const id = 'source:capture';
+  const snapshot = { sandboxId: 'source', snapshotId: 'capture', createdAt: new Date().toISOString(), tags: [] };
+  let status = 200;
+  let exists = true;
+  let state: string | undefined = 'synced';
+  let stall = false;
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    expect(req.url).toBe('/v1/snapshots?sandboxId=source');
+    expect(req.headers.authorization).toBe('Bearer test-only');
+    if (stall) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{');
+      return;
+    }
+    res.writeHead(status).end(JSON.stringify({ complete: true, snapshots: [{ ...snapshot, sandboxExists: exists, remoteSync: state }] }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const reader = tangle({ baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, apiKey: 'test-only' });
+    const wait = reader.snapshot!.waitUntilReady!;
+    await expect(wait('../invalid')).rejects.toThrow(/snapshot ID/);
+    await expect(wait(id, { timeoutMs: 0 })).rejects.toThrow(/timeoutMs/);
+    expect(calls).toBe(0);
+    await wait(id);
+    expect(calls).toBe(1);
+    state = 'failed';
+    await expect(wait(id)).rejects.toThrow(/remote sync failed/i);
+    state = undefined;
+    await expect(wait(id, { timeoutMs: 90 })).rejects.toThrow(/timed out/i);
+    exists = false; // Retained rows come from the owner's remote repository.
+    await wait(id);
+    status = 403;
+    await expect(wait(id)).rejects.toThrow(/403/);
+    status = 200;
+    stall = true;
+    await expect(wait(id, { timeoutMs: 120 })).rejects.toThrow(/timed out/i);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 it.skipIf(!process.env.TANGLE_API_KEY)('retains captured bytes after source deletion', async () => {
   const writer = tangle({ agent: false });
   const reader = tangle({ agent: false });
@@ -92,6 +145,7 @@ it.skipIf(!process.env.TANGLE_API_KEY)('retains captured bytes after source dele
     await source.filesystem.writeFile(file, 'before capture\n');
     const snapshot = await writer.snapshot!.create(source.instanceId, { name: 'ComputeSDK proof', scope: 'full' });
     try {
+      await reader.snapshot!.waitUntilReady!(snapshot.id, { timeoutMs: 120_000 });
       await source.filesystem.writeFile(file, 'after capture\n');
       await source.destroy();
       sourceRemoved = true;
