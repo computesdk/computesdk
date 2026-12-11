@@ -27,6 +27,20 @@ Microsandbox runs hardware-isolated Linux microVMs through one SDK. The ComputeS
 
 Each `microsandbox(...)` provider creates its own isolated `LocalContext` or `RemoteContext`, so multiple API keys, cloud profiles, endpoints, and mixed local/cloud providers run concurrently in the same Node.js process.
 
+## Start with the router
+
+The fastest way to try Microsandbox is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create microsandbox
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Microsandbox. You do not need a local Microsandbox SDK. If you already have the CLI, run `compute new microsandbox` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Microsandbox key.
+
+To call Microsandbox directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation
 
 Microsandbox requires Node.js 22 or newer.

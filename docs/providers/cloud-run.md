@@ -21,9 +21,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Cloud Run
@@ -31,6 +28,18 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/cloud-run/" %}
 
 Use the Google Cloud Run sandbox provider for ComputeSDK to run isolated commands and filesystem operations inside Cloud Run. Choose remote mode for a deployed gateway, or direct mode for in-container sandbox CLI control.
+
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Google Cloud Run:
+
+```bash
+compute new cloud-run
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Google Cloud Run key.
+
+To call Google Cloud Run directly from your own code with your own credentials, use the adapter package below.
 
 ## Install and set up the Cloud Run provider
 

@@ -116,3 +116,7 @@ Sandboxes are ephemeral by default and are deleted when they stop. Their default
 ## License
 
 MIT
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

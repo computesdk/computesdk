@@ -1,5 +1,135 @@
 # @computesdk/promigence
 
+## 1.0.30
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 1.0.29
+
+### Patch Changes
+
+- c0cfb8f: Report each provider's published disk in `sizing.resolved.diskMiB`: CodeSandbox 20 GB per VM, Promigence's per-tier disk, Boat's per-type disk, Agent37's default disk per shape, Daytona's 3 GiB default where no disk is requested, Luxor's 5 GiB default root disk, and Uno's configured default disk for xs, 2xl and 3xl.
+
+## 1.0.28
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 1.0.27
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 1.0.26
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 1.0.25
+
+### Patch Changes
+
+- 655484d: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1181.0 -> 3.1184.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.14.1 -> ^1.15.0
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.29.0 -> ^2.30.0
+  - @computesdk/daytona: `@daytona/sdk` ^2.4.0 -> ^2.8.0
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.57 -> 0.1.59
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.11.20 -> ^2026.12.2
+  - @computesdk/miosa: `@miosa/sdk` ^3.9.0 -> ^3.11.0
+  - @computesdk/novita: `novita-sandbox` ^2.1.5 -> ^2.1.6
+  - @computesdk/promigence: `@promigence/sdk` 0.1.0-beta.26 -> 0.1.0-beta.27
+  - @computesdk/railway: `railway` ^3.19.1 -> ^3.20.3
+  - @computesdk/render: `@renderinc/sdk` ^1.11.0 -> ^1.13.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.721 -> 1.0.840
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.6.0 -> ^1.9.0
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 1.0.24
+
+### Patch Changes
+
+- 3d2d4f0: Map standard sizes to all of Promigence's published tiers: xs→`xsmall`, md→`small`, lg→`medium`, xl→`large-16` (8 vCPU / 16 GiB, was `large` at 32 GiB), 2xl→`xlarge`, 3xl→`2xlarge`. `sm` is now `unsupported` (no 1 vCPU / 2 GiB tier) instead of `unknown`.
+
+  Without an `image`, every size but md now boots a per-account snapshot built at its tier (`csdk-node22-4cpu-16gb` for lg, and so on) instead of returning `requires-build`; `sizeSnapshots` overrides the names, and `scripts/provider-setup.mjs promigence` builds them.
+
+## 1.0.23
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 1.0.22
+
+### Patch Changes
+
+- e70d79b: Update `@promigence/sdk` from 0.1.0-beta.15 to 0.1.0-beta.26. That SDK needs Node.js 22, so the adapter now does too.
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 1.0.21
+
+### Patch Changes
+
+- 948e0ea: `getById` returns null for a sandbox the provider has already torn down but still answers lookups for: a Namespace instance with `destroyedAt` set (a box that failed during boot stays `ERROR`), a Run Cloud sandbox in `destroyed`/`interrupted`/`failed`, and a Promigence sandbox in `ended`.
+
+## 1.0.20
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 1.0.19
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.0.18
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.0.17
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
 ## 1.0.16
 
 ### Patch Changes

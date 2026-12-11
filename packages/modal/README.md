@@ -80,6 +80,16 @@ interface ModalConfig {
 Provider instances with matching credentials, environment, app name, and `MODAL_*`
 settings share a Modal client, app lookup, and prepared images within the process.
 
+### Custom Images
+
+`create({ image })` boots the sandbox from a registry image instead of the
+default `node:22`. A `snapshotId` or `templateId` is a Modal image ID and wins
+when both are given:
+
+```typescript
+const sandbox = await compute.instances.create({ image: 'python:3.12-slim' });
+```
+
 ### Exposing Ports
 
 Ports declared on the provider are exposed as public Modal tunnels and reachable via `getUrl()`:
@@ -267,3 +277,7 @@ console.log(results.map(r => r.stdout));
 ## License
 
 MIT
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

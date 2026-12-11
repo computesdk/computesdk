@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Vercel
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/vercel/" %}
 
 Vercel provider for ComputeSDK - Execute code in globally distributed serverless environments.
+
+## Start with the router
+
+The fastest way to try Vercel is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create vercel
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Vercel. You do not need a local Vercel SDK. If you already have the CLI, run `compute new vercel` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Vercel key.
+
+To call Vercel directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 

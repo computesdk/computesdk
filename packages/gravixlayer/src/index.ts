@@ -26,7 +26,7 @@ import type {
   CreateVolumeOptions,
   ListVolumesOptions,
 } from '@computesdk/provider'
-import { GravixLayer, Runtime, TemplateBuilder, type RuntimeInfo } from 'gravixlayer'
+import { GravixLayer, Runtime, TemplateBuilder, type RuntimeInfo, type StorageBucket } from 'gravixlayer'
 
 export type { Runtime as GravixLayerRuntime }
 
@@ -354,6 +354,38 @@ const CREATE_HTTP_TIMEOUT_MS = 180_000
 // headroom under the cap.
 const FILE_WRITE_JSON_MAX_BYTES = 1024 * 1024
 
+/**
+ * Exact byte length of `JSON.stringify(content)` in UTF-8, without
+ * materializing either encoding — and without scanning more than the cap.
+ * Serializing a large body just to measure it cost seconds of CPU before
+ * the first byte moved; this exits the moment the cap is exceeded, so the
+ * worst case is a scan of the cap itself rather than the whole string.
+ */
+function fitsJsonWriteCap(content: string, cap: number): boolean {
+  let bytes = 2 // surrounding quotes
+  for (let i = 0; i < content.length; i++) {
+    const c = content.charCodeAt(i)
+    if (c === 0x22 || c === 0x5c) {
+      bytes += 2 // " and \
+    } else if (c < 0x20) {
+      // short escapes \b \t \n \f \r are two bytes; other control
+      // characters encode as \u00XX — six bytes
+      bytes += c === 8 || c === 9 || c === 10 || c === 12 || c === 13 ? 2 : 6
+    } else if (c < 0x80) {
+      bytes += 1
+    } else if (c < 0x800) {
+      bytes += 2
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < content.length) {
+      bytes += 4 // surrogate pair encodes as one four-byte UTF-8 sequence
+      i++
+    } else {
+      bytes += 3 // BMP astral-less unit, or a lone surrogate replaced with U+FFFD
+    }
+    if (bytes > cap) return false
+  }
+  return bytes <= cap
+}
+
 /** In-flight or completed publish, so concurrent getUrl calls share one request. */
 const publishedUrls = new WeakMap<Runtime, Map<number, Promise<string>>>()
 
@@ -386,6 +418,32 @@ function rememberTimeout(sandbox: Runtime, timeoutMs: number | undefined): Runti
 
 function bindRuntime(client: GravixLayer, info: RuntimeInfo): Runtime {
   return new Runtime(client.runtime, info)
+}
+
+// `storage.buckets.create` returns while the managed bucket is still
+// `provisioning`; a mount attempted before `active` is rejected with
+// `bucket not active`. `volume.create` must hand back an attachable volume,
+// so it waits — prod buckets activate in ~2s; the deadline covers a slow
+// provision. Unknown non-active statuses keep polling until the deadline so
+// a state added later degrades to a timeout, not a silent early return.
+const BUCKET_ACTIVE_TIMEOUT_MS = 60_000
+
+async function waitForBucketActive(client: GravixLayer, bucketId: string): Promise<StorageBucket> {
+  const deadline = Date.now() + BUCKET_ACTIVE_TIMEOUT_MS
+  for (;;) {
+    const bucket = await client.storage.buckets.get(bucketId)
+    if (bucket.status === 'active') return bucket
+    if (bucket.status === 'failed' || bucket.status === 'error' || bucket.status === 'deleted') {
+      // The bucket exists but can never be mounted — best-effort cleanup so
+      // it doesn't linger as an orphan the caller can't reach.
+      await client.storage.buckets.delete(bucket.id).catch(() => false)
+      throw new Error(`GravixLayer bucket ${bucketId} reached terminal status '${bucket.status}' before becoming active`)
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`GravixLayer bucket ${bucketId} did not reach 'active' within ${BUCKET_ACTIVE_TIMEOUT_MS}ms (status: ${bucket.status}); the bucket still exists — delete it via storage.buckets.delete('${bucketId}')`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750))
+  }
 }
 
 async function publishedUrl(sandbox: Runtime, port: number): Promise<string> {
@@ -697,8 +755,7 @@ const createGravixLayerProvider = defineProvider<
           // `files/write` carries content inside a JSON string body capped
           // server-side; escapes inflate it past raw UTF-8 length, so measure
           // the encoded form. Larger payloads stream through binary upload.
-          const jsonBytes = new TextEncoder().encode(JSON.stringify(content)).byteLength
-          if (jsonBytes > FILE_WRITE_JSON_MAX_BYTES) {
+          if (!fitsJsonWriteCap(content, FILE_WRITE_JSON_MAX_BYTES)) {
             await sandbox.file.upload(path, new TextEncoder().encode(content))
           } else {
             await sandbox.file.write(path, content)
@@ -951,7 +1008,8 @@ const createGravixLayerProvider = defineProvider<
       create: async (config: GravixLayerConfig, options: CreateVolumeOptions) => {
         const client = getClient(config)
         const bucket = await client.storage.buckets.create(options.name)
-        return { id: bucket.id, name: bucket.name, native: bucket }
+        const ready = bucket.status === 'active' ? bucket : await waitForBucketActive(client, bucket.id)
+        return { id: ready.id, name: ready.name, native: ready }
       },
 
       get: async (config: GravixLayerConfig, idOrName: string) => {

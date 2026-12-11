@@ -61,8 +61,12 @@ compute ps
 ```
 
 In the SDK, `runCommand(command, { background: true })` starts detached work.
-Buffered SDK commands are limited to 290 seconds. A command's timeout is
-separate from the sandbox's lifetime: ending a command does not release compute.
+For hosted sandboxes, pass a timeout above 790 seconds to `runCommand` to wait
+for longer work. The SDK follows a tracked process and returns the usual result.
+On an image that can't run tracked processes (bare Alpine without Node.js),
+the SDK warns and runs the command once with a 790-second timeout instead.
+A command's timeout is separate from the sandbox's lifetime: ending a command
+does not release compute.
 CLI `--timeout` uses seconds; SDK `timeout` uses milliseconds.
 
 See [CLI execution details](../cli/execution.md) for shell quoting, streaming,

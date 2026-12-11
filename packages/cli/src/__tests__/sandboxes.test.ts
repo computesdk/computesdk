@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
 
 const post = vi.fn(async (_path: string, _body: unknown): Promise<unknown> => ({}));
@@ -46,7 +46,7 @@ describe('exec/spawn pass-through command flags', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'uname', '-a'], { from: 'user' });
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `'uname' '-a'`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('spawn <id> node -e "…" keeps -e in the command and env empty', async () => {
@@ -79,7 +79,7 @@ describe('exec/spawn pass-through command flags', () => {
     }
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `'ls' '-la'`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('options before the sandbox id still parse', async () => {
@@ -87,7 +87,7 @@ describe('exec/spawn pass-through command flags', () => {
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `'uname' '-a'`,
       timeoutMs: 5000,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('spawn <id> -eFOO=bar cmd accepts the attached short-option value', async () => {
@@ -102,7 +102,7 @@ describe('exec/spawn pass-through command flags', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', '--', '-command'], { from: 'user' });
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: `-command`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('a --json after the sandbox id still yields a JSON error envelope', async () => {
@@ -206,7 +206,7 @@ describe('current instance resolution', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'uname', '-a'], { from: 'user' });
     expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID_B}/commands`, {
       command: `'uname' '-a'`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('use <id> stores the pick; a later exec uses it', async () => {
@@ -216,7 +216,7 @@ describe('current instance resolution', () => {
     await buildProgram().parseAsync(['sandboxes', 'exec', 'uname'], { from: 'user' });
     expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID_A}/commands`, {
       command: `uname`,
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('use <id> refuses a destroyed instance', async () => {
@@ -286,6 +286,38 @@ describe('quiet and verbose output', () => {
       err.mockRestore();
     }
   });
+
+  it('create --region sends ordered areas or, with one --provider, its own region id', async () => {
+    post.mockResolvedValue({ sandbox });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const create = (...args: string[]) => buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', ...args], { from: 'user' });
+    try {
+      await create('--region', 'us-west, us-east');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west', 'us-east'] });
+      await create('--region', 'US-West');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west'] });
+      await create('--provider', 'vercel', '--region', 'us-west', '--region-only');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['vercel'], region: ['us-west'], regionMode: 'only' });
+      await create('--region', 'us-west', '--region-prefer');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-west'], regionMode: 'prefer' });
+      await create('--provider', 'vercel', '--region', 'sfo1');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { provider: 'vercel', region: 'sfo1' });
+      await create('--provider', 'vercel', '--region', 'sfo1', '--managed');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { provider: 'vercel', credentialSource: 'house', region: 'sfo1' });
+      await create('--region-class', 'us-east');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { region: ['us-east'] });
+      post.mockClear();
+      for (const args of [['--region', 'sfo1'], ['--provider', 'vercel,e2b', '--region', 'sfo1'], ['--provider', 'vercel', '--region', 'sfo1', '--region-only'], ['--provider', 'vercel', '--region', 'sfo1', '--region-prefer'], ['--region-only'], ['--region-prefer'], ['--region', 'us-west', '--region-only', '--region-prefer']]) {
+        await create(...args).catch(() => undefined);
+      }
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
 
   it('create --managed / --byok override the router mode for one create; --order stays hidden', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -980,7 +1012,7 @@ describe('root sandbox commands', () => {
     await buildProgram().parseAsync([...path.split(' '), 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'node', '-v'], { from: 'user' });
     expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
       command: "'node' '-v'",
-    });
+    }, { responseTimeoutMs: 820_000 });
   });
 
   it('uses the selected sandbox for compute exec echo hello', async () => {
@@ -990,7 +1022,7 @@ describe('root sandbox commands', () => {
       await buildProgram().parseAsync(['exec', 'echo', 'hello'], { from: 'user' });
       expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', {
         command: "'echo' 'hello'",
-      });
+      }, { responseTimeoutMs: 820_000 });
     } finally {
       if (previous === undefined) delete process.env.COMPUTE_INSTANCE;
       else process.env.COMPUTE_INSTANCE = previous;
@@ -1018,7 +1050,7 @@ describe('exec shell and background syntax', () => {
   it.each(['exec', 'instances exec', 'sandboxes exec', 'sbx exec'])('%s accepts a quoted shell command', async (path) => {
     post.mockResolvedValue({ commandId: 'c1', exitCode: 0, stdout: 'ok\n', stderr: '', durationMs: 1 });
     await buildProgram().parseAsync([...path.split(' '), 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'echo hello && echo world'], { from: 'user' });
-    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: 'echo hello && echo world' });
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: 'echo hello && echo world' }, { responseTimeoutMs: 820_000 });
   });
 
   it('accepts --detach after an ID and preserves cwd and environment', async () => {
@@ -1036,12 +1068,223 @@ describe('exec shell and background syntax', () => {
   it('passes --stream and --detach through when they belong to the remote command', async () => {
     post.mockResolvedValue({ commandId: 'c1', exitCode: 0, stdout: 'ok\n', stderr: '', durationMs: 1 });
     await buildProgram().parseAsync(['exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'node', '--stream', '--detach'], { from: 'user' });
-    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'node' '--stream' '--detach'" });
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'node' '--stream' '--detach'" }, { responseTimeoutMs: 820_000 });
   });
 
   it('parses --timeout in seconds before a remote command', async () => {
     post.mockResolvedValue({ commandId: 'c1', exitCode: 0, stdout: 'ok\n', stderr: '', durationMs: 1 });
     await buildProgram().parseAsync(['exec', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', '--timeout', '120', '--', 'npm', 'test'], { from: 'user' });
-    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'npm' 'test'", timeoutMs: 120000 });
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/commands', { command: "'npm' 'test'", timeoutMs: 120000 }, { responseTimeoutMs: 820_000 });
+  });
+
+  it('follows a long command with a sandbox-side deadline', async () => {
+    post.mockResolvedValueOnce({ process: proc }).mockResolvedValueOnce({ process: EXITED });
+    await buildProgram().parseAsync(['exec', ID_A, '--timeout', '900', 'npm test'], { from: 'user' });
+    expect(post).toHaveBeenNthCalledWith(1, `/api/v1/sandboxes/${ID_A}/processes`, {
+      command: 'npm test', timeoutMs: 902_000,
+    });
+    expect(post.mock.calls[1][0]).toBe(`/api/v1/sandboxes/${ID_A}/processes/${proc.jobId}/wait`);
+  });
+});
+
+describe('create --dry-run', () => {
+  const plan = {
+    ok: true,
+    providerOrder: ['managed/daytona', 'e2b'],
+    orderType: 'limit',
+    placement: { source: 'house', provider: 'daytona', region: 'us-east', size: 'medium', box: { provider: 'daytona', sizeName: 'medium' } },
+    rate: { usd: 0.1, per: 'hour' },
+    estimatedCostUsd: 0.05,
+    requiredHoldUsd: 0.05,
+    creditBalanceUsd: 25,
+    walk: [
+      { entry: 'managed/daytona', provider: 'daytona', region: 'us-east', account: 'house', verdict: 'places' },
+      { entry: 'e2b', provider: 'e2b', region: null, account: 'own-key', verdict: 'skipped', reason: 'cooling down' },
+    ],
+    cooling: ['e2b'],
+    pool: { eligible: true, banked: 2 },
+  };
+  const refused = {
+    ok: false,
+    reason: 'insufficient_credits',
+    providerOrder: ['managed/daytona'],
+    orderType: 'limit',
+    requiredHoldUsd: 5,
+    creditBalanceUsd: 1,
+    topUpPath: '/billing',
+    walk: [{ entry: 'managed/daytona', provider: 'daytona', region: null, account: 'house', verdict: 'skipped', reason: 'insufficient_credits' }],
+    cooling: [],
+    pool: { eligible: false, banked: 0 },
+  };
+  let previousExitCode: typeof process.exitCode;
+
+  beforeEach(async () => {
+    post.mockReset();
+    fakeClient.get.mockReset();
+    previousExitCode = process.exitCode;
+    process.env.BENCHSDK_STATE_DIR = '/tmp/cli-state-test';
+    const { _resetStateFileForTests } = await import('../current-instance.js');
+    _resetStateFileForTests();
+  });
+  afterEach(() => { process.exitCode = previousExitCode; });
+
+  it('posts the create body plus dryRun: true and creates nothing', async () => {
+    post.mockResolvedValue({ dryRun: true, plan });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run', '--provider', 'daytona', '--size', 'large', '--label', 'x', '--timeout-ms', '60000'], { from: 'user' });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(post).toHaveBeenCalledWith('/api/v1/sandboxes', { only: ['daytona'], size: 'large', label: 'x', timeoutMs: 60000, dryRun: true });
+      // No placement preview: the plan is the preview.
+      expect(fakeClient.get).not.toHaveBeenCalled();
+      const { readFileCurrent, orgKey } = await import('../current-instance.js');
+      expect(readFileCurrent(orgKey({}))).toBeUndefined();
+
+      await buildProgram().parseAsync(['new', 'e2b', '--managed', '--dry-run'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['e2b'], byok: 'off', dryRun: true });
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
+  it('prints where it would land, the billing, the walk, cooling and pool', async () => {
+    post.mockResolvedValueOnce({ dryRun: true, plan: { ...plan, replay: { sandboxId: ID_A, status: 'running' } } });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toContain('daytona (us-east) · managed · medium');
+      expect(text).toMatch(/Rate\s+\$0\.1\/hr/);
+      expect(text).toContain('$0.05 held for the timeout of your $25.00 balance');
+      expect(text).toMatch(/Estimate\s+\$0\.05/);
+      expect(text).toMatch(/managed\/daytona\s+managed\s+places us-east/);
+      expect(text).toMatch(/e2b\s+BYOK\s+skipped — cooling down/);
+      expect(text).toMatch(/Cooling\s+e2b/);
+      expect(text).toMatch(/Pool\s+eligible \(2 banked\)/);
+      expect(text).toContain(`already created ${ID_A} (running)`);
+      expect(text).toContain('nothing was created');
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally { out.mockRestore(); }
+  });
+
+  it('prints how a shared strategy spreads creates across managed accounts', async () => {
+    const houseSpread = { strategy: 'auto', accounts: [{ provider: 'daytona', region: null, rate: { usd: 0.0001, per: 'second' }, share: 0.667 }, { provider: 'e2b', region: null, share: 0.333 }] };
+    post.mockResolvedValueOnce({ dryRun: true, plan: { ...plan, houseSpread } });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toMatch(/Spread\s+each create picks a managed account by weight \(auto\): daytona 67% at \$0\.36\/h, e2b 33%$/m);
+      out.mockClear();
+      post.mockResolvedValueOnce({ dryRun: true, plan });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      expect(out.mock.calls.map((c) => String(c[0])).join('\n')).not.toContain('Spread');
+    } finally { out.mockRestore(); }
+  });
+
+  it('strips terminal control sequences from every server string it prints', async () => {
+    const evil = (s: string) => `${s}\u001b[2J\u001b]52;c;cHdu\u0007\u009b31m`;
+    const hostile = {
+      ...plan,
+      orderType: evil('limit'),
+      maxPrice: { usd: 0.5, per: 'hour' },
+      placement: { source: evil('house'), provider: evil('daytona'), region: evil('us-east'), size: evil('medium'), box: { provider: evil('daytona'), sizeName: evil('medium') } },
+      walk: [{ entry: evil('managed/daytona'), provider: evil('daytona'), region: evil('us-east'), account: evil('house'), verdict: evil('places'), reason: evil('why') }],
+      cooling: [evil('e2b')],
+      replay: { sandboxId: evil(ID_A), status: evil('running') },
+      houseSpread: { strategy: evil('auto'), accounts: [{ provider: evil('daytona'), region: evil('us-east'), share: 1 }] },
+    };
+    const refusedHostile = { ...refused, reason: evil('weird_reason'), topUpPath: evil('/billing'), providerOrder: [evil('managed/daytona')], walk: [] };
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      post.mockResolvedValueOnce({ dryRun: true, plan: hostile });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      post.mockResolvedValueOnce({ dryRun: true, plan: { ...refusedHostile, reason: 'insufficient_credits' } });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      post.mockResolvedValueOnce({ dryRun: true, plan: refusedHostile });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toContain('daytona');
+      expect(text).toContain('/billing');
+      expect(text).toContain('weird_reason');
+      expect(text).not.toContain('\u001b[2J');
+      expect(text).not.toContain('\u001b]');
+      expect(text).not.toContain('\u0007');
+      expect(text).not.toContain('\u009b');
+    } finally { out.mockRestore(); }
+  });
+  it('a plan that cannot place prints the refusal and exits 1', async () => {
+    post.mockResolvedValueOnce({ dryRun: true, plan: refused });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toContain('nowhere — not enough ComputeSDK credit for the hold (need $5.00, have $1.00)');
+      expect(text).toMatch(/Top up\s+\/billing/);
+      expect(text).toMatch(/Pool\s+not eligible/);
+      expect(process.exitCode).toBe(1);
+    } finally { out.mockRestore(); }
+  });
+
+  it('--json prints the plan itself, and still exits 1 when it cannot place', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      post.mockResolvedValueOnce({ dryRun: true, plan });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run', '--json'], { from: 'user' });
+      expect(JSON.parse(String(write.mock.calls[0][0]))).toEqual(plan);
+      expect(process.exitCode ?? 0).toBe(0);
+      post.mockResolvedValueOnce({ dryRun: true, plan: refused });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run', '--json'], { from: 'user' });
+      expect(JSON.parse(String(write.mock.calls[1][0]))).toEqual(refused);
+      expect(process.exitCode).toBe(1);
+    } finally { write.mockRestore(); }
+  });
+
+  it('--dry-run with --quiet is a usage error and sends nothing', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run', '-q'], { from: 'user' });
+      expect(post).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally { err.mockRestore(); exit.mockRestore(); }
+  });
+});
+
+describe('create --dry-run on a server without dry runs', () => {
+  beforeEach(() => {
+    post.mockReset();
+    fakeClient.del.mockReset();
+  });
+
+  it('destroys the sandbox it created, prints why, and exits 1', async () => {
+    post.mockResolvedValueOnce({ sandbox });
+    fakeClient.del.mockResolvedValueOnce({ sandbox: { ...sandbox, status: 'destroyed' } });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await buildProgram().parseAsync(['sandboxes', 'create', '--dry-run'], { from: 'user' });
+      expect(fakeClient.del).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID_A}`);
+      expect(err.mock.calls.flat().join(' ')).toContain(`This server does not support dry runs; the sandbox it created (${ID_A}) was destroyed`);
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally { err.mockRestore(); exit.mockRestore(); }
+  });
+
+  it('reports a failed cleanup with the reason', async () => {
+    post.mockResolvedValueOnce({ sandbox });
+    fakeClient.del.mockRejectedValueOnce(new Error('network down'));
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await buildProgram().parseAsync(['new', '--dry-run', '--json'], { from: 'user' });
+      const envelope = JSON.parse(String(write.mock.calls[0][0]));
+      expect(envelope.error).toMatchObject({
+        code: 'dry_run_unsupported',
+        message: `This server does not support dry runs; the sandbox it created (${ID_A}) could not be destroyed: network down`,
+      });
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally { write.mockRestore(); exit.mockRestore(); }
   });
 });

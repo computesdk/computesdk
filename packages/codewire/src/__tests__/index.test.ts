@@ -1,0 +1,523 @@
+import { describe, expect, it, vi } from 'vitest';
+import { Codewire, Files, NotFoundError, TimeoutError } from '@codewire/sdk';
+import type {
+  CommandHandle,
+  CommandRunOptions,
+  PresetData,
+  Sandbox,
+  SandboxSession,
+  SessionOutputPage,
+} from '@codewire/sdk';
+import { TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { runProviderCrudTest, runProviderTestSuite } from '@computesdk/test-utils';
+import { codewire } from '../index';
+import {
+  runCodewireCommand,
+  startCodewireProcess,
+  streamCodewireCommand,
+  wrapCommandWithClosableStdin,
+} from '../process';
+
+const skipIntegration = !process.env.CODEWIRE_API_KEY;
+
+runProviderTestSuite({
+  name: 'codewire',
+  provider: codewire({}),
+  supportsFilesystem: true,
+  supportsGetUrl: true,
+  ports: [3000, 8080],
+  skipIntegration,
+  supportsPauseResume: true,
+  supportsStreaming: true,
+  supportsProcesses: true,
+  expectProcessRuntime: { streaming: 'native', processes: 'native' },
+});
+
+runProviderCrudTest({
+  name: 'codewire',
+  provider: codewire({}),
+  timeout: 120_000,
+  skipIntegration,
+});
+
+describe('codewire size and capability declarations', () => {
+  it('declares memory-preserving pause/resume, live rootfs+memory snapshots, templates, and standard sizes xs through 2xl', () => {
+    const provider = codewire({});
+    expect(provider.sandbox.pause).toEqual({ memory: true });
+    expect(provider.snapshot?.capabilities).toEqual({
+      scope: 'rootfs',
+      memory: true,
+      destroysSource: false,
+      source: 'kept',
+      fork: true,
+      readiness: 'eventual',
+    });
+    expect(provider.template).toBeDefined();
+    expect(typeof provider.template?.create).toBe('function');
+    expect(typeof provider.template?.list).toBe('function');
+    expect(typeof provider.template?.delete).toBe('function');
+    expect(provider.sizes.resolve('sm')).toMatchObject({
+      status: 'supported',
+      resolved: { vcpus: 1, memoryMiB: 2048, diskMiB: 120 * 1024 },
+    });
+    expect(provider.sizes.resolve('xl')).toMatchObject({
+      status: 'supported',
+      resolved: { vcpus: 8, memoryMiB: 16384, diskMiB: 120 * 1024 },
+    });
+    expect(provider.sizes.resolve('3xl').status).toBe('unsupported');
+  });
+});
+
+function createFakeSandbox(runImpl: (cmd: string | readonly string[], opts?: CommandRunOptions) => Promise<unknown>): Sandbox {
+  return {
+    id: 'env-test-1',
+    commands: {
+      run: vi.fn(runImpl),
+    },
+  } as unknown as Sandbox;
+}
+
+describe('codewire streaming command execution', () => {
+  it('streams stdout and stderr chunks live and preserves non-zero exit codes', async () => {
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+
+    const sandbox = createFakeSandbox(async (_cmd, opts) => {
+      opts?.onStdout?.('tick 1\n');
+      opts?.onStderr?.('warn 1\n');
+      opts?.onStdout?.('tick 2\n');
+      return { exitCode: 3, stdout: 'tick 1\ntick 2\n', stderr: 'warn 1\n' };
+    });
+
+    const result = await streamCodewireCommand(sandbox, 'echo test', {
+      cwd: '/workspace',
+      env: { FOO: 'bar' },
+      timeout: 5000,
+      onStdout: (c) => stdoutChunks.push(c),
+      onStderr: (c) => stderrChunks.push(c),
+    });
+
+    expect(result.exitCode).toBe(3);
+    expect(result.stdout).toBe('tick 1\ntick 2\n');
+    expect(result.stderr).toBe('warn 1\n');
+    expect(stdoutChunks.join('')).toBe(result.stdout);
+    expect(stderrChunks.join('')).toBe(result.stderr);
+    expect(sandbox.commands.run).toHaveBeenCalledWith(
+      ['sh', '-c', 'echo test'],
+      expect.objectContaining({
+        cwd: '/workspace',
+        env: { FOO: 'bar' },
+        timeout: 5,
+      })
+    );
+  });
+
+  it('returns TIMEOUT_EXIT_CODE with partial streamed output on TimeoutError', async () => {
+    const stdoutChunks: string[] = [];
+
+    const sandbox = createFakeSandbox(async (_cmd, opts) => {
+      opts?.onStdout?.('starting\n');
+      throw new TimeoutError('deadline exceeded');
+    });
+
+    const result = await streamCodewireCommand(sandbox, 'sleep 60', {
+      timeout: 1500,
+      onStdout: (c) => stdoutChunks.push(c),
+    });
+
+    expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE);
+    expect(result.stdout).toBe('starting\n');
+    expect(stdoutChunks).toEqual(['starting\n']);
+  });
+
+  it('delegates foreground unary runCommand and detached background launch through SandboxCommands', async () => {
+    const sandbox = createFakeSandbox(async (cmd) => {
+      if (cmd[2]?.startsWith('nohup ')) {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    });
+
+    const fg = await runCodewireCommand(sandbox, 'echo ok');
+    expect(fg.exitCode).toBe(0);
+    expect(fg.stdout).toBe('ok\n');
+
+    const bg = await runCodewireCommand(sandbox, 'sleep 60', { background: true });
+    expect(bg.exitCode).toBe(0);
+    expect(bg.stdout).toBe('');
+    expect(sandbox.commands.run).toHaveBeenLastCalledWith(
+      ['sh', '-c', 'nohup sh -c "sleep 60" >/dev/null 2>&1 </dev/null &'],
+      expect.objectContaining({ timeout: 300 })
+    );
+  });
+});
+
+describe('codewire startProcess over CommandHandle', () => {
+  function createFakeCommandHandle(opts?: {
+    sessionId?: string;
+    initialState?: SandboxSession['state'];
+    pages?: SessionOutputPage[];
+    states?: Array<{ state: SandboxSession['state']; exitCode?: number }>;
+  }) {
+    const sentInputs: Array<string | Uint8Array> = [];
+    let killed = false;
+    let pageIdx = 0;
+    let stateIdx = 0;
+    const pages = opts?.pages ?? [];
+    const states = opts?.states ?? [{ state: opts?.initialState ?? 'running' }];
+
+    const handle = {
+      sessionId: opts?.sessionId ?? 'sess-123',
+      command: ['sh', '-c', 'test'],
+      status: vi.fn(async (): Promise<SandboxSession> => {
+        if (killed) {
+          return {
+            sessionId: opts?.sessionId ?? 'sess-123',
+            state: 'stopped',
+            command: ['sh', '-c', 'test'],
+            workingDir: '/workspace',
+            pty: false,
+            outputStartOffset: 0n,
+            outputEndOffset: 0n,
+            statusMessage: '',
+            name: '',
+          };
+        }
+        const entry = states[Math.min(stateIdx, states.length - 1)]!;
+        stateIdx += 1;
+        return {
+          sessionId: opts?.sessionId ?? 'sess-123',
+          state: entry.state,
+          exitCode: entry.exitCode,
+          command: ['sh', '-c', 'test'],
+          workingDir: '/workspace',
+          pty: false,
+          outputStartOffset: 0n,
+          outputEndOffset: 0n,
+          statusMessage: '',
+          name: '',
+        };
+      }),
+      readOutput: vi.fn(async (): Promise<SessionOutputPage> => {
+        if (pageIdx < pages.length) {
+          return pages[pageIdx++]!;
+        }
+        return {
+          chunks: [],
+          nextOffset: pages.length > 0 ? pages[pages.length - 1]!.nextOffset : 0n,
+          eof: false,
+          retainedStartOffset: 0n,
+          historyGap: false,
+        };
+      }),
+      sendStdin: vi.fn(async (data: string | Uint8Array) => {
+        sentInputs.push(data);
+      }),
+      kill: vi.fn(async () => {
+        killed = true;
+      }),
+      wait: vi.fn(),
+    } as unknown as CommandHandle;
+
+    return { handle, sentInputs };
+  }
+
+  it('streams output, encodes stdin writes + closeStdin EOF, and reports onExit', async () => {
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const onExit = vi.fn();
+
+    const { handle, sentInputs } = createFakeCommandHandle({
+      sessionId: 'sess-echo',
+      pages: [
+        {
+          chunks: [
+            {
+              offset: 0n,
+              nextOffset: 6n,
+              stream: 'stdout',
+              data: new TextEncoder().encode('hello\n'),
+              text: 'hello\n',
+            },
+            {
+              offset: 6n,
+              nextOffset: 10n,
+              stream: 'stderr',
+              data: new TextEncoder().encode('err\n'),
+              text: 'err\n',
+            },
+          ],
+          nextOffset: 10n,
+          eof: true,
+          retainedStartOffset: 0n,
+          historyGap: false,
+        },
+      ],
+      states: [
+        { state: 'running' },
+        { state: 'exited', exitCode: 0 },
+      ],
+    });
+
+    const fifoWrites: string[] = [];
+    const sandbox = createFakeSandbox(async (cmd, opts) => {
+      if (opts?.background) {
+        return handle;
+      }
+      fifoWrites.push(cmd[2] ?? '');
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const proc = await startCodewireProcess(sandbox, 'cat', {
+      stdin: true,
+      pollIntervalMs: 25,
+      onStdout: (c) => stdoutChunks.push(c),
+      onStderr: (c) => stderrChunks.push(c),
+      onExit,
+    });
+
+    expect(proc.runtime).toBe('native');
+    expect(proc.jobId).toBe('sess-echo');
+    expect(proc.pid).toBeNull();
+    const firstCallCmd = (sandbox.commands.run as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string[];
+    expect(firstCallCmd[0]).toBe('sh');
+    expect(firstCallCmd[1]).toBe('-c');
+    const fifoMatch = firstCallCmd[2]?.match(/_c="(\/tmp\/\.cw-in-[^"]+)"/);
+    expect(fifoMatch).not.toBeNull();
+    expect(firstCallCmd[2]).toBe(wrapCommandWithClosableStdin('cat', fifoMatch![1]!));
+
+    await proc.write('hello\n');
+    await proc.closeStdin();
+    await expect(proc.write('after-close')).rejects.toThrow(/stdin is closed/);
+
+    expect(fifoWrites).toHaveLength(2);
+    expect(fifoWrites[0]).toContain(`"${Buffer.from('hello\n').toString('base64')}"`);
+    expect(fifoWrites[1]).toContain('"."');
+    expect(sentInputs).toEqual([]);
+
+    const result = await proc.wait({ timeout: 5000 });
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.stdout).toBe('hello\n');
+    expect(result.stderr).toBe('err\n');
+    expect(stdoutChunks).toEqual(['hello\n']);
+    expect(stderrChunks).toEqual(['err\n']);
+    expect(onExit).toHaveBeenCalledWith({ exitCode: 0, signal: null });
+
+    const finalStatus = await proc.status();
+    expect(finalStatus).toEqual({
+      status: 'exited',
+      exitCode: 0,
+      signal: null,
+      stdout: 'hello\n',
+      stderr: 'err\n',
+    });
+  });
+
+  it('rejects stdin writes when started without stdin: true and reports signal on kill()', async () => {
+    const { handle } = createFakeCommandHandle({
+      sessionId: 'sess-sleep',
+      states: [{ state: 'running' }],
+    });
+
+    const sandbox = createFakeSandbox(async () => handle);
+    const proc = await startCodewireProcess(sandbox, 'sleep 60', {
+      pollIntervalMs: 25,
+    });
+
+    await expect(proc.write('nope')).rejects.toThrow(/not started with stdin: true/);
+
+    const runningStatus = await proc.status();
+    expect(runningStatus.status).toBe('running');
+
+    await proc.kill('SIGKILL');
+    const result = await proc.wait({ timeout: 5000 });
+    expect(handle.kill).toHaveBeenCalledTimes(1);
+    expect(result.signal).toBe('SIGTERM');
+    expect(result.exitCode).toBe(143);
+  });
+
+  it('rejects wait() when timeout elapses before process exits', async () => {
+    const { handle } = createFakeCommandHandle({
+      sessionId: 'sess-hang',
+      states: [{ state: 'running' }],
+    });
+
+    const sandbox = createFakeSandbox(async () => handle);
+    const proc = await startCodewireProcess(sandbox, 'sleep 60', {
+      pollIntervalMs: 25,
+    });
+
+    await expect(proc.wait({ timeout: 60 })).rejects.toThrow(/did not exit within 60ms/);
+    await proc.kill();
+    await proc.wait({ timeout: 5000 });
+  });
+});
+
+describe('codewire template API backed by presets', () => {
+  it('creates, lists (with limit), and deletes templates via client.presets', async () => {
+    const samplePreset: PresetData = {
+      id: 'preset-1',
+      org_id: 'org-1',
+      name: 'Node 22 Dev',
+      slug: 'node-22-dev',
+      description: 'Node 22 workspace',
+      official: false,
+      build_status: 'ready',
+      created_at: '2026-01-01T00:00:00.000Z',
+      default_ttl_seconds: 1800,
+      project_spec: {
+        schema_version: 1,
+        working_directory: '/workspace',
+        image: 'node:22',
+      },
+    };
+
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const presetsProto = Object.getPrototypeOf(probe.presets) as typeof probe.presets;
+    probe.close();
+
+    const createSpy = vi.spyOn(presetsProto, 'create').mockResolvedValue(samplePreset);
+    const listSpy = vi.spyOn(presetsProto, 'list').mockResolvedValue([
+      samplePreset,
+      { ...samplePreset, id: 'preset-2', name: 'Python 3.12' },
+    ]);
+    const deleteSpy = vi.spyOn(presetsProto, 'delete').mockImplementation(async (id: string) => {
+      if (id === 'missing') {
+        throw new NotFoundError('preset not found');
+      }
+    });
+
+    const provider = codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+
+    try {
+      const created = await provider.template!.create({
+        name: 'Node 22 Dev',
+        description: 'Node 22 workspace',
+        image: 'node:22',
+        slug: 'node-22-dev',
+        defaultTtlSeconds: 1800,
+      } as Parameters<NonNullable<typeof provider.template>['create']>[0]);
+
+      expect(createSpy).toHaveBeenCalledWith({
+        name: 'Node 22 Dev',
+        slug: 'node-22-dev',
+        description: 'Node 22 workspace',
+        default_ttl_seconds: 1800,
+        project_spec: {
+          schema_version: 1,
+          working_directory: '/workspace',
+          image: 'node:22',
+        },
+      });
+      expect(created).toMatchObject({
+        id: 'preset-1',
+        name: 'Node 22 Dev',
+        provider: 'codewire',
+        image: 'node:22',
+        slug: 'node-22-dev',
+        official: false,
+        buildStatus: 'ready',
+      });
+
+      const limited = await provider.template!.list({ limit: 1 });
+      expect(limited).toHaveLength(1);
+      expect(limited[0]?.id).toBe('preset-1');
+
+      const empty = await provider.template!.list({ limit: 0 });
+      expect(empty).toEqual([]);
+
+      await provider.template!.delete('preset-1');
+      expect(deleteSpy).toHaveBeenCalledWith('preset-1');
+
+      // 404 delete is idempotent
+      await expect(provider.template!.delete('missing')).resolves.toBeUndefined();
+
+      await expect(provider.template!.create({ name: '   ' })).rejects.toThrow(/name is required/);
+    } finally {
+      createSpy.mockRestore();
+      listSpy.mockRestore();
+      deleteSpy.mockRestore();
+    }
+  });
+});
+
+describe('codewire @codewire/sdk@0.2.0 typed method wiring', () => {
+  it('uses typed SDK methods for gvisor/snapshot create, pause/resume, and workspace exists', async () => {
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
+    probe.close();
+
+    const fakeEnv = {
+      id: 'env-gvisor-1',
+      isolation_tier: 'gvisor',
+      state: 'running',
+      created_at: '2026-01-01T00:00:00.000Z',
+      cpu_millicores: 2000,
+      memory_mb: 4096,
+      disk_gb: 120,
+      files: Object.assign(Object.create(Files.prototype) as Files, {
+        exists: vi.fn(async (p: string) => p === '/workspace/present.txt'),
+      }),
+    };
+    const fakeSandbox = {
+      id: 'env-gvisor-1',
+      state: 'running',
+      environment: fakeEnv,
+      waitReady: vi.fn(async () => {}),
+    } as unknown as Sandbox;
+
+    const createSpy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox);
+    const suspendSpy = vi.spyOn(environmentsProto, 'suspend').mockResolvedValue(undefined);
+    const resumeSpy = vi.spyOn(environmentsProto, 'resume').mockResolvedValue(undefined);
+
+    const provider = codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+
+    try {
+      const instance = await provider.instances.create({
+        isolationTier: 'gvisor',
+        snapshotId: 'snap-1',
+      });
+
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isolationTier: 'gvisor',
+          snapshot: 'snap-1',
+          wait: false,
+        })
+      );
+      expect(instance.processRuntime).toEqual({ streaming: 'native', processes: 'native' });
+
+      await instance.pause!();
+      expect(suspendSpy).toHaveBeenCalledWith('env-gvisor-1');
+
+      await instance.resume!();
+      expect(resumeSpy).toHaveBeenCalledWith('env-gvisor-1');
+
+      expect(await instance.filesystem.exists('/workspace/present.txt')).toBe(true);
+      expect(await instance.filesystem.exists('missing.txt')).toBe(false);
+      expect(fakeEnv.files.exists).toHaveBeenCalledWith('/workspace/present.txt');
+      expect(fakeEnv.files.exists).toHaveBeenCalledWith('/workspace/missing.txt');
+    } finally {
+      createSpy.mockRestore();
+      suspendSpy.mockRestore();
+      resumeSpy.mockRestore();
+    }
+  });
+});

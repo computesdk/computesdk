@@ -77,11 +77,10 @@ describe('Luxor standard sizes (mock-only)', () => {
     expect(resolution).toMatchObject({
       status: 'supported',
       nativeOptions: { cpuCores: cpu, memoryMb: mem, ...(diskGb ? { diskSizeGb: diskGb } : {}) },
-      resolved: { vcpus: cpu, memoryMiB: mem, ...(diskGb ? { diskMiB: diskGb * 1024 } : {}) },
+      resolved: { vcpus: cpu, memoryMiB: mem, diskMiB: (diskGb ?? 5) * 1024 },
     });
     if (!diskGb && resolution.status === 'supported') {
       expect(resolution.nativeOptions).not.toHaveProperty('diskSizeGb');
-      expect(resolution.resolved).not.toHaveProperty('diskMiB');
     }
 
     const sandbox = await provider.instances.create({ sizeClass });

@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Upstash
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/upstash/" %}
 
 Upstash provider for ComputeSDK
+
+## Start with the router
+
+The fastest way to try Upstash is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create upstash
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Upstash. You do not need a local Upstash SDK. If you already have the CLI, run `compute new upstash` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Upstash key.
+
+To call Upstash directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 
@@ -74,12 +85,12 @@ await sandbox.destroy();
 | `sizeClass` | Box `size` | Listed shape (vCPU / RAM / disk) |
 | --- | --- | --- |
 | `md` | `small` | 2 / 4 GB / 10 GB |
-| `lg` | `medium` | 4 / 8 GB / 30 GB |
+| `lg` | `medium` | 4 / 8 GB / 20 GB |
 | `xl` | `large` | 8 / 16 GB / 30 GB |
 
 ```typescript
 const sandbox = await compute.instances.create({ sizeClass: 'lg' }); // Box size 'medium'
-console.log(sandbox.sizing?.resolved); // { vcpus: 4, memoryMiB: 8192, diskMiB: 30720 }
+console.log(sandbox.sizing?.resolved); // { vcpus: 4, memoryMiB: 8192, diskMiB: 20480 }
 ```
 
 `xs` and `sm` are `unsupported` (the smallest Box is 2 vCPU / 4 GB), and so are `2xl` and `3xl` (the largest Box is 8 vCPU / 16 GB). Disk is fixed by the tier and cannot be chosen. Do not combine `sizeClass` with the native `size` option; that is a `conflict`. Without `sizeClass`, Upstash boots its default `small` Box. See [Sandbox sizes](../reference/sizes.md).

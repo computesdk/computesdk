@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Superserve
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/superserve/" %}
 
 Superserve provides sandbox infrastructure to run code in isolated cloud environments powered by Firecracker MicroVMs.
+
+## Start with the router
+
+The fastest way to try Superserve is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create superserve
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Superserve. You do not need a local Superserve SDK. If you already have the CLI, run `compute new superserve` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Superserve key.
+
+To call Superserve directly from your own code with your own credentials, use the adapter package below.
 
 ## Standard sizes
 

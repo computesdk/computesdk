@@ -17,6 +17,7 @@ import type {
   SnapshotCapabilities,
   Volume,
 } from '../../index';
+import type { SandboxPlan } from '../../router/types';
 
 /**
  * Provider Instance - what provider implementations return
@@ -156,6 +157,12 @@ export interface ProviderInstanceManager<TInstance = any> {
   readonly pause?: PauseCapabilities;
   /** How long instances may live; absent on providers that haven't declared it. */
   readonly lifetime?: LifetimeCapabilities;
+  /**
+   * Dry-run a create with the same options: where it would place and what it
+   * would cost, creating nothing. Present only on providers that support it
+   * (the ComputeSDK platform router).
+   */
+  readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
 }
 
 /** @deprecated Use {@link ProviderInstanceManager} instead. */

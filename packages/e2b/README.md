@@ -64,10 +64,16 @@ export E2B_API_KEY=e2b_your_api_key_here
 
 ### Configuration Options
 
+For a compatible backend, pass its API key, `domain`, and (if needed) `apiUrl` to `e2b(...)`. The explicit URL takes precedence over `https://api.<domain>` and environment defaults. One configured provider targets one deployment; use another provider rather than changing endpoints during create. The adapter requires `e2b` 2.40.0 or newer in the 2.x series: this SDK uses API keys and does not read `E2B_ACCESS_TOKEN`.
+
 ```typescript
 interface E2BConfig {
   /** E2B API key - if not provided, will use E2B_API_KEY env var */
   apiKey?: string;
+  /** Deployment domain for sandbox connections and the default API URL (https://api.<domain>). */
+  domain?: string;
+  /** Override the control-plane URL for all operations on this provider. */
+  apiUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
 }
@@ -132,6 +138,10 @@ await sandbox.filesystem.remove('/tmp/hello.py');
 ### Sandbox Management
 
 ```typescript
+// List every sandbox in the team (all pages)
+const sandboxes = await sdk.instances.list();
+for (const { instanceId } of sandboxes) console.log(instanceId);
+
 // Get sandbox info
 const info = await sandbox.getInfo();
 console.log(info.id, info.status, info.createdAt);
@@ -153,8 +163,6 @@ try {
 } catch (error) {
   if (error.message.includes('Missing E2B API key')) {
     console.error('Set E2B_API_KEY environment variable');
-  } else if (error.message.includes('Invalid E2B API key format')) {
-    console.error('E2B API keys should start with "e2b_"');
   } else if (error.message.includes('authentication failed')) {
     console.error('Check your E2B API key');
   } else if (error.message.includes('quota exceeded')) {
@@ -338,7 +346,7 @@ await sandbox.destroy();
 
 ## Limitations
 
-- **Sandbox Listing**: E2B doesn't support listing all sandboxes (each is managed individually)
+- **Sandbox Listing**: `list()` returns the team's sandboxes across all pages; E2B still manages each sandbox individually
 - **Memory Limits**: Subject to E2B sandbox memory constraints
 - **Network Access**: Limited outbound network access
 - **File Persistence**: Files are not persisted between sandbox sessions
@@ -353,3 +361,7 @@ await sandbox.destroy();
 ## License
 
 MIT
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

@@ -1,5 +1,127 @@
 # @computesdk/cli
 
+## 2.7.10
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/platform@0.2.21
+
+## 2.7.9
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/platform@0.2.20
+
+## 2.7.8
+
+### Patch Changes
+
+- be68291: Remove `--resources` from `compute actions settings set` and `compute instances settings set`, and the `resources` rows from `settings`. The platform dropped per-provider BYOK sizes: the org's own keys boot the routed size, as managed accounts do.
+  - computesdk@4.1.31
+  - @computesdk/platform@0.2.19
+
+## 2.7.7
+
+### Patch Changes
+
+- d59b289: `compute {sandboxes,actions} settings set` gains `--weights`, `--fallback-strategy none|auto|cheapest`, `--[no-]byok-only` and `--byok-provider <provider>=first|fallback|only`, and `--routing custom`. `settings` prints the provider order, the custom split and each provider's BYOK mode from newer servers.
+
+## 2.7.6
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/platform@0.2.18
+
+## 2.7.5
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/platform@0.2.17
+
+## 2.7.4
+
+### Patch Changes
+
+- 315fe3d: Add sandbox create dry runs. `compute new --dry-run` and `compute instances create --dry-run` send the create with `dryRun: true` and print the plan (placement, rate, estimated cost, hold against balance, the router walk with each entry's verdict, how `auto`/`cheapest` spread creates across managed accounts and at what rate, cooling providers, warm-pool eligibility and replay) without creating anything; `--json` prints the plan and the command exits 1 when it cannot place. The SDK adds `compute.instances.plan(options)` (also `compute.sandbox.plan` and the platform provider's `instances.plan`), taking the same options as create and resolving with a typed `SandboxPlan`; the plan types are exported from `computesdk` and `@computesdk/platform`. Against a server that does not yet support `dryRun`, a plan that comes back as a created sandbox destroys that sandbox and fails with `dry_run_unsupported`.
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/platform@0.2.16
+
+## 2.7.3
+
+### Patch Changes
+
+- 76ebcb7: Managed routing strategy `computesdk` is now `auto` (`--routing auto`, `--strategy auto`); `computesdk` is still accepted, and both display as Auto.
+
+## 2.7.2
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/platform@0.2.15
+
+## 2.7.1
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/platform@0.2.14
+
+## 2.7.0
+
+### Minor Changes
+
+- d34915b: `compute sandboxes create`, `run` and `route` take `--strategy <computesdk|cheapest|custom>` to order managed accounts for one create, and `--ignore <providers>` to never place on those providers.
+
+## 2.6.24
+
+### Patch Changes
+
+- 5c1f183: `--region` on sandbox create, run, new and route takes standard areas (`us-west,us-east`, any case) or, with one `--provider`, that provider's own region id (`--provider vercel --region sfo1`). `--region-class` stays as a hidden alias. Areas are strict unless you add `--region-prefer`, which falls back to any region; `--region-only` is now hidden, since strict is the default.
+
+## 2.6.23
+
+### Patch Changes
+
+- 27e07f6: `compute sandboxes create`, `run`, `new` and `route` take `--region-class <areas>` (standard areas in preference order, e.g. `us-west,us-east`) and `--region-only` (strict: fail if no listed area fits), matching the API's and MCP's `regionClass` and `regionMode`.
+
+## 2.6.22
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/platform@0.2.13
+
+## 2.6.21
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/platform@0.2.12
+
+## 2.6.20
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/platform@0.2.11
+
 ## 2.6.19
 
 ### Patch Changes

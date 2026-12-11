@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Isorun
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/isorun/" %}
 
 Isorun provider for ComputeSDK — isolated Linux VM sandboxes for running untrusted and AI-generated code, billed by the second.
+
+## Start with the router
+
+The fastest way to try Isorun is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create isorun
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Isorun. You do not need a local Isorun SDK. If you already have the CLI, run `compute new isorun` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Isorun key.
+
+To call Isorun directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 

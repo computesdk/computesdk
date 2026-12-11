@@ -26,6 +26,20 @@ layout:
 
 Namespace provider for ComputeSDK - Deploy and manage containerized sandboxes on Namespace's cloud infrastructure.
 
+## Start with the router
+
+The fastest way to try Namespace is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create namespace
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Namespace. You do not need a local Namespace SDK. If you already have the CLI, run `compute new namespace` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Namespace key.
+
+To call Namespace directly from your own code with your own credentials, use the adapter package below.
+
 ## Standard sizes
 
 Set `sizeClass` when creating a Linux AMD64 sandbox. The adapter sends CPU and RAM through `instanceOptions.shape.virtual_cpu` and `instanceOptions.shape.memory_megabytes`. Namespace provisions ephemeral disk from the shape, and the SDK reports it in `sizing.resolved.diskMiB`.

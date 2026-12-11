@@ -13,6 +13,10 @@ The ComputeSDK Platform has a remote [Model Context Protocol](https://modelconte
 
 Nothing runs on your computer: every tool call goes to this server, and commands run inside cloud sandboxes.
 
+The standalone Sandbox Router skill is available with
+`npx skills add computesdk/computesdk --skill sandbox-router`.
+See the connection instructions below to enable the MCP tools.
+
 ## Connect
 
 ### Claude
@@ -63,7 +67,7 @@ Settings changes, provider keys and repo controls also need you to be an org own
 **Sandboxes**
 
 - See what you can run on and what each size costs (`sandboxes_get_options`), and price one create (`get_quote`).
-- Create a sandbox (`create_sandbox`), on the router's choice or a provider you name, on your own keys or ComputeSDK's managed accounts. For one create or quote, `strategy` picks the router's order (`computesdk`, `cheapest` or your saved `custom` order), `only` limits it to some providers and `ignore` skips some.
+- Create a sandbox (`create_sandbox`), on the router's choice or a provider you name, on your own keys or ComputeSDK's managed accounts. For one create or quote, `strategy` picks the router's order (`auto`, `cheapest` or your saved `custom` order), `only` limits it to some providers and `ignore` skips some.
 - Run commands (`run_command`), start long-running processes (`start_process`, `process_status`, `wait_process`, `kill_process`, `write_process_stdin`), and work with files (`write_file`, `read_file`, `make_directory`, `remove_path`).
 - Get a public preview URL for a port a server listens on (`sandbox_url`).
 - List, inspect and destroy sandboxes (`list_sandboxes`, `get_sandbox`, `destroy_sandbox`), and see spend (`sandboxes_get_costs`).
@@ -87,7 +91,7 @@ Billing, top-ups and org membership are managed on the platform, not through ass
 
 ## Tools
 
-Assistants connected with OAuth see 75 tools. Each one is a **read** (looks things up and changes nothing), a **write** (changes something you can undo), or a **sensitive write**. A sensitive write spends money or compute, can't be undone, runs code, makes something public, or changes org-wide settings. Every tool also publishes `readOnlyHint` and `destructiveHint` annotations, and its full input schema, in `tools/list`.
+Assistants connected with OAuth see 76 tools. Each one is a **read** (looks things up and changes nothing), a **write** (changes something you can undo), or a **sensitive write**. A sensitive write spends money or compute, can't be undone, runs code, makes something public, or changes org-wide settings. Every tool also publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` annotations, and its full input schema, in `tools/list`. `openWorldHint` is false for tools that only read or change your ComputeSDK records, such as benchmark results, run logs and settings, and true for tools that reach a sandbox, a compute provider or GitHub.
 
 | Tool | Type | Permission | What it does |
 |---|---|---|---|
@@ -109,8 +113,8 @@ Assistants connected with OAuth see 75 tools. Each one is a **read** (looks thin
 | `write_process_stdin` | Sensitive write | `sandboxes:write` | Write data to a process's stdin, optionally closing it. Sends arbitrary input to a running program. |
 | `wait_process` | Read | `sandboxes:read` | Wait for a process to finish and return its exit state. |
 | `kill_process` | Sensitive write | `sandboxes:write` | Kill a daemon process inside the sandbox. Stops a running program. |
-| `sandboxes_get_settings` | Read | `sandboxes:read` | The org's sandbox placement settings, as GET /api/v1/sandboxes/settings answers them: `providerOrder` (empty inherits `actionsProviderOrder`), `providerResources` (each provider's size, with the preset it is in `providerResourcePresets`) and `warmPool` (pre-warmed boxes per provider[:region] entry). |
-| `sandboxes_update_settings` | Sensitive write | `sandboxes:write` | Change the org's sandbox placement settings; send at least one field. Changes where and how big every future sandbox in the org is (cost). |
+| `sandboxes_get_settings` | Read | `sandboxes:read` | The org's sandbox placement settings, as GET /api/v1/sandboxes/settings answers them: `providerOrder` (empty inherits `actionsProviderOrder`) and `warmPool` (pre-warmed boxes per provider[:region] entry on the org's own key). |
+| `sandboxes_update_settings` | Sensitive write | `sandboxes:write` | Change the org's sandbox placement settings; send at least one field. Changes where every future sandbox in the org is placed and which warm pools are kept (cost). |
 | `sandboxes_get_options` | Read | `sandboxes:read` | What the org can create sandboxes on, in the order its router tries them, as GET /api/v1/sandboxes/options answers it: `byokMode` (how the org's own keys are ordered against managed accounts: off, first, fallback or only) and `options`, each either a managed account (`account: 'managed'`: ComputeSDK runs it and bills the org's prepaid credit; `sizes` with the `rate` per size, null when that size isn't sold) or a BYOK provider (`account: 'byok'`: the org's own key, billed by the provider; `ready` says whether the key can place now). |
 | `sandboxes_get_costs` | Read | `sandboxes:read` | The org's sandbox spend, as GET /api/v1/sandboxes/costs answers it: `running` and `settled` counts and USD, `totalUsd`, and `byProvider` (each with its own `running` and `settled`). |
 | `providers_list` | Read | `providers:read` | Every provider the org may bring its own key for, as GET /api/v1/providers answers it: per provider its `regions`, the stored `key` (verification `status` connected/unconfigured/error, masked `keyHint`, `lastCheckedAt`, `statusDetail` — never the key), and its rates: `rate` (what sandbox costs are reported at), `customRate` (the org's own, or null) and `platformRate`. |
@@ -137,7 +141,7 @@ Assistants connected with OAuth see 75 tools. Each one is a **read** (looks thin
 | `actions_update_repo` | Sensitive write | `actions:write` | Change one repo's settings: `enabled` turns it on for runs (discovering its workflows, so runs start from the next push) or off (no new runs start from it); `forkPullRequests` lets pull requests from forks run, isolated and without the repo's secrets (public repos only). Enables/disables a repo for CI or changes polling. |
 | `actions_sync_repos` | Write | `actions:write` | Re-read the org's GitHub App installations from GitHub, so repos granted to the App after install show up (disabled until enabled), and answer each account's outcome and the org's repos. |
 | `actions_list_providers` | Read | `actions:read` | Every provider Actions can place on, as GET /api/v1/actions/providers answers it: the effective `providerOrder`, and per provider its `regions`, `credential` (ambient, configured or not-configured), `actCapable`, `usable`, `position` in the order, and the stored key's verification `status` (connected, unconfigured, error), `statusDetail`, `lastCheckedAt` and masked `keyHint` — never the key. |
-| `actions_get_settings` | Read | `actions:read` | The org's Actions placement settings, as GET /api/v1/actions/settings answers them: `providerOrder` (empty: `defaultProviderOrder` applies), `providerResources` (each provider's size, the preset it is in `providerResourcePresets`, the choices in `sizePresets`), `warmPool` and `snapshotPool` (per provider[:region] entry), and `snapshotSummary` (which workflows cap snapshots and which hold live ones). |
+| `actions_get_settings` | Read | `actions:read` | The org's Actions placement settings, as GET /api/v1/actions/settings answers them: `providerOrder` (empty: `defaultProviderOrder` applies), `warmPool` and `snapshotPool` (per provider[:region] entry), and `snapshotSummary` (which workflows cap snapshots and which hold live ones). |
 | `actions_update_settings` | Sensitive write | `actions:write` | Change the org's Actions placement settings; send at least one field. Changes org-wide CI placement and spend caps. |
 | `actions_list_installations` | Read | `actions:read` | The org's GitHub App installations, as GET /api/v1/actions/installations answers them: each connected account (`account`, `accountType`), its `repoSelection` (all or selected), `repos` (granted and enabled counts), `suspended`/`suspendedAt`, `installedAt` and `configureUrl` (where its repository selection changes on GitHub). |
 | `actions_get_install_link` | Read | `actions:read` | Where an owner/admin installs the GitHub App into another account, as GET /api/v1/actions/installations/install-url answers it: `url` is Settings → Actions, whose Install button a signed-in owner/admin presses (the signed install link is only ever minted for a signed-in user). |
@@ -157,6 +161,7 @@ Assistants connected with OAuth see 75 tools. Each one is a **read** (looks thin
 | `benchmarks_list_org_runs` | Read | `benchmarks:read` | The org's run feed: the latest runs across every benchmark it can see, newest first, each with its benchmark, participants, submitter, status and progress. |
 | `benchmarks_list_run_days` | Read | `benchmarks:read` | How many feed runs each local day holds, newest first: the run feed's timeline. |
 | `benchmarks_list_runs_for_day` | Read | `benchmarks:read` | One page (150 runs) of a local day's feed runs, newest first. |
+| `benchmarks_list_exclusions` | Read | `benchmarks:read` | The org's participant exclusions: time windows where one participant's results don't count, for every benchmark the org owns or only the listed ones. |
 | `benchmarks_get_reliability_cards` | Read | `benchmarks:read` | A live card per reliability benchmark the org can see: trailing-24 h uptime, current status per participant, the check strip and the last check time, plus `mutedCount`. |
 | `benchmarks_get_activity` | Read | `benchmarks:read` | Runs per UTC day over the last `days` days, zero-filled: the org dashboard's activity chart. |
 | `benchmarks_get_matrix` | Read | `benchmarks:read` | A matrix index benchmark's newest dataset (the dashboard's results grid): the spec and the merged dataset of the newest non-archived run that uploaded one. |

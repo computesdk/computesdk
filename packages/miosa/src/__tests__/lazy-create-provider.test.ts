@@ -992,79 +992,122 @@ describe("lazy create", () => {
   });
 
   describe("volumes", () => {
-    const COMPUTER_ID = "c0c0c0c0-0000-0000-0000-000000000001";
-    const withComputer = (): RunnerReply => ({
-      ...createdPlain(),
-      body: { ...sandboxRecord(), computer_id: COMPUTER_ID },
-    });
+    const VOL_ID = "11111111-2222-3333-4444-555555555555";
+    const ATT_ID = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    const SANDBOX_ID = sandboxRecord().id;
 
-    it("should keep attach and detach on the account API for a sandbox created on the runner", async () => {
-      useRunners((call) => (isCreate(call) ? withComputer() : execOk()));
+    function attachmentReply(overrides: Record<string, unknown> = {}) {
+      return {
+        data: {
+          id: ATT_ID,
+          volume_id: VOL_ID,
+          computer_id: SANDBOX_ID,
+          mount_path: "/data",
+          read_only: false,
+          status: "attached",
+          ...overrides,
+        },
+      };
+    }
+
+    it("should keep attach, list, and detach on the account API via /sandboxes/:id/volumes", async () => {
+      useRunners((call) => (isCreate(call) ? createdPlain() : execOk()));
+      fetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+        const method = init?.method ?? "GET";
+        if (method === "POST" && url.endsWith(`/sandboxes/${SANDBOX_ID}/volumes`)) {
+          return jsonResponse(attachmentReply(), 201);
+        }
+        if (method === "GET" && url.endsWith(`/sandboxes/${SANDBOX_ID}/volumes`)) {
+          return jsonResponse({ data: [attachmentReply().data] });
+        }
+        if (method === "DELETE" && url.endsWith(`/sandboxes/${SANDBOX_ID}/volumes/${ATT_ID}`)) {
+          return jsonResponse({ data: { ...attachmentReply().data, status: "detached" } });
+        }
+        return jsonResponse({}, 404);
+      });
       const provider = miosa({ apiKey: API_KEY });
       const sandbox = await provider.sandbox.create();
 
-      await sandbox.attachVolume?.("vol-1", "/data");
-      await sandbox.detachVolume?.("vol-1");
+      await sandbox.attachVolume?.(VOL_ID, "/data");
+      const listed = await sandbox.listVolumes();
+      await sandbox.detachVolume?.(VOL_ID, "/data");
 
+      expect(listed).toHaveLength(1);
+      expect(listed[0]?.id).toBe(ATT_ID);
       expect(accountApiCalls()).toEqual([
-        `POST /computers/${COMPUTER_ID}/volumes`,
-        `DELETE /computers/${COMPUTER_ID}/volumes/vol-1`,
+        `POST /sandboxes/${SANDBOX_ID}/volumes`,
+        `GET /sandboxes/${SANDBOX_ID}/volumes`,
+        `DELETE /sandboxes/${SANDBOX_ID}/volumes/${ATT_ID}`,
       ]);
       expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as { body: string }).body))).toEqual({
-        volume_id: "vol-1",
+        volume_id: VOL_ID,
         mount_path: "/data",
       });
       expect(runnerPaths()).toEqual(["POST /api/v1/sandboxes"]);
     });
 
-    it("should keep the computers-only error for a sandbox without a computer", async () => {
+    it("should create a lazy sandbox before attaching or listing volumes on the account API", async () => {
       useRunners((call) => (isCreate(call) ? createdPlain() : execOk()));
-      const provider = miosa({ apiKey: API_KEY });
-      const sandbox = await provider.sandbox.create();
-
-      await expect(sandbox.attachVolume?.("vol-1", "/data")).rejects.toThrow(
-        /attach to computers, not sandboxes/,
-      );
-
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(runnerPaths()).toEqual(["POST /api/v1/sandboxes"]);
-    });
-
-    it("should create a lazy sandbox before attaching to it, and attach on the account API", async () => {
-      useRunners((call) => (isCreate(call) ? withComputer() : execOk()));
+      fetchMock.mockResolvedValueOnce(jsonResponse(attachmentReply(), 201));
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      await sandbox.attachVolume?.("vol-1", "/data");
+      await sandbox.attachVolume?.(VOL_ID, "/data");
 
       expect(creates()).toHaveLength(1);
       expect(creates()[0]?.body).not.toHaveProperty("run");
-      expect(accountApiCalls()).toEqual([`POST /computers/${COMPUTER_ID}/volumes`]);
+      expect(accountApiCalls()).toEqual([`POST /sandboxes/${SANDBOX_ID}/volumes`]);
       expect(runnerPaths()).toEqual(["POST /api/v1/sandboxes"]);
+    });
+
+    it("should route create-time volumes eagerly through the account API instead of lazy runner create", async () => {
+      useRunners(() => execOk());
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201))
+        .mockResolvedValueOnce(jsonResponse(attachmentReply(), 201));
+      const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
+
+      const sandbox = await provider.sandbox.create({
+        volumes: [{ volume: { id: VOL_ID }, mountPath: "/data", readOnly: true }],
+      });
+
+      expect(sandbox.sandboxId).toBe(SANDBOX_ID);
+      expect(runnerCalls).toEqual([]);
+      expect(accountApiCalls()).toEqual([
+        "POST /sandboxes",
+        `POST /sandboxes/${SANDBOX_ID}/volumes`,
+      ]);
     });
 
     it("should serve the volume resource from the account API with the regional endpoint on", async () => {
       useRunners(() => execOk());
+      const volRecord = {
+        id: VOL_ID,
+        name: "data",
+        size_bytes: 1_073_741_824,
+        backend: "local",
+        status: "available",
+      };
       fetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
         const method = init?.method ?? "GET";
-        if (method === "POST") return jsonResponse({ volume: { id: "v1", name: "data" } }, 201);
-        if (method === "DELETE") return jsonResponse({}, 200);
-        if (url.endsWith("/volumes")) return jsonResponse({ volumes: [{ id: "v1", name: "data" }] });
-        return jsonResponse({ volume: { id: "v1", name: "data" } });
+        if (method === "POST") return jsonResponse({ data: volRecord }, 201);
+        if (method === "DELETE") return jsonResponse({ data: { ...volRecord, status: "deleting" } }, 200);
+        if (url.endsWith("/volumes")) return jsonResponse({ data: [volRecord] });
+        return jsonResponse({ data: volRecord });
       });
       const provider = miosa({ apiKey: API_KEY });
 
-      const created = await provider.volume?.create({ name: "data" });
-      await provider.volume?.get("v1");
-      await provider.volume?.list();
-      await provider.volume?.delete("v1");
+      const created = await provider.volume.create({ name: "data" });
+      await provider.volume.get(VOL_ID);
+      await provider.volume.list();
+      await provider.volume.delete(VOL_ID);
 
-      expect(created?.id).toBe("v1");
+      expect(created.id).toBe(VOL_ID);
       expect(accountApiCalls()).toEqual([
         "POST /volumes",
-        "GET /volumes/v1",
+        `GET /volumes/${VOL_ID}`,
         "GET /volumes",
-        "DELETE /volumes/v1",
+        `DELETE /volumes/${VOL_ID}`,
       ]);
       expect(runnerCalls).toEqual([]);
     });

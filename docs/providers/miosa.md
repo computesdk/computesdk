@@ -28,6 +28,20 @@ layout:
 
 The default sandbox uses 2 vCPU, 4 GiB of memory, and 10 GiB of copy-on-write disk.
 
+## Start with the router
+
+The fastest way to try MIOSA is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create miosa
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to MIOSA. You do not need a local MIOSA SDK. If you already have the CLI, run `compute new miosa` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own MIOSA key.
+
+To call MIOSA directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 Pause/resume and snapshots require a Firecracker source (`createOptions: { runtime: 'firecracker' }`). Both preserve memory and processes; snapshots keep the whole rootfs and leave the source running.

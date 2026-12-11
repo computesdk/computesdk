@@ -277,6 +277,8 @@ it('uses real official process handles for UTF-8 stdin, status, wait and acknowl
   const url = await instance.getUrl({ port: 3000 });
   expect(url).toContain('briq_token=fixture');
   expect(state.previews).toHaveBeenCalledTimes(1);
+  await expect(instance.getUrl({ port: 3000, newToken: true })).rejects.toThrow("can't replace");
+  expect(state.previews).toHaveBeenCalledTimes(1);
   const detached = await instance.runCommand('sleep 5; echo "a b"', {
     background: true,
     cwd: root,

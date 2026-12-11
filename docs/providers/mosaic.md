@@ -25,6 +25,20 @@ layout:
 
 Mosaic provides Firecracker-based sandbox environments with command execution, a workspace filesystem, preview URLs, snapshots, and environments built from container images.
 
+## Start with the router
+
+The fastest way to try Mosaic is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create mosaic
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Mosaic. You do not need a local Mosaic SDK. If you already have the CLI, run `compute new mosaic` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Mosaic key.
+
+To call Mosaic directly from your own code with your own credentials, use the adapter package below.
+
 ## Standard sizes
 
 `sizeClass` boots an exact CPU/RAM shape, sent as `vcpu`/`memory_mb` on create:

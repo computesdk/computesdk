@@ -1,5 +1,87 @@
 # computesdk
 
+## 4.1.33
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+  - daemond@0.1.12
+
+## 4.1.32
+
+### Patch Changes
+
+- 47a8b0a: `compute.snapshot.delete` only deletes a snapshot through the provider that created it when that provider is known, so a missing snapshot is no longer deleted by name on another provider.
+  - daemond@0.1.12
+
+## 4.1.31
+
+### Patch Changes
+
+- Updated dependencies [11dc99b]
+  - daemond@0.1.12
+
+## 4.1.30
+
+### Patch Changes
+
+- a0cef93: `compute.instances.create({ ports: [3000] })` through the ComputeSDK platform now exposes those ports at create. Modal, Vercel and Buddy only open ports when a sandbox is created, so `getUrl({ port })` for an undeclared port fails there; other providers ignore the option.
+  - daemond@0.1.11
+
+## 4.1.29
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1de7f3a]
+- Updated dependencies [d7ebe84]
+  - daemond@0.1.11
+
+## 4.1.28
+
+### Patch Changes
+
+- 315fe3d: Add sandbox create dry runs. `compute new --dry-run` and `compute instances create --dry-run` send the create with `dryRun: true` and print the plan (placement, rate, estimated cost, hold against balance, the router walk with each entry's verdict, how `auto`/`cheapest` spread creates across managed accounts and at what rate, cooling providers, warm-pool eligibility and replay) without creating anything; `--json` prints the plan and the command exits 1 when it cannot place. The SDK adds `compute.instances.plan(options)` (also `compute.sandbox.plan` and the platform provider's `instances.plan`), taking the same options as create and resolving with a typed `SandboxPlan`; the plan types are exported from `computesdk` and `@computesdk/platform`. Against a server that does not yet support `dryRun`, a plan that comes back as a created sandbox destroys that sandbox and fails with `dry_run_unsupported`.
+- c2bf480: Sandbox creates and plans through the platform router take per-request routing overrides: `strategy` (`auto` | `cheapest` | `custom`), `byok` (`off` | `first` | `fallback` | `only`), `only` and `ignore` (provider names). They also work in `platform({ defaults })`, and a call's values merge field by field over the defaults. Router options can't be combined with `providerOrder`: a call's `providerOrder` replaces the default router options, and the call's router options replace a default `providerOrder`. To pin one provider and choose whose account pays, use `only: ['e2b']` with `byok`. Previously, passing any of these options threw `The platform provider supports size, or cpus/memoryMb/diskMb`. The org's saved routing settings still apply to anything a request leaves out, and an org with `lockOverrides` refuses these options.
+  - daemond@0.1.10
+
+## 4.1.27
+
+### Patch Changes
+
+- eeeb0f4: Declare documented US sandbox placement and accept native region selection for MIOSA, Railway, Sail and Uno. Discover regional account placement from the configured key, domain or endpoint where supported. Use E2B's configured deployment domain for sandbox, snapshot, template and volume operations.
+  - daemond@0.1.10
+
+## 4.1.26
+
+### Patch Changes
+
+- bdbea1c: `getUrl({ port, newToken: true })` replaces a token port's token and returns the new URL, so URLs handed out before stop working. Orble supports it and throws for a port that isn't shared by token; other providers and the gateway throw instead of returning the old URL. Providers opt in with `replacesUrlTokens: true`.
+  - daemond@0.1.10
+
+## 4.1.25
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+  - daemond@0.1.10
+
+## 4.1.24
+
+### Patch Changes
+
+- 05ed179: Fail fast when a Blaxel create mounts a volume that a running sandbox holds: the adapter marks that error `volumeHeld: true` and `withVolumeSettle` rethrows such errors at once instead of retrying for the 180 s settle window. A holder that is being deleted is still waited for.
+  - daemond@0.1.10
+
+## 4.1.23
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - @computesdk/cmd@0.4.2
+  - daemond@0.1.10
+
 ## 4.1.22
 
 ### Patch Changes

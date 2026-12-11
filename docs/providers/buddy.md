@@ -28,6 +28,20 @@ Buddy provider for ComputeSDK.
 
 Each sandbox is an Ubuntu microVM in your Buddy project, served from a pre-warmed pool. The provider is built on [`@buddy-works/sandbox-sdk`](https://www.npmjs.com/package/@buddy-works/sandbox-sdk), Buddy's official TypeScript SDK.
 
+## Start with the router
+
+The fastest way to try Buddy is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create buddy
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Buddy. You do not need a local Buddy SDK. If you already have the CLI, run `compute new buddy` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Buddy key.
+
+To call Buddy directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` wrap stop/start: memory and running processes do not survive. Snapshots capture rootfs without memory and keep the source. Snapshot creation already waits for a restorable result; restore with `snapshotId`.

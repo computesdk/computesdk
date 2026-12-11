@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Daytona
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/daytona/" %}
 
 Daytona provider for ComputeSDK - Execute code in Daytona development workspaces.
+
+## Start with the router
+
+The fastest way to try Daytona is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create daytona
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Daytona. You do not need a local Daytona SDK. If you already have the CLI, run `compute new daytona` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Daytona key.
+
+To call Daytona directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 
@@ -79,13 +90,17 @@ const sandbox = await compute.instances.create({ sizeClass: 'md' })
 
 | `sizeClass` | `resources` (cpu / memory / disk) |
 | --- | --- |
-| `xs` | 1 vCPU / 1 GiB / Daytona default disk |
+| `xs` | 1 vCPU / 1 GiB / 5 GiB |
 | `sm` | 1 vCPU / 2 GiB / 10 GiB |
 | `md` | 2 vCPU / 4 GiB / 20 GiB |
 | `lg` | 4 vCPU / 8 GiB / 40 GiB |
+| `xl` | 8 vCPU / 16 GiB / 80 GiB |
+| `2xl` | 16 vCPU / 32 GiB / 160 GiB |
+| `3xl` | 32 vCPU / 64 GiB / 320 GiB |
 
-`xl`, `2xl` and `3xl` are unsupported: Daytona limits a sandbox to 4 vCPU /
-8 GiB RAM. Without an `image`, a sized create boots `node:22`; set `sizeImage`
+`3xl` needs an organization whose per-sandbox limits (Daytona dashboard → Limits) allow 64 GiB RAM; an org held at 32 GiB gets `memory_max_mib cap 32768` on create.
+
+Without an `image`, a sized create boots `node:22`; set `sizeImage`
 in the provider config to change it. `sizeClass` cannot be combined with
 `templateId`, `snapshotId` or `snapshot` (a snapshot fixes the resources), or
 with native `cpu`, `memory`, `resources`, `disk` or `gpu`.

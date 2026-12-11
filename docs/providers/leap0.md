@@ -26,6 +26,18 @@ layout:
 
 [Leap0](https://leap0.dev) provider for ComputeSDK - enterprise-grade cloud sandboxes for AI agents with full filesystem, git, process, and desktop support.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Leap0:
+
+```bash
+compute new leap0
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Leap0 key.
+
+To call Leap0 directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash

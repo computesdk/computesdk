@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Modal
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/modal/" %}
 
 Modal provider for ComputeSDK - Execute code with GPU support for machine learning workloads.
+
+## Start with the router
+
+The fastest way to try Modal is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create modal
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Modal. You do not need a local Modal SDK. If you already have the CLI, run `compute new modal` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Modal key.
+
+To call Modal directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 
@@ -71,24 +82,26 @@ await sandbox.destroy();
 
 ### Standard sizes
 
-`sizeClass` requests an exact CPU/RAM shape. Modal's `cpu` counts physical
-cores (1 core = 2 vCPUs), so each size sets half its vCPUs as cores, and sets
-the request and the limit to the same value so the Sandbox does not burst past
-the size:
+`sizeClass` sets the guest vCPU count and memory for Modal VMs. The CPU
+request is 0.125 physical cores, the Modal Sandbox default, and CPU can burst
+up to the limit. Modal uses the whole-core limit to size the VM's guest vCPUs.
 
 ```typescript
 const sandbox = await compute.instances.create({ sizeClass: 'md' });
 ```
 
-| `sizeClass` | `cpu` / `cpuLimit` (cores) | `memoryMiB` / `memoryLimitMiB` |
+| `sizeClass` | VM guest vCPUs / `cpuLimit` (cores) | `memoryMiB` / `memoryLimitMiB` |
 | --- | ---: | ---: |
-| `xs` | 0.5 | 1024 |
-| `sm` | 0.5 | 2048 |
-| `md` | 1 | 4096 |
-| `lg` | 2 | 8192 |
-| `xl` | 4 | 16384 |
-| `2xl` | 8 | 32768 |
-| `3xl` | 16 | 65536 |
+| `xs` | 1 | 1024 |
+| `sm` | 1 | 2048 |
+| `md` | 2 | 4096 |
+| `lg` | 4 | 8192 |
+| `xl` | 8 | 16384 |
+| `2xl` | 16 | 32768 |
+| `3xl` | 32 | 65536 |
+
+For gVisor, including GPU Sandboxes by default, the CPU request and limit
+both use half the tier's vCPU count in physical cores.
 
 Sandbox disk cannot be resized: the VM runtime's root filesystem is a fixed
 512 GiB, reported as `resolved.diskMiB: 524288`. Sizes apply to the default

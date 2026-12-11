@@ -8,8 +8,8 @@
  *   options lose the size, or the size drops them.
  * - Conflict accepted: `sizeClass` combined with native `resources` (or `cpu`)
  *   picks one silently instead of throwing InstanceSizeError('conflict').
- * - Unsupported accepted: 2xl/3xl exceed the listed 24 vCPU / 24 GB maximum but
- *   still create a sandbox (or fall back to a smaller one).
+ * - Wrong refusal: 2xl/3xl are refused although Railway's maximum is per plan
+ *   (Enterprise sets its own), so a workspace allowed them could not use them.
  * - Discovery side effects: `sizes.list()` needing credentials or calling the API.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,12 +40,7 @@ describe('Railway standard sizes (mock-only)', () => {
     const sizes = railway({}).sizes;
     const list = sizes.list();
     expect(list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass))
-      .toEqual(['xs', 'sm', 'md', 'lg', 'xl']);
-    for (const sizeClass of ['2xl', '3xl'] as const) {
-      const resolution = sizes.resolve(sizeClass);
-      expect(resolution.status).toBe('unsupported');
-      expect(resolution).toMatchObject({ reason: expect.stringContaining('24 vCPU / 24 GB') });
-    }
+      .toEqual(['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl']);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
@@ -53,6 +48,7 @@ describe('Railway standard sizes (mock-only)', () => {
   it.each([
     ['xs', 1, 1024, 1.073741824], ['sm', 1, 2048, 2.147483648], ['md', 2, 4096, 4.294967296],
     ['lg', 4, 8192, 8.589934592], ['xl', 8, 16384, 17.179869184],
+    ['2xl', 16, 32768, 34.359738368], ['3xl', 32, 65536, 68.719476736],
   ] as const)('maps %s to resources { cpu: %i } at %i MiB as decimal GB', async (sizeClass, cpu, memoryMiB, memoryGB) => {
     expect(railway(client).sizes.resolve(sizeClass)).toMatchObject({
       status: 'supported', resolved: { vcpus: cpu, memoryMiB }, nativeOptions: { resources: { cpu, memoryGB } },
@@ -85,16 +81,6 @@ describe('Railway standard sizes (mock-only)', () => {
     expect(() => railway(client).sizes.resolve('md', native)).toThrow(/conflict|cannot combine/);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
-  });
-
-  it.each(['2xl', '3xl'] as const)('refuses %s without creating a sandbox', async (sizeClass) => {
-    await expect(railway(client).instances.create({ sizeClass }))
-      .rejects.toMatchObject({ name: 'InstanceSizeError', code: 'unsupported', fallback: false });
-    await expect(railway(client).instances.create({ sizeClass, snapshotId: 'checkpoint-name' }))
-      .rejects.toMatchObject({ code: 'unsupported' });
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-    expect(connect).not.toHaveBeenCalled();
   });
 
   it('leaves unsized creates on the SDK default path', async () => {

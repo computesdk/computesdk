@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # CodeSandbox
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/codesandbox/" %}
 
 CodeSandbox provider for ComputeSDK - Execute code in CodeSandbox development environments.
+
+## Start with the router
+
+The fastest way to try CodeSandbox is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create codesandbox
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to CodeSandbox. You do not need a local CodeSandbox SDK. If you already have the CLI, run `compute new codesandbox` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own CodeSandbox key.
+
+To call CodeSandbox directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 
@@ -49,7 +60,7 @@ CodeSandbox provider for ComputeSDK - Execute code in CodeSandbox development en
 | `2xl` | Medium | 16 vCPU / 32 GiB, size template `csdk@csdk-node22-16cpu-32gb` |
 | `3xl` | Large | 32 vCPU / 64 GiB, size template `csdk@csdk-node22-32cpu-64gb` |
 
-`xs` boots Pico, the smallest tier, and `sizing.resolved` reports its 2 GiB. XLarge (64 vCPU / 128 GiB) is never used: Large already serves `3xl`.
+`xs` boots Pico, the smallest tier, and `sizing.resolved` reports its 2 GiB. Every tier reports 20 GB of disk, the storage CodeSandbox's [pricing](https://codesandbox.io/pricing) lists per VM on every plan. XLarge (64 vCPU / 128 GiB) is never used: Large already serves `3xl`.
 
 CodeSandbox applies a tier above Small to the core count only unless the sandbox forks a template built at that tier, so `2xl` and `3xl` boot a size template. Build them once per workspace, then override the names with `sizeTemplates` if yours differ:
 

@@ -1,8 +1,15 @@
-# @computesdk/cli
+<a href="https://www.computesdk.com/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.computesdk.com/share/computesdk-logo-dark.svg">
+    <img src="https://www.computesdk.com/share/computesdk-logo-light.svg" alt="ComputeSDK" width="240">
+  </picture>
+</a>
 
-The `compute` CLI for ComputeSDK — sandboxes, Actions and automation.
+# ComputeSDK CLI
 
-Start with the [CLI quickstart](https://docs.computesdk.com/start-here/quick-start), [project sync](https://docs.computesdk.com/cli/project-sync), or [Platform SDK quickstart](https://docs.computesdk.com/start-here/sdk-quick-start).
+Run agent code and GitHub workflows from your terminal. With [Sandbox Router](https://www.computesdk.com/sandbox-router), create sandboxes, sync projects, and run commands across providers. With [ComputeSDK Actions](https://www.computesdk.com/actions), dispatch supported GitHub workflows, follow logs, and rerun jobs.
+
+[CLI quickstart](https://docs.computesdk.com/interfaces/quick-start) · [Project sync](https://docs.computesdk.com/cli/project-sync) · [Actions docs](https://docs.computesdk.com/platform/actions)
 
 ## Install
 
@@ -16,6 +23,7 @@ CLI 2.6.14 includes the onboarding and sync commands below. For other installati
 
 ```bash
 compute sandboxes route         # preview placement and price without creating
+compute new --dry-run           # run every create check and print the plan; creates nothing
 compute new                     # sign in if needed, create and select a sandbox
 compute exec echo hello         # run on the selected sandbox
 compute list                    # see your sandboxes
@@ -35,6 +43,29 @@ Use `compute use <id>` to change the selection, or `compute new --no-use` to lea
 it alone. A new sandbox bills until its timeout or destruction; `compute run`
 cleans up after its command finishes (unless you use `--keep` or `--detach`).
 
+## Dry-run a create
+
+```bash
+compute new e2b --size large --dry-run          # where it would land and what it costs
+compute sandboxes create --managed --dry-run --json
+```
+
+`--dry-run` on `compute new` and `compute instances create` sends the same
+create request with `dryRun: true`. The platform runs every create check
+(credit hold, spend limits, router walk) and creates nothing.
+The CLI prints where the sandbox would land (provider, managed/BYOK, size),
+the rate, the estimated cost, the credit hold against your balance, each
+router walk entry with its verdict (`places`, `fallback`, `skipped`) and reason,
+cooling providers, warm-pool eligibility, and whether an idempotency key would
+replay an existing sandbox. Under the `auto` and `cheapest` strategies each
+create picks a managed account by weight, so the walk shows the ranking and a
+`Spread` line gives each managed account's chance of being tried first and its rate
+(`compute quote` prints it too). `--json` prints the plan object. The command exits 1
+when the plan cannot place (`ok: false`, with a `reason` code such as
+`insufficient_credits` or `no_provider_configured`). Invalid input and API errors fail
+as they would on a real create. `--dry-run` cannot combine with `--quiet`.
+If the server does not support dry runs yet and creates a real sandbox, the CLI
+destroys it, reports `dry_run_unsupported`, and exits 1.
 ## Bring your project
 
 Keep the provider first, then add a local directory:
@@ -392,9 +423,27 @@ sandbox spend and routing policy. Each command takes `--org`, `--api-key`,
 ```bash
 compute instances costs                      # spend: running, settled, per provider
 compute instances costs --customer-only      # without idle platform sandboxes (warm pool, CI sync, snapshot builds)
-compute instances settings set --resources blaxel=large --warm-pool blaxel=1
-compute instances settings set --resources blaxel=none --warm-pool blaxel=0
+compute instances settings set --warm-pool blaxel=1
+compute instances settings set --warm-pool blaxel=0
 ```
+
+Routing (`GET/PATCH /api/v1/sandboxes/routing`; the same flags on `compute actions settings set`):
+
+```bash
+compute instances settings set --routing daytona,e2b:us-east --weights daytona=70,e2b:us-east=30 --fallback-strategy auto
+compute instances settings set --routing cheapest              # the custom order and split stay saved
+compute instances settings set --byok-only                     # org-wide: never use managed accounts
+compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
+```
+
+`--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
+provider order, which saves it and switches to custom. `--weights` is the
+custom order's traffic split by provider (whole percents adding up to 100;
+`none` clears it); `--fallback-strategy none|auto|cheapest` says what runs
+after the custom order: nothing, or every other provider in that order. BYOK routing is org-wide: `--byok-only` /
+`--no-byok-only`, and `--byok-provider <provider>=first|fallback|only` (key
+then managed, managed then key, or key alone). `--byok <mode>` is deprecated: it
+sets every keyed provider at once.
 
 `costs` calls `GET /api/v1/sandboxes/costs` (`?customerOnly=true` with
 `--customer-only`); `--json` prints `{currency, running, settled, totalUsd,
@@ -403,12 +452,11 @@ against older servers without the per-provider split, provider rows show `—`
 in those columns.
 
 `settings set` (`PATCH /api/v1/sandboxes/settings`, owner/admin) takes
-`--resources <provider>=<preset>` (the provider's size preset, such as
-`small`, `medium`, `large` or `xlarge`; `none` clears it) and
 `--warm-pool <provider>[:<region>]=<n>` (`n` from 0 to 16; 0 clears the
-entry). Both repeat, and the CLI checks only their syntax; the platform checks
-provider and preset names. `compute instances settings` prints the resulting
-`resources` and `warm pool` rows.
+entry; repeatable), kept on the org's own key. There are no per-provider
+sizes: a sandbox on the org's key boots the routed size (the create's
+`--size`, else the Sandboxes default), as on a managed account.
+`compute instances settings` prints the resulting `warm pool` rows.
 
 ## compute byok
 

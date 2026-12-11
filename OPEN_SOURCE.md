@@ -4,9 +4,13 @@ This guide covers applications that call provider APIs directly and contributors
 
 Direct adapter availability does not imply hosted platform availability.
 
+Install the direct SDK agent skill with
+`npx skills add computesdk/computesdk --skill computesdk`.
+Use `--list` to find skills for individual adapters.
+
 ## Features
 
-- 🧪 **Open benchmark harness** - Run reproducible workloads across providers and publish independent benchmarks ([ComputeSDK Benchmarks](https://www.computesdk.com/benchmarks))
+- 🧪 **Public benchmarks** - Compare sandbox providers and explore the workloads, results, and methodology ([ComputeSDK Benchmarks](https://www.computesdk.com/benchmarks))
 - 🔄 **Multi-provider support** - E2B, Modal, Daytona, Vercel, and more
 - 📁 **Filesystem operations** - Read, write, create directories across providers
 - 🖥️ **Command execution** - Run shell commands in sandboxes
@@ -28,6 +32,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Beam** | `BEAM_TOKEN`, `BEAM_WORKSPACE_ID` | Serverless cloud sandboxes |
 | **Blaxel** | `BL_API_KEY`, `BL_WORKSPACE` | Agent sandboxes with custom images |
 | **Boat** | `BOAT_API_KEY` | Ubuntu cloud sandboxes with command streaming, named snapshots, file transfers, and protected preview URLs |
+| **BoxLite** | `BOXLITE_API_KEY` | Hardware-isolated microVMs (any OCI image, 0.125–16 vCPU / ≥128 MiB) with synchronous exec and lazy boot |
 | **Brezel** | `BREZEL_API_KEY`, `BREZEL_API_URL`, `BREZEL_PROJECT_ID`, `BREZEL_ENVIRONMENT_REVISION` | Self-hosted Firecracker sandboxes |
 | **Briq** | `BRIQ_API_KEY` | Sandboxes on microVMs with streaming commands, files, previews and interactive processes |
 | **Cloud Run** | `CLOUD_RUN_SANDBOX_URL`, `CLOUD_RUN_SANDBOX_SECRET` | Google Cloud Run sandboxes |
@@ -36,16 +41,21 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **CodeSandbox** | `CSB_API_KEY` | Collaborative development |
 | **CreateOS** | `CREATEOS_SANDBOX_API_KEY`, `CREATEOS_SANDBOX_BASE_URL` | VM sandboxes with pause/resume/fork snapshots |
 | **Daytona** | `DAYTONA_API_KEY` | Development workspaces |
-| **Declaw** | `DECLAW_API_KEY` | Isolated cloud sandboxes |
+| **DigitalOcean** | `DIGITALOCEAN_ACCESS_TOKEN` (+ optional `DIGITALOCEAN_API_URL`) | Hardware-isolated microVM sandboxes with native exec and `/workspace` files |
 | **E2B** | `E2B_API_KEY` | Data science, Python/Node.js, interactive terminals |
 | **EC2 Firecrab** | `EC2_FIRECRAB_MICRO_NETWORK_ID` (+ `EC2_FIRECRAB_API_URL`, `EC2_FIRECRAB_TEMPLATE`, `EC2_FIRECRAB_SSH_PROXY_COMMAND`) | Self-hosted Firecracker microVMs on EC2 |
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
+| **Groundbox** | `GROUNDBOX_API_KEY` | Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes |
+| **Heaven** | `HEAVEN_API_KEY`, `HEAVEN_POOL` | Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports, snapshots and pause with memory kept |
 | **HopX** | `HOPX_API_KEY` | Fast ephemeral sandboxes |
+| **InstaBox** | `INSTABOX_API_KEY` | Firecracker Linux machines with pause/resume, disk snapshots, and public or private port URLs |
 | **Isorun** | `ISORUN_API_KEY` | Code execution with snapshot support |
 | **kosa8** | `KOSA8_API_KEY` | Sandboxes that each run in their own microVM with its own kernel, per-second billing, sleep and wake |
 | **Lightning** | `LIGHTNING_API_KEY` | Cloud sandboxes for command execution and filesystem access |
 | **Lizard** | `LIZARD_API_KEY`, `LIZARD_PROJECT_ID` | Lizard Sandboxes with native command streaming, files and authenticated port URLs |
+| **LumiCage** | `LUMICAGE_API_KEY` | E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots |
+| **Maritime** | `MARITIME_API_KEY` | Firecracker microVM sandboxes with streaming output, files, port URLs, snapshots and templates |
 | **Modal** | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | GPU computing, ML inference |
 | **Microsandbox** | `MSB_API_KEY` or `MSB_PROFILE` for cloud; none for explicit local mode | Hardware-isolated microVMs on local machines or microsandbox cloud |
 | **MIOSA** | `MIOSA_API_KEY` | Snapshot-backed Firecracker microVM sandboxes with native filesystem and preview URLs |
@@ -53,7 +63,11 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **NeevCloud** | `NEEV_API_KEY`, `NEEV_ORG_ID`, `NEEV_PROJECT_ID` | Cloud sandboxes with snapshots, streaming exec and preview URLs |
 | **Northflank** | `NORTHFLANK_TOKEN`, `NORTHFLANK_PROJECT_ID` | Cloud sandboxes with preview URLs |
 | **Novita** | `NOVITA_API_KEY` | Cloud sandboxes with native command streaming, filesystem access, snapshots, and template builds |
+| **Offstage** | `OFFSTAGE_API_KEY` | Real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions |
 | **OpenComputer** | `OPENCOMPUTER_API_KEY` | Persistent cloud VMs with checkpoints and preview URLs |
+| **Orble** | `ORBLE_API_KEY` | Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs |
+| **Pethost** | `PETHOST_TOKEN` | Firecracker microVM sandboxes with native commands and files, port URLs, pause with memory kept, and templates |
+| **Platinum** | `PLATINUM_API_KEY` | MicroVM sandboxes with per-create CPU and memory and preview URLs |
 | **Promigence** | `PROMIGENCE_API_KEY` | Production-grade sandboxes for AI agents, with filesystem and streaming output |
 | **Render** | `RENDER_API_KEY`, `RENDER_WORKSPACE_ID` | Render Sandboxes (beta) with native command streaming, file transfer and snapshots |
 | **Runloop** | `RUNLOOP_API_KEY` | Code execution, automation |
@@ -257,6 +271,7 @@ npm install @computesdk/aws              # AWS providers (@computesdk/aws/ec2, @
 npm install @computesdk/beam             # Beam provider
 npm install @computesdk/blaxel           # Blaxel provider
 npm install @computesdk/boat             # Boat Ubuntu cloud sandboxes
+npm install @computesdk/boxlite          # BoxLite provider
 npm install @computesdk/brezel           # Brezel provider
 npm install @computesdk/briq            # Briq provider
 npm install @computesdk/buddy            # Buddy provider
@@ -266,23 +281,33 @@ npm install @computesdk/cocoonstack      # Cocoon Stack provider
 npm install @computesdk/codesandbox      # CodeSandbox provider
 npm install @computesdk/createos-sandbox # CreateOS VM sandbox provider
 npm install @computesdk/daytona          # Daytona provider
+npm install @computesdk/digitalocean     # DigitalOcean Sandboxes provider
 npm install @computesdk/e2b              # E2B provider
 npm install @computesdk/ec2-firecrab     # Firecracker microVMs on self-hosted EC2
 npm install @computesdk/freestyle        # Freestyle provider
 npm install @computesdk/givemeanode      # givemeanode provider
 npm install @computesdk/gravixlayer      # GravixLayer provider
+npm install @computesdk/groundbox        # Groundbox provider
+npm install @computesdk/heaven           # Heaven provider
 npm install @computesdk/hopx             # HopX provider
+npm install @computesdk/instabox         # InstaBox provider
 npm install @computesdk/isorun           # Isorun provider
 npm install @computesdk/kosa8            # kosa8 microVM sandboxes
 npm install @computesdk/lightning        # Lightning AI provider
 npm install @computesdk/lizard           # Lizard Sandboxes provider
+npm install @computesdk/lumicage         # LumiCage provider
+npm install @computesdk/maritime         # Maritime provider
 npm install @computesdk/modal            # Modal provider
 npm install @computesdk/microsandbox     # Local and cloud microsandbox provider
 npm install @computesdk/miosa            # MIOSA provider
 npm install @computesdk/mosaic           # Mosaic provider
 npm install @computesdk/northflank       # Northflank provider
 npm install @computesdk/novita           # Novita Sandbox provider
+npm install @computesdk/offstage         # Offstage macOS sandboxes
+npm install @computesdk/orble            # Orble provider
+npm install @computesdk/pethost          # Pethost Agent Sandboxes provider
 npm install @computesdk/platform         # ComputeSDK Platform hosted sandboxes (managed compute or own keys)
+npm install @computesdk/platinum         # Platinum provider
 npm install @computesdk/promigence       # Promigence provider
 npm install @computesdk/render           # Render Sandboxes provider
 npm install @computesdk/runloop          # Runloop provider
@@ -315,6 +340,7 @@ See individual provider READMEs for details:
 - **[@computesdk/beam](./packages/beam)** - Serverless cloud sandboxes
 - **[@computesdk/blaxel](./packages/blaxel)** - Agent sandboxes with custom images
 - **[@computesdk/boat](./packages/boat)** - Boat Ubuntu cloud sandboxes with reconnecting command streams, named snapshots/templates, signed file transfers, and HTTPS previews
+- **[@computesdk/boxlite](./packages/boxlite)** - BoxLite hardware-isolated microVMs over the BoxLite REST API, with synchronous exec and lazy VM boot
 - **[@computesdk/brezel](./packages/brezel)** - Self-hosted Firecracker sandboxes with immutable environments
 - **[@computesdk/briq](./packages/briq)** - Sandboxes on microVMs with streaming commands, files, previews and interactive processes
 - **[@computesdk/buddy](./packages/buddy)** - Persistent Ubuntu sandboxes for agents, booting in milliseconds, with preview URLs and snapshots
@@ -324,21 +350,31 @@ See individual provider READMEs for details:
 - **[@computesdk/codesandbox](./packages/codesandbox)** - Collaborative development
 - **[@computesdk/createos-sandbox](./packages/createos-sandbox)** - NodeOps VM sandboxes, with pause/resume/fork snapshots and a native-handle escape hatch
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
+- **[@computesdk/digitalocean](./packages/digitalocean)** - DigitalOcean Sandboxes: hardware-isolated microVMs with native exec and `/workspace` files
 - **[@computesdk/e2b](./packages/e2b)** - Data science, Python/Node.js, terminals
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
+- **[@computesdk/groundbox](./packages/groundbox)** - Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes
+- **[@computesdk/heaven](./packages/heaven)** - Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports and pause with memory kept
 - **[@computesdk/hopx](./packages/hopx)** - Fast ephemeral sandboxes
+- **[@computesdk/instabox](./packages/instabox)** - Firecracker Linux machines with pause/resume, disk snapshots, and public or private port URLs
 - **[@computesdk/isorun](./packages/isorun)** - Code execution with snapshot support
 - **[@computesdk/kosa8](./packages/kosa8)** - Sandboxes that each run in their own microVM with its own kernel, with sleep and wake
 - **[@computesdk/lightning](./packages/lightning)** - Lightning AI cloud sandboxes for command execution and filesystem access
 - **[@computesdk/lizard](./packages/lizard)** - Lizard Sandboxes with command streaming, files and authenticated port URLs
+- **[@computesdk/lumicage](./packages/lumicage)** - E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots
+- **[@computesdk/maritime](./packages/maritime)** - Firecracker microVM sandboxes with streaming output, files, port URLs, snapshots and templates
 - **[@computesdk/modal](./packages/modal)** - GPU computing, ML inference
 - **[@computesdk/miosa](./packages/miosa)** - Snapshot-backed Firecracker microVMs with native filesystem, preview URLs, and checkpoints
 - **[@computesdk/mosaic](./packages/mosaic)** - Firecracker microVMs with preview URLs, snapshots, and container-image environments
 - **[@computesdk/neevcloud](./packages/neevcloud)** - Secure cloud sandboxes with command execution, filesystem, snapshots, and preview URLs
 - **[@computesdk/novita](./packages/novita)** - Novita cloud sandboxes with native streaming, filesystem access, snapshots, and template management
 - **[@computesdk/northflank](./packages/northflank)** - Cloud sandboxes with preview URLs
+- **[@computesdk/offstage](./packages/offstage)** - Real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions
+- **[@computesdk/orble](./packages/orble)** - Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs
+- **[@computesdk/pethost](./packages/pethost)** - Pethost Agent Sandboxes: Firecracker microVMs with native commands and files, port URLs, pause with memory kept, and templates
 - **[@computesdk/platform](./packages/platform)** - ComputeSDK Platform hosted sandboxes: managed compute or your own provider keys, one API and sandbox ID space
+- **[@computesdk/platinum](./packages/platinum)** - MicroVM sandboxes with per-create CPU and memory and preview URLs
 - **[@computesdk/promigence](./packages/promigence)** - Production-grade sandboxes for AI agents, with filesystem and streaming output
 - **[@computesdk/render](./packages/render)** - Render Sandboxes (beta) with native command streaming, file transfer and snapshots
 - **[@computesdk/runloop](./packages/runloop)** - Code execution, automation
@@ -423,4 +459,3 @@ MIT License - see the [LICENSE](LICENSE) file for details.
 [computesdk.com](https://computesdk.com)
 
 </div>
-

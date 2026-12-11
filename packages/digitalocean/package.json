@@ -1,0 +1,68 @@
+{
+  "name": "@computesdk/digitalocean",
+  "version": "1.0.2",
+  "description": "DigitalOcean Sandboxes provider for ComputeSDK — hardware-isolated microVMs via @digitalocean/dots/sandbox",
+  "author": "DigitalOcean",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "THIRD_PARTY_LICENSES"
+  ],
+  "scripts": {
+    "prepare": "node ./scripts/prepare-dots.mjs",
+    "build": "node ./scripts/prepare-dots.mjs && tsup",
+    "clean": "rimraf dist",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "@computesdk/provider": "workspace:*",
+    "computesdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@computesdk/test-utils": "workspace:*",
+    "@digitalocean/dots": "github:digitalocean/dots#01123c2b4eb132cb2ac545b2c4e167021e6e981e",
+    "@types/node": "^20.0.0",
+    "@vitest/coverage-v8": "^1.0.0",
+    "eslint": "^8.37.0",
+    "rimraf": "^5.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=20.10.0"
+  },
+  "keywords": [
+    "computesdk",
+    "digitalocean",
+    "sandbox",
+    "code-execution",
+    "cloud",
+    "provider",
+    "microvm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/computesdk/computesdk.git",
+    "directory": "packages/digitalocean"
+  },
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/digitalocean#readme",
+  "bugs": {
+    "url": "https://github.com/computesdk/computesdk/issues"
+  }
+}

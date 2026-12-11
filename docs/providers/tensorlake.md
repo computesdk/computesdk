@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Tensorlake
@@ -30,6 +27,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/tensorlake/" %}
 
 Tensorlake provider for ComputeSDK - Stateful MicroVM sandboxes for agentic applications and LLM-generated code execution.
+
+## Start with the router
+
+The fastest way to try Tensorlake is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create tensorlake
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Tensorlake. You do not need a local Tensorlake SDK. If you already have the CLI, run `compute new tensorlake` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Tensorlake key.
+
+To call Tensorlake directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 

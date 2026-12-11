@@ -74,6 +74,7 @@ const url = await sandbox.getUrl({ port: 3000 });
 | `projectId` | - | ignored | Deprecated; Luxor no longer scopes sandboxes by project |
 | `timeout` | - | none | Default `runCommand` timeout (ms) |
 | `cpuCores` / `memoryMb` / `diskSizeGb` | - | Luxor defaults | Default sandbox resources |
+| `user` | - | image default user | Guest account that commands and file calls act as, such as `"root"` (see below) |
 
 Workspace API keys infer their workspace server-side. Set `workspaceId`, or `LUXOR_WORKSPACE_ID` / `LUXORAI_WORKSPACE_ID` / `TENKI_WORKSPACE_ID`, only when using trusted service credentials that require explicit scope.
 
@@ -82,6 +83,20 @@ Per-sandbox resource overrides are accepted on `create`:
 ```typescript
 await compute.instances.create({ cpuCores: 4, memoryMb: 8192 });
 ```
+
+### Running as another user
+
+By default, commands run as the image's default user (`tenki`), and the native file API is scoped to the workdir (`/home/tenki`); other paths fall back to shell commands as that user. Set `user` to act as another guest account for the whole provider:
+
+```typescript
+const provider = luxor({ apiKey: process.env.LUXOR_API_KEY, user: 'root' });
+```
+
+- `runCommand`, including background commands, runs as that account, with its uid, groups, `HOME`, `USER` and `LOGNAME`. `"root"` gets uid 0 with full capabilities.
+- File calls (`readFile`, `writeFile`, `mkdir`, `readdir`, `remove`) have exactly that account's permissions and reach any path it can, not only the workdir. Files they create are owned by that account. `exists` runs `test -e` as that account.
+- Commands still start in the sandbox workdir (`/home/tenki`) unless you pass `cwd`, so the account must be able to enter it; `root` always can. A command that cannot start returns a negative exit code with an explanation in `stderr`.
+- An unknown account fails the call. A Luxor host or guest that does not support running as another user rejects the call instead of falling back to the default user.
+- Unset or empty keeps the default behavior.
 
 ## Feature support
 
@@ -105,3 +120,7 @@ await compute.instances.create({ cpuCores: 4, memoryMb: 8192 });
 ## License
 
 MIT
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

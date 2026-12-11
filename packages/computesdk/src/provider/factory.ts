@@ -50,6 +50,9 @@ import { withVolumeSettle } from './utils.js';
 import { ShellFileSystem } from './shell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
+import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
+import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
+import type { SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
   token: string;
@@ -132,13 +135,13 @@ function emitMissingOutput(
  * `totalBytes - seen.bytes` bytes of the current buffer — correct even when
  * the buffer was truncated or is identical to the previous snapshot.
  */
-function emitProcessDiff(
+export function emitProcessDiff(
   seen: { bytes: number },
   buffer: string,
   totalBytes: number | undefined,
   emit?: (chunk: string) => void
 ): void {
-  if (totalBytes === undefined) return;
+  if (totalBytes === undefined || totalBytes <= seen.bytes) return;
   const newBytes = totalBytes - seen.bytes;
   seen.bytes = totalBytes;
   if (newBytes <= 0 || !emit) return;
@@ -301,6 +304,12 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   getById: (config: TConfig, instanceId: string) => Promise<InstanceLifecycleResult<TInstance> | null>;
   list: (config: TConfig) => Promise<InstanceLifecycleResult<TInstance>[]>;
   destroy: (config: TConfig, instanceId: string) => Promise<void>;
+  /**
+   * Optional dry run of `create`: runs the provider's create checks with the
+   * same options and reports where it would place, creating nothing. Only
+   * the ComputeSDK platform router implements it.
+   */
+  plan?: (config: TConfig, options?: CreateInstanceOptions) => Promise<SandboxPlan>;
 
   // Instance operations
   runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
@@ -327,7 +336,13 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
    */
   startProcess?: (instance: TInstance, command: string, options: StartProcessOptions) => Promise<ProcessHandle>;
   getInfo: (instance: TInstance) => Promise<InstanceInfo>;
-  getUrl: (instance: TInstance, options: { port: number; protocol?: string; public?: boolean; label?: string }) => Promise<string>;
+  getUrl: (instance: TInstance, options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }) => Promise<string>;
+  /**
+   * Set when `getUrl` handles `newToken: true` (gives a token port a new
+   * token). Without it, `instance.getUrl({ newToken: true })` throws instead of
+   * returning a URL whose old token still works.
+   */
+  replacesUrlTokens?: boolean;
 
   /**
    * Optional runtime volume attach. Providers that support attaching a volume
@@ -411,6 +426,8 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
   name: string;
   /** Pure local standard-size capability and native request resolution. */
   sizes?: InstanceSizeResolver<TConfig>;
+  /** Pure local standard-region placement and native request resolution. */
+  regions?: RegionResolver<TConfig>;
   methods: {
     /** Instance lifecycle methods (canonical key). */
     instances?: InstanceMethods<TInstance, TConfig>;
@@ -473,6 +490,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   /** Set at create when `CreateInstanceOptions.egress` was passed. */
   egress?: InstanceEgressInfo;
   sizing?: InstanceSizeMetadata;
+  /** Set at create when `CreateInstanceOptions.regionClass` was resolved locally. */
+  regionPlacement?: RegionPlacement;
   /** Present only when the provider implements runtime attach. */
   readonly attachVolume?: (volume: string | Volume, mountPath: string) => Promise<void>;
   /** Present only when the provider implements runtime detach. */
@@ -1073,7 +1092,10 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     return await this.methods.getInfo(this.instance);
   }
 
-  async getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> {
+  async getUrl(options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }): Promise<string> {
+    if (options.newToken && !this.methods.replacesUrlTokens) {
+      throw new Error(`Provider '${this.provider}' can't replace a port URL's token`);
+    }
     return await this.methods.getUrl(this.instance, options);
   }
 
@@ -1115,11 +1137,12 @@ function abortPromise(signal?: AbortSignal): Promise<never> {
 class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceManager<TInstance> {
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
+  readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
   constructor(
     private config: TConfig,
     private providerName: string,
     private methods: InstanceMethods<TInstance, TConfig>,
-    private providerInstance: Provider & { readonly sizes: InstanceSizeManager },
+    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager },
     private runtimeMode: 'shell' | 'daemond' = 'shell'
   ) {
     if (methods.pause && methods.resume) {
@@ -1127,6 +1150,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     }
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
+    }
+    const plan = methods.plan;
+    if (plan) {
+      this.plan = async (options?: CreateInstanceOptions) => {
+        return plan(this.config, this.prepareCreate(options).options);
+      };
     }
   }
 
@@ -1144,7 +1173,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     );
   }
 
-  async create(options?: CreateInstanceOptions): Promise<ProviderInstance<TInstance>> {
+  /** Size and region resolution shared by `create` and `plan`, so a plan sees the options create would send. */
+  private prepareCreate(options?: CreateInstanceOptions): {
+    options?: CreateInstanceOptions;
+    sizing?: InstanceSizeMetadata;
+    regionPlacement?: RegionPlacement;
+  } {
     const standardRequest = hasInstanceSizeRequest(options);
     if (standardRequest) validateInstanceSizeOptions(options!);
     throwIfAborted(options?.signal);
@@ -1166,7 +1200,19 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
       // sizeClass is SDK-only, even if a custom resolver accidentally includes it.
       delete options.sizeClass;
     }
+    let regionPlacement: RegionPlacement | undefined;
+    const regionRequest = getRegionRequest(options);
+    if (regionRequest && !this.providerInstance.regions.routed) {
+      const resolved = resolveRegionRequest(this.providerInstance.regions, regionRequest, options);
+      regionPlacement = resolved.placement;
+      const { regionClass: _regionClass, regionMode: _regionMode, ...nativeRequest } = options!;
+      options = applyRegionPatch(nativeRequest, resolved.nativeOptions);
+    }
+    return { options, sizing, regionPlacement };
+  }
 
+  async create(rawOptions?: CreateInstanceOptions): Promise<ProviderInstance<TInstance>> {
+    const { options, sizing, regionPlacement } = this.prepareCreate(rawOptions);
     const signal = options?.signal;
     const runCreate = () => this.methods.create(this.config, options).then(normalizeInstanceResult);
     // Create-time volume mounts hit the same detach-settle race as
@@ -1194,6 +1240,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
 
     const instance = this.wrap(result);
     if (sizing) Object.defineProperty(instance, 'sizing', { value: sizing, enumerable: true, writable: false });
+    if (regionPlacement) Object.defineProperty(instance, 'regionPlacement', { value: regionPlacement, enumerable: true, writable: false });
 
     if (options?.egress && typeof options.egress === 'object' && !Array.isArray(options.egress)) {
       throwIfAborted(signal);
@@ -1344,6 +1391,7 @@ class GeneratedVolumeManager<TVolume extends Volume, TConfig> implements Provide
 class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extends Volume = Volume> implements Provider<TInstance, TTemplate, TSnapshot, TVolume> {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
   readonly instances: ProviderInstanceManager<TInstance>;
   /** @deprecated Use `instances`. Always the same manager object. */
   readonly sandbox: ProviderInstanceManager<TInstance>;
@@ -1356,6 +1404,8 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
     this.name = providerConfig.name;
     this.sizes = createInstanceSizeManager(config, providerConfig.sizes);
     Object.defineProperty(this, 'sizes', { writable: false, configurable: false });
+    this.regions = createRegionManager(config, providerConfig.regions);
+    Object.defineProperty(this, 'regions', { writable: false, configurable: false });
 
     const instanceMethods = providerConfig.methods.instances ?? providerConfig.methods.sandbox;
     if (!instanceMethods) {
@@ -1412,7 +1462,7 @@ function splitProcessRuntime<TConfig>(rawConfig: TConfig & ProcessRuntimeOptions
  */
 export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnapshot = any, TVolume extends Volume = Volume>(
   providerConfig: ProviderConfig<TInstance, TConfig, TTemplate, TSnapshot, TVolume>
-): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager } {
+): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager } {
   return (config: TConfig & ProcessRuntimeOptions) => {
     return new GeneratedProvider(config, providerConfig);
   };

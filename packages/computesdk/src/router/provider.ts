@@ -4,8 +4,10 @@
  * host trust, SSE parsing and error handling with `@computesdk/cli`'s
  * transport in `client.ts`.
  */
+import { REGION_CLASSES, getRegionRequest } from '../regions';
 import { randomUUID } from 'node:crypto';
 import { defineProvider } from '../provider/index';
+import { emitProcessDiff } from '../provider/factory';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -25,10 +27,41 @@ import type {
   CommandResult as PlatformCommandResult,
   PathView,
   SandboxDetail,
+  SandboxPlan,
+  SandboxPlanResponse,
+  SandboxProcess,
+  SandboxProcessStatus,
   SandboxSummary,
 } from './types.js';
 
 export type PlatformSize = 'small' | 'medium' | 'large' | 'xlarge' | '2xlarge' | '3xlarge';
+
+/**
+ * How the router orders managed accounts: `auto` (ComputeSDK's order, by
+ * weekly composite score), `cheapest` (by price at the requested size), or
+ * `custom` (the org's saved order).
+ */
+export type PlatformStrategy = 'auto' | 'cheapest' | 'custom';
+
+/**
+ * Whose account pays: `off` managed accounts only, `first` your own keys then
+ * managed, `fallback` managed then your own keys, `only` your own keys only.
+ * With `only: ['e2b']` this picks the account on that one provider.
+ */
+export type PlatformByokMode = 'off' | 'first' | 'fallback' | 'only';
+
+/**
+ * Per-create router overrides. The org's saved routing settings apply to
+ * whatever is left out; an org with `lockOverrides` refuses them.
+ */
+export interface PlatformRouterOptions {
+  strategy?: PlatformStrategy;
+  byok?: PlatformByokMode;
+  /** Narrow the router to these providers (names, no regions). */
+  only?: string[];
+  /** Never place on these providers. */
+  ignore?: string[];
+}
 
 export interface PlatformConfig {
   /** An org API key or an OAuth access token; both are sent as Bearer. */
@@ -44,17 +77,19 @@ export interface PlatformConfig {
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
     orderType?: 'market' | 'limit';
+    /** Walk exactly these entries, skipping the router. A call's router options replace it. */
     providerOrder?: string[];
-  };
+  } & PlatformRouterOptions;
   /** fetch override, for tests and proxies. */
   fetch?: typeof fetch;
 }
 
 /** Platform-specific create options, alongside the universal ones. */
-export interface PlatformCreateOptions extends CreateInstanceOptions {
+export interface PlatformCreateOptions extends CreateInstanceOptions, PlatformRouterOptions {
   size?: PlatformSize;
   maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
   orderType?: 'market' | 'limit';
+  /** Walk exactly these entries, skipping the router; not with strategy/byok/only/ignore. */
   providerOrder?: string[];
   /** Org vault secret names to inject, up to 100. */
   secrets?: string[];
@@ -64,6 +99,12 @@ export interface PlatformCreateOptions extends CreateInstanceOptions {
   label?: string;
   /** Makes the create safe to replay across process restarts. */
   idempotencyKey?: string;
+  /**
+   * Ports to expose at create, up to 3. Modal, Vercel and Buddy only open
+   * ports when a sandbox is created, so `getUrl({ port })` for any other port
+   * fails there. Providers that open ports on demand ignore it.
+   */
+  ports?: number[];
 }
 
 /** What the SDK's instance handle carries through to every method call. */
@@ -82,14 +123,33 @@ const CREATE_REQUEST_TIMEOUT_MS = 310_000;
 const CREATE_DEADLINE_MS = 6 * 60_000;
 const CREATE_POLL_MS = 2_000;
 const BOOTING_RETRY_WINDOW_MS = 60_000;
-const COMMAND_TIMEOUT_LIMIT_MS = 290_000;
+const BUFFERED_COMMAND_LIMIT_MS = 790_000;
+const MAX_COMMAND_TIMEOUT_MS = 2_147_483_647;
+const BUFFERED_RESPONSE_TIMEOUT_MS = BUFFERED_COMMAND_LIMIT_MS + 30_000;
+const PROCESS_RUNTIME_UNAVAILABLE = 'process_runtime_unavailable';
+
+/**
+ * Runs a long command as a tracked process. On an image that can't run one
+ * (bare Alpine without Node.js), falls back to one buffered request capped at
+ * the route limit and warns.
+ */
+async function runLongCommand(
+  inst: PlatformInstance,
+  command: string,
+  options: RunCommandOptions & { timeout: number },
+): Promise<{ result: CommandResult } | { buffered: RunCommandOptions }> {
+  const result = await runTrackedCommand(inst, command, options);
+  if (result) return { result };
+  console.warn(
+    `computesdk: sandbox ${inst.id} can't run tracked processes; running the command with a ${BUFFERED_COMMAND_LIMIT_MS / 1000}s timeout`,
+  );
+  return { buffered: { ...options, timeout: BUFFERED_COMMAND_LIMIT_MS } };
+}
 const COMMAND_LENGTH_LIMIT_BYTES = 64 * 1024;
 const FILE_CONTENT_LIMIT_BYTES = 4 * 1024 * 1024;
 
 const FILE_LIMIT_MESSAGE =
   'The files API carries about 4 MB per request. Files larger than that need an upload/download URL (not yet implemented).';
-const COMMAND_TIMEOUT_MESSAGE =
-  "Commands over 290s can't run in one request; use background: true or processes";
 
 function invalidArgument(message: string): PlatformClientError {
   return new PlatformClientError('invalid_argument', message);
@@ -171,8 +231,68 @@ const RESOURCE_ALIASES: Record<string, 'cpus' | 'memoryMb' | 'ephemeralDiskMb'> 
 const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
-  'envs', 'signal', 'provider', 'kind', 'type',
+  'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
+  'strategy', 'byok', 'only', 'ignore', 'ports',
 ]);
+
+const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
+const BYOK_MODES: ReadonlySet<string> = new Set(['off', 'first', 'fallback', 'only']);
+const ROUTER_KEYS = ['strategy', 'byok', 'only', 'ignore'] as const;
+
+function hasRouterOptions(opts: PlatformRouterOptions | undefined): boolean {
+  return !!opts && ROUTER_KEYS.some((key) => opts[key] !== undefined);
+}
+
+function providerNames(value: unknown, field: 'only' | 'ignore'): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+    throw invalidArgument(`${field} must be a non-empty array of provider names`);
+  }
+  return [...new Set(value.map((entry: string) => entry.trim()))];
+}
+
+/**
+ * Router overrides vs. `providerOrder`: one or the other. A call's
+ * `providerOrder` drops the defaults' router options; a call's router options
+ * merge field by field over the defaults' and drop `defaults.providerOrder`.
+ */
+function applyRouting(body: Record<string, unknown>, opts: PlatformCreateOptions, defaults: PlatformConfig['defaults']): void {
+  const callRouter = hasRouterOptions(opts);
+  if (callRouter && opts.providerOrder !== undefined) {
+    throw invalidArgument("providerOrder skips the router; it can't accompany strategy, byok, only or ignore");
+  }
+  if (hasRouterOptions(defaults) && defaults?.providerOrder !== undefined) {
+    throw invalidArgument("defaults.providerOrder skips the router; it can't accompany strategy, byok, only or ignore");
+  }
+  let source: PlatformRouterOptions & { providerOrder?: string[] };
+  if (opts.providerOrder !== undefined) source = { providerOrder: opts.providerOrder };
+  else if (callRouter) {
+    source = {};
+    for (const key of ROUTER_KEYS) {
+      const value = opts[key] ?? defaults?.[key];
+      if (value !== undefined) (source as Record<string, unknown>)[key] = value;
+    }
+  } else source = defaults ?? {};
+
+  if (source.providerOrder !== undefined) {
+    body.providerOrder = source.providerOrder;
+    return;
+  }
+  if (source.strategy !== undefined) {
+    if (!STRATEGIES.has(source.strategy)) throw invalidArgument('strategy must be "auto", "cheapest" or "custom"');
+    body.strategy = source.strategy;
+  }
+  if (source.byok !== undefined) {
+    if (!BYOK_MODES.has(source.byok)) throw invalidArgument('byok must be "off", "first", "fallback" or "only"');
+    body.byok = source.byok;
+  }
+  const only = source.only === undefined ? undefined : providerNames(source.only, 'only');
+  const ignore = source.ignore === undefined ? undefined : providerNames(source.ignore, 'ignore');
+  if (only && ignore && only.every((name) => ignore.includes(name))) {
+    throw invalidArgument('ignore removes every provider in only');
+  }
+  if (only) body.only = only;
+  if (ignore) body.ignore = ignore;
+}
 
 const VALID_SIZES: ReadonlySet<string> = new Set(['small', 'medium', 'large', 'xlarge', '2xlarge', '3xlarge']);
 
@@ -208,8 +328,12 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   if (maxPrice) body.maxPrice = maxPrice;
   const orderType = opts.orderType ?? config.defaults?.orderType;
   if (orderType) body.orderType = orderType;
-  const providerOrder = opts.providerOrder ?? config.defaults?.providerOrder;
-  if (providerOrder) body.providerOrder = providerOrder;
+  applyRouting(body, opts, config.defaults);
+  const regionRequest = getRegionRequest(opts);
+  if (regionRequest) {
+    body.regionClass = regionRequest.requested;
+    if (opts.regionMode !== undefined) body.regionMode = regionRequest.mode;
+  }
 
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
   const image = opts.image ?? opts.templateId;
@@ -217,6 +341,8 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   /** Provider instance type, forwarded verbatim (Agent37 `default`/`performance`/`vm`). */
   if (opts.type !== undefined) body.type = opts.type;
   if (opts.snapshotId !== undefined) body.snapshotId = opts.snapshotId;
+  // The platform validates the list (1-3 ports, each 1-65535).
+  if (opts.ports !== undefined) body.ports = opts.ports;
   const label = opts.label ?? opts.name;
   if (label !== undefined) body.label = label;
   if (opts.secrets !== undefined) body.secrets = opts.secrets;
@@ -272,7 +398,9 @@ function commandBody(
   checkCommandLength(command);
   const body: Record<string, unknown> = { command };
   if (options?.timeout !== undefined) {
-    if (options.timeout > COMMAND_TIMEOUT_LIMIT_MS) throw invalidArgument(COMMAND_TIMEOUT_MESSAGE);
+    if (!Number.isSafeInteger(options.timeout) || options.timeout < 1 || options.timeout > MAX_COMMAND_TIMEOUT_MS) {
+      throw invalidArgument(`Command timeout must be an integer from 1 to ${MAX_COMMAND_TIMEOUT_MS} ms`);
+    }
     body.timeoutMs = options.timeout;
   }
   if (options?.cwd !== undefined) body.cwd = options.cwd;
@@ -281,8 +409,80 @@ function commandBody(
   return body;
 }
 
+async function runTrackedCommand(
+  inst: PlatformInstance,
+  command: string,
+  options: RunCommandOptions & { timeout: number },
+): Promise<CommandResult | null> {
+  const base = `${SANDBOXES}/${inst.id}/processes`;
+  const body = commandBody(inst, command, options);
+  let job: SandboxProcess;
+  try {
+    ({ process: job } = await request(
+      () => inst.client.post<{ process: SandboxProcess }>(base, body),
+      false,
+    ));
+  } catch (error) {
+    // The image can't run the daemon, so nothing started; the caller runs
+    // the command buffered instead.
+    if (error instanceof PlatformApiError && error.code === PROCESS_RUNTIME_UNAVAILABLE) return null;
+    throw error;
+  }
+  const processPath = `${base}/${encodeURIComponent(job.jobId)}`;
+  // The daemon owns the deadline. Allow time to deliver the exit before
+  // attempting cleanup ourselves (e.g. against an older platform).
+  const deadline = Date.now() + options.timeout + 10_000;
+  const streaming = options.onStdout || options.onStderr;
+  const timeoutMs = streaming ? 1_000 : 20_000;
+  const seenStdout = { bytes: 0 };
+  const seenStderr = { bytes: 0 };
+  try {
+    while (Date.now() < deadline) {
+      const { process: status } = await request(
+        () => inst.client.post<{ process: SandboxProcessStatus }>(`${processPath}/wait`, { timeoutMs }, {
+          signal: AbortSignal.timeout(Math.max(0, Math.min(timeoutMs + 60_000, deadline - Date.now()))),
+        }),
+        true,
+      );
+      if (streaming) {
+        emitProcessDiff(seenStdout, status.stdout, status.stdoutBytes ?? Buffer.byteLength(status.stdout), options.onStdout);
+        emitProcessDiff(seenStderr, status.stderr, status.stderrBytes ?? Buffer.byteLength(status.stderr), options.onStderr);
+      }
+      if (status.status === 'exited') {
+        const durationMs = Date.parse(status.exitedAt ?? '') - Date.parse(status.startedAt);
+        return {
+          stdout: status.stdout,
+          stderr: status.stderr,
+          exitCode: status.exitCode ?? 128,
+          durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0,
+        };
+      }
+    }
+  } catch (error) {
+    if (Date.now() < deadline) {
+      // The caller can't follow the job after this, so don't leave it running.
+      await killJob(inst, processPath);
+      throw error;
+    }
+  }
+  await killJob(inst, processPath);
+  throw new PlatformClientError('command_timeout', `Command timed out (job ${job.jobId})`);
+}
+
+async function killJob(inst: PlatformInstance, processPath: string): Promise<void> {
+  await inst.client.post(`${processPath}/kill`, { signal: 'SIGKILL' }, {
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+}
+
 export const platform = defineProvider<PlatformInstance, PlatformConfig>({
   name: 'platform',
+  // The platform router picks the provider and its region for a standard area.
+  regions: {
+    routed: true,
+    support: () => ({ placement: 'selectable', regions: Object.fromEntries(REGION_CLASSES.map(area => [area, [area]])) }),
+    nativeOptions: () => ({}),
+  },
   methods: {
     instances: {
       create: async (config: PlatformConfig, options?: CreateInstanceOptions) => {
@@ -371,6 +571,19 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         }
       },
 
+      plan: async (config: PlatformConfig, options?: CreateInstanceOptions): Promise<SandboxPlan> => {
+        const client = await resolveClient(config);
+        const body = buildCreateBody(config, options);
+        // The minted key would never match a row; only a caller's own key can report a replay.
+        if ((options as PlatformCreateOptions | undefined)?.idempotencyKey === undefined) delete body.idempotencyKey;
+        // A dry run creates nothing, so network retries are safe here.
+        const res = await request(
+          () => client.post<unknown>(SANDBOXES, { ...body, dryRun: true }, { signal: options?.signal }),
+          true,
+        );
+        return settleDryRunResponse(res, (id) => destroySandbox(client, id));
+      },
+
       getById: async (config: PlatformConfig, instanceId: string) => {
         const client = await resolveClient(config);
         try {
@@ -409,42 +622,43 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
       },
 
       destroy: async (config: PlatformConfig, instanceId: string) => {
-        const client = await resolveClient(config);
-        try {
-          await request(() => client.del(`${SANDBOXES}/${instanceId}`), true);
-        } catch (error) {
-          // Destroy is idempotent: a missing row is already gone.
-          if (!(error instanceof PlatformApiError && error.status === 404)) throw error;
-        }
+        await destroySandbox(await resolveClient(config), instanceId);
       },
 
       runCommand: async (inst: PlatformInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         if (options?.background) {
-          // Same request-size guard the buffered path applies.
-          checkCommandLength(command);
           await request(
             () =>
-              inst.client.post(`${SANDBOXES}/${inst.id}/processes`, {
-                command,
-                ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-                ...(Object.keys({ ...inst.envs, ...(options.env ?? {}) }).length > 0
-                  ? { env: { ...inst.envs, ...(options.env ?? {}) } }
-                  : {}),
-              }),
+              // Background work has never taken a timeout; it runs until it exits.
+              inst.client.post(`${SANDBOXES}/${inst.id}/processes`, commandBody(inst, command, { ...options, timeout: undefined })),
             false,
           );
           return { stdout: '', stderr: '', exitCode: 0, durationMs: 0 };
         }
+        if (options?.timeout !== undefined && options.timeout > BUFFERED_COMMAND_LIMIT_MS) {
+          const long = await runLongCommand(inst, command, { ...options, timeout: options.timeout });
+          if ('result' in long) return long.result;
+          options = long.buffered;
+        }
         const res = await request(
-          () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options)),
+          () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
+            responseTimeoutMs: BUFFERED_RESPONSE_TIMEOUT_MS,
+          }),
           false,
         );
         return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, durationMs: res.durationMs };
       },
 
       streamCommand: async (inst: PlatformInstance, command: string, options: RunCommandOptions): Promise<CommandResult> => {
+        if (options.timeout !== undefined && options.timeout > BUFFERED_COMMAND_LIMIT_MS) {
+          const long = await runLongCommand(inst, command, { ...options, timeout: options.timeout });
+          if ('result' in long) return long.result;
+          options = long.buffered;
+        }
         const body = await request(
-          () => inst.client.postStream(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options)),
+          () => inst.client.postStream(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
+            responseTimeoutMs: BUFFERED_RESPONSE_TIMEOUT_MS,
+          }),
           false,
         );
         let stdout = '';
@@ -484,7 +698,8 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         return toInfo(res.sandbox, inst.createTimeout);
       },
 
-      getUrl: async (inst: PlatformInstance, options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> => {
+      getUrl: async (inst: PlatformInstance, options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean }): Promise<string> => {
+        if (options.newToken) throw new Error("The ComputeSDK gateway can't replace a port URL's token");
         try {
           // `public: true` creates a permanent unauthenticated port URL
           // (provider-side feature, e.g. Agent37 public ports); the default
@@ -606,6 +821,44 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
   },
 });
 
+async function destroySandbox(client: PlatformClient, instanceId: string): Promise<void> {
+  try {
+    await request(() => client.del(`${SANDBOXES}/${instanceId}`), true);
+  } catch (error) {
+    // Destroy is idempotent: a missing row is already gone.
+    if (!(error instanceof PlatformApiError && error.status === 404)) throw error;
+  }
+}
+
+/**
+ * Reads a dry-run create response. A server that predates `dryRun` ignores
+ * the field and creates a real sandbox; that sandbox is destroyed (awaited,
+ * best effort) and the call fails with `dry_run_unsupported` instead of
+ * handing back a create as if it were a plan.
+ */
+export async function settleDryRunResponse(
+  res: unknown,
+  destroy: (sandboxId: string) => Promise<unknown>,
+): Promise<SandboxPlan> {
+  const body = (res && typeof res === 'object' ? res : {}) as Partial<SandboxPlanResponse> & { sandbox?: { id?: unknown } };
+  if (body.dryRun === true && body.plan && typeof body.plan === 'object') return body.plan;
+  const id = body.sandbox && typeof body.sandbox.id === 'string' ? body.sandbox.id : undefined;
+  if (id === undefined) {
+    const error = new PlatformClientError('dry_run_unsupported', 'This server does not support dry runs: it answered without a plan.');
+    error.fallback = false;
+    throw error;
+  }
+  let outcome: string;
+  try {
+    await destroy(id);
+    outcome = 'was destroyed';
+  } catch (destroyError) {
+    outcome = `could not be destroyed: ${destroyError instanceof Error ? destroyError.message : String(destroyError)}`;
+  }
+  const error = new PlatformClientError('dry_run_unsupported', `This server does not support dry runs; the sandbox it created (${id}) ${outcome}`);
+  error.fallback = false;
+  throw error;
+}
 function outcomeUnknown(key: string): PlatformClientError {
   const err = new PlatformClientError(
     'create_outcome_unknown',

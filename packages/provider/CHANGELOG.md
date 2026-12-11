@@ -1,5 +1,100 @@
 # @computesdk/provider
 
+## 2.1.39
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - daemond@0.1.12
+
+## 2.1.38
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - daemond@0.1.12
+
+## 2.1.37
+
+### Patch Changes
+
+- Updated dependencies [11dc99b]
+  - daemond@0.1.12
+  - computesdk@4.1.31
+
+## 2.1.36
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - daemond@0.1.11
+
+## 2.1.35
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+- Updated dependencies [1de7f3a]
+- Updated dependencies [d7ebe84]
+  - computesdk@4.1.29
+  - daemond@0.1.11
+
+## 2.1.34
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - daemond@0.1.10
+
+## 2.1.33
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - daemond@0.1.10
+
+## 2.1.32
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - daemond@0.1.10
+
+## 2.1.31
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - daemond@0.1.10
+
+## 2.1.30
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - daemond@0.1.10
+
+## 2.1.29
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - @computesdk/cmd@0.4.2
+  - computesdk@4.1.23
+  - daemond@0.1.10
+
 ## 2.1.28
 
 ### Patch Changes

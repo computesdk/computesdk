@@ -16,10 +16,24 @@ type ModalNativeSandbox = Sandbox;
 const DEFAULT_IMAGE = 'node:22';
 const DEFAULT_APP_NAME = 'computesdk-modal';
 const DEFAULT_DAEMON_SSE_PORT = 38989;
-/** Modal's `cpu` counts physical cores; one physical core is 2 vCPUs. */
-const VCPUS_PER_MODAL_CORE = 2;
+const DEFAULT_MODAL_CPU_REQUEST = 0.125;
+// The gVisor CPU quota uses physical cores, with two vCPUs per core.
+const GVISOR_VCPUS_PER_CORE = 2;
 /** Sandbox disk cannot be resized: the VM rootfs is a fixed 512 GiB (gVisor's default quota is the same). */
 const MODAL_SANDBOX_DISK_MIB = 512 * 1024;
+
+function resolveSandboxRuntime(options: Pick<SandboxCreateParams, 'runtime' | 'gpu'>): NonNullable<SandboxCreateParams['runtime']> {
+  return options.runtime ?? (options.gpu ? 'gvisor' : 'vm');
+}
+
+/**
+ * Modal rejects a `timeoutMs` that isn't a whole number of seconds, on create
+ * and on exec. Round up so a caller's millisecond deadline (a job's remaining
+ * budget, say) still runs instead of failing before it starts.
+ */
+function wholeSeconds(ms: number | undefined): number | undefined {
+  return ms === undefined ? undefined : Math.ceil(ms / 1000) * 1000;
+}
 
 function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePort?: number | false): number[] {
   const daemonPort = daemonSsePort === false ? undefined : (daemonSsePort ?? DEFAULT_DAEMON_SSE_PORT);
@@ -28,14 +42,22 @@ function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePor
   return Array.from(new Set(merged.filter((port) => Number.isInteger(port) && port > 0 && port <= 65535)));
 }
 
-async function loadImage(client: ModalClient, app: App, sourceId: string | undefined): Promise<Image> {
+/**
+ * `image` is a registry reference (`python:3.12`), so it skips the image-id
+ * lookup: `fromId` only answers Modal image ids, and a registry tag would make
+ * it fail one request before falling back. A snapshot or template id keeps the
+ * id-first path so an evicted image can still be rebuilt from its tag.
+ */
+async function loadImage(client: ModalClient, app: App, source: { id?: string; image?: string }): Promise<Image> {
   let image: Image;
-  if (sourceId) {
+  if (source.id) {
     try {
-      image = await client.images.fromId(sourceId);
+      image = await client.images.fromId(source.id);
     } catch {
-      image = client.images.fromRegistry(sourceId);
+      image = client.images.fromRegistry(source.id);
     }
+  } else if (source.image) {
+    image = client.images.fromRegistry(source.image);
   } else {
     image = client.images.fromRegistry(DEFAULT_IMAGE);
   }
@@ -168,6 +190,32 @@ async function resolveSandboxPath(
 
 const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   name: 'modal',
+  // https://modal.com/docs/guide/region-selection: Modal's own names are the standard areas.
+  regions: {
+    support: () => ({
+      placement: 'selectable',
+      regions: {
+        us: ['us'],
+        'us-east': ['us-east'],
+        'us-central': ['us-central'],
+        'us-south': ['us-south'],
+        'us-west': ['us-west'],
+        ca: ['ca'],
+        eu: ['eu'],
+        'eu-west': ['eu-west', 'uk'],
+        'eu-north': ['eu-north'],
+        'eu-south': ['eu-south'],
+        ap: ['ap'],
+        'ap-northeast': ['ap-northeast', 'jp', 'kr'],
+        'ap-southeast': ['ap-southeast', 'au'],
+        'ap-south': ['ap-south', 'in'],
+        sa: ['sa'],
+        me: ['me'],
+        af: ['af'],
+      },
+    }),
+    nativeOptions: region => ({ regions: [region] }),
+  },
   // Request and limit both equal the profile, so the Sandbox neither gets less
   // nor bursts past it (Modal's default CPU limit is the request + 16 cores).
   sizes: (_config, profile, options) => {
@@ -180,10 +228,14 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
         experimental.vm_sidecar_memory_reserve_mib !== undefined) {
       return { status: 'unsupported', reason: 'A VM sidecar memory reserve is carved out of the Sandbox memory, leaving the main VM below the standard size.' };
     }
-    const cores = profile.vcpus / VCPUS_PER_MODAL_CORE;
+    const isVm = resolveSandboxRuntime(native) === 'vm';
+    // The guest VM gets one vCPU per whole core of the CPU limit. Keep the
+    // default request so CPU usage can burst up to that limit.
+    const cpuLimit = isVm ? profile.vcpus : profile.vcpus / GVISOR_VCPUS_PER_CORE;
+    const cpu = isVm ? DEFAULT_MODAL_CPU_REQUEST : cpuLimit;
     return {
       status: 'supported',
-      nativeOptions: { cpu: cores, cpuLimit: cores, memoryMiB: profile.memoryMiB, memoryLimitMiB: profile.memoryMiB },
+      nativeOptions: { cpu, cpuLimit, memoryMiB: profile.memoryMiB, memoryLimitMiB: profile.memoryMiB },
       resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: MODAL_SANDBOX_DISK_MIB },
     };
   },
@@ -203,6 +255,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             metadata: _metadata,
             templateId,
             snapshotId,
+            image: optImage,
             sandboxId: _sandboxId,
             namespace: _namespace,
             directory: _directory,
@@ -218,10 +271,15 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
+          // A snapshot or template is a Modal image id and wins over `image`;
+          // `image` is a registry reference for the base root filesystem and,
+          // when neither is given, `loadImage` still falls back to DEFAULT_IMAGE.
+          const imageName = typeof optImage === 'string' && optImage.trim() ? optImage.trim() : undefined;
           const sourceId = snapshotId || templateId;
-          const cacheKey = sourceId ?? DEFAULT_IMAGE;
+          const source = sourceId ? { id: sourceId } : imageName ? { image: imageName } : {};
+          const cacheKey = sourceId || imageName || DEFAULT_IMAGE;
           const promise = cached(config._imageCache, cacheKey, MAX_IMAGE_CACHE_SIZE, () => {
-            const pending = loadImage(client, app, sourceId).catch((err) => {
+            const pending = loadImage(client, app, source).catch((err) => {
               // An evicted or invalidated load must not remove its replacement.
               if (config._imageCache.get(cacheKey) === pending) config._imageCache.delete(cacheKey);
               throw err;
@@ -233,13 +291,13 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const sandboxOptions: SandboxCreateParams = {
             ...(providerOptions as Partial<SandboxCreateParams>),
           };
-          sandboxOptions.runtime ??= sandboxOptions.gpu ? 'gvisor' : 'vm';
+          sandboxOptions.runtime = resolveSandboxRuntime(sandboxOptions);
 
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) sandboxOptions.encryptedPorts = ports;
 
           const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxOptions.timeoutMs = timeout;
+          if (timeout) sandboxOptions.timeoutMs = wholeSeconds(timeout);
 
           if (envs && Object.keys(envs).length > 0) sandboxOptions.env = envs;
           if (name) sandboxOptions.name = name;
@@ -310,7 +368,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             fullCommand = `${exports} ${fullCommand}`;
           }
 
-          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: options?.timeout });
+          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout) });
           // Drain both pipes while the command runs, and wait for their EOFs
           // as well as process exit so trailing output is included.
           const [stdout, stderr, exitCode] = await Promise.all([

@@ -325,10 +325,9 @@ function startJob(msg: WireMessage): Job | string {
     if (finished) return;
     finished = true;
     if (timer) clearTimeout(timer);
-    if (killTimer) {
-      clearTimeout(killTimer);
-      killTimer = null;
-    }
+    // A timed-out job's group still gets its SIGKILL: the wrapper shell can
+    // exit on SIGTERM while descendants that ignored it keep running.
+    killTimer?.unref();
 
     if (timedOut) {
       const note = "seed daemon: command timed out\n";
@@ -615,6 +614,8 @@ async function main(): Promise<void> {
 
   const server = net.createServer((conn) => {
     let buffer = "";
+    // A client that disconnects mid-write (EPIPE) must not crash the daemon.
+    conn.on("error", () => {});
     conn.on("data", (chunk: Buffer | string) => {
       buffer += String(chunk);
       let idx = -1;

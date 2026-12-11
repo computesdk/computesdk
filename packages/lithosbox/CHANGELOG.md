@@ -1,0 +1,24 @@
+# @computesdk/lithosbox
+
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.1.2
+
+### Patch Changes
+
+- f8b973c: `readdir` now fails on a path that is not a directory instead of listing a regular file as a directory, and a `runCommand` with any `timeout` runs through the streaming exec API so the API kills the command when the timeout passes.
+
+## 0.1.1
+
+### Patch Changes
+
+- f137a6e: Add LithosBox provider
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38

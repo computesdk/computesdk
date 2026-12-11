@@ -1,5 +1,101 @@
 # @computesdk/cloudflare
 
+## 2.1.31
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 2.1.30
+
+### Patch Changes
+
+- 891bd8e: Cloudflare supports `xl`, `2xl` and `3xl` (20 GB disk) through the bridge Worker. The bridge's `start()` now waits until the container answers a command, so a start over the account's per-instance limit fails the create with Cloudflare's error instead of returning a sandbox whose container never started. Redeploy the bridge Worker to use the larger sizes; an older bridge or a direct `sandboxBinding` refuses them before creating anything.
+
+## 2.1.29
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 2.1.28
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 2.1.27
+
+### Patch Changes
+
+- 04d3aec: Clamp an execution `timeout` above 15 minutes to 15 minutes instead of failing. Cloudflare stops commands at that ceiling anyway. A `timeout` of 0 or less still throws.
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 2.1.26
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 2.1.25
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 2.1.24
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 2.1.23
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 2.1.22
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 2.1.21
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 2.1.20
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
 ## 2.1.19
 
 ### Patch Changes

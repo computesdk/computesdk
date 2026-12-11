@@ -28,6 +28,20 @@ layout:
 sandboxes for running agent and developer workloads. They can live forever and bill only for active 
 CPU, memory, and disk usage.
 
+## Start with the router
+
+The fastest way to try Sail is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create sail
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Sail. You do not need a local Sail SDK. If you already have the CLI, run `compute new sail` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Sail key.
+
+To call Sail directly from your own code with your own credentials, use the adapter package below.
+
 ## Lifecycle
 
 `pause()`/`resume()` preserve memory and processes. `snapshot.create()` uses a checkpoint, preserves rootfs (including `/tmp`) and memory, and leaves the source running. `instances.create({ snapshotId })` starts a new Sailbox from that checkpoint.
@@ -71,6 +85,7 @@ interface SailConfig {
   apiKey?: string;
   app?: string;
   image?: ImageSpec | Image;
+  region?: string;
 }
 ```
 
@@ -78,6 +93,12 @@ interface SailConfig {
 `computesdk`, and is created on first use when missing. `image` defaults to
 Sail's ARM64 Devbox builtin, which includes Node.js and Bun. Pass a different
 image when the workload needs another runtime or architecture.
+
+`region` is the Sail region new Sailboxes are created in, such as
+`sail({ region: 'us-east' })`. Sail's regions are `us-west` (the default) and
+`us-east`. Choose the region closest to your client to lower command and file
+latency. When omitted, Sail uses its default region. A Sailbox stays in its
+region for its whole life, and a `snapshotId` restore does not take a region.
 
 Create accepts a standard `sizeClass`, Sail's `vcpuCount` (1 to 64), the
 deprecated Sailbox `size` values `s`, `m`, and `l`, optional `memoryGib`, a

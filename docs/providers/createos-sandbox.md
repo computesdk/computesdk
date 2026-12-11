@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # CreateOS
@@ -30,6 +27,18 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/createos/" %}
 
 CreateOS provider for ComputeSDK — NodeOps VM sandboxes with pause/resume/fork snapshots. A thin adapter over the official `@nodeops-createos/sandbox` package.
+
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to CreateOS:
+
+```bash
+compute new createos-sandbox
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own CreateOS key.
+
+To call CreateOS directly from your own code with your own credentials, use the adapter package below.
 
 ## Lifecycle
 

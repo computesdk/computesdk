@@ -33,4 +33,15 @@ describe('browserbase option mapping', () => {
       },
     });
   });
+
+  it('passes size through to browserSettings', async () => {
+    const provider = browserbase({ apiKey: 'test', projectId: 'project-id' });
+
+    await provider.session.create({ size: 'xlarge' } as Parameters<typeof provider.session.create>[0]);
+
+    expect(sdk.create).toHaveBeenLastCalledWith({
+      projectId: 'project-id',
+      browserSettings: { size: 'xlarge' },
+    });
+  });
 });

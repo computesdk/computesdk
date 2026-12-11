@@ -1,5 +1,100 @@
 # @computesdk/kernel
 
+## 0.2.46
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.2.45
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.2.44
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 0.2.43
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.2.42
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 0.2.41
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 0.2.40
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 0.2.39
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 0.2.38
+
+### Patch Changes
+
+- b69d156: Map `proxies` to a Kernel proxy instead of ignoring it. `proxies: true` attaches a US residential proxy, matching what `proxies: true` means for the other browser providers, and a typed `ProxyConfig` (`residential`, `isp` or `datacenter`, with an optional country, plus state and city for residential) attaches that type. A config with `domainPattern` is not attached, since a Kernel proxy covers the whole session. The adapter reuses the org's proxy with the same name (`computesdk-residential-us`, for example) and creates it on first use. If the proxy can't be found or created, the session keeps Kernel's default egress and the adapter logs a warning. Custom proxies are still ignored with a warning.
+
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 0.2.36
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 0.2.35
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
 ## 0.2.34
 
 ### Patch Changes

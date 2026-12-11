@@ -100,6 +100,7 @@ export type PlatformClientErrorCode =
   | 'invalid_argument'
   | 'stream_ended'
   | 'create_outcome_unknown'
+  | 'dry_run_unsupported'
   | 'workflow_not_found'
   | (string & {});
 
@@ -223,13 +224,27 @@ export class PlatformClient {
   }
 
   async post<T>(path: string, body: Record<string, unknown> = {}, opts?: RequestOpts): Promise<T> {
-    const res = await this.fetchImpl(`${this.auth.baseUrl}${path}`, {
+    const res = await this.postJson(path, body, opts);
+    return this.parse<T>(res);
+  }
+
+  private async postJson(path: string, body: Record<string, unknown>, opts?: RequestOpts, accept?: string): Promise<Response> {
+    const init: RequestInit & { dispatcher?: Pick<import('undici').Dispatcher, 'dispatch'> } = {
       method: 'POST',
-      headers: { ...this.headers(), 'content-type': 'application/json' },
+      headers: { ...this.headers(), 'content-type': 'application/json', ...(accept ? { accept } : {}) },
       body: JSON.stringify(body),
       signal: opts?.signal,
-    });
-    return this.parse<T>(res);
+    };
+    if (opts?.responseTimeoutMs !== undefined && this.fetchImpl === globalThis.fetch &&
+        typeof process !== 'undefined' && process.versions?.node) {
+      // Buffered commands follow a create, so Node's fetch has already set the
+      // global dispatcher; otherwise npm undici's getGlobalDispatcher installs one.
+      const { getGlobalDispatcher } = await import('undici');
+      const headersTimeout = opts.responseTimeoutMs;
+      // Preserve any proxy or dispatcher installed by the application.
+      init.dispatcher = { dispatch: (options, handler) => getGlobalDispatcher().dispatch({ ...options, headersTimeout }, handler) };
+    }
+    return this.fetchImpl(`${this.auth.baseUrl}${path}`, init);
   }
 
   /**
@@ -241,12 +256,7 @@ export class PlatformClient {
     body: Record<string, unknown> = {},
     opts?: RequestOpts,
   ): Promise<ReadableStream<Uint8Array>> {
-    const res = await this.fetchImpl(`${this.auth.baseUrl}${path}`, {
-      method: 'POST',
-      headers: { ...this.headers(), 'content-type': 'application/json', accept: 'text/event-stream' },
-      body: JSON.stringify(body),
-      signal: opts?.signal,
-    });
+    const res = await this.postJson(path, body, opts, 'text/event-stream');
     if (!res.ok) {
       await this.parse(res); // throws
     }
@@ -407,6 +417,8 @@ function apiError(res: Response, body: unknown): PlatformApiError {
 
 export interface RequestOpts {
   signal?: AbortSignal;
+  /** Override the Node fetch response-header timeout for this request only. */
+  responseTimeoutMs?: number;
 }
 
 function errorMessage(body: unknown, status: number): string {

@@ -21,6 +21,7 @@ const h = vi.hoisted(() => {
     }>,
     notFoundOnGet: false,
     terminate: vi.fn(async () => undefined),
+    setAutoSleep: vi.fn(async (_preference: unknown) => undefined),
     getVolume: vi.fn(),
     listVolumes: vi.fn(),
     deleteVolume: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock('@sailresearch/sdk', () => {
         return h.state.lastBox.listenerValue;
       }),
       waitForListener: vi.fn(async () => h.state.lastBox.listenerValue),
+      setAutoSleep: h.state.setAutoSleep,
       pause: vi.fn(async () => undefined),
       resume: vi.fn(async () => undefined),
     };
@@ -152,6 +154,7 @@ beforeEach(async () => {
   h.state.lsResult = [];
   h.state.notFoundOnGet = false;
   vi.clearAllMocks();
+  h.state.setAutoSleep.mockReset().mockResolvedValue(undefined);
   h.state.expiresAt = undefined;
   h.state.getVolume.mockReset().mockImplementation(async (name: string, mint: boolean) => {
     if (name === 'data' || mint) return { volumeId: 'vol_1', name, status: 'ready' };
@@ -179,16 +182,18 @@ describe('sail provider', () => {
       app: { id: 'app_demo', name: 'demo' },
       image: { base: 'devbox' },
       name: 'first',
+      autoSleep: { automatic: false },
     });
     expect(h.state.createArgs[1]).toMatchObject({
       image: { base: 'devbox' },
+      autoSleep: { automatic: false },
     });
     expect(h.state.createArgs[1]).not.toHaveProperty('size');
     expect(h.state.createArgs[1]).not.toHaveProperty('vcpuCount');
     expect(h.state.createArgs[1]).not.toHaveProperty('memoryLimitGib');
     expect(String(h.state.createArgs[1].name)).toMatch(/^csdk-/);
     expect(sdk.Image.devbox).toHaveBeenCalledTimes(2);
-    expect(sdk.Image.devbox).toHaveBeenCalledWith('arm64');
+    expect(sdk.Image.devbox).toHaveBeenCalledWith('amd64');
   });
 
   it('retries a failed app lookup', async () => {
@@ -235,7 +240,7 @@ describe('sail provider', () => {
   it('imports a create-time OCI image and passes lifetime and environment to Sail', async () => {
     const sdk = await import('@sailresearch/sdk');
     await provider().sandbox.create({ image: 'node:22', envs: { MODE: 'test' }, timeout: 30_001 });
-    expect(sdk.Image.fromRegistry).toHaveBeenCalledWith('node:22');
+    expect(sdk.Image.fromRegistry).toHaveBeenCalledWith('node:22', { architecture: 'amd64' });
     expect(sdk.Image.devbox).not.toHaveBeenCalled();
     expect(h.state.createArgs[0]).toMatchObject({ image: { base: 'node:22' }, env: { MODE: 'test' }, maxLifetimeSeconds: 31 });
   });
@@ -246,6 +251,19 @@ describe('sail provider', () => {
     expect(h.state.createArgs[0].image).toBe(image);
     expect(h.state.createArgs[0]).not.toHaveProperty('size');
     expect(h.state.createArgs[0].maxLifetimeSeconds).toBeUndefined();
+  });
+
+  it('creates Sailboxes in the configured region and omits it by default', async () => {
+    await sail({ app: 'demo', apiKey: 'key', region: 'us-east' }).sandbox.create();
+    await provider().sandbox.create();
+    expect(h.state.createArgs[0]).toMatchObject({ region: 'us-east' });
+    expect(h.state.createArgs[1]).not.toHaveProperty('region');
+  });
+
+  it('does not send the configured region with a checkpoint restore', async () => {
+    await sail({ app: 'demo', apiKey: 'key', region: 'us-east' }).sandbox.create({ snapshotId: 'ckpt_1' });
+    expect(h.state.createArgs[0]).toMatchObject({ checkpointId: 'ckpt_1' });
+    expect(h.state.createArgs[0]).not.toHaveProperty('region');
   });
 
   it.each([0, -1, NaN, Infinity, 4_294_967_295_001])('rejects invalid lifetime %s before creating a box', async (timeout) => {
@@ -279,6 +297,13 @@ describe('sail provider', () => {
   it('passes a hard lifetime to checkpoint restores', async () => {
     await provider().sandbox.create({ snapshotId: 'ckpt_1', timeout: 10_000 });
     expect(h.state.createArgs[0]).toMatchObject({ checkpointId: 'ckpt_1', maxLifetimeSeconds: 10 });
+    expect(h.state.setAutoSleep).toHaveBeenCalledWith({ automatic: false });
+  });
+
+  it('terminates a restored box if disabling autosleep fails', async () => {
+    h.state.setAutoSleep.mockRejectedValueOnce(new Error('autosleep update failed'));
+    await expect(provider().sandbox.create({ snapshotId: 'ckpt_1' })).rejects.toThrow('autosleep update failed');
+    expect(h.state.terminate).toHaveBeenCalledWith('sb_restored');
   });
 
   it('reports remaining lifetime from refreshed state', async () => {

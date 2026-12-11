@@ -83,6 +83,8 @@ All paths below are relative to `/api/v1`. See [hosted sandboxes](sandboxes.md) 
 
 A REST create may narrow the saved router with `only` (a nonempty array of provider names without regions) and override its account mode with `byok` (`off`, `first`, `fallback`, `only`). Neither may accompany `provider` or `providerOrder`. A quote accepts comma-separated `only` names and the same mode override. These REST fields are distinct from the typed SDK create options.
 
+A create with `"dryRun": true` runs every create check and creates nothing. It answers 200 with `{ dryRun: true, plan }`: `ok` (with a typed `reason` when false), `placement`, `rate`, `estimatedCostUsd`, `requiredHoldUsd`, `creditBalanceUsd`, `providerOrder`, `walk` (each entry's `verdict` and `reason`), `cooling`, `pool`, `houseSpread` (under `auto` and `cheapest`, each managed account's chance of being tried first, since each create picks by weight) and, when the `idempotencyKey` already names a sandbox, `replay`. Invalid input and typed 402/409 errors are the same as a real create. The SDK exposes this as `compute.instances.plan()` and the CLI as `--dry-run`.
+
 ## Routing
 
 Sandboxes and Actions have separate saved routers. `GET`/`PATCH /sandboxes/routing` and `GET`/`PATCH /actions/routing` use the same contract. Both methods accept an org API key or an owner/admin user credential; OAuth credentials also need the product's read scope for GET or write scope for PATCH, plus `org:admin`.
@@ -91,7 +93,7 @@ GET and successful PATCH return:
 
 | Field | Meaning |
 | --- | --- |
-| `strategy` | `computesdk` (recommended order, the default), `cheapest` (price order for the size), or `custom` |
+| `strategy` | `auto` (the default: Sandboxes by weekly composite score, Actions by ComputeSDK's curated order), `cheapest` (price order for the size), or `custom` |
 | `routing` | Custom managed order, or `"default"` for either non-custom strategy; use `strategy` to distinguish them |
 | `managed` | Effective live managed accounts in order for `size` |
 | `size` | Preview size: `medium` for Sandboxes, `xlarge` for Actions |
@@ -104,7 +106,7 @@ PATCH requires at least one of `routing`, `byok`, or `byokOrder`:
 
 | Field | Accepted values |
 | --- | --- |
-| `routing` | `"computesdk"` (`"default"` is an alias), `"cheapest"`, or an array of live managed account names selecting `custom` |
+| `routing` | `"auto"` (`"computesdk"` and `"default"` are aliases), `"cheapest"`, or an array of live managed account names selecting `custom` |
 | `byok` | `"off"`, `"first"`, `"fallback"`, or `"only"` |
 | `byokOrder` | Array of the org's own `provider[:region]` preferences, subject to the product's settings validation |
 
@@ -115,7 +117,7 @@ curl https://platform.computesdk.com/api/v1/sandboxes/routing \
   -X PATCH -d '{"routing":"cheapest","byok":"fallback"}'
 ```
 
-Read `available` before saving a custom managed order. Unlisted accounts are excluded; `routing: []` selects an empty custom managed order. An account that is not live returns `400` with `Not a managed account: …`. Switching to `computesdk` or `cheapest` preserves the stored custom order. Sandboxes `byokOrder: []` resumes inheritance from Actions.
+Read `available` before saving a custom managed order. Unlisted accounts are excluded; `routing: []` selects an empty custom managed order. An account that is not live returns `400` with `Not a managed account: …`. Switching to `auto` or `cheapest` preserves the stored custom order. Sandboxes `byokOrder: []` resumes inheritance from Actions.
 
 The saved router applies to plain sandbox creates and Actions jobs using the org's order. Explicit provider orders and provider pins bypass it. Resource overrides and pool floors use the separate `/sandboxes/settings` and `/actions/settings` endpoints.
 

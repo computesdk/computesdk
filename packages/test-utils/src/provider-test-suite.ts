@@ -37,6 +37,8 @@ export interface ProviderTestConfig {
   timeout?: number;
   /** Skip tests that require real API calls */
   skipIntegration?: boolean;
+  /** Abort the suite's remaining tests after a sandbox setup failure. */
+  failFastOnCreateError?: boolean;
   /** Ports to expose when creating sandboxes (needed for getUrl tests on some providers) */
   ports?: number[];
   /** Whether this provider should run getUrl coverage tests */
@@ -100,6 +102,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
     supportsFilesystem = false,
     timeout = 60000,
     skipIntegration = false,
+    failFastOnCreateError = false,
     ports,
     supportsGetUrl = true,
     filesystemBasePath = '/tmp',
@@ -115,6 +118,8 @@ export function defineProviderTests(config: ProviderTestConfig) {
     failIfIntegrationRequired(name, skipIntegration);
 
     let sandbox: ProviderInstance;
+    let setupFailure: { error: unknown } | undefined;
+    let sandboxToCleanUp: ProviderInstance | undefined;
 
     const createSandbox = async () => {
       if (skipIntegration) {
@@ -143,11 +148,18 @@ export function defineProviderTests(config: ProviderTestConfig) {
     };
 
     beforeEach(async () => {
-      sandbox = await createSandbox();
+      if (setupFailure) throw setupFailure.error;
+      try {
+        sandbox = sandboxToCleanUp = await createSandbox();
+      } catch (error) {
+        if (failFastOnCreateError) setupFailure = { error };
+        throw error;
+      }
     }, 90000);
 
     afterEach(async () => {
-      await cleanupSandbox(sandbox);
+      if (sandboxToCleanUp) await cleanupSandbox(sandboxToCleanUp);
+      sandboxToCleanUp = undefined;
     }, 30000);
 
     it('should create a sandbox with valid ID', () => {

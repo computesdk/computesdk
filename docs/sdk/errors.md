@@ -11,7 +11,7 @@ The package exports `PlatformApiError` for API failures and `PlatformClientError
 ## Limits
 
 - File reads and writes through `filesystem` are limited to approximately 4 MB of UTF-8 data per call.
-- Buffered command timeouts are capped at 290 seconds; use `runCommand(command, { background: true })` for longer work.
+- Hosted commands with a timeout above 790 seconds use a tracked process automatically. Use `background: true` only when you don't want to wait.
 - Command length is limited to 64 KB.
 - Sandbox creation accepts up to 100 vault secret names.
 
@@ -43,4 +43,4 @@ If create throws `create_outcome_unknown`, a sandbox may already exist and be bi
 
 The provider retries `sandbox_booting` with backoff for approximately 60 seconds, rate limits using `Retry-After`, and network errors on GET/DELETE. Create recovery uses its idempotency key. Other POST operations are not generally retried.
 
-Capacity, credit and routing errors need a changed condition. Inspect codes such as `insufficient_credits`, `no_market_capacity`, `no_provider_configured` and `limit_not_met`; retrying the same request is not a substitute for configuring a valid route.
+Capacity, credit and routing errors need a changed condition. Inspect codes such as `insufficient_credits` and `no_provider_configured`; retrying the same request is not a substitute for configuring a valid route.

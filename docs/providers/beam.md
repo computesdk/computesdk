@@ -21,9 +21,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Beam
@@ -31,6 +28,20 @@ tags:
 {% embed url="https://www.computesdk.com/benchmarks/sandboxes/beam/" %}
 
 Beam provider for ComputeSDK
+
+## Start with the router
+
+The fastest way to try Beam is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create beam
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Beam. You do not need a local Beam SDK. If you already have the CLI, run `compute new beam` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Beam key.
+
+To call Beam directly from your own code with your own credentials, use the adapter package below.
 
 ## Standard sizes
 

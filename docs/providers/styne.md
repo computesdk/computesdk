@@ -26,6 +26,18 @@ layout:
 
 [Styne](https://styne.ai) provider for ComputeSDK - microVM sandboxes with streaming command output, file transfer, snapshots that keep memory and running processes, saved templates and persistent volumes.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Styne:
+
+```bash
+compute new styne
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Styne key.
+
+To call Styne directly from your own code with your own credentials, use the adapter package below.
+
 ## Installation & Setup
 
 ```bash

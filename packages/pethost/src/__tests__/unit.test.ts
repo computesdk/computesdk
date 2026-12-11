@@ -1,0 +1,176 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Sandboxes } from 'pethost/sandboxes';
+import type { Command, CreateSandboxRequest, RunCommandRequest, Sandbox } from 'pethost/sandboxes';
+import { pethost } from '../index';
+import type { PethostConfig, PethostRunCommandOptions } from '../index';
+import { commandText, exitCode, joinOutput } from '../commands';
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+describe('pethost standard sizes', () => {
+  it.each([
+    ['xs', undefined],
+    ['sm', undefined],
+    ['md', 'SMALL'],
+    ['lg', 'DEFAULT'],
+    ['xl', 'LARGE'],
+    ['2xl', 'XLARGE'],
+    ['3xl', undefined],
+  ] as const)('%s', (sizeClass, size) => {
+    const resolution = pethost({ token: 't' }).sizes.resolve(sizeClass);
+    if (size) expect(resolution).toMatchObject({ status: 'supported', nativeOptions: { size } });
+    else expect(resolution.status).toBe('unsupported');
+  });
+
+  it('rejects the native size alongside sizeClass', () => {
+    expect(() => pethost({ token: 't' }).sizes.resolve('md', { size: 'SMALL' })).toThrow(/size/);
+  });
+});
+
+describe('pethost commands', () => {
+  it('exports the env so every part of a compound command sees it', () => {
+    expect(commandText('echo "$A"; echo "$A"', { A: `a b $x 'q' "dq"` })).toBe(`export A="a b \\$x 'q' \\"dq\\""\necho "$A"; echo "$A"`);
+    expect(commandText('true')).toBe('true');
+    expect(() => commandText('true', { 'A-B': 'x' })).toThrow(/Invalid environment variable name/);
+  });
+
+  it('maps how a command ended to an exit code', () => {
+    const ended = (fields: Partial<Command>) => ({ commandId: 'c', ...fields }) as Command;
+    expect(exitCode(ended({ state: 'EXITED', exitCode: 3 }))).toBe(3);
+    expect(exitCode(ended({ state: 'TIMED_OUT', exitCode: 137 }))).toBe(124);
+    expect(() => exitCode(ended({ state: 'LOST' }))).toThrow(/lost/);
+  });
+
+  it('joins a first answer with the stream that followed it, by byte offsets', () => {
+    // The stream replayed from before the first answer's text: it alone is the whole.
+    expect(joinOutput('cdef', 6n, bytes('abcdefgh'), 8n)).toBe('abcdefgh');
+    // The stream began inside the first answer's text: the overlap is not repeated.
+    expect(joinOutput('abcdef', 6n, bytes('efgh'), 8n)).toBe('abcdefgh');
+    // The stream began after the first answer ended: what lay between is gone.
+    expect(joinOutput('ab', 2n, bytes('gh'), 8n)).toBe('abgh');
+    // A command that wrote nothing more.
+    expect(joinOutput('abc', 3n, bytes(''), 3n)).toBe('abc');
+  });
+});
+
+describe('pethost config', () => {
+  it('asks for a token before any call', async () => {
+    const saved = process.env.PETHOST_TOKEN;
+    delete process.env.PETHOST_TOKEN;
+    try {
+      await expect(pethost().instances.create()).rejects.toThrow(/PETHOST_TOKEN/);
+    } finally {
+      if (saved !== undefined) process.env.PETHOST_TOKEN = saved;
+    }
+  });
+
+  it('refuses create options of other providers', async () => {
+    await expect(pethost({ token: 't' }).instances.create({ memoryMiB: 4096 })).rejects.toThrow(/does not take memoryMiB/);
+    await expect(pethost({ token: 't' }).instances.create({ templateId: 'a', snapshotId: 'b' })).rejects.toThrow(/not both/);
+  });
+
+  it('declares what pause and snapshots keep', () => {
+    const provider = pethost({ token: 't' });
+    expect(provider.instances.pause).toEqual({ memory: true });
+    expect(provider.snapshot.capabilities).toMatchObject({ scope: 'rootfs', memory: false, source: 'kept', readiness: 'eventual' });
+  });
+});
+
+/** Creates through a client whose createSandbox and runCommand answer without the network. */
+function mockClient() {
+  const record = { sandboxId: 'sbx-1', state: 'RUNNING' } as Sandbox;
+  const create = vi.spyOn(Sandboxes.prototype, 'createSandbox').mockResolvedValue(record);
+  const ended = { commandId: 'c', state: 'EXITED', exitCode: 0, stdout: '', stderr: '' } as unknown as Command;
+  const run = vi.spyOn(Sandboxes.prototype, 'runCommand').mockResolvedValue(ended);
+  return {
+    sent: () => create.mock.calls.map(([request]) => request as CreateSandboxRequest),
+    ran: () => run.mock.calls.map(([request]) => request as RunCommandRequest),
+  };
+}
+
+describe('pethost lifetime and idle timeout', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const lifecycleOf = async (config: PethostConfig, options?: Record<string, unknown>) => {
+    const mock = mockClient();
+    await pethost({ token: 't', ...config }).instances.create(options);
+    return mock.sent()[0].settings?.lifecycle;
+  };
+
+  it('sends timeout as the idle timer, never as a lifetime', async () => {
+    expect(await lifecycleOf({}, { timeout: 90_500 })).toEqual({ deleteAfterIdleSeconds: 91 });
+  });
+
+  it('sends deleteAfterSeconds as the lifetime, beside the idle timer and the native lifecycle', async () => {
+    const native = { lifecycle: { pauseAfterIdleSeconds: 0 } };
+    expect(await lifecycleOf({ settings: native }, { deleteAfterSeconds: 240, timeout: 240_000 }))
+      .toEqual({ pauseAfterIdleSeconds: 0, deleteAfterIdleSeconds: 240, deleteAfterSeconds: 240 });
+  });
+
+  it("takes the config's lifetime, which a create's own replaces, 0 included", async () => {
+    expect(await lifecycleOf({ deleteAfterSeconds: 3600 })).toEqual({ deleteAfterSeconds: 3600 });
+    expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { deleteAfterSeconds: 0 })).toEqual({ deleteAfterSeconds: 0 });
+  });
+
+  it("lets a create's native lifecycle replace the config's timers, 0 included", async () => {
+    for (const deleteAfterSeconds of [60, 0]) {
+      expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { settings: { lifecycle: { deleteAfterSeconds } } }))
+        .toEqual({ deleteAfterSeconds });
+    }
+    for (const deleteAfterIdleSeconds of [60, 0]) {
+      expect(await lifecycleOf({ timeout: 600_000 }, { settings: { lifecycle: { deleteAfterIdleSeconds } } }))
+        .toEqual({ deleteAfterIdleSeconds });
+    }
+  });
+
+  it("keeps the config's timers beside another native timer of a create", async () => {
+    expect(await lifecycleOf({ deleteAfterSeconds: 3600, timeout: 600_000 }, { settings: { lifecycle: { pauseAfterIdleSeconds: 0 } } }))
+      .toEqual({ pauseAfterIdleSeconds: 0, deleteAfterIdleSeconds: 600, deleteAfterSeconds: 3600 });
+  });
+
+  it("lets a create's flat options replace its own native timers", async () => {
+    const settings = { lifecycle: { deleteAfterSeconds: 60, deleteAfterIdleSeconds: 60 } };
+    expect(await lifecycleOf({}, { settings, deleteAfterSeconds: 120, timeout: 30_000 }))
+      .toEqual({ deleteAfterSeconds: 120, deleteAfterIdleSeconds: 30 });
+  });
+
+  it("lets a create's native size replace the config's", async () => {
+    const mock = mockClient();
+    await pethost({ token: 't', size: 'LARGE' }).instances.create({ settings: { size: 'SMALL' } });
+    expect(mock.sent()[0].settings?.size).toBe('SMALL');
+  });
+
+  it("leaves the template's lifecycle alone when neither is set", async () => {
+    expect(await lifecycleOf({})).toBeUndefined();
+  });
+
+  it('refuses invalid deleteAfterSeconds values with a clear error', async () => {
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 0x1_0000_0000]) {
+      await expect(lifecycleOf({ deleteAfterSeconds: bad })).rejects.toThrow(/Pethost deleteAfterSeconds/);
+    }
+  });
+});
+
+describe('pethost command user', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("runs as Pethost's default user unless the config or the command names one", async () => {
+    const mock = mockClient();
+    const plain = await pethost({ token: 't' }).instances.create();
+    await plain.runCommand('id -un');
+    const asRoot: PethostRunCommandOptions = { user: 'root' };
+    await plain.runCommand('id -un', asRoot);
+    expect(mock.ran().map(request => request.user)).toEqual([undefined, 'root']);
+  });
+
+  it("runs every command as the config's user, which a command's own user overrides", async () => {
+    const mock = mockClient();
+    const provider = pethost({ token: 't', user: 'root' });
+    const created = await provider.instances.create();
+    await created.runCommand('id -un');
+    await created.runCommand('id -un', { background: true });
+    const asUser: PethostRunCommandOptions = { user: 'user' };
+    await created.runCommand('id -un', asUser);
+    expect(mock.ran().map(request => request.user)).toEqual(['root', 'root', 'user']);
+  });
+});

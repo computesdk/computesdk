@@ -24,6 +24,18 @@ layout:
 
 Boat provider for ComputeSDK, using the official `@boatdev/sdk`. Supports Ubuntu cloud sandboxes, shell commands, native output streaming, background commands, UTF-8 and binary file transfers, named snapshots/templates, interactive processes through the shared daemon, and HTTPS preview URLs.
 
+## Start with the router
+
+[Install the CLI](../getting-started/installation.md#cli), then create a sandbox pinned to Boat:
+
+```bash
+compute new boat
+```
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Boat key.
+
+To call Boat directly from your own code with your own credentials, use the adapter package below.
+
 ## Install and authenticate
 
 ```bash
@@ -148,10 +160,11 @@ Saving a running sandbox captures a fresh disk snapshot asynchronously. Snapshot
 ## Advanced lifecycle and limits
 
 ```typescript
+await sandbox.pause();  // Boat stop: saves the disk and releases the machine.
+await sandbox.resume(); // Same sandbox id; returns once it takes commands.
+
 const { api, id } = sandbox.getInstance();
-await api.stop({ sandboxId: id }); // Stops and retains the disk snapshot.
-await api.resume({ sandboxId: id });
 await api.fork({ sandboxId: id }); // Track and destroy the returned sandbox when finished.
 ```
 
-Use the native Boat client for stop/resume/fork, TTL extension, command history/logs, and other advanced controls. ComputeSDK destruction permanently deletes the sandbox. Boat offers fixed machine types rather than arbitrary CPU/RAM/disk allocation or GPU; unsupported resource/image/region options and arbitrary instance metadata are rejected. Setup scripts run in the background, so readiness does not guarantee setup completion.
+`pause()`/`resume()` perform a stop and a resume of the same sandbox. They keep the disk as a snapshot does (`/tmp` and tool caches are excluded) and do not preserve running processes or memory. Use the native Boat client for resume options, fork, TTL extension, command history/logs, and other advanced controls. ComputeSDK destruction permanently deletes the sandbox. Boat offers fixed machine types rather than arbitrary CPU/RAM/disk allocation or GPU; unsupported resource/image/region options and arbitrary instance metadata are rejected. Setup scripts run in the background, so readiness does not guarantee setup completion.

@@ -35,8 +35,10 @@ export interface SailConfig {
   apiKey?: string;
   /** App that owns created Sailboxes. Falls back to `SAIL_APP`, then `computesdk`. */
   app?: string;
-  /** Image used by created Sailboxes. Defaults to Sail's ARM64 Devbox builtin. */
+  /** Image used by created Sailboxes. Defaults to Sail's AMD64 Devbox builtin. */
   image?: ImageSpec | Image;
+  /** Sail region for created Sailboxes, such as `us-east`. Defaults to Sail's default region, `us-west`. */
+  region?: 'us-west' | 'us-east' | (string & {});
 }
 
 const PROVIDER = 'sail';
@@ -274,8 +276,8 @@ function lifetimeSeconds(timeout: number | undefined): number | undefined {
 /** Reject options that Sail cannot honor without changing their meaning. */
 function validateCreateOptions(options: CreateInstanceOptions | undefined): void {
   const supported = new Set([
-    'envs', 'image', 'memoryGib', 'name', 'provider', 'signal', 'size', 'snapshotId', 'timeout', 'vcpuCount',
-    'volumes',
+    'envs', 'image', 'memoryGib', 'name', 'provider', 'region', 'signal', 'size', 'snapshotId', 'timeout',
+    'vcpuCount', 'volumes',
   ]);
   const unsupported = Object.keys(options ?? {}).filter(
     (key) => options?.[key] !== undefined && !supported.has(key),
@@ -292,8 +294,9 @@ function validateCreateOptions(options: CreateInstanceOptions | undefined): void
   }
   if (options?.snapshotId !== undefined &&
       (options.image !== undefined || options.envs !== undefined || options.volumes !== undefined ||
-       options.size !== undefined || options.vcpuCount !== undefined || options.memoryGib !== undefined)) {
-    throw new Error('Sail restores the checkpoint environment and resources; image, envs, volumes, size, vcpuCount, and memoryGib cannot be combined with snapshotId.');
+       options.size !== undefined || options.vcpuCount !== undefined || options.memoryGib !== undefined ||
+       options.region !== undefined)) {
+    throw new Error('Sail restores the checkpoint environment, resources and region; image, envs, volumes, size, vcpuCount, memoryGib, and region cannot be combined with snapshotId.');
   }
   if (options?.volumes !== undefined) {
     if (!Array.isArray(options.volumes)) throw new Error('Sail volumes must be an array of volume mounts.');
@@ -431,6 +434,12 @@ function toExecOptions(options?: RunCommandOptions) {
 
 export const sail = defineProvider<Sailbox, SailConfig>({
   name: PROVIDER,
+  regions: {
+    support: (_config, options) => options?.snapshotId
+      ? { placement: 'unknown', regions: {}, reason: 'A Sail checkpoint restore does not accept a region.' }
+      : { placement: 'selectable', regions: { 'us-west': ['us-west'], 'us-east': ['us-east'] } },
+    nativeOptions: region => ({ region }),
+  },
   sizes: (_config, profile, options) => {
     const field = ['vcpuCount', 'memoryGib', 'memoryLimitGib'].find((key) => options?.[key] !== undefined);
     if (field) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${field}`);
@@ -466,6 +475,15 @@ export const sail = defineProvider<Sailbox, SailConfig>({
             maxLifetimeSeconds: lifetimeSeconds(options.timeout),
             name,
             client,
+          }).then(async (box) => {
+            // Checkpoint restores cannot take a create-time autosleep override.
+            try {
+              await box.setAutoSleep({ automatic: false });
+              return box;
+            } catch (error) {
+              await client.terminateSailbox(box.sailboxId).catch(() => undefined);
+              throw error;
+            }
           });
           const sandbox = await createWithAbortCleanup(restore, options.signal, client);
           return { instance: sandbox, instanceId: sandbox.sailboxId };
@@ -477,18 +495,21 @@ export const sail = defineProvider<Sailbox, SailConfig>({
           ? undefined
           : await volumeMounts(client, options.volumes);
         if (options?.signal?.aborted) throw abortError(options.signal);
+        const region = options?.region ?? config.region;
         const creation = Sailbox.create({
           app,
           name,
           client,
           image: options?.image !== undefined
-            ? Image.fromRegistry(options.image)
-            : config.image ?? Image.devbox('arm64'),
+            ? Image.fromRegistry(options.image, { architecture: 'amd64' })
+            : config.image ?? Image.devbox('amd64'),
+          ...(region === undefined ? {} : { region }),
           ...(options?.size === undefined ? {} : { size: options.size as SailboxSize }),
           ...(options?.vcpuCount === undefined ? {} : { vcpuCount: options.vcpuCount }),
           ...(options?.memoryGib === undefined ? {} : { memoryLimitGib: options.memoryGib }),
           env: options?.envs,
           volumes,
+          autoSleep: { automatic: false },
           maxLifetimeSeconds: lifetimeSeconds(options?.timeout),
         });
         const sandbox = await createWithAbortCleanup(creation, options?.signal, client);

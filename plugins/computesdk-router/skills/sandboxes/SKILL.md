@@ -20,8 +20,8 @@ ComputeSDK places cloud sandboxes through the ComputeSDK gateway. All usage bill
 
 ## Choosing the execution tool
 
-- `run_command` — one-shot commands under about 290 seconds. Returns buffered stdout/stderr/exit code.
-- `start_process` — anything that outlives that: servers, watchers, builds, training. Returns `jobId`; follow up with `wait_process`, `process_status` (buffered output), `kill_process`, or `list_processes` to see all jobs on a sandbox. For interactive programs (REPLs, CLIs), spawn with `stdin: true`, then use `write_process_stdin` to send input; pass `close: true` to signal EOF.
+- `run_command` — returns buffered stdout/stderr/exit code. A `timeoutMs` above 790000 starts a tracked job instead; call `wait_process` with its job ID until it exits. Do not rerun the command.
+- `start_process` — start a job without waiting. Returns `jobId`; follow up with `wait_process`, `process_status` (buffered output), `kill_process`, or `list_processes` to see all jobs on a sandbox. Pass `timeoutMs` for a sandbox-enforced deadline. For interactive programs (REPLs, CLIs), spawn with `stdin: true`, then use `write_process_stdin` to send input; pass `close: true` to signal EOF.
 
 ## Workflow details
 
@@ -37,4 +37,5 @@ ComputeSDK places cloud sandboxes through the ComputeSDK gateway. All usage bill
 ## Spend and settings
 
 - `sandboxes_get_costs` — the org's running and settled spend, by provider. Open to any member.
-- `sandboxes_get_settings` — placement settings (provider order, sizes, warm pool). Owners/admins only; read-only here, changes are made in the dashboard or `compute sandboxes settings`.
+- `sandboxes_get_settings` — placement settings (provider order, sizes, warm pool). Owners/admins only.
+- `sandboxes_update_settings` — changes those settings (owners/admins). It overwrites the stored values: it first describes the change, and applies it only with `confirm: true` after the user agrees.

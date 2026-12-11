@@ -1,0 +1,49 @@
+# @computesdk/ai-sdk
+
+## 0.0.7
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+
+## 0.0.6
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+
+## 0.0.5
+
+### Patch Changes
+
+- computesdk@4.1.31
+
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+
+## 0.0.2
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+
+## 0.0.1
+
+### Patch Changes
+
+- 5d9c304: Add `@computesdk/ai-sdk` (AI SDK harness sandbox sessions) and `@computesdk/mastra` (Mastra workspace sandbox), both running on the ComputeSDK platform.

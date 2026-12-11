@@ -614,6 +614,9 @@ const _provider = defineProvider<
         const client = createClient(config);
         try {
           const sandbox = await client.sandboxes.get(sandboxId);
+          // The record outlives the microVM: a destroyed, interrupted or
+          // failed sandbox keeps answering `get`.
+          if (SANDBOX_TERMINAL_STATES.has(sandbox.state)) return null;
           return {
             sandbox: makeHandle(client, sandbox, config),
             sandboxId,

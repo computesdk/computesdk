@@ -10,6 +10,8 @@ description: >-
   browserbase, steel) or storage providers (`StorageProvider`, e.g. s3, r2). Scaffolds
   the package, implements the provider against the framework, verifies
   build/typecheck/lint/tests, adds a changeset, and opens the pull request.
+metadata:
+  internal: "true"
 ---
 
 # Add a Sandbox Provider to ComputeSDK
@@ -144,6 +146,9 @@ pnpm --filter @computesdk/<name> run test
 
 ## Step 6 — Wire into docs and changeset
 
+- **Agent skill** — run `node scripts/generate-sandbox-skills.mjs` after writing
+  the package README. Include your generated skill under `skills/`.
+
 - **Root [README.md](../../../README.md)** — make two edits:
   1. Add a row to the **"Supported Providers"** table (provider name, env vars,
      use cases).
@@ -173,7 +178,7 @@ Confirm with the author before pushing (this publishes to a public repo). Then:
 
 ```bash
 git checkout -b add-<name>-provider
-git add packages/<name> README.md .changeset
+git add packages/<name> README.md .changeset skills/<name>-sandbox/SKILL.md
 git commit   # plain message: "Add <Provider> provider"
 git push -u origin add-<name>-provider
 gh pr create --repo computesdk/computesdk --base main \

@@ -1,0 +1,616 @@
+/**
+ * BoxLite Provider - REST adapter
+ *
+ * Talks to the BoxLite Box API v1 (https://github.com/boxlite-ai/boxlite) with
+ * `fetch` — no SDK dependency. BoxLite boxes are hardware-isolated micro-VMs.
+ * A created box answers immediately in `configured` state and boots lazily on
+ * the first exec, so create returns fast and the first runCommand pays the
+ * boot. Commands run through the API's synchronous exec (`sync: true`): one
+ * HTTP request that waits for exit and returns bounded stdout/stderr, with a
+ * status-polling fallback for servers that predate sync exec.
+ */
+
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
+
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  FileEntry,
+  InstanceInfo,
+  RunCommandOptions,
+} from '@computesdk/provider';
+
+/** BoxLite-specific configuration options. */
+export interface BoxLiteConfig {
+  /** BoxLite API key - if not provided, will fallback to BOXLITE_API_KEY environment variable */
+  apiKey?: string;
+  /** API base URL - if not provided, will fallback to BOXLITE_API_URL, then https://api.boxlite.ai */
+  baseUrl?: string;
+  /** Default vCPUs for created boxes (default 1; BoxLite accepts 0.125-16) */
+  cpus?: number;
+  /** Default memory in MiB for created boxes (default 512; BoxLite minimum is 128) */
+  memoryMib?: number;
+  /** Default image to boot (default 'node:22-alpine'; the image must contain a shell, and node for the TTI probe) */
+  image?: string;
+  /** Default command timeout in milliseconds (default 30000; sync exec accepts 0.1-300 s) */
+  timeout?: number;
+}
+
+/** A box as the BoxLite API returns it. */
+export interface BoxLiteBox {
+  box_id: string;
+  name?: string | null;
+  status: string;
+  created_at: string;
+  updated_at?: string;
+  image?: string;
+  cpus?: number;
+  memory_mib?: number;
+  [key: string]: unknown;
+}
+
+/** Sync exec reply (POST /exec with sync: true → 200). */
+interface BoxLiteSyncExec {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  stdout_truncated: boolean;
+  stderr_truncated: boolean;
+  error_message?: string;
+}
+
+/** Async exec reply (POST /exec → 201) and its status resource. */
+interface BoxLiteExecution {
+  execution_id: string;
+  status?: 'running' | 'completed' | 'killed' | 'timed_out';
+  exit_code?: number | null;
+}
+
+/** A box handle: the API's box plus the auth needed to act on it. */
+export interface BoxLiteSandbox {
+  id: string;
+  data: BoxLiteBox;
+  apiKey: string;
+  baseUrl: string;
+  /** Routing-slot prefix discovered from GET /v1/me ('' when the deployment has none). */
+  prefix: string;
+  /** Default command timeout in milliseconds. */
+  timeoutMs: number;
+}
+
+const DEFAULT_BASE_URL = 'https://api.boxlite.ai';
+const DEFAULT_IMAGE = 'node:22-alpine';
+const DEFAULT_CPUS = 1;
+const DEFAULT_MEMORY_MIB = 512;
+const DEFAULT_TIMEOUT_MS = 30_000;
+/** BoxLite sync-exec bounds: timeout 0.1-300 s, output capture up to 10 MiB per stream. */
+const MAX_EXEC_TIMEOUT_S = 300;
+const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+/**
+ * Raw bytes per writeFile chunk (base64-inflated 4/3 into the `sh -c` command
+ * string). 64 KiB raw -> ~85.3 KiB base64, well below Linux's 128 KiB
+ * MAX_ARG_STRLEN on 4 KiB-page guests.
+ */
+const WRITE_CHUNK_BYTES = 64 * 1024;
+/** Statuses the API reports for a box whose VM is not up right now. */
+const STOPPED_STATUSES = new Set(['stopping', 'stopped', 'paused']);
+const ERROR_STATUSES = new Set(['failed', 'unknown']);
+
+interface BoxLiteAuth {
+  apiKey: string;
+  baseUrl: string;
+}
+
+interface ResolvedConfig extends BoxLiteAuth {
+  cpus: number;
+  memoryMib: number;
+  image: string;
+  timeoutMs: number;
+}
+
+// The routing-slot prefix is per credential and stable; remember it per process.
+// Values are in-flight promises so concurrent cold-cache callers share one
+// discovery request instead of stampeding GET /v1/me. Failed flights are
+// evicted so the next caller retries discovery.
+const prefixCache = new Map<string, Promise<string>>();
+
+export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const apiKey = config.apiKey || env?.BOXLITE_API_KEY || '';
+  if (!apiKey) {
+    throw new Error(
+      'Missing BoxLite API key. Provide \'apiKey\' in config or set BOXLITE_API_KEY environment variable. ' +
+        'Create one in the BoxLite dashboard.',
+    );
+  }
+  const baseUrl = (config.baseUrl || env?.BOXLITE_API_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  return {
+    apiKey,
+    baseUrl,
+    cpus: config.cpus ?? DEFAULT_CPUS,
+    memoryMib: Math.max(128, Math.round(config.memoryMib ?? DEFAULT_MEMORY_MIB)),
+    image: config.image ?? DEFAULT_IMAGE,
+    timeoutMs: config.timeout ?? DEFAULT_TIMEOUT_MS,
+  };
+}
+
+/**
+ * Box-scoped paths live under /v1/{prefix}/boxes when the deployment uses a
+ * routing slot (discovered from Principal.path_prefix in GET /v1/me) and
+ * /v1/boxes when it does not. The prefix is interpolated verbatim, including
+ * any internal slashes (multi-segment values are supported).
+ */
+async function resolvePrefix(auth: BoxLiteAuth): Promise<string> {
+  const cacheKey = `${auth.baseUrl}|${auth.apiKey}`;
+  const cached = prefixCache.get(cacheKey);
+  if (cached) return cached;
+
+  const flight = (async () => {
+    const res = await fetch(`${auth.baseUrl}/v1/me`, {
+      headers: { Authorization: `Bearer ${auth.apiKey}`, 'User-Agent': 'computesdk-boxlite' },
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`BoxLite API error (${res.status}) on GET /v1/me: ${errorMessage(text, res.statusText)}`);
+    }
+    let prefix = '';
+    try {
+      const me = JSON.parse(text) as { path_prefix?: string | null };
+      prefix = (me.path_prefix || '').replace(/^\/+|\/+$/g, '');
+    } catch {
+      prefix = '';
+    }
+    return prefix;
+  })();
+  prefixCache.set(cacheKey, flight);
+  try {
+    return await flight;
+  } catch (err) {
+    // Evict only our own failed flight: a later caller may already have
+    // installed a new one, and blindly deleting would discard it.
+    if (prefixCache.get(cacheKey) === flight) prefixCache.delete(cacheKey);
+    throw err;
+  }
+}
+
+async function boxesRoot(auth: BoxLiteAuth): Promise<string> {
+  const prefix = await resolvePrefix(auth);
+  return `/v1${prefix ? `/${prefix}` : ''}/boxes`;
+}
+
+function boxPath(root: string, boxId: string, sub = ''): string {
+  return `${root}/${encodeURIComponent(boxId)}${sub}`;
+}
+
+function errorMessage(text: string, fallback: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: string; error?: string };
+    return parsed.message || parsed.error || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** One API call. A 404 comes back as null (missing box / execution); other errors throw. */
+async function request<T>(
+  auth: BoxLiteAuth,
+  method: string,
+  path: string,
+  body?: unknown,
+  query = '',
+): Promise<T | null> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${auth.apiKey}`, 'User-Agent': 'computesdk-boxlite' };
+  let payload: string | undefined;
+  if (body !== undefined) {
+    payload = JSON.stringify(body);
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(`${auth.baseUrl}${path}${query}`, { method, headers, body: payload });
+  const text = await res.text();
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`BoxLite API error (${res.status}) on ${method} ${path}: ${errorMessage(text, res.statusText)}`);
+  }
+  return (text ? JSON.parse(text) : null) as T | null;
+}
+
+/** POST /exec keeping the 200 (sync reply) vs 201 (async reply) distinction. */
+async function execRequest(
+  sandbox: BoxLiteSandbox,
+  body: Record<string, unknown>,
+): Promise<{ status: number; sync: BoxLiteSyncExec | null; async: BoxLiteExecution | null; message?: string }> {
+  const root = await boxesRoot(sandbox);
+  const res = await fetch(`${sandbox.baseUrl}${boxPath(root, sandbox.id, '/exec')}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${sandbox.apiKey}`, 'Content-Type': 'application/json', 'User-Agent': 'computesdk-boxlite' },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (res.status === 404) throw new Error(`BoxLite box ${sandbox.id} not found`);
+  if (!res.ok) {
+    return { status: res.status, sync: null, async: null, message: errorMessage(text, res.statusText) };
+  }
+  const parsed = text ? (JSON.parse(text) as BoxLiteSyncExec & BoxLiteExecution) : null;
+  if (res.status === 201) {
+    return { status: 201, sync: null, async: parsed ? { execution_id: parsed.execution_id } : null };
+  }
+  return {
+    status: 200,
+    sync: parsed
+      ? {
+          exit_code: parsed.exit_code,
+          stdout: parsed.stdout ?? '',
+          stderr: parsed.stderr ?? '',
+          stdout_truncated: parsed.stdout_truncated ?? false,
+          stderr_truncated: parsed.stderr_truncated ?? false,
+          error_message: parsed.error_message,
+        }
+      : null,
+    async: null,
+  };
+}
+
+/** Fallback for servers without sync exec: poll the execution to a terminal status. */
+async function pollExecution(
+  sandbox: BoxLiteSandbox,
+  executionId: string,
+  timeoutMs: number,
+): Promise<{ exitCode: number; timedOut: boolean }> {
+  const root = await boxesRoot(sandbox);
+  const path = boxPath(root, sandbox.id, `/executions/${encodeURIComponent(executionId)}`);
+  const deadline = Date.now() + timeoutMs + 5_000;
+  while (Date.now() < deadline) {
+    const execution = await request<BoxLiteExecution>(sandbox, 'GET', path);
+    if (!execution) throw new Error(`BoxLite execution ${executionId} not found`);
+    if (execution.status === 'completed' || execution.status === 'killed' || execution.status === 'timed_out') {
+      return { exitCode: execution.exit_code ?? (execution.status === 'completed' ? 0 : 137), timedOut: execution.status === 'timed_out' };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return { exitCode: 124, timedOut: true };
+}
+
+/** Sync-exec timeout in seconds, clamped to the API's 0.1-300 s window. */
+function timeoutSeconds(ms: number): number {
+  return Math.min(MAX_EXEC_TIMEOUT_S, Math.max(0.1, ms / 1000));
+}
+
+function toSandbox(auth: ResolvedConfig & { prefix: string }, data: BoxLiteBox): BoxLiteSandbox {
+  return { id: data.box_id, data, apiKey: auth.apiKey, baseUrl: auth.baseUrl, prefix: auth.prefix, timeoutMs: auth.timeoutMs };
+}
+
+export function instanceStatus(status: string): InstanceInfo['status'] {
+  if (STOPPED_STATUSES.has(status)) return 'stopped';
+  if (ERROR_STATUSES.has(status)) return 'error';
+  return 'running';
+}
+
+/** Maps ComputeSDK's create options onto the body of POST /boxes. */
+export function createBody(config: ResolvedConfig, options: CreateInstanceOptions = {}): Record<string, unknown> {
+  const native = options as CreateInstanceOptions & { cpus?: number; memory_mib?: number };
+  const body: Record<string, unknown> = {};
+  const image = options.image ?? options.templateId ?? (options.runtime === 'python' ? 'python:3.11-slim' : config.image);
+  body.image = image;
+  const cpus = native.cpus ?? options.vcpus ?? options.cpu ?? config.cpus;
+  body.cpus = Math.min(16, Math.max(0.125, cpus));
+  const memory = native.memory_mib ?? options.memoryMiB ?? options.memMiB ?? options.memory ?? config.memoryMib;
+  body.memory_mib = Math.max(128, Math.round(memory));
+  if (options.envs && Object.keys(options.envs).length > 0) body.env = options.envs;
+  if (options.name) body.name = options.name;
+  // BoxLite auto-stops idle boxes after 900 s by default and auto-resumes them
+  // on the next access; keepAwake disables the stop instead.
+  if (options.keepAwake === true) body.auto_stop = 0;
+  return body;
+}
+
+// A leading dash would be read as an option by rm, mkdir and test.
+function shellPath(path: string): string {
+  return `"${escapeShellArg(path.startsWith('-') ? `./${path}` : path)}"`;
+}
+
+async function mustSucceed(
+  sandbox: BoxLiteSandbox,
+  command: string,
+  what: string,
+  opts?: { failOnTruncate?: boolean; failOnFallback?: boolean },
+): Promise<CommandResult> {
+  const result = await runShellCommand(sandbox, command, undefined, opts);
+  if (result.exitCode !== 0) throw new Error(`Failed to ${what}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
+  return result;
+}
+
+/** Low-level synchronous shell command: raw result with observability flags. */
+interface ShellResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  /** True when the server started an async execution instead (sync exec unsupported): exit code is real, output is not captured. */
+  viaFallback: boolean;
+}
+
+async function runShellCommandRaw(
+  sandbox: BoxLiteSandbox,
+  command: string,
+  options?: RunCommandOptions,
+): Promise<ShellResult> {
+  const start = Date.now();
+  const timeoutMs = options?.timeout ?? sandbox.timeoutMs;
+  const body: Record<string, unknown> = {
+    // BoxLite takes a program plus argv, while ComputeSDK's runCommand passes a
+    // shell command line — run it under `sh -c` (busybox-safe on alpine images).
+    command: 'sh',
+    args: ['-c', command],
+    sync: true,
+    timeout_seconds: timeoutSeconds(timeoutMs),
+    max_output_bytes: MAX_OUTPUT_BYTES,
+  };
+  if (options?.cwd) body.working_dir = options.cwd;
+  if (options?.env && Object.keys(options.env).length > 0) body.env = options.env;
+
+  const reply = await execRequest(sandbox, body);
+
+  if (reply.status === 408) {
+    return { stdout: '', stderr: reply.message || `command timed out after ${timeoutMs} ms`, exitCode: 124, durationMs: Date.now() - start, stdoutTruncated: false, stderrTruncated: false, viaFallback: false };
+  }
+  if (!reply.sync) {
+    // Server without sync exec: 201 + execution_id — the command still runs
+    // and the exit code is recoverable by polling, but output is not captured.
+    if (reply.async?.execution_id) {
+      const polled = await pollExecution(sandbox, reply.async.execution_id, timeoutMs);
+      return {
+        stdout: '',
+        stderr: polled.timedOut ? `command timed out after ${timeoutMs} ms` : 'executed via async fallback; output capture unavailable',
+        exitCode: polled.exitCode,
+        durationMs: Date.now() - start,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        viaFallback: true,
+      };
+    }
+    return { stdout: '', stderr: reply.message || 'BoxLite exec returned no result', exitCode: 1, durationMs: Date.now() - start, stdoutTruncated: false, stderrTruncated: false, viaFallback: false };
+  }
+
+  const sync = reply.sync;
+  return {
+    stdout: sync.stdout,
+    stderr: sync.stderr,
+    exitCode: sync.exit_code,
+    durationMs: Date.now() - start,
+    stdoutTruncated: sync.stdout_truncated,
+    stderrTruncated: sync.stderr_truncated,
+    viaFallback: false,
+  };
+}
+
+/** One synchronous shell command on the box. */
+async function runShellCommand(
+  sandbox: BoxLiteSandbox,
+  command: string,
+  options?: RunCommandOptions,
+  { failOnTruncate = false, failOnFallback = false }: { failOnTruncate?: boolean; failOnFallback?: boolean } = {},
+): Promise<CommandResult> {
+  const raw = await runShellCommandRaw(sandbox, command, options);
+  const truncated = raw.stdoutTruncated || raw.stderrTruncated;
+  if (truncated && failOnTruncate) {
+    // The capture limit applies to the base64-encoded stream, so a truncated
+    // decode is corrupt data — only the filesystem readers fail hard here.
+    throw new Error(
+      `BoxLite captured only the first ${MAX_OUTPUT_BYTES} bytes of the encoded stream (base64 inflates data 4/3, so this covers ~7.5 MiB of raw file). Split the read into chunks.`,
+    );
+  }
+  if (raw.viaFallback && failOnFallback) {
+    throw new Error('This BoxLite deployment does not honor sync exec, so command output is not captured and this read cannot be served.');
+  }
+  let stderr = raw.stderr;
+  if (truncated) {
+    // runCommand keeps the real exit code and reports the dropped tail in stderr.
+    const streams = [raw.stdoutTruncated && 'stdout', raw.stderrTruncated && 'stderr'].filter(Boolean).join(' and ');
+    stderr += `${stderr ? '\n' : ''}[boxlite] ${streams} truncated at the ${MAX_OUTPUT_BYTES} byte per-stream capture limit.`;
+  }
+  return { stdout: raw.stdout, stderr, exitCode: raw.exitCode, durationMs: raw.durationMs };
+}
+
+/**
+ * Create a BoxLite provider instance using the factory pattern.
+ */
+export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
+  name: 'boxlite',
+  // BoxLite sizes boxes freely (0.125-16 vCPUs, >=128 MiB), so every standard
+  // size class maps directly onto the create body. 3xl needs 32 vCPUs, above
+  // the API's 16-vCPU cap.
+  sizes: (_config, profile) => {
+    if (profile.sizeClass === '3xl') {
+      return { status: 'unsupported', reason: 'BoxLite caps boxes at 16 vCPUs; there is no 3xl (32 vCPU / 64 GiB) shape.' };
+    }
+    return {
+      status: 'supported',
+      nativeOptions: { cpus: profile.vcpus, memory_mib: profile.memoryMiB },
+      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
+    };
+  },
+  methods: {
+    instances: {
+      create: async (config: BoxLiteConfig, options?: CreateInstanceOptions) => {
+        const resolved = resolveConfig(config);
+        const prefix = await resolvePrefix(resolved);
+        const root = `/v1${prefix ? `/${prefix}` : ''}/boxes`;
+        const data = await request<BoxLiteBox>(resolved, 'POST', root, createBody(resolved, options));
+        if (!data) throw new Error('BoxLite API returned no box on create');
+        return { instance: toSandbox({ ...resolved, prefix }, data), instanceId: data.box_id };
+      },
+
+      getById: async (config: BoxLiteConfig, instanceId: string) => {
+        const resolved = resolveConfig(config);
+        const prefix = await resolvePrefix(resolved);
+        const root = `/v1${prefix ? `/${prefix}` : ''}/boxes`;
+        const data = await request<BoxLiteBox>(resolved, 'GET', boxPath(root, instanceId));
+        return data ? { instance: toSandbox({ ...resolved, prefix }, data), instanceId: data.box_id } : null;
+      },
+
+      list: async (config: BoxLiteConfig) => {
+        const resolved = resolveConfig(config);
+        const prefix = await resolvePrefix(resolved);
+        const root = `/v1${prefix ? `/${prefix}` : ''}/boxes`;
+        const boxes: BoxLiteBox[] = [];
+        let pageToken: string | null = null;
+        do {
+          const query: string = pageToken ? `?page_token=${encodeURIComponent(pageToken)}` : '';
+          const page: { boxes: BoxLiteBox[]; next_page_token?: string | null } | null = await request<{
+            boxes: BoxLiteBox[];
+            next_page_token?: string | null;
+          }>(resolved, 'GET', root, undefined, query);
+          boxes.push(...(page?.boxes ?? []));
+          pageToken = page?.next_page_token || null;
+        } while (pageToken);
+        return boxes.map((data) => ({ instance: toSandbox({ ...resolved, prefix }, data), instanceId: data.box_id }));
+      },
+
+      destroy: async (config: BoxLiteConfig, instanceId: string) => {
+        const resolved = resolveConfig(config);
+        const prefix = await resolvePrefix(resolved);
+        const root = `/v1${prefix ? `/${prefix}` : ''}/boxes`;
+        // force=true: benchmarks and agents destroy boxes right after exec,
+        // while the VM is still up. A 404 (already gone) is success.
+        await request(resolved, 'DELETE', boxPath(root, instanceId), undefined, '?force=true');
+      },
+
+      runCommand: async (sandbox: BoxLiteSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
+        let cmd = command;
+        if (options?.background) {
+          cmd = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`;
+        }
+        return runShellCommand(sandbox, cmd, options);
+      },
+
+      getInfo: async (sandbox: BoxLiteSandbox): Promise<InstanceInfo> => {
+        const root = await boxesRoot(sandbox);
+        const data = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
+        const current = data ?? sandbox.data;
+        return {
+          id: sandbox.id,
+          provider: 'boxlite',
+          status: data ? instanceStatus(current.status) : 'stopped',
+          createdAt: current.created_at ? new Date(current.created_at) : new Date(),
+          timeout: sandbox.timeoutMs,
+          metadata: {
+            boxliteStatus: current.status,
+            image: current.image,
+            cpus: current.cpus,
+            memoryMiB: current.memory_mib,
+            name: current.name ?? undefined,
+          },
+        };
+      },
+
+      getUrl: async (_sandbox: BoxLiteSandbox, options: { port: number }): Promise<string> => {
+        throw new Error(`BoxLite does not expose preview URLs through the REST API (port ${options.port} requested). Use the box network tunnel endpoint directly.`);
+      },
+
+      // pause/resume map to BoxLite's stop/start: the VM is torn down and the
+      // disk (plus auto_resume) brings it back on the next access. Memory does
+      // not survive; a paused box also restarts lazily on its next exec.
+      pause: async (sandbox: BoxLiteSandbox): Promise<void> => {
+        const root = await boxesRoot(sandbox);
+        const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/stop'));
+        if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
+      },
+      resume: async (sandbox: BoxLiteSandbox): Promise<void> => {
+        const root = await boxesRoot(sandbox);
+        const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/start'));
+        if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
+      },
+      pauseCapabilities: { memory: false },
+
+      getInstance: (sandbox: BoxLiteSandbox): BoxLiteSandbox => sandbox,
+
+      // The REST API has no file endpoints, so file operations run as shell
+      // commands through sync exec.
+      filesystem: {
+        readFile: async (sandbox: BoxLiteSandbox, path: string): Promise<string> => {
+          const result = await mustSucceed(sandbox, `base64 ${shellPath(path)}`, `read ${path}`, { failOnTruncate: true, failOnFallback: true });
+          return Buffer.from(result.stdout, 'base64').toString('utf8');
+        },
+
+        writeFile: async (sandbox: BoxLiteSandbox, path: string, content: string): Promise<void> => {
+          const data = Buffer.from(content, 'utf8');
+          const suffix = `.tmp-${Math.random().toString(36).slice(2, 10)}`;
+          // Resolve symlinks inside each shell command so writeFile never
+          // depends on captured stdout (empty on async-fallback deployments)
+          // and always stages the temp file beside the target on the same fs.
+          const resolveDest =
+            `dest=${shellPath(path)}; ` +
+            `if [ -L "$dest" ]; then dest=$(readlink -f "$dest") || exit 1; fi; ` +
+            `tmp="$dest"${suffix}; `;
+          await mustSucceed(
+            sandbox,
+            `${resolveDest}if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; : > "$tmp"`,
+            `create ${path}`,
+          );
+          try {
+            for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
+              const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES).toString('base64');
+              await mustSucceed(sandbox, `${resolveDest}printf %s ${escapeShellArg(chunk)} | base64 -d >> "$tmp"`, `write ${path}`);
+            }
+            const commitCmd =
+              `${resolveDest}` +
+              `if [ -d "$dest" ]; then echo 'Is a directory' >&2; exit 1; fi; ` +
+              `if [ -e "$dest" ] && [ ! -f "$dest" ]; then cat "$tmp" > "$dest" && rm -f "$tmp"; ` +
+              `else if [ -f "$dest" ]; then mode=$(stat -c %a "$dest" 2>/dev/null) && [ -n "$mode" ] && chmod "$mode" "$tmp"; fi; ` +
+              `mv -f "$tmp" "$dest"; fi`;
+            await mustSucceed(sandbox, commitCmd, `write ${path}`);
+          } catch (err) {
+            await runShellCommand(sandbox, `${resolveDest}rm -f "$tmp"`).catch(() => {});
+            throw err;
+          }
+        },
+
+        mkdir: async (sandbox: BoxLiteSandbox, path: string): Promise<void> => {
+          await mustSucceed(sandbox, `mkdir -p ${shellPath(path)}`, `create ${path}`);
+        },
+
+        readdir: async (sandbox: BoxLiteSandbox, path: string): Promise<FileEntry[]> => {
+          const dir = shellPath(path);
+          // POSIX sh (busybox-safe): type, size, mtime epoch seconds, name per line.
+          const cmd =
+            `cd ${dir} 2>/dev/null || exit 9; ` +
+            `for f in * .[!.]* ..?*; do ` +
+            `[ -e "$f" ] || continue; ` +
+            `if [ -d "$f" ]; then t=d; else t=f; fi; ` +
+            `printf '%s\\t%s\\t%s\\t%s\\n' "$t" "$(stat -c %s "$f" 2>/dev/null || echo 0)" "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$f"; ` +
+            `done`;
+          const result = await runShellCommand(sandbox, cmd, undefined, { failOnTruncate: true, failOnFallback: true });
+          if (result.exitCode === 9) throw new Error(`Failed to list ${path}: not a directory or not found`);
+          if (result.exitCode !== 0) throw new Error(`Failed to list ${path}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
+          return result.stdout
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => {
+              const [kind, size, modified, ...name] = line.split('\t');
+              return {
+                name: name.join('\t'),
+                type: kind === 'd' ? ('directory' as const) : ('file' as const),
+                size: Number(size),
+                modified: new Date(Number(modified) * 1000),
+              };
+            });
+        },
+
+        exists: async (sandbox: BoxLiteSandbox, path: string): Promise<boolean> => {
+          const result = await runShellCommand(sandbox, `test -e ${shellPath(path)}`);
+          return result.exitCode === 0;
+        },
+
+        remove: async (sandbox: BoxLiteSandbox, path: string): Promise<void> => {
+          await mustSucceed(sandbox, `rm -rf ${shellPath(path)}`, `remove ${path}`);
+        },
+      },
+    },
+  },
+});
+
+export default boxlite;

@@ -26,6 +26,20 @@ layout:
 
 [Freestyle](https://www.freestyle.sh) provider for ComputeSDK: full Linux virtual machines designed for long-running, complex agent tasks, with instant startup, persistence, and cheap snapshotting.
 
+## Start with the router
+
+The fastest way to try Freestyle is the ComputeSDK starter. With Node.js 22 or later:
+
+```bash
+npm create freestyle
+```
+
+The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Freestyle. You do not need a local Freestyle SDK. If you already have the CLI, run `compute new freestyle` instead.
+
+Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes keep running, and billing, until destroyed. See [Start on a provider](getting-started.md) for the full walkthrough, and [routing](../guides/routing.md) to use your own Freestyle key.
+
+To call Freestyle directly from your own code with your own credentials, use the adapter package below.
+
 ## Standard sizes
 
 | `sizeClass` | Freestyle shape | How |

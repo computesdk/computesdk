@@ -1,5 +1,199 @@
 # @computesdk/daytona
 
+## 1.7.77
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 1.7.76
+
+### Patch Changes
+
+- 19e91d7: Stop refusing sizes over a plan or account limit; the SDK now refuses only what a provider can never run.
+
+  - Daytona: `xs` and `3xl` request a disk like the other sizes (5× RAM): `xs` 5 GiB (v2 and v0), `3xl` 320 GiB. v2 and v0 drop their assumed CPU/RAM caps (Daytona sets per-sandbox limits per organization), so v0 now supports `xl`–`3xl`, sent without a disk so Daytona uses its default.
+  - Railway: `2xl` and `3xl` are supported; the size maximum is per plan, with Enterprise set per agreement.
+
+## 1.7.75
+
+### Patch Changes
+
+- 6329d59: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1186.0 -> 3.1187.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1186.0 -> 3.1187.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1186.0 -> 3.1187.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1186.0 -> 3.1187.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.16.0 -> ^1.16.1
+  - @computesdk/daytona: `@daytona/sdk` ^2.9.0 -> ^2.10.0
+  - @computesdk/groundbox: `@groundbox/sdk` ^0.6.6 -> ^0.6.8
+  - @computesdk/r2: `@tigrisdata/storage` ^3.26.0 -> ^3.27.0
+  - @computesdk/render: `@renderinc/sdk` ^1.14.0 -> ^1.15.0
+  - @computesdk/runtime: `withruntime` ^1.4.0 -> ^1.6.0
+  - @computesdk/s3: `@tigrisdata/storage` ^3.26.0 -> ^3.27.0
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.10.0 -> ^1.11.0
+  - @computesdk/tigris: `@tigrisdata/storage` ^3.26.0 -> ^3.27.0
+  - @computesdk/upstash: `@upstash/box` ^0.8.2 -> ^0.8.3
+
+- c0cfb8f: Report each provider's published disk in `sizing.resolved.diskMiB`: CodeSandbox 20 GB per VM, Promigence's per-tier disk, Boat's per-type disk, Agent37's default disk per shape, Daytona's 3 GiB default where no disk is requested, Luxor's 5 GiB default root disk, and Uno's configured default disk for xs, 2xl and 3xl.
+
+## 1.7.74
+
+### Patch Changes
+
+- d6a8a47: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1185.0 -> 3.1186.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1185.0 -> 3.1186.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1185.0 -> 3.1186.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1185.0 -> 3.1186.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.15.1 -> ^1.16.0
+  - @computesdk/daytona: `@daytona/sdk` ^2.8.0 -> ^2.9.0
+  - @computesdk/gravixlayer: `gravixlayer` ^0.1.62 -> ^0.1.65
+  - @computesdk/groundbox: `@groundbox/sdk` ^0.6.0 -> ^0.6.6
+  - @computesdk/miosa: `@miosa/sdk` ^3.13.0 -> ^3.14.0
+  - @computesdk/render: `@renderinc/sdk` ^1.13.0 -> ^1.14.0
+  - @computesdk/runtime: `withruntime` ^1.2.0 -> ^1.4.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.941 -> 1.0.970
+  - @computesdk/upstash: `@upstash/box` ^0.8.1 -> ^0.8.2
+
+## 1.7.73
+
+### Patch Changes
+
+- 2df943e: Fix Daytona disk sizes: `daytonaV0` `lg` requests 20 GiB (v0 rejects more than 20 GB per sandbox), and `daytona` `xl`/`2xl` now request 80/160 GiB so they pass a minimum-disk routing rule.
+
+## 1.7.72
+
+### Patch Changes
+
+- ea12174: `daytonaV0` keeps a command's trailing newline in `stdout` instead of stripping it.
+
+## 1.7.71
+
+### Patch Changes
+
+- 01a8026: Add `daytonaV0` (provider name `daytona-v0`): sandboxes on Daytona's v0 platform through the v0 client bundled in `@daytona/sdk` 2.x, alongside `daytona` on v2. The same Daytona API key works for both, so a caller can fall back to v0 when v2 has no capacity.
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 1.7.70
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 1.7.69
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 1.7.68
+
+### Patch Changes
+
+- 15031d3: Refuse an `entrypoint` create option that is not a non-empty array of strings, instead of spreading a string into single characters or setting an empty entrypoint.
+
+## 1.7.67
+
+### Patch Changes
+
+- e82afa5: Accept an `entrypoint` create option that replaces a registry image's entrypoint on an image boot (e.g. `['sleep', 'infinity']`). Booting `docker:27-dind` with its own entrypoint makes the ComputeSDK Actions bring-up command fail on Daytona v2 with `CURSOR_EXPIRED`; with `sleep infinity` it passes.
+- 655484d: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1181.0 -> 3.1184.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.14.1 -> ^1.15.0
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.29.0 -> ^2.30.0
+  - @computesdk/daytona: `@daytona/sdk` ^2.4.0 -> ^2.8.0
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.57 -> 0.1.59
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.11.20 -> ^2026.12.2
+  - @computesdk/miosa: `@miosa/sdk` ^3.9.0 -> ^3.11.0
+  - @computesdk/novita: `novita-sandbox` ^2.1.5 -> ^2.1.6
+  - @computesdk/promigence: `@promigence/sdk` 0.1.0-beta.26 -> 0.1.0-beta.27
+  - @computesdk/railway: `railway` ^3.19.1 -> ^3.20.3
+  - @computesdk/render: `@renderinc/sdk` ^1.11.0 -> ^1.13.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.721 -> 1.0.840
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.6.0 -> ^1.9.0
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
+## 1.7.66
+
+### Patch Changes
+
+- Updated dependencies [315fe3d]
+- Updated dependencies [c2bf480]
+  - computesdk@4.1.28
+  - @computesdk/provider@2.1.34
+
+## 1.7.65
+
+### Patch Changes
+
+- Updated dependencies [eeeb0f4]
+  - computesdk@4.1.27
+  - @computesdk/provider@2.1.33
+
+## 1.7.64
+
+### Patch Changes
+
+- 5aed93e: `create` reports a provisioning failure when Daytona has not started a new sandbox by the end of the create wait, instead of returning a sandbox whose commands fail with `404 unknown sandbox`. Anonymous creates attempt cleanup; named or keyed requests never delete a sandbox they may have reused.
+
+## 1.7.63
+
+### Patch Changes
+
+- Updated dependencies [bdbea1c]
+  - computesdk@4.1.26
+  - @computesdk/provider@2.1.32
+
+## 1.7.62
+
+### Patch Changes
+
+- 24f990a: Move the Daytona provider to `@daytona/sdk` 2.4 and the Daytona v2 platform API. Templates map to v2 images, snapshots to v2 memory+disk snapshots, and a registry `image` boots through a v2 registry build. Sandboxes are created `persistent` so pause/resume keeps memory and processes; `ephemeral: true` or mounted volumes create a non-persistent sandbox, which cannot pause. `timeout` sets the v2 sandbox lifetime, command timeouts are enforced in the sandbox, and relative file paths resolve against the working directory.
+
+## 1.7.61
+
+### Patch Changes
+
+- b9a5708: Add standard US regions (`us`, `us-east`, `us-central`, `us-south`, `us-west`) as an opt-in `regionClass` create option (one area or an ordered list; a preference unless `regionMode: 'only'`), with `provider.regions` placement declarations for Vercel, Blaxel, Modal, Daytona, Agent37, Archil, E2B and Styne. The hosted platform provider forwards `regionClass` and `regionMode`.
+- Updated dependencies [b9a5708]
+  - computesdk@4.1.25
+  - @computesdk/provider@2.1.31
+
+## 1.7.60
+
+### Patch Changes
+
+- Updated dependencies [05ed179]
+  - computesdk@4.1.24
+  - @computesdk/provider@2.1.30
+
+## 1.7.59
+
+### Patch Changes
+
+- 0f42396: Refresh package descriptions and READMEs with current ComputeSDK branding, provider links, and setup instructions.
+- Updated dependencies [0f42396]
+  - computesdk@4.1.23
+  - @computesdk/provider@2.1.29
+
 ## 1.7.58
 
 ### Patch Changes

@@ -52,13 +52,11 @@ const SANDBOX_SETTINGS = {
   actionsMarketOrderType: 'limit',
   marketCaps: { small: { usd: 0.1, per: 'hour' }, medium: null, large: null, xlarge: null },
   referencePrices: { small: null, medium: { usd: 0.12, per: 'hour' }, large: null, xlarge: null },
-  providerResources: { blaxel: { cpus: 4, memoryMb: 8192 } },
   warmPool: { blaxel: 2 },
 };
 
 const ACTIONS_SETTINGS = {
   providerOrder: ['blaxel'],
-  providerResources: {},
   warmPool: { blaxel: 1 },
   snapshotPool: {},
   marketCap: { usd: 0.4, per: 'hour' },
@@ -68,7 +66,7 @@ const ACTIONS_SETTINGS = {
 };
 
 const ROUTING = {
-  strategy: 'computesdk',
+  strategy: 'auto',
   routing: 'default',
   size: 'medium',
   managed: ['daytona', 'e2b'],
@@ -107,18 +105,17 @@ beforeEach(() => {
 });
 
 describe('compute sandboxes settings', () => {
-  it('shows managed routing first, then BYOK, then sizes and pools', async () => {
+  it('shows managed routing first, then BYOK, then pools', async () => {
     const out = await captureStdout(() =>
       buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }),
     );
     expect(get).toHaveBeenCalledWith('/api/v1/sandboxes/routing');
     expect(get).toHaveBeenCalledWith('/api/v1/sandboxes/settings');
-    expect(out).toMatch(/Routing\s+ComputeSDK \(recommended\)/);
+    expect(out).toMatch(/Routing\s+Auto \(recommended\)/);
     expect(out).toContain('daytona → e2b');
     expect(out).toMatch(/BYOK\s+first/);
     expect(out).toContain('tensorlake → blaxel');
     expect(out.indexOf('Routing')).toBeLessThan(out.indexOf('BYOK'));
-    expect(out).toContain('blaxel  4 vCPU / 8192 MB');
     expect(out).toContain('blaxel  2');
     expect(out).not.toMatch(/order type|general cap|per-size caps|market/);
   });
@@ -203,7 +200,7 @@ describe('compute sandboxes settings set', () => {
     expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { byok: 'only' });
   });
 
-  it.each(['computesdk', 'cheapest'])('--routing %s picks a strategy', async (strategy) => {
+  it.each(['auto', 'computesdk', 'cheapest'])('--routing %s picks a strategy', async (strategy) => {
     await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--routing', strategy], { from: 'user' });
     expect(patch).toHaveBeenLastCalledWith('/api/v1/sandboxes/routing', { routing: strategy });
   });
@@ -228,6 +225,20 @@ describe('compute sandboxes settings set', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--byok', 'sometimes'], { from: 'user' });
+    } catch {
+      /* noop */
+    } finally {
+      exit.mockRestore();
+      err.mockRestore();
+    }
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown --fallback-strategy', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--fallback-strategy', 'random'], { from: 'user' });
     } catch {
       /* noop */
     } finally {
@@ -307,7 +318,7 @@ describe('compute actions settings', () => {
     );
     expect(get).toHaveBeenCalledWith('/api/v1/actions/routing');
     expect(get).toHaveBeenCalledWith('/api/v1/actions/settings');
-    expect(out).toContain('ComputeSDK (recommended)');
+    expect(out).toContain('Auto (recommended)');
     expect(out).toContain('warm pool');
     expect(out).toContain('snapshot pool');
   });
@@ -354,7 +365,7 @@ describe('review fixes', () => {
   });
 });
 
-describe('compute sandboxes settings set --resources / --warm-pool', () => {
+describe('compute sandboxes settings set --warm-pool', () => {
   async function rejects(args: string[]): Promise<string> {
     let errText = '';
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
@@ -374,16 +385,6 @@ describe('compute sandboxes settings set --resources / --warm-pool', () => {
     return errText;
   }
 
-  it('builds providerResources from repeatable --resources, none clearing', async () => {
-    await buildSandboxes().parseAsync(
-      ['sandboxes', 'settings', 'set', '--resources', 'archil=large', '--resources', 'e2b=none'],
-      { from: 'user' },
-    );
-    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/settings', {
-      providerResources: { archil: 'large', e2b: null },
-    });
-  });
-
   it('builds warmPool from repeatable --warm-pool with provider[:region] keys', async () => {
     await buildSandboxes().parseAsync(
       ['sandboxes', 'settings', 'set', '--warm-pool', 'archil:us-east=3', '--warm-pool', 'blaxel=0'],
@@ -394,20 +395,8 @@ describe('compute sandboxes settings set --resources / --warm-pool', () => {
     });
   });
 
-  it('sends sizes and pools together in one PATCH', async () => {
-    await buildSandboxes().parseAsync(
-      ['sandboxes', 'settings', 'set', '--resources', 'blaxel=small', '--warm-pool', 'blaxel=1'],
-      { from: 'user' },
-    );
-    expect(patch).toHaveBeenCalledTimes(1);
-    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/settings', {
-      providerResources: { blaxel: 'small' },
-      warmPool: { blaxel: 1 },
-    });
-  });
-
-  it('refuses to mix routing and sizes/pools, so nothing half-applies', async () => {
-    expect(await rejects(['--resources', 'blaxel=small', '--order', 'blaxel'])).toMatch(/separate commands/);
+  it('refuses to mix routing and pools, so nothing half-applies', async () => {
+    expect(await rejects(['--warm-pool', 'blaxel=1', '--order', 'blaxel'])).toMatch(/separate commands/);
     expect(await rejects(['--routing', 'e2b', '--warm-pool', 'blaxel=1'])).toMatch(/separate commands/);
   });
 
@@ -421,32 +410,9 @@ describe('compute sandboxes settings set --resources / --warm-pool', () => {
     expect(await rejects(['--warm-pool', '=2'])).toMatch(/--warm-pool/);
   });
 
-  it('rejects --resources without a preset', async () => {
-    expect(await rejects(['--resources', 'blaxel'])).toMatch(/--resources/);
-    expect(await rejects(['--resources', 'blaxel='])).toMatch(/--resources/);
-    expect(await rejects(['--resources', '=small'])).toMatch(/--resources/);
-  });
-
-  it('settings render has a resources row and a warm-pool row', async () => {
-    mockGets({
-      ...SANDBOX_SETTINGS,
-      providerResources: { blaxel: { memoryMb: 2048 }, archil: { cpus: 4, memoryMb: 8192 }, e2b: { cpus: 2, memoryMb: 4096 } },
-      providerResourcePresets: { blaxel: null, archil: 'large' },
-      warmPool: { blaxel: 1 },
-    });
-    const out = await captureStdout(() =>
-      buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }),
-    );
-    expect(out).toContain('resources:');
-    expect(out).toContain('blaxel  2048 MB');
-    expect(out).not.toContain('? vCPU');
-    expect(out).toContain('archil  large (4 vCPU / 8192 MB)');
-    expect(out).toContain('e2b  2 vCPU / 4096 MB');
-    expect(out).toMatch(/warm pool:\s*\n?\s*blaxel {2}1/);
-  });
 });
 
-describe('compute actions settings set --resources / --warm-pool / --snapshot-pool', () => {
+describe('compute actions settings set --warm-pool / --snapshot-pool', () => {
   async function rejects(args: string[], build: () => Command = buildActions, lane = 'actions'): Promise<string> {
     let errText = '';
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
@@ -470,19 +436,17 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
     return errText;
   }
 
-  it('PATCHes sizes and both pools on the actions lane in one call', async () => {
+  it('PATCHes both pools on the actions lane in one call', async () => {
     patch.mockImplementation(async () => ACTIONS_SETTINGS);
     await buildActions().parseAsync(
       [
         'actions', 'settings', 'set',
-        '--resources', 'blaxel=large', '--resources', 'e2b=none',
         '--warm-pool', 'blaxel:us-pdx-1=2', '--warm-pool', 'e2b=0',
         '--snapshot-pool', 'blaxel=8',
       ],
       { from: 'user' },
     );
     expect(patch).toHaveBeenCalledWith('/api/v1/actions/settings', {
-      providerResources: { blaxel: 'large', e2b: null },
       warmPool: { 'blaxel:us-pdx-1': 2, e2b: 0 },
       snapshotPool: { blaxel: 8 },
     });
@@ -498,16 +462,14 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
   });
 
   it('names every actions flag when nothing is passed', async () => {
-    expect(await rejects([])).toMatch(/--resources, --warm-pool, or --snapshot-pool/);
+    expect(await rejects([])).toMatch(/--byok-order, --warm-pool, or --snapshot-pool/);
   });
 
-  it('prints preset names and the snapshot summary', async () => {
+  it('prints the snapshot pool and summary', async () => {
     mockGets({
       ...ACTIONS_SETTINGS,
       providerOrder: [],
       defaultProviderOrder: ['vercel'],
-      providerResources: { blaxel: { cpus: 4, memoryMb: 8192 } },
-      providerResourcePresets: { blaxel: 'large' },
       snapshotPool: { blaxel: 4 },
       snapshotSummary: {
         workflows: [
@@ -519,7 +481,6 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
       },
     });
     const out = await captureStdout(() => buildActions().parseAsync(['actions', 'settings'], { from: 'user' }));
-    expect(out).toContain('blaxel  large (4 vCPU / 8192 MB)');
     expect(out).toMatch(/snapshot pool:\s*\n?\s*blaxel {2}4/);
     expect(out).toContain('ada/app  .github/workflows/ci.yml  3');
     expect(out).toContain('ada/app  .github/workflows/off.yml  off');
@@ -539,5 +500,77 @@ describe('compute actions settings set --resources / --warm-pool / --snapshot-po
     const out = await captureStdout(() => buildActions().parseAsync(['actions', 'settings'], { from: 'user' }));
     expect(out).not.toContain('\u001b]0;');
     expect(out).not.toContain('\u0007');
+  });
+});
+
+describe('per-provider BYOK routing', () => {
+  const PROVIDER_ROUTING = {
+    strategy: 'custom',
+    routing: ['daytona', 'e2b:us-east'],
+    custom: { order: ['daytona', 'e2b:us-east'], weights: { daytona: 70, 'e2b:us-east': 30 }, fallbackStrategy: 'auto' },
+    order: ['daytona', 'e2b:us-east', 'modal'],
+    managed: ['daytona', 'e2b', 'modal'],
+    size: 'medium',
+    available: ['daytona', 'e2b', 'modal'],
+    byok: { only: false, providers: { e2b: 'first', daytona: 'fallback' }, mode: 'first' },
+  };
+
+  it('shows the provider order, the custom split and each provider mode', async () => {
+    mockGets(SANDBOX_SETTINGS, PROVIDER_ROUTING);
+    const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Routing\s+Custom/);
+    expect(out).toContain('daytona → e2b:us-east → modal');
+    expect(out).toContain('daytona 70% → e2b:us-east 30%');
+    expect(out).toContain('then the rest in auto order');
+    expect(out).toMatch(/BYOK only\s+off/);
+    expect(out).toContain('e2b first (key → managed)');
+    expect(out).toContain('daytona fallback (managed → key)');
+    expect(out).not.toContain('BYOK order');
+  });
+
+  it('marks a saved custom order that is not in use', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...PROVIDER_ROUTING, strategy: 'auto', routing: 'default', byok: { ...PROVIDER_ROUTING.byok, only: true } });
+    const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toContain('(saved, not in use)');
+    expect(out).toMatch(/BYOK only\s+on/);
+  });
+
+  it('sends the split, fallback strategy, BYOK-only and provider modes to the router', async () => {
+    await buildSandboxes().parseAsync(
+      ['sandboxes', 'settings', 'set', '--routing', 'daytona,e2b', '--weights', 'daytona=70,e2b=30', '--fallback-strategy', 'auto', '--byok-only', '--byok-provider', 'e2b=only', '--byok-provider', 'daytona=fallback'],
+      { from: 'user' },
+    );
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', {
+      routing: ['daytona', 'e2b'],
+      customWeights: { daytona: 70, e2b: 30 },
+      fallbackStrategy: 'auto',
+      byokOnly: true,
+      byokProviders: { e2b: 'only', daytona: 'fallback' },
+    });
+  });
+
+  it('--fallback-strategy none, --no-byok-only, --weights none and --routing custom', async () => {
+    await buildActions().parseAsync(
+      ['actions', 'settings', 'set', '--routing', 'custom', '--weights', 'none', '--fallback-strategy', 'none', '--no-byok-only'],
+      { from: 'user' },
+    );
+    expect(patch).toHaveBeenCalledWith('/api/v1/actions/routing', { routing: 'custom', customWeights: null, fallbackStrategy: 'none', byokOnly: false });
+  });
+
+  it.each([
+    [['--weights', 'daytona=70,e2b=20'], /adds up to 90%/],
+    [['--weights', 'daytona=seventy'], /Invalid --weights/],
+    [['--byok-provider', 'e2b=off'], /Invalid --byok-provider/],
+  ])('rejects %j before calling the API', async (flags, message) => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', ...flags], { from: 'user' });
+      expect(err.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(message);
+    } finally {
+      exit.mockRestore();
+      err.mockRestore();
+    }
+    expect(patch).not.toHaveBeenCalled();
   });
 });

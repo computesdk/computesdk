@@ -288,6 +288,28 @@ test("seed launcher runs detached jobs concurrently and reports honest exit stat
       try { process.kill(orphanPid, 0); await new Promise((r) => setTimeout(r, 100)); } catch { orphanAlive = false; }
     }
     assert.equal(orphanAlive, false, "kill should reach the background grandchild");
+
+    // A timeout still SIGKILLs the group after the shell exits on SIGTERM, so a
+    // descendant that ignores SIGTERM and dropped the output pipes dies too.
+    const e = await runSeedLauncher(script, [
+      JSON.stringify({
+        command: "sh",
+        args: ["-c", "(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $!; wait"],
+        detach: true,
+        timeoutMs: 500,
+      }),
+    ]);
+    const timedOut = await runSeedLauncher(script, [JSON.stringify({ wait: e.command.jobId, timeoutMs: 5000 })]);
+    assert.equal(timedOut.command.status, "exited");
+    assert.match(timedOut.command.stderr, /command timed out/);
+    const stubbornPid = Number(timedOut.command.stdout.trim());
+    assert.ok(Number.isInteger(stubbornPid) && stubbornPid > 0, `unexpected stdout ${timedOut.command.stdout}`);
+    const stubbornDeadline = Date.now() + 4000;
+    let stubbornAlive = true;
+    while (stubbornAlive && Date.now() < stubbornDeadline) {
+      try { process.kill(stubbornPid, 0); await sleep(100); } catch { stubbornAlive = false; }
+    }
+    assert.equal(stubbornAlive, false, "timeout should SIGKILL a descendant that ignores SIGTERM");
   } finally {
     await stopDaemon(name, a.token);
   }
@@ -571,6 +593,43 @@ test("seed daemon publishes jobId on command.started and command.stdin.closed on
     assert.equal(closed.channel, "daemon");
   } finally {
     if (conn && !conn.destroyed) conn.destroy();
+    await stopDaemon(name, launched.token);
+  }
+});
+
+test("seed daemon survives a subscriber disconnecting while events stream", async () => {
+  const name = `seed-script-disconnect-${process.pid}`;
+  const script = daemonSeedScript({ name });
+  const launched = await runSeedLauncher(script, ["pwd"]);
+  const socketPath = defaultSocketPath(name, process.cwd());
+  let jobId = null;
+
+  try {
+    const conn = await connectSocket(socketPath, 3000);
+    const messages = readMessages(conn);
+    conn.write(
+      `${JSON.stringify({ id: "sub-1", type: "subscribe", token: launched.token, payload: { channel: "daemon" } })}\n`,
+    );
+    assert.equal((await messages.next(3000)).type, "subscribed");
+
+    conn.write(
+      `${JSON.stringify({ id: "exec-noisy", type: "exec", token: launched.token, payload: { command: "sh", args: ["-c", "while :; do echo x; done"], detach: true } })}\n`,
+    );
+    const execResult = await messages.nextMatching(
+      (msg) => msg.type === "exec_result" && msg.replyTo === "exec-noisy",
+      5000,
+    );
+    jobId = execResult.payload.jobId;
+    await sleep(100);
+    conn.destroy();
+    await sleep(500);
+
+    const health = await runSeedLauncher(script, [JSON.stringify({ status: jobId })]);
+    assert.equal(health.daemon.reused, true);
+    assert.equal(health.daemon.pid, launched.daemon.pid);
+    assert.equal(health.command.status, "running");
+  } finally {
+    if (jobId) await runSeedLauncher(script, [JSON.stringify({ kill: jobId, signal: "SIGKILL" })]).catch(() => {});
     await stopDaemon(name, launched.token);
   }
 });

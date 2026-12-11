@@ -315,6 +315,11 @@ function resolveBeamSize(_config: BeamConfig, profile: InstanceSizeProfile, opti
 
 export const beam = defineProvider<SandboxInstance, BeamConfig>({
   name: 'beam',
+  regions: {
+    support: (_config, options) => options?.pool === undefined
+      ? { placement: 'fixed', regions: { us: ['us'] } }
+      : { placement: 'unknown', regions: {}, reason: 'A Beam compute pool has its own placement.' },
+  },
   sizes: resolveBeamSize,
   methods: {
     instances: {

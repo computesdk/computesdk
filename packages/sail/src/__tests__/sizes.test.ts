@@ -32,7 +32,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@sailresearch/sdk', () => {
-  const box = (id: string) => ({ sailboxId: id, status: 'running', createdAt: new Date(0), client: {} });
+  const box = (id: string) => ({ sailboxId: id, status: 'running', createdAt: new Date(0), client: {}, setAutoSleep: vi.fn(async () => undefined) });
   return {
     Image: {
       devbox: vi.fn(() => ({ base: 'devbox' })),

@@ -1,0 +1,379 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { runProviderTestSuite } from '@computesdk/test-utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  AmberClient,
+  AmberSandbox,
+  amber,
+  amberProviderTestHooks,
+  type AmberConfig,
+  type AmberCreateOptions,
+  type AmberPerson,
+} from '../index.js';
+
+const BOX_A = 'box_aaaaaaaaaaaaaaaa';
+const SNAP_A = 'box_bbbbbbbbbbbbbbbb';
+const RESTORED_A = 'box_cccccccccccccccc';
+const LEGACY_SNAP = 'box_dddddddddddddddd';
+
+runProviderTestSuite({
+  name: 'amber',
+  provider: amber({}),
+  supportsFilesystem: true,
+  supportsGetUrl: false,
+  supportsStreaming: false,
+  supportsProcesses: false,
+  skipIntegration: !process.env.AMBER_API_KEY && !existsSync(join(homedir(), '.amber', 'key')),
+  timeout: 120_000,
+});
+
+describe('amber provider person defaults and per-sandbox home resolution', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('defaults ComputeSDK sandbox creation to person { name: "amber", home: "/home/amber" } and allows null or custom overrides', () => {
+    expect(amberProviderTestHooks.DEFAULT_PERSON).toEqual({ name: 'amber', home: '/home/amber' });
+    expect(amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, {}).person).toEqual({
+      name: 'amber',
+      home: '/home/amber',
+    });
+    expect(amberProviderTestHooks.amberCreateOptions({ apiKey: 'test', person: null }, {}).person).toBeNull();
+    expect(amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', person: { name: 'rc', home: '/Users/rc' } },
+      { person: null },
+    ).person).toBeNull();
+    expect(amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', person: null },
+      { person: { name: 'rc', home: '/Users/rc' } },
+    ).person).toEqual({ name: 'rc', home: '/Users/rc' });
+
+    // Forking from snapshotId omits person, and rejects explicit person overrides on the restore call.
+    expect(amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test', person: { name: 'rc', home: '/Users/rc' } },
+      { snapshotId: SNAP_A },
+    )).not.toHaveProperty('person');
+    expect(() => amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test' },
+      { snapshotId: SNAP_A, person: { name: 'rc', home: '/Users/rc' } },
+    )).toThrow(/inherit their parent user and home directory/);
+    expect(() => amberProviderTestHooks.amberCreateOptions(
+      { apiKey: 'test' },
+      { snapshotId: SNAP_A, person: null },
+    )).toThrow(/inherit their parent user and home directory/);
+  });
+
+  it('resolves relative filesystem paths to /home/amber by default, /home/agent for person: null, and custom homes', async () => {
+    const createdPersons: Array<AmberPerson | null | undefined> = [];
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      createdPersons.push(options.person);
+      const home = options.person ? options.person.home : '/home/agent';
+      return new AmberSandbox(this, { id: BOX_A, name: options.name }, undefined, home);
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockResolvedValue({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    });
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+    const copyOut = vi.spyOn(AmberSandbox.prototype, 'copyOut').mockResolvedValue(Buffer.from('ok'));
+
+    // 1. Default ComputeSDK sandbox -> /home/amber (no mkdir needed for home dir!)
+    const defaultProvider = amber({ apiKey: 'test-default' });
+    const defaultSb = await defaultProvider.sandbox.create({ name: 'default-box' });
+    expect(defaultSb.getInstance().name).toBe('default-box');
+    await defaultSb.filesystem.writeFile('hello.txt', 'amber');
+    await defaultSb.filesystem.readFile('hello.txt');
+    expect(exec).not.toHaveBeenCalled();
+    expect(copyIn).toHaveBeenLastCalledWith('/home/amber/hello.txt', Buffer.from('amber'));
+    expect(copyOut).toHaveBeenLastCalledWith('/home/amber/hello.txt');
+
+    // 2. Opt-out person: null -> /home/agent
+    const agentSb = await defaultProvider.sandbox.create({ person: null });
+    await agentSb.filesystem.writeFile('agent.txt', 'agent');
+    expect(exec).not.toHaveBeenCalled();
+    expect(copyIn).toHaveBeenLastCalledWith('/home/agent/agent.txt', Buffer.from('agent'));
+
+    // 3. Custom person -> /Users/rc (seeds /Users/rc and /Users so neither needs mkdir!)
+    const customSb = await defaultProvider.sandbox.create({ person: { name: 'rc', home: '/Users/rc' } });
+    await customSb.filesystem.writeFile('notes.txt', 'rc');
+    await customSb.filesystem.writeFile('/Users/shared.txt', 'shared');
+    expect(exec).not.toHaveBeenCalled();
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/notes.txt', Buffer.from('rc'));
+    expect(copyIn).toHaveBeenCalledWith('/Users/shared.txt', Buffer.from('shared'));
+
+    expect(createdPersons).toEqual([
+      { name: 'amber', home: '/home/amber' },
+      null,
+      { name: 'rc', home: '/Users/rc' },
+    ]);
+  });
+
+  it('inherits homeDir across snapshot/restore and probes pwd once for external legacy /home/agent snapshots', async () => {
+    const homeMap = new Map<string, string>();
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      const home = options.person ? options.person.home : '/home/agent';
+      homeMap.set(BOX_A, home);
+      return new AmberSandbox(this, { id: BOX_A }, undefined, home);
+    });
+    vi.spyOn(AmberClient.prototype, 'fork').mockImplementation(async function (
+      this: AmberClient,
+      parentId: string,
+      options = {},
+    ) {
+      const inherited = homeMap.get(parentId);
+      const id = options.ttlSeconds === null ? SNAP_A : RESTORED_A;
+      if (inherited !== undefined) homeMap.set(id, inherited);
+      return new AmberSandbox(
+        this,
+        { id, fork_of: parentId, labels: options.labels },
+        undefined,
+        inherited ?? null,
+      );
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockImplementation(async (cmd) => ({
+      stdout: cmd === 'pwd' ? '/home/agent\n' : '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    }));
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+
+    const provider = amber({ apiKey: 'test-inherit' });
+    const source = await provider.sandbox.create();
+    const snap = await provider.snapshot!.create(source.sandboxId);
+    const restored = await provider.sandbox.create({ snapshotId: snap.id });
+    await restored.filesystem.writeFile('restored.txt', 'from-amber');
+    // Known in-process ancestry needs zero pwd probes and zero mkdir calls.
+    expect(exec).not.toHaveBeenCalled();
+    expect(copyIn).toHaveBeenLastCalledWith('/home/amber/restored.txt', Buffer.from('from-amber'));
+
+    // External legacy sequence-90 snapshot (/home/agent) not in homeMap probes pwd once on relative path.
+    const legacyRestored = await provider.sandbox.create({ snapshotId: LEGACY_SNAP });
+    await legacyRestored.filesystem.writeFile('/tmp/abs.txt', 'abs');
+    expect(exec).not.toHaveBeenCalled();
+    await legacyRestored.filesystem.writeFile('rel1.txt', 'one');
+    await legacyRestored.filesystem.writeFile('rel2.txt', 'two');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledWith('pwd');
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel1.txt', Buffer.from('one'));
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel2.txt', Buffer.from('two'));
+  });
+
+  it('caches equivalent serializable person configs and keeps accessor-backed person objects lazy', () => {
+    const c1 = amberProviderTestHooks.clientFor({
+      apiKey: 'serial-person-key',
+      person: { name: 'amber', home: '/home/amber' },
+    });
+    const c2 = amberProviderTestHooks.clientFor({
+      apiKey: 'serial-person-key',
+      person: { name: 'amber', home: '/home/amber' },
+    });
+    const cNull = amberProviderTestHooks.clientFor({
+      apiKey: 'serial-person-key',
+      person: null,
+    });
+    expect(c1).toBe(c2);
+    expect(c1).not.toBe(cNull);
+
+    let getterReads = 0;
+    const lazyPerson = Object.defineProperties({}, {
+      name: {
+        enumerable: true,
+        get: () => {
+          getterReads += 1;
+          return 'rc';
+        },
+      },
+      home: { enumerable: true, value: '/Users/rc' },
+    }) as AmberPerson;
+    const lazyConfig: AmberConfig = { apiKey: 'serial-person-key', person: lazyPerson };
+
+    // Constructing amber(lazyConfig) must not read the person.name getter eagerly.
+    amber(lazyConfig);
+    expect(getterReads).toBe(0);
+
+    const accessorClient = amberProviderTestHooks.clientFor(lazyConfig);
+    expect(getterReads).toBe(1);
+    expect(amberProviderTestHooks.clientFor({
+      apiKey: 'serial-person-key',
+      person: { name: 'rc', home: '/Users/rc' },
+    })).not.toBe(accessorClient);
+  });
+
+  it('maps suspended, paused, and deleting states to status "stopped" in getInfo() while preserving size and name', async () => {
+    let currentState = 'running';
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      return new AmberSandbox(
+        this,
+        {
+          id: BOX_A,
+          state: currentState,
+          size: options.size ?? 'm',
+          name: options.name ?? 'lifecycle-box',
+          created_at: '2026-12-10T00:00:00Z',
+        },
+        undefined,
+        options.person ? options.person.home : '/home/agent',
+      );
+    });
+    vi.spyOn(AmberClient.prototype, 'pause').mockImplementation(async () => {
+      currentState = 'suspended';
+      return { id: BOX_A, state: 'suspended' };
+    });
+    vi.spyOn(AmberClient.prototype, 'resume').mockImplementation(async () => {
+      currentState = 'running';
+      return { id: BOX_A, state: 'running' };
+    });
+    const boxInfo = vi.spyOn(AmberClient.prototype, 'boxInfo').mockImplementation(async () => ({
+      id: BOX_A,
+      state: currentState,
+      created_at: '2026-12-10T00:00:00Z',
+    }));
+
+    const provider = amber({ apiKey: 'test-status' });
+    const sandbox = await provider.sandbox.create({ name: 'lifecycle-box', size: 'm' });
+    const native = sandbox.getInstance();
+
+    await native.pause();
+    expect(boxInfo).not.toHaveBeenCalled();
+    const waited = await native.waitUntilPaused();
+    expect(waited.state).toBe('suspended');
+    expect(waited.size).toBe('m');
+    expect(waited.name).toBe('lifecycle-box');
+    expect(boxInfo).not.toHaveBeenCalled();
+
+    const suspendedInfo = await sandbox.getInfo();
+    expect(suspendedInfo.status).toBe('stopped');
+    expect(suspendedInfo.metadata).toMatchObject({
+      state: 'suspended',
+      size: 'm',
+      name: 'lifecycle-box',
+    });
+
+    for (const stoppedState of ['paused', 'deleting']) {
+      currentState = stoppedState;
+      const info = await sandbox.getInfo();
+      expect(info.status).toBe('stopped');
+      expect(info.metadata).toMatchObject({ state: stoppedState, size: 'm', name: 'lifecycle-box' });
+    }
+
+    await native.resume();
+    const runningInfo = await sandbox.getInfo();
+    expect(runningInfo.status).toBe('running');
+    expect(runningInfo.metadata).toMatchObject({
+      state: 'running',
+      size: 'm',
+      name: 'lifecycle-box',
+    });
+  });
+
+  it('fails closed on relative filesystem operations when pwd probe fails or returns a forbidden root', async () => {
+    vi.spyOn(AmberClient.prototype, 'fork').mockImplementation(async function (this: AmberClient) {
+      return new AmberSandbox(this, { id: RESTORED_A, fork_of: LEGACY_SNAP }, undefined, null);
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec')
+      .mockResolvedValueOnce({ stdout: '', stderr: 'transient fault', exitCode: 1, durationMs: 1 })
+      .mockResolvedValueOnce({ stdout: '/etc\n', stderr: '', exitCode: 0, durationMs: 1 })
+      .mockResolvedValueOnce({ stdout: '/home/agent\n', stderr: '', exitCode: 0, durationMs: 1 });
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+
+    const provider = amber({ apiKey: 'test-pwd-fail-closed' });
+    const restored = await provider.sandbox.create({ snapshotId: LEGACY_SNAP });
+
+    await expect(restored.filesystem.writeFile('secret.txt', 'x'))
+      .rejects.toThrow('Amber could not resolve sandbox home directory');
+    await expect(restored.filesystem.writeFile('secret.txt', 'x'))
+      .rejects.toThrow('Amber could not resolve sandbox home directory');
+    expect(copyIn).not.toHaveBeenCalled();
+
+    // Once pwd returns a valid home directory, relative paths succeed without having been poisoned earlier.
+    await restored.filesystem.writeFile('secret.txt', 'x');
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'));
+  });
+
+  it('probes pwd lazily once for unconfirmed external sandboxes fetched via getById while skipping probes on absolute paths', async () => {
+    vi.spyOn(AmberClient.prototype, 'get').mockImplementation(async function (this: AmberClient, id: string) {
+      return new AmberSandbox(this, { id, state: 'running' }, undefined, null);
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockImplementation(async (cmd) => ({
+      stdout: cmd === 'pwd' ? '/Users/rc\n' : '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    }));
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+
+    const provider = amber({ apiKey: 'test-external-get' });
+    const sb = (await provider.sandbox.getById(BOX_A))!;
+    expect(sb.getInstance().homeDirKnown).toBe(false);
+
+    // Absolute paths never run a pwd probe.
+    await sb.filesystem.writeFile('/tmp/fast.txt', 'abs');
+    expect(exec).not.toHaveBeenCalled();
+    expect(copyIn).toHaveBeenCalledWith('/tmp/fast.txt', Buffer.from('abs'));
+
+    // First relative path probes pwd once, seeds /Users/rc into knownDirs (no mkdir), and caches for subsequent relative paths.
+    await sb.filesystem.writeFile('rel1.txt', 'one');
+    await sb.filesystem.writeFile('rel2.txt', 'two');
+    expect(sb.getInstance().homeDirKnown).toBe(true);
+    expect(sb.getInstance().homeDir).toBe('/Users/rc');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledWith('pwd');
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel1.txt', Buffer.from('one'));
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel2.txt', Buffer.from('two'));
+  });
+
+  it('forwards trimmed non-empty templateId to client.create, omits blank templateId, and rejects invalid templateId slugs', async () => {
+    const createCalls: AmberCreateOptions[] = [];
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (
+      this: AmberClient,
+      options: AmberCreateOptions = {},
+    ) {
+      createCalls.push({ ...options });
+      return new AmberSandbox(this, { id: BOX_A, template: options.template }, undefined, '/home/amber');
+    });
+
+    const provider = amber({ apiKey: 'test-template-id' });
+    await provider.sandbox.create();
+    await provider.sandbox.create({ templateId: '   ' });
+    await provider.sandbox.create({ templateId: 'ubuntu-24-04' });
+    await provider.sandbox.create({ sizeClass: 'md', templateId: '  ubuntu-24-04  ' });
+
+    expect(createCalls).toHaveLength(4);
+    expect('template' in createCalls[0]).toBe(false);
+    expect('template' in createCalls[1]).toBe(false);
+    expect(createCalls[2]).toMatchObject({ size: 'mu', template: 'ubuntu-24-04' });
+    expect(createCalls[3]).toMatchObject({ size: 's', template: 'ubuntu-24-04' });
+
+    for (const invalid of ['../ubuntu', '.bad', 'ubuntu.24', 'ubuntu-24.04', 'bad slug', `a${'b'.repeat(64)}`, 42 as unknown as string]) {
+      await expect(provider.sandbox.create({ templateId: invalid })).rejects.toThrow('Amber template must match');
+    }
+    expect(createCalls).toHaveLength(4);
+
+    // The service's rule (crates/amber-api/src/rules.rs, template_name): letters of either case, digits, dashes and
+    // underscores, 1 to 64 of them. A dot is never part of a name.
+    for (const valid of ['Ubuntu_24-04', '-ubuntu', '_ubuntu', 'u', 't'.repeat(64)]) {
+      await provider.sandbox.create({ templateId: valid });
+      expect(createCalls.at(-1)).toMatchObject({ template: valid });
+    }
+    createCalls.length = 4;
+    await expect(provider.sandbox.create({ snapshotId: SNAP_A, templateId: 'ubuntu-24-04' }))
+      .rejects.toThrow(/snapshotId cannot be combined with templateId/);
+    expect(createCalls).toHaveLength(4);
+  });
+});

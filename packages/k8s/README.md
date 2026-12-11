@@ -50,7 +50,19 @@ Kubeconfig loading precedence:
 3. `kubeConfigPath`
 4. default kubeconfig resolution
 
+The container image comes from, in order: `create({ image })`, then the
+provider's `image`, then the runtime default (`node:20-alpine` or
+`python:3.11-slim`). Set it per sandbox to run a different image:
+
+```ts
+const sandbox = await compute.instances.create({ image: 'ghcr.io/acme/sandbox:2026-12' });
+```
+
 ## Notes
 
 - Sandboxes are labeled with `computesdk.io/managed=true`.
 - `getUrl` is template-based in this MVP. Set `urlTemplate` (for example via your gateway/ingress pattern) to return a routable URL.
+
+---
+
+[Sandbox providers](https://www.computesdk.com/providers/sandboxes) · [Sandbox Router](https://www.computesdk.com/sandbox-router)

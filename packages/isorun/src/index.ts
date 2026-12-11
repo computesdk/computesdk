@@ -119,6 +119,15 @@ export interface IsorunSnapshot {
 
 export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSnapshot>({
   name: 'isorun',
+  regions: {
+    support: config => {
+      const key = config.apiKey ?? process.env.ISORUN_API_KEY;
+      if (key?.startsWith('isorun_live_us_')) return { placement: 'per-account', regions: { us: ['us'] } };
+      if (key?.startsWith('isorun_live_eu_')) return { placement: 'per-account', regions: { eu: ['eu'] } };
+      return { placement: 'per-account', regions: {} };
+    },
+    catalog: () => ({ placement: 'per-account', regions: { us: ['us'], eu: ['eu'] } }),
+  },
   sizes: (_config, profile, options) => {
     if (options?.vcpus !== undefined || options?.memMiB !== undefined) {
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Isorun vcpus/memMiB')
@@ -380,8 +389,10 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
 
         readdir: async (sandbox: Sandbox, path: string, runCommand: FsRunCommand): Promise<FileEntry[]> => {
           // ls -la, not find -printf: BusyBox images (Alpine) lack -printf
-          const r = await runCommand(sandbox, `ls -la "${escapeShellArg(path)}"`)
-          if (r.exitCode !== 0) throw new Error(r.stderr || `Cannot read directory: ${path}`)
+          // ls succeeds on a plain file, so reject non-directories first; the trailing slash lists a symlinked directory's contents.
+          const q = `"${escapeShellArg(path)}"`
+          const r = await runCommand(sandbox, `test -d ${q} || { echo "Not a directory" >&2; exit 1; }; ls -la -- ${q}/`)
+          if (r.exitCode !== 0) throw new Error(`Cannot read directory ${path}: ${r.stderr.trim() || `exit code ${r.exitCode}`}`)
           const entries: FileEntry[] = []
           for (const line of r.stdout.split('\n')) {
             if (!line.trim() || line.startsWith('total ')) continue

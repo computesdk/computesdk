@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   update: vi.fn(), command: vi.fn(), hostPort: vi.fn(), stopCommand: vi.fn(),
   createUploadUrl: vi.fn(), createDownloadUrl: vi.fn(), saveNamedSnapshot: vi.fn(),
   getNamedSnapshot: vi.fn(), listNamedSnapshots: vi.fn(), deleteNamedSnapshot: vi.fn(),
+  stop: vi.fn(), resume: vi.fn(),
 }));
 
 vi.mock('@boatdev/sdk', () => ({
@@ -161,6 +162,30 @@ describe('Boat lifecycle', () => {
     const instance = await provider().instances.create();
     api.get.mockResolvedValue({ sandbox: { ...info, state } });
     expect(await instance.getInfo()).toMatchObject({ id: info.id, provider: 'boat', status, createdAt: info.createdAt, timeout: 3600000 });
+  });
+
+  it('pauses with a stop and resumes the same sandbox, waiting for each to settle', async () => {
+    vi.useFakeTimers();
+    const sdk = provider();
+    expect(sdk.instances.pause).toEqual({ memory: false });
+    const instance = await sdk.instances.create();
+    api.get.mockResolvedValueOnce({ sandbox: { ...info, state: 'archiving' } }).mockResolvedValue({ sandbox: { ...info, state: 'archived' } });
+    const pausing = instance.pause!();
+    await vi.advanceTimersByTimeAsync(500);
+    await pausing;
+    expect(api.stop).toHaveBeenCalledWith({ sandboxId: info.id });
+    api.get.mockResolvedValueOnce({ sandbox: { ...info, state: 'archived' } }).mockResolvedValue({ sandbox: info });
+    const resuming = instance.resume!();
+    await vi.advanceTimersByTimeAsync(500);
+    await resuming;
+    expect(api.resume).toHaveBeenCalledWith({ sandboxId: info.id });
+    expect(instance.getInstance().id).toBe(info.id);
+  });
+
+  it('reports a refused stop instead of waiting for it', async () => {
+    const instance = await provider().instances.create();
+    api.get.mockResolvedValue({ sandbox: { ...info, stop: { status: 'failing', error: 'snapshot upload failed' } } });
+    await expect(instance.pause!()).rejects.toThrow('snapshot upload failed');
   });
 
   it('returns the protected preview URL intact', async () => {

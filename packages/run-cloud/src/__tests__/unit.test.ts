@@ -475,6 +475,15 @@ describe('run-cloud provider', () => {
     ]);
   });
 
+  it.each(['destroyed', 'interrupted', 'failed'])(
+    'getById returns null for a %s sandbox whose record still answers',
+    async (state) => {
+      getMock.mockResolvedValueOnce(nativeSandbox({ state }));
+      const provider = runCloud({ apiKey: 'rc_test' });
+      await expect(provider.sandbox.getById('sbx_123')).resolves.toBeNull();
+    },
+  );
+
   it('returns null for missing sandboxes and makes destroy idempotent', async () => {
     getMock.mockRejectedValueOnce(new RunCloudError(404, 'not found'));
     destroyMock.mockRejectedValueOnce(new RunCloudError(404, 'not found'));

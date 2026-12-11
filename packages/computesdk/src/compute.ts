@@ -5,8 +5,10 @@
  */
 
 import { platform } from './router/provider';
+import type { SandboxPlan } from './router/types';
 
 import { assertInstanceSizeSupported, hasInstanceSizeRequest, validateInstanceSizeOptions } from './sizes';
+import { assertRegionSupported, getRegionRequest, isRegionManager } from './regions';
 
 import type {
   Instance as InstanceInterface,
@@ -43,6 +45,7 @@ interface ProviderInstanceManager {
   getById(instanceId: string): Promise<InstanceInterface | null>;
   list?(): Promise<InstanceInterface[]>;
   destroy(instanceId: string): Promise<void>;
+  plan?(options?: CreateInstanceOptions): Promise<SandboxPlan>;
 }
 
 interface ProviderSnapshotManager {
@@ -61,6 +64,7 @@ interface ProviderVolumeManager {
 export interface DirectProvider {
   /** Legacy providers may use this name for unrelated data; guarded before standard-size use. */
   readonly sizes?: unknown;
+  readonly regions?: unknown;
   readonly name?: string;
   /** Instance lifecycle manager (canonical). */
   readonly instances?: ProviderInstanceManager;
@@ -87,7 +91,7 @@ export interface ExplicitComputeConfig {
   providerStrategy?: 'priority' | 'round-robin';
   /**
    * Retry the next provider when create fails (legacy creates only).
-   * A defined sizeClass pins one normally selected provider: unknown capability,
+   * A defined sizeClass, or regionClass with regionMode 'only', pins one normally selected provider: unknown capability,
    * invalid/conflicting requests, and native auth/capacity/create errors never
    * reroute, even when true. Native errors retain their original identity.
    */
@@ -249,8 +253,7 @@ class ComputeManager {
   private getSnapshotDeleteCandidates(snapshotId: string): DirectProvider[] {
     const known = this.snapshotProviders.get(snapshotId);
     const providers = this.getProviders().filter((p) => !!p.snapshot);
-    if (!known) return providers;
-    return [known, ...providers.filter((p) => p !== known)];
+    return known ? [known] : providers;
   }
 
   private getSnapshotCreateCandidates(instanceId: string, preferredProviderName?: string): DirectProvider[] {
@@ -270,6 +273,7 @@ class ComputeManager {
 
   private async createWithFallback(options?: CreateInstanceOptions): Promise<InstanceInterface> {
     if (hasInstanceSizeRequest(options)) validateInstanceSizeOptions(options!);
+    const regionRequest = getRegionRequest(options);
     const preferredProviderName = options?.provider;
     // `provider` is routing metadata consumed by ComputeManager. `kind` is
     // reserved vocabulary (not yet in the type): strip it too so callers
@@ -277,14 +281,19 @@ class ComputeManager {
     // create options, where strict validators (e.g. Sail) reject it.
     const { provider: _providerName, kind: _kind, ...providerOptions } = options || {};
     const candidates = this.getCreateCandidates(preferredProviderName);
-    const canFallback = this.fallbackOnError && !preferredProviderName && providerOptions.sizeClass === undefined;
+    const canFallback = this.fallbackOnError && !preferredProviderName && providerOptions.sizeClass === undefined && regionRequest?.mode !== 'only';
     const errors: string[] = [];
     const providerErrors: unknown[] = [];
 
     for (const [index, provider] of candidates.entries()) {
       try {
         assertInstanceSizeSupported(provider, providerOptions);
-        const instance = await getInstanceManager(provider)!.create(providerOptions);
+        assertRegionSupported(provider, providerOptions);
+        // A preference is dropped for providers with no region contract rather than leaked as a native option.
+        const createOptions = regionRequest && !isRegionManager(provider.regions)
+          ? (({ regionClass: _regionClass, regionMode: _regionMode, ...rest }) => rest)(providerOptions)
+          : providerOptions;
+        const instance = await getInstanceManager(provider)!.create(createOptions);
         if (
           providerOptions?.egress &&
           typeof providerOptions.egress === 'object' &&
@@ -345,6 +354,28 @@ class ComputeManager {
   instances = {
     create: async (options?: CreateInstanceOptions): Promise<InstanceInterface> => {
       return this.createWithFallback(options);
+    },
+
+    /**
+     * Dry-run `create` with the same options: every create check runs and
+     * the plan says where it would place and what it would cost; nothing is
+     * created. Goes to the named provider, else the first configured one
+     * that supports planning (the ComputeSDK platform router).
+     */
+    plan: async (options?: CreateInstanceOptions): Promise<SandboxPlan> => {
+      if (hasInstanceSizeRequest(options)) validateInstanceSizeOptions(options!);
+      const { provider: providerName, kind: _kind, ...providerOptions } = options || {};
+      const provider = providerName
+        ? this.getProviderByName(providerName)
+        : this.getProviders().find((p) => typeof getInstanceManager(p)?.plan === 'function');
+      const manager = provider ? getInstanceManager(provider) : undefined;
+      if (!provider || !manager?.plan) {
+        const subject = providerName ? `Provider "${providerName}" does not support` : 'No configured provider supports';
+        throw new Error(`${subject} plan(); dry-run creates go through the ComputeSDK platform router.`);
+      }
+      assertInstanceSizeSupported(provider, providerOptions);
+      assertRegionSupported(provider, providerOptions);
+      return manager.plan(providerOptions);
     },
 
     getById: async (instanceId: string): Promise<InstanceInterface | null> => {
