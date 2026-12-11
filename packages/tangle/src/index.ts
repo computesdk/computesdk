@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
+import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
@@ -74,13 +74,17 @@ function workspaceSnapshot(sandboxId: string, snapshot: WorkspaceCapture) {
   };
 }
 
+class SnapshotListingUnavailable extends Error {}
+
 // The native account list includes retained sources. Its typed SDK decoder currently drops remoteSync.
 async function accountSnapshots(sdk: Sandbox, sandboxId?: string, signal?: AbortSignal) {
   const query = sandboxId === undefined ? '' : `?${new URLSearchParams({ sandboxId })}`;
   const response = await sdk.fetch(`/v1/snapshots${query}`, { signal }, signal ? { timeoutMs: null } : undefined);
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`Tangle could not list snapshots (HTTP ${response.status}).`);
+    const message = `Tangle could not list snapshots (HTTP ${response.status}).`;
+    if ([408, 429, 500, 502, 503, 504].includes(response.status)) throw new SnapshotListingUnavailable(message);
+    throw new Error(message);
   }
   const listing = await response.json() as { complete: boolean; snapshots: AccountCapture[] };
   if (!Array.isArray(listing.snapshots) || typeof listing.complete !== 'boolean') throw new Error('Invalid Tangle snapshot listing.');
@@ -98,8 +102,11 @@ async function waitForSnapshot(config: TangleConfig, id: string, options?: { tim
   let pollMs = 200;
   try {
     for (;;) {
-      const { snapshots } = await accountSnapshots(sdk, fromSandboxId, signal);
-      const row = snapshots.find(row => row.sandboxId === fromSandboxId && row.snapshotId === fromSnapshot);
+      const result = await accountSnapshots(sdk, fromSandboxId, signal).catch((error: unknown) => {
+        if (error instanceof SnapshotListingUnavailable || error instanceof NetworkError) return undefined;
+        throw error;
+      });
+      const row = result?.snapshots.find(row => row.sandboxId === fromSandboxId && row.snapshotId === fromSnapshot);
       if (row?.remoteSync === 'failed') throw new Error(`Tangle remote sync failed for snapshot ${id}.`);
       // A deleted source is listed from its remote repository. Live captures need an explicit sync acknowledgement.
       if (row?.remoteSync === 'synced' || (row?.sandboxExists === false && row.remoteSync === undefined)) return;

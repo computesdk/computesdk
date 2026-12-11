@@ -96,11 +96,18 @@ it('requires positive remote readiness, bounds stalled reads and surfaces perman
   let exists = true;
   let state: string | undefined = 'synced';
   let stall = false;
+  let unavailable = 0;
   let calls = 0;
   const server = createServer((req, res) => {
     calls++;
     expect(req.url).toBe('/v1/snapshots?sandboxId=source');
     expect(req.headers.authorization).toBe('Bearer test-only');
+    if (unavailable > 0) {
+      unavailable--;
+      res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '0' });
+      res.end(JSON.stringify({ error: 'No snapshot service answered; retry the listing' }));
+      return;
+    }
     if (stall) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.write('{');
@@ -118,6 +125,9 @@ it('requires positive remote readiness, bounds stalled reads and surfaces perman
     expect(calls).toBe(0);
     await wait(id);
     expect(calls).toBe(1);
+    unavailable = 4; // Outlast one native GET's retry window.
+    await wait(id, { timeoutMs: 12_000 });
+    expect(unavailable).toBe(0);
     state = 'failed';
     await expect(wait(id)).rejects.toThrow(/remote sync failed/i);
     state = undefined;
@@ -133,7 +143,7 @@ it('requires positive remote readiness, bounds stalled reads and surfaces perman
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
-});
+}, 15_000);
 
 it.skipIf(!process.env.TANGLE_API_KEY)('retains captured bytes after source deletion', async () => {
   const writer = tangle({ agent: false });
