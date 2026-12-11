@@ -167,14 +167,17 @@ function execTimeoutMs(options?: RunCommandOptions): number {
 /** S2 caps each exec argument at 8 KiB; larger scripts are staged to a file over exec stdin first. */
 const S2_MAX_INLINE_SCRIPT_BYTES = 7 * 1024;
 
-async function s2Exec(sandbox: SpritesSandbox, script: string, options: RunCommandOptions | undefined, callbacks: Callbacks = {}): Promise<ExecResult> {
-  let argv = ['bash', '-c', script];
-  if (Buffer.byteLength(script, 'utf8') > S2_MAX_INLINE_SCRIPT_BYTES) {
-    const staged = `/tmp/.computesdk-exec-${Date.now()}-${randomUUID().slice(0, 8)}.sh`;
-    const upload = await execFrames(sandbox, Buffer.from(script, 'utf8'), undefined, {}, ['bash', '-c', `cat > ${staged}`]);
-    if (upload.exitCode !== 0) throw new Error(`Sprites exec: staging a ${script.length}-byte script failed (exit ${upload.exitCode}): ${upload.stderr.trim()}`);
-    argv = ['bash', '-c', `bash ${staged}; __sp_rc=$?; rm -f ${staged}; exit $__sp_rc`];
-  }
+/** The argv that runs `script` under bash, staging it to a file first when it's too big to pass inline. */
+async function s2Argv(sandbox: SpritesSandbox, script: string): Promise<string[]> {
+  if (Buffer.byteLength(script, 'utf8') <= S2_MAX_INLINE_SCRIPT_BYTES) return ['bash', '-c', script];
+  const staged = `/tmp/.computesdk-exec-${Date.now()}-${randomUUID().slice(0, 8)}.sh`;
+  const upload = await execFrames(sandbox, Buffer.from(script, 'utf8'), undefined, {}, ['bash', '-c', `cat > ${staged}`]);
+  if (upload.exitCode !== 0) throw new Error(`Sprites exec: staging a ${script.length}-byte script failed (exit ${upload.exitCode}): ${upload.stderr.trim()}`);
+  return ['bash', '-c', `bash ${staged}; __sp_rc=$?; rm -f ${staged}; exit $__sp_rc`];
+}
+
+async function s2Exec(sandbox: SpritesSandbox, script: string, options: RunCommandOptions | undefined, callbacks: Callbacks = {}, argv?: string[]): Promise<ExecResult> {
+  argv ??= await s2Argv(sandbox, script);
   const body: Record<string, unknown> = {
     argv,
     timeout_ms: execTimeoutMs(options),
@@ -253,6 +256,114 @@ async function s2Exec(sandbox: SpritesSandbox, script: string, options: RunComma
     await reader.cancel().catch(() => undefined);
   }
   return { stdout, stderr, exitCode };
+}
+
+// ---------------------------------------------------------------------------
+// S2 WebSocket exec: GET /exec?cmd=... upgraded to a WebSocket. Binary
+// messages are a stream byte then the payload (1 stdout, 2 stderr, 3 exit
+// code); text messages are JSON notices such as session_info.
+//
+// Commands go over WebSocket rather than HTTP exec because an HTTP exec
+// response sends nothing while the command is silent: Node's fetch gives up
+// after 300 s of that, and the load balancer drops the idle connection at
+// 350 s without telling the client. A WebSocket from Node survives both, and
+// S2 doesn't apply its 30 s silent-exec limit to it. Opening one costs a
+// handshake (~50 ms), so short internal calls (file operations, staging,
+// background launches) stay on HTTP exec.
+// ---------------------------------------------------------------------------
+/** Thrown when the socket never opened, so the command never started and HTTP exec can run it instead. */
+class WsUnavailable extends Error {}
+
+function s2WsUrl(sandbox: SpritesSandbox, argv: string[], options?: RunCommandOptions): string {
+  const url = new URL(spriteUrl(sandbox._baseUrl, sandbox.name, '/exec'));
+  url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+  for (const arg of argv) url.searchParams.append('cmd', arg);
+  url.searchParams.set('path', argv[0]);
+  url.searchParams.set('stdin', 'false');
+  if (options?.cwd) url.searchParams.set('dir', options.cwd);
+  for (const [key, value] of Object.entries(mergedEnv(sandbox, options))) url.searchParams.append('env', `${key}=${value}`);
+  return url.toString();
+}
+
+function s2WsRun(sandbox: SpritesSandbox, argv: string[], options: RunCommandOptions | undefined, callbacks: Callbacks): Promise<ExecResult> {
+  const WS = (globalThis as { WebSocket?: any }).WebSocket;
+  if (typeof WS !== 'function') return Promise.reject(new WsUnavailable('no global WebSocket'));
+  return new Promise((resolve, reject) => {
+    let ws: any;
+    try {
+      // Node's WebSocket (undici) accepts headers; browsers would ignore them and fail the upgrade, which falls back.
+      ws = new WS(s2WsUrl(sandbox, argv, options), { headers: { Authorization: `Bearer ${sandbox._token}` } });
+    } catch (error) {
+      reject(new WsUnavailable(error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    const outDecoder = new TextDecoder();
+    const errDecoder = new TextDecoder();
+    let stdout = '';
+    let stderr = '';
+    let exitCode: number | null = null;
+    let opened = false;
+    let settled = false;
+    let timedOut = false;
+    // The command's own deadline (withDeadline) normally ends it; this only
+    // ends a socket that outlives it, like the HTTP path's abort timer.
+    const timer = options?.timeout ? setTimeout(() => { timedOut = true; ws.close(1000); }, options.timeout + 15_000) : undefined;
+    const finish = (fn: () => void) => { if (settled) return; settled = true; clearTimeout(timer); fn(); };
+    const flush = () => {
+      const out = outDecoder.decode();
+      const err = errDecoder.decode();
+      if (out) { stdout += out; callbacks.onStdout?.(out); }
+      if (err) { stderr += err; callbacks.onStderr?.(err); }
+    };
+
+    ws.addEventListener('open', () => { opened = true; });
+    ws.addEventListener('message', (event: { data: unknown }) => {
+      if (typeof event.data === 'string') {
+        const text = event.data;
+        let notice: any;
+        try { notice = JSON.parse(text); } catch { return; }
+        if (notice?.type === 'error') {
+          finish(() => reject(new Error(`Sprites exec failed: ${text.slice(0, 500)}`)));
+          ws.close(1000);
+        }
+        return;
+      }
+      const bytes = new Uint8Array(event.data as ArrayBuffer);
+      if (!bytes.length) return;
+      const stream = bytes[0];
+      if (stream === FRAME_EXIT) {
+        exitCode = bytes.length > 1 ? bytes[1] : 0;
+        ws.close(1000);
+        return;
+      }
+      if (stream !== FRAME_STDOUT && stream !== FRAME_STDERR) return;
+      const text = (stream === FRAME_STDOUT ? outDecoder : errDecoder).decode(bytes.subarray(1), { stream: true });
+      if (!text) return;
+      if (stream === FRAME_STDOUT) { stdout += text; callbacks.onStdout?.(text); } else { stderr += text; callbacks.onStderr?.(text); }
+    });
+    ws.addEventListener('error', () => {
+      if (!opened) finish(() => reject(new WsUnavailable('WebSocket exec failed to open')));
+    });
+    ws.addEventListener('close', (event: { code: number; reason?: string }) => {
+      if (!opened) { finish(() => reject(new WsUnavailable(`WebSocket exec closed before opening (${event.code})`))); return; }
+      flush();
+      if (timedOut) { finish(() => resolve({ stdout, stderr, exitCode: 124 })); return; }
+      if (exitCode === null && !stderr) stderr = `Sprites exec connection closed without an exit status (${event.code}${event.reason ? ` ${event.reason}` : ''})`;
+      finish(() => resolve({ stdout, stderr, exitCode }));
+    });
+  });
+}
+
+/** Runs a command over WebSocket exec, or over HTTP exec if the socket can't be opened (the command never started then). */
+async function s2WsExec(sandbox: SpritesSandbox, script: string, options: RunCommandOptions | undefined, callbacks: Callbacks = {}): Promise<ExecResult> {
+  const argv = await s2Argv(sandbox, script);
+  try {
+    return await s2WsRun(sandbox, argv, options, callbacks);
+  } catch (error) {
+    if (error instanceof WsUnavailable) return s2Exec(sandbox, script, options, callbacks, argv);
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -358,12 +469,14 @@ function withDeadline(command: string, timeoutMs?: number): string {
     `wait $__sp_pid; __sp_rc=$?; kill -KILL -- -$__sp_wd 2>/dev/null; exit $__sp_rc )`;
 }
 
-async function runForeground(sandbox: SpritesSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+/** `transport` picks S2's exec API: WebSocket for callers' commands, HTTP for short internal calls (see s2WsRun). */
+async function runForeground(sandbox: SpritesSandbox, command: string, options?: RunCommandOptions, transport: 'ws' | 'http' = 'ws'): Promise<CommandResult> {
   const startTime = Date.now();
   if (isS2(sandbox)) {
     // S2 reports stdout, stderr and the exit status as separate events.
     try {
-      const raw = await s2Exec(sandbox, withDeadline(command, options?.timeout), options);
+      const script = withDeadline(command, options?.timeout);
+      const raw = transport === 'ws' ? await s2WsExec(sandbox, script, options) : await s2Exec(sandbox, script, options);
       return { stdout: raw.stdout, stderr: raw.stderr, exitCode: raw.exitCode ?? 1, durationMs: Date.now() - startTime };
     } catch (error) {
       return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
@@ -496,7 +609,7 @@ async function s2ReadFile(sandbox: SpritesSandbox, filePath: string): Promise<st
   return Buffer.from(result.stdout, 'base64').toString('utf8');
 }
 
-const shellFs = (sandbox: SpritesSandbox) => new ShellFileSystem((command, options) => runForeground(sandbox, command, options));
+const shellFs = (sandbox: SpritesSandbox) => new ShellFileSystem((command, options) => runForeground(sandbox, command, options, 'http'));
 
 // ---------------------------------------------------------------------------
 // S2 snapshots. A checkpoint belongs to its sprite and can't be forked once
@@ -718,7 +831,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
         // launches it in its own session and returns once it runs.
         const startTime = Date.now();
         const job = await startShellProcess(
-          (script, runOptions) => runForeground(sandbox, script, runOptions),
+          (script, runOptions) => runForeground(sandbox, script, runOptions, 'http'),
           command,
           { cwd: options.cwd, env: options.env },
         );
@@ -731,7 +844,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
         const startTime = Date.now();
         const callbacks = { onStdout: options.onStdout, onStderr: options.onStderr };
         const script = `${withDeadline(command, options.timeout)}\n`;
-        const result = isS2(sandbox) ? await s2Exec(sandbox, script, options, callbacks) : await execFrames(sandbox, script, options, callbacks);
+        const result = isS2(sandbox) ? await s2WsExec(sandbox, script, options, callbacks) : await execFrames(sandbox, script, options, callbacks);
         if (result.exitCode === null) throw new Error('Sprites exec response did not include an exit status');
         return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - startTime };
       },
