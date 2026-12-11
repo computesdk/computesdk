@@ -77,6 +77,31 @@ export interface PlatinumExtensionOptions extends CreateBrowserExtensionOptions 
   allowPermissions?: string[];
 }
 
+/**
+ * Session options: ComputeSDK's own, plus any Platinum create field
+ * (https://www.platinum.dev/docs/browsers#create-a-browser), sent as given. A few are typed here;
+ * any other key is sent too, so a new Platinum field needs no new release of this package.
+ */
+export interface PlatinumSessionOptions extends CreateBrowserSessionOptions {
+  /** A real Chromium window instead of headless. Not with `viewport`. */
+  headful?: boolean;
+  /** `false` is sent as `headful: true`. Platinum itself has no `headless` field. */
+  headless?: boolean;
+  /** CAPTCHA solving, such as `{ solve: 'auto', max_solves: 20, max_spend_usd: 0.05 }`. Wins over `stealth`. */
+  captcha?: { solve: 'auto' | 'manual' | 'off'; max_solves?: number; max_spend_usd?: number; share_custom_proxy?: boolean };
+  /** `'auto'`: the browser picks its network and moves to a residential exit when a site blocks it. Granted per organization. */
+  mode?: 'auto';
+  /** The desktop the browser presents, or `false` for none. */
+  fingerprint?: false | { country?: string; timezone?: string; locale?: string; platform?: 'linux' | 'windows' | 'mac' };
+  /** Never request a built-in list of ad and analytics hosts. */
+  block_ads?: boolean;
+  /** An http(s) URL the first tab opens before the create returns. */
+  start_url?: string;
+  /** Pause after this many idle minutes; 0 never. */
+  idle_timeout_minutes?: number;
+  [field: string]: unknown;
+}
+
 interface PlatinumExtension {
   id: string;
   name?: string;
@@ -635,27 +660,47 @@ function toProxy(proxies: boolean | ProxyConfig[] | undefined): Record<string, u
 
 /** Map ComputeSDK session options onto the `POST /v1/browsers` body. */
 function toCreateBody(options: CreateBrowserSessionOptions = {}): Record<string, unknown> {
+  // The framework's own fields are mapped below; every other key is a Platinum create field, sent
+  // as given (see the end).
+  const {
+    proxies,
+    viewport,
+    timeout,
+    keepAlive,
+    recording,
+    logging,
+    stealth,
+    profileId,
+    extensionIds,
+    region,
+    userMetadata,
+    // Platinum keeps every download: nothing to send.
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    saveDownloads,
+    ...native
+  } = options as PlatinumSessionOptions;
+
   const body: Record<string, unknown> = {
     // The session's lifetime: the browser is deleted (not paused) when it runs out.
-    max_duration_minutes: maxDurationMinutes(options.timeout),
+    max_duration_minutes: maxDurationMinutes(timeout),
     on_expire: 'delete',
   };
-  if (options.viewport) body.viewport = { width: options.viewport.width, height: options.viewport.height };
-  if (options.region) {
+  if (viewport) body.viewport = { width: viewport.width, height: viewport.height };
+  if (region) {
     // Another vendor's region name, such as us-east-1, means nothing to Platinum.
-    if (/-\d+$/.test(options.region)) warnOnce('region', `'${options.region}' is not a Platinum region name; Platinum places the browser.`);
-    else body.region = options.region;
+    if (/-\d+$/.test(region)) warnOnce('region', `'${region}' is not a Platinum region name; Platinum places the browser.`);
+    else body.region = region;
   }
-  if (options.profileId) {
+  if (profileId) {
     // persist: every stop (destroy, timeout) saves the browser back into the profile first.
-    body.profile_id = options.profileId;
+    body.profile_id = profileId;
     body.persist = true;
   }
-  if (options.extensionIds?.length) body.extensions = [...options.extensionIds];
-  if (options.userMetadata && Object.keys(options.userMetadata).length > 0) body.metadata = { ...options.userMetadata };
-  if (options.recording === true) body.record = true;
+  if (extensionIds?.length) body.extensions = [...extensionIds];
+  if (userMetadata && Object.keys(userMetadata).length > 0) body.metadata = { ...userMetadata };
+  if (recording === true) body.record = true;
   // No proxy unless the caller asks for one.
-  const proxy = toProxy(options.proxies);
+  const proxy = toProxy(proxies);
   if (proxy) body.proxy = proxy;
 
   // stealth: true. Every Platinum browser already presents one consistent desktop Chrome: its
@@ -682,19 +727,34 @@ function toCreateBody(options: CreateBrowserSessionOptions = {}): Record<string,
   // `403 captcha_solving_not_enabled`, and an installation without a solver
   // `503 captcha_solving_unavailable`. Neither is retried: create() leaves `captcha` out at once
   // for 10 minutes, warns once, and creates the browser without it.
-  if (options.stealth === true) body.captcha = { solve: 'auto' };
+  if (stealth === true) body.captcha = { solve: 'auto' };
 
-  if (options.keepAlive === false) {
+  if (keepAlive === false) {
     warnOnce('keepAlive', 'a Platinum browser runs until destroy() or its timeout, not until the client disconnects.');
   }
-  if (options.logging === false) warnOnce('logging', 'Platinum always records a browser\'s lifecycle events.');
+  if (logging === false) warnOnce('logging', 'Platinum always records a browser\'s lifecycle events.');
+
+  // `headless` is the cross-provider spelling callers such as the ComputeSDK benchmarks pass to
+  // every provider. Platinum has no such field (its create refuses unknown fields), only `headful`.
+  const { headless, ...fields } = native;
+  if (headless === false) body.headful = true;
+  // Platinum's own create fields (https://www.platinum.dev/docs/browsers#create-a-browser), as
+  // given, last: an explicit field wins over a mapped one, and a field this package does not know
+  // yet needs no new release.
+  for (const [field, value] of Object.entries(fields)) {
+    if (value !== undefined) body[field] = value;
+  }
   return body;
 }
 
-/** Create fields an organization or installation may refuse before anything is made, by refusal code. */
+/**
+ * Create fields an organization or installation may refuse before anything is made, by refusal
+ * code, whether stealth mapped them or the caller passed them natively.
+ */
 const REFUSED_FIELDS = new Map([
   ['captcha_solving_not_enabled', 'captcha'],
   ['captcha_solving_unavailable', 'captcha'],
+  ['auto_mode_not_enabled', 'mode'],
 ]);
 /** How long a refused field is left out before a create asks for it again. */
 const REFUSED_FIELD_TTL_MS = 10 * 60_000;
@@ -857,7 +917,7 @@ async function createBrowser(config: PlatinumBrowserConfig, options?: CreateBrow
       if (!field || !(field in body)) throw error;
       refused.set(field, Date.now() + REFUSED_FIELD_TTL_MS);
       delete body[field];
-      warnOnce(`stealth.${field}`, `left out for 10 minutes: ${code} (CAPTCHA solving is granted per organization; ask Platinum).`);
+      warnOnce(`refused.${field}`, `left out for 10 minutes: ${code} (granted per organization or installation; ask Platinum).`);
     }
   }
 }

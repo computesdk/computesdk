@@ -53,7 +53,8 @@ environment variable changes what the provider does.
 | `keepAlive: true`, `saveDownloads` | nothing to send: a browser outlives its client and keeps every download |
 | `keepAlive: false`, `logging: false` | not available; warns once |
 
-No proxy is added unless you pass `proxies`.
+No proxy is added unless you pass `proxies`. Any other key is sent to Platinum as given: see
+[Platinum-specific options](#platinum-specific-options).
 
 `create()` returns the browser's `cdp_url` as `connectUrl` in one request. That URL lasts one hour, whatever the
 `timeout`; a connection already open stays open after it expires. Reads carry no CDP URL, so `getById()` and
@@ -71,6 +72,40 @@ exit. CAPTCHA solving is granted per organization. A create refused it (`403 cap
 `503 captcha_solving_unavailable` on an installation without a solver) is not retried: `create()` leaves `captcha` out
 at once, warns once, creates the browser without it, and asks again 10 minutes later.
 
+## Platinum-specific options
+
+Any key that is not a ComputeSDK option is a [Platinum create field](https://www.platinum.dev/docs/browsers#create-a-browser)
+and goes into `POST /v1/browsers` as given, after the mapped ones, so it wins over them. A field Platinum adds later
+works the same way, with no new release of this package. Type the options as `PlatinumSessionOptions`:
+
+```ts
+import { platinumBrowser, type PlatinumSessionOptions } from '@computesdk/platinum-browser';
+
+const pt = platinumBrowser({ apiKey: process.env.PLATINUM_API_KEY });
+
+// A real Chromium window, a Windows desktop, no ad or analytics requests.
+// https://www.platinum.dev/docs/browsers#choose-headless-or-headful
+// https://www.platinum.dev/docs/browsers-identity#set-the-fingerprint
+const windowed: PlatinumSessionOptions = { headful: true, fingerprint: { platform: 'windows' }, block_ads: true };
+await pt.session.create(windowed);
+
+// CAPTCHA solving with your own caps, instead of the defaults `stealth: true` asks for.
+// https://www.platinum.dev/docs/browsers-captcha
+const capped: PlatinumSessionOptions = { captcha: { solve: 'auto', max_solves: 20, max_spend_usd: 0.05 } };
+await pt.session.create(capped);
+
+// Open a sign-in page before create() returns, and pause after 10 idle minutes.
+// https://www.platinum.dev/docs/browsers#open-a-page-at-create, https://www.platinum.dev/docs/browsers-manage#set-an-idle-timeout
+const signIn: PlatinumSessionOptions = { start_url: 'https://example.com/login', idle_timeout_minutes: 10 };
+await pt.session.create(signIn);
+```
+
+- Platinum refuses a field it does not know with `400 bad_request`, naming it.
+- `headless` is not a Platinum field: `headless: false` is sent as `headful: true`, and `headless: true` sends nothing.
+- A field your organization is not granted (`captcha`, or `mode: "auto"`) is handled as under Stealth: left out with one
+  warning, and asked for again 10 minutes later.
+- A key set to `undefined` is not sent.
+
 ## Costs
 
 - **CAPTCHA solving** (`stealth: true`) is billed per solve that works; a failed solve costs nothing. Each browser is
@@ -78,8 +113,8 @@ at once, warns once, creates the browser without it, and asks again 10 minutes l
   and [Limits](https://www.platinum.dev/docs/browsers-captcha#limits).
 - **Terms of service.** Use CAPTCHA solving only where the site allows automated access. Many sites' terms forbid
   solving their CAPTCHAs, and you are responsible for using it where it is allowed.
-- **The managed residential proxy** (`proxies`) is billed per GiB on top of the browser, and needs an organization that
-  has bought credits. See [Use the managed residential proxy](https://www.platinum.dev/docs/browsers-identity#use-the-managed-residential-proxy).
+- **The managed residential proxy** (`proxies`, or a native `mode: "auto"` once it moves to a residential exit) is
+  billed per GiB on top of the browser, and needs an organization that has bought credits. See [Use the managed residential proxy](https://www.platinum.dev/docs/browsers-identity#use-the-managed-residential-proxy).
 - A browser is billed as a sandbox of its size while it runs. See [Billing](https://www.platinum.dev/docs/billing).
 
 ## Regional routing

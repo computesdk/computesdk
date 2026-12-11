@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PlatinumApiError, fetchSessionDownloads, platinumBrowser } from '../index';
+import { PlatinumApiError, fetchSessionDownloads, platinumBrowser, type PlatinumSessionOptions } from '../index';
 
 const KEY = 'pt_test_key';
 const API = 'https://api.platinum.dev';
@@ -283,6 +283,106 @@ describe('platinum-browser stealth', () => {
     const calls = mockFetch(json({ error: 'nope', code: 'captcha_solving_not_enabled' }, 403));
     await expect(pt.session.create()).rejects.toBeInstanceOf(PlatinumApiError);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('platinum-browser native create fields', () => {
+  it('sends any key that is not a ComputeSDK option as given, a field this package does not know included', async () => {
+    const calls = mockFetch();
+    const options: PlatinumSessionOptions = {
+      timeout: 600,
+      headful: true,
+      block_ads: true,
+      fingerprint: { platform: 'windows' },
+      start_url: 'https://example.com/login',
+      some_future_field: { nested: [1, 2] },
+    };
+    await pt.session.create(options);
+    expect(calls[0].body).toEqual({
+      max_duration_minutes: 10,
+      on_expire: 'delete',
+      headful: true,
+      block_ads: true,
+      fingerprint: { platform: 'windows' },
+      start_url: 'https://example.com/login',
+      some_future_field: { nested: [1, 2] },
+    });
+  });
+
+  it('lets an explicit native field win over a mapped one', async () => {
+    const calls = mockFetch();
+    const options: PlatinumSessionOptions = {
+      stealth: true,
+      captcha: { solve: 'auto', max_solves: 20, max_spend_usd: 0.05 },
+      proxies: true,
+      proxy: { type: 'managed', country: 'DE' },
+      max_duration_minutes: 120,
+      on_expire: 'pause',
+    };
+    await pt.session.create(options);
+    expect(calls[0].body).toEqual({
+      max_duration_minutes: 120,
+      on_expire: 'pause',
+      proxy: { type: 'managed', country: 'DE' },
+      captcha: { solve: 'auto', max_solves: 20, max_spend_usd: 0.05 },
+    });
+  });
+
+  it('never sends a ComputeSDK option verbatim', async () => {
+    const calls = mockFetch();
+    await pt.session.create({
+      proxies: true,
+      viewport: { width: 1280, height: 720 },
+      timeout: 120,
+      keepAlive: true,
+      recording: true,
+      logging: true,
+      stealth: true,
+      profileId: 'bpf_01P',
+      extensionIds: ['bex_01E'],
+      region: 'eu-west',
+      userMetadata: { run: 'r1' },
+      saveDownloads: true,
+      headless: true,
+    } as PlatinumSessionOptions);
+    expect(Object.keys(calls[0].body).sort()).toEqual([
+      'captcha', 'extensions', 'max_duration_minutes', 'metadata', 'on_expire', 'persist', 'profile_id', 'proxy', 'record', 'region', 'viewport',
+    ]);
+  });
+
+  it('sends headless: false as headful, and leaves out keys set to undefined', async () => {
+    const calls = mockFetch();
+    await pt.session.create({ headless: false, block_ads: undefined } as PlatinumSessionOptions);
+    expect(calls[0].body).toEqual({ ...DEFAULT_BODY, headful: true });
+  });
+
+  it('drops a native field the organization was refused, warns once, and asks again after 10 minutes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const provider = await fresh();
+    const calls = mockFetch(
+      json({ error: 'mode "auto" is not enabled for this organization', code: 'auto_mode_not_enabled' }, 403),
+      json(created(), 201),
+      json({ error: 'CAPTCHA solving is not enabled for this organization', code: 'captcha_solving_not_enabled' }, 403),
+      json(created('brw_02'), 201),
+      json(created('brw_03'), 201),
+    );
+    const options = { mode: 'auto', block_ads: true } as PlatinumSessionOptions;
+    await provider.session.create(options);
+    await provider.session.create({ ...options, captcha: { solve: 'auto' } } as PlatinumSessionOptions);
+    expect(calls.map((c) => c.body)).toEqual([
+      { ...DEFAULT_BODY, mode: 'auto', block_ads: true },
+      { ...DEFAULT_BODY, block_ads: true },
+      { ...DEFAULT_BODY, block_ads: true, captcha: { solve: 'auto' } },
+      { ...DEFAULT_BODY, block_ads: true },
+    ]);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      expect.stringContaining("'refused.mode': left out for 10 minutes: auto_mode_not_enabled"),
+      expect.stringContaining("'refused.captcha': left out for 10 minutes: captcha_solving_not_enabled"),
+    ]);
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    await provider.session.create(options);
+    expect(calls[4].body).toEqual({ ...DEFAULT_BODY, mode: 'auto', block_ads: true });
   });
 });
 
