@@ -92,13 +92,19 @@ export interface E2BTemplateInfo {
 }
 
 const apiKeyOf = (config: E2BConfig) => config.apiKey || (typeof process !== 'undefined' && process.env?.E2B_API_KEY) || '';
-const connectionOptions = (config: E2BConfig) => ({
-  apiKey: apiKeyOf(config),
-  ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
-  ...(config.apiUrl ? { apiUrl: config.apiUrl } : {}),
-});
-const apiUrl = (config: E2BConfig) => connectionOptions(config).apiUrl
-  || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`;
+const connectionOptions = (config: E2BConfig) => {
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const domain = config.domain || env?.E2B_DOMAIN || 'e2b.app';
+  const customBackend = config.apiUrl || domain !== 'e2b.app' || (!config.domain && env?.E2B_API_URL);
+  return {
+    apiKey: apiKeyOf(config),
+    ...(customBackend ? { validateApiKey: false } : {}),
+    ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
+    ...(config.apiUrl ? { apiUrl: config.apiUrl } : {}),
+  };
+};
+const apiUrl = (config: E2BConfig) => (connectionOptions(config).apiUrl
+  || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`).replace(/\/+$/, '');
 
 function sizeTemplateOf(config: E2BConfig, sizeClass: InstanceSizeClass): string | undefined {
   const name = config.sizeTemplates?.[sizeClass] ?? E2B_SIZE_TEMPLATES[sizeClass];
@@ -185,7 +191,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
           const createOpts: Record<string, any> = {
-            ...connectionOptions({ ...config, domain: (providerOptions as { domain?: string }).domain ?? config.domain }),
+            ...connectionOptions({ ...config, ...providerOptions }),
             timeoutMs: timeout, envs, metadata, ...providerOptions,
             // Unified mounts → e2b's [{name, path}] wire shape.
             ...(unifiedVolumes && {

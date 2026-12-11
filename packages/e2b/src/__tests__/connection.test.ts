@@ -1,28 +1,41 @@
-import { expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { expect, it } from 'vitest';
 import { e2b } from '../index';
 
-const { create, connect, list, kill } = vi.hoisted(() => {
-  const kill = vi.fn();
-  const sandbox = { sandboxId: 'sbx-1', kill };
-  return {
-    create: vi.fn().mockResolvedValue(sandbox),
-    connect: vi.fn().mockResolvedValue(sandbox),
-    list: vi.fn().mockReturnValue({ hasNext: false }),
-    kill,
-  };
-});
-vi.mock('e2b', () => ({ Sandbox: { create, connect, list } }));
-
-it('uses the configured backend and its key throughout the sandbox lifecycle', async () => {
-  const config = { apiKey: 'compatible-token', domain: 'sandbox.example.com', apiUrl: 'https://control.example.com' };
-  const { instances } = e2b(config);
-  await instances.create();
-  expect(create).toHaveBeenCalledWith(expect.objectContaining(config));
-  await instances.getById('sbx-1');
-  expect(connect).toHaveBeenNthCalledWith(1, 'sbx-1', config);
-  await instances.list();
-  expect(list).toHaveBeenCalledWith(config);
-  await instances.destroy('sbx-1');
-  expect(connect).toHaveBeenNthCalledWith(2, 'sbx-1', config);
-  expect(kill).toHaveBeenCalledOnce();
+it('sends lifecycle and template requests to the compatible backend', async () => {
+  const requests: [string | undefined, string | undefined, unknown][] = [];
+  const server = createServer((req, res) => {
+    const path = req.url?.split('?')[0];
+    requests.push([req.method, path, req.headers['x-api-key']]);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(req.method === 'GET' ? [] : { sandboxID: 'sbx-1', envdVersion: '0.4.0' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const apiKey = 'compatible-token';
+    const apiUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/control/`;
+    const { instances, template } = e2b({ apiKey, apiUrl });
+    await instances.create();
+    await instances.getById('sbx-1');
+    await instances.list();
+    await instances.destroy('sbx-1');
+    if (!template) throw new Error('Expected E2B template support');
+    await template.list();
+    await template.delete('template-1');
+    expect(requests).toEqual([
+      ['POST', '/control/sandboxes', apiKey],
+      ['POST', '/control/sandboxes/sbx-1/connect', apiKey],
+      ['GET', '/control/v2/sandboxes', apiKey],
+      ['POST', '/control/sandboxes/sbx-1/connect', apiKey],
+      ['DELETE', '/control/sandboxes/sbx-1', apiKey],
+      ['GET', '/control/v2/templates', apiKey],
+      ['DELETE', '/control/templates/template-1', apiKey],
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+  }
 });
