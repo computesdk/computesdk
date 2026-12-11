@@ -72,6 +72,7 @@
   * [Docker](providers/docker.md)
   * [E2B](providers/e2b.md)
   * [EC2 Firecrab](providers/ec2-firecrab.md)
+  * [Floo](providers/floo.md)
   * [Freestyle](providers/freestyle.md)
   * [GravixLayer](providers/gravixlayer.md)
   * [Groundbox](providers/groundbox.md)
