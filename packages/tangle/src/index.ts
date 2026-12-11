@@ -8,6 +8,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
+const SNAPSHOT_NAME_TAG = 'computesdk-name.';
 /** The most the runtime allows per command; the SDK accepts whole ms from 100 to 600000 and defaults to 30 s. */
 const EXEC_TIMEOUT_MS = 600_000;
 /** Every status `getById` returns; `deleted` records are history. */
@@ -57,9 +58,13 @@ function snapshotSource(id: string): { fromSandboxId: string; fromSnapshot: stri
 }
 
 function workspaceSnapshot(sandboxId: string, snapshot: { snapshotId: string; createdAt: Date; tags: string[]; sizeBytes?: number }) {
+  const nameTag = snapshot.tags.find(tag => tag.startsWith(SNAPSHOT_NAME_TAG));
   return {
     id: `${sandboxId}:${snapshot.snapshotId}`, provider: 'tangle', createdAt: snapshot.createdAt,
-    metadata: { sandboxId, snapshotId: snapshot.snapshotId, tags: snapshot.tags, sizeBytes: snapshot.sizeBytes },
+    metadata: {
+      sandboxId, snapshotId: snapshot.snapshotId, tags: snapshot.tags, sizeBytes: snapshot.sizeBytes,
+      ...(nameTag ? { name: Buffer.from(nameTag.slice(SNAPSHOT_NAME_TAG.length), 'base64url').toString('utf8') } : {}),
+    },
   };
 }
 
@@ -255,7 +260,8 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
         if (options?.metadata && Object.keys(options.metadata).length) throw new Error('Tangle workspace snapshots accept tags, not custom metadata.');
         const sandbox = await client(config).get(sandboxId);
         if (!sandbox) throw new Error(`Tangle sandbox ${sandboxId} was not found.`);
-        const snapshot = await sandbox.snapshot({ tags: options?.name ? ['name:' + options.name] : [], idempotencyKey: randomUUID() });
+        const tags = options?.name ? [SNAPSHOT_NAME_TAG + Buffer.from(options.name).toString('base64url')] : [];
+        const snapshot = await sandbox.snapshot({ tags, idempotencyKey: randomUUID() });
         return workspaceSnapshot(sandboxId, snapshot);
       },
       list: async (config, options) => {

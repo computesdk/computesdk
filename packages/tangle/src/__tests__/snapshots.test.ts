@@ -8,7 +8,8 @@ it('restores and deletes a workspace through a new client after the source is go
   const sandboxId = 'sandbox-us1-source';
   const snapshotId = 'ab'.repeat(32);
   const createdAt = '2026-11-15T09:30:30.000Z';
-  const snapshot = { sandboxId, snapshotId, createdAt, tags: ['name:build'] };
+  const name = 'build: release/東京';
+  const snapshot = { sandboxId, snapshotId, createdAt, tags: [] as string[] };
   const ready = { status: 'running', filesystemIncarnationReadiness: 'ready', filesystemIncarnationProvenance: 'fresh',
     filesystemIncarnationId: '11111111-1111-4111-8111-111111111111', createdAt, capabilities: [],
     connection: { runtimeUrl: 'http://127.0.0.1:1' } };
@@ -28,6 +29,11 @@ it('restores and deletes a workspace through a new client after the source is go
       res.end(JSON.stringify({ id: sandboxId, ...ready }));
     } else if (req.method === 'POST' && url.pathname === '/v1/sandboxes/' + sandboxId + '/snapshots' && sourcePresent) {
       captures.push(body);
+      if (!body.tags.every((tag: string) => /^[A-Za-z0-9._-]{1,128}$/.test(tag))) {
+        res.writeHead(400).end(JSON.stringify({ code: 'VALIDATION_ERROR', message: 'Invalid snapshot tag' }));
+        return;
+      }
+      snapshot.tags = body.tags;
       res.end(JSON.stringify(snapshot));
     } else if (req.method === 'GET' && url.pathname === '/v1/snapshots' && url.searchParams.get('sandboxId') === sandboxId) {
       res.end(JSON.stringify({ snapshots: [snapshot], complete }));
@@ -48,12 +54,14 @@ it('restores and deletes a workspace through a new client after the source is go
     const config = { baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, apiKey: 'test-only', agent: false };
     const writer = tangle(config);
     expect(writer.snapshot?.capabilities).toMatchObject({ scope: 'volume', memory: false, path: '/home/agent', destroysSource: false });
-    const captured = await writer.snapshot!.create(sandboxId, { name: 'build', scope: 'full' });
-    expect(captures).toEqual([{ tags: ['name:build'] }]);
+    const captured = await writer.snapshot!.create(sandboxId, { name, scope: 'full' });
+    expect(captures).toHaveLength(1);
+    expect(captured.metadata?.name).toBe(name);
     sourcePresent = false;
     const reader = tangle(config);
     const [listed] = await reader.snapshot!.list({ instanceId: sandboxId });
     expect(listed.id).toBe(captured.id);
+    expect(listed.metadata?.name).toBe(name);
     const children = await Promise.all([0, 1].map(() => reader.instances.create({ snapshotId: listed.id, cpu: 2 })));
     expect(new Set(children.map(child => child.instanceId)).size).toBe(2);
     expect(restores).toHaveLength(2);
@@ -82,7 +90,7 @@ it.skipIf(!process.env.TANGLE_API_KEY)('retains captured bytes after source dele
   let sourceRemoved = false;
   try {
     await source.filesystem.writeFile(file, 'before capture\n');
-    const snapshot = await writer.snapshot!.create(source.instanceId, { scope: 'full' });
+    const snapshot = await writer.snapshot!.create(source.instanceId, { name: 'ComputeSDK proof', scope: 'full' });
     try {
       await source.filesystem.writeFile(file, 'after capture\n');
       await source.destroy();
