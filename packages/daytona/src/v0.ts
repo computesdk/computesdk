@@ -123,9 +123,9 @@ async function waitVolumeReady(d: DaytonaV0Client, idOrName: string, deadlineMs 
 
 export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
   name: 'daytona-v0',
-  // https://www.daytona.io/docs/en/regions: the shared US region is `us`, with no area within it.
+  // https://www.daytona.io/docs/en/regions: shared regions are `us` and `eu`.
   regions: {
-    support: () => ({ placement: 'selectable', regions: { us: ['us'] } }),
+    support: () => ({ placement: 'selectable', regions: { us: ['us'], eu: ['eu'] } }),
     nativeOptions: region => ({ target: region }),
   },
   sizes: (config, profile, options) => {

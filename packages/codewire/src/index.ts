@@ -447,7 +447,7 @@ export const codewire = defineProvider<
   name: 'codewire',
   regions: {
     // Codewire hosted runtime clusters currently run in Europe (ams3, fra).
-    support: () => ({ placement: 'fixed', regions: {} }),
+    support: () => ({ placement: 'fixed', regions: { eu: ['eu'] } }),
   },
   sizes: (_config, profile, options) => {
     const raw = options as Record<string, unknown> | undefined;

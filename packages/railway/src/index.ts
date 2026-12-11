@@ -390,7 +390,7 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
   regions: {
     support: (_config, options) => options?.snapshotId
       ? { placement: 'unknown', regions: {}, reason: 'Railway checkpoint restores run in their source region.' }
-      : { placement: 'selectable', regions: { 'us-west': ['us-west2'], 'us-east': ['us-east4-eqdc4a'] } },
+      : { placement: 'selectable', regions: { 'us-west': ['us-west2'], 'us-east': ['us-east4-eqdc4a'], 'eu-west': ['europe-west4-drams3a'], 'ap-southeast': ['asia-southeast1-eqsg3a'] } },
     nativeOptions: region => ({ region }),
   },
   // `resources` takes arbitrary vCPU / decimal-GB values on fresh and checkpoint
