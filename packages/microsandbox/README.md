@@ -75,7 +75,7 @@ interface MicrosandboxConfig {
   apiKey?: string;                     // Falls back to MSB_API_KEY
   apiUrl?: string;                     // Optional endpoint override; requires apiKey
   profile?: string;                    // Named cloud profile; mutually exclusive with apiKey/apiUrl
-  computeType?: 'performance' | 'shared' | 'standard'; // Cloud compute tier (cloud backend only)
+  computeType?: 'performance' | 'shared'; // Cloud compute tier (cloud backend only)
   requestTimeoutMs?: number;           // Cloud HTTP request timeout in ms (cloud backend only)
   home?: string;                       // Custom local home directory (local backend only)
   configPath?: string;                 // Custom local config file path (local backend only)

@@ -81,8 +81,8 @@ export interface MicrosandboxConfig {
   apiUrl?: string;
   /** Named microsandbox cloud profile. Cannot be combined with `apiKey` or `apiUrl`. */
   profile?: string;
-  /** Cloud compute tier (`performance` or `shared`; `standard` is a legacy alias). Cloud backend only. */
-  computeType?: ComputeType | 'standard';
+  /** Cloud compute tier (`performance` or `shared`). Cloud backend only. */
+  computeType?: ComputeType;
   /** Cloud HTTP request timeout in milliseconds. Cloud backend only. */
   requestTimeoutMs?: number;
   /** Custom local home directory. Local backend only. */
