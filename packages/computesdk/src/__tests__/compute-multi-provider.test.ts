@@ -196,6 +196,26 @@ describe('compute multi-provider', () => {
     expect(firstDestroy).not.toHaveBeenCalled();
   });
 
+  it('does not fall back to another provider when the owner fails to destroy', async () => {
+    const ownerDestroy = vi.fn(async () => {
+      throw new Error('transient 503');
+    });
+    const otherDestroy = vi.fn(async () => {});
+
+    const owner = makeProvider('owner', {
+      create: async () => makeSandbox('owned-instance', 'owner'),
+      destroy: ownerDestroy,
+    });
+    const other = makeProvider('other', { destroy: otherDestroy });
+
+    const sdk = compute({ providers: [owner, other] });
+    const sandbox = await sdk.sandbox.create();
+
+    await expect(sdk.sandbox.destroy(sandbox.sandboxId)).rejects.toThrow(/transient 503/);
+    expect(ownerDestroy).toHaveBeenCalledWith('owned-instance');
+    expect(otherDestroy).not.toHaveBeenCalled();
+  });
+
   it('routes snapshot create and delete to sandbox-affine provider', async () => {
     const e2bSnapshotDelete = vi.fn(async () => {});
     const modalSnapshotCreate = vi.fn(async () => ({
