@@ -58,6 +58,7 @@ interface BeadConfig {
 
 - **Command execution**: exit codes, env and cwd per command; a non-zero exit is returned, not thrown; `background: true` starts a command and returns at once
 - **Streaming**: `onStdout` / `onStderr` receive output as envd delivers it
+- **Processes**: `startProcess` returns a handle with stdin, status, wait and kill; a timeout or kill signals the whole process group
 - **Filesystem**: read, write, list, mkdir, exists, remove
 - **Pause/resume**: pause keeps memory and the filesystem; `resume()` reconnects
 - **Snapshots**: capture a running machine (disk and memory; it keeps running), list and delete them, and start new machines from them (below)
@@ -97,5 +98,4 @@ Without `sizeClass` a machine gets bead's default size, `small` (2 vCPU / 4 GiB)
 
 bead supports these; this package does not wire them yet:
 
-- Process handles (`startProcess`: stdin, status, kill): coming in a follow-up.
 - Template builds (`template.create` / `list` / `delete`): start from a snapshot ID or name instead (above).

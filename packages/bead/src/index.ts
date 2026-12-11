@@ -4,15 +4,16 @@
  * bead (https://bead.run) serves E2B's API, so this provider is the `e2b` SDK pointed at bead: `api.bead.run` for
  * every control call, and each machine's own `domain` (from the create or connect answer) for commands and files.
  * The key comes only from `apiKey` or BEAD_API_KEY, and every connection setting is bead's own.
- * Commands go over envd, as with E2B, and stream their output as it arrives. Snapshots use bead's own
+ * Commands and processes go over envd with `@computesdk/e2b`'s runner, and stream their output as it arrives. Snapshots use bead's own
  * `/snapshots` API, and `templateId` / `snapshotId` take a bead snapshot ID or name.
  */
 
-import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
+import { Sandbox as E2BSandbox } from 'e2b';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { runE2BCommand, startE2BProcess } from './process';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions,
+  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions, StartProcessOptions,
 } from '@computesdk/provider';
 
 export interface BeadConfig {
@@ -85,43 +86,6 @@ interface BeadSnapshot {
   [key: string]: unknown;
 }
 
-/** Exit code reported for a command killed by its timeout, as `@computesdk/e2b` reports it. */
-const TIMEOUT_EXIT_CODE = 124;
-
-/** Runs a command over envd; a non-zero exit is returned, not thrown. A `timeout` kills the command and reports 124. */
-async function runCommand(sandbox: E2BSandbox, command: string, options: RunCommandOptions = {}): Promise<CommandResult> {
-  const startTime = Date.now();
-  const result = (exit: { stdout: string; stderr: string; exitCode: number }): CommandResult =>
-    ({ stdout: exit.stdout, stderr: exit.stderr, exitCode: exit.exitCode, durationMs: Date.now() - startTime });
-  // timeoutMs 0 turns off the SDK's own 60 s stream limit; the command's timeout is enforced below.
-  const handle = await sandbox.commands.run(command, {
-    background: true, timeoutMs: 0, cwd: options.cwd, envs: options.env,
-    onStdout: options.onStdout, onStderr: options.onStderr,
-  });
-  if (options.background) {
-    await handle.disconnect();
-    return result({ stdout: '', stderr: '', exitCode: 0 });
-  }
-  const exited = handle.wait().catch((error: unknown) => {
-    if (error instanceof CommandExitError) return error;
-    throw error;
-  });
-  if (options.timeout === undefined) return result(await exited);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), options.timeout); });
-  try {
-    const exit = await Promise.race([exited, deadline]);
-    if (exit) return result(exit);
-    exited.catch(() => {}); // the output stream ends with the kill
-    const { stdout, stderr } = handle;
-    await handle.disconnect();
-    await handle.kill().catch(() => {});
-    return result({ stdout, stderr, exitCode: TIMEOUT_EXIT_CODE });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** The config each machine was opened with, for the preview call in getUrl. */
 const configOf = new WeakMap<E2BSandbox, BeadConfig>();
 const opened = (sandbox: E2BSandbox, config: BeadConfig) => {
@@ -192,11 +156,14 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
 
       runCommand: (sandbox: E2BSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
-        runCommand(sandbox, command, options),
+        runE2BCommand(sandbox, command, options),
 
-      // envd streams stdout and stderr as the command writes them.
+      // envd streams output, takes stdin and signals processes itself.
       streamCommand: (sandbox: E2BSandbox, command: string, options: RunCommandOptions): Promise<CommandResult> =>
-        runCommand(sandbox, command, options),
+        runE2BCommand(sandbox, command, options),
+
+      startProcess: (sandbox: E2BSandbox, command: string, options: StartProcessOptions) =>
+        startE2BProcess(sandbox, command, options),
 
       getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => {
         const info = await sandbox.getInfo();
