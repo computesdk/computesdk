@@ -1,6 +1,6 @@
 import Docker from 'dockerode';
 import { PassThrough } from 'stream';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult,
   RunCommandOptions,
@@ -24,6 +24,11 @@ const KEEPALIVE_CMD = ['/bin/sh', '-c', 'while :; do sleep 3600; done'];
 
 function pick<T>(val: T | undefined, fallback: T): T {
   return typeof val === 'undefined' ? fallback : val;
+}
+
+/** Quote a path for `/bin/sh`; double quotes still expand $() and backticks. */
+function shellPath(path: string): string {
+  return `"${escapeShellArg(path.startsWith('-') ? `./${path}` : path)}"`;
 }
 
 async function ensureImage(docker: Docker, image: DockerImage): Promise<void> {
@@ -262,23 +267,26 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
 
       filesystem: {
         readFile: async (handle: DockerSandboxHandle, path: string): Promise<string> => {
-          const cmd = `if [ -f ${JSON.stringify(path)} ]; then base64 ${JSON.stringify(path)} | tr -d '\\n'; else exit 1; fi`;
+          const p = shellPath(path);
+          const cmd = `if [ -f ${p} ]; then base64 ${p} | tr -d '\\n'; else exit 1; fi`;
           const { stdout, exitCode, stderr } = await runExec(handle, cmd);
           if (exitCode !== 0) throw new Error(stderr || `File not found: ${path}`);
           return Buffer.from(stdout, 'base64').toString('utf8');
         },
         writeFile: async (handle: DockerSandboxHandle, path: string, content: string): Promise<void> => {
           const b64 = Buffer.from(content, 'utf8').toString('base64');
-          const cmd = `mkdir -p $(dirname ${JSON.stringify(path)}) && echo "${b64}" | base64 -d > ${JSON.stringify(path)}`;
+          const p = shellPath(path);
+          const cmd = `mkdir -p "$(dirname ${p})" && printf '%s' '${b64}' | base64 -d > ${p}`;
           const { exitCode, stderr } = await runExec(handle, cmd);
           if (exitCode !== 0) throw new Error(stderr || `Failed to write: ${path}`);
         },
         mkdir: async (handle: DockerSandboxHandle, path: string): Promise<void> => {
-          const { exitCode, stderr } = await runExec(handle, `mkdir -p ${JSON.stringify(path)}`);
+          const { exitCode, stderr } = await runExec(handle, `mkdir -p ${shellPath(path)}`);
           if (exitCode !== 0) throw new Error(stderr || `Failed to mkdir: ${path}`);
         },
         readdir: async (handle: DockerSandboxHandle, path: string): Promise<FileEntry[]> => {
-          const { stdout, exitCode, stderr } = await runExec(handle, `if [ -d ${JSON.stringify(path)} ]; then ls -la ${JSON.stringify(path)}; else exit 1; fi`);
+          const p = shellPath(path);
+          const { stdout, exitCode, stderr } = await runExec(handle, `if [ -d ${p} ]; then ls -la ${p}; else exit 1; fi`);
           if (exitCode !== 0) throw new Error(stderr || `Not a directory: ${path}`);
           const lines = stdout.split('\n').slice(1);
           const entries: FileEntry[] = [];
@@ -292,11 +300,11 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
           return entries;
         },
         exists: async (handle: DockerSandboxHandle, path: string): Promise<boolean> => {
-          const { exitCode } = await runExec(handle, `test -e ${JSON.stringify(path)}`);
+          const { exitCode } = await runExec(handle, `test -e ${shellPath(path)}`);
           return exitCode === 0;
         },
         remove: async (handle: DockerSandboxHandle, path: string): Promise<void> => {
-          const { exitCode, stderr } = await runExec(handle, `rm -rf ${JSON.stringify(path)}`);
+          const { exitCode, stderr } = await runExec(handle, `rm -rf ${shellPath(path)}`);
           if (exitCode !== 0) throw new Error(stderr || `Failed to remove: ${path}`);
         },
       },
