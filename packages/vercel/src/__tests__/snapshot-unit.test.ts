@@ -21,19 +21,33 @@ vi.mock('@vercel/sandbox', () => {
     ]),
   };
 
+  const snapshotRows = [
+    { id: 'snap-1', sourceSessionId: 'sess-1', region: 'iad1', status: 'created', sizeBytes: 10, createdAt: 1, updatedAt: 1 },
+    { id: 'snap-2', sourceSessionId: 'sess-2', region: 'iad1', status: 'deleted', sizeBytes: 0, createdAt: 2, updatedAt: 2 },
+  ];
+  const snapshotPage = {
+    snapshots: snapshotRows,
+    toArray: vi.fn(async () => snapshotRows),
+  };
+
+  const sandboxRows = [
+    { name: 'live-1', status: 'running', persistent: false },
+    { name: 'live-2', status: 'running', persistent: false },
+  ];
+  const sandboxPage = {
+    sandboxes: sandboxRows,
+    toArray: vi.fn(async () => sandboxRows),
+  };
+
   return {
     Sandbox: {
       create: vi.fn().mockResolvedValue(mockSandboxInstance),
       get: vi.fn().mockResolvedValue({ ...mockSandboxInstance, name: 'resumed' }),
+      list: vi.fn().mockResolvedValue(sandboxPage),
     },
     Snapshot: {
       get: vi.fn().mockResolvedValue(mockSnapshotInstance),
-      list: vi.fn().mockResolvedValue({
-        snapshots: [
-          { id: 'snap-1', sourceSessionId: 'sess-1', region: 'iad1', status: 'created', sizeBytes: 10, createdAt: 1, updatedAt: 1 },
-          { id: 'snap-2', sourceSessionId: 'sess-2', region: 'iad1', status: 'deleted', sizeBytes: 0, createdAt: 2, updatedAt: 2 },
-        ],
-      }),
+      list: vi.fn().mockResolvedValue(snapshotPage),
     }
   };
 });
@@ -133,6 +147,14 @@ describe('Vercel Snapshot Support', () => {
     const snapshots = await provider.snapshot.list();
     expect(VercelSnapshot.list).toHaveBeenCalledWith(expect.objectContaining({ token: 'mock-token', projectId: 'mock-project' }));
     expect(snapshots.map((s: any) => s.id)).toEqual(['snap-1']);
+  });
+
+  it('drains every page of sandboxes and snapshots instead of only the first', async () => {
+    const sandboxes = await provider.sandbox.list();
+    expect(sandboxes).toHaveLength(2);
+
+    const snapshots = await provider.snapshot!.list();
+    expect(snapshots).toHaveLength(1);
   });
 
   it('declares rootfs snapshots that stop the source', () => {

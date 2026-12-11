@@ -224,6 +224,15 @@ function isFilesystemNotFound(error: unknown): boolean {
   );
 }
 
+function isSandboxNotFound(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "SandboxNotFoundError") ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { statusCode?: unknown }).statusCode === 404)
+  );
+}
+
 function resolveFileSystemId(volume: string | Volume): string {
   const ref = resolveVolumeRef(volume);
   const id = ref.name ?? ref.id;
@@ -396,41 +405,49 @@ export const tensorlake = defineProvider<
       getById: async (config: TensorlakeConfig, sandboxId: string) => {
         try {
           const { apiKey, apiUrl } = resolveAuth(config);
-          const sandbox = await Sandbox.connect({ sandboxId, apiKey, apiUrl });
+          const sandbox = await Sandbox.connect({
+            sandboxId,
+            proxyUrl: config.proxyUrl,
+            apiKey,
+            apiUrl,
+          });
+          // `Sandbox.connect` is lazy and does not verify the sandbox exists,
+          // so read its status before handing the handle back.
+          const status = await sandbox.status();
+          if (status === SandboxStatus.TERMINATED) return null;
           const ctx: TensorlakeSandboxContext = {
             config,
             sandbox,
           };
           return { instance: ctx, instanceId: sandbox.sandboxId };
-        } catch {
-          return null;
+        } catch (error) {
+          if (isSandboxNotFound(error)) return null;
+          throw error;
         }
       },
 
       list: async (config: TensorlakeConfig) => {
-        try {
-          const { apiKey, apiUrl } = resolveAuth(config);
-          const sandboxes = await Sandbox.list({ apiKey, apiUrl });
-          return Promise.all(
-            sandboxes.map(async (s) => {
-              const sandbox = await Sandbox.connect({
+        const { apiKey, apiUrl } = resolveAuth(config);
+        const sandboxes = await Sandbox.list({ apiKey, apiUrl });
+        return Promise.all(
+          sandboxes.map(async (s) => {
+            const sandbox = await Sandbox.connect({
+              sandboxId: s.sandboxId,
+              proxyUrl: config.proxyUrl,
+              routingHint: s.routingHint,
+              apiKey,
+              apiUrl,
+            });
+            return {
+              instance: {
                 sandboxId: s.sandboxId,
-                proxyUrl: config.proxyUrl,
-                routingHint: s.routingHint,
-                apiKey,
-                apiUrl,
-              });
-              return { instance: {
-                  sandboxId: s.sandboxId,
-                  config,
-                  sandbox,
-                } as TensorlakeSandboxContext, instanceId: s.sandboxId,
-              };
-            }),
-          );
-        } catch {
-          return [];
-        }
+                config,
+                sandbox,
+              } as TensorlakeSandboxContext,
+              instanceId: s.sandboxId,
+            };
+          }),
+        );
       },
 
       destroy: async (config: TensorlakeConfig, sandboxId: string) => {

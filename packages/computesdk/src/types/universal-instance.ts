@@ -53,6 +53,12 @@ export interface FileEntry {
   modified?: Date;
 }
 
+/** One entry for {@link InstanceFileSystem.writeFileMany}. */
+export interface FileWrite {
+  path: string;
+  content: string;
+}
+
 /**
  * Options for running a command
  */
@@ -280,6 +286,21 @@ export interface InstanceFileSystem {
   mkdir(path: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   remove(path: string): Promise<void>;
+  /**
+   * Read several files in one call. Results keep the input order. Derived from
+   * `readFile`; providers do not need to implement it.
+   */
+  readFileMany(paths: readonly string[]): Promise<string[]>;
+  /**
+   * Write several files in one call. Derived from `writeFile`; providers do not
+   * need to implement it. A failure leaves completed writes in place.
+   */
+  writeFileMany(files: readonly FileWrite[]): Promise<void>;
+  /**
+   * Remove several files or directories in one call. Derived from `remove`;
+   * providers do not need to implement it.
+   */
+  deleteFileMany(paths: readonly string[]): Promise<void>;
 }
 
 /**

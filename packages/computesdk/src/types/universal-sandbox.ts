@@ -22,6 +22,7 @@ export type {
   CodeResult,
   CommandResult,
   FileEntry,
+  FileWrite,
   RunCommandOptions,
   StartProcessOptions,
   ProcessStatus,

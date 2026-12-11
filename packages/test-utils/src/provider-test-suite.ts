@@ -719,7 +719,20 @@ function createMockSandbox(config: ProviderTestConfig): ProviderInstance {
         return entries;
       },
       exists: async (path: string): Promise<boolean> => mockFiles.has(path) || mockDirs.has(path),
-      remove: async (path: string): Promise<void> => { mockFiles.delete(path); mockDirs.delete(path); }
+      remove: async (path: string): Promise<void> => { mockFiles.delete(path); mockDirs.delete(path); },
+      readFileMany: async (paths: readonly string[]): Promise<string[]> => Promise.all(paths.map(async (path) => {
+        if (mockFiles.has(path)) return mockFiles.get(path)!;
+        throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+      })),
+      writeFileMany: async (entries: readonly { path: string; content: string }[]): Promise<void> => {
+        for (const entry of entries) mockFiles.set(entry.path, entry.content);
+      },
+      deleteFileMany: async (paths: readonly string[]): Promise<void> => {
+        for (const path of paths) {
+          mockFiles.delete(path);
+          mockDirs.delete(path);
+        }
+      }
     },
 
     getProvider: (): Provider => {
