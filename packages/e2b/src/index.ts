@@ -92,13 +92,29 @@ export interface E2BTemplateInfo {
 }
 
 const apiKeyOf = (config: E2BConfig) => config.apiKey || (typeof process !== 'undefined' && process.env?.E2B_API_KEY) || '';
-const connectionOptions = (config: E2BConfig) => {
+type NativeConnectionOptions = Pick<E2BConfig, 'apiKey' | 'apiUrl' | 'domain'> & {
+  apiHeaders?: Record<string, string>;
+  headers?: Record<string, string>;
+  accessToken?: string;
+};
+
+const connectionOptions = (provider: E2BConfig, native: NativeConnectionOptions = {}) => {
+  const config = {
+    domain: native.domain ?? provider.domain,
+    apiUrl: native.apiUrl ?? provider.apiUrl,
+    apiKey: native.apiKey ?? provider.apiKey,
+  };
   const env = typeof process !== 'undefined' ? process.env : undefined;
   const domain = config.domain || env?.E2B_DOMAIN || 'e2b.app';
   const customBackend = config.apiUrl || domain !== 'e2b.app' || (!config.domain && env?.E2B_API_URL);
   return {
     apiKey: apiKeyOf(config),
     ...(customBackend ? { validateApiKey: false } : {}),
+    // E2B falls back to E2B_ACCESS_TOKEN even for an empty accessToken. Its HTTP
+    // client omits undefined header values after merging them over the defaults.
+    ...(customBackend && !native.accessToken ? {
+      apiHeaders: { Authorization: native.headers?.Authorization, ...native.apiHeaders } as Record<string, string>,
+    } : {}),
     ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
     ...(config.apiUrl ? { apiUrl: config.apiUrl } : {}),
   };
@@ -191,8 +207,8 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
           const createOpts: Record<string, any> = {
-            ...connectionOptions({ ...config, ...providerOptions }),
             timeoutMs: timeout, envs, metadata, ...providerOptions,
+            ...connectionOptions(config, providerOptions as NativeConnectionOptions),
             // Unified mounts → e2b's [{name, path}] wire shape.
             ...(unifiedVolumes && {
               volumeMounts: unifiedVolumes.map((m: any) => ({
