@@ -275,9 +275,11 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
       list: async (config: VercelConfig) => {
         const creds = resolveCredentials(config);
         validateCredentials(creds);
-        const page = await VercelSandbox.list({ ...credentialParams(creds), sortBy: 'createdAt', sortOrder: 'desc' } as any);
+        const paginator = await VercelSandbox.list({ ...credentialParams(creds), sortBy: 'createdAt', sortOrder: 'desc' } as any);
+        // `list()` resolves to a paginator; `.sandboxes` only holds the first page.
+        const all = await paginator.toArray();
         // Paused (stopped) persistent sandboxes stay listed so callers can resume them.
-        const live = (page.sandboxes ?? []).filter((s: any) => s.status === 'running' || s.status === 'pending'
+        const live = all.filter((s: any) => s.status === 'running' || s.status === 'pending'
           || (s.persistent && (s.status === 'stopping' || s.status === 'stopped' || s.status === 'snapshotting')));
         const sandboxes = await Promise.all(live.map((s: any) =>
           VercelSandbox.get({ name: s.name, ...credentialParams(creds) } as any).catch(() => null)));
@@ -413,8 +415,10 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
       list: async (config: VercelConfig) => {
         const creds = resolveCredentials(config);
         validateCredentials(creds);
-        const page = await VercelSnapshot.list(credentialParams(creds) as any);
-        return (page.snapshots ?? [])
+        const paginator = await VercelSnapshot.list(credentialParams(creds) as any);
+        // `list()` resolves to a paginator; `.snapshots` only holds the first page.
+        const all = await paginator.toArray();
+        return all
           .filter((snap: any) => snap.status === 'created')
           .map((snap: any) => ({
             id: snap.id,
