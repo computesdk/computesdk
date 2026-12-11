@@ -39,13 +39,22 @@ export interface TangleConfig {
 const env = (name: string): string | undefined =>
   typeof process !== 'undefined' ? process.env?.[name] : undefined;
 
+// The native client tracks in-flight creates to distribute a burst across runners.
+// Each provider owns its own configuration object and releases it on collection.
+const clients = new WeakMap<TangleConfig, { apiKey: string; baseUrl: string; sdk: Sandbox }>();
+
 /** Credentials are checked when a call needs them; constructing the SDK client does no I/O. */
 function client(config: TangleConfig): Sandbox {
   const apiKey = (config.apiKey || env('TANGLE_API_KEY'))?.trim();
   if (!apiKey) {
     throw new Error('Missing Tangle API key: pass tangle({ apiKey }) or set TANGLE_API_KEY. Create one at https://sandbox.tangle.tools.');
   }
-  return new Sandbox({ apiKey, baseUrl: config.baseUrl || env('TANGLE_SANDBOX_BASE_URL') || DEFAULT_BASE_URL });
+  const baseUrl = config.baseUrl || env('TANGLE_SANDBOX_BASE_URL') || DEFAULT_BASE_URL;
+  const cached = clients.get(config);
+  if (cached && cached.apiKey === apiKey && cached.baseUrl === baseUrl) return cached.sdk;
+  const sdk = new Sandbox({ apiKey, baseUrl });
+  clients.set(config, { apiKey, baseUrl, sdk });
+  return sdk;
 }
 
 function createOptions(config: TangleConfig, options: CreateInstanceOptions): CreateSandboxOptions {
