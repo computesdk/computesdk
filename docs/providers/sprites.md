@@ -40,15 +40,25 @@ Run commands with `compute exec`, and clean up with `compute destroy`. Sandboxes
 
 To call Sprites directly from your own code with your own credentials, use the adapter package below.
 
+## Sprites v1 and S2
+
+Sprites organizations run on one of two backends, and each sprite reports which one (`backend: "sprites_1"` or `"sprites_2"`). The adapter checks it on every call, so the same code works against either. S2 adds sized creates, OCI images, snapshots and memory-preserving pause/resume; on a v1 organization those features reject with a clear error.
+
 ## Standard sizes
 
-Sprites do not support `sizeClass`. Every Sprite runs on the same fixed shape: 8 vCPUs, memory the platform manages and autoscales per Sprite, and 100 GB of storage ([Lifecycle and Persistence](https://docs.fly.io/sprites/concepts/lifecycle.md)). `POST /v1/sprites` takes only `name` and `url_settings`, with no CPU, memory or disk fields ([Create a sprite](https://docs.fly.io/sprites/api/sprites/create-a-sprite.md)).
+On S2, `sizeClass` maps to `config.max_cpus` and `config.max_ram_gb` on create. S2 allows up to 16 vCPUs and 32 GiB per sprite.
 
-| `sizeClass` | Status | Reason |
+| `sizeClass` | S2 | v1 |
 | --- | --- | --- |
-| `xs`, `sm`, `md`, `lg`, `xl`, `2xl`, `3xl` | `unsupported` | Fixed 8-vCPU shape; memory is not a listed, selectable figure. |
+| `xs` | 1 vCPU / 1 GiB | Fixed shape (8 vCPU) |
+| `sm` | 1 vCPU / 2 GiB | Fixed shape (8 vCPU) |
+| `md` | 2 vCPU / 4 GiB | Fixed shape (8 vCPU) |
+| `lg` | 4 vCPU / 8 GiB | Fixed shape (8 vCPU) |
+| `xl` | 8 vCPU / 16 GiB | Fixed shape (8 vCPU) |
+| `2xl` | 16 vCPU / 32 GiB | Fixed shape (8 vCPU) |
+| `3xl` | `unsupported` (above 16 vCPU / 32 GiB) | `unsupported` |
 
-`provider.sizes.resolve(...)` returns `unsupported` for every class, and `create({ sizeClass })` rejects with `InstanceSizeError` (`code: 'unsupported'`, `fallback: false`) before calling the API. Omit `sizeClass` to create a Sprite.
+v1 organizations ignore the size fields and run their fixed shape. Without `sizeClass`, an S2 sprite gets the platform default (8 vCPU / 4 GiB).
 
 ## Installation & Setup
 
@@ -97,13 +107,19 @@ interface SpritesConfig {
 
 ### Supported Operations
 
-| Method       | Supported | Notes                                                                   |
-| ------------ | --------- | ----------------------------------------------------------------------- |
-| `create`     | ✅         | Provisions a new Sprite via `POST /sprites`.                            |
-| `getById`    | ✅         | Looks up a Sprite by name.                                              |
-| `list`       | ✅         | Lists all Sprites for the token.                                        |
-| `destroy`    | ✅         | Deletes the Sprite.                                                     |
-| `runCommand` | ✅         | Executes commands over the `bash` exec endpoint; supports `cwd`/`env`.  |
-| `getInfo`    | ✅         |                                                                         |
-| `getUrl`     | ✅         | Returns the Sprite's public URL (Sprites are created with public auth). |
-| `filesystem` | ✅         | Native `read`, `write`, `mkdir`, `readdir`, `exists`, `remove`.         |
+| Method | Supported | Notes |
+| --- | --- | --- |
+| `create` | ✅ | `POST /sprites`. Accepts `sizeClass`, `image` (S2: OCI image via `config.image_url`), `envs` and `timeout`. On S2, an idle sprite suspends (keeping memory and processes) after `timeout`, or 5 minutes, instead of the platform's 30 s warm stop. |
+| `getById` | ✅ | Looks up a Sprite by name. |
+| `list` | ✅ | Lists all Sprites for the token, except snapshot holders. |
+| `destroy` | ✅ | Deletes the Sprite. |
+| `runCommand` | ✅ | v1: binary exec stream. S2: JSON exec with an explicit timeout, so silent commands aren't killed at 30 s. Supports `cwd`, `env`, `timeout` and `background`. |
+| `getInfo` | ✅ | Includes the sprite's `backend`. |
+| `getUrl` | ✅ | Returns the Sprite's public URL (Sprites are created with public auth). |
+| `filesystem` | ✅ | v1: native file API. S2: every operation runs over exec. S2 doesn't implement `fs/read` or `fs/list` yet, and its `fs/write` writes files as root, so the exec user can't change them afterwards. |
+| `pause` / `resume` | ✅ S2 only | Suspend and start. Memory and running processes are kept. |
+| `snapshot` | ✅ S2 only | A checkpoint forked into a stopped holder sprite, so a snapshot outlives its source. `create({ snapshotId })` forks from it. Restores keep the source's size. |
+
+### Notes
+
+- **Long silent commands.** Node's `fetch` gives up on a response that sends nothing for 300 s, so a command that prints nothing for over 5 minutes fails with `terminated`. Print progress, or run it with `background: true` and poll.
