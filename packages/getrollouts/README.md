@@ -1,0 +1,91 @@
+# @computesdk/getrollouts
+
+[getrollouts.dev](https://getrollouts.dev) provider for [ComputeSDK](https://computesdk.com). Firecracker microVM sandboxes with an E2B-compatible API, hosted in Switzerland.
+
+The provider talks to the getrollouts.dev API directly over one shared HTTP/2 connection per process. Creating a sandbox and running a command are plain REST calls on `api.getrollouts.dev`, so a burst of sandboxes needs one TLS handshake in total instead of new connections per sandbox. The package has no runtime dependencies beyond the ComputeSDK framework.
+
+## Install
+
+```bash
+npm install @computesdk/getrollouts
+```
+
+## Usage
+
+```typescript
+import { getrollouts } from '@computesdk/getrollouts'
+
+const compute = getrollouts({
+  apiKey: process.env.GETROLLOUTS_API_KEY,
+})
+
+const sandbox = await compute.instances.create()
+
+const result = await sandbox.runCommand('node -v')
+console.log(result.stdout)
+
+await sandbox.filesystem.writeFile('/tmp/hello.txt', 'world')
+const content = await sandbox.filesystem.readFile('/tmp/hello.txt')
+
+await sandbox.destroy()
+```
+
+## Configuration
+
+| Option | Env var | Default | Description |
+|---|---|---|---|
+| `apiKey` | `GETROLLOUTS_API_KEY` | required | API key from [getrollouts.dev](https://getrollouts.dev) |
+| `domain` | `GETROLLOUTS_DOMAIN` | `getrollouts.dev` | Platform domain; the API is `https://api.<domain>` |
+| `timeout` | | `300000` | Sandbox lifetime in milliseconds |
+| `templateId` | | `base` | Template used when `create()` gets no `templateId` |
+| `sizeTemplates` | | | Template per standard `sizeClass` (see below) |
+
+## Sandbox API
+
+```typescript
+// Commands (stdout, stderr and exit code are returned when the command ends)
+const r = await sandbox.runCommand('ls -la /tmp', { cwd: '/tmp', env: { FOO: 'bar' }, timeout: 30_000 })
+await sandbox.runCommand('python3 -m http.server 3000', { background: true })
+
+// Files
+await sandbox.filesystem.writeFile('/tmp/a.txt', 'hello')
+await sandbox.filesystem.readFile('/tmp/a.txt')
+await sandbox.filesystem.mkdir('/tmp/dir')
+await sandbox.filesystem.readdir('/tmp')
+await sandbox.filesystem.exists('/tmp/a.txt')
+await sandbox.filesystem.remove('/tmp/dir')
+
+// Public URL of a port inside the sandbox
+const url = await sandbox.getUrl({ port: 3000 }) // https://3000-<sandboxId>.getrollouts.dev
+
+// Pause keeps memory, files and running processes; resume continues the same sandbox
+await sandbox.pause()
+await sandbox.resume()
+
+// Info, lookup and cleanup
+await sandbox.getInfo()
+await compute.instances.getById(sandbox.sandboxId)
+await compute.instances.list()
+await sandbox.destroy()
+```
+
+## Templates and sizes
+
+A template fixes CPU and memory. `create({ templateId })` boots any template your team can use; the default is `base`. To use the standard `sizeClass` option, map each size to a template you built at that size:
+
+```typescript
+const compute = getrollouts({
+  apiKey: process.env.GETROLLOUTS_API_KEY,
+  sizeTemplates: { md: 'my-template-2cpu-4gb' },
+})
+await compute.instances.create({ sizeClass: 'md' })
+```
+
+A size without a mapped template reports `unconfigured`.
+
+## Limitations
+
+- Command output is returned when the command finishes; `onStdout`/`onStderr` receive it once at the end, not while it runs.
+- One command may run for at most 600 seconds; longer work runs with `background: true`.
+- Creating a sandbox from a snapshot ID is not supported by this provider. Use `pause()` and `resume()`.
+- The client uses HTTP/2 (Node.js `node:http2`), so it needs Node.js and does not run in browsers or edge runtimes.
