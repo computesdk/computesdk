@@ -1,7 +1,8 @@
 {
   "name": "@computesdk/platinum-browser",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Platinum browser provider for ComputeSDK - cloud Chromium browsers via Platinum Browsers",
+  "author": "Platinum",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.cjs",

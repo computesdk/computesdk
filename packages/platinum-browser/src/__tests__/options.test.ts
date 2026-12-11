@@ -3,9 +3,10 @@ import { PlatinumApiError, fetchSessionDownloads, platinumBrowser } from '../ind
 
 const KEY = 'pt_test_key';
 const API = 'https://api.platinum.dev';
+const US_EAST = 'https://us-east.api.platinum.dev';
 const pt = platinumBrowser({ apiKey: KEY });
 
-const CDP = 'wss://9222-sbx.platinum.dev/devtools/browser?t=cdp1';
+const CDP = 'wss://cdp.example.test/devtools/browser?t=cdp1';
 const browser = (id = 'brw_01ABC', status = 'running', extra: Record<string, unknown> = {}) => ({
   id,
   status,
@@ -14,21 +15,26 @@ const browser = (id = 'brw_01ABC', status = 'running', extra: Record<string, unk
   created_at: '2026-12-11T10:00:00.000Z',
   ...extra,
 });
-const created = (id = 'brw_01ABC') => ({ ...browser(id), cdp_url: CDP });
+const created = (id = 'brw_01ABC', extra: Record<string, unknown> = {}) => ({ ...browser(id), cdp_url: CDP, ...extra });
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
+/** A connection that never opened, as Node's fetch reports it. */
+const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+
 interface Call {
   method: string;
   url: string;
+  origin: string;
   path: string;
   headers: Record<string, string>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each test reads the fields it sent
   body: any;
 }
 
-/** Answers each request with the next response in line, then with a created browser. */
-function mockFetch(...responses: Response[]) {
+/** Answers each request with the next response in line (an Error is thrown), then with a created browser. */
+function mockFetch(...responses: Array<Response | Error>) {
   const calls: Call[] = [];
   vi.stubGlobal(
     'fetch',
@@ -38,20 +44,26 @@ function mockFetch(...responses: Response[]) {
       calls.push({
         method: init.method!,
         url: input,
+        origin: url.origin,
         path: `${url.pathname}${url.search}`,
         headers: init.headers as Record<string, string>,
         body: typeof raw === 'string' ? JSON.parse(raw) : raw,
       });
-      return responses.shift() ?? json(created(), 201);
+      const next = responses.shift() ?? json(created(), 201);
+      if (next instanceof Error) throw next;
+      return next;
     }),
   );
   return calls;
 }
 
-/** A fresh copy of the module, for the warn-once checks. */
-async function fresh() {
+/** A fresh copy of the module: its warn-once set, routes and remembered lifetimes start empty. */
+async function freshModule() {
   vi.resetModules();
-  return (await import('../index')).platinumBrowser({ apiKey: KEY });
+  return import('../index');
+}
+async function fresh(config: { apiKey?: string; apiUrl?: string } = { apiKey: KEY }) {
+  return (await freshModule()).platinumBrowser(config);
 }
 
 afterEach(() => {
@@ -60,7 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const DEFAULT_BODY = { max_duration_minutes: 60, on_expire: 'delete' };
+const DEFAULT_BODY = { max_duration_minutes: 15, on_expire: 'delete' };
 
 describe('platinum-browser create', () => {
   it('creates a browser in one request and returns its cdp_url as connectUrl', async () => {
@@ -71,6 +83,7 @@ describe('platinum-browser create', () => {
     expect(calls[0].headers.authorization).toBe(`Bearer ${KEY}`);
     expect(calls[0].headers['user-agent']).toMatch(/^computesdk-platinum-browser\/\S+$/);
     expect(calls[0].headers['content-type']).toBe('application/json');
+    expect(calls[0].headers['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(session.sessionId).toBe('brw_01ABC');
     expect(session.connectUrl).toBe(CDP);
     expect(session.status).toBe('running');
@@ -82,7 +95,7 @@ describe('platinum-browser create', () => {
     await pt.session.create({
       timeout: 299.5,
       viewport: { width: 1920, height: 1080 },
-      region: 'us-east',
+      region: 'eu-west',
       profileId: 'bpf_01P',
       extensionIds: ['bex_01E'],
       userMetadata: { run: 'r1' },
@@ -95,7 +108,7 @@ describe('platinum-browser create', () => {
       max_duration_minutes: 5,
       on_expire: 'delete',
       viewport: { width: 1920, height: 1080 },
-      region: 'us-east',
+      region: 'eu-west',
       profile_id: 'bpf_01P',
       persist: true,
       extensions: ['bex_01E'],
@@ -105,10 +118,12 @@ describe('platinum-browser create', () => {
     });
   });
 
-  it('sends nothing extra for options that are already Platinum defaults', async () => {
+  it('sends no proxy, no region and no CAPTCHA solving unless asked', async () => {
     const calls = mockFetch();
     await pt.session.create({ keepAlive: true, saveDownloads: true, recording: false, stealth: false, proxies: false });
+    await pt.session.create({});
     expect(calls[0].body).toEqual(DEFAULT_BODY);
+    expect(calls[1].body).toEqual(DEFAULT_BODY);
   });
 
   it('refuses a timeout that is not a positive number of seconds', async () => {
@@ -129,15 +144,18 @@ describe('platinum-browser create', () => {
     expect(warn.mock.calls[0][0]).toContain("'timeout'");
   });
 
-  it('leaves a region that is not a Platinum region to Platinum, with one warning', async () => {
+  it('passes a region through, and drops another vendor\'s region name with one warning', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const provider = await fresh();
     const calls = mockFetch();
+    await provider.session.create({ region: 'ap-south' });
     await provider.session.create({ region: 'us-east-1' });
-    await provider.session.create({ region: 'us-east-1' });
-    expect(calls[0].body).toEqual(DEFAULT_BODY);
+    await provider.session.create({ region: 'eu-central-2' });
+    expect(calls[0].body.region).toBe('ap-south');
+    expect(calls[1].body).toEqual(DEFAULT_BODY);
+    expect(calls[2].body).toEqual(DEFAULT_BODY);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain("'us-east-1' is not a Platinum region");
+    expect(warn.mock.calls[0][0]).toContain("'us-east-1' is not a Platinum region name");
   });
 
   it('warns once each for keepAlive: false and logging: false', async () => {
@@ -160,10 +178,23 @@ describe('platinum-browser proxies', () => {
     expect(calls[0].body.proxy).toEqual({ type: 'managed', country: 'US' });
   });
 
-  it('maps a residential or isp proxy without a country to the US', async () => {
+  it('maps a residential or isp proxy without geolocation to the US', async () => {
     const calls = mockFetch();
     await pt.session.create({ proxies: [{ type: 'isp' }] });
     expect(calls[0].body.proxy).toEqual({ type: 'managed', country: 'US' });
+  });
+
+  it('lets an ISO 3166-2 state name its own country, and refuses a state or city it cannot place', async () => {
+    const calls = mockFetch();
+    await pt.session.create({ proxies: [{ type: 'residential', geolocation: { state: 'DE-BE' } }] });
+    expect(calls[0].body.proxy).toEqual({ type: 'managed', state: 'DE-BE' });
+    await expect(pt.session.create({ proxies: [{ type: 'residential', geolocation: { state: 'CA' } }] })).rejects.toThrow(
+      "state 'CA' needs a country, or the ISO 3166-2 form such as US-CA",
+    );
+    await expect(pt.session.create({ proxies: [{ type: 'residential', geolocation: { city: 'Berlin' } }] })).rejects.toThrow(
+      'a city needs a country',
+    );
+    expect(calls).toHaveLength(1);
   });
 
   it('maps a custom proxy to the documented server, username, password and country', async () => {
@@ -176,9 +207,7 @@ describe('platinum-browser proxies', () => {
 
   it('refuses a custom proxy without a server before any request', async () => {
     const calls = mockFetch();
-    await expect(pt.session.create({ proxies: [{ type: 'custom' }] })).rejects.toThrow(
-      "Platinum custom proxy needs 'server'",
-    );
+    await expect(pt.session.create({ proxies: [{ type: 'custom' }] })).rejects.toThrow("Platinum custom proxy needs 'server'");
     expect(calls).toHaveLength(0);
   });
 
@@ -193,45 +222,52 @@ describe('platinum-browser proxies', () => {
 });
 
 describe('platinum-browser stealth', () => {
-  it('turns on CAPTCHA solving and auto mode when no proxy was named', async () => {
+  it('turns on CAPTCHA solving only: no proxy, no mode', async () => {
     const calls = mockFetch();
     await pt.session.create({ stealth: true });
-    expect(calls[0].body).toEqual({ ...DEFAULT_BODY, captcha: { solve: 'auto' }, mode: 'auto' });
-  });
-
-  it('keeps the named network: CAPTCHA solving only, with a proxy, with proxies: false, or with a profile', async () => {
-    const calls = mockFetch();
     await pt.session.create({ stealth: true, proxies: true });
-    await pt.session.create({ stealth: true, proxies: false });
     await pt.session.create({ stealth: true, profileId: 'bpf_01P' });
-    expect(calls[0].body).toEqual({ ...DEFAULT_BODY, proxy: { type: 'managed', country: 'US' }, captcha: { solve: 'auto' } });
-    expect(calls[1].body).toEqual({ ...DEFAULT_BODY, captcha: { solve: 'auto' } });
+    expect(calls[0].body).toEqual({ ...DEFAULT_BODY, captcha: { solve: 'auto' } });
+    expect(calls[1].body).toEqual({ ...DEFAULT_BODY, proxy: { type: 'managed', country: 'US' }, captcha: { solve: 'auto' } });
     expect(calls[2].body).toEqual({ ...DEFAULT_BODY, profile_id: 'bpf_01P', persist: true, captcha: { solve: 'auto' } });
   });
 
-  it('creates without a field the organization was not granted, and stops sending it', async () => {
+  it('creates without CAPTCHA solving when the organization lacks the grant, and asks again later', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const provider = await fresh();
     const calls = mockFetch(
       json({ error: 'CAPTCHA solving is not enabled for this organization', code: 'captcha_solving_not_enabled' }, 403),
-      json({ error: 'mode "auto" is not enabled for this organization', code: 'auto_mode_not_enabled' }, 403),
       json(created(), 201),
       json(created('brw_02'), 201),
+      json(created('brw_03'), 201),
     );
-    const session = await provider.session.create({ stealth: true });
-    expect(session.connectUrl).toBe(CDP);
-    expect(calls.map((c) => Object.keys(c.body).filter((k) => k === 'captcha' || k === 'mode'))).toEqual([
-      ['captcha', 'mode'],
-      ['mode'],
-      [],
-    ]);
+    expect((await provider.session.create({ stealth: true })).connectUrl).toBe(CDP);
+    expect(calls[0].body.captcha).toEqual({ solve: 'auto' });
+    expect(calls[1].body).toEqual(DEFAULT_BODY);
+    expect(calls[1].headers['idempotency-key']).not.toBe(calls[0].headers['idempotency-key']);
+
     await provider.session.create({ stealth: true });
-    expect(calls).toHaveLength(4);
-    expect(calls[3].body).toEqual(DEFAULT_BODY);
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(calls[2].body).toEqual(DEFAULT_BODY);
+
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+    await provider.session.create({ stealth: true });
+    expect(calls[3].body.captcha).toEqual({ solve: 'auto' });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('does not retry a 403 for a field it did not send', async () => {
+  it('treats 503 captcha_solving_unavailable as refused before create: retried, then left out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const provider = await fresh();
+    const unavailable = () => json({ error: 'not set up', code: 'captcha_solving_unavailable' }, 503, { 'retry-after': '0' });
+    const calls = mockFetch(unavailable(), unavailable(), unavailable(), unavailable(), json(created(), 201));
+    await provider.session.create({ stealth: true });
+    expect(calls).toHaveLength(5);
+    expect(calls.slice(0, 4).every((c) => c.body.captcha)).toBe(true);
+    expect(calls[4].body).toEqual(DEFAULT_BODY);
+  });
+
+  it('does not retry a refusal for a field it did not send', async () => {
     const calls = mockFetch(json({ error: 'nope', code: 'captcha_solving_not_enabled' }, 403));
     await expect(pt.session.create()).rejects.toBeInstanceOf(PlatinumApiError);
     expect(calls).toHaveLength(1);
@@ -246,6 +282,7 @@ describe('platinum-browser errors and retries', () => {
     expect(error.status).toBe(400);
     expect(error.code).toBe('bad_request');
     expect(error.message).toBe('Platinum POST /v1/browsers -> HTTP 400 bad_request: viewport: width must be 500 to 1920');
+    expect(error.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
 
     mockFetch(json({ error: 'browser not running', code: 'browser_not_running' }, 409));
     const minted = await pt.getConnectUrl('brw_01SECRETID').catch((e) => e);
@@ -271,19 +308,27 @@ describe('platinum-browser errors and retries', () => {
     ]);
   });
 
-  it('re-sends a create only when the API made nothing', async () => {
-    let calls = mockFetch(json({ error: 'building', code: 'browser_template_unavailable' }, 503, { 'retry-after': '0' }), json(created(), 201));
+  it('re-sends a create under the same Idempotency-Key, which never makes a second browser', async () => {
+    const calls = mockFetch(
+      refused(),
+      json({ error: 'cdp url not issued', code: 'browser_not_ready' }, 503, { 'retry-after': '0' }),
+      json({ error: 'a create with this Idempotency-Key is in progress', code: 'in_progress' }, 409, { 'retry-after': '0' }),
+      json(created(), 200),
+    );
     expect((await pt.session.create()).sessionId).toBe('brw_01ABC');
+    expect(calls).toHaveLength(4);
+    expect(new Set(calls.map((c) => c.headers['idempotency-key'])).size).toBe(1);
+  });
+
+  it('re-sends another create only when the API made nothing', async () => {
+    let calls = mockFetch(json({ error: 'building', code: 'overloaded' }, 503, { 'retry-after': '0' }), json({ id: 'bpf_1', name: 'p' }, 201));
+    await pt.profile!.create({ name: 'p' });
     expect(calls).toHaveLength(2);
 
-    // browser_not_ready: the browser was made and is kept; a re-send would make a second one.
-    calls = mockFetch(json({ error: 'cdp url not issued for brw_01X', code: 'browser_not_ready' }, 503, { 'retry-after': '0' }));
-    await expect(pt.session.create()).rejects.toThrow('HTTP 503 browser_not_ready');
+    calls = mockFetch(json({ error: 'db', code: 'unavailable' }, 503, { 'retry-after': '0' }));
+    await expect(pt.profile!.create({ name: 'p' })).rejects.toThrow('HTTP 503 unavailable');
     expect(calls).toHaveLength(1);
-
-    calls = mockFetch(json({ error: 'db', code: 'unavailable', retryable: true }, 503, { 'retry-after': '0' }), json(created(), 201));
-    await pt.session.create();
-    expect(calls).toHaveLength(2);
+    expect(calls[0].headers).not.toHaveProperty('idempotency-key');
   });
 
   it('follows Should-Retry: false', async () => {
@@ -316,40 +361,61 @@ describe('platinum-browser session reads', () => {
     await expect(pt.session.getById('brw_none')).rejects.toThrow('Platinum GET /v1/browsers/:id -> HTTP 404: <html>Not Found</html>');
   });
 
-  it('mints a CDP URL for a live browser, and none for an ended one', async () => {
+  it('mints a CDP URL for a running or paused browser, and none for an ended one', async () => {
     let calls = mockFetch(json(browser('brw_1', 'paused')), json({ cdp_url: CDP, expires_at: '2026-12-11T11:00:00Z' }));
-    const paused = await pt.session.getById('brw_1');
-    expect(paused).toMatchObject({ connectUrl: CDP, status: 'created' });
-    expect(calls[1]).toMatchObject({ method: 'POST', path: '/v1/browsers/brw_1/cdp-url', body: {} });
+    expect(await pt.session.getById('brw_1')).toMatchObject({ connectUrl: CDP, status: 'running' });
+    expect(calls[1]).toMatchObject({ method: 'POST', path: '/v1/browsers/brw_1/cdp-url' });
 
     calls = mockFetch(json(browser('brw_2', 'deleted', { last_error: 'deleted at its max_duration_minutes (on_expire "delete")' })));
-    const expired = await pt.session.getById('brw_2');
-    expect(expired).toMatchObject({ connectUrl: '', status: 'timed_out' });
+    expect(await pt.session.getById('brw_2')).toMatchObject({ connectUrl: '', status: 'timed_out' });
     expect(calls).toHaveLength(1);
   });
 
-  it('answers an empty connectUrl while Chromium restarts', async () => {
-    mockFetch(json(browser('brw_1', 'unresponsive')), json({ error: 'restarting', code: 'browser_not_ready' }, 503, { 'should-retry': 'false' }));
-    expect(await pt.session.getById('brw_1')).toMatchObject({ connectUrl: '', status: 'running' });
+  it('reads an unresponsive browser as created, at once, without a URL', async () => {
+    const calls = mockFetch(json(browser('brw_1', 'unresponsive')));
+    expect(await pt.session.getById('brw_1')).toMatchObject({ connectUrl: '', status: 'created' });
+    expect(calls).toHaveLength(1);
   });
 
-  it('getConnectUrl mints a fresh URL', async () => {
-    const calls = mockFetch(json({ cdp_url: CDP }));
-    expect(await pt.getConnectUrl('brw_1')).toBe(CDP);
-    expect(calls[0]).toMatchObject({ method: 'POST', path: '/v1/browsers/brw_1/cdp-url', body: {} });
+  it('reads a browser that cannot take a URL now as created, without retrying the mint', async () => {
+    const calls = mockFetch(json(browser('brw_1', 'running')), json({ error: 'restarting', code: 'browser_not_ready' }, 503, { 'retry-after': '5' }));
+    expect(await pt.session.getById('brw_1')).toMatchObject({ connectUrl: '', status: 'created' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('mints a URL that lasts as long as the browser, at most 24 hours', async () => {
+    const provider = await fresh();
+    const now = Date.now();
+    const calls = mockFetch(
+      json(created('brw_short', { max_duration_minutes: 5, expires_at: new Date(now + 300_000).toISOString() }), 201),
+      json({ cdp_url: CDP }),
+      json(created('brw_long', { max_duration_minutes: 10080, expires_at: new Date(now + 7 * 86400_000).toISOString() }), 201),
+      json({ cdp_url: CDP }),
+      json({ cdp_url: CDP }),
+    );
+    await provider.session.create({ timeout: 300 });
+    await provider.getConnectUrl('brw_short');
+    await provider.session.create({ timeout: 7 * 86400 });
+    await provider.getConnectUrl('brw_long');
+    await provider.getConnectUrl('brw_unknown');
+    expect(calls[1].body.ttl_seconds).toBeGreaterThanOrEqual(298);
+    expect(calls[1].body.ttl_seconds).toBeLessThanOrEqual(300);
+    expect(calls[3].body).toEqual({ ttl_seconds: 86400 });
+    expect(calls[4].body).toEqual({});
   });
 
   it('lists every page of browsers, with statuses and no connect URL', async () => {
     const calls = mockFetch(
       json({ rows: [browser('a', 'running'), browser('b', 'paused')], total: 3, has_more: true }),
-      json({ rows: [browser('c', 'failed')], total: 3, has_more: false }),
+      json({ rows: [browser('c', 'failed'), browser('d', 'starting')], total: 4, has_more: false }),
     );
     const sessions = await pt.session.list();
     expect(calls.map((c) => c.path)).toEqual(['/v1/browsers?limit=200&offset=0', '/v1/browsers?limit=200&offset=200']);
     expect(sessions.map((s) => [s.sessionId, s.status, s.connectUrl])).toEqual([
       ['a', 'running', undefined],
-      ['b', 'created', undefined],
+      ['b', 'running', undefined],
       ['c', 'failed', undefined],
+      ['d', 'created', undefined],
     ]);
   });
 
@@ -360,21 +426,145 @@ describe('platinum-browser session reads', () => {
   });
 });
 
-describe('platinum-browser profiles', () => {
-  const profile = (id = 'bpf_01P', name = 'work') => ({ id, name, metadata: {}, created_at: '2026-12-11T10:00:00.000Z' });
+describe('platinum-browser regional routing', () => {
+  const usEast = (id: string, extra: Record<string, unknown> = {}) => created(id, { region: 'us-east', ...extra });
 
-  it('creates a named profile with metadata', async () => {
-    const calls = mockFetch(json(profile(), 201));
-    const created = await pt.profile!.create({ name: 'work', metadata: { user: 'u1' } });
+  it('sends calls about a us-east browser to its regional host, and the rest to api.platinum.dev', async () => {
+    const mod = await freshModule();
+    const provider = mod.platinumBrowser({ apiKey: KEY });
+    const calls = mockFetch(
+      json(usEast('brw_US1'), 201),
+      json(browser('brw_US1', 'running', { region: 'us-east' })),
+      json({ cdp_url: CDP }),
+      json({ downloads: [] }),
+      json({ rows: [], next_cursor: null }),
+      json({ rows: [] }),
+      json({ id: 'brw_US1', status: 'deleted' }),
+    );
+    await provider.session.create();
+    await provider.session.getById('brw_US1');
+    await mod.fetchSessionDownloads({ apiKey: KEY }, 'brw_US1');
+    await provider.logs!.list('brw_US1');
+    await provider.profile!.list();
+    await provider.session.destroy('brw_US1');
+    expect(calls.map((c) => `${c.origin} ${c.method} ${c.path.split('?')[0]}`)).toEqual([
+      `${API} POST /v1/browsers`,
+      `${US_EAST} GET /v1/browsers/brw_US1`,
+      `${US_EAST} POST /v1/browsers/brw_US1/cdp-url`,
+      `${US_EAST} GET /v1/browsers/brw_US1/downloads`,
+      `${US_EAST} GET /v1/browsers/brw_US1/events`,
+      `${API} GET /v1/browsers/profiles`,
+      `${US_EAST} DELETE /v1/browsers/brw_US1`,
+    ]);
+  });
+
+  it('sends a create that names a region to that region\'s host', async () => {
+    const provider = await fresh();
+    const calls = mockFetch(json(usEast('brw_US2'), 201));
+    await provider.session.create({ region: 'us-east' });
+    expect(calls[0]).toMatchObject({ origin: US_EAST, body: { region: 'us-east' } });
+  });
+
+  it('sends later region-less creates to the region the first one landed in, per key, for a while', async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1' });
+    const calls = mockFetch(json(usEast('brw_A'), 201), json(usEast('brw_B'), 201), json(usEast('brw_C'), 201));
+    await provider.session.create();
+    await provider.session.create();
+    expect(calls[0]).toMatchObject({ origin: API, body: DEFAULT_BODY });
+    expect(calls[1]).toMatchObject({ origin: US_EAST, body: { ...DEFAULT_BODY, region: 'us-east' } });
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    await provider.session.create();
+    expect(calls[2]).toMatchObject({ origin: API, body: DEFAULT_BODY });
+  });
+
+  it('keeps what one key learned from another key', async () => {
+    const mod = await freshModule();
+    const a = mod.platinumBrowser({ apiKey: 'pt_live_a' });
+    const b = mod.platinumBrowser({ apiKey: 'pt_live_b' });
+    const calls = mockFetch(json(usEast('brw_A'), 201), json(created('brw_B'), 201));
+    await a.session.create();
+    await b.session.create();
+    expect(calls[1]).toMatchObject({ origin: API, body: DEFAULT_BODY });
+  });
+
+  it('sends a learned create the region refused to api.platinum.dev as the caller wrote it', async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1' });
+    const calls = mockFetch(
+      json(usEast('brw_A'), 201),
+      json({ error: 'region us-east is not enabled', code: 'region_not_enabled' }, 403),
+      json(usEast('brw_B'), 201),
+    );
+    await provider.session.create();
+    await provider.session.create();
+    expect(calls.map((c) => [c.origin, c.body.region])).toEqual([
+      [API, undefined],
+      [US_EAST, 'us-east'],
+      [API, undefined],
+    ]);
+  });
+
+  it('skips a regional host it cannot reach, and asks api.platinum.dev', async () => {
+    const provider = await fresh();
+    const calls = mockFetch(
+      json(usEast('brw_US3'), 201),
+      refused(),
+      json({ cdp_url: CDP }),
+      json({ cdp_url: CDP }),
+    );
+    await provider.session.create();
+    expect(await provider.getConnectUrl('brw_US3')).toBe(CDP);
+    await provider.getConnectUrl('brw_US3');
+    expect(calls.map((c) => c.origin)).toEqual([API, US_EAST, API, API]);
+  });
+
+  it('forgets a browser its regional host does not know, and asks api.platinum.dev', async () => {
+    const provider = await fresh();
+    const calls = mockFetch(
+      json(usEast('brw_US4'), 201),
+      json({ error: 'browser not found', code: 'not_found' }, 404),
+      json(browser('brw_US4', 'deleted', { region: 'eu-west' })),
+    );
+    await provider.session.create();
+    expect(await provider.session.getById('brw_US4')).toMatchObject({ status: 'completed' });
+    expect(calls.map((c) => c.origin)).toEqual([API, US_EAST, API]);
+  });
+
+  it('keeps every call on any other apiUrl', async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1', apiUrl: 'https://platinum.example.test' });
+    const calls = mockFetch(json(usEast('brw_A'), 201), json(usEast('brw_B'), 201), json({ cdp_url: CDP }));
+    await provider.session.create();
+    await provider.session.create({ region: 'us-east' });
+    await provider.getConnectUrl('brw_A');
+    expect(calls.map((c) => c.origin)).toEqual(Array(3).fill('https://platinum.example.test'));
+    expect(calls[0].body).toEqual(DEFAULT_BODY);
+  });
+});
+
+describe('platinum-browser profiles', () => {
+  const profile = (id = 'bpf_01P', name = 'work', metadata: Record<string, string> = {}) => ({
+    id, name, metadata, format: 'state', created_at: '2026-12-11T10:00:00.000Z',
+  });
+
+  it('creates a named profile with metadata, and returns the caller\'s tags apart from the API\'s fields', async () => {
+    const calls = mockFetch(json(profile('bpf_01P', 'work', { user: 'u1' }), 201));
+    const made = await pt.profile!.create({ name: 'work', metadata: { user: 'u1' } });
     expect(calls[0]).toMatchObject({ method: 'POST', path: '/v1/browsers/profiles', body: { name: 'work', metadata: { user: 'u1' } } });
-    expect(created).toMatchObject({ profileId: 'bpf_01P', name: 'work', createdAt: new Date('2026-12-11T10:00:00.000Z') });
+    expect(made).toMatchObject({
+      profileId: 'bpf_01P',
+      name: 'work',
+      createdAt: new Date('2026-12-11T10:00:00.000Z'),
+      metadata: { user: 'u1' },
+      platinum: { id: 'bpf_01P', format: 'state' },
+    });
   });
 
   it('names an unnamed profile, since names are unique and required', async () => {
     const calls = mockFetch(json(profile('bpf_02', 'x'), 201));
-    await pt.profile!.create();
+    const made = await pt.profile!.create();
     expect(calls[0].body.name).toMatch(/^computesdk-[0-9a-f-]{36}$/);
     expect(calls[0].body).not.toHaveProperty('metadata');
+    expect(made.metadata).toBeUndefined();
   });
 
   it('gets, lists and deletes profiles', async () => {
@@ -398,14 +588,18 @@ describe('platinum-browser profiles', () => {
 });
 
 describe('platinum-browser extensions, logs and recordings', () => {
-  it('uploads an extension as the raw body', async () => {
-    const calls = mockFetch(json({ id: 'bex_01', name: 'wallet', chrome_id: 'abc' }, 201));
+  it('uploads an extension as the raw body, with its allowed permissions', async () => {
+    const calls = mockFetch(json({ id: 'bex_01', name: 'wallet', chrome_id: 'abc' }, 201), json({ id: 'bex_02' }, 201));
     const file = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
     const ext = await pt.extension!.create({ file, name: 'wallet' });
     expect(ext).toEqual({ extensionId: 'bex_01', name: 'wallet' });
     expect(calls[0]).toMatchObject({ method: 'POST', path: '/v1/browsers/extensions?name=wallet' });
     expect(calls[0].headers['content-type']).toBe('application/octet-stream');
     expect(calls[0].body).toBe(file);
+
+    const options: import('../index').PlatinumExtensionOptions = { file, allowPermissions: ['debugger', 'proxy'] };
+    await pt.extension!.create(options);
+    expect(new URL(calls[1].url).searchParams.get('allow_permissions')).toBe('debugger,proxy');
 
     mockFetch(json({ error: 'no such extension in your organization', code: 'extension_not_found' }, 404));
     expect(await pt.extension!.get('bex_none')).toBeNull();
@@ -424,18 +618,18 @@ describe('platinum-browser extensions, logs and recordings', () => {
     expect(calls.map((c) => c.path)).toEqual(['/v1/browsers/brw_1/events?limit=200', '/v1/browsers/brw_1/events?limit=200&cursor=c1']);
   });
 
-  it('returns the newest recording with its MP4 URL, or null', async () => {
+  it('returns the newest recording with video, with its MP4 URL, or null', async () => {
     const calls = mockFetch(
-      json({ rows: [{ id: 'brec_2', status: 'ready' }], has_more: true }),
-      json({ id: 'brec_2', status: 'ready', url: 'https://api.platinum.dev/rec/brec_2.mp4?t=x' }),
+      json({ rows: [{ id: 'brec_2', status: 'ready' }, { id: 'brec_1', status: 'ready' }], has_more: false }),
+      json({ id: 'brec_2', status: 'ready', url: 'https://recordings.example.test/brec_2.mp4?t=x' }),
     );
     expect(await pt.recording!.get('brw_1')).toMatchObject({
       recordingId: 'brec_2',
       sessionId: 'brw_1',
       format: 'mp4',
-      url: 'https://api.platinum.dev/rec/brec_2.mp4?t=x',
+      url: 'https://recordings.example.test/brec_2.mp4?t=x',
     });
-    expect(calls.map((c) => c.path)).toEqual(['/v1/browsers/brw_1/recordings?limit=1', '/v1/browsers/brw_1/recordings/brec_2']);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/browsers/brw_1/recordings?limit=200', '/v1/browsers/brw_1/recordings/brec_2']);
 
     mockFetch(json({ rows: [], has_more: false }));
     expect(await pt.recording!.get('brw_1')).toBeNull();
@@ -487,41 +681,25 @@ describe('fetchSessionDownloads', () => {
 
 describe('platinum-browser configuration', () => {
   it('reads only PLATINUM_API_KEY and PLATINUM_API_URL from the environment', async () => {
-    for (const [name, value] of Object.entries({
-      PT_BENCH_PROXY: 'managed',
-      PT_BENCH_CAPTCHA: 'auto',
-      PT_BENCH_MODE: 'auto',
-      PT_BENCH_REGION: 'us-east',
-      PT_BENCH_HEADFUL: '1',
-      PT_BENCH_NO_VIEWPORT: '1',
-      PT_BENCH_POOL_LOG: '/tmp/pool.log',
-      PT_TOKEN: 'pt_other_key',
-      PT_API_URL: 'https://api-dev.platinum.dev',
-    })) {
-      vi.stubEnv(name, value);
-    }
+    vi.stubEnv('SOME_OTHER_VAR', '1');
+    vi.stubEnv('ANOTHER_API_KEY', 'another_key');
+    vi.stubEnv('ANOTHER_API_URL', 'https://another.example.test');
     const calls = mockFetch();
     await pt.session.create({ stealth: true, viewport: { width: 1280, height: 720 } });
     expect(calls[0].url).toBe(`${API}/v1/browsers`);
     expect(calls[0].headers.authorization).toBe(`Bearer ${KEY}`);
-    expect(calls[0].body).toEqual({
-      ...DEFAULT_BODY,
-      viewport: { width: 1280, height: 720 },
-      captcha: { solve: 'auto' },
-      mode: 'auto',
-    });
+    expect(calls[0].body).toEqual({ ...DEFAULT_BODY, viewport: { width: 1280, height: 720 }, captcha: { solve: 'auto' } });
 
-    // PT_TOKEN is not a key for this package.
     vi.stubEnv('PLATINUM_API_KEY', '');
     await expect(platinumBrowser({}).session.create()).rejects.toThrow("Missing Platinum API key. Provide 'apiKey'");
   });
 
   it('falls back to PLATINUM_API_KEY and PLATINUM_API_URL', async () => {
-    vi.stubEnv('PLATINUM_API_KEY', 'pt_env_key');
-    vi.stubEnv('PLATINUM_API_URL', 'https://api-staging.platinum.dev/');
+    vi.stubEnv('PLATINUM_API_KEY', 'env_key');
+    vi.stubEnv('PLATINUM_API_URL', 'https://platinum.example.test/');
     const calls = mockFetch();
     await platinumBrowser({}).session.create();
-    expect(calls[0].url).toBe('https://api-staging.platinum.dev/v1/browsers');
-    expect(calls[0].headers.authorization).toBe('Bearer pt_env_key');
+    expect(calls[0].url).toBe('https://platinum.example.test/v1/browsers');
+    expect(calls[0].headers.authorization).toBe('Bearer env_key');
   });
 });

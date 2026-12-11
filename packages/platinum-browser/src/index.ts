@@ -1,13 +1,13 @@
 /**
  * Platinum Browser Provider - Factory-based Implementation
  *
- * Cloud browsers via Platinum Browsers (https://www.platinum.dev): each browser is a Chromium in
- * its own sandbox, driven over a CDP URL. `POST /v1/browsers` answers once the browser takes
- * connections, with its `cdp_url`. Reads of a browser never carry one, so getById() and
+ * Cloud browsers via Platinum Browsers (https://www.platinum.dev/docs/browsers): each browser is a
+ * Chromium in its own sandbox, driven over a CDP URL. `POST /v1/browsers` answers once the browser
+ * takes connections, with its `cdp_url`. Reads of a browser never carry one, so getById() and
  * getConnectUrl() mint a fresh URL (`POST /v1/browsers/:id/cdp-url`).
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { defineBrowserProvider } from '@computesdk/provider';
 
 import type {
@@ -41,6 +41,9 @@ export interface PlatinumBrowser {
   profile_id?: string | null;
   metadata?: Record<string, string>;
   last_error?: string | null;
+  /** When the browser's `timeout` ends it; null while it is paused. */
+  expires_at?: string | null;
+  max_duration_minutes?: number | null;
   created_at?: string;
   [key: string]: unknown;
 }
@@ -54,11 +57,24 @@ export interface PlatinumDownload {
   sha256?: string;
 }
 
-interface PlatinumProfile {
+/** A saved profile as the API returns it. */
+export interface PlatinumProfile {
   id: string;
   name?: string;
+  metadata?: Record<string, string>;
   created_at?: string;
   [key: string]: unknown;
+}
+
+/** A profile: the caller's tags at `metadata`, the API's own fields at `platinum`. */
+export interface PlatinumBrowserProfile extends BrowserProfile {
+  platinum: PlatinumProfile;
+}
+
+/** Extension upload options. `allowPermissions` names each dangerous permission the extension may keep. */
+export interface PlatinumExtensionOptions extends CreateBrowserExtensionOptions {
+  /** Such as `['debugger', 'proxy']`. Without it, an extension asking for one is refused (400 extension_permission_refused). */
+  allowPermissions?: string[];
 }
 
 interface PlatinumExtension {
@@ -98,6 +114,9 @@ export interface PlatinumBrowserConfig {
 
 /** Non-2xx answer from the Platinum API. `code` is the API's error code, such as `not_found`. */
 export class PlatinumApiError extends Error {
+  /** On a failed create: the Idempotency-Key it was sent with. A create sent again with it returns the same browser. */
+  idempotencyKey?: string;
+
   constructor(
     readonly status: number,
     message: string,
@@ -110,16 +129,16 @@ export class PlatinumApiError extends Error {
 
 const DEFAULT_API_URL = 'https://api.platinum.dev';
 
-/** Platinum's regions. Any other name, such as another vendor's `us-east-1`, is left to Platinum's placement. */
-export const PLATINUM_REGIONS: readonly string[] = ['eu-west', 'us-east'];
-
 /**
- * A browser's lifetime when the caller gives no `timeout`: it is deleted after an hour, so a
- * caller that crashed never leaves one running, and billed, until someone deletes it.
+ * A browser's lifetime when the caller gives no `timeout`: it is deleted after 15 minutes, so a
+ * caller that crashed never leaves one running, and billed, for long.
  */
-export const DEFAULT_TIMEOUT_SECONDS = 3600;
+export const DEFAULT_TIMEOUT_SECONDS = 900;
 /** The API's cap on `max_duration_minutes`: seven days. */
 const MAX_DURATION_MINUTES = 10_080;
+/** The API's bounds on a CDP URL's `ttl_seconds`. */
+const CDP_TTL_MIN_S = 60;
+const CDP_TTL_MAX_S = 86_400;
 
 const CREATE_TIMEOUT_MS = 240_000; // a create waits for Chromium, up to about 3.5 minutes
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -159,6 +178,153 @@ function warnOnce(field: string, message: string) {
 const redact = (text: string, apiKey: string) => text.split(apiKey).join('***');
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Drops the oldest entry once a map holds more than `max`. */
+function bound<K, V>(map: Map<K, V>, max: number) {
+  if (map.size > max) map.delete(map.keys().next().value as K);
+}
+
+// ─── Regional routing ────────────────────────────────────────────────────────
+//
+// The same routing as Platinum's own SDK (@platinum-dev/sdk, its regional routing).
+// api.platinum.dev is served from eu-west and forwards a call about a us-east browser to us-east;
+// https://us-east.api.platinum.dev reaches that control plane directly, without the extra hop.
+//
+// - On only for the hosted API (apiUrl https://api.platinum.dev). Any other apiUrl gets every call.
+// - A call about one browser (/v1/browsers/brw_…/…) goes to the host of the region its row names,
+//   learned from the API's own answers: a create, a get, a list. Profiles, extensions, events of
+//   every browser and lists stay on api.platinum.dev.
+// - A create that names a region goes to that region's host.
+// - A create that names none goes to api.platinum.dev; the region it lands in is remembered per API
+//   key for 10 minutes (1 for a token that is not a `pt_live_` key), and later region-less creates
+//   go straight to that region's host with that region named: the region api.platinum.dev itself
+//   placed them in (its organization's default browser region).
+// - A regional host that cannot be reached is skipped for 5 minutes, and the call goes to
+//   api.platinum.dev once when that is safe: the request never left, or it changes nothing. A browser
+//   the regional host does not know is forgotten and asked of api.platinum.dev. A learned create the
+//   regional host refused before making anything is sent to api.platinum.dev as the caller wrote it.
+// - Hosts come only from the map below. Maps are bounded, oldest dropped first.
+
+/** The hosted API's regional hosts, as the Platinum SDKs seed them. eu-west is api.platinum.dev itself. */
+const REGIONAL_HOSTS: Readonly<Record<string, string>> = {
+  'us-east': 'https://us-east.api.platinum.dev',
+  'eu-west': DEFAULT_API_URL,
+};
+const DOWN_MS = 5 * 60_000;
+const MAX_REMEMBERED = 10_000;
+const MAX_LANDINGS = 1_000;
+const LANDED_TTL_MS = 10 * 60_000;
+const LANDED_SESSION_TTL_MS = 60_000;
+
+// /v1/browsers, then an optional browser id and the rest of the path.
+const BROWSER_PATH = /^\/v1\/browsers(?:\/(brw_[A-Za-z0-9]+))?(\/[^?]*)?(?:\?.*)?$/;
+
+interface Landing {
+  region: string;
+  host: string;
+}
+
+class RegionalRoutes {
+  readonly home = DEFAULT_API_URL;
+  private readonly hosts = new Set(Object.values(REGIONAL_HOSTS));
+  private readonly ids = new Map<string, string>();
+  private readonly down = new Map<string, number>();
+  private readonly landings = new Map<string, { region: string; until: number }>();
+
+  /** The host a call starts on. */
+  hostFor(method: string, path: string, body: unknown): string {
+    const m = BROWSER_PATH.exec(path);
+    if (!m) return this.home;
+    if (method === 'POST' && m[1] === undefined && m[2] === undefined) {
+      const region = (body as { region?: unknown } | undefined)?.region;
+      return typeof region === 'string' ? this.usable(REGIONAL_HOSTS[region]) : this.home;
+    }
+    return m[1] ? this.usable(this.ids.get(m[1])) : this.home;
+  }
+
+  /** Learns where browsers live from the answers the API builds itself: a create, a list, a get. */
+  learn(method: string, path: string, answer: unknown) {
+    const m = BROWSER_PATH.exec(path);
+    if (!m || m[2] !== undefined || !answer || typeof answer !== 'object') return;
+    if (m[1] === undefined) {
+      if (method === 'POST') this.learnRow(answer);
+      else if (method === 'GET') for (const row of (answer as Page<unknown>).rows ?? []) this.learnRow(row);
+    } else if (method === 'GET' && (answer as { id?: unknown }).id === m[1]) {
+      this.learnRow(answer);
+    }
+  }
+
+  private learnRow(row: unknown) {
+    const { id, region, api_url: told } = (row ?? {}) as { id?: unknown; region?: unknown; api_url?: unknown };
+    if (typeof id !== 'string' || !id.startsWith('brw_')) return;
+    // A row's api_url only picks among the hosts the map holds.
+    let host = typeof region === 'string' ? REGIONAL_HOSTS[region] : undefined;
+    if (typeof told === 'string') {
+      try {
+        const origin = new URL(told).origin;
+        if (this.hosts.has(origin)) host = origin;
+      } catch {
+        // not a URL: the region decides
+      }
+    }
+    if (!host) return;
+    this.ids.delete(id);
+    if (host === this.home) return;
+    this.ids.set(id, host);
+    bound(this.ids, MAX_REMEMBERED);
+  }
+
+  forget(path: string, host: string) {
+    const id = BROWSER_PATH.exec(path)?.[1];
+    if (id && this.ids.get(id) === host) this.ids.delete(id);
+  }
+
+  markDown(host: string) {
+    this.down.set(host, Date.now() + DOWN_MS);
+  }
+
+  private isDown(host: string) {
+    const until = this.down.get(host);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    this.down.delete(host);
+    return false;
+  }
+
+  private usable(host: string | undefined) {
+    return host && host !== this.home && !this.isDown(host) ? host : this.home;
+  }
+
+  /** Where a region-less create of this caller goes instead of api.platinum.dev, while what it learned is fresh. */
+  learnedCreate(caller: string): Landing | null {
+    const landing = this.landings.get(caller);
+    if (!landing) return null;
+    if (landing.until <= Date.now()) {
+      this.landings.delete(caller);
+      return null;
+    }
+    const host = REGIONAL_HOSTS[landing.region];
+    return host && host !== this.home && !this.isDown(host) ? { region: landing.region, host } : null;
+  }
+
+  /** Remembers the region api.platinum.dev placed a region-less create of this caller in. */
+  landed(caller: string, answer: unknown, ttlMs: number) {
+    const region = (answer as { region?: unknown } | null)?.region;
+    if (typeof region !== 'string' || !region) return;
+    this.landings.delete(caller);
+    this.landings.set(caller, { region, until: Date.now() + ttlMs });
+    bound(this.landings, MAX_LANDINGS);
+  }
+
+  forgetLanding(caller: string) {
+    this.landings.delete(caller);
+  }
+}
+
+const hostedRoutes = new RegionalRoutes();
+
+/** A digest of the key, so what its creates taught is kept per caller without keeping the key. */
+const callerTag = (apiKey: string) => createHash('sha256').update(apiKey).digest('hex').slice(0, 32);
+
 // ─── HTTP ────────────────────────────────────────────────────────────────────
 
 const IDEMPOTENT = new Set(['GET', 'DELETE']);
@@ -166,23 +332,35 @@ const IDEMPOTENT = new Set(['GET', 'DELETE']);
 const CREATE_POSTS = new Set(['/v1/browsers', '/v1/browsers/profiles', '/v1/browsers/extensions']);
 /** 503 codes the API answers a create only before it made anything (the Platinum SDKs' retry policy). */
 const REFUSED_BEFORE_CREATE = new Set([
-  'capacity', 'spawn_busy', 'creation_disabled', 'overloaded', 'auth_unavailable',
-  'browser_template_unavailable', 'browser_recording_unavailable',
+  'capacity', 'spawn_busy', 'creation_disabled', 'network_policy_unsupported', 'secrets_unsupported_host',
+  'overloaded', 'auth_unavailable', 'browser_template_unavailable', 'browser_recording_unavailable',
+  'captcha_solving_unavailable',
 ]);
+/** A connection that never opened: nothing reached the API. */
+const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
 
 interface RequestOptions {
   /** The path with ids, names and the query left out, for errors and the retry rules. */
   label: string;
   /** JSON body */
-  body?: unknown;
+  body?: Record<string, unknown>;
   /** Raw body */
   upload?: { bytes: Uint8Array; contentType: string };
+  /** Sent as the Idempotency-Key header: a create sent again with it returns the same browser. */
+  idempotencyKey?: string;
   /** Answer null for a 404 with one of these codes, instead of throwing */
   notFound?: readonly string[];
   /** Read the answer as bytes instead of JSON */
   bytes?: boolean;
+  /** false: one attempt, no retries */
+  retry?: boolean;
   timeoutMs?: number;
 }
+
+/** A failed attempt: an answer from the API, or a request that got none. */
+type Failure =
+  | { kind: 'http'; error: PlatinumApiError; status: number; body: Record<string, unknown>; told: boolean | undefined; res: Response }
+  | { kind: 'transport'; error: Error; neverSent: boolean; timedOut: boolean };
 
 function parseBody(text: string): Record<string, unknown> {
   try {
@@ -204,22 +382,62 @@ function toApiError(what: string, status: number, body: Record<string, unknown>,
   return new PlatinumApiError(status, redact(`${what} -> HTTP ${status} ${code ?? ''}`.trim() + detail, apiKey), code);
 }
 
-/** Whether a refused request may be sent again: the API's own word first (`Should-Retry`, `retryable`). */
-function retryable(res: Response, body: Record<string, unknown>, code: string | undefined, method: string, createPost: boolean) {
+/** The API's own word on sending a request again: `Should-Retry`, else `retryable` in the body. */
+function toldToRetry(res: Response, body: Record<string, unknown>): boolean | undefined {
   const told = res.headers.get('should-retry')?.trim().toLowerCase();
   if (told === 'true' || told === 'false') return told === 'true';
-  if (typeof body.retryable === 'boolean') return body.retryable;
-  if (res.status === 503 && createPost) return REFUSED_BEFORE_CREATE.has(code ?? '');
-  if (res.status === 429 || res.status === 503) return true;
-  return (res.status === 502 || res.status === 504) && IDEMPOTENT.has(method);
+  return typeof body.retryable === 'boolean' ? body.retryable : undefined;
+}
+
+/** Whether a failed attempt may be sent again to the same host. */
+function retryable(f: Failure, method: string, createPost: boolean, keyed: boolean): boolean {
+  // A keyed create sent again returns the browser the key made, if any: it never makes a second one.
+  const idempotent = IDEMPOTENT.has(method) || keyed;
+  if (f.kind === 'transport') return idempotent || f.neverSent;
+  if (f.told !== undefined) return f.told;
+  const code = f.error.code;
+  if (keyed && f.status === 409 && code === 'in_progress') return true;
+  if (f.status === 503 && createPost && !keyed) return REFUSED_BEFORE_CREATE.has(code ?? '');
+  if (f.status === 429 || f.status === 503) return true;
+  return (f.status === 502 || f.status === 504) && idempotent;
 }
 
 /** Retry-After (seconds), else exponential backoff with jitter. */
-function retryDelay(res: Response | undefined, body: Record<string, unknown>, attempt: number): number {
-  const header = res?.headers.get('retry-after')?.trim();
-  if (header && /^\d+$/.test(header)) return Number(header) * 1000;
-  if (typeof body.retry_after === 'number' && body.retry_after >= 0) return body.retry_after * 1000;
+function retryDelay(f: Failure, attempt: number): number {
+  if (f.kind === 'http') {
+    const header = f.res.headers.get('retry-after')?.trim();
+    if (header && /^\d+$/.test(header)) return Number(header) * 1000;
+    if (typeof f.body.retry_after === 'number' && f.body.retry_after >= 0) return f.body.retry_after * 1000;
+  }
   return Math.min(100 * 2 ** attempt, 10_000) * (0.5 + Math.random() / 2);
+}
+
+/** What a call that failed on a regional host does next (Platinum SDK regionalFallback). */
+function regionalVerdict(f: Failure, method: string, path: string): { resend: boolean; down?: boolean; forget?: boolean } | null {
+  if (f.kind === 'transport') return f.timedOut ? null : { resend: f.neverSent || IDEMPOTENT.has(method), down: true };
+  const m = BROWSER_PATH.exec(path);
+  const code = f.error.code;
+  const bare = !!m?.[1] && m[2] === undefined;
+  if (f.status === 404 && m?.[1] && (code === 'browser_not_found' || (bare && (!code || code === 'not_found')))) {
+    return { resend: true, forget: true };
+  }
+  if (f.status === 409 && code === 'cross_region_in_process') return { resend: true, forget: true };
+  if (f.status >= 500 && IDEMPOTENT.has(method) && !code && f.told !== false) return { resend: true };
+  return null;
+}
+
+/** What a learned create that failed on a regional host does next (Platinum SDK learnedCreateFallback). */
+function learnedVerdict(f: Failure): { resend: boolean; down?: boolean; forget?: boolean } | null {
+  if (f.kind === 'transport') return f.timedOut ? null : { resend: f.neverSent, down: true };
+  const code = f.error.code;
+  if ((f.status === 403 && code === 'region_not_enabled') || (f.status === 400 && Array.isArray(f.body.valid_regions))
+    || (f.status === 409 && (code === 'template_not_resident' || code === 'cross_region_in_process'))) {
+    return { resend: true, forget: true };
+  }
+  if (f.status >= 500 && (f.told === true || (f.told === undefined && f.status === 503 && REFUSED_BEFORE_CREATE.has(code ?? '')))) {
+    return { resend: true };
+  }
+  return null;
 }
 
 async function request<T>(
@@ -235,56 +453,103 @@ async function request<T>(
     'user-agent': USER_AGENT,
     accept: options.bytes ? '*/*' : 'application/json',
   };
-  let payload: string | Uint8Array | undefined;
-  if (options.upload) {
-    headers['content-type'] = options.upload.contentType;
-    payload = options.upload.bytes;
-  } else if (options.body !== undefined) {
-    headers['content-type'] = 'application/json';
-    payload = JSON.stringify(options.body);
-  }
+  if (options.upload) headers['content-type'] = options.upload.contentType;
+  else if (options.body !== undefined) headers['content-type'] = 'application/json';
+  if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
   const createPost = method === 'POST' && CREATE_POSTS.has(options.label);
+  const keyed = createPost && !!options.idempotencyKey;
+
+  // Regional routing: only for the hosted API, so any other apiUrl gets every call.
+  const routes = apiUrl === DEFAULT_API_URL ? hostedRoutes : null;
+  let origin = routes ? routes.hostFor(method, path, options.body) : apiUrl;
+  const learning = !!routes && method === 'POST' && options.label === '/v1/browsers'
+    && options.body !== undefined && options.body.region === undefined;
+  const caller = learning ? callerTag(apiKey) : '';
+  let learned = learning ? routes!.learnedCreate(caller) : null;
+  if (learned) origin = learned.host;
+
   let waited = 0;
   const wait = async (ms: number, attempt: number) => {
-    if (attempt >= MAX_RETRIES || waited + ms > RETRY_WAIT_BUDGET_MS) return false;
+    if (options.retry === false || attempt >= MAX_RETRIES || waited + ms > RETRY_WAIT_BUDGET_MS) return false;
     waited += ms;
     await sleep(ms);
     return true;
   };
 
-  for (let attempt = 0; ; attempt++) {
-    let res: Response;
+  for (let attempt = 0; ; ) {
+    const body = learned ? { ...options.body, region: learned.region } : options.body;
+    let failure: Failure;
     try {
-      res = await fetch(`${apiUrl}${path}`, {
+      const res = await fetch(`${origin}${path}`, {
         method,
         headers,
-        body: payload as BodyInit | undefined,
+        body: (options.upload ? options.upload.bytes : body !== undefined ? JSON.stringify(body) : undefined) as BodyInit | undefined,
         signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
       });
+      if (res.ok) {
+        if (options.bytes) return Buffer.from(await res.arrayBuffer()) as T;
+        const text = await res.text();
+        const answer = text.trim() ? parseAnswer<T>(text, what, res.status) : null;
+        if (routes) {
+          routes.learn(method, path, answer);
+          // api.platinum.dev's answer to a region-less create: where such creates land now.
+          if (learning && !learned && origin === routes.home) {
+            routes.landed(caller, answer, apiKey.startsWith('pt_live_') ? LANDED_TTL_MS : LANDED_SESSION_TTL_MS);
+          }
+        }
+        return answer;
+      }
+      const text = await res.text().catch(() => '');
+      const parsed = parseBody(text);
+      const error = toApiError(what, res.status, parsed, text, apiKey);
+      if (res.status === 404 && options.notFound?.includes(error.code ?? '')) {
+        // A browser the regional host does not know is asked of api.platinum.dev first.
+        if (!routes || origin === routes.home || !regionalVerdict({ kind: 'http', error, status: 404, body: parsed, told: undefined, res }, method, path)) {
+          return null;
+        }
+      }
+      failure = { kind: 'http', error, status: res.status, body: parsed, told: toldToRetry(res, parsed), res };
     } catch (error) {
-      // The request may have reached the API: only a repeat that changes nothing is sent.
-      if (IDEMPOTENT.has(method) && (await wait(retryDelay(undefined, {}, attempt), attempt))) continue;
+      if (error instanceof PlatinumApiError) throw error;
+      const cause = (error as { cause?: { code?: unknown } })?.cause;
+      const timedOut = (error as Error)?.name === 'TimeoutError';
       const reason = error instanceof Error ? error.message : String(error);
-      throw Object.assign(new Error(redact(`${what} failed: ${reason}`, apiKey)), { cause: error });
+      failure = {
+        kind: 'transport',
+        error: Object.assign(new Error(redact(`${what} failed: ${reason}`, apiKey)), { cause: error }),
+        neverSent: typeof cause?.code === 'string' && NEVER_SENT.has(cause.code),
+        timedOut,
+      };
     }
 
-    if (res.ok) {
-      if (options.bytes) return Buffer.from(await res.arrayBuffer()) as T;
-      const text = await res.text();
-      if (!text.trim()) return null;
-      try {
-        return JSON.parse(text) as T;
-      } catch {
-        throw new PlatinumApiError(res.status, `${what} -> HTTP ${res.status}: the answer is not JSON`);
+    // A regional host that could not serve the call: api.platinum.dev gets it once, when that is safe.
+    if (routes && origin !== routes.home) {
+      const verdict = learned ? learnedVerdict(failure) : regionalVerdict(failure, method, path);
+      if (verdict?.down) routes.markDown(origin);
+      if (verdict?.forget) {
+        if (learned) routes.forgetLanding(caller);
+        else routes.forget(path, origin);
+      }
+      if (verdict?.resend && options.retry !== false) {
+        origin = routes.home;
+        learned = null;
+        continue;
       }
     }
+    if (retryable(failure, method, createPost, keyed) && (await wait(retryDelay(failure, attempt), attempt))) {
+      attempt++;
+      continue;
+    }
+    if (options.idempotencyKey) Object.assign(failure.error, { idempotencyKey: options.idempotencyKey });
+    throw failure.error;
+  }
+}
 
-    const text = await res.text().catch(() => '');
-    const body = parseBody(text);
-    const error = toApiError(what, res.status, body, text, apiKey);
-    if (res.status === 404 && options.notFound?.includes(error.code ?? '')) return null;
-    if (retryable(res, body, error.code, method, createPost) && (await wait(retryDelay(res, body, attempt), attempt))) continue;
-    throw error;
+function parseAnswer<T>(text: string, what: string, status: number): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new PlatinumApiError(status, `${what} -> HTTP ${status}: the answer is not JSON`);
   }
 }
 
@@ -342,10 +607,15 @@ function toProxy(proxies: boolean | ProxyConfig[] | undefined): Record<string, u
     warnOnce('proxies.datacenter', 'a Platinum browser without a proxy leaves from its datacenter address; no proxy is added.');
     return undefined;
   }
-  // residential and isp: the managed residential proxy, in the country asked for.
+  // residential and isp: the managed residential proxy. A state in ISO 3166-2 form (US-CA) names
+  // its own country; a bare one (CA) or a city needs the country.
+  if (!country && geo.city) throw new Error('Platinum proxy geolocation: a city needs a country (or an ISO 3166-2 state such as US-CA)');
+  if (!country && geo.state && !/^[A-Za-z]{2}-/.test(geo.state)) {
+    throw new Error(`Platinum proxy geolocation: state '${geo.state}' needs a country, or the ISO 3166-2 form such as US-CA`);
+  }
   return {
     type: 'managed',
-    country: country ?? 'US',
+    ...(country ? { country } : geo.state ? {} : { country: 'US' }),
     ...(geo.state ? { state: geo.state } : {}),
     ...(geo.city ? { city: geo.city } : {}),
   };
@@ -359,9 +629,10 @@ function toCreateBody(options: CreateBrowserSessionOptions = {}): Record<string,
     on_expire: 'delete',
   };
   if (options.viewport) body.viewport = { width: options.viewport.width, height: options.viewport.height };
-  if (options.region !== undefined) {
-    if (PLATINUM_REGIONS.includes(options.region)) body.region = options.region;
-    else warnOnce('region', `'${options.region}' is not a Platinum region (${PLATINUM_REGIONS.join(', ')}); Platinum places the browser.`);
+  if (options.region) {
+    // Another vendor's region name, such as us-east-1, means nothing to Platinum.
+    if (/-\d+$/.test(options.region)) warnOnce('region', `'${options.region}' is not a Platinum region name; Platinum places the browser.`);
+    else body.region = options.region;
   }
   if (options.profileId) {
     // persist: every stop (destroy, timeout) saves the browser back into the profile first.
@@ -371,45 +642,35 @@ function toCreateBody(options: CreateBrowserSessionOptions = {}): Record<string,
   if (options.extensionIds?.length) body.extensions = [...options.extensionIds];
   if (options.userMetadata && Object.keys(options.userMetadata).length > 0) body.metadata = { ...options.userMetadata };
   if (options.recording === true) body.record = true;
+  // No proxy unless the caller asks for one.
   const proxy = toProxy(options.proxies);
   if (proxy) body.proxy = proxy;
 
   // stealth: true. Every Platinum browser already presents one consistent desktop Chrome: its
-  // fingerprint is on unless the create turns it off. Citations are to the Platinum docs,
-  // https://www.platinum.dev/docs/<page>, by source line as of 2026-12-11:
-  //   browsers-identity.md:12  "Pass `fingerprint` at create. Without it, the browser presents a
-  //                            US desktop on Linux."
-  //   browsers-identity.md:14  "The user agent and client hints agree with the platform and never
-  //                            say `HeadlessChrome`."
-  // What stealth adds is Platinum's anti-bot handling:
+  // fingerprint is on unless the create turns it off
+  // (https://www.platinum.dev/docs/browsers-identity#set-the-fingerprint: "Without it, the browser
+  // presents a US desktop on Linux", whose user agent and client hints "never say HeadlessChrome").
+  // stealth adds automatic CAPTCHA solving, `captcha: { solve: "auto" }`
+  // (https://www.platinum.dev/docs/browsers-captcha): the browser "gets past the CAPTCHAs it meets
+  // by itself. Your code opens a page and carries on".
+  // - Its ladder tries the browser's identity, a wait and a click before a paid solve
+  //   (https://www.platinum.dev/docs/browsers-captcha#what-auto-does).
+  // - A solve is billed only when it works (https://www.platinum.dev/docs/browsers-captcha#what-it-costs),
+  //   and each browser is capped at 100 solves and $0.50 by default
+  //   (https://www.platinum.dev/docs/browsers-captcha#limits).
+  // - The docs pick `auto` for agents and one-off tasks
+  //   (https://www.platinum.dev/docs/browsers-captcha#which-mode-to-use).
+  // Nothing else: stealth never adds a proxy or a residential exit.
   //
-  // - `captcha: { solve: "auto" }`:
-  //   browsers-captcha.md:7    "A browser created with `captcha: { solve: "auto" }` gets past the
-  //                            CAPTCHAs it meets by itself. Your code opens a page and carries on"
-  //   browsers-captcha.md:42   its ladder tries the browser's identity, a wait and a click before
-  //                            a paid solve; :127 a solve is billed only when it works; :154 the
-  //                            platform caps each browser at 100 solves and $0.50.
-  //   browsers-captcha.md:162-163  `auto` is the mode for agents and one-off tasks.
-  // - `mode: "auto"`, only when the caller left `proxies` out and named no profile:
-  //   browsers-auto.md:7       "A browser created with `mode: "auto"` chooses what you leave out."
-  //   browsers-auto.md:33, :44 it starts on its datacenter address and, when a site blocks it,
-  //                            takes a residential exit in its country and loads the page again.
-  //   A proxy fixes the network, so auto has nothing to choose (browsers-auto.md:29);
-  //   `proxies: false` asks for no proxy; a profile keeps its network for life, and a create
-  //   with both answers `400 auto_mode_profile` (browsers-auto.md:11).
+  // Not `solve_captchas: true`, the older click-only option: it is independent of `captcha`, and
+  // an organization creates at most 20 such browsers an hour in each region (the `solve_captchas`
+  // section of https://www.platinum.dev/docs/browsers-identity), too few for concurrent sessions.
   //
-  // Not `solve_captchas: true`, the older click-only option: it is independent of `captcha`
-  // (browsers-captcha.md:102), and an organization creates at most 20 such browsers an hour in
-  // each region (browsers-identity.md:371), too few for concurrent sessions.
-  //
-  // `captcha` and `mode` are granted per organization: without the grant a create answers
-  // `403 captcha_solving_not_enabled` (browsers-captcha.md:9) or `403 auto_mode_not_enabled`
-  // (browsers-auto.md:9). create() then leaves the field out, warns once, and creates the browser
-  // without it.
-  if (options.stealth === true) {
-    body.captcha = { solve: 'auto' };
-    if (options.proxies === undefined && !options.profileId) body.mode = 'auto';
-  }
+  // CAPTCHA solving is granted per organization: without the grant a create answers
+  // `403 captcha_solving_not_enabled`, and an installation without a solver
+  // `503 captcha_solving_unavailable`. create() then leaves `captcha` out for 10 minutes, warns
+  // once, and creates the browser without it.
+  if (options.stealth === true) body.captcha = { solve: 'auto' };
 
   if (options.keepAlive === false) {
     warnOnce('keepAlive', 'a Platinum browser runs until destroy() or its timeout, not until the client disconnects.');
@@ -418,29 +679,34 @@ function toCreateBody(options: CreateBrowserSessionOptions = {}): Record<string,
   return body;
 }
 
-/** Create fields an organization must be granted, by the code a create without the grant answers. */
-const GRANTED_FIELDS = new Map([
+/** Create fields an organization or installation may refuse before anything is made, by refusal code. */
+const REFUSED_FIELDS = new Map([
   ['captcha_solving_not_enabled', 'captcha'],
-  ['auto_mode_not_enabled', 'mode'],
+  ['captcha_solving_unavailable', 'captcha'],
 ]);
-/** Granted fields a provider instance's organization was refused, so later creates leave them out. */
-const refusedFields = new WeakMap<PlatinumBrowserConfig, Set<string>>();
+/** How long a refused field is left out before a create asks for it again. */
+const REFUSED_FIELD_TTL_MS = 10 * 60_000;
+/** Fields a provider instance's organization was refused, and until when they are left out. */
+const refusedFields = new WeakMap<PlatinumBrowserConfig, Map<string, number>>();
 
 // ─── Session reads ───────────────────────────────────────────────────────────
 
+/**
+ * Platinum statuses onto ComputeSDK's. `running`: its connect URL connects. A paused browser wakes
+ * when a client connects, so it reads `running`; `getInstance().status` keeps Platinum's own.
+ */
 const STATUSES: Record<string, BrowserSession['status']> = {
   starting: 'created',
   running: 'running',
   // Chromium stopped answering and restarts by itself within about a minute.
-  unresponsive: 'running',
+  unresponsive: 'created',
   pausing: 'created',
-  paused: 'created',
-  resuming: 'created',
+  paused: 'running',
+  resuming: 'running',
   failed: 'failed',
   deleting: 'completed',
   deleted: 'completed',
 };
-const ENDED = new Set(['failed', 'deleting', 'deleted']);
 
 function toStatus(browser: PlatinumBrowser): BrowserSession['status'] {
   // on_expire "delete" names max_duration_minutes in last_error.
@@ -448,21 +714,50 @@ function toStatus(browser: PlatinumBrowser): BrowserSession['status'] {
   return STATUSES[browser.status] ?? 'created';
 }
 
-async function mintConnectUrl(config: PlatinumBrowserConfig, sessionId: string): Promise<string> {
+/** What this process knows of a browser's lifetime, for the CDP URLs it mints. */
+const lifetimes = new Map<string, { expiresAt: number | null; maxSeconds: number | null }>();
+
+function rememberLifetime(browser: PlatinumBrowser) {
+  const expires = browser.expires_at ? Date.parse(browser.expires_at) : NaN;
+  const max = typeof browser.max_duration_minutes === 'number' ? browser.max_duration_minutes * 60 : null;
+  lifetimes.delete(browser.id);
+  if (Number.isNaN(expires) && max === null) return;
+  lifetimes.set(browser.id, { expiresAt: Number.isNaN(expires) ? null : expires, maxSeconds: max });
+  bound(lifetimes, MAX_REMEMBERED);
+}
+
+/**
+ * A CDP URL that lasts as long as the browser can run, at most 24 hours: the URL a create returns
+ * lasts one hour whatever the `timeout`. Unknown: the API's default, one hour.
+ */
+function cdpTtlSeconds(sessionId: string): number | undefined {
+  const life = lifetimes.get(sessionId);
+  if (!life) return undefined;
+  let seconds = life.expiresAt !== null ? Math.floor((life.expiresAt - Date.now()) / 1000) : -1;
+  // Past its expiry, the browser was paused and resumed since: its clock started again.
+  if (seconds < CDP_TTL_MIN_S) seconds = life.maxSeconds ?? -1;
+  if (seconds < CDP_TTL_MIN_S) return undefined;
+  return Math.min(seconds, CDP_TTL_MAX_S);
+}
+
+async function mintConnectUrl(config: PlatinumBrowserConfig, sessionId: string, retry = true): Promise<string> {
+  const ttl = cdpTtlSeconds(sessionId);
   const minted = await request<{ cdp_url?: string }>(config, 'POST', `${browserPath(sessionId)}/cdp-url`, {
     label: '/v1/browsers/:id/cdp-url',
-    body: {},
+    body: ttl !== undefined ? { ttl_seconds: ttl } : {},
+    retry,
   });
   if (!minted?.cdp_url) throw new Error('Platinum POST /v1/browsers/:id/cdp-url returned no cdp_url');
   return minted.cdp_url;
 }
 
-function toProfile(profile: PlatinumProfile): BrowserProfile {
+function toProfile(profile: PlatinumProfile): PlatinumBrowserProfile {
   return {
     profileId: profile.id,
     name: profile.name,
     createdAt: profile.created_at ? new Date(profile.created_at) : undefined,
-    metadata: { ...profile },
+    metadata: profile.metadata && Object.keys(profile.metadata).length > 0 ? { ...profile.metadata } : undefined,
+    platinum: profile,
   };
 }
 
@@ -520,6 +815,40 @@ export async function fetchSessionDownloads(
 
 // ─── Provider ────────────────────────────────────────────────────────────────
 
+async function createBrowser(config: PlatinumBrowserConfig, options?: CreateBrowserSessionOptions) {
+  const body = toCreateBody(options);
+  const refused = refusedFields.get(config) ?? new Map<string, number>();
+  refusedFields.set(config, refused);
+  for (const [field, until] of refused) {
+    if (until > Date.now()) delete body[field];
+    else refused.delete(field);
+  }
+
+  for (;;) {
+    // A create sent again with the same Idempotency-Key returns the browser it made, so a lost
+    // answer, a 502 or a `503 browser_not_ready` is retried without making a second one. A create
+    // abandoned after its own timeout keeps going on the API's side: it is deleted at its timeout.
+    const idempotencyKey = randomUUID();
+    try {
+      const browser = await request<PlatinumBrowser>(config, 'POST', '/v1/browsers', {
+        label: '/v1/browsers',
+        body,
+        idempotencyKey,
+        timeoutMs: CREATE_TIMEOUT_MS,
+      });
+      return browser;
+    } catch (error) {
+      // Refused before anything was made: create without the field.
+      const code = error instanceof PlatinumApiError && (error.status === 403 || error.status === 503) ? error.code ?? '' : '';
+      const field = REFUSED_FIELDS.get(code);
+      if (!field || !(field in body)) throw error;
+      refused.set(field, Date.now() + REFUSED_FIELD_TTL_MS);
+      delete body[field];
+      warnOnce(`stealth.${field}`, `left out: ${code} (CAPTCHA solving is granted per organization; ask Platinum).`);
+    }
+  }
+}
+
 /**
  * Create a Platinum browser provider instance.
  */
@@ -528,31 +857,7 @@ export const platinumBrowser = defineBrowserProvider<PlatinumBrowser, PlatinumBr
   methods: {
     session: {
       create: async (config: PlatinumBrowserConfig, options?: CreateBrowserSessionOptions) => {
-        const body = toCreateBody(options);
-        const refused = refusedFields.get(config) ?? new Set<string>();
-        refusedFields.set(config, refused);
-        for (const field of refused) delete body[field];
-
-        let browser: PlatinumBrowser | null;
-        for (;;) {
-          try {
-            browser = await request<PlatinumBrowser>(config, 'POST', '/v1/browsers', {
-              label: '/v1/browsers',
-              body,
-              timeoutMs: CREATE_TIMEOUT_MS,
-            });
-            break;
-          } catch (error) {
-            // A 403 for a granted field is answered before anything is made.
-            const code = error instanceof PlatinumApiError && error.status === 403 ? error.code ?? '' : '';
-            const field = GRANTED_FIELDS.get(code);
-            if (!field || !(field in body)) throw error;
-            refused.add(field);
-            delete body[field];
-            warnOnce(`stealth.${field}`, `left out: ${code} (ask Platinum to grant it to your organization).`);
-          }
-        }
-
+        const browser = await createBrowser(config, options);
         if (!browser?.id || !browser.cdp_url) {
           const id = browser?.id;
           const cleanup = id
@@ -563,39 +868,46 @@ export const platinumBrowser = defineBrowserProvider<PlatinumBrowser, PlatinumBr
             : '';
           throw new Error(`Platinum create returned no cdp_url${cleanup}`);
         }
-        // The create answers once the browser takes connections, so its URL connects now.
+        rememberLifetime(browser);
+        // The create answers once the browser takes connections, so its URL connects now. It lasts
+        // one hour: getConnectUrl() mints one that lasts as long as the browser.
         return { session: browser, sessionId: browser.id, connectUrl: browser.cdp_url, status: 'running' as const };
       },
 
       getById: async (config: PlatinumBrowserConfig, sessionId: string) => {
         const browser = await request<PlatinumBrowser>(config, 'GET', browserPath(sessionId), {
           label: '/v1/browsers/:id',
-          notFound: ['not_found'],
+          notFound: ['not_found', 'browser_not_found'],
         });
         if (!browser) return null;
+        rememberLifetime(browser);
+        let status = toStatus(browser);
         let connectUrl = '';
-        if (!ENDED.has(browser.status)) {
-          // Minting works while the browser is paused, and connecting wakes it. A browser that is
-          // restarting Chromium (503) or not handed out yet (409) gets no URL now.
-          connectUrl = await mintConnectUrl(config, browser.id).catch((error) => {
+        if (status === 'running') {
+          // Minting works while the browser is paused, and connecting wakes it. A browser that
+          // cannot take a URL now reads `created`, so a caller waiting for `running` asks again.
+          connectUrl = await mintConnectUrl(config, browser.id, false).catch((error) => {
             if (error instanceof PlatinumApiError && (error.status === 409 || error.status === 503)) return '';
             throw error;
           });
+          if (!connectUrl) status = 'created';
         }
-        return { session: browser, sessionId: browser.id, connectUrl, status: toStatus(browser) };
+        return { session: browser, sessionId: browser.id, connectUrl, status };
       },
 
       list: async (config: PlatinumBrowserConfig) => {
         const rows = await listAll<PlatinumBrowser>(config, '/v1/browsers', '/v1/browsers');
+        rows.forEach(rememberLifetime);
         // Lists carry no CDP URL: use getConnectUrl(sessionId).
         return rows.map((browser) => ({ session: browser, sessionId: browser.id, connectUrl: undefined, status: toStatus(browser) }));
       },
 
       destroy: async (config: PlatinumBrowserConfig, sessionId: string) => {
         await request(config, 'DELETE', browserPath(sessionId), { label: '/v1/browsers/:id' });
+        lifetimes.delete(sessionId);
       },
 
-      getConnectUrl: mintConnectUrl,
+      getConnectUrl: (config: PlatinumBrowserConfig, sessionId: string) => mintConnectUrl(config, sessionId),
     },
 
     profile: {
@@ -629,10 +941,16 @@ export const platinumBrowser = defineBrowserProvider<PlatinumBrowser, PlatinumBr
 
     extension: {
       create: async (config: PlatinumBrowserConfig, options: CreateBrowserExtensionOptions): Promise<BrowserExtension> => {
-        // A CRX or a zip of a Manifest V3 extension, as the raw body.
+        // A CRX or a zip of a Manifest V3 extension, as the raw body. A dangerous permission
+        // (debugger, nativeMessaging, proxy, privacy) is refused with 400
+        // extension_permission_refused unless `allowPermissions` names it.
         const bytes = typeof options.file === 'string' ? new TextEncoder().encode(options.file) : options.file;
-        const query = options.name ? `?name=${enc(options.name)}` : '';
-        const extension = await request<PlatinumExtension>(config, 'POST', `/v1/browsers/extensions${query}`, {
+        const allow = (options as PlatinumExtensionOptions).allowPermissions;
+        const query = new URLSearchParams({
+          ...(options.name ? { name: options.name } : {}),
+          ...(allow?.length ? { allow_permissions: allow.join(',') } : {}),
+        }).toString();
+        const extension = await request<PlatinumExtension>(config, 'POST', `/v1/browsers/extensions${query ? `?${query}` : ''}`, {
           label: '/v1/browsers/extensions',
           upload: { bytes, contentType: 'application/octet-stream' },
           timeoutMs: 150_000,
@@ -677,7 +995,9 @@ export const platinumBrowser = defineBrowserProvider<PlatinumBrowser, PlatinumBr
     recording: {
       get: async (config: PlatinumBrowserConfig, sessionId: string): Promise<BrowserRecording | null> => {
         const label = '/v1/browsers/:id/recordings';
-        const listing = await request<Page<PlatinumRecording>>(config, 'GET', `${browserPath(sessionId)}/recordings?limit=1`, {
+        // The API drops recordings that stored nothing after it applies the limit: a full page,
+        // newest first, so the newest one that has video is on it.
+        const listing = await request<Page<PlatinumRecording>>(config, 'GET', `${browserPath(sessionId)}/recordings?limit=${LIST_PAGE}`, {
           label,
           notFound: ['not_found'],
         });
