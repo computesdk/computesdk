@@ -4,25 +4,40 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const sdk = vi.hoisted(() => {
   const HOME = 'https://api.platinum.dev';
   const US_EAST = 'https://us-east.api.platinum.dev';
-  class NotFoundError extends Error {}
+  class PlatinumError extends Error {
+    constructor(message: string, readonly status = 0, readonly body?: unknown, readonly code?: string) { super(message); }
+  }
+  class NotFoundError extends PlatinumError {
+    constructor(message: string) { super(message, 404); }
+  }
+  class VolumeBusyError extends PlatinumError {
+    readonly mounts: unknown[];
+    constructor(mounts: unknown[]) {
+      super('DELETE /v1/volumes/v → 409 [volume_busy]: the volume is mounted; detach it first', 409, { mounts }, 'volume_busy');
+      this.mounts = mounts;
+    }
+  }
   const row = (id: string, state = 'running', extra: Record<string, unknown> = {}) => ({
     id, state, name: null, hostId: 'host-1', placedPool: 'general', api_url: undefined as string | undefined,
     createdAt: '2026-11-18T00:00:00.000Z', templateId: 'tpl_1', templateName: 'csdk-node22',
     region: 'eu-west', cpu: 2, ramMb: 4096, diskGb: 10, ...extra,
   });
+  // Sandbox rows by id, for tests that need a particular one; others are running, in the default region.
+  const rows = new Map<string, ReturnType<typeof row>>();
+  const rowOf = (id: string) => rows.get(id)
+    ?? (id.startsWith('sbx_us') ? row(id, 'running', { api_url: US_EAST, region: 'us-east' }) : row(id, id === 'sbx_gone' ? 'deleted' : 'running'));
 
   // One guest filesystem shared by every sandbox handle: enough to round-trip files.
   const disk = new Map<string, Uint8Array>();
-  const bytesOf = (body: Uint8Array | string) => (typeof body === 'string' ? new TextEncoder().encode(body) : new Uint8Array(body));
+  const readRangeImpl = async (path: string, opts: { offset: number; length: number }) => {
+    const all = disk.get(path);
+    if (!all) throw new NotFoundError(`${path} not found`);
+    const data = all.slice(opts.offset, opts.offset + opts.length);
+    return { data, totalBytes: all.byteLength, eof: opts.offset + data.byteLength >= all.byteLength };
+  };
   const files = {
-    read: vi.fn(async (path: string) => disk.get(path) ?? new Uint8Array()),
-    readRange: vi.fn(async (path: string, opts: { offset: number; length: number }) => {
-      const all = disk.get(path);
-      if (!all) throw new NotFoundError(`${path} not found`);
-      const data = all.slice(opts.offset, opts.offset + opts.length);
-      return { data, totalBytes: all.byteLength, eof: opts.offset + data.byteLength >= all.byteLength };
-    }),
-    write: vi.fn(async (path: string, body: Uint8Array | string) => { disk.set(path, bytesOf(body)); }),
+    readRange: vi.fn(readRangeImpl),
+    write: vi.fn(async (path: string, body: Uint8Array) => { disk.set(path, new Uint8Array(body)); }),
     mkdir: vi.fn(async (_path: string) => {}),
     list: vi.fn(async (path: string) => [...disk.keys()]
       .filter((p) => p.startsWith(`${path}/`))
@@ -33,70 +48,65 @@ const sdk = vi.hoisted(() => {
       disk.delete(path);
     }),
   };
-  // A guest that runs the two argv forms the provider sends, and answers any shell command with node's version.
-  const exec = vi.fn(async (cmd: string | string[], _opts?: unknown) => {
-    if (Array.isArray(cmd) && cmd[0] === 'rm') {
-      for (const p of cmd.slice(3)) disk.delete(p);
-      return { stdout: '', stderr: '', exit_code: 0 } as Record<string, unknown>;
-    }
-    if (Array.isArray(cmd) && cmd[0] === 'sh') {
-      const [out, ...parts] = cmd.slice(4);
-      if (parts.some((p) => !disk.has(p))) return { stdout: '', stderr: 'missing part', exit_code: 1 } as Record<string, unknown>;
-      const joined = new Uint8Array(parts.reduce((n, p) => n + disk.get(p)!.byteLength, 0));
-      let at = 0;
-      for (const p of parts) { joined.set(disk.get(p)!, at); at += disk.get(p)!.byteLength; disk.delete(p); }
-      disk.set(out, joined);
-      return { stdout: '', stderr: '', exit_code: 0 } as Record<string, unknown>;
-    }
-    return { stdout: 'v22.11.0\n', stderr: '', exit_code: 0 } as Record<string, unknown>;
-  });
+  const exec = vi.fn(async (_cmd: string | string[], _opts?: unknown) => ({ stdout: 'v22.11.0\n', stderr: '', exit_code: 0 } as Record<string, unknown>));
   const expose = vi.fn(async (port: number) => ({ url: `https://${port}-abc.sbx.platinum.dev/?t=tok`, port }));
-  const pause = vi.fn(async (_id: string, _origin: string, _opts?: unknown) => {});
+  const stop = vi.fn(async (_id: string, _origin: string, _opts?: unknown) => ({ id: 'x', state: 'stopped', memory_saved: true } as Record<string, unknown>));
   const resume = vi.fn(async (_id: string, _origin: string, _opts?: unknown) => {});
+  const waitState = vi.fn(async (id: string, _origin: string, _target: string, _opts?: unknown) => rowOf(id));
 
   // Snapshots live on the control plane of their sandbox's region: id -> that origin.
   const held = new Map<string, string>();
-  const takeSnapshot = vi.fn(async (sandbox: { id: string; client: { apiUrl: string } }) => {
-    const id = `snp_${sandbox.id}`;
-    held.set(id, sandbox.client.apiUrl);
+  const snapshotPost = vi.fn(async (origin: string, sandboxId: string, _opts?: unknown) => {
+    const id = `snap_${sandboxId}`;
+    held.set(id, origin);
     return { id, size_bytes: 1024, took_ms: 7 } as Record<string, unknown>;
   });
-  const listSnapshots = vi.fn(async (sandbox: { id: string; client: { apiUrl: string } }) => [...held]
-    .filter(([id, origin]) => id === `snp_${sandbox.id}` && origin === sandbox.client.apiUrl)
-    .map(([id]) => ({ id, sandboxId: sandbox.id, sizeBytes: 1024, createdAt: '2026-12-01T00:00:00.000Z', durable: false })));
+  const fromSnapshotPost = vi.fn(async (origin: string, snapshotId: string, _opts?: unknown) => {
+    if (held.get(snapshotId) !== origin) throw new NotFoundError('snapshot not found');
+    return { id: `sbx_from_${snapshotId}`, state: 'running' } as Record<string, unknown>;
+  });
+  const listSnapshots = vi.fn(async (sandbox: { id: string; client: { apiUrl: string } }) => [
+    ...[...held].filter(([id, origin]) => id === `snap_${sandbox.id}` && origin === sandbox.client.apiUrl)
+      .map(([id]) => ({ id, sandboxId: sandbox.id, sizeBytes: 1024, createdAt: '2026-12-01T00:00:00.000Z', durable: false, kind: 'user' })),
+    // What a fork or clone leaves behind: no kind, and from-snapshot answers 404 for it.
+    { id: `snap_fork_${sandbox.id}`, sandboxId: sandbox.id, createdAt: '2026-12-01T00:00:00.000Z', kind: null },
+  ]);
 
   class Sandbox {
-    constructor(readonly client: { apiUrl: string; sandboxes: Record<string, any> }, readonly id: string, readonly init?: unknown) {}
+    constructor(readonly client: Platinum, readonly id: string, readonly init?: unknown) {}
+    name = null;
+    hostId = 'host-1';
+    placedPool = 'general';
     exec = exec;
     expose = expose;
     exposedUrl = () => null;
     files = files;
-    refresh = async () => row(this.id, this.id === 'sbx_failed' ? 'failed-start' : 'running',
-      this.id === 'sbx_ttl' ? { expires_at: '2026-11-18T00:05:00.000Z' } : {});
-    snapshot = () => takeSnapshot(this);
+    refresh = async () => {
+      const r = rowOf(this.id);
+      if (r.state === 'deleted' && this.id !== 'sbx_gone') throw new NotFoundError('sandbox not found');
+      return this.id === 'sbx_failed' ? { ...r, state: 'failed-start' } : r;
+    };
     listSnapshots = () => listSnapshots(this);
-    pause = (opts?: unknown) => pause(this.id, this.client.apiUrl, opts);
+    stop = (opts?: unknown) => stop(this.id, this.client.apiUrl, opts);
     resume = (opts?: unknown) => resume(this.id, this.client.apiUrl, opts);
+    waitState = (target: string, opts?: unknown) => waitState(this.id, this.client.apiUrl, target, opts);
   }
 
-  const clients: Array<{ token: string; apiUrl?: string }> = [];
+  const clients: Array<{ token: string; apiUrl?: string; regionalRouting?: boolean }> = [];
+  /** The api_url the API answers a create with, to which the SDK pins the new handle. */
+  const place = { createdIn: undefined as string | undefined };
   const create = vi.fn(async function (this: Platinum, _spec: Record<string, unknown>, _opts?: unknown): Promise<Sandbox> {
-    return new Sandbox(this, 'sbx_1');
+    return new Sandbox(this.forOrigin(place.createdIn), 'sbx_1');
   });
-  const get = vi.fn(async (id: string) => {
+  const get = vi.fn(async (id: string, _origin?: string) => {
     if (id === 'sbx_missing') throw new NotFoundError('not found');
-    if (id.startsWith('sbx_us')) return row(id, 'running', { api_url: US_EAST, region: 'us-east' });
-    return row(id, id === 'sbx_gone' ? 'deleted' : 'running');
+    return rowOf(id);
   });
   const del = vi.fn(async (id: string, _origin?: string) => {
     if (id === 'sbx_missing') throw new NotFoundError('not found');
     if (id === 'sbx_error') throw new Error('server error');
   });
-  const update = vi.fn(async (id: string, _patch: Record<string, unknown>) => row(id));
-  const fromSnapshot = vi.fn(async (origin: string, client: unknown, snapshotId: string, _opts?: unknown) => {
-    if (held.get(snapshotId) !== origin) throw new NotFoundError('snapshot not found');
-    return new Sandbox(client as Platinum, `sbx_from_${snapshotId}`);
-  });
+  const update = vi.fn(async (id: string, _patch: Record<string, unknown>, _origin?: string) => rowOf(id));
   const snapshotGet = vi.fn(async (origin: string, id: string) => {
     if (held.get(id) !== origin) throw new NotFoundError('snapshot not found');
     return { id, sandboxId: 'sbx_x', sandbox_deleted: false };
@@ -108,21 +118,26 @@ const sdk = vi.hoisted(() => {
   });
 
   const volumes = new Map<string, { id: string; name: string }>();
+  // An SDK Volume: its client (and the key in it) must not reach callers.
+  const volumeHandle = (data: { id: string; name: string }) => ({
+    ...data, client: { token: 'pt_secret' }, toJSON: () => ({ ...data, kind: 'volume' }),
+  });
   const volumeCreate = vi.fn(async (name: string) => {
-    const volume = { id: `vol_${volumes.size + 1}`, name };
+    const volume = { id: `vol_${volumes.size + 1}_${name}`, name };
     volumes.set(volume.id, volume);
-    return volume;
+    return volumeHandle(volume);
   });
   const volumeGet = vi.fn(async (idOrName: string) => {
+    if (idOrName === 'vol_us') throw new PlatinumError('409 [volume_in_other_region]', 409, {}, 'volume_in_other_region');
     const volume = [...volumes.values()].find((v) => v.id === idOrName || v.name === idOrName);
     if (!volume) throw new NotFoundError('volume not found');
-    return volume;
+    return volumeHandle(volume);
   });
   const volumeDelete = vi.fn(async (idOrName: string, _opts?: { missingOk?: boolean }) => {
     for (const v of volumes.values()) if (v.id === idOrName || v.name === idOrName) volumes.delete(v.id);
   });
   const volumeList = vi.fn((_opts?: unknown) => ({
-    async *[Symbol.asyncIterator]() { yield* volumes.values(); },
+    async *[Symbol.asyncIterator]() { for (const v of volumes.values()) yield volumeHandle(v); },
   }));
 
   class VolumeMountSpec {
@@ -133,20 +148,28 @@ const sdk = vi.hoisted(() => {
   class Platinum {
     readonly apiUrl: string;
     private readonly origins = new Map<string, Platinum>();
-    constructor(opts: { token: string; apiUrl?: string }, pinned = false) {
+    constructor(opts: { token: string; apiUrl?: string; regionalRouting?: boolean }, pinned = false) {
       this.apiUrl = opts.apiUrl ?? HOME;
       if (!pinned) clients.push(opts);
     }
+    // Like the SDK: any *.platinum.dev origin is pinnable, whatever deployment this client is for.
     forOrigin(origin?: string | null): Platinum {
       if (!origin || origin === this.apiUrl) return this;
       let pinned = this.origins.get(origin);
       if (!pinned) this.origins.set(origin, pinned = new Platinum({ token: 'pinned', apiUrl: origin }, true));
       return pinned;
     }
+    async request(method: string, path: string, _body?: unknown, opts?: { query?: Record<string, unknown>; timeoutMs?: number }) {
+      if (method === 'POST' && path === '/v1/sandboxes/from-snapshot') return fromSnapshotPost(this.apiUrl, (_body as { snapshot_id: string }).snapshot_id, opts);
+      const snap = /^\/v1\/sandboxes\/([^/]+)\/snapshot$/.exec(path);
+      if (method === 'POST' && snap) return snapshotPost(this.apiUrl, decodeURIComponent(snap[1]), opts);
+      throw new Error(`unexpected ${method} ${path}`);
+    }
     sandboxes = {
-      create: create.bind(this), get, update,
+      create: create.bind(this),
+      get: (id: string) => get(id, this.apiUrl),
       delete: (id: string) => del(id, this.apiUrl),
-      fromSnapshot: (id: string, opts?: unknown) => fromSnapshot(this.apiUrl, this, id, opts),
+      update: (id: string, patch: Record<string, unknown>) => update(id, patch, this.apiUrl),
       iterate: async function* () { yield row('sbx_a'); yield row('sbx_b', 'deleted'); yield row('sbx_c', 'stopped'); },
     };
     snapshots = {
@@ -157,18 +180,21 @@ const sdk = vi.hoisted(() => {
   }
 
   return {
-    HOME, US_EAST, NotFoundError, Platinum, Sandbox, VolumeMountSpec, clients, create, get, del, update, exec, expose, pause, resume,
-    disk, files, held, takeSnapshot, fromSnapshot, snapshotGet, snapshotDelete, volumes, volumeCreate, volumeDelete,
+    HOME, US_EAST, PlatinumError, NotFoundError, VolumeBusyError, Platinum, Sandbox, VolumeMountSpec, clients, rows, row,
+    create, get, del, update, exec, expose, stop, resume, waitState, disk, files, readRangeImpl, place, held, snapshotPost, fromSnapshotPost,
+    snapshotGet, snapshotDelete, volumes, volumeCreate, volumeDelete,
   };
 });
 
 vi.mock('@platinum-dev/sdk', () => ({
+  DEFAULT_API_URL: sdk.HOME,
+  KNOWN_REGIONAL_HOSTS: { 'us-east': sdk.US_EAST, 'eu-west': sdk.HOME },
+  PlatinumError: sdk.PlatinumError,
   NotFoundError: sdk.NotFoundError,
+  VolumeBusyError: sdk.VolumeBusyError,
   Platinum: sdk.Platinum,
   Sandbox: sdk.Sandbox,
   VolumeMountSpec: sdk.VolumeMountSpec,
-  KNOWN_REGIONAL_HOSTS: { 'us-east': sdk.US_EAST, 'eu-west': sdk.HOME },
-  MAX_EXEC_TIMEOUT_MS: 85_000,
 }));
 
 import { platinum } from '../index';
@@ -180,8 +206,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   sdk.clients.length = 0;
   sdk.disk.clear();
+  sdk.rows.clear();
+  sdk.files.readRange.mockImplementation(sdk.readRangeImpl);
   vi.stubEnv('PLATINUM_API_KEY', '');
   vi.stubEnv('PT_TOKEN', '');
+  vi.stubEnv('PLATINUM_API_URL', '');
+  vi.stubEnv('PT_API_URL', '');
 });
 
 describe('Platinum provider (mock-only)', () => {
@@ -216,32 +246,45 @@ describe('Platinum provider (mock-only)', () => {
     expect(sdk.create.mock.calls[2][0]).toEqual({ image: { base_image: 'node:22-slim' }, template: 'other' });
   });
 
-  it('maps timeout to a hard lifetime with slack, and sets none past 24 h', async () => {
+  it('maps timeout to the exact lifetime, at least 60 s, and refuses one past 24 h', async () => {
     const ttlFor = async (timeout: number) => {
       sdk.create.mockClear();
       await provider().instances.create({ timeout });
       return sdk.create.mock.calls[0][0].ttl_seconds;
     };
-    expect(await ttlFor(240_000)).toBe(300); // 240 s + a quarter
+    expect(await ttlFor(240_000)).toBe(240);
+    expect(await ttlFor(240_001)).toBe(241); // rounded up: never sooner than asked
     expect(await ttlFor(10_000)).toBe(60); // the API's minimum
-    expect(await ttlFor(1_500)).toBe(60);
-    expect(await ttlFor(20 * 3600_000)).toBe(20 * 3600 + 7200); // slack capped at 2 h
-    expect(await ttlFor(22 * 3600_000)).toBe(86_400);
-    expect(await ttlFor(22 * 3600_000 + 1000)).toBeUndefined(); // would pass 24 h: no lifetime, not a cut
+    expect(await ttlFor(24 * 3600_000)).toBe(86_400);
     expect(await ttlFor(0)).toBeUndefined();
+    sdk.create.mockClear();
+    await expect(provider().instances.create({ timeout: 24 * 3600_000 + 1000 })).rejects.toThrow(/at most 24 h/);
+    expect(sdk.create).not.toHaveBeenCalled();
+  });
+
+  it('declares a lifetime of at most 24 h that can be extended', () => {
+    expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
+  });
+
+  it('extends a lifetime from now, and never shortens or adds one', async () => {
+    const p = provider();
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    sdk.rows.set('sbx_soon', sdk.row('sbx_soon', 'running', { expires_at: soon }));
+    await (await p.instances.getById('sbx_soon'))!.extendLifetime!(600_000);
+    expect(sdk.update).toHaveBeenCalledWith('sbx_soon', { ttl_seconds: 600 }, sdk.HOME);
+
+    sdk.update.mockClear();
+    const later = new Date(Date.now() + 3600_000).toISOString();
+    sdk.rows.set('sbx_later', sdk.row('sbx_later', 'running', { expires_at: later }));
+    await (await p.instances.getById('sbx_later'))!.extendLifetime!(600_000);
+    await (await p.instances.getById('sbx_forever'))!.extendLifetime!(600_000); // no lifetime at all
+    expect(sdk.update).not.toHaveBeenCalled();
   });
 
   it('reports a hard lifetime in getInfo', async () => {
+    sdk.rows.set('sbx_ttl', sdk.row('sbx_ttl', 'running', { expires_at: '2026-11-18T00:05:00.000Z' }));
     const withTtl = await provider().instances.getById('sbx_ttl');
     expect(await withTtl!.getInfo()).toMatchObject({ timeout: 300_000, metadata: { expiresAt: '2026-11-18T00:05:00.000Z' } });
-  });
-
-  it('lets no environment variable steer placement or size', async () => {
-    for (const [key, value] of Object.entries({
-      CSDK_PT_POOL: 'fast', CSDK_PT_POOL_FALLBACK: 'any', CSDK_PT_CPU: '4', CSDK_PT_RAM_MB: '8192', CSDK_PT_REGION: 'us-east',
-    })) vi.stubEnv(key, value);
-    await platinum({ apiKey: 'pt_test', template: 'csdk-node22' }).instances.create();
-    expect(sdk.create.mock.calls[0][0]).toEqual({ template: 'csdk-node22' });
   });
 
   it('maps sm-xl to per-create cpu/ram_mb and leaves xs/2xl unknown', async () => {
@@ -294,30 +337,13 @@ describe('Platinum provider (mock-only)', () => {
     expect(listed.map(s => s.sandboxId)).toEqual(['sbx_a', 'sbx_c']);
   });
 
-  it('destroys by id, ignoring an already deleted sandbox but not other errors', async () => {
+  it('destroys by id with one DELETE, ignoring an already deleted sandbox but not other errors', async () => {
     await provider().instances.destroy('sbx_1');
     await provider().instances.destroy('sbx_missing');
     expect(sdk.del).toHaveBeenCalledWith('sbx_1', sdk.HOME);
+    expect(sdk.del).toHaveBeenCalledTimes(2);
+    expect(sdk.get).not.toHaveBeenCalled();
     await expect(provider().instances.destroy('sbx_error')).rejects.toThrow(/server error/);
-  });
-
-  it("sends a regional sandbox's calls straight to its own control plane", async () => {
-    const p = provider();
-    const sandbox = await p.instances.getById('sbx_us_destroy'); // its row says api_url = us-east
-    expect((sandbox!.getInstance() as unknown as { client: { apiUrl: string } }).client.apiUrl).toBe(sdk.US_EAST);
-    await sandbox!.pause!();
-    await sandbox!.resume!();
-    expect(sdk.pause).toHaveBeenCalledWith('sbx_us_destroy', sdk.US_EAST, { waitTimeoutMs: 120_000 });
-    expect(sdk.resume).toHaveBeenCalledWith('sbx_us_destroy', sdk.US_EAST, { waitTimeoutMs: 120_000 });
-    await p.instances.destroy('sbx_us_destroy');
-    expect(sdk.del).toHaveBeenCalledWith('sbx_us_destroy', sdk.US_EAST);
-    // Once destroyed, the id is forgotten: a later destroy goes to the default host.
-    await p.instances.destroy('sbx_us_destroy');
-    expect(sdk.del).toHaveBeenLastCalledWith('sbx_us_destroy', sdk.HOME);
-  });
-
-  it('pauses and resumes with memory kept', () => {
-    expect(provider().sandbox.pause).toEqual({ memory: true });
   });
 
   it('reports info and preview URLs', async () => {
@@ -330,49 +356,110 @@ describe('Platinum provider (mock-only)', () => {
   });
 });
 
+describe('Platinum regional routing (mock-only)', () => {
+  it("sends a regional sandbox's calls straight to its own control plane", async () => {
+    const p = provider();
+    expect(sdk.clients).toHaveLength(0);
+    const sandbox = await p.instances.getById('sbx_us_1'); // its row says api_url = us-east
+    expect(sdk.clients[0]).toMatchObject({ apiUrl: sdk.HOME, regionalRouting: true });
+    expect((sandbox!.getInstance() as unknown as { client: { apiUrl: string } }).client.apiUrl).toBe(sdk.US_EAST);
+    await sandbox!.pause!();
+    await sandbox!.resume!();
+    expect(sdk.stop).toHaveBeenCalledWith('sbx_us_1', sdk.US_EAST, { waitTimeoutMs: 120_000 });
+    expect(sdk.resume).toHaveBeenCalledWith('sbx_us_1', sdk.US_EAST, { waitTimeoutMs: 120_000 });
+    await p.instances.destroy('sbx_us_1');
+    expect(sdk.del).toHaveBeenCalledWith('sbx_us_1', sdk.US_EAST);
+  });
+
+  it('keeps every call of another deployment on its own apiUrl', async () => {
+    const DEV = 'https://api-dev.platinum.dev';
+    const p = platinum({ apiKey: 'pt_dev', apiUrl: `${DEV}/` });
+    // A row or a create naming a production host must not take the key there.
+    const sandbox = await p.instances.getById('sbx_us_dev');
+    expect(sdk.clients[0]).toMatchObject({ apiUrl: DEV, regionalRouting: false });
+    expect((sandbox!.getInstance() as unknown as { client: { apiUrl: string } }).client.apiUrl).toBe(DEV);
+    sdk.place.createdIn = sdk.US_EAST;
+    try {
+      const created = await p.instances.create();
+      expect((created.getInstance() as unknown as { client: { apiUrl: string } }).client.apiUrl).toBe(DEV);
+    } finally {
+      sdk.place.createdIn = undefined;
+    }
+    await p.snapshot!.create('sbx_us_dev');
+    await p.snapshot!.delete('snap_never_seen');
+    await p.instances.destroy('sbx_us_dev');
+    expect(sdk.snapshotPost.mock.calls.map(([origin]) => origin)).toEqual([DEV]);
+    expect(sdk.snapshotGet.mock.calls.map(([origin]) => origin)).toEqual([]);
+    expect(sdk.snapshotDelete.mock.calls.map(([origin]) => origin)).toEqual([DEV]);
+    expect(sdk.del.mock.calls.map(([, origin]) => origin)).toEqual([DEV]);
+    sdk.held.delete('snap_sbx_us_dev');
+  });
+});
+
+describe('Platinum pause and resume (mock-only)', () => {
+  it('declares that a pause keeps memory', () => {
+    expect(provider().sandbox.pause).toEqual({ memory: true });
+  });
+
+  it('fails a pause whose host kept only the disk, and says why a pause was refused', async () => {
+    const sandbox = await provider().instances.getById('sbx_42');
+    sdk.stop.mockResolvedValueOnce({ id: 'sbx_42', state: 'stopped', memory_saved: false });
+    await expect(sandbox!.pause!()).rejects.toThrow(/saved only the disk/);
+    sdk.stop.mockRejectedValueOnce(new sdk.PlatinumError('409', 409, { state: 'stopped' }, 'sandbox_not_running'));
+    await expect(sandbox!.pause!()).rejects.toThrow('Platinum sandbox sbx_42 is stopped; only a running sandbox can be paused.');
+  });
+});
+
 describe('Platinum filesystem (mock-only)', () => {
-  it('round-trips a small file in one request each way', async () => {
+  it('round-trips a file through the files API, byte for byte', async () => {
     const sandbox = await provider().instances.create();
     await sandbox.filesystem.mkdir('/work');
-    await sandbox.filesystem.writeFile('/work/hello.txt', 'héllo');
+    await sandbox.filesystem.writeFile('/work/hello.txt', '﻿héllo');
     expect(sdk.files.write).toHaveBeenCalledTimes(1);
     expect(sdk.exec).not.toHaveBeenCalled();
-    expect(await sandbox.filesystem.readFile('/work/hello.txt')).toBe('héllo');
+    expect(await sandbox.filesystem.readFile('/work/hello.txt')).toBe('﻿héllo'); // the BOM is content
     expect(sdk.files.readRange).toHaveBeenCalledTimes(1);
     expect(sdk.files.mkdir).toHaveBeenCalledWith('/work');
   });
 
-  it('writes a big file in parts joined in the guest, and reads it back in parallel windows', async () => {
+  it("hands a big file to the SDK's write in one call", async () => {
     const sandbox = await provider().instances.create();
-    // 40 MiB, different in every KiB, so a part or window out of place shows.
+    await sandbox.filesystem.writeFile('/data/big.txt', 'x'.repeat(40 * MiB));
+    expect(sdk.files.write).toHaveBeenCalledTimes(1);
+    expect((sdk.files.write.mock.calls[0][1] as Uint8Array).byteLength).toBe(40 * MiB);
+  });
+
+  it('reads a big file in parallel windows', async () => {
+    const sandbox = await provider().instances.create();
+    // 40 MiB, different in every KiB, so a window out of place shows.
     const content = Array.from({ length: 40 * 1024 }, (_, i) => String(i % 7).repeat(1024)).join('');
-    await sandbox.filesystem.writeFile('/data/big.txt', content);
-
-    const parts = sdk.files.write.mock.calls.map(([path]) => path as string);
-    expect(parts).toHaveLength(3); // 16 + 16 + 8 MiB
-    for (const part of parts) expect(part).toMatch(/^\/data\/\.ptpart-[a-z0-9]+-[0-2]$/);
-    expect(sdk.files.write.mock.calls.map(([, body]) => (body as Uint8Array).byteLength)).toEqual([16 * MiB, 16 * MiB, 8 * MiB]);
-    const join = sdk.exec.mock.calls.at(-1)!;
-    expect(join[0]).toEqual(['sh', '-c', expect.stringContaining('cat --'), 'sh', '/data/big.txt', ...parts]);
-    expect(join[1]).toEqual({ timeoutMs: 85_000 });
-    expect([...sdk.disk.keys()]).toEqual(['/data/big.txt']); // parts removed
-
+    sdk.disk.set('/data/big.txt', new TextEncoder().encode(content));
     expect(await sandbox.filesystem.readFile('/data/big.txt')).toBe(content);
     expect(sdk.files.readRange.mock.calls.map(([, opts]) => opts)).toEqual([
       { offset: 0, length: 16 * MiB }, { offset: 16 * MiB, length: 16 * MiB }, { offset: 32 * MiB, length: 8 * MiB },
     ]);
   });
 
-  it('removes uploaded parts when a part fails, and reports a failed join', async () => {
+  it('reads again when the file changes during a read, and gives up when it keeps changing', async () => {
     const sandbox = await provider().instances.create();
-    const content = 'x'.repeat(40 * MiB);
-    sdk.files.write.mockImplementationOnce(async () => { throw new Error('edge 502'); });
-    await expect(sandbox.filesystem.writeFile('/data/big.txt', content)).rejects.toThrow(/edge 502/);
-    expect(sdk.exec.mock.calls.at(-1)![0]).toEqual(expect.arrayContaining(['rm', '-f', '--']));
-    expect([...sdk.disk.keys()]).toEqual([]);
+    const path = '/data/log.txt';
+    sdk.disk.set(path, new Uint8Array(20 * MiB).fill(65));
+    // The file grows once between the first window and the second.
+    sdk.files.readRange.mockImplementationOnce(async (p: string, opts: { offset: number; length: number }) => {
+      const all = sdk.disk.get(p)!;
+      sdk.disk.set(p, new Uint8Array(21 * MiB).fill(65));
+      return { data: all.slice(opts.offset, opts.offset + opts.length), totalBytes: all.byteLength, eof: false };
+    });
+    expect((await sandbox.filesystem.readFile(path)).length).toBe(21 * MiB);
+    expect(sdk.files.readRange).toHaveBeenCalledTimes(4); // 2 windows, then 2 again
 
-    sdk.exec.mockResolvedValueOnce({ stdout: '', stderr: 'No space left on device', exit_code: 1 });
-    await expect(sandbox.filesystem.writeFile('/data/big.txt', content)).rejects.toThrow(/Joining 3 parts of \/data\/big.txt failed \(exit 1\): No space left/);
+    sdk.files.readRange.mockClear();
+    let size = 20 * MiB;
+    sdk.files.readRange.mockImplementation(async (_p: string, opts: { offset: number; length: number }) => {
+      size += 1; // grows under every window
+      return { data: new Uint8Array(Math.min(opts.length, size - opts.offset)), totalBytes: size, eof: false };
+    });
+    await expect(sandbox.filesystem.readFile(path)).rejects.toThrow(/changed while it was read, 3 times in a row/);
   });
 
   it('lists, checks and removes files, treating a missing path as removed', async () => {
@@ -388,7 +475,7 @@ describe('Platinum filesystem (mock-only)', () => {
 });
 
 describe('Platinum snapshots (mock-only)', () => {
-  it('declares disk snapshots that keep the source and fork', () => {
+  it('declares disk snapshots that keep the source, fork and are ready on return', () => {
     expect(provider().snapshot!.capabilities).toEqual({
       scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', excludes: ['/tmp'], fork: true, readiness: 'immediate',
     });
@@ -399,20 +486,26 @@ describe('Platinum snapshots (mock-only)', () => {
     const source = await p.instances.getById('sbx_snapsrc');
     const snapshot = await p.snapshot!.create(source!.sandboxId, { name: 'before', metadata: { step: '1' } });
     expect(snapshot).toMatchObject({
-      id: 'snp_sbx_snapsrc', provider: 'platinum', metadata: { name: 'before', step: '1', sandboxId: 'sbx_snapsrc', sizeBytes: 1024, tookMs: 7 },
+      id: 'snap_sbx_snapsrc', provider: 'platinum', metadata: { name: 'before', step: '1', sandboxId: 'sbx_snapsrc', sizeBytes: 1024, tookMs: 7 },
     });
-    expect(sdk.get).toHaveBeenCalledTimes(1); // getById; the snapshot reused the sandbox's known origin
+    // One POST, given time to outlast the API's 180 s hold; the sandbox's origin was known from getById.
+    expect(sdk.snapshotPost).toHaveBeenCalledWith(sdk.HOME, 'sbx_snapsrc', { timeoutMs: 210_000 });
+    expect(sdk.get).toHaveBeenCalledTimes(1);
 
+    // Only user snapshots: a fork's row is not one from-snapshot takes.
     expect(await p.snapshot!.list({ instanceId: 'sbx_snapsrc' })).toEqual([{
-      id: 'snp_sbx_snapsrc', provider: 'platinum', createdAt: new Date('2026-12-01T00:00:00.000Z'),
+      id: 'snap_sbx_snapsrc', provider: 'platinum', createdAt: new Date('2026-12-01T00:00:00.000Z'),
       metadata: { sandboxId: 'sbx_snapsrc', sizeBytes: 1024, durable: false },
     }]);
 
-    const restored = await p.instances.create({ snapshotId: snapshot.id, name: 'restored', timeout: 240_000 });
-    expect(restored.sandboxId).toBe('sbx_from_snp_sbx_snapsrc');
-    expect(sdk.fromSnapshot).toHaveBeenCalledWith(sdk.HOME, expect.anything(), 'snp_sbx_snapsrc', { waitForRunning: true, waitTimeoutMs: undefined, signal: undefined });
-    // from-snapshot takes only the id; the name and lifetime follow in one update.
-    expect(sdk.update).toHaveBeenCalledWith('sbx_from_snp_sbx_snapsrc', { name: 'restored', ttl_seconds: 300 });
+    // Nothing to set first: one POST that the API holds until the sandbox runs.
+    const restored = await p.instances.create({ snapshotId: snapshot.id });
+    expect(restored.sandboxId).toBe('sbx_from_snap_sbx_snapsrc');
+    expect(sdk.fromSnapshotPost).toHaveBeenCalledWith(sdk.HOME, 'snap_sbx_snapsrc', {
+      query: { wait_for_state: 'running', wait_timeout_ms: 60_000 }, timeoutMs: 90_000, signal: undefined,
+    });
+    expect(sdk.update).not.toHaveBeenCalled();
+    expect(sdk.waitState).not.toHaveBeenCalled();
     expect(sdk.create).not.toHaveBeenCalled();
 
     await p.snapshot!.delete(snapshot.id);
@@ -420,96 +513,154 @@ describe('Platinum snapshots (mock-only)', () => {
     await p.snapshot!.delete(snapshot.id); // already gone
   });
 
+  it('sets the lifetime and name of a sandbox from a snapshot before it boots', async () => {
+    sdk.held.set('snap_ttl', sdk.HOME);
+    sdk.fromSnapshotPost.mockResolvedValueOnce({ id: 'sbx_from_snap_ttl', state: 'resuming' });
+    const restored = await provider().instances.create({ snapshotId: 'snap_ttl', name: 'restored', timeout: 240_000 });
+    expect(restored.sandboxId).toBe('sbx_from_snap_ttl');
+    expect(sdk.fromSnapshotPost).toHaveBeenCalledWith(sdk.HOME, 'snap_ttl', { signal: undefined });
+    expect(sdk.update).toHaveBeenCalledWith('sbx_from_snap_ttl', { name: 'restored', ttl_seconds: 240 }, sdk.HOME);
+    expect(sdk.update.mock.invocationCallOrder[0]).toBeLessThan(sdk.waitState.mock.invocationCallOrder[0]);
+    expect(sdk.waitState).toHaveBeenCalledWith('sbx_from_snap_ttl', sdk.HOME, 'running', expect.objectContaining({ timeoutMs: expect.any(Number) }));
+    const { timeoutMs } = sdk.waitState.mock.calls[0][3] as { timeoutMs: number };
+    expect(timeoutMs).toBeGreaterThan(110_000); // the restore's own 120 s budget, less the time already spent
+    expect(timeoutMs).toBeLessThanOrEqual(120_000);
+    sdk.held.delete('snap_ttl');
+  });
+
+  it('deletes a sandbox from a snapshot that does not come up, or whose name cannot be set', async () => {
+    sdk.held.set('snap_bad', sdk.HOME);
+    sdk.fromSnapshotPost.mockResolvedValueOnce({ id: 'sbx_from_snap_bad', state: 'resuming' });
+    sdk.waitState.mockRejectedValueOnce(new Error('timed out waiting for running'));
+    await expect(provider().instances.create({ snapshotId: 'snap_bad', timeout: 600_000 })).rejects.toThrow(/timed out/);
+    expect(sdk.del).toHaveBeenCalledWith('sbx_from_snap_bad', sdk.HOME);
+
+    sdk.del.mockClear();
+    sdk.update.mockRejectedValueOnce(new Error('name taken'));
+    await expect(provider().instances.create({ snapshotId: 'snap_bad', name: 'taken' })).rejects.toThrow(/name taken/);
+    expect(sdk.del).toHaveBeenCalledWith('sbx_from_snap_bad', sdk.HOME);
+    sdk.held.delete('snap_bad');
+  });
+
   it("lists the organization's snapshots by walking its live sandboxes", async () => {
     const p = provider();
     await p.snapshot!.create('sbx_a');
     await p.snapshot!.create('sbx_c');
     const listed = await p.snapshot!.list();
-    expect(listed.map((s) => s.id).sort()).toEqual(['snp_sbx_a', 'snp_sbx_c']);
+    expect(listed.map((s) => s.id).sort()).toEqual(['snap_sbx_a', 'snap_sbx_c']);
     expect(await p.snapshot!.list({ limit: 1 })).toHaveLength(1);
-    await p.snapshot!.delete('snp_sbx_a');
-    await p.snapshot!.delete('snp_sbx_c');
+    await p.snapshot!.delete('snap_sbx_a');
+    await p.snapshot!.delete('snap_sbx_c');
   });
 
   it("addresses a regional sandbox's snapshot at its own control plane", async () => {
     const p = provider();
-    await p.snapshot!.create('sbx_us_1'); // its row says api_url = us-east
-    expect(sdk.held.get('snp_sbx_us_1')).toBe(sdk.US_EAST);
+    await p.snapshot!.create('sbx_us_snap'); // its row says api_url = us-east
+    expect(sdk.held.get('snap_sbx_us_snap')).toBe(sdk.US_EAST);
 
-    await p.instances.create({ snapshotId: 'snp_sbx_us_1' });
-    expect(sdk.fromSnapshot.mock.calls[0][0]).toBe(sdk.US_EAST);
-    await p.snapshot!.delete('snp_sbx_us_1');
-    expect(sdk.snapshotDelete).toHaveBeenCalledWith(sdk.US_EAST, 'snp_sbx_us_1');
-    expect(sdk.held.has('snp_sbx_us_1')).toBe(false);
+    await p.instances.create({ snapshotId: 'snap_sbx_us_snap' });
+    expect(sdk.fromSnapshotPost.mock.calls[0][0]).toBe(sdk.US_EAST);
+    await p.snapshot!.delete('snap_sbx_us_snap');
+    expect(sdk.snapshotDelete).toHaveBeenCalledWith(sdk.US_EAST, 'snap_sbx_us_snap');
+    expect(sdk.held.has('snap_sbx_us_snap')).toBe(false);
   });
 
   it('finds a snapshot this process never saw on the region that holds it', async () => {
-    sdk.held.set('snp_elsewhere', sdk.US_EAST);
-    await provider().instances.create({ snapshotId: 'snp_elsewhere' });
+    sdk.held.set('snap_elsewhere', sdk.US_EAST);
+    await provider().instances.create({ snapshotId: 'snap_elsewhere' });
     expect(sdk.snapshotGet.mock.calls.map(([origin]) => origin)).toEqual([sdk.HOME, sdk.US_EAST]);
-    expect(sdk.fromSnapshot.mock.calls[0][0]).toBe(sdk.US_EAST);
-    sdk.held.delete('snp_elsewhere');
+    expect(sdk.fromSnapshotPost.mock.calls[0][0]).toBe(sdk.US_EAST);
+    sdk.held.delete('snap_elsewhere');
   });
 
-  it('waits for a snapshot the API answered still in progress', async () => {
+  it("adds the host's reason to a failed snapshot", async () => {
+    sdk.snapshotPost.mockRejectedValueOnce(
+      new sdk.PlatinumError('POST /v1/sandboxes/sbx_42/snapshot → 500: snapshot failed', 500, { error: 'snapshot failed', detail: 'disk full' }),
+    );
+    await expect(provider().snapshot!.create('sbx_42')).rejects.toThrow('POST /v1/sandboxes/sbx_42/snapshot → 500: snapshot failed (disk full)');
+  });
+
+  it('waits for a snapshot that outlasts the hold, and stops at once when its sandbox is gone', async () => {
     vi.useFakeTimers();
     try {
-      sdk.takeSnapshot.mockImplementationOnce(async () => ({ id: 'snp_slow', state: 'in_progress' }));
+      sdk.snapshotPost.mockResolvedValueOnce({ id: 'snap_slow', state: 'in_progress' });
       const created = provider().snapshot!.create('sbx_slow');
-      await vi.advanceTimersByTimeAsync(2_000);
-      sdk.held.set('snp_slow', sdk.HOME); // the host finished; its row exists now
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect((await created).id).toBe('snp_slow');
-      expect(sdk.snapshotGet.mock.calls.length).toBeGreaterThanOrEqual(2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      sdk.held.set('snap_slow', sdk.HOME); // the host finished; its row exists now
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await created).id).toBe('snap_slow');
+
+      sdk.snapshotPost.mockResolvedValueOnce({ id: 'snap_lost', state: 'in_progress' });
+      const lost = provider().snapshot!.create('sbx_lost');
+      const failed = expect(lost).rejects.toThrow('Platinum snapshot snap_lost of sbx_lost cannot complete: the sandbox is deleted.');
+      sdk.rows.set('sbx_lost', sdk.row('sbx_lost', 'deleted'));
+      await vi.advanceTimersByTimeAsync(3_000);
+      await failed;
     } finally {
       vi.useRealTimers();
-      sdk.held.delete('snp_slow');
+      sdk.held.delete('snap_slow');
     }
   });
 
   it('refuses create options a sandbox from a snapshot cannot take, without creating', async () => {
-    await expect(provider().instances.create({ snapshotId: 'snp_x', templateId: 'csdk-node22', cpu: 4 }))
+    await expect(provider().instances.create({ snapshotId: 'snap_x', templateId: 'csdk-node22', cpu: 4 }))
       .rejects.toThrow(/templateId, cpu cannot be combined with snapshotId/);
-    await expect(provider().instances.create({ snapshotId: 'snp_x', volumes: [{ volume: 'v', mountPath: '/v' }] }))
+    await expect(provider().instances.create({ snapshotId: 'snap_x', volumes: [{ volume: 'v', mountPath: '/v' }] }))
       .rejects.toThrow(/volumes cannot be combined with snapshotId/);
-    expect(sdk.fromSnapshot).not.toHaveBeenCalled();
+    expect(sdk.fromSnapshotPost).not.toHaveBeenCalled();
     expect(sdk.create).not.toHaveBeenCalled();
-  });
-
-  it('deletes a restored sandbox whose name could not be set', async () => {
-    sdk.held.set('snp_named', sdk.HOME);
-    sdk.update.mockRejectedValueOnce(new Error('name taken'));
-    await expect(provider().instances.create({ snapshotId: 'snp_named', name: 'taken' })).rejects.toThrow(/name taken/);
-    expect(sdk.del).toHaveBeenCalledWith('sbx_from_snp_named', sdk.HOME);
-    sdk.held.delete('snp_named');
   });
 });
 
 describe('Platinum volumes (mock-only)', () => {
-  it('creates, gets, lists and deletes volumes', async () => {
+  it('creates, gets, lists and deletes volumes, returning plain data', async () => {
     const p = provider();
-    const volume = await p.volume!.create({ name: 'bench-vol' });
-    expect(volume).toMatchObject({ id: expect.stringMatching(/^vol_/), name: 'bench-vol', native: { name: 'bench-vol' } });
-    expect(sdk.volumeCreate).toHaveBeenCalledWith('bench-vol');
-    expect((await p.volume!.get('bench-vol'))?.id).toBe(volume.id);
-    expect((await p.volume!.list()).map((v) => v.name)).toContain('bench-vol');
+    const volume = await p.volume!.create({ name: 'data-vol' });
+    expect(volume).toEqual({ id: expect.stringMatching(/^vol_/), name: 'data-vol', native: { id: volume.id, name: 'data-vol', kind: 'volume' } });
+    expect(JSON.stringify(volume)).not.toContain('pt_secret');
+    expect(sdk.volumeCreate).toHaveBeenCalledWith('data-vol');
+    expect((await p.volume!.get('data-vol'))?.id).toBe(volume.id);
+    expect(await p.volume!.get('vol_us')).toBeNull(); // in another region
+    expect((await p.volume!.list()).map((v) => v.name)).toContain('data-vol');
     await p.volume!.delete(volume.id);
     expect(sdk.volumeDelete).toHaveBeenCalledWith(volume.id, { missingOk: true });
-    expect(await p.volume!.get('bench-vol')).toBeNull();
+    expect(await p.volume!.get('data-vol')).toBeNull();
+  });
+
+  it('fails a delete at once while a live sandbox holds the volume, and waits out a destroyed one', async () => {
+    const p = provider();
+    sdk.volumeDelete.mockRejectedValueOnce(new sdk.VolumeBusyError([{ sandbox_id: 'sbx_live', state: 'mounted' }]));
+    await expect(p.volume!.delete('held')).rejects.toThrow(/volume_busy/);
+    expect(sdk.volumeDelete).toHaveBeenCalledTimes(1);
+    sdk.volumeDelete.mockRejectedValueOnce(new sdk.PlatinumError('409 [volume_in_use]', 409, {}, 'volume_in_use'));
+    await expect(p.volume!.delete('exclusive')).rejects.toThrow(/volume_in_use/);
+    expect(sdk.volumeDelete).toHaveBeenCalledTimes(2);
+
+    vi.useFakeTimers();
+    try {
+      sdk.volumeDelete.mockClear();
+      sdk.volumeDelete.mockRejectedValueOnce(new sdk.VolumeBusyError([{ sandbox_id: 'sbx_gone', state: 'unmounting' }]));
+      const deleted = p.volume!.delete('released');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await deleted;
+      expect(sdk.volumeDelete).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('mounts what volume.create returned, or a name, at create', async () => {
     const p = provider();
-    const volume = await p.volume!.create({ name: 'bench-mount' });
+    const volume = await p.volume!.create({ name: 'data-mount' });
     await p.instances.create({
       volumes: [
-        { volume, mountPath: '/mnt/bench-volume' },
+        { volume, mountPath: '/mnt/data' },
         { volume: 'shared-ref', mountPath: '/ref', readOnly: true },
       ],
     });
     const spec = sdk.create.mock.calls[0][0];
     expect(spec.volumes).toEqual({
-      '/mnt/bench-volume': volume.id,
+      '/mnt/data': volume.id,
       '/ref': expect.objectContaining({ volume: 'shared-ref', isReadOnly: true }),
     });
     await p.volume!.delete(volume.id);

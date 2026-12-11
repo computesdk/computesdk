@@ -70,10 +70,12 @@ interface PlatinumConfig {
   apiUrl?: string;
   /** Template to boot when a create names neither `templateId` nor `image` */
   template?: string;
-  /** How long create waits for the sandbox to reach `running`, in ms (default 60000) */
+  /** How long create waits for the sandbox to reach `running`, in ms (default 60000; 120000 from a snapshot) */
   timeout?: number;
 }
 ```
+
+With the hosted API (`https://api.platinum.dev`), calls about a sandbox go straight to its own region's API host. With any other `apiUrl`, every call goes to that `apiUrl`, so its key is never sent anywhere else. The SDK's `PLATINUM_REGIONAL_ROUTING=0` and `PLATINUM_REGIONAL_CREATES=0` can still turn its regional routing, or its routing of creates, off for the hosted API: calls then go through the default host, which forwards them.
 
 ## Templates and sizes
 
@@ -87,13 +89,17 @@ pt template build csdk-node22 --image node:22-slim --entrypoint none --cpu 1 --r
 
 ## Lifetime
 
-The create option `timeout` (ms) becomes Platinum's hard lifetime, `ttl_seconds`: the sandbox is deleted that long after create, plus a quarter (at most 2 hours) of slack, and at least 60 seconds. A timeout whose lifetime would pass 24 hours, Platinum's longest, sets none. Without a `timeout` a sandbox has no fixed lifetime. `getInfo().timeout` reports the lifetime, or `0`.
+The create option `timeout` (ms) becomes Platinum's hard lifetime, `ttl_seconds`: the sandbox is **deleted** that long after create, in whole seconds rounded up, and at least 60 seconds, so never sooner than asked. Platinum's longest lifetime is 24 hours (`compute.sandbox.lifetime.maxMs`); a longer `timeout` is refused. Without a `timeout` a sandbox has no fixed lifetime. `getInfo().timeout` reports the lifetime, or `0`.
+
+`instance.extendLifetime(ms)` keeps a sandbox alive at least `ms` more from now. It never shortens a lifetime, and leaves a sandbox without one as it is.
 
 `config.timeout` is different: how long create waits for the sandbox to reach `running`.
 
 ## Filesystem
 
-`sandbox.filesystem` uses Platinum's files API. A small file is one request. A file over 32 MiB is written in 16 MiB parts, 8 at a time, joined in the sandbox by one command, and a file over 16 MiB is read in parallel 16 MiB ranges.
+`sandbox.filesystem` uses Platinum's files API. A write is one request, or for a big file the SDK's parts, joined in the sandbox. A file over 16 MiB is read in parallel 16 MiB ranges, and read again if it changes meanwhile. Content round-trips exactly, a leading byte-order mark included.
+
+`runCommand` without a `timeout` gives a command 30 seconds.
 
 ## Snapshots
 
@@ -103,7 +109,7 @@ const copy = await compute.sandbox.create({ snapshotId: snapshot.id, timeout: 60
 await compute.snapshot.delete(snapshot.id);
 ```
 
-Snapshots capture the root filesystem, not memory: a restored sandbox boots cold, and `/tmp` (tmpfs) comes back empty. The source keeps running, and one snapshot restores into any number of sandboxes. A sandbox from a snapshot keeps its source's disk and size, so `snapshotId` takes only `name` and `timeout`; template, image, envs, metadata, volumes, size and placement options are refused.
+Snapshots are disk-only: they capture the root filesystem, not memory or processes. A restored sandbox boots cold, and `/tmp`, a tmpfs, is not captured (it comes back empty). `snapshot.create` returns once the snapshot can be restored. The source keeps running, and one snapshot restores into any number of sandboxes. A sandbox from a snapshot keeps its source's disk and size, so `snapshotId` takes only `name` and `timeout`, both set before it boots; template, image, envs, metadata, volumes, size and placement options are refused. A sandbox from a snapshot that does not come up is deleted.
 
 `snapshot.list()` walks the organization's live sandboxes; `list({ instanceId })` reads one sandbox's snapshots.
 
@@ -114,15 +120,15 @@ const volume = await compute.volume.create({ name: 'data' });
 const sandbox = await compute.sandbox.create({ volumes: [{ volume, mountPath: '/mnt/data' }] });
 ```
 
-`volume` in a mount is what `volume.create()` returned, or a volume id or name; `readOnly: true` mounts it read-only. `volume.delete()` waits while a just-destroyed sandbox still holds the volume.
+`volume` in a mount is what `volume.create()` returned, or a volume id or name; `readOnly: true` mounts it read-only. `volume.delete()` waits while a just-destroyed sandbox releases the volume, and fails at once while a sandbox that still exists holds it.
 
 ## Pause and resume
 
-`sandbox.pause()` and `sandbox.resume()` are Platinum's stop and start: memory, processes and disk are kept, and resume continues them. Each returns once the sandbox is `stopped` / `running`.
+`sandbox.pause()` and `sandbox.resume()` are Platinum's stop and start: memory, processes and disk are kept, and resume continues them. Each returns once the sandbox is `stopped` / `running`. Only a running sandbox can be paused.
 
 ## Limitations
 
-- A snapshot is deleted with its sandbox unless durable snapshots are on for the organization, so restoring after the source is destroyed needs them. `snapshot.list()` cannot see durable snapshots whose sandbox is deleted; delete those by id.
+- A snapshot is deleted with its sandbox unless the account has durable snapshots enabled. Restoring after the source sandbox is deleted needs durable snapshots. `snapshot.list()` cannot see durable snapshots whose sandbox is deleted; delete those by id.
 - A sandbox from a snapshot carries none of the source's volume mounts.
-- A pause saves memory unless the host cannot; then the sandbox keeps only its disk and cold-boots on resume.
+- A pause saves memory unless the host cannot. Then the sandbox keeps only its disk, and `pause()` throws to say so: resume would cold-boot it.
 - One `runCommand` call is capped at 85 seconds by Platinum's exec API. Run longer work as a background command.
