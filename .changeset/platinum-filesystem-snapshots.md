@@ -1,5 +1,5 @@
 ---
-"@computesdk/platinum": minor
+"@computesdk/platinum": patch
 ---
 
 Add a native filesystem, snapshots, volumes, pause/resume and lifetimes to the Platinum provider, on `@platinum-dev/sdk` 0.13.2.
