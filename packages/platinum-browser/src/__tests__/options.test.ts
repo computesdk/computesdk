@@ -83,7 +83,7 @@ describe('platinum-browser create', () => {
     expect(calls[0].headers.authorization).toBe(`Bearer ${KEY}`);
     expect(calls[0].headers['user-agent']).toMatch(/^computesdk-platinum-browser\/\S+$/);
     expect(calls[0].headers['content-type']).toBe('application/json');
-    expect(calls[0].headers['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(calls[0].headers).not.toHaveProperty('idempotency-key');
     expect(session.sessionId).toBe('brw_01ABC');
     expect(session.connectUrl).toBe(CDP);
     expect(session.status).toBe('running');
@@ -244,7 +244,6 @@ describe('platinum-browser stealth', () => {
     expect((await provider.session.create({ stealth: true })).connectUrl).toBe(CDP);
     expect(calls[0].body.captcha).toEqual({ solve: 'auto' });
     expect(calls[1].body).toEqual(DEFAULT_BODY);
-    expect(calls[1].headers['idempotency-key']).not.toBe(calls[0].headers['idempotency-key']);
 
     await provider.session.create({ stealth: true });
     expect(calls[2].body).toEqual(DEFAULT_BODY);
@@ -256,15 +255,28 @@ describe('platinum-browser stealth', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('treats 503 captcha_solving_unavailable as refused before create: retried, then left out', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('leaves CAPTCHA solving out at once on 503 captcha_solving_unavailable, and asks again later', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const provider = await fresh();
-    const unavailable = () => json({ error: 'not set up', code: 'captcha_solving_unavailable' }, 503, { 'retry-after': '0' });
-    const calls = mockFetch(unavailable(), unavailable(), unavailable(), unavailable(), json(created(), 201));
+    const calls = mockFetch(
+      json({ error: 'not set up', code: 'captcha_solving_unavailable' }, 503, { 'retry-after': '0', 'should-retry': 'true' }),
+      json(created(), 201),
+      json(created('brw_02'), 201),
+      json(created('brw_03'), 201),
+    );
     await provider.session.create({ stealth: true });
-    expect(calls).toHaveLength(5);
-    expect(calls.slice(0, 4).every((c) => c.body.captcha)).toBe(true);
-    expect(calls[4].body).toEqual(DEFAULT_BODY);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body.captcha).toEqual({ solve: 'auto' });
+    expect(calls[1].body).toEqual(DEFAULT_BODY);
+
+    await provider.session.create({ stealth: true });
+    expect(calls[2].body).toEqual(DEFAULT_BODY);
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    await provider.session.create({ stealth: true });
+    expect(calls[3].body.captcha).toEqual({ solve: 'auto' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('captcha_solving_unavailable');
   });
 
   it('does not retry a refusal for a field it did not send', async () => {
@@ -282,7 +294,7 @@ describe('platinum-browser errors and retries', () => {
     expect(error.status).toBe(400);
     expect(error.code).toBe('bad_request');
     expect(error.message).toBe('Platinum POST /v1/browsers -> HTTP 400 bad_request: viewport: width must be 500 to 1920');
-    expect(error.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(error.idempotencyKey).toBeUndefined();
 
     mockFetch(json({ error: 'browser not running', code: 'browser_not_running' }, 409));
     const minted = await pt.getConnectUrl('brw_01SECRETID').catch((e) => e);
@@ -308,7 +320,7 @@ describe('platinum-browser errors and retries', () => {
     ]);
   });
 
-  it('re-sends a create under the same Idempotency-Key, which never makes a second browser', async () => {
+  it('sends a create\'s first attempt without an Idempotency-Key, and every retry with one key', async () => {
     const calls = mockFetch(
       refused(),
       json({ error: 'cdp url not issued', code: 'browser_not_ready' }, 503, { 'retry-after': '0' }),
@@ -317,7 +329,37 @@ describe('platinum-browser errors and retries', () => {
     );
     expect((await pt.session.create()).sessionId).toBe('brw_01ABC');
     expect(calls).toHaveLength(4);
-    expect(new Set(calls.map((c) => c.headers['idempotency-key'])).size).toBe(1);
+    expect(calls[0].headers).not.toHaveProperty('idempotency-key');
+    const key = calls[1].headers['idempotency-key'];
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(calls.slice(1).map((c) => c.headers['idempotency-key'])).toEqual([key, key, key]);
+  });
+
+  it('re-sends a keyed retry whose answer was lost, under the same key', async () => {
+    const lost = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+    const calls = mockFetch(
+      json({ error: 'busy', code: 'overloaded' }, 503, { 'retry-after': '0' }),
+      lost(),
+      json(created(), 200),
+    );
+    expect((await pt.session.create()).sessionId).toBe('brw_01ABC');
+    expect(calls).toHaveLength(3);
+    expect(calls[0].headers).not.toHaveProperty('idempotency-key');
+    expect(calls[2].headers['idempotency-key']).toBe(calls[1].headers['idempotency-key']);
+  });
+
+  it('never re-sends a first attempt that may have reached the API: an abandoned create is deleted on disconnect', async () => {
+    const lost = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+    let calls = mockFetch(lost());
+    const error = await pt.session.create().catch((e) => e);
+    expect(error.message).toBe('Platinum POST /v1/browsers failed: fetch failed');
+    expect(error.idempotencyKey).toBeUndefined();
+    expect(calls).toHaveLength(1);
+
+    // browser_not_ready without a key: the API deletes the browser, since nothing can come back for it.
+    calls = mockFetch(json({ error: 'cdp url not issued', code: 'browser_not_ready' }, 503, { 'retry-after': '0' }));
+    await expect(pt.session.create()).rejects.toThrow('HTTP 503 browser_not_ready');
+    expect(calls).toHaveLength(1);
   });
 
   it('re-sends another create only when the API made nothing', async () => {

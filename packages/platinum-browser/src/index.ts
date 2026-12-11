@@ -114,7 +114,7 @@ export interface PlatinumBrowserConfig {
 
 /** Non-2xx answer from the Platinum API. `code` is the API's error code, such as `not_found`. */
 export class PlatinumApiError extends Error {
-  /** On a failed create: the Idempotency-Key it was sent with. A create sent again with it returns the same browser. */
+  /** On a create that failed after a retry: the Idempotency-Key its retries carried. Sent again with it, the create returns the browser it made. */
   idempotencyKey?: string;
 
   constructor(
@@ -334,7 +334,6 @@ const CREATE_POSTS = new Set(['/v1/browsers', '/v1/browsers/profiles', '/v1/brow
 const REFUSED_BEFORE_CREATE = new Set([
   'capacity', 'spawn_busy', 'creation_disabled', 'network_policy_unsupported', 'secrets_unsupported_host',
   'overloaded', 'auth_unavailable', 'browser_template_unavailable', 'browser_recording_unavailable',
-  'captcha_solving_unavailable',
 ]);
 /** A connection that never opened: nothing reached the API. */
 const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
@@ -346,8 +345,12 @@ interface RequestOptions {
   body?: Record<string, unknown>;
   /** Raw body */
   upload?: { bytes: Uint8Array; contentType: string };
-  /** Sent as the Idempotency-Key header: a create sent again with it returns the same browser. */
-  idempotencyKey?: string;
+  /**
+   * A browser create: the first attempt goes without an Idempotency-Key, so a create its caller
+   * abandons is deleted when the connection drops. Every attempt after it carries one key, so a
+   * retry whose answer is lost is sent again without making a second browser.
+   */
+  keyRetries?: boolean;
   /** Answer null for a 404 with one of these codes, instead of throwing */
   notFound?: readonly string[];
   /** Read the answer as bytes instead of JSON */
@@ -389,9 +392,12 @@ function toldToRetry(res: Response, body: Record<string, unknown>): boolean | un
   return typeof body.retryable === 'boolean' ? body.retryable : undefined;
 }
 
-/** Whether a failed attempt may be sent again to the same host. */
+/** Whether a failed attempt may be sent again to the same host. `keyed`: the attempt carried an Idempotency-Key. */
 function retryable(f: Failure, method: string, createPost: boolean, keyed: boolean): boolean {
+  // A refused create field: create() leaves the field out instead.
+  if (f.kind === 'http' && REFUSED_FIELDS.has(f.error.code ?? '')) return false;
   // A keyed create sent again returns the browser the key made, if any: it never makes a second one.
+  // An unkeyed one is sent again only when it never reached the API, or the API made nothing.
   const idempotent = IDEMPOTENT.has(method) || keyed;
   if (f.kind === 'transport') return idempotent || f.neverSent;
   if (f.told !== undefined) return f.told;
@@ -455,9 +461,12 @@ async function request<T>(
   };
   if (options.upload) headers['content-type'] = options.upload.contentType;
   else if (options.body !== undefined) headers['content-type'] = 'application/json';
-  if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
   const createPost = method === 'POST' && CREATE_POSTS.has(options.label);
-  const keyed = createPost && !!options.idempotencyKey;
+  // The Idempotency-Key of a browser create's retries; none on its first attempt.
+  let key: string | undefined;
+  const resending = () => {
+    if (options.keyRetries) key ??= randomUUID();
+  };
 
   // Regional routing: only for the hosted API, so any other apiUrl gets every call.
   const routes = apiUrl === DEFAULT_API_URL ? hostedRoutes : null;
@@ -482,7 +491,7 @@ async function request<T>(
     try {
       const res = await fetch(`${origin}${path}`, {
         method,
-        headers,
+        headers: key ? { ...headers, 'idempotency-key': key } : headers,
         body: (options.upload ? options.upload.bytes : body !== undefined ? JSON.stringify(body) : undefined) as BodyInit | undefined,
         signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
       });
@@ -522,6 +531,7 @@ async function request<T>(
       };
     }
 
+    const keyed = key !== undefined;
     // A regional host that could not serve the call: api.platinum.dev gets it once, when that is safe.
     if (routes && origin !== routes.home) {
       const verdict = learned ? learnedVerdict(failure) : regionalVerdict(failure, method, path);
@@ -533,14 +543,16 @@ async function request<T>(
       if (verdict?.resend && options.retry !== false) {
         origin = routes.home;
         learned = null;
+        resending();
         continue;
       }
     }
     if (retryable(failure, method, createPost, keyed) && (await wait(retryDelay(failure, attempt), attempt))) {
       attempt++;
+      resending();
       continue;
     }
-    if (options.idempotencyKey) Object.assign(failure.error, { idempotencyKey: options.idempotencyKey });
+    if (key) Object.assign(failure.error, { idempotencyKey: key });
     throw failure.error;
   }
 }
@@ -668,8 +680,8 @@ function toCreateBody(options: CreateBrowserSessionOptions = {}): Record<string,
   //
   // CAPTCHA solving is granted per organization: without the grant a create answers
   // `403 captcha_solving_not_enabled`, and an installation without a solver
-  // `503 captcha_solving_unavailable`. create() then leaves `captcha` out for 10 minutes, warns
-  // once, and creates the browser without it.
+  // `503 captcha_solving_unavailable`. Neither is retried: create() leaves `captcha` out at once
+  // for 10 minutes, warns once, and creates the browser without it.
   if (options.stealth === true) body.captcha = { solve: 'auto' };
 
   if (options.keepAlive === false) {
@@ -825,15 +837,16 @@ async function createBrowser(config: PlatinumBrowserConfig, options?: CreateBrow
   }
 
   for (;;) {
-    // A create sent again with the same Idempotency-Key returns the browser it made, so a lost
-    // answer, a 502 or a `503 browser_not_ready` is retried without making a second one. A create
-    // abandoned after its own timeout keeps going on the API's side: it is deleted at its timeout.
-    const idempotencyKey = randomUUID();
+    // The first attempt goes without an Idempotency-Key: a create whose client disconnects before
+    // the answer is stopped and deleted by the API, so one its caller abandons bills nothing. It is
+    // sent again only when nothing was made (a connection that never opened, 429, a 503 answered
+    // before the create). Those retries carry one key, so a retry whose answer is lost (or a
+    // `503 browser_not_ready`, `409 in_progress`) is sent again and returns the browser it made.
     try {
       const browser = await request<PlatinumBrowser>(config, 'POST', '/v1/browsers', {
         label: '/v1/browsers',
         body,
-        idempotencyKey,
+        keyRetries: true,
         timeoutMs: CREATE_TIMEOUT_MS,
       });
       return browser;
@@ -844,7 +857,7 @@ async function createBrowser(config: PlatinumBrowserConfig, options?: CreateBrow
       if (!field || !(field in body)) throw error;
       refused.set(field, Date.now() + REFUSED_FIELD_TTL_MS);
       delete body[field];
-      warnOnce(`stealth.${field}`, `left out: ${code} (CAPTCHA solving is granted per organization; ask Platinum).`);
+      warnOnce(`stealth.${field}`, `left out for 10 minutes: ${code} (CAPTCHA solving is granted per organization; ask Platinum).`);
     }
   }
 }

@@ -67,8 +67,9 @@ own status. `getById()` answers `created` with an empty `connectUrl` while the b
 
 **Stealth.** Every Platinum browser presents one consistent desktop Chrome fingerprint. `stealth: true` adds
 [automatic CAPTCHA solving](https://www.platinum.dev/docs/browsers-captcha) and nothing else: no proxy, no residential
-exit. CAPTCHA solving is granted per organization. Until your organization has it, `create()` leaves `captcha` out,
-warns once, and asks again 10 minutes later.
+exit. CAPTCHA solving is granted per organization. A create refused it (`403 captcha_solving_not_enabled`, or
+`503 captcha_solving_unavailable` on an installation without a solver) is not retried: `create()` leaves `captcha` out
+at once, warns once, creates the browser without it, and asks again 10 minutes later.
 
 ## Costs
 
@@ -92,7 +93,9 @@ without that hop.
 - A create that names a region goes to that region's host.
 - A create that names none goes to api.platinum.dev. The region it lands in is remembered per API key for 10 minutes
   (1 minute for a token that is not a `pt_live_` key). Later region-less creates go straight to that region's host,
-  naming the region api.platinum.dev chose. After that, one create goes to api.platinum.dev again.
+  naming that region. It is the region api.platinum.dev already picked for them, so where a browser lands does not
+  change; the create only skips a hop, as Platinum's SDK does. After that window, one create goes to api.platinum.dev
+  again.
 - A regional host that cannot be reached is skipped for 5 minutes. The call goes to api.platinum.dev once, when that is
   safe. A browser the regional host does not know is asked of api.platinum.dev. A learned create the region refused
   before making anything is sent to api.platinum.dev as you wrote it.
@@ -106,11 +109,14 @@ With any other `apiUrl`, every call goes to it, so a key for another deployment 
 The API's own `Should-Retry` header or `retryable` field decides when it gives one. Otherwise:
 
 - GET and DELETE are retried on 429, 502, 503, 504 and network errors.
-- A browser create carries an `Idempotency-Key`. Sent again, it returns the browser it made, so it is retried the same
-  way, and on `409 in_progress`, without making a second browser. A failed create's error carries the key as
-  `idempotencyKey`.
+- A browser create's first attempt carries no `Idempotency-Key`, so a create its caller abandons is deleted by the API
+  when the connection drops, and bills nothing. It is sent again only when nothing was made: a connection that never
+  opened, 429, or a 503 the API answers before making anything. Those retries carry one key: a retry whose answer is
+  lost, or that gets 502, 503, 504 or `409 in_progress`, is sent again with it and returns the browser it made. A create
+  that fails after its retries carries the key as `idempotencyKey`.
 - Other POSTs are retried on 429 and 503, and on a connection that never opened. A profile or extension create's 503 is
   retried only when the API answered before making anything.
+- A create refused CAPTCHA solving is never retried (see Stealth).
 
 There are up to 3 retries per call, waiting `Retry-After` when given, at most 30 seconds in all. `connectUrl` carries a
 credential for the browser; don't log it.
