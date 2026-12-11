@@ -408,21 +408,23 @@ class MicrosandboxJobHandle implements ProcessHandle {
     const outDecoder = new TextDecoder();
     const errDecoder = new TextDecoder();
     let exitCode: number | null = null;
+    const emit = (source: string, data: Uint8Array) => {
+      if (source === 'stdout' || source === 'output') {
+        const text = outDecoder.decode(data, { stream: true });
+        this.stdout += text;
+        if (text) this.options.onStdout?.(text);
+      } else if (source === 'stderr') {
+        const text = errDecoder.decode(data, { stream: true });
+        this.stderr += text;
+        if (text) this.options.onStderr?.(text);
+      }
+    };
 
     try {
       if (this.attachment) {
         for await (const event of this.attachment) {
           if (event.type === 'output') {
-            const { source, data } = event.value;
-            if (source === 'stdout' || source === 'output') {
-              const text = outDecoder.decode(data, { stream: true });
-              this.stdout += text;
-              if (text) this.options.onStdout?.(text);
-            } else if (source === 'stderr') {
-              const text = errDecoder.decode(data, { stream: true });
-              this.stderr += text;
-              if (text) this.options.onStderr?.(text);
-            }
+            emit(event.value.source, event.value.data);
           } else if (event.type === 'completed') {
             this.currentPid = event.value.pid ?? this.currentPid;
             exitCode = event.value.timedOut ? TIMEOUT_EXIT_CODE : (event.value.exitCode ?? -1);
@@ -430,20 +432,10 @@ class MicrosandboxJobHandle implements ProcessHandle {
           }
         }
       } else {
-        for (const entry of await this.job.logs()) {
-          if (entry.source === 'stdout' || entry.source === 'output') {
-            const text = outDecoder.decode(entry.data, { stream: true });
-            this.stdout += text;
-            if (text) this.options.onStdout?.(text);
-          } else if (entry.source === 'stderr') {
-            const text = errDecoder.decode(entry.data, { stream: true });
-            this.stderr += text;
-            if (text) this.options.onStderr?.(text);
-          }
-        }
+        for (const entry of await this.job.logs()) emit(entry.source, entry.data);
       }
     } catch {
-      // Fall back to job.wait() below to obtain the final outcome if the attachment ended early.
+      // Fall back to job.wait() below if the attachment ended early.
     } finally {
       const outTail = outDecoder.decode();
       const errTail = errDecoder.decode();
@@ -573,9 +565,7 @@ export async function startMicrosandboxProcess(
 ): Promise<ProcessHandle> {
   const job = await sandbox.execDetachedWith('/bin/sh', (builder) => {
     let configured = configureExec(builder, command, options, false);
-    if (!options.stdin && typeof configured.stdinNull === 'function') {
-      configured = configured.stdinNull();
-    }
+    if (!options.stdin) configured = configured.stdinNull();
     return configured;
   });
   const [info, attachment] = await Promise.all([

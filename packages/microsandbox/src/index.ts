@@ -160,15 +160,11 @@ function createContextGetter(config: MicrosandboxConfig): () => Promise<Context>
     ctxPromise ??= (async () => {
       const { LocalContext, RemoteContext, configuredContext } = await loadSdk();
       const kind = config.backend ?? 'cloud';
-      const hasApiKey = Boolean(config.apiKey);
-      const hasApiUrl = Boolean(config.apiUrl);
-      const hasProfile = Boolean(config.profile);
       const hasCloudOptions =
         config.computeType !== undefined || config.requestTimeoutMs !== undefined;
-      const hasLocalOptions = Boolean(config.home || config.configPath);
 
       if (kind === 'local') {
-        if (hasApiKey || hasApiUrl || hasProfile) {
+        if (config.apiKey || config.apiUrl || config.profile) {
           throw new Error(`Microsandbox cloud credentials cannot be used with backend: 'local'.`);
         }
         if (hasCloudOptions) {
@@ -182,22 +178,27 @@ function createContextGetter(config: MicrosandboxConfig): () => Promise<Context>
         });
       }
 
-      if (hasLocalOptions) {
+      if (config.home || config.configPath) {
         throw new Error(
           `Microsandbox local options ('home', 'configPath') cannot be used with backend: 'cloud'.`,
         );
       }
-      if (hasProfile && (hasApiKey || hasApiUrl)) {
+      if (config.profile && (config.apiKey || config.apiUrl)) {
         throw new Error(`Microsandbox 'profile' cannot be combined with 'apiKey' or 'apiUrl'.`);
       }
-      if (hasApiUrl && !hasApiKey) {
+      if (config.apiUrl && !config.apiKey) {
         throw new Error(`Microsandbox 'apiUrl' requires 'apiKey'.`);
       }
 
+      const remoteOverrides = {
+        ...(config.computeType ? { computeType: config.computeType } : {}),
+        ...(config.requestTimeoutMs !== undefined
+          ? { requestTimeoutMs: config.requestTimeoutMs }
+          : {}),
+      };
+
       const applyRemoteOptions = (base: InstanceType<typeof RemoteContext>) => {
-        if (config.computeType === undefined && config.requestTimeoutMs === undefined) {
-          return base;
-        }
+        if (!hasCloudOptions) return base;
         let builder = base.toBuilder();
         if (config.computeType !== undefined) builder = builder.computeType(config.computeType);
         if (config.requestTimeoutMs !== undefined) {
@@ -206,40 +207,20 @@ function createContextGetter(config: MicrosandboxConfig): () => Promise<Context>
         return builder.build();
       };
 
-      if (config.profile) {
-        return applyRemoteOptions(RemoteContext.fromProfile(config.profile));
-      }
+      if (config.profile) return applyRemoteOptions(RemoteContext.fromProfile(config.profile));
 
-      if (config.apiKey) {
-        return new RemoteContext({
-          apiKey: config.apiKey,
-          ...(config.apiUrl ? { url: config.apiUrl } : {}),
-          ...(config.computeType ? { computeType: config.computeType } : {}),
-          ...(config.requestTimeoutMs !== undefined ? { requestTimeoutMs: config.requestTimeoutMs } : {}),
-        });
-      }
-
-      const envApiKey = process.env.MSB_API_KEY?.trim() || undefined;
-      if (envApiKey) {
-        const envApiUrl = process.env.MSB_API_URL?.trim() || undefined;
-        return new RemoteContext({
-          apiKey: envApiKey,
-          ...(envApiUrl ? { url: envApiUrl } : {}),
-          ...(config.computeType ? { computeType: config.computeType } : {}),
-          ...(config.requestTimeoutMs !== undefined ? { requestTimeoutMs: config.requestTimeoutMs } : {}),
-        });
+      const apiKey = config.apiKey ?? (process.env.MSB_API_KEY?.trim() || undefined);
+      if (apiKey) {
+        const url = config.apiKey ? config.apiUrl : process.env.MSB_API_URL?.trim() || undefined;
+        return new RemoteContext({ apiKey, ...(url ? { url } : {}), ...remoteOverrides });
       }
 
       const envProfile = process.env.MSB_PROFILE?.trim() || undefined;
-      if (envProfile) {
-        return applyRemoteOptions(RemoteContext.fromProfile(envProfile));
-      }
+      if (envProfile) return applyRemoteOptions(RemoteContext.fromProfile(envProfile));
 
-      if (typeof configuredContext === 'function') {
-        const resolved = configuredContext();
-        if (resolved.kind === 'remote') {
-          return applyRemoteOptions(resolved as InstanceType<typeof RemoteContext>);
-        }
+      const resolved = configuredContext();
+      if (resolved.kind === 'remote') {
+        return applyRemoteOptions(resolved as InstanceType<typeof RemoteContext>);
       }
 
       throw new Error(
@@ -263,22 +244,12 @@ function errorCode(error: unknown): string | undefined {
   return error && typeof error === 'object' ? (error as { code?: string }).code : undefined;
 }
 
-function isNotFound(error: unknown): boolean {
-  return errorCode(error) === 'sandboxNotFound';
-}
-
-function isVolumeNotFound(error: unknown): boolean {
-  return errorCode(error) === 'volumeNotFound';
-}
-
-function isSnapshotNotFound(error: unknown): boolean {
-  return errorCode(error) === 'snapshotNotFound';
+function hasErrorCode(error: unknown, code: string): boolean {
+  return errorCode(error) === code;
 }
 
 function isFileNotFound(error: unknown): boolean {
-  const code = errorCode(error);
-  if (code === 'ENOENT') return true;
-  return /not found|no such file|enoent/i.test(errorMessage(error));
+  return errorCode(error) === 'ENOENT' || /not found|no such file|enoent/i.test(errorMessage(error));
 }
 
 function isUnsupported(error: unknown): boolean {
@@ -450,7 +421,7 @@ async function retry<T>(operation: () => Promise<T>): Promise<T> {
     try {
       return await operation();
     } catch (error) {
-      if (isNotFound(error) || attempt === 2) throw error;
+      if (hasErrorCode(error, 'sandboxNotFound') || attempt === 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
     }
   }
@@ -470,8 +441,7 @@ async function retrySourceDisk<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 async function cleanupFailedCreate(ctx: Context, name: string, attempt: string): Promise<void> {
-  // Cloud create/restore can fail (e.g. readiness wait expired) after the named sandbox exists.
-  // Only remove it if this attempt created it, never a same-name sandbox owned by someone else.
+  // Only remove a partial sandbox if this attempt created it.
   try {
     const existing = await ctx.sandboxes.get(name);
     const cfg = await existing.config();
@@ -479,7 +449,7 @@ async function cleanupFailedCreate(ctx: Context, name: string, attempt: string):
       await retry(() => existing.destroy({ timeoutMs: 10_000 }));
     }
   } catch (cleanupError) {
-    if (!isNotFound(cleanupError)) {
+    if (!hasErrorCode(cleanupError, 'sandboxNotFound')) {
       console.warn(
         `[microsandbox] Failed-create cleanup failed for ${JSON.stringify(name)}; check and remove it manually.`,
       );
@@ -496,7 +466,7 @@ async function cleanupIfAborted(
   try {
     await retry(() => sandbox.destroy({ timeoutMs: 5_000 }));
   } catch (error) {
-    if (!isNotFound(error)) {
+    if (!hasErrorCode(error, 'sandboxNotFound')) {
       console.warn(
         `[microsandbox] Aborted sandbox cleanup failed for ${JSON.stringify(name)} after 3 attempts; check and remove it manually.`,
       );
@@ -504,6 +474,46 @@ async function cleanupIfAborted(
     }
   }
   signal.throwIfAborted();
+}
+
+interface SandboxBuilderLike {
+  workdir(path: string): this;
+  envs(envs: Record<string, string>): this;
+  disableNetwork(): this;
+  port(host: number, guest: number): this;
+  portBind(bind: string, host: number, guest: number): this;
+  volume(mountPath: string, configure: (b: { named(name: string): { readonly(): any } }) => any): this;
+}
+
+function applySharedSandboxOptions<T extends SandboxBuilderLike>(
+  builder: T,
+  ctxKind: Context['kind'],
+  config: MicrosandboxConfig,
+  options: CreateInstanceOptions | undefined,
+  ports: MicrosandboxPort[],
+  unifiedVolumes: VolumeMount[] | undefined,
+): T {
+  const workdir = options?.directory ?? config.workdir;
+  if (workdir) builder = builder.workdir(workdir);
+  if (options?.envs && Object.keys(options.envs).length > 0) builder = builder.envs(options.envs);
+  if (config.networkEnabled === false) builder = builder.disableNetwork();
+  if (ctxKind === 'local') {
+    for (const port of ports) {
+      builder = port.bind
+        ? builder.portBind(port.bind, port.host, port.guest)
+        : builder.port(port.host, port.guest);
+    }
+  }
+  if (unifiedVolumes) {
+    for (const mount of unifiedVolumes) {
+      const volumeName = resolveMountVolumeName(mount);
+      builder = builder.volume(mount.mountPath, (b) => {
+        const named = b.named(volumeName);
+        return mount.readOnly ? named.readonly() : named;
+      });
+    }
+  }
+  return builder;
 }
 
 function toSnapshotInfo(
@@ -586,19 +596,18 @@ function makeProvider(backend: 'local' | 'cloud') {
           const name = options?.name ?? `${config.namePrefix ?? DEFAULT_NAME_PREFIX}${randomUUID()}`;
           const timeoutMs = timeoutFor(config, options);
           const idleTimeoutSecs = Math.max(1, Math.ceil(timeoutMs / 1000));
-          const metadata = options?.metadata ?? {};
           const ports = normalizePorts(config, options);
           const attempt = randomUUID();
-          const workdir = options?.directory ?? config.workdir;
           const labels = {
             [LABEL_MARKER]: 'true',
             [LABEL_CREATE_ATTEMPT]: attempt,
-            ...encodeMetadata(metadata),
+            ...encodeMetadata(options?.metadata ?? {}),
           };
           const unifiedVolumes = isUnifiedVolumeMounts(options?.volumes)
             ? (options.volumes as VolumeMount[])
             : undefined;
 
+          let launch: () => Promise<Sandbox>;
           if (options?.snapshotId) {
             let restore = ctx.sandboxes
               .restore(options.snapshotId)
@@ -610,94 +619,53 @@ function makeProvider(backend: 'local' | 'cloud') {
               const checkpoint = await ctx.checkpoints.get(options.snapshotId);
               if (checkpoint.scope === 'full') restore = restore.cowMemory();
             } catch {
-              // Scope lookup failed (older backend or remote reference) — restore as-is.
+              // Scope lookup unavailable — restore as-is.
             }
 
-            if (workdir) restore = restore.workdir(workdir);
-            if (options.envs && Object.keys(options.envs).length > 0) {
-              restore = restore.envs(options.envs);
-            }
-            if (config.networkEnabled === false) restore = restore.disableNetwork();
-            if (ctx.kind === 'local') {
-              // Accept unmapped external source mounts without inheriting host resources;
-              // any caller-provided `options.volumes` below are still explicitly bound.
-              if (typeof restore.allowMissingResources === 'function') {
-                restore = restore.allowMissingResources();
-              }
-              for (const port of ports) {
-                restore = port.bind
-                  ? restore.portBind(port.bind, port.host, port.guest)
-                  : restore.port(port.host, port.guest);
-              }
-            }
-            if (unifiedVolumes) {
-              for (const mount of unifiedVolumes) {
-                const volumeName = resolveMountVolumeName(mount);
-                restore = restore.volume(mount.mountPath, (b) => {
-                  const named = b.named(volumeName);
-                  return mount.readOnly ? named.readonly() : named;
-                });
-              }
-            }
+            if (ctx.kind === 'local') restore = restore.allowMissingResources();
+            restore = applySharedSandboxOptions(
+              restore as unknown as SandboxBuilderLike,
+              ctx.kind,
+              config,
+              options,
+              ports,
+              unifiedVolumes,
+            ) as unknown as typeof restore;
+            launch = () => restore.restore();
+          } else {
+            let builder = ctx.sandboxes
+              .builder(name)
+              .image(imageFor(config, options))
+              .cpus(cpusFor(config, options))
+              .memory(memoryFor(config, options))
+              .detached(true)
+              .ephemeral(options?.ephemeral ?? config.ephemeral ?? true)
+              .idleTimeoutSeconds(idleTimeoutSecs)
+              .labels(labels);
 
-            let sandbox: Sandbox;
-            try {
-              sandbox = await restore.restore();
-            } catch (error) {
-              await cleanupFailedCreate(ctx, name, attempt);
-              throw error;
-            }
-
-            await cleanupIfAborted(sandbox, name, options.signal);
-            sandboxTimeouts.set(sandbox, timeoutMs);
-            return { instance: sandbox, instanceId: sandbox.name };
-          }
-
-          let builder = ctx.sandboxes
-            .builder(name)
-            .image(imageFor(config, options))
-            .cpus(cpusFor(config, options))
-            .memory(memoryFor(config, options))
-            .detached(true)
-            .ephemeral(options?.ephemeral ?? config.ephemeral ?? true)
-            .idleTimeoutSeconds(idleTimeoutSecs)
-            .labels(labels);
-
-          const rootDiskMib = rootDiskFor(config, options);
-          if (rootDiskMib !== undefined) builder = builder.rootDisk(rootDiskMib);
-          if (workdir) builder = builder.workdir(workdir);
-          if (options?.envs && Object.keys(options.envs).length > 0) {
-            builder = builder.envs(options.envs);
-          }
-          if (config.pullPolicy) builder = builder.pullPolicy(config.pullPolicy);
-          if (config.networkEnabled === false) builder = builder.disableNetwork();
-          if (ctx.kind === 'local') {
-            for (const port of ports) {
-              builder = port.bind
-                ? builder.portBind(port.bind, port.host, port.guest)
-                : builder.port(port.host, port.guest);
-            }
-          }
-          if (unifiedVolumes) {
-            for (const mount of unifiedVolumes) {
-              const volumeName = resolveMountVolumeName(mount);
-              builder = builder.volume(mount.mountPath, (b) => {
-                const named = b.named(volumeName);
-                return mount.readOnly ? named.readonly() : named;
-              });
-            }
+            const rootDiskMib = rootDiskFor(config, options);
+            if (rootDiskMib !== undefined) builder = builder.rootDisk(rootDiskMib);
+            if (config.pullPolicy) builder = builder.pullPolicy(config.pullPolicy);
+            builder = applySharedSandboxOptions(
+              builder as unknown as SandboxBuilderLike,
+              ctx.kind,
+              config,
+              options,
+              ports,
+              unifiedVolumes,
+            ) as unknown as typeof builder;
+            launch = () => builder.create();
           }
 
           let sandbox: Sandbox;
           try {
-            sandbox = await builder.create();
+            sandbox = await launch();
           } catch (error) {
             await cleanupFailedCreate(ctx, name, attempt);
             throw error;
           }
 
           await cleanupIfAborted(sandbox, name, options?.signal);
-
           sandboxTimeouts.set(sandbox, timeoutMs);
           return { instance: sandbox, instanceId: sandbox.name };
         },
@@ -709,7 +677,7 @@ function makeProvider(backend: 'local' | 'cloud') {
             sandboxTimeouts.set(sandbox, config.timeout ?? DEFAULT_TIMEOUT_MS);
             return { instance: sandbox, instanceId: sandbox.name };
           } catch (error) {
-            if (isNotFound(error)) return null;
+            if (hasErrorCode(error, 'sandboxNotFound')) return null;
             throw error;
           }
         },
@@ -739,7 +707,7 @@ function makeProvider(backend: 'local' | 'cloud') {
             const sandbox = await ctx.sandboxes.get(instanceId);
             await retry(() => sandbox.destroy({ timeoutMs: 10_000 }));
           } catch (error) {
-            if (!isNotFound(error)) throw error;
+            if (!hasErrorCode(error, 'sandboxNotFound')) throw error;
           }
         },
 
@@ -769,7 +737,7 @@ function makeProvider(backend: 'local' | 'cloud') {
               },
             };
           } catch (error) {
-            if (!isNotFound(error)) throw error;
+            if (!hasErrorCode(error, 'sandboxNotFound')) throw error;
             return {
               id: sandbox.name,
               provider: PROVIDER,
@@ -871,6 +839,15 @@ function makeProvider(backend: 'local' | 'cloud') {
             ...encodeMetadata(options?.metadata ?? {}),
           };
 
+          const buildCheckpoint = (full: boolean) => {
+            let builder = ctx.checkpoints.builder(name).fromSandbox(instanceId);
+            if (full) builder = builder.full().guestFlush('auto');
+            for (const [key, value] of Object.entries(labels)) {
+              builder = builder.label(key, value);
+            }
+            return builder.create();
+          };
+
           if (ctx.kind === 'remote') {
             if (options?.scope === 'full') {
               throw new Error(
@@ -879,17 +856,8 @@ function makeProvider(backend: 'local' | 'cloud') {
             }
           } else if (wasRunning && options?.scope !== 'disk') {
             try {
-              let builder = ctx.checkpoints
-                .builder(name)
-                .fromSandbox(instanceId)
-                .full()
-                .guestFlush('auto');
-              for (const [key, value] of Object.entries(labels)) {
-                builder = builder.label(key, value);
-              }
-              const checkpoint = await builder.create();
-              const resolvedLabels = Object.fromEntries(await checkpoint.labels());
-              return toSnapshotInfo(checkpoint, instanceId, resolvedLabels);
+              const checkpoint = await buildCheckpoint(true);
+              return toSnapshotInfo(checkpoint, instanceId, Object.fromEntries(await checkpoint.labels()));
             } catch (liveError) {
               const fallbackAllowed =
                 isUnsupported(liveError) || errorCode(liveError) === 'snapshotSandboxRunning';
@@ -911,18 +879,10 @@ function makeProvider(backend: 'local' | 'cloud') {
             await sandbox.waitUntilStopped();
           }
 
-          const capture = () => {
-            let builder = ctx.checkpoints.builder(name).fromSandbox(instanceId);
-            for (const [key, value] of Object.entries(labels)) {
-              builder = builder.label(key, value);
-            }
-            return builder.create();
-          };
-
           let snapshotError: unknown;
           let checkpoint: Checkpoint | undefined;
           try {
-            checkpoint = await retrySourceDisk(capture);
+            checkpoint = await retrySourceDisk(() => buildCheckpoint(false));
           } catch (error) {
             snapshotError = error;
           }
@@ -940,15 +900,8 @@ function makeProvider(backend: 'local' | 'cloud') {
           }
           if (snapshotError) throw snapshotError;
 
-          const resolvedLabels = checkpoint ? Object.fromEntries(await checkpoint.labels()) : labels;
-          return checkpoint
-            ? toSnapshotInfo(checkpoint, instanceId, resolvedLabels)
-            : {
-                id: name,
-                provider: PROVIDER,
-                createdAt: new Date(),
-                metadata: { name, sandboxId: instanceId, labels: resolvedLabels },
-              };
+          const resolved = checkpoint!;
+          return toSnapshotInfo(resolved, instanceId, Object.fromEntries(await resolved.labels()));
         },
 
         list: async (config, options?: ListSnapshotsOptions) => {
@@ -970,11 +923,9 @@ function makeProvider(backend: 'local' | 'cloud') {
         delete: async (config, snapshotId) => {
           const ctx = await config._getContext();
           try {
-            // `force: true` is ignored on cloud and lets local remove snapshots
-            // even when newer checkpoints record historical ancestry in the index.
             await ctx.checkpoints.remove(snapshotId, { force: true });
           } catch (error) {
-            if (!isSnapshotNotFound(error)) throw error;
+            if (!hasErrorCode(error, 'snapshotNotFound')) throw error;
           }
         },
       },
@@ -987,20 +938,16 @@ function makeProvider(backend: 'local' | 'cloud') {
               `Microsandbox volume kind 'disk' is only supported on backend: 'local'.`,
             );
           }
-          if (options.sizeBytes !== undefined) {
-            if (
-              typeof options.sizeBytes !== 'number' ||
+          if (
+            options.sizeBytes !== undefined &&
+            (typeof options.sizeBytes !== 'number' ||
               !Number.isFinite(options.sizeBytes) ||
-              options.sizeBytes <= 0
-            ) {
-              throw new RangeError(
-                `Microsandbox volume sizeBytes must be a positive finite number.`,
-              );
-            }
+              options.sizeBytes <= 0)
+          ) {
+            throw new RangeError(`Microsandbox volume sizeBytes must be a positive finite number.`);
           }
           let builder = ctx.volumes.builder(options.name);
-          const isLocalDisk = ctx.kind === 'local' && options.kind === 'disk';
-          if (isLocalDisk) {
+          if (ctx.kind === 'local' && options.kind === 'disk') {
             builder = builder.disk();
             if (options.sizeBytes !== undefined) {
               builder = builder.size(Math.max(1, Math.ceil(options.sizeBytes / (1024 * 1024))));
@@ -1012,28 +959,25 @@ function makeProvider(backend: 'local' | 'cloud') {
                 : Math.max(1, Math.ceil(options.sizeBytes / (1024 * 1024)));
             builder = builder.quota(mib);
           }
-          if (options.labels && typeof options.labels === 'object') {
+          if (options.labels) {
             for (const [key, value] of Object.entries(options.labels as Record<string, unknown>)) {
               if (value !== undefined) builder = builder.label(key, String(value));
             }
           }
-          const volume = await builder.create();
-          return toVolumeInfo(volume);
+          return toVolumeInfo(await builder.create());
         },
         get: async (config, name: string) => {
           const ctx = await config._getContext();
           try {
-            const volume = await ctx.volumes.get(name);
-            return toVolumeInfo(volume);
+            return toVolumeInfo(await ctx.volumes.get(name));
           } catch (error) {
-            if (isVolumeNotFound(error)) return null;
+            if (hasErrorCode(error, 'volumeNotFound')) return null;
             throw error;
           }
         },
         list: async (config, options?: ListVolumesOptions) => {
           const ctx = await config._getContext();
-          const volumes = await ctx.volumes.list();
-          const mapped = volumes.map(toVolumeInfo);
+          const mapped = (await ctx.volumes.list()).map(toVolumeInfo);
           return options?.limit !== undefined && options.limit >= 0
             ? mapped.slice(0, options.limit)
             : mapped;
@@ -1043,7 +987,7 @@ function makeProvider(backend: 'local' | 'cloud') {
           try {
             await withVolumeSettle(() => ctx.volumes.remove(name));
           } catch (error) {
-            if (!isVolumeNotFound(error)) throw error;
+            if (!hasErrorCode(error, 'volumeNotFound')) throw error;
           }
         },
       },

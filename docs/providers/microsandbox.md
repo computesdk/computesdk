@@ -25,7 +25,7 @@ layout:
 
 Microsandbox runs hardware-isolated Linux microVMs through one SDK. The ComputeSDK provider supports both the embedded local runtime and microsandbox cloud without changing the sandbox, command, or filesystem API.
 
-Each `microsandbox(...)` provider creates its own isolated `LocalContext` or `RemoteContext`, so multiple API keys, cloud profiles, endpoints, and mixed local/cloud providers run concurrently in the same Node.js process.
+Each `microsandbox(...)` provider owns an isolated context, so multiple API keys, cloud profiles, endpoints, and mixed local/cloud providers run concurrently in the same Node.js process.
 
 ## Start with the router
 
@@ -70,7 +70,7 @@ console.log((await sandbox.runCommand('python --version')).stdout);
 await sandbox.destroy();
 ```
 
-You can also select a configured cloud profile with `microsandbox({ profile: 'production' })`. Calling `microsandbox()` with no configuration checks `MSB_API_KEY`, `MSB_PROFILE`, and the active saved cloud profile (`configuredContext()`). If none resolves to cloud, the provider reports how to configure cloud or select local mode instead of silently running locally.
+You can also select a configured cloud profile with `microsandbox({ profile: 'production' })`. Calling `microsandbox()` with no configuration checks `MSB_API_KEY`, `MSB_PROFILE`, and the active saved cloud profile. If none resolves to cloud, the provider reports how to configure cloud or select local mode instead of silently running locally.
 
 ## Local backend
 
@@ -90,10 +90,7 @@ You can also pass `home` or `configPath` to isolate local runtime storage and co
 
 ## Commands, processes, and files
 
-Both backends support command execution, working directories, environment variables, timeouts, background commands, live stdout and stderr callbacks, named volumes (including `readOnly` mounts), and native filesystem access.
-
-- On `local`, `runCommand` runs directly over `execWith` and `startProcess` uses the native `Job` API with live streams, stdin, signals, and status inspection.
-- On `cloud`, `runCommand` uses a relay-safe detached worker so long-running commands survive relay session limits, and `startProcess` uses ComputeSDK's shell runtime fallback.
+Both backends support command execution, working directories, environment variables, timeouts, background commands, live stdout/stderr callbacks, named volumes (including `readOnly` mounts), and native filesystem access. On `local`, `startProcess` uses the native process API; on `cloud`, it uses ComputeSDK's shell runtime fallback.
 
 ```typescript
 await sandbox.filesystem.mkdir('/workspace');
@@ -107,12 +104,12 @@ const result = await sandbox.runCommand('node app.js', {
 
 ## Pause, ports, and snapshots
 
-- **Pause/resume:** Exposed on `backend: 'local'` only (`pause()`/`resume()` suspend the resident VM and preserve memory and processes). Cloud providers omit `pause`/`resume` from their capability surface.
-- **Published ports:** Local-only via `ports` declared before sandbox creation. Cloud does not currently expose published guest ports and returns an explicit error on `getUrl`.
-- **Snapshots:** Supported on both local and cloud backends with accurate per-backend `snapshot.capabilities`:
-  - On `local`: declares `memory: true, fork: true, source: 'kept'`. Live full-scope capture checkpoints memory and rootfs while keeping the source running (even for ephemeral sandboxes) and restores via CoW memory into one or more independent sandboxes. Wait for or terminate active `startProcess` jobs before full capture (regular guest background processes survive). Unmapped external mounts from the source are safely left unmounted (`allowMissingResources()`) unless explicitly re-bound via `volumes`.
-  - On `cloud`: declares `memory: false, excludes: ['/tmp'], createOptions: { ephemeral: false }`. Captures disk state by stopping a persistent (`ephemeral: false`) source, capturing the writable root disk, and restarting it via `ensureRunning()`.
-- **Volumes:** Supported on both backends (`create`, `get`, `list({ limit })`, and idempotent `delete`), with `labels` and create/restore-time `VolumeMount` (`readOnly`). Local defaults to directory volumes with MiB `.quota()` (or raw ext4 with `kind: 'disk'`); cloud rounds `sizeBytes` up to whole-GiB `.quota()` multiples.
+- **Pause/resume:** Local-only; suspends the VM while preserving memory and running processes.
+- **Published ports:** Local-only via `ports` declared before sandbox creation.
+- **Snapshots:**
+  - `local`: live full-memory + rootfs snapshots (`memory: true, fork: true`) that keep the source running and fork via copy-on-write memory.
+  - `cloud`: disk-only snapshots (`memory: false, createOptions: { ephemeral: false }`) that stop a persistent source, capture its root disk, and restart it.
+- **Volumes:** Supported on both backends with labels, list limits, and read-only mounts. Local supports directory and `kind: 'disk'` volumes; cloud supports directory volumes with GiB-rounded storage quotas.
 
 ```typescript
 const provider = microsandbox({

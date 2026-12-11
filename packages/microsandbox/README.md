@@ -57,7 +57,7 @@ console.log((await sandbox.runCommand('node /tmp/hello.js')).stdout);
 await sandbox.destroy();
 ```
 
-Calling `microsandbox()` with no configuration uses cloud through `MSB_API_KEY`, `MSB_PROFILE`, or the active saved cloud profile (`configuredContext()`). If none resolves to cloud, the provider reports how to configure cloud or opt into `backend: 'local'`; it never silently falls back to local.
+Calling `microsandbox()` with no configuration checks `MSB_API_KEY`, `MSB_PROFILE`, and the active saved cloud profile. If none resolves to cloud, the provider reports how to configure cloud or opt into `backend: 'local'` instead of silently falling back to local.
 
 Use a named cloud profile instead of an API key when appropriate:
 
@@ -65,7 +65,7 @@ Use a named cloud profile instead of an API key when appropriate:
 const provider = microsandbox({ profile: 'production' });
 ```
 
-Each provider instance owns an isolated `LocalContext` or `RemoteContext` from `microsandbox@0.8.5`, so multiple tenants, profiles, endpoints, and mixed local/cloud providers run concurrently in the same Node.js process with no shared process-wide backend state.
+Each provider instance owns an isolated context, so multiple API keys, cloud profiles, endpoints, and mixed local/cloud providers can run concurrently in the same Node.js process.
 
 ## Configuration
 
@@ -102,16 +102,16 @@ Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`,
 | Method | Local | Cloud |
 |---|---|---|
 | `create`, `getById`, `list`, `destroy` | Yes | Yes |
-| `runCommand` and live output callbacks | Yes (direct `execWith` / `execStreamWith`) | Yes (relay-safe detached worker / `execStreamWith`) |
-| `startProcess` | Native `Job`-backed | Shell runtime fallback |
-| `pause` / `resume` | Yes (resident VM suspend) | Not exposed (local-only) |
+| `runCommand` and live output callbacks | Yes | Yes |
+| `startProcess` | Native | Shell fallback |
+| `pause` / `resume` | Yes (memory preserved) | Not available |
 | `filesystem` | Yes | Yes |
-| `volume` | Yes (directory `.quota()` or `kind: 'disk'`, labels, `list({ limit })`) | Yes (directory volumes with whole-GiB `.quota()`, labels, `list({ limit })`) |
-| `snapshot` | Yes (live full memory + rootfs, CoW multi-restore `fork: true`, keeps source running) | Yes (disk-only capture, stops/restarts persistent `ephemeral: false` source) |
+| `volume` | Yes (directory or `kind: 'disk'`) | Yes (directory volumes, GiB quotas) |
+| `snapshot` | Yes (live full memory + fork) | Yes (disk-only, `ephemeral: false`) |
 | `getInfo` | Yes | Yes |
-| `getUrl` | Yes, for ports declared before create | Not currently available |
+| `getUrl` | Yes (pre-declared ports) | Not available |
 
-Sandboxes are ephemeral by default and are deleted when they stop. Their default idle timeout is 15 minutes, configured through the native SDK's `idleTimeoutSeconds(900)`. Set `ephemeral: false` to retain a sandbox after stopping (required for disk-only snapshot fallback), and use `timeout` (milliseconds) to override the idle timeout and default command timeout.
+Sandboxes are ephemeral by default and are deleted when they stop, with a 15-minute default idle timeout. Set `ephemeral: false` to retain a sandbox after stopping (required for cloud disk snapshots), and pass `timeout` (in milliseconds) to override the idle and default command timeout.
 
 ## License
 

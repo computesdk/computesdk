@@ -27,6 +27,19 @@ runProviderTestSuite({
   timeout: 120_000,
 });
 
+async function waitForPid(
+  sandbox: { runCommand(cmd: string): Promise<{ stdout: string }> },
+  pidFile: string,
+): Promise<string> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const pid = (await sandbox.runCommand(`cat ${pidFile} 2>/dev/null`)).stdout.trim();
+    if (pid) return pid;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return '';
+}
+
 describe.runIf(runIntegration && local)('microsandbox local lifecycle', () => {
   it('pauses and resumes a local sandbox preserving files and live processes', async () => {
     const provider = microsandbox({ backend: 'local' });
@@ -36,12 +49,7 @@ describe.runIf(runIntegration && local)('microsandbox local lifecycle', () => {
       expect(provider.instances.pause).toEqual({ memory: true });
       await sandbox.filesystem.writeFile('/pause-marker.txt', 'kept-across-pause');
       const proc = await sandbox.startProcess('sh -c "echo $$ > /tmp/pause.pid; exec sleep 600"');
-      const deadline = Date.now() + 10_000;
-      let pid = '';
-      while (!pid && Date.now() < deadline) {
-        pid = (await sandbox.runCommand('cat /tmp/pause.pid 2>/dev/null')).stdout.trim();
-        if (!pid) await new Promise((resolve) => setTimeout(resolve, 100));
-      }
+      const pid = await waitForPid(sandbox, '/tmp/pause.pid');
       expect(pid).toBeTruthy();
 
       await sandbox.pause!();
@@ -93,12 +101,7 @@ describe.runIf(runIntegration && local)('microsandbox local lifecycle', () => {
       await original.runCommand('sh -c "echo $$ > /tmp/snap.pid; exec sleep 600"', {
         background: true,
       });
-      const deadline = Date.now() + 10_000;
-      let pid = '';
-      while (!pid && Date.now() < deadline) {
-        pid = (await original.runCommand('cat /tmp/snap.pid 2>/dev/null')).stdout.trim();
-        if (!pid) await new Promise((resolve) => setTimeout(resolve, 100));
-      }
+      const pid = await waitForPid(original, '/tmp/snap.pid');
       expect(pid).toBeTruthy();
 
       const snap1 = await provider.snapshot!.create(original.instanceId, {
