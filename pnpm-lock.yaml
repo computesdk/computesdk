@@ -1948,6 +1948,46 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/inis:
+    dependencies:
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      '@inis-run/sdk':
+        specifier: ^0.8.1
+        version: 0.8.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+      ws:
+        specifier: ^8.18.1
+        version: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
   packages/instabox:
     dependencies:
       '@computesdk/provider':
@@ -5725,6 +5765,10 @@ packages:
   '@infercrane/brezel@0.1.1':
     resolution: {integrity: sha512-i/aS6iap3GVMZ2bs/7yV301JdwB7FuM0eK9eNQcqSBH5GTYvBLG06WvB4ABteQTAeglCT1E09KAr4ep41d28Ww==}
     engines: {node: '>=20'}
+
+  '@inis-run/sdk@0.8.1':
+    resolution: {integrity: sha512-cE1I4JantQEgCvMh+wr2DK8bjUnT2zYoB1vPb14EFvYknx4XCRnVhB1qo1NiCwKkDYiuhlu1adn4fG6bEdg12g==}
+    engines: {node: '>=18'}
 
   '@inkjs/ui@2.0.0':
     resolution: {integrity: sha512-5+8fJmwtF9UvikzLfph9sA+LS+l37Ij/szQltkuXLOAXwNkBX9innfzh4pLGXIB59vKEQUtc6D4qGvhD7h3pAg==}
@@ -13321,6 +13365,13 @@ snapshots:
     optional: true
 
   '@infercrane/brezel@0.1.1': {}
+
+  '@inis-run/sdk@0.8.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+    dependencies:
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   '@inkjs/ui@2.0.0(ink@6.2.1(bufferutil@4.1.0)(react@18.3.1)(utf-8-validate@6.0.6))':
     dependencies:
