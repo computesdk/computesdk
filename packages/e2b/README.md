@@ -64,6 +64,8 @@ export E2B_API_KEY=e2b_your_api_key_here
 
 ### Configuration Options
 
+For a compatible backend, pass its API key, `domain`, and (if needed) `apiUrl` to `e2b(...)`. The explicit URL takes precedence over `https://api.<domain>` and environment defaults. One configured provider targets one deployment; use another provider rather than changing endpoints during create. The adapter requires `e2b` 2.40.0 or newer in the 2.x series: this SDK uses API keys and does not read `E2B_ACCESS_TOKEN`.
+
 ```typescript
 interface E2BConfig {
   /** E2B API key - if not provided, will use E2B_API_KEY env var */

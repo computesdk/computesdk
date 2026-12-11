@@ -62,7 +62,7 @@ Add your E2B credentials to a `.env` file:
 E2B_API_KEY=your_e2b_api_key
 ```
 
-> **Note:** E2B API keys must start with `e2b_`. The provider throws an error if the key is in any other format.
+Use a key issued by your deployment. Compatible backends can use their own key format; a key is still required to create a sandbox.
 
 ## Usage
 
@@ -86,10 +86,16 @@ await sandbox.destroy();
 
 ### Configuration Options
 
+Configure the deployment on `e2b(...)`, not separately on each sandbox. An explicit `apiUrl` takes precedence over the URL derived from `domain`; both take precedence over environment defaults. Conflicting create-time endpoint overrides are rejected. Use a second provider for another deployment. The adapter requires `e2b` 2.40.0 or later in the 2.x series, which does not read `E2B_ACCESS_TOKEN`; configure the API key for the intended deployment instead.
+
 ```typescript
 interface E2BConfig {
   /** E2B API key - if not provided, will use E2B_API_KEY env var */
   apiKey?: string;
+  /** Sandbox deployment domain; derives https://api.<domain> unless apiUrl is set. */
+  domain?: string;
+  /** Explicit control-plane URL for provider-managed operations. */
+  apiUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
 }

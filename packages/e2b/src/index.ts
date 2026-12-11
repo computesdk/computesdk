@@ -93,15 +93,22 @@ export interface E2BTemplateInfo {
 
 const apiKeyOf = (config: E2BConfig) => config.apiKey || (typeof process !== 'undefined' && process.env?.E2B_API_KEY) || '';
 type NativeConnectionOptions = Pick<E2BConfig, 'apiKey' | 'apiUrl' | 'domain'> & {
-  apiHeaders?: Record<string, string>;
-  headers?: Record<string, string>;
-  accessToken?: string;
+  validateApiKey?: boolean;
 };
 
+const normalizeApiUrl = (url: string) => new URL(url).href.replace(/\/+$/, '');
+
 const connectionOptions = (provider: E2BConfig, native: NativeConnectionOptions = {}) => {
+  if (provider.domain && native.domain != null && native.domain.toLowerCase() !== provider.domain.toLowerCase()) {
+    throw new Error('Create domain conflicts with the configured E2B domain; use a separate provider for another deployment.');
+  }
+  const boundUrl = provider.apiUrl || (provider.domain && `https://api.${provider.domain}`);
+  if (boundUrl && native.apiUrl != null && normalizeApiUrl(native.apiUrl) !== normalizeApiUrl(boundUrl)) {
+    throw new Error('Create apiUrl conflicts with the configured E2B endpoint; use a separate provider for another deployment.');
+  }
   const config = {
-    domain: native.domain ?? provider.domain,
-    apiUrl: native.apiUrl ?? provider.apiUrl,
+    domain: provider.domain ?? native.domain,
+    apiUrl: provider.apiUrl ?? native.apiUrl,
     apiKey: native.apiKey ?? provider.apiKey,
   };
   const env = typeof process !== 'undefined' ? process.env : undefined;
@@ -109,12 +116,7 @@ const connectionOptions = (provider: E2BConfig, native: NativeConnectionOptions 
   const customBackend = config.apiUrl || domain !== 'e2b.app' || (!config.domain && env?.E2B_API_URL);
   return {
     apiKey: apiKeyOf(config),
-    ...(customBackend ? { validateApiKey: false } : {}),
-    // E2B falls back to E2B_ACCESS_TOKEN even for an empty accessToken. Its HTTP
-    // client omits undefined header values after merging them over the defaults.
-    ...(customBackend && !native.accessToken ? {
-      apiHeaders: { Authorization: native.headers?.Authorization, ...native.apiHeaders } as Record<string, string>,
-    } : {}),
+    ...(customBackend ? { validateApiKey: native.validateApiKey ?? false } : {}),
     ...(config.domain ? { domain: config.domain, apiUrl: `https://api.${config.domain}` } : {}),
     ...(config.apiUrl ? { apiUrl: config.apiUrl } : {}),
   };
