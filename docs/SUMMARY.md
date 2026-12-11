@@ -73,6 +73,7 @@
   * [E2B](providers/e2b.md)
   * [EC2 Firecrab](providers/ec2-firecrab.md)
   * [Freestyle](providers/freestyle.md)
+  * [getrollouts](providers/getrollouts.md)
   * [GravixLayer](providers/gravixlayer.md)
   * [Groundbox](providers/groundbox.md)
   * [Heaven](providers/heaven.md)

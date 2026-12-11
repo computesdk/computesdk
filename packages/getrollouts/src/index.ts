@@ -1,0 +1,319 @@
+/**
+ * @computesdk/getrollouts - getrollouts.dev provider for ComputeSDK.
+ *
+ * getrollouts.dev serves the E2B sandbox API (Firecracker microVMs, hosted in Switzerland).
+ * This provider talks to it directly over one shared HTTP/2 connection per process:
+ * sandboxes are created and commands run through the REST API on `api.<domain>`, so a
+ * call needs no extra connection, DNS lookup or TLS handshake per sandbox.
+ *
+ * @see https://getrollouts.dev
+ */
+
+import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  FileEntry,
+  InstanceInfo,
+  InstanceSizeClass,
+  RunCommandOptions,
+} from '@computesdk/provider';
+
+import { apiRequest } from './client';
+
+export { GetrolloutsApiError, closeSessions } from './client';
+
+export interface GetrolloutsConfig {
+  /** API key. Falls back to the GETROLLOUTS_API_KEY environment variable. */
+  apiKey?: string;
+  /** Domain of the platform. Falls back to GETROLLOUTS_DOMAIN, then `getrollouts.dev`. */
+  domain?: string;
+  /** Sandbox lifetime in milliseconds (default 300000). */
+  timeout?: number;
+  /** Template used when `create()` gets no `templateId` (default `base`). */
+  templateId?: string;
+  /** Template to boot per standard `sizeClass`. A template fixes CPU and memory. */
+  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+}
+
+/** The native sandbox handle returned by `getInstance()`. */
+export interface GetrolloutsSandbox {
+  sandboxId: string;
+  templateId?: string;
+  /** Origin of the API, e.g. `https://api.getrollouts.dev`. */
+  apiOrigin: string;
+  domain: string;
+  apiKey: string;
+  timeoutMs: number;
+  createdAt: Date;
+  envdVersion?: string;
+}
+
+/** The domain used when none is configured. */
+export const GETROLLOUTS_DOMAIN = 'getrollouts.dev';
+
+const DEFAULT_TIMEOUT_MS = 300_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+/** Longest single command the REST endpoint accepts, in seconds. */
+const MAX_COMMAND_TIMEOUT_S = 600;
+/** Base64 text per write step, kept well below the kernel's single-argument limit. */
+const WRITE_CHUNK_CHARS = 64 * 1024;
+
+const env = (key: string): string | undefined =>
+  (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
+
+const apiKeyOf = (config: GetrolloutsConfig) => config.apiKey || env('GETROLLOUTS_API_KEY') || '';
+const domainOf = (config: GetrolloutsConfig) => config.domain || env('GETROLLOUTS_DOMAIN') || GETROLLOUTS_DOMAIN;
+const originOf = (config: GetrolloutsConfig) => `https://api.${domainOf(config)}`;
+
+function requireKey(config: GetrolloutsConfig): string {
+  const apiKey = apiKeyOf(config);
+  if (!apiKey) {
+    throw new Error(
+      'Missing getrollouts API key.\n\n' +
+      'Create one at https://getrollouts.dev\n' +
+      'Then pass it: getrollouts({ apiKey: "..." })\n' +
+      'Or set GETROLLOUTS_API_KEY in your environment.',
+    );
+  }
+  return apiKey;
+}
+
+interface ApiSandbox {
+  sandboxID: string;
+  templateID?: string;
+  startedAt?: string;
+  endAt?: string;
+  state?: string;
+  cpuCount?: number;
+  memoryMB?: number;
+  envdVersion?: string;
+  metadata?: Record<string, string>;
+}
+
+function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number): GetrolloutsSandbox {
+  const started = s.startedAt ? new Date(s.startedAt) : new Date();
+  const ends = s.endAt ? new Date(s.endAt) : undefined;
+  return {
+    sandboxId: s.sandboxID,
+    templateId: s.templateID,
+    apiOrigin: originOf(config),
+    domain: domainOf(config),
+    apiKey: requireKey(config),
+    timeoutMs: timeoutMs ?? (ends ? Math.max(0, ends.getTime() - started.getTime()) : config.timeout ?? DEFAULT_TIMEOUT_MS),
+    createdAt: started,
+    envdVersion: s.envdVersion,
+  };
+}
+
+const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
+
+type FsRunCommand = (sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
+
+async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+  const startTime = Date.now();
+  const envs: Record<string, string> = {};
+  for (const [k, v] of Object.entries(options?.env ?? {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+      throw new Error(`Invalid environment variable name: ${JSON.stringify(k)}`);
+    }
+    envs[k] = String(v);
+  }
+  let cmd = command;
+  if (options?.background) {
+    cmd = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`;
+  }
+  const timeoutS = Math.min(MAX_COMMAND_TIMEOUT_S, seconds(options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS));
+
+  const res = await apiRequest<{ stdout?: string; stderr?: string; exitCode?: number | null; durationMs?: number; message?: string }>(
+    sandbox.apiOrigin,
+    'POST',
+    `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/commands`,
+    {
+      apiKey: sandbox.apiKey,
+      body: { cmd, ...(options?.cwd ? { cwd: options.cwd } : {}), ...(Object.keys(envs).length ? { envs } : {}), timeout: timeoutS },
+      timeoutMs: timeoutS * 1000 + 30_000,
+      allow: [504],
+    },
+  );
+  const data = res.data ?? {};
+  const stdout = data.stdout ?? '';
+  let stderr = data.stderr ?? '';
+  let exitCode = typeof data.exitCode === 'number' ? data.exitCode : 1;
+  if (res.status === 504) {
+    // The command ran into its timeout: return what it printed, as a shell timeout would.
+    stderr = `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${data.message ?? `Command timed out after ${timeoutS}s`}`;
+    exitCode = 124;
+  }
+  if (stdout) options?.onStdout?.(stdout);
+  if (stderr) options?.onStderr?.(stderr);
+  return { stdout, stderr, exitCode, durationMs: data.durationMs ?? Date.now() - startTime };
+}
+
+export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
+  name: 'getrollouts',
+  sizes: (config, profile, options) => {
+    if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
+      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native cpuCount/memoryMB');
+    }
+    if (options?.templateId !== undefined || options?.snapshotId !== undefined) {
+      return { status: 'unsupported', reason: 'A getrollouts template fixes CPU and memory; drop templateId to boot the standard size template.' };
+    }
+    const templateId = config.sizeTemplates?.[profile.sizeClass];
+    if (typeof templateId !== 'string' || !templateId.trim()) {
+      return {
+        status: 'unconfigured',
+        reason: `getrollouts fixes CPU and memory per template; build one at ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB and set sizeTemplates.${profile.sizeClass}.`,
+      };
+    }
+    return { status: 'supported', nativeOptions: { templateId } };
+  },
+  methods: {
+    instances: {
+      create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {
+        const apiKey = requireKey(config);
+        if (options?.snapshotId) {
+          throw new Error('getrollouts does not create sandboxes from snapshots through this provider; pause a sandbox and resume it instead.');
+        }
+        const timeoutMs = options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+        const res = await apiRequest<ApiSandbox>(originOf(config), 'POST', '/sandboxes', {
+          apiKey,
+          body: {
+            templateID: options?.templateId || config.templateId || 'base',
+            timeout: seconds(timeoutMs),
+            ...(options?.metadata ? { metadata: options.metadata } : {}),
+            ...(options?.envs ? { envVars: options.envs } : {}),
+          },
+        });
+        if (!res.data?.sandboxID) throw new Error('getrollouts create returned no sandbox ID');
+        const sandbox = handleOf(config, res.data, timeoutMs);
+        return { instance: sandbox, instanceId: sandbox.sandboxId };
+      },
+
+      getById: async (config: GetrolloutsConfig, sandboxId: string) => {
+        const res = await apiRequest<ApiSandbox>(originOf(config), 'GET', `/sandboxes/${encodeURIComponent(sandboxId)}`, {
+          apiKey: requireKey(config),
+          allow: [404],
+        });
+        if (res.status === 404 || !res.data?.sandboxID) return null;
+        return { instance: handleOf(config, res.data), instanceId: sandboxId };
+      },
+
+      list: async (config: GetrolloutsConfig) => {
+        const res = await apiRequest<ApiSandbox[]>(originOf(config), 'GET', '/sandboxes', { apiKey: requireKey(config) });
+        return (res.data ?? []).map((s) => ({ instance: handleOf(config, s), instanceId: s.sandboxID }));
+      },
+
+      destroy: async (config: GetrolloutsConfig, sandboxId: string) => {
+        await apiRequest(originOf(config), 'DELETE', `/sandboxes/${encodeURIComponent(sandboxId)}`, {
+          apiKey: requireKey(config),
+          allow: [404],
+        });
+      },
+
+      runCommand: (sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions) => runRest(sandbox, command, options),
+
+      getInfo: async (sandbox: GetrolloutsSandbox): Promise<InstanceInfo> => {
+        const res = await apiRequest<ApiSandbox>(sandbox.apiOrigin, 'GET', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}`, {
+          apiKey: sandbox.apiKey,
+          allow: [404],
+        });
+        const s = res.status === 404 ? undefined : res.data;
+        return {
+          id: sandbox.sandboxId,
+          provider: 'getrollouts',
+          status: !s ? 'stopped' : s.state === 'paused' ? 'stopped' : 'running',
+          createdAt: s?.startedAt ? new Date(s.startedAt) : sandbox.createdAt,
+          timeout: sandbox.timeoutMs,
+          metadata: {
+            templateId: s?.templateID ?? sandbox.templateId,
+            ...(s?.cpuCount !== undefined ? { cpuCount: s.cpuCount } : {}),
+            ...(s?.memoryMB !== undefined ? { memoryMB: s.memoryMB } : {}),
+            ...(s?.state ? { state: s.state } : {}),
+            ...(s?.metadata ? { labels: s.metadata } : {}),
+          },
+        };
+      },
+
+      getUrl: async (sandbox: GetrolloutsSandbox, options: { port: number; protocol?: string }) =>
+        `${options.protocol ?? 'https'}://${options.port}-${sandbox.sandboxId}.${sandbox.domain}`,
+
+      getInstance: (sandbox: GetrolloutsSandbox) => sandbox,
+
+      // Pause keeps memory, files and running processes; resume continues the same sandbox ID.
+      pause: async (sandbox: GetrolloutsSandbox) => {
+        await apiRequest(sandbox.apiOrigin, 'POST', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/pause`, {
+          apiKey: sandbox.apiKey,
+          timeoutMs: 300_000,
+        });
+      },
+      resume: async (sandbox: GetrolloutsSandbox) => {
+        await apiRequest(sandbox.apiOrigin, 'POST', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/resume`, {
+          apiKey: sandbox.apiKey,
+          body: { timeout: seconds(sandbox.timeoutMs) },
+          timeoutMs: 300_000,
+        });
+      },
+      pauseCapabilities: { memory: true },
+
+      filesystem: {
+        readFile: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<string> => {
+          const q = `"${escapeShellArg(path)}"`;
+          // The pipe would hide a failed read behind tr's exit code, so check the file first.
+          const r = await runCommand(sandbox, `[ -d ${q} ] && { echo "Is a directory: ${escapeShellArg(path)}" >&2; exit 1; }; ` +
+            `[ -r ${q} ] || { echo "No such file: ${escapeShellArg(path)}" >&2; exit 1; }; base64 < ${q} | tr -d '\\n'`);
+          if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Failed to read file: ${path}`);
+          return Buffer.from(r.stdout.trim(), 'base64').toString('utf8');
+        },
+
+        writeFile: async (sandbox: GetrolloutsSandbox, path: string, content: string, runCommand: FsRunCommand): Promise<void> => {
+          const q = `"${escapeShellArg(path)}"`;
+          const b64 = Buffer.from(content, 'utf8').toString('base64');
+          let first = true;
+          for (let i = 0; i < b64.length || first; i += WRITE_CHUNK_CHARS) {
+            const piece = b64.slice(i, i + WRITE_CHUNK_CHARS);
+            const r = await runCommand(sandbox, `printf '%s' '${piece}' | base64 -d ${first ? '>' : '>>'} ${q}`);
+            if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Failed to write file: ${path}`);
+            first = false;
+          }
+        },
+
+        mkdir: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<void> => {
+          const r = await runCommand(sandbox, `mkdir -p "${escapeShellArg(path)}"`);
+          if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to create directory: ${path}`);
+        },
+
+        readdir: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<FileEntry[]> => {
+          const q = `"${escapeShellArg(path)}"`;
+          const r = await runCommand(sandbox, `test -d ${q} || { echo "Not a directory" >&2; exit 1; }; ls -la -- ${q}/`);
+          if (r.exitCode !== 0) throw new Error(`Cannot read directory ${path}: ${r.stderr.trim() || `exit code ${r.exitCode}`}`);
+          const entries: FileEntry[] = [];
+          for (const line of r.stdout.split('\n')) {
+            if (!line.trim() || line.startsWith('total ')) continue;
+            const parts = line.split(/\s+/);
+            if (parts.length < 9) continue;
+            const name = parts.slice(8).join(' ');
+            if (name === '.' || name === '..') continue;
+            entries.push({
+              name,
+              type: parts[0].startsWith('d') ? 'directory' : 'file',
+              size: Number.parseInt(parts[4], 10) || 0,
+            });
+          }
+          return entries;
+        },
+
+        exists: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<boolean> => {
+          const r = await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`);
+          return r.exitCode === 0;
+        },
+
+        remove: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<void> => {
+          const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`);
+          if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to remove: ${path}`);
+        },
+      },
+    },
+  },
+});
