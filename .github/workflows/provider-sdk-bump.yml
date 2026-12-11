@@ -80,4 +80,20 @@ jobs:
         if: matrix.auto_merge && steps.cpr.outputs.pull-request-number
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-        run: gh pr merge --auto --squash "${{ steps.cpr.outputs.pull-request-number }}"
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+        run: |
+          # GitHub rejects enablePullRequestAutoMerge once the PR is already
+          # clean ("Pull request is in clean status"). In that state there is
+          # nothing left to wait for, so merge it directly instead of failing
+          # the daily bump.
+          if gh pr merge --auto --squash "$PR_NUMBER"; then
+            exit 0
+          fi
+          status=$(gh pr view "$PR_NUMBER" --json mergeStateStatus --jq .mergeStateStatus)
+          if [ "$status" = "CLEAN" ]; then
+            echo "PR is already clean; merging directly."
+            gh pr merge --squash "$PR_NUMBER"
+            exit 0
+          fi
+          echo "Could not enable auto-merge (mergeStateStatus=$status)." >&2
+          exit 1
