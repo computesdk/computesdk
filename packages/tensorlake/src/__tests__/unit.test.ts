@@ -17,6 +17,10 @@ const fsDeleted: string[] = [];
 let rejectFsDeletes = 0;
 const attachedMounts: Array<{ fileSystemId: string; mountPath: string }> = [];
 const detachedPaths: string[] = [];
+let sandboxStatusError: Error | undefined;
+let sandboxStatus: string = "running";
+let listedSandboxes: Array<{ sandboxId: string; routingHint?: string }> = [];
+let listError: Error | undefined;
 
 class FakeSandbox {
   sandboxId = "sb-test";
@@ -82,6 +86,11 @@ class FakeSandbox {
 
   async terminate() {}
 
+  async status() {
+    if (sandboxStatusError) throw sandboxStatusError;
+    return sandboxStatus;
+  }
+
   async attachFileSystem(fileSystemId: string, mountPath: string) {
     attachedMounts.push({ fileSystemId, mountPath });
     return {};
@@ -146,8 +155,15 @@ vi.mock("tensorlake", () => {
         createParams.push(params);
         return new FakeSandbox();
       };
-      static connect = async () => new FakeSandbox();
-      static list = async () => [];
+      static connect = async (options?: { sandboxId?: string }) => {
+        const sandbox = new FakeSandbox();
+        if (options?.sandboxId) sandbox.sandboxId = options.sandboxId;
+        return sandbox;
+      };
+      static list = async () => {
+        if (listError) throw listError;
+        return listedSandboxes;
+      };
       static listSnapshots = async () => snapshots.map((snapshotId) => ({ snapshotId }));
       static deleteSnapshot = async (id: string) => {
         if (rejectDeletes > 0) {
@@ -158,7 +174,12 @@ vi.mock("tensorlake", () => {
         snapshots.splice(snapshots.indexOf(id), 1);
       };
     },
-    SandboxStatus: { RUNNING: "RUNNING" },
+    SandboxStatus: {
+      RUNNING: "running",
+      PENDING: "pending",
+      SUSPENDED: "suspended",
+      TERMINATED: "terminated",
+    },
     OutputMode: { DISCARD: "discard" },
     ProcessStatus: {},
   };
@@ -413,5 +434,61 @@ describe("tensorlake volumes (TLFS)", () => {
     await expect(sandbox.detachVolume!(vol, "/mnt/slow/")).rejects.toThrow(
       /unmount at \/mnt\/slow did not settle/,
     );
+  });
+});
+
+describe("tensorlake getById/list", () => {
+  beforeEach(() => {
+    sandboxStatusError = undefined;
+    sandboxStatus = "running";
+    listedSandboxes = [];
+    listError = undefined;
+  });
+
+  it("returns null only when the sandbox is gone", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    sandboxStatusError = Object.assign(new Error("Sandbox not found: missing"), {
+      name: "SandboxNotFoundError",
+    });
+    expect(await provider.sandbox.getById("missing")).toBeNull();
+
+    sandboxStatusError = Object.assign(new Error("missing"), { statusCode: 404 });
+    expect(await provider.sandbox.getById("missing")).toBeNull();
+  });
+
+  it("propagates transient getById failures instead of reporting not found", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    sandboxStatusError = new Error("network unavailable");
+    await expect(provider.sandbox.getById("sb-test")).rejects.toThrow(/network unavailable/);
+  });
+
+  it("returns a handle for a live sandbox and for pending or suspended ones", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    expect((await provider.sandbox.getById("sb-live"))?.instanceId).toBe("sb-live");
+
+    sandboxStatus = "pending";
+    expect((await provider.sandbox.getById("sb-pending"))?.instanceId).toBe("sb-pending");
+
+    sandboxStatus = "suspended";
+    expect((await provider.sandbox.getById("sb-suspended"))?.instanceId).toBe("sb-suspended");
+  });
+
+  it("returns null for a terminated sandbox", async () => {
+    sandboxStatus = "terminated";
+    expect(await tensorlake({ apiKey: "test" }).sandbox.getById("sb-dead")).toBeNull();
+  });
+
+  it("propagates list failures instead of returning an empty list", async () => {
+    listError = new Error("unauthorized");
+    await expect(tensorlake({ apiKey: "test" }).sandbox.list()).rejects.toThrow(/unauthorized/);
+  });
+
+  it("lists every sandbox the SDK returns", async () => {
+    listedSandboxes = [
+      { sandboxId: "sb-a", routingHint: "r1" },
+      { sandboxId: "sb-b" },
+    ];
+    const list = await tensorlake({ apiKey: "test" }).sandbox.list();
+    expect(list.map((entry) => entry.instanceId)).toEqual(["sb-a", "sb-b"]);
   });
 });
