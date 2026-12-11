@@ -73,4 +73,22 @@ describe('ShellFileSystem', () => {
     await fs.remove(dir);
     expect(await fs.exists(dir)).toBe(false);
   });
+
+  it('writes, reads and deletes many files in one call', async () => {
+    const dir = path.join(root, 'batch');
+    const writes = [
+      { path: path.join(dir, 'nested/one.txt'), content: 'one' },
+      { path: path.join(dir, "two it's.txt"), content: '' },
+      { path: path.join(dir, 'three.txt'), content: 'x'.repeat(90 * 1024) },
+    ];
+
+    await fs.writeFileMany(writes);
+    expect(await fs.readFileMany(writes.map((write) => write.path))).toEqual(
+      writes.map((write) => write.content)
+    );
+
+    await fs.deleteFileMany([...writes.map((write) => write.path), path.join(dir, 'nested')]);
+    expect(await fs.exists(dir)).toBe(true);
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
 });

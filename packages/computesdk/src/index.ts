@@ -23,6 +23,7 @@ export type {
   PauseCapabilities,
   LifetimeCapabilities,
   FileEntry,
+  FileWrite,
   RunCommandOptions,
   StartProcessOptions,
   ProcessStatus,

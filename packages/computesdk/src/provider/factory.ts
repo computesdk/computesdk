@@ -48,6 +48,7 @@ import {
 import { readInstanceEgress, setupInstanceEgress } from './egress.js';
 import { withVolumeSettle } from './utils.js';
 import { ShellFileSystem } from './shell-filesystem';
+import { BatchFileSystem } from './file-batch';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
@@ -442,12 +443,14 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
 /**
  * Auto-generated filesystem implementation that wraps provider methods
  */
-class SupportedFileSystem<TInstance> implements InstanceFileSystem {
+class SupportedFileSystem<TInstance> extends BatchFileSystem {
   constructor(
     private instance: TInstance,
     private methods: NonNullable<InstanceMethods<TInstance>['filesystem']>,
     private allMethods: InstanceMethods<TInstance>
-  ) {}
+  ) {
+    super();
+  }
 
   async readFile(path: string): Promise<string> {
     return this.methods.readFile(this.instance, path, this.allMethods.runCommand);

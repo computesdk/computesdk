@@ -560,22 +560,38 @@ function createInMemoryFilesystem(): SandboxFileSystem {
     }));
   };
 
-  return {
-    readFile: async (path: string): Promise<string> => {
-      const normalized = normalize(path);
-      const file = files.get(normalized);
-      if (!file) {
-        throw new Error(
-          `ENOENT: no such file or directory, open '${path}'`
-        );
+  const readFile = async (path: string): Promise<string> => {
+    const normalized = normalize(path);
+    const file = files.get(normalized);
+    if (!file) {
+      throw new Error(
+        `ENOENT: no such file or directory, open '${path}'`
+      );
+    }
+    return file.content;
+  };
+  const writeFile = async (path: string, content: string): Promise<void> => {
+    const normalized = normalize(path);
+    ensureDir(parentDir(normalized));
+    files.set(normalized, { content, modified: new Date() });
+  };
+  const remove = async (path: string): Promise<void> => {
+    const normalized = normalize(path);
+    for (const [filePath] of [...files]) {
+      if (filePath === normalized || filePath.startsWith(`${normalized}/`)) {
+        files.delete(filePath);
       }
-      return file.content;
-    },
-    writeFile: async (path: string, content: string): Promise<void> => {
-      const normalized = normalize(path);
-      ensureDir(parentDir(normalized));
-      files.set(normalized, { content, modified: new Date() });
-    },
+    }
+    for (const dirPath of [...dirs]) {
+      if (dirPath === normalized || dirPath.startsWith(`${normalized}/`)) {
+        dirs.delete(dirPath);
+      }
+    }
+  };
+
+  return {
+    readFile,
+    writeFile,
     mkdir: async (path: string): Promise<void> => {
       ensureDir(path);
     },
@@ -586,18 +602,16 @@ function createInMemoryFilesystem(): SandboxFileSystem {
       const normalized = normalize(path);
       return files.has(normalized) || dirs.has(normalized);
     },
-    remove: async (path: string): Promise<void> => {
-      const normalized = normalize(path);
-      for (const [filePath] of [...files]) {
-        if (filePath === normalized || filePath.startsWith(`${normalized}/`)) {
-          files.delete(filePath);
-        }
-      }
-      for (const dirPath of [...dirs]) {
-        if (dirPath === normalized || dirPath.startsWith(`${normalized}/`)) {
-          dirs.delete(dirPath);
-        }
-      }
+    remove,
+    readFileMany: async (paths: readonly string[]): Promise<string[]> =>
+      Promise.all(paths.map(readFile)),
+    writeFileMany: async (
+      entries: readonly { path: string; content: string }[]
+    ): Promise<void> => {
+      for (const entry of entries) await writeFile(entry.path, entry.content);
+    },
+    deleteFileMany: async (paths: readonly string[]): Promise<void> => {
+      for (const path of paths) await remove(path);
     },
   };
 }
