@@ -81,8 +81,8 @@ export interface MicrosandboxConfig {
   apiUrl?: string;
   /** Named microsandbox cloud profile. Cannot be combined with `apiKey` or `apiUrl`. */
   profile?: string;
-  /** Cloud compute tier (`standard` or `shared`). Cloud backend only. */
-  computeType?: ComputeType;
+  /** Cloud compute tier (`performance` or `shared`; `standard` is a legacy alias). Cloud backend only. */
+  computeType?: ComputeType | 'standard';
   /** Cloud HTTP request timeout in milliseconds. Cloud backend only. */
   requestTimeoutMs?: number;
   /** Custom local home directory. Local backend only. */
@@ -158,15 +158,23 @@ function createContextGetter(config: MicrosandboxConfig): () => Promise<Context>
 
   return () => {
     ctxPromise ??= (async () => {
-      const { LocalContext, RemoteContext } = await loadSdk();
+      const { LocalContext, RemoteContext, configuredContext } = await loadSdk();
       const kind = config.backend ?? 'cloud';
       const hasApiKey = Boolean(config.apiKey);
       const hasApiUrl = Boolean(config.apiUrl);
       const hasProfile = Boolean(config.profile);
+      const hasCloudOptions =
+        config.computeType !== undefined || config.requestTimeoutMs !== undefined;
+      const hasLocalOptions = Boolean(config.home || config.configPath);
 
       if (kind === 'local') {
         if (hasApiKey || hasApiUrl || hasProfile) {
           throw new Error(`Microsandbox cloud credentials cannot be used with backend: 'local'.`);
+        }
+        if (hasCloudOptions) {
+          throw new Error(
+            `Microsandbox cloud options ('computeType', 'requestTimeoutMs') cannot be used with backend: 'local'.`,
+          );
         }
         return new LocalContext({
           ...(config.home ? { home: config.home } : {}),
@@ -174,6 +182,11 @@ function createContextGetter(config: MicrosandboxConfig): () => Promise<Context>
         });
       }
 
+      if (hasLocalOptions) {
+        throw new Error(
+          `Microsandbox local options ('home', 'configPath') cannot be used with backend: 'cloud'.`,
+        );
+      }
       if (hasProfile && (hasApiKey || hasApiUrl)) {
         throw new Error(`Microsandbox 'profile' cannot be combined with 'apiKey' or 'apiUrl'.`);
       }
@@ -222,9 +235,16 @@ function createContextGetter(config: MicrosandboxConfig): () => Promise<Context>
         return applyRemoteOptions(RemoteContext.fromProfile(envProfile));
       }
 
+      if (typeof configuredContext === 'function') {
+        const resolved = configuredContext();
+        if (resolved.kind === 'remote') {
+          return applyRemoteOptions(resolved as InstanceType<typeof RemoteContext>);
+        }
+      }
+
       throw new Error(
         `Microsandbox cloud is the default, but no cloud credentials or profile were resolved. ` +
-          `Provide 'apiKey', set MSB_API_KEY or MSB_PROFILE, or pass backend: 'local'.`,
+          `Provide 'apiKey', set MSB_API_KEY or MSB_PROFILE, configure an active cloud profile, or pass backend: 'local'.`,
       );
     })().catch((error) => {
       ctxPromise = undefined;
@@ -288,6 +308,29 @@ function memoryFor(config: MicrosandboxConfig, options?: CreateInstanceOptions):
     config.memoryMib ??
     DEFAULT_MEMORY_MIB
   );
+}
+
+function rootDiskFor(
+  config: MicrosandboxConfig,
+  options?: CreateInstanceOptions,
+): number | undefined {
+  return (
+    (options as { rootDiskMib?: number } | undefined)?.rootDiskMib ??
+    options?.diskMiB ??
+    options?.diskMb ??
+    config.rootDiskMib
+  );
+}
+
+function resolveMountVolumeName(mount: VolumeMount): string {
+  const ref = resolveVolumeRef(mount.volume);
+  const volumeName = (ref.name ?? ref.id ?? '').trim();
+  if (!volumeName) {
+    throw new Error(
+      `Microsandbox volume mount at ${JSON.stringify(mount.mountPath)} requires a volume name or id.`,
+    );
+  }
+  return volumeName;
 }
 
 function imageFor(config: MicrosandboxConfig, options?: CreateInstanceOptions): string {
@@ -426,6 +469,43 @@ async function retrySourceDisk<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+async function cleanupFailedCreate(ctx: Context, name: string, attempt: string): Promise<void> {
+  // Cloud create/restore can fail (e.g. readiness wait expired) after the named sandbox exists.
+  // Only remove it if this attempt created it, never a same-name sandbox owned by someone else.
+  try {
+    const existing = await ctx.sandboxes.get(name);
+    const cfg = await existing.config();
+    if (cfg.spec.labels?.[LABEL_CREATE_ATTEMPT] === attempt) {
+      await retry(() => existing.destroy({ timeoutMs: 10_000 }));
+    }
+  } catch (cleanupError) {
+    if (!isNotFound(cleanupError)) {
+      console.warn(
+        `[microsandbox] Failed-create cleanup failed for ${JSON.stringify(name)}; check and remove it manually.`,
+      );
+    }
+  }
+}
+
+async function cleanupIfAborted(
+  sandbox: Sandbox,
+  name: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (!signal?.aborted) return;
+  try {
+    await retry(() => sandbox.destroy({ timeoutMs: 5_000 }));
+  } catch (error) {
+    if (!isNotFound(error)) {
+      console.warn(
+        `[microsandbox] Aborted sandbox cleanup failed for ${JSON.stringify(name)} after 3 attempts; check and remove it manually.`,
+      );
+      throw Object.assign(new Error('Aborted sandbox cleanup failed'), { cause: error });
+    }
+  }
+  signal.throwIfAborted();
+}
+
 function toSnapshotInfo(
   checkpoint: Checkpoint,
   sandboxId?: string,
@@ -552,28 +632,23 @@ function makeProvider(backend: 'local' | 'cloud') {
             }
             if (unifiedVolumes) {
               for (const mount of unifiedVolumes) {
-                const ref = resolveVolumeRef(mount.volume);
+                const volumeName = resolveMountVolumeName(mount);
                 restore = restore.volume(mount.mountPath, (b) => {
-                  const named = b.named(ref.name ?? ref.id ?? '');
+                  const named = b.named(volumeName);
                   return mount.readOnly ? named.readonly() : named;
                 });
               }
             }
 
-            const sandbox = await restore.restore();
-            if (options.signal?.aborted) {
-              try {
-                await retry(() => sandbox.destroy({ timeoutMs: 5_000 }));
-              } catch (error) {
-                if (!isNotFound(error)) {
-                  console.warn(
-                    `[microsandbox] Aborted sandbox cleanup failed for ${JSON.stringify(name)} after 3 attempts; check and remove it manually.`,
-                  );
-                  throw Object.assign(new Error('Aborted sandbox cleanup failed'), { cause: error });
-                }
-              }
-              options.signal.throwIfAborted();
+            let sandbox: Sandbox;
+            try {
+              sandbox = await restore.restore();
+            } catch (error) {
+              await cleanupFailedCreate(ctx, name, attempt);
+              throw error;
             }
+
+            await cleanupIfAborted(sandbox, name, options.signal);
             sandboxTimeouts.set(sandbox, timeoutMs);
             return { instance: sandbox, instanceId: sandbox.name };
           }
@@ -588,8 +663,7 @@ function makeProvider(backend: 'local' | 'cloud') {
             .idleTimeoutSeconds(idleTimeoutSecs)
             .labels(labels);
 
-          const rootDiskMib =
-            (options as { rootDiskMib?: number } | undefined)?.rootDiskMib ?? config.rootDiskMib;
+          const rootDiskMib = rootDiskFor(config, options);
           if (rootDiskMib !== undefined) builder = builder.rootDisk(rootDiskMib);
           if (workdir) builder = builder.workdir(workdir);
           if (options?.envs && Object.keys(options.envs).length > 0) {
@@ -606,9 +680,9 @@ function makeProvider(backend: 'local' | 'cloud') {
           }
           if (unifiedVolumes) {
             for (const mount of unifiedVolumes) {
-              const ref = resolveVolumeRef(mount.volume);
+              const volumeName = resolveMountVolumeName(mount);
               builder = builder.volume(mount.mountPath, (b) => {
-                const named = b.named(ref.name ?? ref.id ?? '');
+                const named = b.named(volumeName);
                 return mount.readOnly ? named.readonly() : named;
               });
             }
@@ -618,37 +692,11 @@ function makeProvider(backend: 'local' | 'cloud') {
           try {
             sandbox = await builder.create();
           } catch (error) {
-            // Cloud create can fail (e.g. readiness wait expired) after the named sandbox exists.
-            // Only remove it if this attempt created it, never a same-name sandbox owned by someone else.
-            try {
-              const existing = await ctx.sandboxes.get(name);
-              const cfg = await existing.config();
-              if (cfg.spec.labels?.[LABEL_CREATE_ATTEMPT] === attempt) {
-                await retry(() => existing.destroy({ timeoutMs: 10_000 }));
-              }
-            } catch (cleanupError) {
-              if (!isNotFound(cleanupError)) {
-                console.warn(
-                  `[microsandbox] Failed-create cleanup failed for ${JSON.stringify(name)}; check and remove it manually.`,
-                );
-              }
-            }
+            await cleanupFailedCreate(ctx, name, attempt);
             throw error;
           }
 
-          if (options?.signal?.aborted) {
-            try {
-              await retry(() => sandbox.destroy({ timeoutMs: 5_000 }));
-            } catch (error) {
-              if (!isNotFound(error)) {
-                console.warn(
-                  `[microsandbox] Aborted sandbox cleanup failed for ${JSON.stringify(name)} after 3 attempts; check and remove it manually.`,
-                );
-                throw Object.assign(new Error('Aborted sandbox cleanup failed'), { cause: error });
-              }
-            }
-            options.signal.throwIfAborted();
-          }
+          await cleanupIfAborted(sandbox, name, options?.signal);
 
           sandboxTimeouts.set(sandbox, timeoutMs);
           return { instance: sandbox, instanceId: sandbox.name };
@@ -823,7 +871,13 @@ function makeProvider(backend: 'local' | 'cloud') {
             ...encodeMetadata(options?.metadata ?? {}),
           };
 
-          if (wasRunning && options?.scope !== 'disk') {
+          if (ctx.kind === 'remote') {
+            if (options?.scope === 'full') {
+              throw new Error(
+                `Microsandbox cloud does not support live full-memory snapshots. Use scope: 'disk' or backend: 'local'.`,
+              );
+            }
+          } else if (wasRunning && options?.scope !== 'disk') {
             try {
               let builder = ctx.checkpoints
                 .builder(name)
@@ -928,14 +982,30 @@ function makeProvider(backend: 'local' | 'cloud') {
       volume: {
         create: async (config, options) => {
           const ctx = await config._getContext();
+          if (options.kind === 'disk' && ctx.kind !== 'local') {
+            throw new Error(
+              `Microsandbox volume kind 'disk' is only supported on backend: 'local'.`,
+            );
+          }
+          if (options.sizeBytes !== undefined) {
+            if (
+              typeof options.sizeBytes !== 'number' ||
+              !Number.isFinite(options.sizeBytes) ||
+              options.sizeBytes <= 0
+            ) {
+              throw new RangeError(
+                `Microsandbox volume sizeBytes must be a positive finite number.`,
+              );
+            }
+          }
           let builder = ctx.volumes.builder(options.name);
           const isLocalDisk = ctx.kind === 'local' && options.kind === 'disk';
           if (isLocalDisk) {
             builder = builder.disk();
-            if (options.sizeBytes) {
+            if (options.sizeBytes !== undefined) {
               builder = builder.size(Math.max(1, Math.ceil(options.sizeBytes / (1024 * 1024))));
             }
-          } else if (options.sizeBytes) {
+          } else if (options.sizeBytes !== undefined) {
             const mib =
               ctx.kind === 'remote'
                 ? Math.max(1, Math.ceil(options.sizeBytes / (1024 * 1024 * 1024))) * 1024

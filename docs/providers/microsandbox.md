@@ -61,7 +61,7 @@ compute.setConfig({
   provider: microsandbox({
     apiKey: process.env.MSB_API_KEY,
     image: 'python:3.12',
-    computeType: 'standard',
+    computeType: 'performance',
   }),
 });
 
@@ -70,7 +70,7 @@ console.log((await sandbox.runCommand('python --version')).stdout);
 await sandbox.destroy();
 ```
 
-You can also select a configured cloud profile with `microsandbox({ profile: 'production' })`. Calling `microsandbox()` with no configuration checks `MSB_API_KEY` and `MSB_PROFILE`. If neither resolves, the provider reports how to configure cloud or select local mode instead of silently running locally.
+You can also select a configured cloud profile with `microsandbox({ profile: 'production' })`. Calling `microsandbox()` with no configuration checks `MSB_API_KEY`, `MSB_PROFILE`, and the active saved cloud profile (`configuredContext()`). If none resolves to cloud, the provider reports how to configure cloud or select local mode instead of silently running locally.
 
 ## Local backend
 

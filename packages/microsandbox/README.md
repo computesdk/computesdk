@@ -57,7 +57,7 @@ console.log((await sandbox.runCommand('node /tmp/hello.js')).stdout);
 await sandbox.destroy();
 ```
 
-Calling `microsandbox()` with no configuration uses cloud through `MSB_API_KEY` or `MSB_PROFILE`. If neither resolves, the provider reports how to configure cloud or opt into `backend: 'local'`; it never silently falls back to local.
+Calling `microsandbox()` with no configuration uses cloud through `MSB_API_KEY`, `MSB_PROFILE`, or the active saved cloud profile (`configuredContext()`). If none resolves to cloud, the provider reports how to configure cloud or opt into `backend: 'local'`; it never silently falls back to local.
 
 Use a named cloud profile instead of an API key when appropriate:
 
@@ -65,7 +65,7 @@ Use a named cloud profile instead of an API key when appropriate:
 const provider = microsandbox({ profile: 'production' });
 ```
 
-Each provider instance owns an isolated `LocalContext` or `RemoteContext` from `microsandbox@0.8.1`, so multiple tenants, profiles, endpoints, and mixed local/cloud providers run concurrently in the same Node.js process with no shared process-wide backend state.
+Each provider instance owns an isolated `LocalContext` or `RemoteContext` from `microsandbox@0.8.5`, so multiple tenants, profiles, endpoints, and mixed local/cloud providers run concurrently in the same Node.js process with no shared process-wide backend state.
 
 ## Configuration
 
@@ -75,7 +75,7 @@ interface MicrosandboxConfig {
   apiKey?: string;                     // Falls back to MSB_API_KEY
   apiUrl?: string;                     // Optional endpoint override; requires apiKey
   profile?: string;                    // Named cloud profile; mutually exclusive with apiKey/apiUrl
-  computeType?: 'standard' | 'shared'; // Cloud compute tier (cloud backend only)
+  computeType?: 'performance' | 'shared' | 'standard'; // Cloud compute tier (cloud backend only)
   requestTimeoutMs?: number;           // Cloud HTTP request timeout in ms (cloud backend only)
   home?: string;                       // Custom local home directory (local backend only)
   configPath?: string;                 // Custom local config file path (local backend only)
@@ -93,7 +93,7 @@ interface MicrosandboxConfig {
 }
 ```
 
-Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`, `cpus`, `vcpus`, `memory`, `memoryMb`, `memoryMiB`, `memoryMib`, `memMiB`, `rootDiskMib`, `ephemeral`, `timeout`, `name`, `directory`, `envs`, `metadata`, `volumes` (including `readOnly`), and `ports` options override or extend provider defaults where applicable.
+Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`, `cpus`, `vcpus`, `memory`, `memoryMb`, `memoryMiB`, `memoryMib`, `memMiB`, `diskMiB`, `diskMb`, `rootDiskMib`, `ephemeral`, `timeout`, `name`, `directory`, `envs`, `metadata`, `volumes` (including `readOnly`), and `ports` options override or extend provider defaults where applicable.
 
 `sandbox.getInstance()` returns the native `microsandbox` `Sandbox` handle directly.
 

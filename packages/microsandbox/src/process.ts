@@ -548,8 +548,14 @@ class MicrosandboxJobHandle implements ProcessHandle {
   async kill(signal = 'SIGTERM'): Promise<void> {
     if (this.exitResult) return;
     const { name, num } = parseSignal(signal);
+    const previous = this.sentSignal;
     this.sentSignal = name;
-    await this.job.signal(num);
+    try {
+      await this.job.signal(num);
+    } catch (error) {
+      if (!this.exitResult) this.sentSignal = previous;
+      throw error;
+    }
   }
 }
 

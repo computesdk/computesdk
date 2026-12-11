@@ -32,7 +32,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "microsandbox": "^0.8.1"
+    "microsandbox": "^0.8.5"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",

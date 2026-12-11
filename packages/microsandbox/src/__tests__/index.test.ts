@@ -35,6 +35,10 @@ const mock = vi.hoisted(() => ({
   createdStatus: 'running',
   skipSandboxOnError: false,
   liveSnapshotUnsupported: true,
+  liveSnapshotAttempts: 0,
+  configuredContextKind: 'local' as 'local' | 'remote',
+  configuredContextOptions: {} as Record<string, unknown>,
+  jobSignalError: null as Error | null,
   checkpoints: new Map<string, any>(),
   removedCheckpoints: [] as Array<{ ref: string; force?: boolean }>,
   volumes: new Map<string, any>(),
@@ -262,6 +266,7 @@ vi.mock('microsandbox', () => {
     }
 
     async signal(sig: number) {
+      if (mock.jobSignalError) throw mock.jobSignalError;
       this.signals.push(sig);
     }
 
@@ -692,10 +697,13 @@ vi.mock('microsandbox', () => {
               return builder;
             },
             async create() {
-              if (scope === 'full' && mock.liveSnapshotUnsupported) {
-                throw Object.assign(new Error('unsupported: live full snapshot'), {
-                  code: 'unsupported',
-                });
+              if (scope === 'full') {
+                mock.liveSnapshotAttempts++;
+                if (mock.liveSnapshotUnsupported) {
+                  throw Object.assign(new Error('unsupported: live full snapshot'), {
+                    code: 'unsupported',
+                  });
+                }
               }
               const cp = new FakeCheckpoint(name, scope, sourceSandbox, [
                 ...labelEntries,
@@ -811,7 +819,13 @@ vi.mock('microsandbox', () => {
     }
   }
 
-  return { LocalContext, RemoteContext };
+  function configuredContext() {
+    return mock.configuredContextKind === 'remote'
+      ? new RemoteContext({ source: 'configured', ...mock.configuredContextOptions })
+      : new LocalContext({ source: 'configured', ...mock.configuredContextOptions });
+  }
+
+  return { LocalContext, RemoteContext, configuredContext };
 });
 
 let microsandbox: typeof import('../index.js').microsandbox;
@@ -855,6 +869,10 @@ beforeEach(async () => {
   mock.createdStatus = 'running';
   mock.skipSandboxOnError = false;
   mock.liveSnapshotUnsupported = true;
+  mock.liveSnapshotAttempts = 0;
+  mock.configuredContextKind = 'local';
+  mock.configuredContextOptions = {};
+  mock.jobSignalError = null;
   mock.checkpoints.clear();
   mock.removedCheckpoints.length = 0;
   mock.volumes.clear();
@@ -943,7 +961,7 @@ describe('microsandbox provider', () => {
     const provider = microsandbox({
       apiKey: 'secret',
       apiUrl: 'https://cloud.example.test',
-      computeType: 'standard',
+      computeType: 'performance',
       requestTimeoutMs: 15_000,
       ports: [3000],
     });
@@ -954,7 +972,7 @@ describe('microsandbox provider', () => {
       kind: 'remote',
       apiKey: 'secret',
       url: 'https://cloud.example.test',
-      computeType: 'standard',
+      computeType: 'performance',
       requestTimeoutMs: 15_000,
     });
     expect(mock.created[0]).toMatchObject({ contextKind: 'remote', ports: [] });
@@ -1533,13 +1551,106 @@ describe('microsandbox provider', () => {
 
     expect(snap.id).toBe('ref:disk-snap');
     expect(snap.metadata.scope).toBe('disk');
+    expect(mock.liveSnapshotAttempts).toBe(0);
     expect(mock.stopAttempts).toBe(1);
     expect(mock.ensureRunningCalls).toBe(1);
     expect(mock.sandboxes.get('disk-src')!.statusValue).toBe('running');
 
+    // Cloud rejects explicit scope: 'full' without attempting a live capture.
+    await expect(
+      provider.snapshot!.create(sandbox.instanceId, { name: 'bad-full', scope: 'full' }),
+    ).rejects.toThrow(/does not support live full-memory snapshots/i);
+    expect(mock.liveSnapshotAttempts).toBe(0);
+
     // Cloud restore must not pass local-only allowMissingResources().
     await provider.instances.create({ name: 'cloud-restored', snapshotId: snap.id });
     expect(mock.created[1].allowMissingResources).toBeUndefined();
+  });
+
+  it('cleans up orphaned sandbox on failed snapshot restore', async () => {
+    const provider = microsandbox({ apiKey: 'key' });
+    const sandbox = await provider.instances.create({ name: 'restore-src', ephemeral: false });
+    const snap = await provider.snapshot!.create(sandbox.instanceId, { name: 'restore-snap' });
+
+    mock.createError = new Error('readiness timed out');
+    await expect(
+      provider.instances.create({ name: 'failed-restore', snapshotId: snap.id }),
+    ).rejects.toThrow('readiness timed out');
+    expect(mock.sandboxes.has('failed-restore')).toBe(false);
+    expect(mock.destroyAttempts).toBe(1);
+  });
+
+  it('resolves active saved cloud profiles via configuredContext() without falling back to local', async () => {
+    mock.configuredContextKind = 'remote';
+    mock.configuredContextOptions = { profile: 'saved-default' };
+
+    const provider = microsandbox({ computeType: 'shared', requestTimeoutMs: 12_000 });
+    await provider.instances.create({ name: 'configured-cloud' });
+
+    expect(mock.contexts.at(-1)).toMatchObject({
+      kind: 'remote',
+      source: 'configured',
+      profile: 'saved-default',
+      computeType: 'shared',
+      requestTimeoutMs: 12_000,
+    });
+  });
+
+  it('rejects backend-mismatched options on local and cloud', async () => {
+    await expect(
+      microsandbox({ backend: 'local', computeType: 'performance' }).instances.create(),
+    ).rejects.toThrow(/cloud options/i);
+    await expect(
+      microsandbox({ backend: 'local', requestTimeoutMs: 5_000 }).instances.create(),
+    ).rejects.toThrow(/cloud options/i);
+    await expect(
+      microsandbox({ apiKey: 'key', home: '/tmp/local-home' }).instances.create(),
+    ).rejects.toThrow(/local options/i);
+    await expect(
+      microsandbox({ apiKey: 'key', configPath: '/tmp/config.toml' }).instances.create(),
+    ).rejects.toThrow(/local options/i);
+  });
+
+  it('validates volume kind on cloud, sizeBytes bounds, empty volume mount refs, and diskMiB/diskMb', async () => {
+    const cloudProvider = microsandbox({ apiKey: 'key' });
+    await expect(
+      cloudProvider.volume!.create({ name: 'bad-disk', kind: 'disk' }),
+    ).rejects.toThrow(/kind 'disk' is only supported on backend: 'local'/i);
+    await expect(
+      cloudProvider.volume!.create({ name: 'zero-vol', sizeBytes: 0 }),
+    ).rejects.toThrow(/positive finite number/i);
+    await expect(
+      cloudProvider.volume!.create({ name: 'neg-vol', sizeBytes: -1024 }),
+    ).rejects.toThrow(/positive finite number/i);
+    await expect(
+      cloudProvider.instances.create({
+        name: 'empty-mount',
+        volumes: [{ volume: { name: '   ' }, mountPath: '/data' }],
+      }),
+    ).rejects.toThrow(/requires a volume name or id/i);
+
+    await cloudProvider.instances.create({ name: 'disk-mib', diskMiB: 2048 });
+    await cloudProvider.instances.create({ name: 'disk-mb', diskMb: 4096 });
+    expect(mock.created.at(-2)?.rootDisk).toBe(2048);
+    expect(mock.created.at(-1)?.rootDisk).toBe(4096);
+  });
+
+  it('rolls back sentSignal when Job.signal rejects during kill()', async () => {
+    const provider = microsandbox({ backend: 'local' });
+    const sandbox = await provider.instances.create({ name: 'kill-fail-box' });
+    const proc = await sandbox.startProcess('sleep 60');
+
+    mock.jobSignalError = new Error('job signal failed');
+    await expect(proc.kill('SIGKILL')).rejects.toThrow('job signal failed');
+    mock.jobSignalError = null;
+
+    mock.lastJob.pushEvent({
+      type: 'completed',
+      value: { pid: 4242, state: 'exited', exitCode: 0, timedOut: false },
+    });
+    const result = await proc.wait();
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
   });
 
   it('refuses to snapshot a running ephemeral sandbox instead of stopping it away', async () => {
