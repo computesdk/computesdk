@@ -804,17 +804,15 @@ function preconnectMiosa(
   // never use. resolveAuth still raises the descriptive error on first call.
   if (!hasUsableCredentials(config)) return;
 
-  // With the regional endpoint in use, create/exec/destroy never touch the
-  // account API, so only the runner client is warmed. The account API pool
-  // (list, getById, getUrl, filesystem, snapshots, fallback creates) opens
-  // when a call first goes there: warming it here would put its TLS
-  // handshakes on the thread ahead of the runner connections.
+  // With the regional endpoint in use, warm both the regional runner client
+  // and the account API HTTP/2 pool so control-plane calls (list, getById,
+  // getUrl, volumes, snapshots, and fallback creates) skip a cold TLS
+  // handshake on first use.
   const runner = resolveRunnerRouting(config);
   if (runner) {
     // resolveAuth cannot throw here: the credentials were checked above. It
     // also keys the warmed client exactly as the first create will look it up.
     void getRunnerClient(resolveAuth(config)).catch(() => undefined);
-    return;
   }
 
   const baseUrl = (config.baseUrl ?? baseUrlFromEnv()).replace(/\/+$/, "");
@@ -1180,6 +1178,7 @@ async function getRunnerClient(auth: MiosaAuth): Promise<MiosaRunnerClient> {
 export async function closeMiosaRunnerConnections(): Promise<void> {
   const pending = [...runnerClients.values()];
   runnerClients.clear();
+  runnerReadySandboxes.clear();
   await Promise.all(
     pending.map(async (clientPromise) => {
       try {
@@ -1201,20 +1200,110 @@ function unwrapExecResult(raw: Record<string, unknown>): MiosaExecResult {
     : (raw as MiosaExecResult);
 }
 
-// Headroom past the command's own server-side timeout for the exec stream
+interface RunnerExecExtendedOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  timeout?: number;
+  timeoutMs?: number;
+}
+
+interface RunnerClientEnhancements {
+  exec?: (
+    sandboxId: string,
+    command: string,
+    opts?: RunnerExecExtendedOptions,
+  ) => Promise<Record<string, unknown>>;
+  pause?: (
+    sandboxId: string,
+    opts?: { timeoutMs?: number },
+  ) => Promise<{ instance_id?: string; state?: string }>;
+  resume?: (
+    sandboxId: string,
+    opts?: { timeoutMs?: number },
+  ) => Promise<{ instance_id?: string; state?: string }>;
+  uploadFile?: (
+    sandboxId: string,
+    path: string,
+    content: string | Uint8Array,
+    opts?: { filename?: string; contentLength?: number },
+  ) => Promise<unknown>;
+  downloadFile?: (
+    sandboxId: string,
+    path: string,
+  ) => Promise<Uint8Array>;
+  filesystem?: {
+    exists?: (
+      sandboxId: string,
+      path: string,
+    ) => Promise<{ exists?: boolean; refusal?: string }>;
+    upload?: (
+      sandboxId: string,
+      path: string,
+      content: string | Uint8Array,
+      opts?: { filename?: string; contentLength?: number },
+    ) => Promise<unknown>;
+    download?: (
+      sandboxId: string,
+      path: string,
+    ) => Promise<Uint8Array>;
+  };
+}
+
+// Headroom past the command's own server-side timeout for the exec call
 // to finish: the runner enforces `timeout` seconds on the command itself,
-// so a stream still open this long after it must be wedged - readiness
+// so a request still open this long after it must be wedged - readiness
 // queueing and final drain ride inside the slack.
 const RUNNER_EXEC_DRAIN_SLACK_MS = 120_000;
 
-// How long exec waits for a runner sandbox to finish launching. Runner
-// create answers while the machine is still coming up (its create result
-// reports state "stopped"), and an exec issued mid-launch parks in a
-// server-side hold that drops the stream after about a minute - before
-// the command ever runs. A fresh sandbox needs the launch window plus a
-// margin; a warm one costs this call a single GET.
+// Older @miosa/sdk releases without RunnerClient.exec timeoutMs pass-through
+// enforce a hardcoded 30s transport deadline on buffered exec. Commands asking
+// for longer timeouts fall back to execStream on those older SDKs.
+const LEGACY_RUNNER_EXEC_MAX_TIMEOUT_MS = 25_000;
+
+function runnerSupportsExtendedExecTimeout(
+  client: MiosaRunnerClient,
+): boolean {
+  const enhanced = client as unknown as RunnerClientEnhancements;
+  return (
+    typeof enhanced.uploadFile === "function" ||
+    typeof enhanced.pause === "function"
+  );
+}
+
+/**
+ * Bounded LRU set of regional sandbox IDs already observed as ready (from
+ * create_and_wait returning state "running"/"ready" or a completed readiness
+ * poll), eliminating redundant GET /api/v1/sandboxes/:id round trips before
+ * every exec and filesystem call.
+ */
+const RUNNER_READY_CACHE_LIMIT = 2_048;
+const runnerReadySandboxes = new Set<string>();
+
+function isRunnerRecordReady(state: unknown): boolean {
+  return state === "running" || state === "ready";
+}
+
+function markRunnerReady(sandboxId: string): void {
+  if (!sandboxId) return;
+  if (runnerReadySandboxes.has(sandboxId)) {
+    runnerReadySandboxes.delete(sandboxId);
+  } else if (runnerReadySandboxes.size >= RUNNER_READY_CACHE_LIMIT) {
+    const oldest = runnerReadySandboxes.values().next().value;
+    if (oldest !== undefined) runnerReadySandboxes.delete(oldest);
+  }
+  runnerReadySandboxes.add(sandboxId);
+}
+
+function clearRunnerReady(sandboxId: string): void {
+  runnerReadySandboxes.delete(sandboxId);
+}
+
+// How long exec and fs operations wait for a launching runner sandbox.
+// Sandboxes created with wait_ready already settle in state "running" and skip
+// this poll via runnerReadySandboxes; when polling is needed, exponential
+// backoff checks quickly before settling at 500ms.
 const RUNNER_READY_WAIT_MS = 180_000;
-const RUNNER_READY_POLL_MS = 2_000;
+const RUNNER_READY_POLL_SCHEDULE_MS = [25, 50, 100, 250, 500] as const;
 
 // While a fresh sandbox attaches, the per-sandbox GET answers 404 - a
 // keep-waiting signal, but only inside this window. A 404 that outlives it
@@ -1224,30 +1313,36 @@ const RUNNER_READY_POLL_MS = 2_000;
 const RUNNER_NOT_FOUND_GRACE_MS = 30_000;
 
 /**
- * Waits until the runner reports the sandbox ready to exec. While it
- * launches the per-sandbox GET answers 404 (the runner has not attached
- * the sandbox record on its host yet) - a keep-waiting signal only until
- * the attach window is plainly past, when the 404 means "not mine" and
- * rethrows. `stopping`/gone sandboxes throw; anything else unusual
- * surfaces on expiry.
+ * Waits until the runner reports the sandbox ready to exec. Returns
+ * immediately when `sandboxId` is already cached as ready. While launching,
+ * the per-sandbox GET may answer 404 until the host attaches the sandbox -
+ * a keep-waiting signal only until the attach window expires, when the 404
+ * means "not mine" and rethrows. `stopping`/`stopped` sandboxes throw.
  */
 async function waitForRunnerReady(
   client: MiosaRunnerClient,
   sandboxId: string,
   budgetMs: number,
 ): Promise<void> {
+  if (runnerReadySandboxes.has(sandboxId)) return;
   const deadline = Date.now() + budgetMs;
   let lastState: string | undefined;
   let notFoundSince: number | undefined;
+  let attempt = 0;
   for (;;) {
     try {
       const record = await client.get(sandboxId);
+      const state: string = record.state;
       notFoundSince = undefined;
-      lastState = record.state;
-      if (record.state === "ready") return;
-      if (record.state === "stopping" || record.state === "stopped") {
+      lastState = state;
+      if (isRunnerRecordReady(state)) {
+        markRunnerReady(sandboxId);
+        return;
+      }
+      if (state === "stopping" || state === "stopped") {
+        clearRunnerReady(sandboxId);
         throw new Error(
-          `miosa runner sandbox ${sandboxId} is ${record.state} - not running the command`,
+          `miosa runner sandbox ${sandboxId} is ${state} - not running the command`,
         );
       }
     } catch (error) {
@@ -1261,25 +1356,23 @@ async function waitForRunnerReady(
         `miosa runner sandbox ${sandboxId} still ${lastState ?? "not provisioned"} after ${Math.round(budgetMs / 1000)}s - never became ready`,
       );
     }
+    const pollDelay =
+      RUNNER_READY_POLL_SCHEDULE_MS[
+        Math.min(attempt, RUNNER_READY_POLL_SCHEDULE_MS.length - 1)
+      ]!;
+    attempt += 1;
     await new Promise((resolve) =>
-      setTimeout(resolve, Math.min(RUNNER_READY_POLL_MS, deadline - Date.now())),
+      setTimeout(resolve, Math.min(pollDelay, Math.max(0, deadline - Date.now()))),
     );
   }
 }
 
 /**
- * Runs a command on the runner via exec/stream and folds the events into
- * the buffered result shape callers receive.
- *
- * RunnerClient.exec rides on a transport request whose deadline is the
- * SDK's 30s default - exec never overrides it - so every buffered exec
- * dies client-side at 30s no matter what server-side `timeout` it asked
- * for, and any install/build legitimately past that reads as a command
- * failure. exec/stream carries no transport deadline (the request settles
- * on response headers), so it is the only runner exec that can outlive
- * 30s. The caller's own budget still binds: the server-side `timeout`
- * enforces it, and the client deadline here stops a wedged stream at
- * budget + slack.
+ * Runs a command on the runner. Prefers buffered `client.exec` over the warm
+ * runner transport (HTTP/3 when available) when no streaming callbacks are
+ * requested, passing `timeout` and `timeoutMs` on SDKs that support extended
+ * exec deadlines. Falls back to `client.execStream` when streaming callbacks
+ * are provided or when a long timeout requires an older SDK's stream path.
  */
 async function execOnRunner(
   client: MiosaRunnerClient,
@@ -1287,24 +1380,64 @@ async function execOnRunner(
   command: string,
   options?: RunCommandOptions,
 ): Promise<MiosaExecResult> {
-  // A create-then-exec sequence reaches here while the sandbox is still
-  // launching; without the wait the exec's stream dies in the server-side
-  // hold and the command never runs.
   await waitForRunnerReady(client, sandboxId, RUNNER_READY_WAIT_MS);
-  const events = await client.execStream(sandboxId, command, {
+
+  // Server-side exec timeout defaults to 30s when the caller sends none.
+  const commandBudgetMs = options?.timeout ?? 30_000;
+  const baseExecOpts: RunnerExecExtendedOptions = {
     ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options?.env !== undefined ? { env: options.env } : {}),
     ...(options?.timeout !== undefined
       ? { timeout: Math.ceil(options.timeout / 1000) }
       : {}),
-  });
+  };
+
+  const wantsStreaming =
+    typeof options?.onStdout === "function" ||
+    typeof options?.onStderr === "function";
+  const enhanced = client as unknown as RunnerClientEnhancements;
+  const hasBufferedExec = typeof enhanced.exec === "function";
+  const supportsExtendedTimeout = runnerSupportsExtendedExecTimeout(client);
+  const fitsLegacyTransportTimeout =
+    options?.timeout === undefined ||
+    options.timeout <= LEGACY_RUNNER_EXEC_MAX_TIMEOUT_MS;
+
+  if (
+    !wantsStreaming &&
+    hasBufferedExec &&
+    (supportsExtendedTimeout || fitsLegacyTransportTimeout)
+  ) {
+    try {
+      const bufferedOpts: RunnerExecExtendedOptions = supportsExtendedTimeout
+        ? {
+            ...baseExecOpts,
+            timeoutMs: commandBudgetMs + RUNNER_EXEC_DRAIN_SLACK_MS,
+          }
+        : baseExecOpts;
+      const raw = await enhanced.exec!(sandboxId, command, bufferedOpts);
+      return unwrapExecResult(raw);
+    } catch (error) {
+      if (isRunnerReadinessInvalidatingError(error)) {
+        clearRunnerReady(sandboxId);
+      }
+      throw error;
+    }
+  }
+
+  let events: AsyncIterable<import("@miosa/sdk").RunnerExecStreamEvent>;
+  try {
+    events = await client.execStream(sandboxId, command, baseExecOpts);
+  } catch (error) {
+    if (isRunnerReadinessInvalidatingError(error)) {
+      clearRunnerReady(sandboxId);
+    }
+    throw error;
+  }
 
   const stdout: string[] = [];
   const stderr: string[] = [];
   let exitCode: number | undefined;
 
-  // Server-side exec timeout defaults to 30s when the caller sends none.
-  const commandBudgetMs = options?.timeout ?? 30_000;
   const deadline = Date.now() + commandBudgetMs + RUNNER_EXEC_DRAIN_SLACK_MS;
   const iterator = events[Symbol.asyncIterator]();
   const STALLED = Symbol("stalled");
@@ -1312,48 +1445,60 @@ async function execOnRunner(
   let eventsSeen = 0;
   let firstUnrecognized: unknown;
   let lastUnrecognized: unknown;
-  for (;;) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      stalled = true;
-      break;
-    }
-    let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    const raced = await Promise.race([
-      iterator.next(),
-      new Promise<typeof STALLED>((resolve) => {
-        stallTimer = setTimeout(() => resolve(STALLED), remaining);
-      }),
-    ]);
-    if (stallTimer !== undefined) clearTimeout(stallTimer);
-    if (raced === STALLED) {
-      stalled = true;
-      break;
-    }
-    if (raced.done) break;
-    const event = raced.value;
-    eventsSeen += 1;
-    // Terminal-event shape follows the SDK's normalizeExecEvent: `exit` is
-    // the documented type, but a frame carrying an exit code under any
-    // other event name, or a bare numeric payload, is the same signal.
-    // The runner's real wire shape is flatter than its type declaration:
-    // output frames arrive as `{"text": "<chunk>"}` with no channel field
-    // (stdout and stderr are merged), so text frames fold into stdout.
-    const raw = event as Record<string, unknown>;
-    if (typeof raw?.["text"] === "string") {
-      stdout.push(raw["text"]);
-    } else if (event.type === "stdout") stdout.push(event.line);
-    else if (event.type === "stderr") stderr.push(event.line);
-    else {
-      const code =
-        raw?.["exit_code"] ?? raw?.["exitCode"] ?? (typeof raw === "number" ? raw : undefined);
-      if (typeof code === "number" && Number.isFinite(code)) {
-        exitCode = code;
+  try {
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        stalled = true;
+        break;
+      }
+      let stallTimer: ReturnType<typeof setTimeout> | undefined;
+      const raced = await Promise.race([
+        iterator.next(),
+        new Promise<typeof STALLED>((resolve) => {
+          stallTimer = setTimeout(() => resolve(STALLED), remaining);
+        }),
+      ]);
+      if (stallTimer !== undefined) clearTimeout(stallTimer);
+      if (raced === STALLED) {
+        stalled = true;
+        break;
+      }
+      if (raced.done) break;
+      const event = raced.value;
+      eventsSeen += 1;
+      // Terminal-event shape follows the SDK's normalizeExecEvent: `exit` is
+      // the documented type, but a frame carrying an exit code under any
+      // other event name, or a bare numeric payload, is the same signal.
+      // The runner's real wire shape is flatter than its type declaration:
+      // output frames arrive as `{"text": "<chunk>"}` with no channel field
+      // (stdout and stderr are merged), so text frames fold into stdout.
+      const raw = event as Record<string, unknown>;
+      if (typeof raw?.["text"] === "string") {
+        stdout.push(raw["text"]);
+        options?.onStdout?.(raw["text"]);
+      } else if (event.type === "stdout") {
+        stdout.push(event.line);
+        options?.onStdout?.(event.line);
+      } else if (event.type === "stderr") {
+        stderr.push(event.line);
+        options?.onStderr?.(event.line);
       } else {
-        if (firstUnrecognized === undefined) firstUnrecognized = raw;
-        lastUnrecognized = raw;
+        const code =
+          raw?.["exit_code"] ?? raw?.["exitCode"] ?? (typeof raw === "number" ? raw : undefined);
+        if (typeof code === "number" && Number.isFinite(code)) {
+          exitCode = code;
+        } else {
+          if (firstUnrecognized === undefined) firstUnrecognized = raw;
+          lastUnrecognized = raw;
+        }
       }
     }
+  } catch (error) {
+    if (isRunnerReadinessInvalidatingError(error)) {
+      clearRunnerReady(sandboxId);
+    }
+    throw error;
   }
 
   if (stalled) {
@@ -1411,6 +1556,37 @@ function isRunnerNotOwnedError(error: unknown): boolean {
     (error as { status?: unknown }).status === 421 &&
     !(error as { runnerUrl?: unknown }).runnerUrl
   );
+}
+
+/** True when a runner answered that a route has not been rolled out yet
+ * (RunnerRouteUnsupportedError, 405, 501, 400 RUNNER_UNSUPPORTED_REQUEST, or
+ * a router-level 404 with lowercase `not_found` / `http_404`). */
+function isRunnerRouteUnsupportedError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const shaped = error as {
+    name?: unknown;
+    status?: unknown;
+    code?: unknown;
+    isRouteUnsupported?: unknown;
+  };
+  if (shaped.name === "RunnerRouteUnsupportedError") return true;
+  if (shaped.isRouteUnsupported === true) return true;
+  if (shaped.status === 405 || shaped.status === 501) return true;
+  if (shaped.code === "RUNNER_UNSUPPORTED_REQUEST") return true;
+  if (
+    shaped.status === 404 &&
+    (shaped.code === "not_found" || shaped.code === "http_404")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isRunnerReadinessInvalidatingError(error: unknown): boolean {
+  if (isRunnerNotOwnedError(error)) return true;
+  if (typeof error !== "object" || error === null) return false;
+  const status = (error as { status?: unknown }).status;
+  return status === 409 || status === 410;
 }
 
 /** The control plane and the runner both refuse a destroy while another
@@ -1503,12 +1679,14 @@ async function fsOnRunner<T>(
 ): Promise<T> {
   const client = await getRunnerClient(sandbox);
   try {
-    // Same gate execOnRunner applies: a create-then-write sequence reaches
-    // here while the sandbox is still launching, and the fs routes 404
-    // until the runner has attached it.
+    // Skip the GET readiness poll when the sandbox is already cached ready;
+    // launching sandboxes still poll quickly before hitting fs routes.
     await waitForRunnerReady(client, sandbox.record.id, RUNNER_READY_WAIT_MS);
     return await run(client);
   } catch (error) {
+    if (isRunnerReadinessInvalidatingError(error)) {
+      clearRunnerReady(sandbox.record.id);
+    }
     // A handle from getById/list for a sandbox created elsewhere carries no
     // recorded origin and defaults to the runner; a not-found there means
     // that endpoint does not own the sandbox, so the account API can take
@@ -1688,6 +1866,33 @@ async function downloadFromRunner(
   client: MiosaRunnerClient,
   path: string,
 ): Promise<string | undefined> {
+  const enhanced = client as unknown as RunnerClientEnhancements;
+  const pooledDownload =
+    typeof enhanced.filesystem?.download === "function"
+      ? () => enhanced.filesystem!.download!(sandbox.record.id, path)
+      : typeof enhanced.downloadFile === "function"
+        ? () => enhanced.downloadFile!(sandbox.record.id, path)
+        : undefined;
+  if (pooledDownload) {
+    try {
+      const bytes = await pooledDownload();
+      return new TextDecoder().decode(bytes);
+    } catch (error) {
+      const status =
+        typeof error === "object" && error !== null
+          ? (error as { status?: unknown }).status
+          : undefined;
+      if (
+        status === 404 ||
+        status === 405 ||
+        isRunnerRouteUnsupportedError(error)
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
   const result = await runnerFsFetch(
     sandbox,
     client,
@@ -2133,8 +2338,6 @@ async function execInSandbox(
       // the same contract as the control plane (C2).
       const client = await getRunnerClient(sandbox);
       try {
-        // Streamed, not buffered: the buffered exec dies on the transport's
-        // 30s request deadline whatever the command's own timeout is.
         result = await execOnRunner(
           client,
           sandbox.record.id,
@@ -2254,6 +2457,11 @@ function settleCreated(auth: MiosaAuth, created: CreatedSandbox): MiosaAuth {
     sandboxRunnerUrl.set(created.record.id, created.runnerUrl);
   } else {
     sandboxRunnerUrl.delete(created.record.id);
+  }
+  if (!created.servedByAccountApi && isRunnerRecordReady(created.record.state)) {
+    markRunnerReady(created.record.id);
+  } else {
+    clearRunnerReady(created.record.id);
   }
   return created.servedByAccountApi
     ? { apiKey: auth.apiKey, baseUrl: auth.baseUrl }
@@ -2442,33 +2650,120 @@ async function runFirstCommand(
 // ── Provider ────────────────────────────────────────────────────────────────
 
 /**
- * Same-box pause/resume on the native handle. MIOSA suspends a Firecracker
- * sandbox in place (memory, processes and files survive) through
- * POST /sandboxes/:id/pause and /resume on the account API. The regional
- * endpoint's runtime has no pause, so a regional sandbox gets a clear error
- * naming the remedy instead of the account API's bare 404. Attached as
- * non-enumerable methods so the handle still serialises as plain data.
+ * Same-box pause/resume on the native handle. Uses runner-native pause/resume
+ * when available on regional sandboxes, falling back cleanly to the account API
+ * when the route is not yet rolled out or the sandbox is owned by the account
+ * API. Attached as non-enumerable methods so the handle still serialises as
+ * plain data.
  */
 async function lifecycleVerb(
   sandbox: MiosaSandbox,
   verb: "pause" | "resume",
 ): Promise<MiosaSandboxRecord> {
   const sandboxId = await resolveSandboxId(sandbox.apiKey, sandbox.record.id);
-  if (sandbox.runner || sandboxTransport.get(sandboxId) === "regional") {
-    throw new Error(
+  const isRegional =
+    sandbox.runner !== undefined ||
+    sandboxTransport.get(sandboxId) === "regional";
+
+  const runOnAccountApi = async (): Promise<MiosaSandboxRecord> => {
+    const payload = await miosaRequest<unknown>(
+      { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
+      "POST",
+      `/sandboxes/${encodeURIComponent(sandboxId)}/${verb}`,
+    );
+    const result = unwrapData<Partial<MiosaSandboxRecord>>(payload);
+    if (typeof result?.state === "string") sandbox.record.state = result.state;
+    return sandbox.record;
+  };
+
+  const regionalUnavailableError = (): Error =>
+    new Error(
       `MIOSA cannot ${verb} sandbox ${sandboxId}: sandboxes on the regional ` +
-        `endpoint have no pause/resume — recreate it with runnerMode: false ` +
+        `endpoint have no pause/resume - recreate it with runnerMode: false ` +
         `(or MIOSA_RUNNER_MODE=0) to ${verb} it.`,
     );
+
+  if (isRegional) {
+    const knownRegional = sandboxTransport.get(sandboxId) === "regional";
+    const runnerAuth: MiosaAuth = sandbox.runner
+      ? sandbox
+      : { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl, runner: {} };
+    const client = await getRunnerClient(runnerAuth);
+    const enhanced = client as unknown as RunnerClientEnhancements;
+    const runnerFn = enhanced[verb];
+
+    if (typeof runnerFn === "function") {
+      try {
+        const result = await runnerFn.call(client, sandboxId);
+        if (verb === "pause") {
+          clearRunnerReady(sandboxId);
+          sandbox.record.state =
+            typeof result?.state === "string" ? result.state : "paused";
+        } else {
+          const rawState =
+            typeof result?.state === "string" ? result.state : "running";
+          sandbox.record.state = rawState === "ready" ? "running" : rawState;
+          if (isRunnerRecordReady(rawState)) {
+            markRunnerReady(sandboxId);
+          }
+        }
+        return sandbox.record;
+      } catch (error) {
+        const status =
+          typeof error === "object" && error !== null
+            ? (error as { status?: unknown }).status
+            : undefined;
+        const code =
+          typeof error === "object" && error !== null
+            ? (error as { code?: unknown }).code
+            : undefined;
+        const routeUnsupported =
+          isRunnerRouteUnsupportedError(error) ||
+          ((status === 404 || status === 405) && code !== "NOT_FOUND");
+        if (
+          !knownRegional &&
+          (isRunnerNotOwnedError(error) || routeUnsupported)
+        ) {
+          const record = await runOnAccountApi();
+          sandboxTransport.set(sandboxId, "account");
+          sandbox.runner = undefined;
+          clearRunnerReady(sandboxId);
+          return record;
+        }
+        if (knownRegional && routeUnsupported) {
+          try {
+            return await runOnAccountApi();
+          } catch (accountError) {
+            if (isNotFoundError(accountError)) {
+              throw regionalUnavailableError();
+            }
+            throw accountError;
+          }
+        }
+        if (isRunnerReadinessInvalidatingError(error)) {
+          clearRunnerReady(sandboxId);
+        }
+        throw error;
+      }
+    }
+
+    if (knownRegional) {
+      throw regionalUnavailableError();
+    }
+    try {
+      const record = await runOnAccountApi();
+      sandboxTransport.set(sandboxId, "account");
+      sandbox.runner = undefined;
+      return record;
+    } catch (accountError) {
+      if (isNotFoundError(accountError)) {
+        throw regionalUnavailableError();
+      }
+      throw accountError;
+    }
   }
-  const payload = await miosaRequest<unknown>(
-    { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
-    "POST",
-    `/sandboxes/${encodeURIComponent(sandboxId)}/${verb}`,
-  );
-  const result = unwrapData<Partial<MiosaSandboxRecord>>(payload);
-  if (typeof result?.state === "string") sandbox.record.state = result.state;
-  return sandbox.record;
+
+  return runOnAccountApi();
 }
 
 export type MiosaSandboxHandle = MiosaSandbox & {
@@ -2941,6 +3236,23 @@ export const MIOSA_SIZE_CONTRACTS: Readonly<
   "2xl": Object.freeze({ size: "xl", vcpus: 16, memoryMiB: 32768, diskMiB: 81920 }),
 });
 
+/** Built-in OCI image references served directly by the regional runner. */
+const RUNNER_BUILTIN_OCI_IMAGES = new Set([
+  "ubuntu:24.04",
+  "ubuntu:noble",
+  "ubuntu:latest",
+  "docker.io/library/ubuntu:24.04",
+  "docker.io/library/ubuntu:noble",
+  "docker.io/library/ubuntu:latest",
+]);
+
+function isRunnerBuiltinOciImage(image: unknown): boolean {
+  return (
+    typeof image === "string" &&
+    RUNNER_BUILTIN_OCI_IMAGES.has(image.trim().toLowerCase())
+  );
+}
+
 /** MIOSA's own resource fields, which would compete with the named contract. */
 const MIOSA_RESOURCE_FIELDS = [
   "cpu_count",
@@ -3060,14 +3372,17 @@ const createMiosaProvider = defineProvider<
         // Route directly to the account API for explicit runnerMode opt-outs
         // (including snapshot.capabilities.createOptions) and options the
         // regional endpoint does not serve: region placement, create-time
-        // volumes, Firecracker runtime_profile, OCI images, snapshot restores,
-        // templates, persistent sandboxes, and explicit custom dimensions.
+        // volumes, Firecracker runtime_profile, custom OCI images, snapshot
+        // restores, templates, persistent sandboxes, and explicit custom
+        // dimensions. Built-in OCI images and named sizes (xs/small/medium/large)
+        // attempt the regional runner first and fall back automatically on
+        // 400 RUNNER_UNSUPPORTED_REQUEST.
         const needsAccountApi =
           explicitRunnerMode === false ||
           region !== undefined ||
           createVolumes.length > 0 ||
           profile === "standard" ||
-          body.image !== undefined ||
+          (body.image !== undefined && !isRunnerBuiltinOciImage(body.image)) ||
           body.snapshot_id !== undefined ||
           body.template_id !== undefined ||
           body.persistent === true ||
@@ -3151,6 +3466,11 @@ const createMiosaProvider = defineProvider<
             const runnerRecord = await client.get(sandboxId);
             const id = runnerRecord.instance_id || sandboxId;
             sandboxTransport.set(id, "regional");
+            if (isRunnerRecordReady(runnerRecord.state)) {
+              markRunnerReady(id);
+            } else {
+              clearRunnerReady(id);
+            }
             const record: MiosaSandboxRecord = {
               id,
               slug: id,
@@ -3333,6 +3653,7 @@ const createMiosaProvider = defineProvider<
         // a 404 reads as "already destroyed" while the sandbox still runs.
         sandboxTransport.delete(sandboxId);
         sandboxRunnerUrl.delete(sandboxId);
+        clearRunnerReady(sandboxId);
         lazyHandles.delete(lazyKey);
         clearSandboxAttachmentIndex(auth.apiKey, sandboxId);
       },
@@ -3351,6 +3672,11 @@ const createMiosaProvider = defineProvider<
           try {
             const client = await getRunnerClient(sandbox);
             const runnerRecord = await client.get(record.id);
+            if (isRunnerRecordReady(runnerRecord.state)) {
+              markRunnerReady(record.id);
+            } else {
+              clearRunnerReady(record.id);
+            }
             record = {
               ...record,
               state:
@@ -3359,6 +3685,7 @@ const createMiosaProvider = defineProvider<
             sandbox.record = record;
           } catch (error) {
             if (!isRunnerNotOwnedError(error)) throw error;
+            clearRunnerReady(record.id);
             missing = true;
           }
         } else {
@@ -3381,6 +3708,11 @@ const createMiosaProvider = defineProvider<
                 const client = await getRunnerClient(sandbox);
                 const runnerRecord = await client.get(record.id);
                 sandboxTransport.set(record.id, "regional");
+                if (isRunnerRecordReady(runnerRecord.state)) {
+                  markRunnerReady(record.id);
+                } else {
+                  clearRunnerReady(record.id);
+                }
                 record = {
                   ...record,
                   state:
@@ -3391,6 +3723,7 @@ const createMiosaProvider = defineProvider<
                 sandbox.record = record;
               } catch (runnerError) {
                 if (!isRunnerNotOwnedError(runnerError)) throw runnerError;
+                clearRunnerReady(record.id);
                 missing = true;
               }
             } else {
@@ -3602,38 +3935,78 @@ const createMiosaProvider = defineProvider<
             async (client) => {
               if (byteLength > STREAMING_THRESHOLD_BYTES) {
                 const filename = path.split("/").pop() || "upload.bin";
-                const uploaded = await runnerFsFetch(
-                  sandbox,
-                  client,
-                  "/fs/upload",
-                  () => {
-                    const form = new FormData();
-                    // soma-api streams the multipart body and requires `path` before `file`.
-                    form.append("path", path);
-                    form.append("file", new Blob([content]), filename);
-                    return {
-                      method: "POST",
-                      headers: { authorization: `Bearer ${sandbox.apiKey}` },
-                      body: form,
-                    };
-                  },
-                );
-                if (uploaded) {
-                  if (uploaded.response.ok) {
+                const enhanced = client as unknown as RunnerClientEnhancements;
+                const uploadOpts = { filename, contentLength: byteLength };
+                const pooledUpload =
+                  typeof enhanced.filesystem?.upload === "function"
+                    ? () =>
+                        enhanced.filesystem!.upload!(
+                          sandbox.record.id,
+                          path,
+                          content,
+                          uploadOpts,
+                        )
+                    : typeof enhanced.uploadFile === "function"
+                      ? () =>
+                          enhanced.uploadFile!(
+                            sandbox.record.id,
+                            path,
+                            content,
+                            uploadOpts,
+                          )
+                      : undefined;
+                if (pooledUpload) {
+                  try {
+                    await pooledUpload();
                     rememberStreamedPath(sandbox, path);
                     return;
+                  } catch (error) {
+                    const status =
+                      typeof error === "object" && error !== null
+                        ? (error as { status?: unknown }).status
+                        : undefined;
+                    if (
+                      status !== 404 &&
+                      status !== 405 &&
+                      !isRunnerRouteUnsupportedError(error)
+                    ) {
+                      throw error;
+                    }
                   }
-                  if (
-                    uploaded.response.status !== 404 &&
-                    uploaded.response.status !== 405
-                  ) {
-                    const text = await uploaded.response.text().catch(() => "");
-                    throw buildMiosaApiError(
-                      "POST",
-                      uploaded.path,
-                      uploaded.response.status,
-                      text,
-                    );
+                } else {
+                  const uploaded = await runnerFsFetch(
+                    sandbox,
+                    client,
+                    "/fs/upload",
+                    () => {
+                      const form = new FormData();
+                      // soma-api streams the multipart body and requires `path` before `file`.
+                      form.append("path", path);
+                      form.append("file", new Blob([content]), filename);
+                      return {
+                        method: "POST",
+                        headers: { authorization: `Bearer ${sandbox.apiKey}` },
+                        body: form,
+                      };
+                    },
+                  );
+                  if (uploaded) {
+                    if (uploaded.response.ok) {
+                      rememberStreamedPath(sandbox, path);
+                      return;
+                    }
+                    if (
+                      uploaded.response.status !== 404 &&
+                      uploaded.response.status !== 405
+                    ) {
+                      const text = await uploaded.response.text().catch(() => "");
+                      throw buildMiosaApiError(
+                        "POST",
+                        uploaded.path,
+                        uploaded.response.status,
+                        text,
+                      );
+                    }
                   }
                 }
               }
@@ -3768,8 +4141,9 @@ const createMiosaProvider = defineProvider<
           );
         },
 
-        // Composed from exec: MIOSA has no boolean exists endpoint (fs/stat
-        // 404s on miss, but 502/agent errors are ambiguous), so `test -e` is exact.
+        // On regional sandboxes, use native client.filesystem.exists() directly
+        // instead of spawning a shell. Account-API sandboxes compose from exec
+        // `test -e` (fs/stat 404s on miss, while 502/agent errors are ambiguous).
         exists: async (
           sandbox: MiosaSandbox,
           path: string,
@@ -3779,11 +4153,57 @@ const createMiosaProvider = defineProvider<
             options?: RunCommandOptions,
           ) => Promise<CommandResult>,
         ): Promise<boolean> => {
-          const result = await runCommand(
+          const runShellExists = async (): Promise<boolean> => {
+            const result = await runCommand(
+              sandbox,
+              `test -e "${escapeShellArg(path)}"`,
+            );
+            return result.exitCode === 0;
+          };
+          if (!sandbox.runner) {
+            return runShellExists();
+          }
+          await ensureCreated(sandbox);
+          if (!sandbox.runner) {
+            return runShellExists();
+          }
+          return miosaFs(
             sandbox,
-            `test -e "${escapeShellArg(path)}"`,
+            async (client) => {
+              const runnerFs = (client as unknown as RunnerClientEnhancements)
+                .filesystem;
+              if (typeof runnerFs?.exists !== "function") {
+                return runShellExists();
+              }
+              try {
+                const r = await runnerFs.exists(sandbox.record.id, path);
+                if (r.refusal === "not_found") return false;
+                runnerFsCheck("exists", path, r);
+                return r.exists === true;
+              } catch (error) {
+                if (isRunnerRouteUnsupportedError(error)) {
+                  return runShellExists();
+                }
+                throw error;
+              }
+            },
+            async () => {
+              const response = await miosaRequest<{ data: MiosaExecResult }>(
+                { apiKey: sandbox.apiKey, baseUrl: sandbox.baseUrl },
+                "POST",
+                `/sandboxes/${sandbox.record.id}/exec`,
+                {
+                  command: `test -e "${escapeShellArg(path)}"`,
+                  wait: true,
+                  wait_timeout_ms: Math.min(
+                    toMs(sandbox.record.timeout_sec),
+                    120_000,
+                  ),
+                },
+              );
+              return (response.data?.exit_code ?? 0) === 0;
+            },
           );
-          return result.exitCode === 0;
         },
 
         // Native: DELETE /sandboxes/:id/fs?path=... (recursive on the server side)

@@ -458,8 +458,7 @@ describe("lazy create", () => {
 
       expect(runnerPaths()).toEqual([
         "POST /api/v1/sandboxes",
-        `GET /api/v1/sandboxes/${REAL_ID}`,
-        `POST /api/v1/sandboxes/${REAL_ID}/exec/stream`,
+        `POST /api/v1/sandboxes/${REAL_ID}/exec`,
       ]);
       expect(second.stdout).toBe("from-exec\n");
       expect(creates()).toHaveLength(1);
@@ -474,8 +473,7 @@ describe("lazy create", () => {
 
       expect(runnerPaths()).toEqual([
         "POST /api/v1/sandboxes",
-        `GET /api/v1/sandboxes/${REAL_ID}`,
-        `POST /api/v1/sandboxes/${REAL_ID}/exec/stream`,
+        `POST /api/v1/sandboxes/${REAL_ID}/exec`,
       ]);
       expect(creates()).toHaveLength(1);
       expect(result.stdout).toBe("from-exec\n");
@@ -496,7 +494,7 @@ describe("lazy create", () => {
         expect(creates()).toHaveLength(1);
         expect(creates()[0]?.body).not.toHaveProperty("run");
         expect(runnerPaths()).toContain(
-          `POST /api/v1/sandboxes/${REAL_ID}/exec/stream`
+          `POST /api/v1/sandboxes/${REAL_ID}/exec`
         );
         expect(result.stdout).toBe("from-exec\n");
       }
