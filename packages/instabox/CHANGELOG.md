@@ -1,5 +1,13 @@
 # @computesdk/instabox
 
+## 1.0.6
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
 ## 1.0.5
 
 ### Patch Changes

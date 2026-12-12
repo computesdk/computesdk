@@ -173,6 +173,7 @@ const provider = defineProvider<
         ? { 'us-east': ['use1'] }
         : {},
     }),
+    catalog: () => ({ placement: 'per-account', regions: { 'us-east': ['use1'] } }),
   },
   sizes: (_config, profile, options) => {
     const native = options as (CreateInstanceOptions & { ramGib?: unknown; ram_gib?: unknown }) | undefined

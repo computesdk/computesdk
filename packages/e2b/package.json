@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/e2b",
-  "version": "1.7.89",
+  "version": "1.7.90",
   "description": "E2B sandbox adapter for ComputeSDK. Run commands and work with files in Linux microVMs.",
   "author": "Garrison",
   "license": "MIT",
@@ -28,9 +28,9 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "e2b": "^2.26.0",
     "@computesdk/provider": "workspace:*",
-    "computesdk": "workspace:*"
+    "computesdk": "workspace:*",
+    "e2b": "^2.40.0"
   },
   "keywords": [
     "computesdk",

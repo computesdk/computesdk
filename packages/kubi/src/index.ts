@@ -311,9 +311,9 @@ const toSnapshot = (t: KubiTemplate) => ({
 
 export const kubi = defineProvider<KubiSandbox, KubiConfig>({
   name: 'kubi',
-  // Screens run in the EU only (France), so no US area can be served.
+  // Screens run in the EU only (France).
   regions: {
-    support: () => ({ placement: 'fixed', regions: {}, reason: 'Kubi runs screens in the EU (France) only.' }),
+    support: () => ({ placement: 'fixed', regions: { 'eu-west': ['fr'] } }),
   },
   // One size: 4 vCPU, 8 GiB, a 50 GB disk.
   sizes: (_config, profile) =>

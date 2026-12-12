@@ -14,4 +14,11 @@ describe('vercel regionClass declaration', () => {
   it('is unknown when failover regions are set', () => {
     expect(regions.support({ failoverRegions: ['fra1'] } as never)).toMatchObject({ placement: 'unknown' });
   });
+
+  it('resolves global areas without leaking non-US ids into us', () => {
+    expect(regions.resolve('eu-central')).toMatchObject({ status: 'supported', region: 'fra1' });
+    expect(regions.resolve('ca-central')).toMatchObject({ status: 'supported', region: 'yul1' });
+    expect(regions.resolve('ap-northeast')).toMatchObject({ status: 'supported', region: 'hnd1' });
+    expect(regions.resolve('us')).toMatchObject({ status: 'supported', region: 'iad1' });
+  });
 });

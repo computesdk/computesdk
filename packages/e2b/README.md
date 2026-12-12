@@ -64,10 +64,16 @@ export E2B_API_KEY=e2b_your_api_key_here
 
 ### Configuration Options
 
+For a compatible backend, pass its API key, `domain`, and (if needed) `apiUrl` to `e2b(...)`. The explicit URL takes precedence over `https://api.<domain>` and environment defaults. One configured provider targets one deployment; use another provider rather than changing endpoints during create. The adapter requires `e2b` 2.40.0 or newer in the 2.x series: this SDK uses API keys and does not read `E2B_ACCESS_TOKEN`.
+
 ```typescript
 interface E2BConfig {
   /** E2B API key - if not provided, will use E2B_API_KEY env var */
   apiKey?: string;
+  /** Deployment domain for sandbox connections and the default API URL (https://api.<domain>). */
+  domain?: string;
+  /** Override the control-plane URL for all operations on this provider. */
+  apiUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
 }
@@ -157,8 +163,6 @@ try {
 } catch (error) {
   if (error.message.includes('Missing E2B API key')) {
     console.error('Set E2B_API_KEY environment variable');
-  } else if (error.message.includes('Invalid E2B API key format')) {
-    console.error('E2B API keys should start with "e2b_"');
   } else if (error.message.includes('authentication failed')) {
     console.error('Check your E2B API key');
   } else if (error.message.includes('quota exceeded')) {

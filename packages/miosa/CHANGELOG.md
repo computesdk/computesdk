@@ -1,5 +1,19 @@
 # @computesdk/miosa
 
+## 1.2.28
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 1.2.27
+
+### Patch Changes
+
+- 55d023e: Fix cross-process reconnects on Miosa sandboxes: fall back to the account API on `421 misdirected` from the regional runner for exec/fs operations on sandboxes with unknown origin, and fall back to the regional runner's `client.get()` in `getById()` and `getInfo()` when the account API returns `404`.
+
 ## 1.2.26
 
 ### Patch Changes

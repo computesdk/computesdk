@@ -478,7 +478,7 @@ importers:
     dependencies:
       '@arker-ai/sdk':
         specifier: ^1.3.0
-        version: 1.3.0(@computesdk/daytona@1.7.74(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.89)(@computesdk/modal@1.9.47)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
+        version: 1.3.0(@computesdk/daytona@1.7.77(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.90)(@computesdk/modal@1.9.48)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -1569,8 +1569,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       e2b:
-        specifier: ^2.26.0
-        version: 2.30.1
+        specifier: ^2.40.0
+        version: 2.40.0
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -2497,8 +2497,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       microsandbox:
-        specifier: ^0.7.13
-        version: 0.7.13
+        specifier: ^0.8.5
+        version: 0.8.5
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -4736,17 +4736,17 @@ packages:
   '@computesdk/cmd@0.4.2':
     resolution: {integrity: sha512-T2gT9D8OXQWU4kRQ7G8W4UEbJuMaAVV4Vg6IZZtW1u8SjdjP/O6o5gyk50uYpQo1eeDGEnvlB7p50i5bBp+nDA==}
 
-  '@computesdk/daytona@1.7.74':
-    resolution: {integrity: sha512-O55d1vgVWxj8eORNl+0kEtAdnPS06SCh28bKqCcRZ/PyynjlzhNbKHF3hC+Z5q4biO/UYOe5xbU5IXC65KlNaQ==}
+  '@computesdk/daytona@1.7.77':
+    resolution: {integrity: sha512-F5bqB46FtaL034u4nTV10hhBepzoKdvP0G6gplMvOgbwckqk8B10P+K4WCA2CdgB9hESPdHyeXQdnpYObhcOoQ==}
 
-  '@computesdk/e2b@1.7.89':
-    resolution: {integrity: sha512-OjvK0sOXVHlEcZWmbi9eIQGXEodsOrZZ9DpsKmb5hg+kSgV68KIfYyNghcVSwRr+URlZzVeszYGwPnQ8sF/ZcQ==}
+  '@computesdk/e2b@1.7.90':
+    resolution: {integrity: sha512-JAgYk+57vNMteKoIsxndO6yC+jCJwCQ8yXB9MUi1VITQF5/HtMZ+5PfggquX4m8110XiQepji168Pmwn0v36ww==}
 
-  '@computesdk/modal@1.9.47':
-    resolution: {integrity: sha512-YRKXBm54Sktz+V6gw9k15zulms8Cu0WeSvYBieqSV7ZrJBucrI/4SD9k4dGmM4GzuqLS5ldwRPR7PK925/czHw==}
+  '@computesdk/modal@1.9.48':
+    resolution: {integrity: sha512-fhMWdvcH21zexn6gmuo6xLoOstPhJaXDbpi1xrRolIs0KpYay6ActZrTpRn5p4IBPfx8HrLh4U3BsRSEtR3dFA==}
 
-  '@computesdk/provider@2.1.38':
-    resolution: {integrity: sha512-0ZCTSmUJia+gpgwiUrHIkBowii+8Wse5aL2yKZgMpMliDA3Di7jATl4AVi8HyJej0qm2/LOTcwMeTR8vYpB3aQ==}
+  '@computesdk/provider@2.1.39':
+    resolution: {integrity: sha512-ddG54epE4Bwj1hkJICMjcBmo9JqPtHdXrG/ykUfKMpXAHHp4jSOd+gACHXI6ileX9fPRZ9yusXySR9xkziVTBw==}
 
   '@connectrpc/connect-node@2.1.2':
     resolution: {integrity: sha512-+i/aAOpsI8sIx1mbYp6d99zvxaUSF6t/jP9Ux9maAmjsZPgmIQ3JuIeYi0zJIP9zlCnBlJjkpPosshCgdRuThQ==}
@@ -5880,8 +5880,12 @@ packages:
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
 
-  '@microsandbox/types@0.7.13':
-    resolution: {integrity: sha512-46PiHv30/FdeES5QHS3T+mwDaBFLiUcUQ9z/RX0I5V1Za55TFtp0gstLZFpQ6mAd3FCXd/KycnGoSFYLs2GboQ==}
+  '@microsandbox/core@0.8.5':
+    resolution: {integrity: sha512-HaEK2CQru1TRXLkO6grY5FP3nBOhsXCn1PyKKqejTi24cNfxaYKRyL7sl/cth+g/OivdCu247DODk0QJUfmKIA==}
+    engines: {node: '>= 22'}
+
+  '@microsandbox/types@0.8.5':
+    resolution: {integrity: sha512-SMVbyDX11dd2u8a5yslfO2FGoTH8lI4ZCb6Xo8EsFO5y4U9ezLWF4fernXMQgCWm3LXysqXm8pP5q+/uH0ZUuA==}
 
   '@microsoft/kiota-abstractions@1.0.0-preview.97':
     resolution: {integrity: sha512-ENazW/UmJWG5Si8jea2TfhYEsEmKEY+xDMzQW2tx4D7n7a6h6M6sVWLouz//jZ9oxMDIykXuP/fUcO7pHTdwgA==}
@@ -6991,32 +6995,32 @@ packages:
   '@std-uritemplate/std-uritemplate@2.0.13':
     resolution: {integrity: sha512-T1E3n3OUphqYkGWyOJt0MAUgKc1DO8TcGFdgX+iXmIOB+qXSNRVsQQDiV6S8o6blMqOOuL93hanYzH3PHyiI0g==}
 
-  '@superradcompany/microsandbox-darwin-arm64@0.7.13':
-    resolution: {integrity: sha512-j4o5dlEATkJhalKUuvM/CEIE3Q1NaHAi1JG6JafHDk9HMEvSKE0Rh+hAaLI4hURjrduzARTpcAKxPkSoaCG3uw==}
+  '@superradcompany/microsandbox-darwin-arm64@0.8.5':
+    resolution: {integrity: sha512-Ws0GpqEQezo00G0Trbh3dskbF7xksf5GRUCwjHGLAoPWv4tF71qgTsFb55XPDBuoe2PsQwXqW6ufbWoQAJS6jQ==}
     engines: {node: '>= 22'}
     cpu: [arm64]
     os: [darwin]
 
-  '@superradcompany/microsandbox-linux-arm64-gnu@0.7.13':
-    resolution: {integrity: sha512-sQQ4MgzbM0yHKwxYuinOxMZgC51QSKaOJLt4iHIhvRLLtACj2K+TsyDmiEoarYVw6tLD9Q18l07uIAQnZ/M3ZQ==}
+  '@superradcompany/microsandbox-linux-arm64-gnu@0.8.5':
+    resolution: {integrity: sha512-RbfLEb3Hz1d79a7JpsyhFBt9MwbnCl/afzQdE7U5dzaTIhvcO+JUNvgrAruL2n/lxRpw8f40rROMfph8DYVYiw==}
     engines: {node: '>= 22'}
     cpu: [arm64]
     os: [linux]
 
-  '@superradcompany/microsandbox-linux-x64-gnu@0.7.13':
-    resolution: {integrity: sha512-833z4BHBJ5RwbZMHYHIGcxYxhnPGWOi0Lm2Zusu6Kl4taBM+4u76WPudKg246ElJgtPb0UIuwHlIQJA3crRodg==}
+  '@superradcompany/microsandbox-linux-x64-gnu@0.8.5':
+    resolution: {integrity: sha512-skMPS18ZF11oEbiZw24fjvf8X2X2KeJPQPXRliJ8GEQShlKMgPlTXg1gBBfRUoUu2c/JsE35LgUZgm+qdkeh/g==}
     engines: {node: '>= 22'}
     cpu: [x64]
     os: [linux]
 
-  '@superradcompany/microsandbox-win32-arm64-msvc@0.7.13':
-    resolution: {integrity: sha512-ggs8eWAQJzrUNYhTpshe0UUgboZsagK9ngwBmeHXY/hW4sogBAgHnz9QJxrf00VWDMNFKSnISgCuQEIqtqLVIA==}
+  '@superradcompany/microsandbox-win32-arm64-msvc@0.8.5':
+    resolution: {integrity: sha512-GHpSqcTuvf25ztytJBRdGtqXFHgTwC+/I+4JGWUfmk60foSuk3u3hQSa/Pnfvt1RIYZDUbf+cCQPylW8d8ewKA==}
     engines: {node: '>= 22'}
     cpu: [arm64]
     os: [win32]
 
-  '@superradcompany/microsandbox-win32-x64-msvc@0.7.13':
-    resolution: {integrity: sha512-pVOltXMyFQ+cKnnnIfChsMvgmLOguUSMF84ywrrwALB3PNusG4tz9XHxh0UU1YaPi5nyRxpoBcCjGgALHSvhUQ==}
+  '@superradcompany/microsandbox-win32-x64-msvc@0.8.5':
+    resolution: {integrity: sha512-dwvWtGIExpuKt3K+MvtYohZjhHqCqEiKNOxUrBn1eH8T0DcsMZyBWcID8mTXcU0si72izKCDturlYtwlj+n6Jg==}
     engines: {node: '>= 22'}
     cpu: [x64]
     os: [win32]
@@ -7985,8 +7989,8 @@ packages:
     resolution: {integrity: sha512-jpKJjBTretQACTGLNuvnozP1JdP2ZLrjdGdBgk/tz1VfXlUcBhhSZW6vEsuThmeot/yjvSrPQKEgfF3X2Lpi8Q==}
     hasBin: true
 
-  computesdk@4.1.32:
-    resolution: {integrity: sha512-ZkWB5Ds+nPJ81evTwod10Ez7nEXu/Mhtre7TZiK5Fhu7JOtRYzL89lGTM1ByV84NI3laW7baUPuufYZxxgd5Xg==}
+  computesdk@4.1.33:
+    resolution: {integrity: sha512-ARn1x+j2RCdLH+5oc064kSbmpPIO3LP8z54qADkz2FB+d586EshBoTKH53UTp86GmyZNloecov1dtxF3gljYoA==}
 
   concat-map@0.0.1:
     resolution: {integrity: sha512-/Srv4dswyQNBfohGpz9o6Yb3Gz3SrUDqBH5rTuhGR7ahtlbYKnVxw2bCFMRljaA7EXHaXZ8wsHdodFvbkhKmqg==}
@@ -8268,6 +8272,10 @@ packages:
   e2b@2.30.1:
     resolution: {integrity: sha512-PPUlZAQbXtmxbcHWjbpw+ImbfQScgosmMJ/1XMu7gZrv/r+gANVdpDt0SPZ7GVMotX0So1HdokJm72Uh1tCTOw==}
     engines: {node: '>=20.18.1'}
+
+  e2b@2.40.0:
+    resolution: {integrity: sha512-GZ6agF6pg9g9nHpruQ2kSjXa8xzqGyXRECf+seTtz/ay5fyueKTMOUUvS27tqCBjo3tkUKBKzfatx9UD5T0/5g==}
+    engines: {node: '>=20.18.1 <21 || >=22'}
 
   e2b@2.64.0:
     resolution: {integrity: sha512-ywiGIEEXE9GsyQazWNORpMif1RMx1zIjjFJec4I5a8+G0HbFBn6ZpSypafwSxzjYl9ZZJ/p+sQMYQUUYnLi0ZA==}
@@ -8765,6 +8773,11 @@ packages:
     engines: {node: 20 || >=22}
     deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
     hasBin: true
+
+  glob@13.0.7:
+    resolution: {integrity: sha512-wfsFgXQ8A3SEI9XGf7Nl3Y9l7ffSrGh7SUCT7vU/2CzYPep9kjxAn1S40F9OPKxAMGCVl7HtNlJhrCJUeUq83g==}
+    engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@14.0.6:
     resolution: {integrity: sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==}
@@ -9601,8 +9614,8 @@ packages:
     resolution: {integrity: sha512-PXwfBhYu0hBCPw8Dn0E+WDYb7af3dSLVWKi3HGv84IdF4TyFoC0ysxFd0Goxw7nSv4T/PzEJQxsYsEiFCKo2BA==}
     engines: {node: '>=8.6'}
 
-  microsandbox@0.7.13:
-    resolution: {integrity: sha512-+tt4XK0Lghnfk1ev/+SaSGUwMu1QM5Wuz3+nwSSWGiR6onGM6oD+FORMJ2QV8hl7LpsuIHkNbedQzJFDBjFJLg==}
+  microsandbox@0.8.5:
+    resolution: {integrity: sha512-buoBCmbDfAzBs3JiUVCb1tx5IGXPTPf90M2uFNPhoi9oR4Xy0gHERYs/3hz2AoPb/UIMoNOeUhkJa0rE8cKliw==}
     engines: {node: '>= 22'}
     hasBin: true
 
@@ -11849,15 +11862,15 @@ snapshots:
 
   '@archildata/api-types@0.0.24': {}
 
-  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.74(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.89)(@computesdk/modal@1.9.47)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
+  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.77(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.90)(@computesdk/modal@1.9.48)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
     dependencies:
       dockerfile-ast: 0.7.1
       tar: 7.5.23
       ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
-      '@computesdk/daytona': 1.7.74(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      '@computesdk/e2b': 1.7.89
-      '@computesdk/modal': 1.9.47
+      '@computesdk/daytona': 1.7.77(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      '@computesdk/e2b': 1.7.90
+      '@computesdk/modal': 1.9.48
       computesdk: link:packages/computesdk
     transitivePeerDependencies:
       - bufferutil
@@ -12571,11 +12584,11 @@ snapshots:
   '@computesdk/cmd@0.4.2':
     optional: true
 
-  '@computesdk/daytona@1.7.74(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@computesdk/daytona@1.7.77(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      '@computesdk/provider': 2.1.38
+      '@computesdk/provider': 2.1.39
       '@daytona/sdk': 2.10.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      computesdk: 4.1.32
+      computesdk: 4.1.33
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - bufferutil
@@ -12584,24 +12597,24 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@computesdk/e2b@1.7.89':
+  '@computesdk/e2b@1.7.90':
     dependencies:
-      '@computesdk/provider': 2.1.38
-      computesdk: 4.1.32
+      '@computesdk/provider': 2.1.39
+      computesdk: 4.1.33
       e2b: 2.64.0
     optional: true
 
-  '@computesdk/modal@1.9.47':
+  '@computesdk/modal@1.9.48':
     dependencies:
-      '@computesdk/provider': 2.1.38
-      computesdk: 4.1.32
+      '@computesdk/provider': 2.1.39
+      computesdk: 4.1.33
       modal: 0.11.2
     optional: true
 
-  '@computesdk/provider@2.1.38':
+  '@computesdk/provider@2.1.39':
     dependencies:
       '@computesdk/cmd': 0.4.2
-      computesdk: 4.1.32
+      computesdk: 4.1.33
       daemond: 0.1.12
     optional: true
 
@@ -13540,7 +13553,11 @@ snapshots:
       zod: 4.6.7
       zod-from-json-schema: 0.5.2
 
-  '@microsandbox/types@0.7.13': {}
+  '@microsandbox/core@0.8.5':
+    dependencies:
+      '@microsandbox/types': 0.8.5
+
+  '@microsandbox/types@0.8.5': {}
 
   '@microsoft/kiota-abstractions@1.0.0-preview.97':
     dependencies:
@@ -14841,19 +14858,19 @@ snapshots:
 
   '@std-uritemplate/std-uritemplate@2.0.13': {}
 
-  '@superradcompany/microsandbox-darwin-arm64@0.7.13':
+  '@superradcompany/microsandbox-darwin-arm64@0.8.5':
     optional: true
 
-  '@superradcompany/microsandbox-linux-arm64-gnu@0.7.13':
+  '@superradcompany/microsandbox-linux-arm64-gnu@0.8.5':
     optional: true
 
-  '@superradcompany/microsandbox-linux-x64-gnu@0.7.13':
+  '@superradcompany/microsandbox-linux-x64-gnu@0.8.5':
     optional: true
 
-  '@superradcompany/microsandbox-win32-arm64-msvc@0.7.13':
+  '@superradcompany/microsandbox-win32-arm64-msvc@0.8.5':
     optional: true
 
-  '@superradcompany/microsandbox-win32-x64-msvc@0.7.13':
+  '@superradcompany/microsandbox-win32-x64-msvc@0.8.5':
     optional: true
 
   '@superserve/sdk@0.13.0': {}
@@ -16063,7 +16080,7 @@ snapshots:
       amdefine: 1.0.1
       commander: 2.8.1
 
-  computesdk@4.1.32:
+  computesdk@4.1.33:
     dependencies:
       '@benchsdk/cli': 0.9.5
       '@computesdk/cmd': 0.4.2
@@ -16361,6 +16378,22 @@ snapshots:
       platform: 1.3.6
       tar: 7.5.22
       undici: 7.28.0
+
+  e2b@2.40.0:
+    dependencies:
+      '@bufbuild/protobuf': 2.17.0
+      '@connectrpc/connect': 2.3.0(@bufbuild/protobuf@2.17.0)
+      '@connectrpc/connect-web': 2.3.0(@bufbuild/protobuf@2.17.0)(@connectrpc/connect@2.3.0(@bufbuild/protobuf@2.17.0))
+      chalk: 5.6.2
+      compare-versions: 6.1.1
+      dockerfile-ast: 0.7.1
+      glob: 13.0.7
+      openapi-fetch: 0.14.1
+      platform: 1.3.6
+      tar: 7.5.23
+      undici: 7.30.5
+    optionalDependencies:
+      undici8: undici@8.10.0
 
   e2b@2.64.0:
     dependencies:
@@ -17066,6 +17099,12 @@ snapshots:
       minimatch: 10.2.2
       minipass: 7.1.3
       package-json-from-dist: 1.0.1
+      path-scurry: 2.0.2
+
+  glob@13.0.7:
+    dependencies:
+      minimatch: 10.2.2
+      minipass: 7.1.3
       path-scurry: 2.0.2
 
   glob@14.0.6:
@@ -18110,15 +18149,15 @@ snapshots:
       braces: 3.0.3
       picomatch: 2.3.1
 
-  microsandbox@0.7.13:
+  microsandbox@0.8.5:
     dependencies:
-      '@microsandbox/types': 0.7.13
+      '@microsandbox/core': 0.8.5
     optionalDependencies:
-      '@superradcompany/microsandbox-darwin-arm64': 0.7.13
-      '@superradcompany/microsandbox-linux-arm64-gnu': 0.7.13
-      '@superradcompany/microsandbox-linux-x64-gnu': 0.7.13
-      '@superradcompany/microsandbox-win32-arm64-msvc': 0.7.13
-      '@superradcompany/microsandbox-win32-x64-msvc': 0.7.13
+      '@superradcompany/microsandbox-darwin-arm64': 0.8.5
+      '@superradcompany/microsandbox-linux-arm64-gnu': 0.8.5
+      '@superradcompany/microsandbox-linux-x64-gnu': 0.8.5
+      '@superradcompany/microsandbox-win32-arm64-msvc': 0.8.5
+      '@superradcompany/microsandbox-win32-x64-msvc': 0.8.5
 
   miller-rabin@4.0.1:
     dependencies:

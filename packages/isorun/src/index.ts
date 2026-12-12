@@ -122,8 +122,11 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
   regions: {
     support: config => {
       const key = config.apiKey ?? process.env.ISORUN_API_KEY;
-      return { placement: 'per-account', regions: key?.startsWith('isorun_live_us_') ? { us: ['us'] } : {} };
+      if (key?.startsWith('isorun_live_us_')) return { placement: 'per-account', regions: { us: ['us'] } };
+      if (key?.startsWith('isorun_live_eu_')) return { placement: 'per-account', regions: { eu: ['eu'] } };
+      return { placement: 'per-account', regions: {} };
     },
+    catalog: () => ({ placement: 'per-account', regions: { us: ['us'], eu: ['eu'] } }),
   },
   sizes: (_config, profile, options) => {
     if (options?.vcpus !== undefined || options?.memMiB !== undefined) {
