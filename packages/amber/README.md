@@ -108,6 +108,28 @@ try {
 - `compute.snapshot.list({ instanceId })` lists the snapshots of one source.
 - If Amber moves a long-unused snapshot to cold storage, a restore fails with `not_ready` until the snapshot is woken.
 
+## Volumes
+
+A volume is a disk of your account that outlives its sandboxes. A sandbox mounts a volume when it is created, and gives the volume back when it is destroyed.
+
+```typescript
+const volume = await compute.volume.create({ name: 'cache', sizeBytes: 8 * 1024 ** 3 });
+const writer = await compute.instances.create({ volumes: [{ volume, mountPath: '/data' }] });
+try {
+  await writer.runCommand('echo kept > /data/note');
+} finally {
+  await writer.destroy();
+}
+const reader = await compute.instances.create({ volumes: [{ volume, mountPath: '/data', readOnly: true }] });
+```
+
+- A volume holds whole GiB, from 1 through 64. The adapter rounds `sizeBytes` up to whole GiB. With no size, a volume holds 4 GiB.
+- A sandbox mounts one volume at most. One sandbox writes to a volume, or many sandboxes read it with `readOnly: true`, never both. Another writer gets `volume_in_use`.
+- `volume` takes the handle that `volume.create` returns, a volume ID, or a volume name. On the native client, `volumes` takes `{ id, mountPath, mode }`, with `mode` set to `rw` or `ro`.
+- `sandbox.destroy()` returns after the host gives the volume back. The next sandbox can then mount the volume, and `compute.volume.delete()` can delete it.
+- `compute.volume.delete()` refuses a volume that a sandbox holds. It waits up to 60 seconds for a volume that a host is still giving back.
+- A fork never takes a volume. `compute.snapshot.create()` of a sandbox that holds a volume keeps the disk and leaves the volume out. A native `fork()` of that sandbox needs `detachVolumes: true`. A restore from a snapshot cannot mount a volume.
+
 ## Native fork
 
 Amber's copy-on-write fork is also available through the native handle, as a running child. A native fork with no `ttlSeconds` keeps its parent's lease. Forks inherit their parent's network mode, user/home directory, and disk image, so `fork()` refuses `network`, `person`, and `template` options:

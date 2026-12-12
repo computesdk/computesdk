@@ -432,3 +432,118 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     expect(createCalls).toHaveLength(4);
   });
 });
+
+describe('amber provider volumes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const VOL = 'vol_aaaaaaaaaaaaaaaa';
+  const data = (more: Record<string, unknown> = {}) => ({
+    id: VOL, name: 'cache', labels: {}, size_gib: 4, state: 'new', attached: [], stored_bytes: null, ...more,
+  });
+
+  it('makes a volume in whole GiB, rounding bytes up, and 4 GiB when no size is given', async () => {
+    const made = vi.spyOn(AmberClient.prototype, 'createVolume').mockImplementation(async (options) => data({ name: options.name ?? null }));
+    const provider = amber({ apiKey: 'test-volumes' });
+    // The volumes benchmark asks for no size and writes about 263 MiB.
+    expect(await provider.volume!.create({ name: 'bench vol/1' })).toMatchObject({ id: VOL, name: 'bench vol-1' });
+    await provider.volume!.create({ name: 'a', sizeBytes: 263 * 1024 * 1024 });
+    await provider.volume!.create({ name: 'b', sizeBytes: 5 * 1024 ** 3 + 1 });
+    await provider.volume!.create({ name: 'c', sizeGib: 64 });
+    expect(made.mock.calls.map(([options]) => options)).toEqual([
+      { sizeGib: 4, name: 'bench vol-1' },
+      { sizeGib: 1, name: 'a' },
+      { sizeGib: 6, name: 'b' },
+      { sizeGib: 64, name: 'c' },
+    ]);
+    await expect(provider.volume!.create({ name: 'd', sizeBytes: 65 * 1024 ** 3 })).rejects.toThrow(/64 GiB at most/);
+    expect(made).toHaveBeenCalledTimes(4);
+  });
+
+  it('finds a volume by ID or by name, lists volumes, and gives null for one that is not there', async () => {
+    const byId = vi.spyOn(AmberClient.prototype, 'getVolume').mockImplementation(async (id) => (id === VOL ? data() : null));
+    vi.spyOn(AmberClient.prototype, 'listVolumes').mockResolvedValue([data(), data({ id: 'vol_bbbbbbbbbbbbbbbb', name: null })]);
+    const provider = amber({ apiKey: 'test-volumes' });
+    expect(await provider.volume!.get(VOL)).toMatchObject({ id: VOL, name: 'cache' });
+    expect(await provider.volume!.get('cache')).toMatchObject({ id: VOL, name: 'cache' });
+    expect(await provider.volume!.get('vol_cccccccccccccccc')).toBeNull();
+    expect(await provider.volume!.get('other')).toBeNull();
+    expect(byId).toHaveBeenCalledTimes(2);
+    expect((await provider.volume!.list!()).map((v) => [v.id, v.name])).toEqual([
+      [VOL, 'cache'],
+      ['vol_bbbbbbbbbbbbbbbb', 'vol_bbbbbbbbbbbbbbbb'],
+    ]);
+  });
+
+  it('deletes a volume by name, waits out a busy one, and is quiet about one that is gone', async () => {
+    vi.spyOn(AmberClient.prototype, 'listVolumes').mockResolvedValue([data()]);
+    const busy = Object.assign(new Error('Amber site request failed (409, busy)'), { status: 409, code: 'busy' });
+    const gone = Object.assign(new Error('Amber site request failed (404, not_found)'), { status: 404, code: 'not_found' });
+    const deleted = vi.spyOn(AmberClient.prototype, 'deleteVolume')
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValueOnce(data())
+      .mockRejectedValueOnce(gone);
+    const provider = amber({ apiKey: 'test-volumes' });
+    await provider.volume!.delete('cache');
+    await provider.volume!.delete(VOL);
+    await provider.volume!.delete('not-there');
+    expect(deleted.mock.calls).toEqual([[VOL], [VOL], [VOL]]);
+  });
+
+  it('mounts a unified volume by handle or by name, read-only when asked, and passes an Amber mount through', async () => {
+    const mounts: unknown[] = [];
+    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient, options: AmberCreateOptions = {}) {
+      mounts.push(options.volumes);
+      return new AmberSandbox(this, { id: BOX_A }, undefined, '/home/amber');
+    });
+    const listed = vi.spyOn(AmberClient.prototype, 'listVolumes').mockResolvedValue([data()]);
+    const provider = amber({ apiKey: 'test-volumes' });
+    await provider.sandbox.create({ volumes: [{ volume: { id: VOL, name: 'cache' }, mountPath: '/data' }] });
+    await provider.sandbox.create({ volumes: [{ volume: 'cache', mountPath: '/data', readOnly: true }] });
+    await provider.sandbox.create({ volumes: [{ id: VOL, mountPath: '/data', mode: 'ro' }] as never });
+    await provider.sandbox.create({ volumes: [] });
+    expect(mounts).toEqual([
+      [{ id: VOL, mountPath: '/data', mode: 'rw' }],
+      [{ id: VOL, mountPath: '/data', mode: 'ro' }],
+      [{ id: VOL, mountPath: '/data', mode: 'ro' }],
+      undefined,
+    ]);
+    expect(listed).toHaveBeenCalledTimes(1);
+    await expect(provider.sandbox.create({ volumes: [{ volume: 'missing', mountPath: '/data' }] }))
+      .rejects.toThrow(/no volume named "missing"/);
+  });
+
+  it('refuses two volumes, and a volume with a snapshot', async () => {
+    const create = vi.spyOn(AmberClient.prototype, 'create');
+    const fork = vi.spyOn(AmberClient.prototype, 'fork');
+    const provider = amber({ apiKey: 'test-volumes' });
+    const mount = { volume: VOL, mountPath: '/data' };
+    await expect(provider.sandbox.create({ volumes: [mount, { ...mount, mountPath: '/more' }] })).rejects.toThrow(/one volume at most/);
+    await expect(provider.sandbox.create({ snapshotId: SNAP_A, volumes: [mount] })).rejects.toThrow(/snapshotId cannot be combined with volumes/);
+    expect(create).not.toHaveBeenCalled();
+    expect(fork).not.toHaveBeenCalled();
+  });
+
+  it('snapshots a sandbox that holds a volume without the volume (VOL-5)', async () => {
+    const child = (labels?: Record<string, string>) => new AmberSandbox({} as AmberClient, { id: SNAP_A, labels });
+    const fork = vi.spyOn(AmberClient.prototype, 'fork').mockImplementation(async (_parent, options) => child(options?.labels));
+    const holds = vi.spyOn(AmberClient.prototype, 'holdsVolume').mockReturnValue(true);
+    const provider = amber({ apiKey: 'test-volumes' });
+    await provider.snapshot!.create(BOX_A);
+    expect(fork.mock.calls[0][1]).toMatchObject({ ttlSeconds: null, prewarm: false, detachVolumes: true });
+
+    // A sandbox this client did not make: the host says it holds a volume, and the snapshot asks again without it.
+    holds.mockReturnValue(false);
+    fork.mockClear();
+    fork.mockRejectedValueOnce(Object.assign(new Error('Amber Door request failed (409, volume_attached)'), { status: 409, code: 'volume_attached' }));
+    await provider.snapshot!.create(BOX_A);
+    expect(fork.mock.calls.map(([, options]) => options?.detachVolumes)).toEqual([undefined, true]);
+
+    // Any other refusal is the caller's to see.
+    fork.mockClear();
+    fork.mockRejectedValueOnce(Object.assign(new Error('Amber Door request failed (409, busy)'), { status: 409, code: 'busy' }));
+    await expect(provider.snapshot!.create(BOX_A)).rejects.toThrow(/busy/);
+    expect(fork).toHaveBeenCalledTimes(1);
+  });
+});

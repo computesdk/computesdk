@@ -1,10 +1,11 @@
 /** ComputeSDK adapter for Amber Level 0 microVM sandboxes. */
 
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  CreateVolumeOptions,
   FileEntry,
   InstanceInfo,
   ListSnapshotsOptions,
@@ -28,6 +29,8 @@ import {
   type AmberCreateOptions,
   type AmberForkOptions,
   type AmberPerson,
+  type AmberVolumeData,
+  type AmberVolumeMount,
 } from './client.js';
 
 export {
@@ -293,6 +296,9 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
       }
     }
   }
+  if (options?.snapshotId !== undefined && (options.volumes?.length ?? 0) > 0) {
+    throw new Error('Amber forked sandboxes never take a volume, so snapshotId cannot be combined with volumes.');
+  }
   if (options?.snapshotId !== undefined && template !== undefined) {
     throw new Error('Amber forked sandboxes inherit their parent disk image, so snapshotId cannot be combined with templateId overrides.');
   }
@@ -351,6 +357,60 @@ function forkOptionsOf(mapped: AmberCreateOptions): AmberForkOptions {
   return { size, name, labels, ttlSeconds, readyTimeoutMs, ...(mapped.user === 'root' ? { user: 'root' as const } : {}) };
 }
 
+const VOLUME_ID = /^vol_[a-z2-7]{16}$/;
+/** The volume size when a create names none. A benchmark writes about 263 MiB to its volume. */
+const DEFAULT_VOLUME_GIB = 4;
+const MAX_VOLUME_GIB = 64;
+const GIB = 1024 ** 3;
+
+/**
+ * The volume mounts of a create, as the Amber client takes them: unified `VolumeMount`s, with a volume by handle, ID
+ * or name, or Amber's own `{ id, mountPath, mode? }`. One at most in v1.
+ */
+async function amberVolumeMounts(client: AmberClient, volumes: unknown): Promise<AmberVolumeMount[] | undefined> {
+  if (volumes === undefined || (Array.isArray(volumes) && volumes.length === 0)) return undefined;
+  if (!Array.isArray(volumes)) throw new Error('Amber volumes must be an array of volume mounts.');
+  if (volumes.length > 1) throw new Error('Amber mounts one volume at most in a sandbox.');
+  if (!isUnifiedVolumeMounts(volumes)) return volumes as AmberVolumeMount[];
+  return Promise.all(volumes.map(async (mount) => {
+    const ref = resolveVolumeRef(mount.volume);
+    const id = ref.id !== undefined && VOLUME_ID.test(ref.id) ? ref.id : await volumeIdByName(client, ref.name ?? ref.id);
+    return { id, mountPath: mount.mountPath, mode: mount.readOnly === true ? 'ro' as const : 'rw' as const };
+  }));
+}
+
+async function volumeIdByName(client: AmberClient, name: string | undefined): Promise<string> {
+  const found = name === undefined ? undefined : (await client.listVolumes()).find((volume) => volume.name === name);
+  if (!found) throw new Error(`Amber has no volume named ${JSON.stringify(name)}.`);
+  return found.id;
+}
+
+async function findVolume(client: AmberClient, idOrName: string): Promise<AmberVolumeData | null> {
+  if (VOLUME_ID.test(idOrName)) return client.getVolume(idOrName);
+  return (await client.listVolumes()).find((volume) => volume.name === idOrName) ?? null;
+}
+
+/** Whole GiB for a create: `sizeGib`, or `sizeBytes` rounded up, or 4. Over 64 GiB is refused, never cut down. */
+function volumeSizeGib(options: CreateVolumeOptions): number {
+  const asked = typeof options.sizeGib === 'number'
+    ? options.sizeGib
+    : typeof options.sizeBytes === 'number' ? Math.ceil(options.sizeBytes / GIB) : DEFAULT_VOLUME_GIB;
+  const size = Math.max(1, Math.ceil(asked));
+  if (!Number.isFinite(size) || size > MAX_VOLUME_GIB) throw new Error(`Amber volumes hold ${MAX_VOLUME_GIB} GiB at most.`);
+  return size;
+}
+
+/** A volume name the site takes: letters, digits, spaces and `._()-`, 64 at most. Other characters become `-`. */
+function volumeName(name: unknown): string | undefined {
+  if (typeof name !== 'string') return undefined;
+  const clean = name.trim().replace(/[^\p{L}\p{N} ._()-]/gu, '-').slice(0, 64).trim();
+  return clean || undefined;
+}
+
+function volumeHandle(volume: AmberVolumeData): { id: string; name: string; native: AmberVolumeData } {
+  return { id: volume.id, name: volume.name ?? volume.id, native: volume };
+}
+
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new Error('Aborted');
 }
@@ -366,9 +426,12 @@ async function createAmberInstance(
   const mapped = amberCreateOptions(config, options);
   let sandbox: AmberSandbox;
   try {
+    // A create with no volumes calls the client in the same tick, as before. One with a volume by name looks it up first.
+    const volumes = options?.volumes === undefined ? undefined : await amberVolumeMounts(client, options.volumes);
+    if (signal?.aborted) throw abortReason(signal);
     sandbox = options?.snapshotId !== undefined
       ? await client.fork(options.snapshotId, forkOptionsOf(mapped), options.envs)
-      : await client.create(mapped, options?.envs);
+      : await client.create(volumes ? { ...mapped, volumes } : mapped, options?.envs);
   } catch (error) {
     if (signal?.aborted) throw abortReason(signal);
     throw error;
@@ -586,7 +649,18 @@ const makeProviderDefinition = (
         // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.
         // Snapshots sleep untouched until restored, so never prewarm Door sessions on them.
         const client = providerClientFor(config);
-        const snapshot = await client.fork(instanceId, { labels, ttlSeconds: null, prewarm: false });
+        // A snapshot keeps the disk, never the volume (VOL-5): a source that holds one forks without it.
+        const fork = (detachVolumes: boolean) => client.fork(instanceId, {
+          labels,
+          ttlSeconds: null,
+          prewarm: false,
+          ...(detachVolumes ? { detachVolumes } : {}),
+        });
+        const held = client.holdsVolume(instanceId);
+        const snapshot = await fork(held).catch((error: unknown) => {
+          if (held || (error as { code?: string }).code !== 'volume_attached') throw error;
+          return fork(true);
+        });
         return snapshotOf(snapshot.data, name);
       },
 
@@ -607,6 +681,36 @@ const makeProviderDefinition = (
         const snapshots = await client.list({ [SNAPSHOT_LABEL]: 'true' });
         if (!snapshots.some((sandbox) => sandbox.id === snapshotId && isSnapshot(sandbox.data))) return;
         await client.destroy(snapshotId);
+      },
+    },
+
+    // A volume is a disk of the account that outlives its sandboxes. A sandbox mounts one at create, through
+    // `volumes`, and gives it back when it is destroyed.
+    volume: {
+      create: async (config, options: CreateVolumeOptions) => {
+        const name = volumeName(options.name);
+        const volume = await providerClientFor(config).createVolume({
+          sizeGib: volumeSizeGib(options),
+          ...(name !== undefined ? { name } : {}),
+          ...(options.labels && typeof options.labels === 'object' ? { labels: stringLabels(options.labels) } : {}),
+        });
+        return { ...volumeHandle(volume), name: volume.name ?? options.name };
+      },
+      get: async (config, idOrName: string) => {
+        const volume = await findVolume(providerClientFor(config), idOrName);
+        return volume ? volumeHandle(volume) : null;
+      },
+      list: async (config) => (await providerClientFor(config).listVolumes()).map(volumeHandle),
+      delete: async (config, idOrName: string): Promise<void> => {
+        const client = providerClientFor(config);
+        const id = VOLUME_ID.test(idOrName) ? idOrName : (await findVolume(client, idOrName))?.id;
+        if (id === undefined) return;
+        try {
+          // A volume that a sandbox gave back moments ago can still read `busy`: wait for it, briefly.
+          await withVolumeSettle(() => client.deleteVolume(id), { deadlineMs: 60_000, intervalMs: 500 });
+        } catch (error) {
+          if ((error as { status?: number }).status !== 404) throw error;
+        }
       },
     },
   },

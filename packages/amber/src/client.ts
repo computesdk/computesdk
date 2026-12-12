@@ -263,6 +263,33 @@ export interface AmberConfig {
   passPubkeys?: string;
 }
 
+/** A volume: a disk of the account that outlives its sandboxes, mounted in one at a time to write (VOL-4). */
+export interface AmberVolumeData {
+  id: string;
+  name: string | null;
+  labels?: Record<string, string>;
+  size_gib: number;
+  state: string;
+  attached: Array<{ sandbox: string; mode: 'rw' | 'ro'; mount_path: string }>;
+  stored_bytes: number | null;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+export interface AmberCreateVolumeOptions {
+  /** Whole GiB, from 1 through 64. */
+  sizeGib: number;
+  name?: string;
+  labels?: Record<string, string>;
+}
+
+/** A volume to mount in a new sandbox. One at most in v1. `rw` by default: one sandbox writes, or many read. */
+export interface AmberVolumeMount {
+  id: string;
+  mountPath: string;
+  mode?: 'rw' | 'ro';
+}
+
 export interface AmberBoxData {
   id: string;
   state?: string;
@@ -290,16 +317,22 @@ export interface AmberCreateOptions {
   /** A Linux username to provision, or `root` to run the sandbox's commands as root. */
   user?: string;
   person?: AmberPerson | null;
+  volumes?: AmberVolumeMount[];
 }
 
 /**
  * A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. It
  * runs its commands as root if its parent does, or if it asks with `user: 'root'`.
  */
-export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person' | 'user'> & {
+export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person' | 'user' | 'volumes'> & {
   /** Whether to pre-bind background Door sessions on the forked sandbox. Defaults to `ttlSeconds !== null`. */
   prewarm?: boolean;
   user?: 'root';
+  /**
+   * A fork never takes its parent's volume, and the host refuses to fork a parent that holds one, unless this is
+   * true: then the fork starts with no volume (VOL-5).
+   */
+  detachVolumes?: boolean;
 };
 
 export interface AmberCopyInOptions {
@@ -1821,6 +1854,63 @@ function runFrameStream(
 
 class RefreshSessionError extends Error {}
 
+const VOLUME_ID = /^vol_[a-z2-7]{16}$/;
+/** Waits between creates that a host refused because it still held the volume: about 2.3 s over 6 tries. */
+const VOLUME_IN_USE_RETRY_MS = [75, 150, 300, 600, 1_200];
+/** Door refusals of a create with a volume, after the site placed it: only these are tried again. */
+const HOST_VOLUME_REFUSALS = new WeakSet<object>();
+
+function volumeId(value: unknown): string {
+  if (typeof value !== 'string' || !VOLUME_ID.test(value)) throw safeError('Amber volume ID must match /^vol_[a-z2-7]{16}$/');
+  return value;
+}
+
+function volumeData(value: unknown): AmberVolumeData {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw safeError('Amber returned invalid volume data');
+  const copy = { ...(value as Record<string, unknown>) } as AmberVolumeData;
+  copy.id = volumeId(copy.id);
+  if (!Array.isArray(copy.attached)) copy.attached = [];
+  return copy;
+}
+
+/** The volume mounts of a create, as the site takes them. One at most in v1. */
+function siteVolumes(volumes: AmberVolumeMount[]): Array<Record<string, unknown>> {
+  if (!Array.isArray(volumes) || volumes.length > 1) throw safeError('Amber mounts one volume at most in a sandbox');
+  return volumes.map((mount) => {
+    if (!mount || typeof mount.mountPath !== 'string' || !mount.mountPath.startsWith('/')) {
+      throw safeError('Amber volume mountPath must be an absolute path');
+    }
+    if (mount.mode !== undefined && mount.mode !== 'rw' && mount.mode !== 'ro') throw safeError('Amber volume mode must be rw or ro');
+    return { id: volumeId(mount.id), mount_path: mount.mountPath, mode: mount.mode ?? 'rw' };
+  });
+}
+
+/**
+ * The site's binds for the volumes of a create, as the Door takes them. The create pass binds them (VOL-39), so they
+ * go to the Door field for field, and a site that bound none for a create that asked for one is refused.
+ */
+function hostVolumes(value: unknown, asked: number): Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || value.length !== asked) throw safeError('Amber site did not bind the sandbox\'s volume');
+  return value.map((bind) => {
+    const item = bind && typeof bind === 'object' ? bind as Record<string, unknown> : {};
+    const size = item.size_gib;
+    if (
+      typeof item.mount_path !== 'string'
+      || (item.mode !== 'rw' && item.mode !== 'ro')
+      || typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > 64
+      || typeof item.expect_new !== 'boolean'
+    ) {
+      throw safeError('Amber site returned an invalid volume bind');
+    }
+    return { id: volumeId(item.id), mount_path: item.mount_path, mode: item.mode, size_gib: size, expect_new: item.expect_new };
+  });
+}
+
+/** Whether box data says the box holds a volume. */
+function dataHoldsVolume(data: AmberBoxData): boolean {
+  return Array.isArray(data.volumes) && data.volumes.length > 0;
+}
+
 function boxId(value: unknown): string {
   if (typeof value !== 'string' || !/^box_[a-z2-7]{16}$/.test(value)) throw safeError('Amber returned an invalid sandbox ID');
   return value;
@@ -1873,6 +1963,8 @@ export class AmberClient {
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
   readonly #boxHomes = new Map<string, string>();
+  /** Sandboxes this client knows to hold a volume: their delete waits for the Door, so the volume is free after it. */
+  readonly #boxVolumes = new Set<string>();
   /** Doors, by machine, that answered frames in a body by asking for a switch: they are older than PLC-22. */
   readonly #switchOnlyDoors = new Set<string>();
   /** Whether each sandbox this client made runs its commands as root. A sandbox not here follows `config.user`. */
@@ -1924,6 +2016,7 @@ export class AmberClient {
     this.#prewarmControllers.clear();
     this.#boxHomes.clear();
     this.#boxRoot.clear();
+    this.#boxVolumes.clear();
     this.#switchOnlyDoors.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
@@ -2048,6 +2141,21 @@ export class AmberClient {
       this.rememberSession(id, seed);
     }
     return { placement, seed };
+  }
+
+  private rememberBoxVolume(id: string): void {
+    this.#boxVolumes.delete(id);
+    this.#boxVolumes.add(id);
+    while (this.#boxVolumes.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#boxVolumes.values().next().value;
+      if (oldest === undefined) break;
+      this.#boxVolumes.delete(oldest);
+    }
+  }
+
+  /** Whether this client knows the sandbox to hold a volume. */
+  holdsVolume(id: string): boolean {
+    return this.#boxVolumes.has(id);
   }
 
   private rememberBoxRoot(id: string, root: boolean): void {
@@ -2818,6 +2926,23 @@ export class AmberClient {
     options: AmberCreateOptions = {},
     defaultEnvs?: Record<string, string>,
   ): Promise<AmberSandbox> {
+    // A host can hold a volume for a moment after its last box was deleted on the site by another caller. The Door
+    // then refuses the create with `volume_in_use`, and the create pass is spent: so each try asks the site again.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.createOnce(options, defaultEnvs);
+      } catch (error) {
+        const delayMs = VOLUME_IN_USE_RETRY_MS[attempt];
+        if (delayMs === undefined || !HOST_VOLUME_REFUSALS.has(error as object)) throw error;
+        await sleep(delayMs);
+      }
+    }
+  }
+
+  private async createOnce(
+    options: AmberCreateOptions,
+    defaultEnvs: Record<string, string> | undefined,
+  ): Promise<AmberSandbox> {
     const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const template = options.template === undefined ? undefined : validateAmberTemplate(options.template);
@@ -2839,11 +2964,18 @@ export class AmberClient {
       throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
     }
     const siteBody: Record<string, unknown> = { size, name, labels, ttl_seconds: ttlSeconds };
+    const volumes = options.volumes === undefined || options.volumes.length === 0 ? undefined : siteVolumes(options.volumes);
+    if (volumes) siteBody.volumes = volumes;
     if (template !== undefined) siteBody.template = template;
     let placed: Record<string, unknown>;
     try {
       placed = await this.requestSite('POST', '/api/v1/sandboxes', siteBody);
     } catch (error) {
+      // The site refuses a volume that a live sandbox holds, and waiting does not free it (VOL-15): so the
+      // provider's settle loop stops at once.
+      if (error && typeof error === 'object' && (error as { code?: string }).code === 'volume_in_use') {
+        (error as { volumeHeld?: boolean }).volumeHeld = true;
+      }
       await this.reconcileAllocation(requestLabel);
       throw error;
     }
@@ -2867,6 +2999,7 @@ export class AmberClient {
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
       if (ttlSeconds !== null) hostBody.ttl_seconds = ttlSeconds;
       if (person) hostBody.person = { name: person.name, home: person.home };
+      if (volumes) hostBody.volumes = hostVolumes(placed.volume_binds, volumes.length);
       const { reply, sessionParked } = await this.hostPassRequest(
         placement,
         createPass,
@@ -2890,12 +3023,15 @@ export class AmberClient {
         : DEFAULT_AGENT_HOME;
       this.rememberBoxHome(id, homeDir);
       this.rememberBoxRoot(id, runAsRoot);
+      if (volumes || dataHoldsVolume(data)) this.rememberBoxVolume(id);
       if (!sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, homeDir);
     } catch (error) {
       if (id) {
+        if (volumes && (error as { code?: string }).code === 'volume_in_use') HOST_VOLUME_REFUSALS.add(error as object);
         this.#boxHomes.delete(id);
         this.#boxRoot.delete(id);
+        this.#boxVolumes.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -2932,6 +3068,8 @@ export class AmberClient {
     if (options.name) siteBody.name = options.name;
     siteBody.labels = labels;
     if (options.ttlSeconds !== undefined) siteBody.ttl_seconds = options.ttlSeconds;
+    // Sent only when asked: a host from before volumes refuses a field it does not know.
+    if (options.detachVolumes === true) siteBody.detach_volumes = true;
     let placed: Record<string, unknown>;
     try {
       placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
@@ -2951,6 +3089,7 @@ export class AmberClient {
       if (options.name) hostBody.name = options.name;
       if (siteBox.labels) hostBody.labels = siteBox.labels;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      if (options.detachVolumes === true) hostBody.detach_volumes = true;
       const shouldPrewarm = options.prewarm ?? (options.ttlSeconds !== null);
       const { reply, sessionParked } = await this.hostPassRequest(
         placement,
@@ -2985,6 +3124,48 @@ export class AmberClient {
     }
   }
 
+  /** Makes a volume. No machine is involved: the volume is made where a sandbox first mounts it (VOL-2). */
+  async createVolume(options: AmberCreateVolumeOptions): Promise<AmberVolumeData> {
+    const size = options.sizeGib;
+    if (!Number.isInteger(size) || size < 1 || size > 64) throw safeError('Amber volume sizeGib must be an integer from 1 through 64');
+    const body: Record<string, unknown> = { size_gib: size };
+    if (options.name !== undefined) body.name = options.name;
+    if (options.labels !== undefined) body.labels = options.labels;
+    return volumeData(await this.requestSite('POST', '/api/v1/volumes', body));
+  }
+
+  /** The volume, or `null` when the account has no such volume. */
+  async getVolume(id: string): Promise<AmberVolumeData | null> {
+    try {
+      return volumeData(await this.requestSite('GET', `/api/v1/volumes/${encodeURIComponent(volumeId(id))}`));
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    }
+  }
+
+  async listVolumes(labels: Record<string, string> = {}): Promise<AmberVolumeData[]> {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(labels)) query.append('label', `${key}=${value}`);
+    const reply = await this.requestSite('GET', query.size ? `/api/v1/volumes?${query}` : '/api/v1/volumes');
+    const items = Array.isArray(reply.volumes) ? reply.volumes : [];
+    return items.flatMap((item) => {
+      try {
+        return [volumeData(item)];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Deletes a volume that no sandbox holds. One that a sandbox holds is refused with `volume_in_use`, and one that a
+   * machine is still making or giving back with `busy`.
+   */
+  async deleteVolume(id: string): Promise<AmberVolumeData> {
+    return volumeData(await this.requestSite('DELETE', `/api/v1/volumes/${encodeURIComponent(volumeId(id))}`));
+  }
+
   async list(labels: Record<string, string> = {}): Promise<AmberSandbox[]> {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(labels)) query.append('label', `${key}=${value}`);
@@ -2997,6 +3178,7 @@ export class AmberClient {
         const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
         const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
         if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
+        if (dataHoldsVolume(data)) this.rememberBoxVolume(data.id);
         return [new AmberSandbox(this, data, {}, knownHome ?? null)];
       } catch {
         return [];
@@ -3010,6 +3192,7 @@ export class AmberClient {
       const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
       const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
       if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
+      if (dataHoldsVolume(data)) this.rememberBoxVolume(data.id);
       return new AmberSandbox(this, data, {}, knownHome ?? null);
     } catch (error) {
       if ((error as { status?: number }).status === 404) return null;
@@ -3036,6 +3219,9 @@ export class AmberClient {
 
   async destroy(id: string): Promise<void> {
     boxId(id);
+    // A box that holds a volume gives it back as its VM ends (VOL-22). Waiting for that frees the volume for the next
+    // sandbox or for its delete as soon as destroy returns.
+    const hadVolume = this.#boxVolumes.delete(id);
     this.#boxHomes.delete(id);
     this.#boxRoot.delete(id);
     this.evictSandbox(id);
@@ -3065,7 +3251,8 @@ export class AmberClient {
     this.#deleteControllers.add(controller);
     // Fleet-manager deletion is authoritative; Door teardown runs asynchronously behind a 2-slot per-Door
     // cap so foreground creates/execs are never starved of unproven Door slots, and never keeps Node alive.
-    void (async () => {
+    // A box that held a volume waits for it, within the same bound.
+    const doorDelete = (async () => {
       const releaseBgSlot = await doorBgDeleteSlots(placement).acquire(cleanupTimeoutMs, controller.signal);
       try {
         const remMs = deadlineMs - Date.now();
@@ -3093,6 +3280,7 @@ export class AmberClient {
         this.#deleteControllers.delete(controller);
         this.dropIdleDoors(placement);
       });
+    if (hadVolume) await doorDelete;
   }
 
   async extendLease(id: string, ttlSeconds: number | null): Promise<void> {
