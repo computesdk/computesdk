@@ -105,7 +105,7 @@ const copy = await compute.instances.create({ snapshotId: snapshot.id });
 
 ## Limitations
 
-- **Creates at once** - a pool creates 10 Computers at once for each unit of its plan (10 on the smallest block, up to 160). The provider queues the rest and creates each as one before it finishes, so a larger burst succeeds but takes longer.
+- **Creates at once** - a pool creates 10 Computers at once for each unit of its plan (10 on the smallest block, up to 160). For simultaneous creates with generated names in a selected pool, the provider sends up to ten matching requests together. Each Computer has its own result and is returned once it is running. If the group cannot fit, the provider tries the Computers individually and waits for room as needed.
 - **Commands at once** - Heaven runs 512 commands and file transfers at once for one account, across all its Computers. The provider queues the rest and starts each as one ends.
 - **Lifetime** - a Computer runs until it is destroyed. There is no idle timeout, and `timeout` on create is not used.
 - **Snapshots** - a snapshot is kept with its Computer, so its ID is `<computer>/<name>`, and destroying the Computer deletes it. Computers already created from it keep their disks. Heaven deletes a snapshot after 7 days unless `expires` on `snapshot.create` says otherwise (`30d`, up to `365d`, or `never`). A Computer created from a snapshot goes in a pool on the same server as the snapshot and takes the snapshot's image, so `image`, `setupScript` and `tags` cannot be passed with `snapshotId`. It has everything that was on the disk, credentials included.
