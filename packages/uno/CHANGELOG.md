@@ -1,5 +1,11 @@
 # @computesdk/uno
 
+## 0.1.23
+
+### Patch Changes
+
+- c8e9e52: Volumes: `volume.create/get/list/delete` and `create({ volumes })` mount a persistent ext4 disk that outlives the machine.
+
 ## 0.1.22
 
 ### Patch Changes
