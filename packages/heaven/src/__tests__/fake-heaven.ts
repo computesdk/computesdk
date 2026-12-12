@@ -39,6 +39,7 @@ interface FakeSnapshot {
 /** The fields of the requests the stand-in reads. */
 interface RequestBody {
   name: string;
+  names?: string[];
   computer: string;
   computers: string[];
   action: string;
@@ -59,6 +60,8 @@ export interface FakeHeavenOptions {
   bootMs?: number;
   /** How many Computers the pool creates at once; one more is refused `busy`. */
   createsAtOnce?: number;
+  /** One entry refused in a multi-create, after the request is accepted. */
+  refuseIndex?: number;
   /** Names that end `failed` instead of `running`. */
   failing?: (name: string) => boolean;
   /** The ndjson lines a command answers, as raw text chunks (so a line or a character can be split). */
@@ -123,7 +126,9 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
 
     if (method === 'POST' && url.pathname === '/v1/computer/create') {
       counts.create += 1;
-      if (starting() >= createsAtOnce) {
+      const names = body.names ?? [body.name];
+      if (names.length > createsAtOnce) return refusal(409, 'over_capacity', 'Too many at once.');
+      if (starting() + names.length > createsAtOnce) {
         counts.createRefused += 1;
         return refusal(429, 'busy', `Pool is already creating ${createsAtOnce} Computers.`);
       }
@@ -133,15 +138,19 @@ export function fakeHeaven(options: FakeHeavenOptions = {}) {
         return refusal(404, 'not_found', `No snapshot "${body.copy.snapshot}" of ${body.copy.computer}.`);
       }
       if (body.copy && (body.tags || body.image)) return refusal(400, 'invalid', "A copy takes its source's image, setup and settings.");
-      const computer: FakeComputer = {
-        id: `id-${body.name}`, name: body.name, state: 'starting', created_at: new Date().toISOString(), startsAt: Date.now() + bootMs,
-        // A copy takes its source's tags unless told not to.
-        tags: source ? (body.copy_tags === false ? [] : [...source.tags]) : body.tags ?? [],
-        image: source ? source.image : body.image,
-        copiedFrom: body.copy,
-      };
-      computers.set(computer.name, computer);
-      return data({ name: computer.name, operation: { id: `op-${computer.name}`, kind: 'create', state: 'accepted' } });
+      const results = names.map((name, index) => {
+        if (body.names && index === options.refuseIndex) return { name, error: { kind: 'conflict', message: 'Name taken.' } };
+        const computer: FakeComputer = {
+          id: `id-${name}`, name, state: 'starting', created_at: new Date().toISOString(), startsAt: Date.now() + bootMs,
+          // A copy takes its source's tags unless told not to.
+          tags: source ? (body.copy_tags === false ? [] : [...source.tags]) : body.tags ?? [],
+          image: source ? source.image : body.image,
+          copiedFrom: body.copy,
+        };
+        computers.set(computer.name, computer);
+        return { name: computer.name, operation: { id: `op-${computer.name}`, kind: 'create', state: 'accepted' } };
+      });
+      return data(body.names ? { computers: results } : results[0]);
     }
     if (method === 'GET' && url.pathname === '/v1/computer/') {
       const name = url.searchParams.get('computer');

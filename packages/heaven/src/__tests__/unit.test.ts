@@ -64,6 +64,57 @@ describe('create', () => {
     expect(computer.provider).toBe('heaven');
   });
 
+  it('sends simultaneous creates together and returns each Computer to its own caller', async () => {
+    const fake = fakeHeaven();
+    const requests = Array.from({ length: 24 }, () => provider().instances.create());
+    const created = await Promise.all(requests);
+    expect(new Set(created.map(c => c.instanceId)).size).toBe(requests.length);
+    expect(created.every(c => fake.computers.get(c.instanceId)?.state === 'running')).toBe(true);
+    expect(fake.counts.create).toBeLessThan(requests.length);
+  });
+
+  it('keeps different credentials, pools and settings apart', async () => {
+    const fake = fakeHeaven();
+    const other = heaven({ apiKey: 'other', pool: 'web' });
+    const created = await Promise.all([
+      provider().instances.create(), other.instances.create(), provider().instances.create({ pool: 'tasks' }),
+      provider().instances.create({ image: 'ubuntu' }), provider().instances.create({ name: 'named' }),
+    ]);
+    expect(fake.counts.create).toBe(created.length);
+    expect(fake.computers.get(created[3].instanceId)?.image).toBe('ubuntu');
+    expect(created[4].instanceId).toBe('named');
+  });
+
+  it('returns an error only for the refused Computer in a create', async () => {
+    const fake = fakeHeaven({ refuseIndex: 1 });
+    const result = await Promise.allSettled(Array.from({ length: 3 }, () => provider().instances.create()));
+    expect(result.map(r => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+    expect(result[1]).toMatchObject({ reason: { kind: 'conflict', status: 409 } });
+    expect(fake.computers.size).toBe(2);
+    expect(fake.deleted).toEqual([]);
+  });
+
+  it('reuses one request ID after a lost reply and never retries the names independently', async () => {
+    const ids: string[] = [];
+    vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+      ids.push(new Headers(init.headers).get('Idempotency-Key')!);
+      throw new TypeError('Connection closed.');
+    });
+    const result = await Promise.allSettled(Array.from({ length: 3 }, () => provider().instances.create()));
+    expect(result.every(r => r.status === 'rejected')).toBe(true);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+  });
+
+  it('leaves caller names and the choice of a first pool to separate creates', async () => {
+    const fake = fakeHeaven();
+    const automatic = heaven({ apiKey: 'auto' });
+    await Promise.all([provider().instances.create({ name: 'first' }), provider().instances.create({ name: 'second' }),
+      automatic.instances.create(), automatic.instances.create()]);
+    expect(fake.counts.create).toBe(4);
+  });
+
   it('reads the starting Computers together, so a burst asks no more often than one create', async () => {
     const lists: number[] = [];
     for (const count of [2, 40]) {
