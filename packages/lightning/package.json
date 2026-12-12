@@ -39,7 +39,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@lightningai/sdk": "^2026.12.2",
+    "@lightningai/sdk": "^2026.12.10",
     "computesdk": "workspace:*"
   },
   "devDependencies": {
