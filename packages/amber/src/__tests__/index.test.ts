@@ -92,28 +92,41 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     await defaultSb.filesystem.writeFile('hello.txt', 'amber');
     await defaultSb.filesystem.readFile('hello.txt');
     expect(exec).not.toHaveBeenCalled();
-    expect(copyIn).toHaveBeenLastCalledWith('/home/amber/hello.txt', Buffer.from('amber'));
+    expect(copyIn).toHaveBeenLastCalledWith('/home/amber/hello.txt', Buffer.from('amber'), { createParents: true });
     expect(copyOut).toHaveBeenLastCalledWith('/home/amber/hello.txt');
 
     // 2. Opt-out person: null -> /home/agent
     const agentSb = await defaultProvider.sandbox.create({ person: null });
     await agentSb.filesystem.writeFile('agent.txt', 'agent');
     expect(exec).not.toHaveBeenCalled();
-    expect(copyIn).toHaveBeenLastCalledWith('/home/agent/agent.txt', Buffer.from('agent'));
+    expect(copyIn).toHaveBeenLastCalledWith('/home/agent/agent.txt', Buffer.from('agent'), { createParents: true });
 
     // 3. Custom person -> /Users/rc (seeds /Users/rc and /Users so neither needs mkdir!)
     const customSb = await defaultProvider.sandbox.create({ person: { name: 'rc', home: '/Users/rc' } });
     await customSb.filesystem.writeFile('notes.txt', 'rc');
     await customSb.filesystem.writeFile('/Users/shared.txt', 'shared');
     expect(exec).not.toHaveBeenCalled();
-    expect(copyIn).toHaveBeenCalledWith('/Users/rc/notes.txt', Buffer.from('rc'));
-    expect(copyIn).toHaveBeenCalledWith('/Users/shared.txt', Buffer.from('shared'));
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/notes.txt', Buffer.from('rc'), { createParents: true });
+    expect(copyIn).toHaveBeenCalledWith('/Users/shared.txt', Buffer.from('shared'), { createParents: true });
 
     expect(createdPersons).toEqual([
       { name: 'amber', home: '/home/amber' },
       null,
       { name: 'rc', home: '/Users/rc' },
     ]);
+  });
+
+  it('normalizes provider and per-sandbox usernames while preserving explicit person overrides', async () => {
+    const config = { apiKey: 'test', user: ' worker ' };
+    expect(amberProviderTestHooks.amberCreateOptions(config)).toMatchObject({ user: 'worker' });
+    expect(amberProviderTestHooks.amberCreateOptions(config, { user: ' different ' })).toMatchObject({ user: 'different' });
+    expect(amberProviderTestHooks.amberCreateOptions(config, { person: null })).toMatchObject({ person: null });
+    expect(amberProviderTestHooks.amberCreateOptions(config, { snapshotId: SNAP_A })).not.toHaveProperty('user');
+    expect(() => amberProviderTestHooks.amberCreateOptions(config, { snapshotId: SNAP_A, user: 'worker' }))
+      .toThrow(/inherit their parent user/);
+    expect(() => amberProviderTestHooks.amberCreateOptions(config, { user: 'bad/user' })).toThrow(/Amber user must match/);
+    expect(amberProviderTestHooks.clientFor(config)).toBe(amberProviderTestHooks.clientFor({ ...config, user: 'worker' }));
+    expect(amberProviderTestHooks.clientFor(config)).not.toBe(amberProviderTestHooks.clientFor({ ...config, user: 'other' }));
   });
 
   it('inherits homeDir across snapshot/restore and probes pwd once for external legacy /home/agent snapshots', async () => {
@@ -156,7 +169,7 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     await restored.filesystem.writeFile('restored.txt', 'from-amber');
     // Known in-process ancestry needs zero pwd probes and zero mkdir calls.
     expect(exec).not.toHaveBeenCalled();
-    expect(copyIn).toHaveBeenLastCalledWith('/home/amber/restored.txt', Buffer.from('from-amber'));
+    expect(copyIn).toHaveBeenLastCalledWith('/home/amber/restored.txt', Buffer.from('from-amber'), { createParents: true });
 
     // External legacy sequence-90 snapshot (/home/agent) not in homeMap probes pwd once on relative path.
     const legacyRestored = await provider.sandbox.create({ snapshotId: LEGACY_SNAP });
@@ -166,8 +179,8 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     await legacyRestored.filesystem.writeFile('rel2.txt', 'two');
     expect(exec).toHaveBeenCalledTimes(1);
     expect(exec).toHaveBeenCalledWith('pwd');
-    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel1.txt', Buffer.from('one'));
-    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel2.txt', Buffer.from('two'));
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel1.txt', Buffer.from('one'), { createParents: true });
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/rel2.txt', Buffer.from('two'), { createParents: true });
   });
 
   it('caches equivalent serializable person configs and keeps accessor-backed person objects lazy', () => {
@@ -303,7 +316,7 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     // Once pwd returns a valid home directory, relative paths succeed without having been poisoned earlier.
     await restored.filesystem.writeFile('secret.txt', 'x');
     expect(exec).toHaveBeenCalledTimes(3);
-    expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'));
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'), { createParents: true });
   });
 
   it('probes pwd lazily once for unconfirmed external sandboxes fetched via getById while skipping probes on absolute paths', async () => {
@@ -325,17 +338,17 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     // Absolute paths never run a pwd probe.
     await sb.filesystem.writeFile('/tmp/fast.txt', 'abs');
     expect(exec).not.toHaveBeenCalled();
-    expect(copyIn).toHaveBeenCalledWith('/tmp/fast.txt', Buffer.from('abs'));
+    expect(copyIn).toHaveBeenCalledWith('/tmp/fast.txt', Buffer.from('abs'), { createParents: true });
 
-    // First relative path probes pwd once, seeds /Users/rc into knownDirs (no mkdir), and caches for subsequent relative paths.
+    // First relative path probes pwd once, and caches the result for subsequent relative paths.
     await sb.filesystem.writeFile('rel1.txt', 'one');
     await sb.filesystem.writeFile('rel2.txt', 'two');
     expect(sb.getInstance().homeDirKnown).toBe(true);
     expect(sb.getInstance().homeDir).toBe('/Users/rc');
     expect(exec).toHaveBeenCalledTimes(1);
     expect(exec).toHaveBeenCalledWith('pwd');
-    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel1.txt', Buffer.from('one'));
-    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel2.txt', Buffer.from('two'));
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel1.txt', Buffer.from('one'), { createParents: true });
+    expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel2.txt', Buffer.from('two'), { createParents: true });
   });
 
   it('forwards trimmed non-empty templateId to client.create, omits blank templateId, and rejects invalid templateId slugs', async () => {

@@ -36,7 +36,10 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_WAIT_PAUSED_TIMEOUT_MS = 15_000;
 const DEFAULT_WAIT_PAUSED_POLL_MS = 100;
 const DEFAULT_TTL_SECONDS = 3_600;
-const DEFAULT_PREWARM_SESSIONS = 3;
+const DEFAULT_PREWARM_SESSIONS = 1;
+const MAX_ADAPTIVE_PREWARM_BOXES = 32;
+const MAX_DOOR_TLS_TICKETS = 256;
+const doorTlsTickets = new Map<string, { session: Buffer; certificate: Buffer }>();
 const MAX_PREWARM_SESSIONS = 8;
 const PREWARM_CONCURRENCY = 4;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
@@ -241,8 +244,10 @@ export interface AmberConfig {
   ttlSeconds?: number | null;
   /** Control-plane, Door, and command timeout in milliseconds. */
   timeout?: number;
-  /** Number of ready Door sessions to pre-bind in the background per active sandbox (default 3; 0 disables). */
+  /** Background Door sessions per sandbox. Defaults to 1, or 0 when tracking more than 32 sandboxes. */
   prewarmSessions?: number;
+  /** Default provisioned Linux username, with home /home/<user>. */
+  user?: string;
   /** Default non-root user and home directory created inside new microVMs (`null` keeps `agent`). */
   person?: AmberPerson | null;
   /** Test and staging override for the pinned placement signing keys. */
@@ -273,11 +278,12 @@ export interface AmberCreateOptions {
   ttlSeconds?: number | null;
   readyTimeoutMs?: number;
   template?: string;
+  user?: string;
   person?: AmberPerson | null;
 }
 
 /** A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. */
-export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person'> & {
+export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person' | 'user'> & {
   /** Whether to pre-bind background Door sessions on the forked sandbox. Defaults to `ttlSeconds !== null`. */
   prewarm?: boolean;
 };
@@ -333,11 +339,14 @@ interface ResolvedConfig {
   network: 'none' | 'default' | 'public';
   size?: 'mu' | 's' | 'm' | 'l';
   prewarmSessions: number;
+  prewarmSessionsExplicit: boolean;
+  user?: string;
   person?: AmberPerson | null;
   passPubkeys: string;
 }
 
 interface HttpReply {
+  httpVersion: '1.0' | '1.1';
   status: number;
   headers: Record<string, string[]>;
   body: Buffer;
@@ -574,6 +583,18 @@ export function validateAmberTemplate(value: unknown): string {
   return value;
 }
 
+export function normalizeAmberUser(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw safeError('Amber user must be a Linux username');
+  const user = value.trim();
+  if (!user) return undefined;
+  if (user === 'root') throw safeError('Amber Door does not support native root commands. Use sudo inside a provisioned sandbox.');
+  if (!PERSON_NAME_PATTERN.test(user) || RESERVED_PERSON_NAMES.has(user)) {
+    throw safeError('Amber user must match /^[a-z_][a-z0-9_-]{0,31}$/ and must not be "agent" or "owner"');
+  }
+  return user;
+}
+
 function resolveOptionalPerson(value: unknown): AmberPerson | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -658,6 +679,7 @@ function resolveAmberConfigWithDoor(
     throw safeError(`Amber prewarmSessions must be an integer from 0 through ${MAX_PREWARM_SESSIONS}`);
   }
   const person = resolveOptionalPerson(config.person);
+  const user = normalizeAmberUser(config.user);
 
   return {
     apiKey,
@@ -667,6 +689,8 @@ function resolveAmberConfigWithDoor(
     network: config.network ?? 'default',
     size: config.size,
     prewarmSessions,
+    prewarmSessionsExplicit: config.prewarmSessions !== undefined,
+    user,
     person,
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
   };
@@ -986,6 +1010,18 @@ export function connectPinnedDoor(
   }
   return new Promise((resolve, reject) => {
     let settled = false;
+    const ticketKey = `${placement.host}|${placement.port}|${placement.sname}`;
+    let ticket = doorTlsTickets.get(ticketKey);
+    if (ticket) {
+      doorTlsTickets.delete(ticketKey);
+      try {
+        verifyDoorCertificate(ticket.certificate, placement.pin, placement.nextPin);
+        doorTlsTickets.set(ticketKey, ticket);
+      } catch {
+        ticket = undefined;
+      }
+    }
+    let verifiedCertificate: Buffer | undefined;
     const socket = tls.connect({
       host: placement.host,
       port: placement.port,
@@ -994,6 +1030,16 @@ export function connectPinnedDoor(
       maxVersion: 'TLSv1.3',
       ALPNProtocols: ['http/1.1'],
       rejectUnauthorized: false,
+      session: ticket?.session,
+    });
+    socket.on('session', (session: Buffer) => {
+      if (!verifiedCertificate) return;
+      doorTlsTickets.delete(ticketKey);
+      doorTlsTickets.set(ticketKey, { session, certificate: verifiedCertificate });
+      if (doorTlsTickets.size > MAX_DOOR_TLS_TICKETS) {
+        const oldest = doorTlsTickets.keys().next().value;
+        if (oldest !== undefined) doorTlsTickets.delete(oldest);
+      }
     });
     if (unrefSocket) socket.unref?.();
     // Disable Nagle so small HTTP requests and frames flush immediately without delayed-ACK stalls.
@@ -1011,11 +1057,14 @@ export function connectPinnedDoor(
       if (settled) return;
       settled = true;
       cleanupAbort();
+      doorTlsTickets.delete(ticketKey);
       socket.destroy();
       reject(safeError('Amber Door TLS handshake timed out, so no request was sent'));
     }, timeoutMs);
     timer.unref?.();
     const fail = () => {
+      doorTlsTickets.delete(ticketKey);
+      verifiedCertificate = undefined;
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1028,15 +1077,19 @@ export function connectPinnedDoor(
     socket.once('secureConnect', () => {
       if (settled) return;
       try {
-        const cert = socket.getPeerCertificate(true);
-        if (!cert.raw) throw safeError('Amber Door presented no certificate, so no request was sent');
-        verifyDoorCertificate(cert.raw, placement.pin, placement.nextPin);
         if (socket.getProtocol() !== 'TLSv1.3') throw safeError('Amber Door did not negotiate TLS 1.3, so no request was sent');
+        // A resumed TLS 1.3 handshake authenticates with the original session's secret and may omit the certificate.
+        const certificate = socket.getPeerCertificate(true)?.raw
+          ?? (socket.isSessionReused() ? ticket?.certificate : undefined);
+        if (!certificate) throw safeError('Amber Door presented no certificate, so no request was sent');
+        verifyDoorCertificate(certificate, placement.pin, placement.nextPin);
+        verifiedCertificate = certificate;
       } catch (error) {
         settled = true;
         clearTimeout(timer);
         cleanupAbort();
         socket.removeListener('error', fail);
+        doorTlsTickets.delete(ticketKey);
         socket.destroy();
         reject(error);
         return;
@@ -1044,7 +1097,6 @@ export function connectPinnedDoor(
       settled = true;
       clearTimeout(timer);
       cleanupAbort();
-      socket.removeListener('error', fail);
       // A peer that vanished without a FIN is found by TCP keepalive, not by a read that never ends.
       socket.setKeepAlive(true, DOOR_KEEPALIVE_MS);
       resolve(socket);
@@ -1097,9 +1149,9 @@ function buildRawRequest(options: {
   return Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'ascii'), body]);
 }
 
-function parseResponseHead(raw: Buffer): { status: number; headers: Record<string, string[]> } {
+function parseResponseHead(raw: Buffer): Pick<HttpReply, 'httpVersion' | 'status' | 'headers'> {
   const lines = raw.toString('latin1').split('\r\n');
-  const match = /^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(lines.shift() ?? '');
+  const match = /^HTTP\/(1\.[01]) (\d{3})(?: |$)/.exec(lines.shift() ?? '');
   if (!match) throw safeError('Amber Door returned a malformed HTTP response');
   const headers: Record<string, string[]> = {};
   for (const line of lines) {
@@ -1109,7 +1161,7 @@ function parseResponseHead(raw: Buffer): { status: number; headers: Record<strin
     if (!/^[a-z0-9-]+$/.test(name)) throw safeError('Amber Door returned a malformed HTTP response');
     (headers[name] ??= []).push(line.slice(at + 1).trim());
   }
-  return { status: Number(match[1]), headers };
+  return { httpVersion: match[1] === '1.1' ? '1.1' : '1.0', status: Number(match[2]), headers };
 }
 
 function decodeChunked(data: Buffer): { body: Buffer; consumed: number } | undefined {
@@ -1179,6 +1231,7 @@ function rawExchange(
     const finish = (error?: Error, reply?: HttpReply) => {
       if (settled) return;
       settled = true;
+      if (reply) socket.pause();
       cleanup();
       if (error) reject(error);
       else resolve(reply!);
@@ -1200,12 +1253,11 @@ function rawExchange(
           finish(safeError('Amber Door switched to an unexpected protocol'));
           return;
         }
-        socket.pause();
         finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
         return;
       }
       if ((parsed!.status >= 100 && parsed!.status < 200) || parsed!.status === 204 || parsed!.status === 304) {
-        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.alloc(0) });
+        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
         return;
       }
       const transfer = parsed!.headers['transfer-encoding'];
@@ -1237,7 +1289,13 @@ function rawExchange(
     const onData = (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       if (buffer.length > MAX_RESPONSE_BYTES + 16 * 1024) finish(safeError('Amber Door response is too large'));
-      else tryFinish();
+      else {
+        try {
+          tryFinish();
+        } catch (error) {
+          finish(error as Error);
+        }
+      }
     };
     // `no_reply`: the connection ended before any byte of a reply, so a pooled socket that went stale can be redialled.
     const unanswered = () => (buffer.length === 0 ? 'no_reply' : undefined);
@@ -1257,6 +1315,7 @@ function rawExchange(
     socket.write(request, (error) => {
       if (error) finish(safeError('Amber Door connection failed', undefined, unanswered()));
     });
+    if (!settled) socket.resume();
   });
 }
 
@@ -1284,6 +1343,14 @@ function responseCode(reply: HttpReply): string {
 
 function isMoved(reply: HttpReply): boolean {
   return reply.status === 409 && responseCode(reply) === 'moved';
+}
+
+function canKeepHttpReply(reply: HttpReply): boolean {
+  return reply.httpVersion === '1.1'
+    && reply.status >= 200
+    && reply.status < 300
+    && reply.earlyBytes.length === 0
+    && !reply.headers.connection?.some((value) => value.split(',').some((word) => word.trim().toLowerCase() === 'close'));
 }
 
 function doorReplyError(reply: HttpReply): Error & { status?: number; code?: string } {
@@ -1878,6 +1945,7 @@ export class AmberClient {
     socket.once('end', drop);
     socket.once('close', drop);
     socket.once('error', drop);
+    socket.resume();
     socket.unref();
     idle.push(entry);
     const parked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
@@ -2036,12 +2104,8 @@ export class AmberClient {
       && boundValues[0] === '1',
     );
     if (sessionBound && seed) seed.used = true;
-    const closes = reply.headers.connection?.some((value) => value.toLowerCase().includes('close')) ?? false;
     const reusable = keepIdle
-      && reply.status >= 200
-      && reply.status < 300
-      && !closes
-      && !reply.earlyBytes.length
+      && canKeepHttpReply(reply)
       && !socket.destroyed
       && socket.writable
       && socket.readableLength === 0;
@@ -2140,8 +2204,10 @@ export class AmberClient {
       this.#closed
       || this.epochOf(id) !== epoch
       || maxReady <= 0
+      || placement.exp < Math.floor(Date.now() / 1000) + 5
       || socket.destroyed
       || !socket.writable
+      || socket.readableEnded
       || socket.readableLength > 0
     ) {
       socket.destroy();
@@ -2180,6 +2246,7 @@ export class AmberClient {
     socket.once('end', drop);
     socket.once('close', drop);
     socket.once('error', drop);
+    socket.resume();
     socket.unref();
     list.push(parked);
     const hostParked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
@@ -2248,10 +2315,12 @@ export class AmberClient {
     let releaseSlot: (() => void) | undefined;
     try {
       releaseSlot = await this.#prewarmSlots.acquire(undefined, job.controller.signal);
-      if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
+      if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch || this.prewarmTarget() === 0) return null;
       job.started = true;
       const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal);
-      if (!seed || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
+      if (
+        !seed || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch || this.prewarmTarget() === 0
+      ) return null;
       const { reply, socket } = await this.doorRequest(seed.placement, buildRawRequest({
         method: 'POST',
         target: '/v1/sessions',
@@ -2283,8 +2352,19 @@ export class AmberClient {
     }
   }
 
+  private prewarmTarget(): number {
+    const { prewarmSessions, prewarmSessionsExplicit } = this.#config;
+    if (prewarmSessionsExplicit) return prewarmSessions;
+    let tracked = this.#boxHomes.size;
+    if (tracked > MAX_ADAPTIVE_PREWARM_BOXES || this.#sessions.size > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
+    for (const id of this.#sessions.keys()) {
+      if (!this.#boxHomes.has(id) && ++tracked > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
+    }
+    return prewarmSessions;
+  }
+
   private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions): void {
-    const target = Math.min(requestedTarget, this.#config.prewarmSessions);
+    const target = Math.min(requestedTarget, this.prewarmTarget());
     if (this.#closed || target <= 0) return;
     const ready = this.#readySessions.get(id)?.length ?? 0;
     const inflight = this.#prewarmJobs.get(id)?.size ?? 0;
@@ -2419,6 +2499,7 @@ export class AmberClient {
   private async withSession<T>(
     id: string,
     operation: (socket: tls.TLSSocket, placement: PlacementAnswer, fromCache: boolean) => Promise<T>,
+    reusable?: (result: T) => boolean,
   ): Promise<T> {
     boxId(id);
     const endBoxOp = this.beginBoxOp(id);
@@ -2429,6 +2510,11 @@ export class AmberClient {
         try {
           bound = await this.boundSession(id);
           const result = await operation(bound.socket, bound.placement, bound.fromCache);
+          const current = this.#sessions.get(id)?.placement;
+          if (reusable?.(result) && (!current || this.samePlacement(current, bound.placement))) {
+            this.parkReadySession(id, epoch, bound.placement, bound.socket, true);
+            bound = undefined;
+          }
           if (this.epochOf(id) === epoch) this.schedulePrewarm(id);
           return result;
         } catch (error) {
@@ -2462,7 +2548,7 @@ export class AmberClient {
       );
       if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
       return reply;
-    });
+    }, canKeepHttpReply);
   }
 
   private async sessionFrames(
@@ -2519,12 +2605,19 @@ export class AmberClient {
     const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const template = options.template === undefined ? undefined : validateAmberTemplate(options.template);
-    const rawPerson = options.person !== undefined ? options.person : this.#config.person;
+    const user = normalizeAmberUser(options.user)
+      ?? (options.person === undefined ? this.#config.user : undefined);
+    const rawPerson = user
+      ? { name: user, home: `/home/${user}` }
+      : options.person !== undefined ? options.person : this.#config.person;
     const person = resolveOptionalPerson(rawPerson);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const name = options.name ?? `csdk-${requestLabel.slice(0, 16)}`;
     const ttlSeconds = options.ttlSeconds === undefined ? this.#config.ttlSeconds : options.ttlSeconds;
+    if (ttlSeconds !== null && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 604_800)) {
+      throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
+    }
     const siteBody: Record<string, unknown> = { size, name, labels, ttl_seconds: ttlSeconds };
     if (template !== undefined) siteBody.template = template;
     let placed: Record<string, unknown>;
@@ -2552,6 +2645,7 @@ export class AmberClient {
       const network = options.network ?? this.#config.network;
       if (network === 'public' || network === 'none') hostBody.network = network;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      if (ttlSeconds !== null) hostBody.ttl_seconds = ttlSeconds;
       if (person) hostBody.person = { name: person.name, home: person.home };
       const { reply, sessionParked } = await this.hostPassRequest(
         placement,
@@ -2662,8 +2756,11 @@ export class AmberClient {
     }
   }
 
-  async list(): Promise<AmberSandbox[]> {
-    const reply = await this.requestSite('GET', '/api/v1/sandboxes');
+  async list(labels: Record<string, string> = {}): Promise<AmberSandbox[]> {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(labels)) query.append('label', `${key}=${value}`);
+    const target = query.size ? `/api/v1/sandboxes?${query}` : '/api/v1/sandboxes';
+    const reply = await this.requestSite('GET', target);
     const items = Array.isArray(reply.sandboxes) ? reply.sandboxes : [];
     return items.flatMap((item) => {
       try {

@@ -1,5 +1,6 @@
 import * as net from 'node:net';
 import * as tls from 'node:tls';
+import { once } from 'node:events';
 import {
   X509Certificate,
   createHash,
@@ -228,6 +229,27 @@ describe('Amber placement and Door verification', () => {
     const socket = await connectPinnedDoor(placement(port, Buffer.alloc(32, 7), CERT_PIN));
     expect(socket.authorized).toBe(false);
     socket.destroy();
+  });
+
+  it('resumes a TLS 1.3 session and checks the current signed pins before returning the socket', async () => {
+    let received = 0;
+    const { port } = await listen((socket) => socket.on('data', (chunk) => { received += chunk.length; }));
+    const first = await connectPinnedDoor(placement(port));
+    try {
+      await once(first, 'session', { signal: AbortSignal.timeout(2_000) });
+    } finally {
+      first.destroy();
+    }
+
+    const resumed = await connectPinnedDoor(placement(port, Buffer.alloc(32, 7), CERT_PIN));
+    expect(resumed.isSessionReused()).toBe(true);
+    resumed.destroy();
+
+    await expect(connectPinnedDoor(placement(port, Buffer.alloc(32, 7)))).rejects.toThrow(/did not match/);
+    expect(received).toBe(0);
+    const fresh = await connectPinnedDoor(placement(port));
+    expect(fresh.isSessionReused()).toBe(false);
+    fresh.destroy();
   });
 
   it('sends zero application bytes when the pin is wrong and redacts endpoint details', async () => {
@@ -857,6 +879,7 @@ interface FakeDoor {
   boxStates: Map<string, string>;
   /** Optional override for GET /v1/boxes/{id} payload. */
   boxGetData?: (id: string, state: string) => Record<string, unknown>;
+  boxGetReplyEnding?: 'close' | 'extra-bytes';
   /** When true, echoes requested `body.person` in POST /v1/boxes response `data`. */
   confirmPersonOnCreate?: boolean;
 }
@@ -1076,7 +1099,10 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             ? door.boxGetData(boxTargetId, state)
             : { id: boxTargetId, state, created_at: '2026-12-10T00:00:00Z' };
           const json = JSON.stringify({ data });
-          socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          const connection = door.boxGetReplyEnding === 'close' ? 'close' : 'keep-alive';
+          const extra = door.boxGetReplyEnding === 'extra-bytes' ? 'unexpected data' : '';
+          socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: ${connection}\r\n\r\n${json}${extra}`);
+          if (door.boxGetReplyEnding === 'close') socket.end();
         } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/(pause|resume)$/.test(target)) {
           prove();
           const [, , , boxTargetId, action] = target.split('/');
@@ -1568,11 +1594,49 @@ describe('Amber Door connections', () => {
 });
 
 describe('Amber session prewarming', () => {
-  it('validates prewarmSessions config bounds and defaults to 3', () => {
-    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example' }, () => ({})).prewarmSessions).toBe(3);
+  it('validates prewarmSessions config bounds and defaults to 1', () => {
+    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example' }, () => ({})).prewarmSessions).toBe(1);
     expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 0 }, () => ({})).prewarmSessions).toBe(0);
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: -1 }, () => ({}))).toThrow(/prewarmSessions/);
     expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example', prewarmSessions: 9 }, () => ({}))).toThrow(/prewarmSessions/);
+  });
+
+  it.each([undefined, 1])('adapts prewarm for 33 tracked boxes with prewarmSessions=%s', async (prewarmSessions) => {
+    const ids = Array.from({ length: 33 }, (_, index) => trackedBoxId(index + 1));
+    const door = await fakeDoor({ createBoxIds: ids, bindSessionOnCreate: true });
+    const keys = signedPlacement(door.port).keys;
+    const get = vi.fn();
+    let index = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions }, {
+      siteRequest: async (method, target) => {
+        if (method === 'DELETE') return {};
+        const id = method === 'POST' ? ids[index++] : target.split('/').pop()!;
+        if (method === 'GET') get(id);
+        return {
+          sandbox: { id },
+          placement_token: signedPlacement(door.port, id).token,
+          create_pass: 'create',
+          session_pass: `session-${id}`,
+        };
+      },
+    });
+    try {
+      const sandboxes = [];
+      for (const _id of ids) sandboxes.push(await client.create());
+      await sandboxes.at(-1)!.exec('true');
+      if (prewarmSessions === undefined) {
+        expect(get).not.toHaveBeenCalled();
+        await sandboxes[0].destroy();
+        await sandboxes[1].exec('true');
+        await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+        expect(get).toHaveBeenCalledWith(ids[1]);
+      } else {
+        await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+        expect(get).toHaveBeenCalledWith(ids.at(-1));
+      }
+    } finally {
+      client.close();
+    }
   });
 
   it('bounds retained session seeds and epochs across more than 2048 sandbox lifecycles', async () => {
@@ -1661,7 +1725,7 @@ describe('Amber session prewarming', () => {
     }
   });
 
-  it('keeps first-exec TTI free of site GETs, then replenishes to 3 after the stream finishes', async () => {
+  it('keeps first-exec TTI free of site GETs, then replenishes one session after the stream finishes', async () => {
     const door = await fakeDoor({ singleUsePasses: true, execDelayMs: 80 });
     const signed = signedPlacement(door.port);
     let seq = 0;
@@ -1700,9 +1764,9 @@ describe('Amber session prewarming', () => {
 
       const res = await firstExec;
       expect(res.exitCode).toBe(0);
-      await vi.waitFor(() => expect(door.open).toBe(3));
-      expect(siteGets).toBe(3);
-      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(4);
+      await vi.waitFor(() => expect(siteGets).toBe(1));
+      await vi.waitFor(() => expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(2));
+      expect(door.open).toBe(1);
 
       await sandbox.destroy();
       await vi.waitFor(() => expect(door.open).toBe(0));
@@ -2035,6 +2099,37 @@ describe('Amber session prewarming', () => {
   });
 });
 
+describe('Amber bound HTTP sessions', () => {
+  it('reuses the same bound socket for pause, resume, and a following framed copy', async () => {
+    const door = await fakeDoor({ bindSessionOnCreate: true, requireBoundSession: true });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      expect((await sandbox.pause()).state).toBe('suspended');
+      expect((await sandbox.resume()).state).toBe('running');
+      expect(await sandbox.copyOut('/tmp/file')).toEqual(DATA);
+      expect(door.connections).toBe(1);
+      expect(door.requests.filter((request) => request.target === '/v1/sessions')).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it.each(['close', 'extra-bytes'] as const)('discards the bound socket after a reply with %s', async (boxGetReplyEnding) => {
+    const door = await fakeDoor({ bindSessionOnCreate: true, requireBoundSession: true, boxGetReplyEnding });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      await sandbox.refresh();
+      expect((await sandbox.pause()).state).toBe('suspended');
+      expect(door.connections).toBe(2);
+      expect(door.requests.filter((request) => request.target === '/v1/sessions')).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+});
+
 describe('Amber snapshots', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -2122,18 +2217,18 @@ describe('Amber snapshots', () => {
   });
 
   it('deletes a snapshot by deleting its sandbox', async () => {
-    vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { 'computesdk.snapshot': 'true' })]);
+    const list = vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { 'computesdk.snapshot': 'true' })]);
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
     await amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID);
+    expect(list).toHaveBeenCalledWith({ 'computesdk.snapshot': 'true' });
     expect(destroy).toHaveBeenCalledWith(CHILD_ID);
   });
 
   it('refuses to delete a live sandbox through snapshot.delete', async () => {
     vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { team: 'sdk' })]);
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
-    await expect(amber({ apiKey: 'test' }).snapshot!.delete(BOX_ID))
-      .rejects.toThrow(`Amber snapshot ${BOX_ID} is a live sandbox, not a snapshot`);
-    await expect(amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID)).rejects.toThrow('is a live sandbox');
+    await amber({ apiKey: 'test' }).snapshot!.delete(BOX_ID);
+    await amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID);
     expect(destroy).not.toHaveBeenCalled();
   });
 
@@ -2188,7 +2283,7 @@ describe('Amber snapshots', () => {
   });
 });
 
-describe('Amber writes into known directories', () => {
+describe('Amber filesystem writes', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -2202,7 +2297,7 @@ describe('Amber writes into known directories', () => {
     return { sandbox, exec, copyIn };
   }
 
-  it('skips the mkdir round trip for a directory it made or saw', async () => {
+  it('delegates parent creation to a single copy for every write', async () => {
     const { sandbox, exec, copyIn } = await made();
     await sandbox.filesystem.mkdir('/work/data');
     await sandbox.filesystem.writeFile('/work/data/a.txt', 'a');
@@ -2214,15 +2309,15 @@ describe('Amber writes into known directories', () => {
     expect(copyIn).toHaveBeenCalledTimes(5);
     await sandbox.filesystem.writeFile('/elsewhere/d.txt', 'd');
     await sandbox.filesystem.writeFile('/elsewhere/e.txt', 'e');
-    expect(exec).toHaveBeenCalledTimes(2);
+    expect(exec).toHaveBeenCalledTimes(1);
     await sandbox.filesystem.remove('/work');
     await sandbox.filesystem.writeFile('/work/data/f.txt', 'f');
-    expect(exec).toHaveBeenCalledTimes(4);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(copyIn).toHaveBeenCalledTimes(8);
+    expect(copyIn.mock.calls.every(([, , options]) => options?.createParents === true)).toBe(true);
     expect(exec.mock.calls.map((call) => call[0])).toEqual([
       'mkdir -p -- "/work/data"',
-      'mkdir -p -- "/elsewhere"',
       'rm -rf -- "/work"',
-      'mkdir -p -- "/work/data"',
     ]);
   });
 
@@ -2235,7 +2330,7 @@ describe('Amber writes into known directories', () => {
     await sandbox.filesystem.exists('bench/fs-amber/.probe');
     await sandbox.filesystem.readdir('bench/fs-amber').catch(() => undefined);
     await sandbox.filesystem.remove('./bench/../bench/fs-amber');
-    expect(copyIn).toHaveBeenCalledWith('/home/agent/bench/fs-amber/.probe', Buffer.from('x'));
+    expect(copyIn).toHaveBeenCalledWith('/home/agent/bench/fs-amber/.probe', Buffer.from('x'), { createParents: true });
     expect(copyOut).toHaveBeenCalledWith('/home/agent/bench/fs-amber/.probe');
     expect(exec.mock.calls.map((call) => call[0].split(' 2>')[0])).toEqual([
       'mkdir -p -- "/home/agent/bench/fs-amber"',
@@ -2245,43 +2340,39 @@ describe('Amber writes into known directories', () => {
     ]);
   });
 
-  it('makes a directory again when a command removed it', async () => {
+  it('propagates copy errors without a shell retry', async () => {
     const { sandbox, exec, copyIn } = await made();
-    await sandbox.filesystem.mkdir('/work');
     copyIn.mockRejectedValueOnce(Object.assign(new Error('Amber sandbox operation failed (copy_failed)'), { code: 'copy_failed' }));
-    await sandbox.filesystem.writeFile('/work/a.txt', 'a');
-    expect(exec).toHaveBeenCalledTimes(2);
-    expect(copyIn).toHaveBeenCalledTimes(2);
-    copyIn.mockRejectedValueOnce(Object.assign(new Error('Amber sandbox operation failed (access_ended)'), { code: 'access_ended' }));
-    await expect(sandbox.filesystem.writeFile('/work/b.txt', 'b')).rejects.toMatchObject({ code: 'access_ended' });
-    expect(exec).toHaveBeenCalledTimes(2);
-  });
-
-  it('evicts only the removed subtree from knownDirs and keeps parent and sibling directories cached', async () => {
-    const { sandbox, exec, copyIn } = await made();
-    await sandbox.filesystem.mkdir('/work/sub/deep');
-    await sandbox.filesystem.mkdir('/elsewhere');
-    exec.mockClear();
-
-    await sandbox.filesystem.remove('/work/sub/');
-    expect(exec).toHaveBeenCalledTimes(1);
-    expect(exec).toHaveBeenLastCalledWith('rm -rf -- "/work/sub/"');
-
-    // Sibling /work (above /work/sub), /elsewhere, and base dirs remain cached without extra mkdir calls.
-    await sandbox.filesystem.writeFile('/work/kept.txt', 'kept');
-    await sandbox.filesystem.writeFile('/elsewhere/kept.txt', 'kept');
-    await sandbox.filesystem.writeFile('/tmp/kept.txt', 'kept');
-    expect(exec).toHaveBeenCalledTimes(1);
-    expect(copyIn).toHaveBeenCalledTimes(3);
-
-    // Removed target /work/sub and descendant /work/sub/deep require mkdir again.
-    await sandbox.filesystem.writeFile('/work/sub/deep/recreated.txt', 'recreated');
-    expect(exec).toHaveBeenCalledTimes(2);
-    expect(exec).toHaveBeenLastCalledWith('mkdir -p -- "/work/sub/deep"');
+    await expect(sandbox.filesystem.writeFile('/work/a.txt', 'a')).rejects.toMatchObject({ code: 'copy_failed' });
+    expect(copyIn).toHaveBeenCalledOnce();
+    expect(exec).not.toHaveBeenCalled();
   });
 });
 
 describe('Amber Wave A + sequence-91 client capabilities', () => {
+  it('provisions a named user and forwards finite leases to the Door while omitting a persistent lease', async () => {
+    const door = await fakeDoor();
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create({ user: ' build_user ', ttlSeconds: 240 });
+      expect(sandbox.homeDir).toBe('/home/build_user');
+      await client.create({ ttlSeconds: null });
+      await expect(client.create({ ttlSeconds: Infinity })).rejects.toThrow(/ttlSeconds/);
+      await expect(client.create({ user: 'root' })).rejects.toThrow(/does not support native root/);
+      await expect(client.create({ user: 'broken name' })).rejects.toThrow(/Amber user must match/);
+      const creates = door.requests.filter(({ target }) => target === '/v1/boxes');
+      expect(creates).toHaveLength(2);
+      expect(creates[0].body).toMatchObject({
+        person: { name: 'build_user', home: '/home/build_user' },
+        ttl_seconds: 240,
+      });
+      expect(creates[1].body).not.toHaveProperty('ttl_seconds');
+      expect(creates[1].body).not.toHaveProperty('person');
+    } finally {
+      client.close();
+    }
+  });
+
   it('defaults control-plane and Door timeout to 120_000 ms for burst workloads', () => {
     const resolved = amberTestHooks.resolveAmberConfigWithDoor(
       { apiKey: 'test', siteUrl: 'https://explicit.example' },

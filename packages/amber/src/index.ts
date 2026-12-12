@@ -19,6 +19,7 @@ import { posix } from 'node:path';
 import {
   AmberClient,
   AmberSandbox,
+  normalizeAmberUser,
   resolveAmberConfig,
   validateAmberPerson,
   validateAmberTemplate,
@@ -73,8 +74,6 @@ const FORBIDDEN_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORK_REQUEST_LABELS = 1;
 /** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
 const DEFAULT_LEASE_SECONDS = 3_600;
-/** Directories that every Amber sandbox has, so a write into them needs no mkdir first. */
-const BASE_DIRS = ['/', '/tmp', '/var/tmp', '/home/agent'];
 /** Default ComputeSDK sandbox user (`V1-12`), which receives passwordless sudo inside the microVM boundary. */
 const DEFAULT_PERSON: AmberPerson = Object.freeze({ name: 'amber', home: '/home/amber' });
 
@@ -105,6 +104,7 @@ const SERIAL_CONFIG_KEYS = new Set([
   'ttlSeconds',
   'timeout',
   'prewarmSessions',
+  'user',
   'person',
   'passPubkeys',
 ]);
@@ -189,9 +189,11 @@ function serialClientKey(resolved: ResolvedAmberConfig): string {
     resolved.size,
     resolved.ttlSeconds,
     resolved.prewarmSessions,
+    resolved.prewarmSessionsExplicit,
     resolved.timeoutMs,
     resolved.passPubkeys,
     personKey,
+    resolved.user,
   ]);
 }
 
@@ -211,7 +213,8 @@ function clientFor(config: AmberConfig): AmberClient {
       network: resolved.network,
       ...(resolved.size ? { size: resolved.size } : {}),
       ttlSeconds: resolved.ttlSeconds,
-      prewarmSessions: resolved.prewarmSessions,
+      ...(resolved.prewarmSessionsExplicit ? { prewarmSessions: resolved.prewarmSessions } : {}),
+      ...(resolved.user !== undefined ? { user: resolved.user } : {}),
       timeout: resolved.timeoutMs,
       passPubkeys: resolved.passPubkeys,
       ...(resolved.person !== undefined
@@ -236,50 +239,9 @@ function clientFor(config: AmberConfig): AmberClient {
 }
 
 /** Directories known to exist in each sandbox. A guess: a write that fails makes the directory and tries once more. */
-const knownDirs = new WeakMap<AmberSandbox, Set<string>>();
-
-function normalizeDirPath(path: string): string {
-  const normalized = posix.normalize(path);
-  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
-}
-
-function addDirAncestors(dirs: Set<string>, path: string): void {
-  for (let dir = normalizeDirPath(path); dir.startsWith('/') && !dirs.has(dir); dir = posix.dirname(dir)) {
-    dirs.add(dir);
-  }
-}
-
-function dirsOf(sandbox: AmberSandbox): Set<string> {
-  let dirs = knownDirs.get(sandbox);
-  if (!dirs) {
-    dirs = new Set(BASE_DIRS);
-    if (sandbox.homeDirKnown) addDirAncestors(dirs, sandbox.homeDir);
-    knownDirs.set(sandbox, dirs);
-  }
-  return dirs;
-}
-
-function rememberDir(sandbox: AmberSandbox, path: string): void {
-  addDirAncestors(dirsOf(sandbox), path);
-}
-
-function forgetDir(sandbox: AmberSandbox, target: string): void {
-  const dirs = knownDirs.get(sandbox);
-  if (!dirs) return;
-  const cleaned = normalizeDirPath(target);
-  const prefix = cleaned === '/' ? '/' : `${cleaned}/`;
-  for (const entry of [...dirs]) {
-    if (entry !== '/' && (entry === cleaned || entry.startsWith(prefix))) {
-      dirs.delete(entry);
-    }
-  }
-}
-
 async function resolveSandboxPath(sandbox: AmberSandbox, path: string): Promise<string> {
   if (path.startsWith('/')) return posix.normalize(path);
-  const home = await sandbox.resolveHomeDir();
-  addDirAncestors(dirsOf(sandbox), home);
-  return posix.join(home, path);
+  return posix.join(await sandbox.resolveHomeDir(), path);
 }
 
 function isSnapshot(data: AmberBoxData): boolean {
@@ -310,11 +272,12 @@ function createLabels(options?: CreateInstanceOptions): Record<string, string> |
 }
 
 function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions): AmberCreateOptions {
+  const user = normalizeAmberUser(options?.user);
   if (options?.snapshotId !== undefined && (options.network !== undefined || options.egress !== undefined)) {
     throw new Error('Amber forked sandboxes inherit their parent network mode, so snapshotId cannot be combined with network or egress overrides.');
   }
-  if (options?.snapshotId !== undefined && options.person !== undefined) {
-    throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with person overrides.');
+  if (options?.snapshotId !== undefined && (user !== undefined || options.person !== undefined)) {
+    throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with user or person overrides.');
   }
   let template: string | undefined;
   if (options?.templateId !== undefined) {
@@ -344,7 +307,10 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (typeof rawEgress === 'string' && rawNetwork !== undefined && rawNetwork !== rawEgress) {
     throw new Error(`Amber egress ${JSON.stringify(rawEgress)} conflicts with network ${JSON.stringify(rawNetwork)}.`);
   }
-  const rawPerson = options?.snapshotId !== undefined
+  const selectedUser = options?.snapshotId === undefined
+    ? user ?? (options?.person === undefined ? normalizeAmberUser(config.user) : undefined)
+    : undefined;
+  const rawPerson = options?.snapshotId !== undefined || selectedUser !== undefined
     ? undefined
     : options?.person !== undefined
       ? options.person
@@ -372,6 +338,7 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     readyTimeoutMs: options?.readyTimeoutMs,
     ...(template !== undefined ? { template } : {}),
     ...(person !== undefined ? { person } : {}),
+    ...(selectedUser !== undefined ? { user: selectedUser } : {}),
   };
 }
 
@@ -561,32 +528,12 @@ const makeProviderDefinition = (
 
         writeFile: async (sandbox, path, content): Promise<void> => {
           const file = await resolveSandboxPath(sandbox, path);
-          const parent = posix.dirname(file);
-          const data = Buffer.from(content, 'utf8');
-          const makeParent = async () => {
-            await mustRun(sandbox, `mkdir -p -- ${shellArg(parent)}`, `create parent directory for ${path}`);
-            rememberDir(sandbox, parent);
-          };
-          if (!dirsOf(sandbox).has(parent)) {
-            await makeParent();
-            await sandbox.copyIn(file, data);
-            return;
-          }
-          // The parent was made or seen before. If a command removed it since, make it again and write once more.
-          try {
-            await sandbox.copyIn(file, data);
-          } catch (error) {
-            if ((error as { code?: string }).code !== 'copy_failed') throw error;
-            knownDirs.delete(sandbox);
-            await makeParent();
-            await sandbox.copyIn(file, data);
-          }
+          await sandbox.copyIn(file, Buffer.from(content, 'utf8'), { createParents: true });
         },
 
         mkdir: async (sandbox, path): Promise<void> => {
           const dir = await resolveSandboxPath(sandbox, path);
           await mustRun(sandbox, `mkdir -p -- ${shellArg(dir)}`, `create ${path}`);
-          rememberDir(sandbox, dir);
         },
 
         readdir: async (sandbox, path): Promise<FileEntry[]> => {
@@ -609,7 +556,6 @@ const makeProviderDefinition = (
 
         remove: async (sandbox, path): Promise<void> => {
           const target = await resolveSandboxPath(sandbox, path);
-          forgetDir(sandbox, target);
           await mustRun(sandbox, `rm -rf -- ${shellArg(target)}`, `remove ${path}`);
         },
       },
@@ -653,11 +599,10 @@ const makeProviderDefinition = (
       },
 
       delete: async (config, snapshotId): Promise<void> => {
-        // Snapshots and sandboxes share box IDs. The site's list names cold and sleeping boxes too, without waking them.
+        // The site filters the list without assigning cold boxes a wake placement.
         const client = providerClientFor(config);
-        const target = (await client.list()).find((sandbox) => sandbox.id === snapshotId);
-        if (!target) return;
-        if (!isSnapshot(target.data)) throw new Error(`Amber snapshot ${snapshotId} is a live sandbox, not a snapshot`);
+        const snapshots = await client.list({ [SNAPSHOT_LABEL]: 'true' });
+        if (!snapshots.some((sandbox) => sandbox.id === snapshotId && isSnapshot(sandbox.data))) return;
         await client.destroy(snapshotId);
       },
     },
