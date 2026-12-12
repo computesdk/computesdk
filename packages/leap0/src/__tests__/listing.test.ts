@@ -33,7 +33,7 @@ describe('Leap0 instances.list (mocked SDK)', () => {
     expect(instances).toHaveLength(TOTAL);
     expect(instances[0]!.instanceId).toBe('sb-0');
     expect(instances.at(-1)!.instanceId).toBe(`sb-${TOTAL - 1}`);
-    expect(sandboxesList.mock.calls.map(([opts]) => opts.page)).toEqual([1, 2, 3]);
+    expect(sandboxesList.mock.calls.map(([opts]) => opts!.page)).toEqual([1, 2, 3]);
     expect(sandboxesGet).toHaveBeenCalledTimes(TOTAL);
   });
 });

@@ -429,13 +429,14 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         try {
           const info = await state.sdk.sandboxes.get(sandbox.id);
           if (info.privacy !== 'private') return publicUrl;
-          const cached = state.hostToken;
-          if (!cached || (cached.expiresAt && cached.expiresAt.getTime() <= Date.now() + 60_000)) {
-            state.hostToken = await state.sdk.hosts.createToken(sandbox.id, {
+          let token = state.hostToken;
+          if (!token || (token.expiresAt && token.expiresAt.getTime() <= Date.now() + 60_000)) {
+            token = await state.sdk.hosts.createToken(sandbox.id, {
               expiresAt: new Date(Date.now() + 60 * 60 * 1000),
             });
+            state.hostToken = token;
           }
-          return state.sdk.hosts.getUrl(state.hostToken, options.port, protocol);
+          return state.sdk.hosts.getUrl(token, options.port, protocol);
         } catch {
           return publicUrl;
         }
