@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { compute } from 'computesdk';
 import { expect, it } from 'vitest';
 import { tangle, type TangleCreateOptions } from '../index';
 
@@ -74,6 +75,8 @@ it('refuses conflicts, invalid paths and non-durable launches before sending a r
     await expect(provider.instances.create({ workspace, cwd: '../bob' })).rejects.toThrow();
     await expect(provider.instances.create({ workspace, ephemeral: true })).rejects.toThrow(/durable/);
     await expect(provider.instances.create({ backend, bare: true })).rejects.toThrow(/durable/);
+    // @ts-expect-error JavaScript callers must also receive a local error.
+    await expect(provider.instances.create({ ownerContext: 'unknown' })).rejects.toThrow(/ownerContext/);
     expect(requests).toHaveLength(0);
   } finally { await close(); }
 });
@@ -115,5 +118,66 @@ it('does not delete a replay on a later startup failure even with a provider-gen
     await expect(provider.instances.create({ workspace })).rejects.toThrow(/stopped/);
     expect(deletes).toHaveLength(1);
     expect(requests).toHaveLength(2);
+    reply.createReceipt = undefined;
+    await expect(provider.instances.create({})).rejects.toThrow(/stopped/);
+    expect(deletes).toHaveLength(2);
+    await expect(provider.instances.create({ idempotencyKey: 'caller-owned' })).rejects.toThrow(/stopped/);
+    expect(deletes).toHaveLength(2);
+  } finally { await close(); }
+});
+
+it('requires isolated owner context when requested even without a named workspace', async () => {
+  const { provider, requests, reply, deletes, close } = await receiver();
+  try {
+    const options = { ownerContext: 'isolated' } as const;
+    reply.createReceipt = { ...replayed, ownerContext: 'inherit' };
+    await expect(provider.instances.create(options)).rejects.toMatchObject({ code: 'SANDBOX_ISOLATION_UNVERIFIED' });
+    expect(deletes).toHaveLength(0);
+    reply.createReceipt = { ...created, ownerContext: 'isolated' };
+    await provider.instances.create(options);
+    expect(requests.map(r => r.ownerContext)).toEqual(['isolated', 'isolated']);
+    expect(requests[1]).not.toHaveProperty('workspace');
+  } finally { await close(); }
+});
+
+it('forwards a plain profile and cwd independently of selection', async () => {
+  const { provider, requests, close } = await receiver();
+  try {
+    const profile = { harness: 'opencode' } as const;
+    await provider.instances.create({ backend: { profile } });
+    await provider.instances.create({ cwd: './checkout' });
+    expect(requests[0]).toMatchObject({ backend: { profile } });
+    expect(requests[1]).toMatchObject({ cwd: 'checkout' });
+    for (const request of requests) expect(request).not.toHaveProperty('workspace');
+  } finally { await close(); }
+});
+
+it('keeps workspace failures out of the multi-provider fallback path', async () => {
+  const { provider, requests, close } = await receiver();
+  try {
+    const other = { ...provider, name: 'second' };
+    const routed = compute({ providers: [provider, other], fallbackOnError: true });
+    await expect(routed.instances.create({ workspace })).rejects.toMatchObject({ status: 502, fallback: false });
+    expect(requests).toHaveLength(1);
+    await expect(routed.instances.create({ workspace: { name: 'bob' }, backend })).rejects.toMatchObject({ fallback: false });
+    expect(requests).toHaveLength(1);
+  } finally { await close(); }
+});
+
+it('keeps replays out of the factory cancellation and egress cleanup paths', async () => {
+  const { provider, requests, reply, deletes, close } = await receiver();
+  try {
+    reply.workspace = confirmed;
+    reply.createReceipt = replayed;
+    const options = { workspace, idempotencyKey: 'owned-by-previous-call' };
+    const egress = { injectorUrl: 'invalid', credentialedHosts: ['example.invalid'] };
+    await expect(provider.instances.create({ ...options, egress })).rejects.toMatchObject({ resourceId: reply.id });
+    await expect(provider.instances.create({ ...options, signal: new AbortController().signal })).rejects.toMatchObject({ resourceId: reply.id });
+    await provider.instances.create(options);
+    expect(deletes).toHaveLength(0);
+    reply.createReceipt = created;
+    await expect(provider.instances.create({ workspace, egress })).rejects.toThrow(/egress/);
+    expect(deletes).toHaveLength(1);
+    expect(requests).toHaveLength(4);
   } finally { await close(); }
 });

@@ -105,11 +105,14 @@ async function waitForSnapshot(config: TangleConfig, id: string, options?: { tim
   }
 }
 
-/** Select a durable workspace directly or via an inline AgentProfile. */
-export type TangleCreateOptions = CreateInstanceOptions & Pick<CreateSandboxOptions, 'workspace' | 'backend' | 'cwd' | 'ownerContext'>;
+type LaunchOptions = Pick<CreateSandboxOptions, 'workspace' | 'backend' | 'cwd' | 'ownerContext'>;
 
-function selectsWorkspace(options: Pick<CreateSandboxOptions, 'workspace' | 'backend'>): boolean {
-  return options.workspace !== undefined || options.backend?.profile?.workspace !== undefined;
+/** Select a durable workspace directly or via an inline AgentProfile. */
+export type TangleCreateOptions = CreateInstanceOptions & LaunchOptions;
+
+function hasLaunchOptions(options: LaunchOptions): boolean {
+  return options.workspace !== undefined || options.backend !== undefined ||
+    options.cwd !== undefined || options.ownerContext !== undefined;
 }
 
 function createOptions(config: TangleConfig, options: TangleCreateOptions): CreateSandboxOptions {
@@ -130,7 +133,10 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
   if (agent !== undefined && typeof agent !== 'boolean') {
     throw new TypeError('Tangle agent must be a boolean.');
   }
-  const named = selectsWorkspace(options);
+  if (options.ownerContext !== undefined && options.ownerContext !== 'inherit' && options.ownerContext !== 'isolated') {
+    throw new TypeError('Tangle ownerContext must be inherit or isolated.');
+  }
+  const named = options.workspace !== undefined || options.backend?.profile?.workspace !== undefined;
   if (named && (options.ephemeral || options.bare)) {
     throw new TypeError('A named Tangle workspace requires a managed sandbox with durable storage.');
   }
@@ -141,7 +147,10 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
     name: options.name ?? `computesdk-${createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 8)}`,
     ...source,
     // The native SDK validates paths and both selectors, then checks the server's confirmation.
-    ...(named ? { workspace: options.workspace, backend: options.backend, cwd: options.cwd, ownerContext: options.ownerContext } : {}),
+    workspace: options.workspace,
+    backend: options.backend,
+    cwd: options.cwd,
+    ownerContext: options.ownerContext,
     ...(agent !== undefined ? { agent } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
@@ -175,7 +184,7 @@ async function discard(sdk: Sandbox, id: string, failure: unknown): Promise<void
 function outcomeUnknown(error: unknown, request: CreateSandboxOptions): boolean {
   if (!(error instanceof SandboxError)) return true;
   // An unconfirmed workspace can carry a resource ID without proving this call allocated it.
-  if (selectsWorkspace(request) && (!error.retryable || error.resourceId !== undefined)) return false;
+  if (hasLaunchOptions(request) && (!error.retryable || error.resourceId !== undefined)) return false;
   if (error.allocationId !== undefined || error.createFailureDisposition === 'not-admitted' || NO_ROOM.has(error.code)) return false;
   return !(error.status >= 400 && error.status < 500 && !error.retryable);
 }
@@ -207,41 +216,51 @@ function status(sandbox: SandboxInstance): InstanceInfo['status'] {
   }
 }
 
+async function createInstance(config: TangleConfig, options: TangleCreateOptions) {
+  const sdk = client(config);
+  const request = createOptions(config, options);
+  // A retry with a generated key can replay an earlier allocation after a lost reply.
+  const requireReceipt = hasLaunchOptions(request) || typeof options.idempotencyKey === 'string';
+  const owned = (receipt: { outcome: string } | null | undefined): boolean =>
+    receipt?.outcome === 'created' || (!requireReceipt && !receipt);
+  let sandbox: SandboxInstance;
+  try {
+    sandbox = await admit(sdk, request);
+  } catch (error) {
+    // Only the SDK's allocation ID is eligible for cleanup, never a resource ID alone.
+    if (error instanceof SandboxError && error.allocationId !== undefined && owned(error.createReceipt)) {
+      await discard(sdk, error.allocationId, error);
+    }
+    throw error;
+  }
+  try {
+    if (ENDED.has(sandbox.status)) throw new Error(`Tangle sandbox ${sandbox.id} is ${sandbox.status}.`);
+    // create() waits only while pending or provisioning; this also waits for the filesystem.
+    await sandbox.waitFor('running');
+  } catch (error) {
+    if (owned(sandbox.createReceipt())) await discard(sdk, sandbox.id, error);
+    throw error;
+  }
+  // The shared factory can destroy a returned instance after a late abort or egress failure.
+  // Do not expose a replay to either cleanup path, even if the signal is still live.
+  if ((options.signal || options.egress) && !owned(sandbox.createReceipt())) {
+    throw Object.assign(new Error(`Tangle sandbox ${sandbox.id} was not confirmed new. Reattach with getById().`),
+      { resourceId: sandbox.id, idempotencyKey: request.idempotencyKey, fallback: false });
+  }
+  return { instance: sandbox, instanceId: sandbox.id };
+}
+
 const provider = defineProvider<SandboxInstance, TangleConfig>({
   name: 'tangle',
   methods: {
     instances: {
-      create: async (config, options = {}) => {
-        const sdk = client(config);
-        const request = createOptions(config, options);
-        // A named workspace may be replayed even with a generated key after a lost reply.
-        const requireReceipt = selectsWorkspace(request) || typeof options.idempotencyKey === 'string';
-        const owned = (receipt: { outcome: string } | null | undefined): boolean =>
-          !requireReceipt || receipt?.outcome === 'created';
-        let sandbox: SandboxInstance;
-        try {
-          sandbox = await admit(sdk, request);
-        } catch (error) {
-          // Only the SDK's allocation ID is eligible for cleanup, never a resource ID alone.
-          if (error instanceof SandboxError && error.allocationId !== undefined && owned(error.createReceipt)) {
-            await discard(sdk, error.allocationId, error);
-          }
-          throw error;
-        }
-        try {
-          if (ENDED.has(sandbox.status)) throw new Error(`Tangle sandbox ${sandbox.id} is ${sandbox.status}.`);
-          // create() waits only while pending or provisioning; this also waits for the filesystem.
-          await sandbox.waitFor('running');
-        } catch (error) {
-          if (owned(sandbox.createReceipt())) await discard(sdk, sandbox.id, error);
-          throw error;
-        }
-        // The factory destroys an instance whose create resolves after an abort, so keep one this call
-        // did not create from reaching it.
-        if (options.signal?.aborted && !owned(sandbox.createReceipt())) {
-          throw new Error(`Create aborted; Tangle sandbox ${sandbox.id} may belong to another create with this idempotencyKey, so it is left running.`);
-        }
-        return { instance: sandbox, instanceId: sandbox.id };
+      create: (config, options: TangleCreateOptions = {}) => {
+        const launch = createInstance(config, options);
+        if (!hasLaunchOptions(options)) return launch;
+        // ComputeSDK otherwise retries the request on another provider, losing the selection.
+        return launch.catch((error: unknown) => {
+          throw Object.assign(error instanceof Error ? error : new Error(String(error)), { fallback: false });
+        });
       },
 
       getById: async (config, instanceId) => {
