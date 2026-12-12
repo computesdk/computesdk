@@ -319,6 +319,8 @@ export interface AmberExecOptions {
   env?: Record<string, string>;
   timeoutMs?: number;
   background?: boolean;
+  /** Runs this command as root, or not, in place of the sandbox's own setting (`user: 'root'`). */
+  asRoot?: boolean;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 }
@@ -1784,7 +1786,10 @@ function runFrameStream(
       pump();
     };
     const afterEnd = () => {
-      if (ended && chunked?.done) endWith(ended);
+      if (!chunked?.done || settled) return;
+      if (ended) endWith(ended);
+      // The answer ended whole with no End frame: no more frames can come on this connection.
+      else finish(safeError('Amber frame stream closed before its End frame', undefined, 'stream_dropped'));
     };
     const onData = (chunk: Buffer) => {
       heard();
@@ -1918,6 +1923,8 @@ export class AmberClient {
     }
     this.#prewarmControllers.clear();
     this.#boxHomes.clear();
+    this.#boxRoot.clear();
+    this.#switchOnlyDoors.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
     }
@@ -2783,6 +2790,8 @@ export class AmberClient {
         if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
+      // The switch uses this connection up. During a large upload, get the next session ready in the background.
+      if (input?.length) this.schedulePrewarm(id);
       return runFrameStream(socket, reply.earlyBytes, input, timeoutMs, options);
     }, (result) => result.reusable);
   }
@@ -3105,7 +3114,7 @@ export class AmberClient {
       : undefined;
     if (commandTimeoutMs !== undefined) body.timeout_ms = commandTimeoutMs;
     if (options.background) body.detach = true;
-    if (this.#boxRoot.get(id) ?? this.#config.user === 'root') {
+    if (options.asRoot ?? this.#boxRoot.get(id) ?? this.#config.user === 'root') {
       // The host runs only a command that is not detached as root (CRW-54).
       if (options.background) throw safeError('Amber runs a command as root only when it is not in the background');
       body.user = 'root';
@@ -3319,7 +3328,8 @@ export class AmberSandbox {
     if (this.#homeDirKnown) return Promise.resolve(this.#homeDir);
     this.#homeDirProbe ??= (async () => {
       try {
-        const result = await this.exec('pwd');
+        // The copies run as the box's own user, so its home comes from that user, never from root's /root.
+        const result = await this.exec('pwd', { asRoot: false });
         if (result.exitCode !== 0) {
           throw safeError('Amber could not resolve sandbox home directory');
         }

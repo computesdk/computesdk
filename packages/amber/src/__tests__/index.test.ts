@@ -199,7 +199,7 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     await legacyRestored.filesystem.writeFile('rel1.txt', 'one');
     await legacyRestored.filesystem.writeFile('rel2.txt', 'two');
     expect(exec).toHaveBeenCalledTimes(1);
-    expect(exec).toHaveBeenCalledWith('pwd');
+    expect(exec).toHaveBeenCalledWith('pwd', { asRoot: false });
     expect(copyIn).toHaveBeenCalledWith('/home/agent/rel1.txt', Buffer.from('one'), { createParents: true });
     expect(copyIn).toHaveBeenCalledWith('/home/agent/rel2.txt', Buffer.from('two'), { createParents: true });
   });
@@ -340,6 +340,27 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     expect(copyIn).toHaveBeenCalledWith('/home/agent/secret.txt', Buffer.from('x'), { createParents: true });
   });
 
+  it('probes the home of an external sandbox as its own user, not as root, on a provider set to root', async () => {
+    vi.spyOn(AmberClient.prototype, 'get').mockImplementation(async function (this: AmberClient, id: string) {
+      return new AmberSandbox(this, { id, state: 'running' }, undefined, null);
+    });
+    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockImplementation(async (cmd, options) => ({
+      // Root's own home is /root, where the sandbox's own user cannot write.
+      stdout: cmd === 'pwd' ? (options?.asRoot === false ? '/home/amber\n' : '/root\n') : '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    }));
+    const copyIn = vi.spyOn(AmberSandbox.prototype, 'copyIn').mockResolvedValue(undefined);
+
+    const provider = amber({ apiKey: 'test-external-root', user: 'root' });
+    const sb = (await provider.sandbox.getById(BOX_A))!;
+    await sb.filesystem.writeFile('rel.txt', 'one');
+    expect(exec).toHaveBeenCalledWith('pwd', { asRoot: false });
+    expect(sb.getInstance().homeDir).toBe('/home/amber');
+    expect(copyIn).toHaveBeenCalledWith('/home/amber/rel.txt', Buffer.from('one'), { createParents: true });
+  });
+
   it('probes pwd lazily once for unconfirmed external sandboxes fetched via getById while skipping probes on absolute paths', async () => {
     vi.spyOn(AmberClient.prototype, 'get').mockImplementation(async function (this: AmberClient, id: string) {
       return new AmberSandbox(this, { id, state: 'running' }, undefined, null);
@@ -367,7 +388,7 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     expect(sb.getInstance().homeDirKnown).toBe(true);
     expect(sb.getInstance().homeDir).toBe('/Users/rc');
     expect(exec).toHaveBeenCalledTimes(1);
-    expect(exec).toHaveBeenCalledWith('pwd');
+    expect(exec).toHaveBeenCalledWith('pwd', { asRoot: false });
     expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel1.txt', Buffer.from('one'), { createParents: true });
     expect(copyIn).toHaveBeenCalledWith('/Users/rc/rel2.txt', Buffer.from('two'), { createParents: true });
   });

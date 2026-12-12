@@ -450,6 +450,46 @@ describe('Amber session refresh', () => {
     expect(siteGets).toBe(1);
   });
 
+  it('drops at once a stream whose answer ends whole with no End frame', async () => {
+    const { port } = await listen((socket) => {
+      let buffered = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        for (;;) {
+          const headEnd = buffered.indexOf('\r\n\r\n');
+          if (headEnd < 0) return;
+          const head = buffered.subarray(0, headEnd).toString('ascii');
+          const length = Number(/\r\nContent-Length: (\d+)/i.exec(`\r\n${head}`)?.[1] ?? 0);
+          if (buffered.length < headEnd + 4 + length) return;
+          buffered = buffered.subarray(headEnd + 4 + length);
+          const first = head.split('\r\n', 1)[0];
+          if (first === 'POST /v1/sessions HTTP/1.1') {
+            socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+          } else if (first === `POST /v1/boxes/${BOX_ID}/exec HTTP/1.1`) {
+            const out = frame(4, Buffer.from('partial'));
+            socket.write(Buffer.concat([
+              Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: application/x-amber-frames\r\nTransfer-Encoding: chunked\r\n\r\n'),
+              Buffer.from(`${out.length.toString(16)}\r\n`), out, Buffer.from('\r\n'),
+              Buffer.from('0\r\n\r\n'),
+            ]));
+          }
+        }
+      });
+    });
+    const signed = signedPlacement(port);
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
+      siteRequest: async () => ({ placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } }),
+      stallTimeoutMs: 60_000,
+    });
+    try {
+      const started = Date.now();
+      await expect(client.exec(BOX_ID, 'echo partial')).rejects.toMatchObject({ code: 'stream_dropped' });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      client.close();
+    }
+  });
+
   it('decodes streamed UTF-8 across stdout frame boundaries', async () => {
     const output = Buffer.from('hello 🚀 world', 'utf8');
     const split = Buffer.byteLength('hello ', 'utf8') + 2;
@@ -2534,6 +2574,28 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       ]);
       // The copies take no root: they run as the box's own user.
       expect(door.requests.find(({ target }) => target.endsWith('/copy-in'))?.body).not.toHaveProperty('user');
+    } finally {
+      client.close();
+    }
+  });
+
+  it('learns the home of a sandbox it did not make as the sandbox\'s own user, on a client set to root', async () => {
+    const door = await fakeDoor({ execStdout: ['/home/amber\n'] });
+    const signed = signedPlacement(door.port);
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0, user: 'root' }, {
+      siteRequest: async () => ({ placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } }),
+    });
+    try {
+      const sandbox = (await client.get(BOX_ID))!;
+      expect(sandbox.homeDirKnown).toBe(false);
+      expect(await sandbox.resolveHomeDir()).toBe('/home/amber');
+      await sandbox.exec('id -u');
+      const execs = door.requests.filter(({ target }) => target.endsWith('/exec')).map(({ body }) => body);
+      expect(execs).toEqual([
+        { argv: ['sh', '-c', 'pwd'] },
+        // Once the home is known, root's commands start there, where the copies and relative paths go.
+        { argv: ['sh', '-c', 'id -u'], user: 'root', cwd: '/home/amber' },
+      ]);
     } finally {
       client.close();
     }
