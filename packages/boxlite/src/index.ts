@@ -10,7 +10,7 @@
  * status-polling fallback for servers that predate sync exec.
  */
 
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -167,6 +167,11 @@ async function boxesRoot(auth: BoxLiteAuth): Promise<string> {
   return `/v1${prefix ? `/${prefix}` : ''}/boxes`;
 }
 
+async function volumesRoot(auth: BoxLiteAuth): Promise<string> {
+  const prefix = await resolvePrefix(auth);
+  return `/v1${prefix ? `/${prefix}` : ''}/volumes`;
+}
+
 function boxPath(root: string, boxId: string, sub = ''): string {
   return `${root}/${encodeURIComponent(boxId)}${sub}`;
 }
@@ -286,6 +291,17 @@ export function createBody(config: ResolvedConfig, options: CreateInstanceOption
   body.cpus = Math.min(16, Math.max(0.125, cpus));
   const memory = native.memory_mib ?? options.memoryMiB ?? options.memMiB ?? options.memory ?? config.memoryMib;
   body.memory_mib = Math.max(128, Math.round(memory));
+  // Unified volume mounts → BoxLite's typed mounts. The REST server treats a
+  // bind source as its own filesystem, so only `type=volume` mounts cross the
+  // wire; legacy `volumes` bodies are never emitted alongside typed mounts.
+  const unifiedMounts = options.volumes !== undefined && isUnifiedVolumeMounts(options.volumes) ? options.volumes : undefined;
+  if (unifiedMounts) {
+    body.mounts = unifiedMounts.map((m: any) => ({
+      type: 'volume',
+      source: resolveVolumeRef(m.volume).name ?? resolveVolumeRef(m.volume).id,
+      target: m.mountPath,
+    }));
+  }
   if (options.envs && Object.keys(options.envs).length > 0) body.env = options.envs;
   if (options.name) body.name = options.name;
   // BoxLite auto-stops idle boxes after 900 s by default and auto-resumes them
@@ -591,6 +607,37 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         remove: async (sandbox: BoxLiteSandbox, path: string): Promise<void> => {
           await mustSucceed(sandbox, `rm -rf ${shellPath(path)}`, `remove ${path}`);
         },
+      },
+
+    },
+
+    volume: {
+      create: async (config: BoxLiteConfig, options: { name?: string }) => {
+        const auth = resolveConfig(config);
+        const data = await request<{ id: string; name: string }>(
+          auth,
+          'POST',
+          await volumesRoot(auth),
+          options?.name ? { name: options.name } : {},
+        );
+        if (!data?.id) throw new Error('BoxLite API returned no volume on create');
+        return { id: data.id, name: data.name, native: data };
+      },
+      get: async (config: BoxLiteConfig, volumeIdOrName: string) => {
+        const auth = resolveConfig(config);
+        const data = await request<{ id: string; name: string } | null>(auth, 'GET', `${await volumesRoot(auth)}/${volumeIdOrName}`);
+        return data ? { id: data.id, name: data.name, native: data } : null;
+      },
+      list: async (config: BoxLiteConfig) => {
+        const auth = resolveConfig(config);
+        const data = await request<{ volumes?: Array<{ id: string; name: string }> }>(auth, 'GET', await volumesRoot(auth));
+        return (data?.volumes ?? []).map((v) => ({ id: v.id, name: v.name, native: v }));
+      },
+      delete: async (config: BoxLiteConfig, volumeIdOrName: string) => {
+        const auth = resolveConfig(config);
+        const path = `${await volumesRoot(auth)}/${volumeIdOrName}`;
+        // An already-deleting or missing volume counts as removed (REST contract).
+        await withVolumeSettle(() => request<unknown>(auth, 'DELETE', path));
       },
     },
   },
