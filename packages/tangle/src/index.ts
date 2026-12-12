@@ -40,7 +40,7 @@ async function readText(sandbox: SandboxInstance, path: string): Promise<string>
   const dir = await mkdtemp(join(tmpdir(), 'computesdk-tangle-read-'));
   const file = join(dir, 'content');
   try {
-    await sandbox.fs.download(path, file, { maxBytes: MAX_TEXT_READ_BYTES });
+    await sandbox.fs.download(path, file, { maxBytes: MAX_TEXT_READ_BYTES, parallel: 4 });
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     let text = '';
     for await (const bytes of createReadStream(file)) text += decoder.decode(bytes, { stream: true });

@@ -10,6 +10,7 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
   const parts = new Map<number, Buffer>();
   const inlineWrites: string[] = [];
   const downloads: string[] = [];
+  const ranges: (string | undefined)[] = [];
   let upload = { path: '', sha256: '' };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://localhost');
@@ -60,6 +61,26 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
         return;
       }
       const bytes = files.get(path)!;
+      ranges.push(req.headers.range);
+      const part = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
+      if (part) {
+        const start = Number(part[1]);
+        const end = Number(part[2]);
+        if (path !== 'no-validator' && req.headers['want-repr-digest'] === 'sha-256=10' && start === 0 && end === 0) {
+          res.setHeader('Repr-Digest', `sha-256=:${createHash('sha256').update(bytes).digest('base64')}:`);
+        }
+        const slice = bytes.subarray(start, end + 1);
+        // A writer changed the last byte after the metadata probe.
+        const payload = path === 'changed' && end === bytes.length - 1
+          ? Buffer.concat([slice.subarray(0, -1), Buffer.from('x')])
+          : slice;
+        res.writeHead(206, {
+          'content-type': 'application/octet-stream',
+          'content-range': `bytes ${start}-${end}/${bytes.length}`,
+          'content-length': end - start + 1,
+        }).end(payload);
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length }).end(bytes);
     } else { json(404, { error: 'unexpected route: ' + url.pathname }); }
   });
@@ -76,9 +97,17 @@ it('round-trips large UTF-8 through the public file API, keeping small requests 
       expect(await box.filesystem.readFile(path)).toBe(value);
     }
     expect(inlineWrites).toEqual(['small', 'escaped']);
-    expect(downloads).toEqual(['large #1']);
+    expect(downloads).toEqual(Array(5).fill('large #1'));
+    expect(ranges[0]).toBe('bytes=0-0');
+    expect(new Set(ranges).size).toBe(5);
+    expect(ranges).not.toContain(undefined);
     await expect(box.filesystem.readFile('absent')).rejects.toMatchObject({ status: 404 });
-    expect(downloads).toHaveLength(1);
+    expect(downloads).toHaveLength(5);
+    files.set('changed', files.get('large #1')!);
+    await expect(box.filesystem.readFile('changed')).rejects.toThrow(/SHA-256/);
+    files.set('no-validator', files.get('large #1')!);
+    expect(await box.filesystem.readFile('no-validator')).toBe(large);
+    expect(ranges.slice(-2)).toEqual(['bytes=0-0', undefined]);
     await expect(box.filesystem.readFile('oversize')).rejects.toThrow('exceeds maxBytes');
   } finally {
     server.closeAllConnections();
