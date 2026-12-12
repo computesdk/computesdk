@@ -390,13 +390,14 @@ async function findVolume(client: AmberClient, idOrName: string): Promise<AmberV
   return (await client.listVolumes()).find((volume) => volume.name === idOrName) ?? null;
 }
 
-/** Whole GiB for a create: `sizeGib`, or `sizeBytes` rounded up, or 4. Over 64 GiB is refused, never cut down. */
+/** Whole GiB for a create: `sizeGib` or `sizeBytes` rounded up, or 4. A size of zero or less, or over 64 GiB, is refused. */
 function volumeSizeGib(options: CreateVolumeOptions): number {
   const asked = typeof options.sizeGib === 'number'
     ? options.sizeGib
-    : typeof options.sizeBytes === 'number' ? Math.ceil(options.sizeBytes / GIB) : DEFAULT_VOLUME_GIB;
-  const size = Math.max(1, Math.ceil(asked));
-  if (!Number.isFinite(size) || size > MAX_VOLUME_GIB) throw new Error(`Amber volumes hold ${MAX_VOLUME_GIB} GiB at most.`);
+    : typeof options.sizeBytes === 'number' ? options.sizeBytes / GIB : DEFAULT_VOLUME_GIB;
+  if (!Number.isFinite(asked) || asked <= 0) throw new Error('Amber volume size must be a number greater than zero.');
+  const size = Math.ceil(asked);
+  if (size > MAX_VOLUME_GIB) throw new Error(`Amber volumes hold ${MAX_VOLUME_GIB} GiB at most.`);
   return size;
 }
 

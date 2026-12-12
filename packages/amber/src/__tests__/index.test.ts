@@ -458,6 +458,9 @@ describe('amber provider volumes', () => {
       { sizeGib: 64, name: 'c' },
     ]);
     await expect(provider.volume!.create({ name: 'd', sizeBytes: 65 * 1024 ** 3 })).rejects.toThrow(/64 GiB at most/);
+    for (const size of [{ sizeGib: 0 }, { sizeGib: -5 }, { sizeGib: Number.NaN }, { sizeBytes: 0 }, { sizeBytes: -1 }]) {
+      await expect(provider.volume!.create({ name: 'e', ...size })).rejects.toThrow(/greater than zero/);
+    }
     expect(made).toHaveBeenCalledTimes(4);
   });
 
@@ -489,6 +492,22 @@ describe('amber provider volumes', () => {
     await provider.volume!.delete(VOL);
     await provider.volume!.delete('not-there');
     expect(deleted.mock.calls).toEqual([[VOL], [VOL], [VOL]]);
+  });
+
+  it('refuses at once to delete a volume that a sandbox holds, and waits out a busy one first', async () => {
+    const site = vi.spyOn(AmberClient.prototype as unknown as { requestSite: (...args: unknown[]) => Promise<unknown> }, 'requestSite')
+      .mockRejectedValue(new Error('unexpected site request'))
+      .mockRejectedValueOnce(Object.assign(new Error('Amber site request failed (409, busy)'), { status: 409, code: 'busy' }))
+      .mockRejectedValueOnce(Object.assign(new Error('Amber site request failed (409, volume_in_use)'), { status: 409, code: 'volume_in_use' }));
+    const provider = amber({ apiKey: 'test-volumes' });
+    const started = Date.now();
+    await expect(provider.volume!.delete(VOL)).rejects.toMatchObject({ code: 'volume_in_use', volumeHeld: true });
+    // One wait of 500 ms after busy, and none after volume_in_use.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(site.mock.calls.map((call) => [call[0], call[1]])).toEqual([
+      ['DELETE', `/api/v1/volumes/${VOL}`],
+      ['DELETE', `/api/v1/volumes/${VOL}`],
+    ]);
   });
 
   it('mounts a unified volume by handle or by name, read-only when asked, and passes an Amber mount through', async () => {

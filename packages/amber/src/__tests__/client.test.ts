@@ -3413,12 +3413,22 @@ describe('Amber volumes', () => {
   };
   type SiteCall = { method: string; target: string; body?: Record<string, unknown> };
 
-  /** A client whose site places each create with these binds, a fresh create pass each time, and keeps its calls. */
-  function volumeClient(door: FakeDoor, binds: unknown[] | null = [bind]) {
+  /**
+   * A client whose site places each create with these binds, a fresh create pass each time, and keeps its calls.
+   * `failDeletes` site deletes fail with a 503 first. With `siteShowsVolume`, the site's view of the sandbox, in its
+   * session and delete replies, says the sandbox holds the volume.
+   */
+  function volumeClient(
+    door: FakeDoor,
+    binds: unknown[] | null = [bind],
+    options: { failDeletes?: number; siteShowsVolume?: boolean } = {},
+  ) {
     const signed = signedPlacement(door.port);
     const child = signedPlacement(door.port, CHILD_ID);
     const site: SiteCall[] = [];
     let creates = 0;
+    let failDeletes = options.failDeletes ?? 0;
+    const view = { id: BOX_ID, ...(options.siteShowsVolume ? { volumes: [{ id: VOLUME_ID, mount_path: '/data', mode: 'rw' }] } : {}) };
     const client = new AmberClient({ apiKey: 'test', passPubkeys: `${signed.keys}`, prewarmSessions: 0 }, {
       siteRequest: async (method: string, target: string, body?: Record<string, unknown>) => {
         site.push({ method, target, body });
@@ -3432,11 +3442,17 @@ describe('Amber volumes', () => {
         if (method === 'POST' && target === `/api/v1/sandboxes/${BOX_ID}/fork`) {
           return { placement_token: child.token, fork_pass: 'fork', session_pass: 'session', sandbox: { id: CHILD_ID } };
         }
-        if (method === 'DELETE') return { placement_token: signed.token, delete_pass: 'delete' };
+        if (method === 'DELETE') {
+          if (failDeletes > 0) {
+            failDeletes -= 1;
+            throw amberTestHooks.safeError('unavailable', 503, 'internal');
+          }
+          return { placement_token: signed.token, delete_pass: 'delete', ...(options.siteShowsVolume ? { sandbox: view } : {}) };
+        }
         if (method === 'GET' && target === '/api/v1/sandboxes') {
           return { sandboxes: [{ id: BOX_ID, volumes: [{ id: VOLUME_ID, mount_path: '/data', mode: 'rw' }] }] };
         }
-        return { placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } };
+        return { placement_token: signed.token, session_pass: 'session', sandbox: view };
       },
     });
     return { client, site };
@@ -3501,6 +3517,62 @@ describe('Amber volumes', () => {
     }
   });
 
+  it('keeps the volume mark when the site delete fails, so destroy tried again still waits', async () => {
+    const door = await fakeDoor({ deleteDelayMs: 150 });
+    const { client } = volumeClient(door, [bind], { failDeletes: 1 });
+    try {
+      const held = await client.create({ volumes: [{ id: VOLUME_ID, mountPath: '/data' }] });
+      await expect(held.destroy()).rejects.toMatchObject({ status: 503 });
+      expect(client.holdsVolume(BOX_ID)).toBe(true);
+      await held.destroy();
+      expect(door.deletesAnswered).toBe(1);
+      expect(client.holdsVolume(BOX_ID)).toBe(false);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('waits for the Door when the site\'s delete says a sandbox this client did not make held a volume', async () => {
+    const door = await fakeDoor({ deleteDelayMs: 150 });
+    const { client } = volumeClient(door, [bind], { siteShowsVolume: true });
+    try {
+      expect(client.holdsVolume(BOX_ID)).toBe(false);
+      await client.destroy(BOX_ID);
+      expect(door.deletesAnswered).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('learns from the site\'s session reply that a sandbox holds a volume, because the Door\'s view leaves it out', async () => {
+    const door = await fakeDoor();
+    const { client } = volumeClient(door, [bind], { siteShowsVolume: true });
+    try {
+      await client.boxInfo(BOX_ID);
+      expect(client.holdsVolume(BOX_ID)).toBe(true);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('keeps Node running while destroy waits for the Door, and only then', async () => {
+    const door = await fakeDoor();
+    const { client } = volumeClient(door);
+    const request = vi.spyOn(AmberClient.prototype as unknown as { hostPassRequest: (...args: unknown[]) => Promise<unknown> }, 'hostPassRequest');
+    const deletes = () => request.mock.calls
+      .filter((call) => call[2] === 'DELETE')
+      .map((call) => (call[7] as { unrefSocket?: boolean }).unrefSocket);
+    try {
+      await (await client.create({ volumes: [{ id: VOLUME_ID, mountPath: '/data' }] })).destroy();
+      expect(deletes()).toEqual([false]);
+      await (await client.create()).destroy();
+      await vi.waitFor(() => expect(deletes()).toEqual([false, true]));
+    } finally {
+      request.mockRestore();
+      client.close();
+    }
+  });
+
   it('knows a listed sandbox holds a volume, so its delete waits too', async () => {
     const door = await fakeDoor();
     const { client } = volumeClient(door);
@@ -3544,6 +3616,18 @@ describe('Amber volumes', () => {
       expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(6);
       await expect(client.create()).rejects.toMatchObject({ code: 'volume_in_use' });
       expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(7);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('tries once only when the create\'s timeout is not a number', async () => {
+    const door = await fakeDoor({ refuseCreates: 3 });
+    const { client } = volumeClient(door);
+    try {
+      await expect(client.create({ volumes: [{ id: VOLUME_ID, mountPath: '/data' }], readyTimeoutMs: Number.NaN }))
+        .rejects.toMatchObject({ code: 'volume_in_use' });
+      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(1);
     } finally {
       client.close();
     }
@@ -3639,5 +3723,19 @@ describe('Amber volumes', () => {
     await expect(client.createVolume({ sizeGib: 1.5 })).rejects.toThrow(/1 through 64/);
     await expect(client.deleteVolume('../sandboxes')).rejects.toThrow(/volume ID/);
     expect(calls).toHaveLength(5);
+  });
+
+  it('marks a delete of a volume that a sandbox holds, so that no one waits for it, but not a busy one', async () => {
+    let code = 'volume_in_use';
+    const client = new AmberClient({ apiKey: 'test', siteUrl: 'https://explicit.example' }, {
+      siteRequest: async () => {
+        throw amberTestHooks.safeError(`Amber site request failed (409, ${code})`, 409, code);
+      },
+    });
+    await expect(client.deleteVolume(VOLUME_ID)).rejects.toMatchObject({ code: 'volume_in_use', volumeHeld: true });
+    code = 'busy';
+    const busy = await client.deleteVolume(VOLUME_ID).catch((error: unknown) => error);
+    expect(busy).toMatchObject({ code: 'busy' });
+    expect(busy).not.toHaveProperty('volumeHeld');
   });
 });

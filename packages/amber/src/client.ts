@@ -1916,6 +1916,11 @@ function dataHoldsVolume(data: AmberBoxData): boolean {
   return Array.isArray(data.volumes) && data.volumes.length > 0;
 }
 
+/** Whether the site's view of a sandbox, in a reply that may lack one, says the sandbox holds a volume. */
+function siteHoldsVolume(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && dataHoldsVolume(value as AmberBoxData));
+}
+
 function boxId(value: unknown): string {
   if (typeof value !== 'string' || !/^box_[a-z2-7]{16}$/.test(value)) throw safeError('Amber returned an invalid sandbox ID');
   return value;
@@ -2125,11 +2130,11 @@ export class AmberClient {
     if (typeof token !== 'string' || typeof pass !== 'string' || !pass) {
       throw safeError('Amber site returned incomplete session credentials');
     }
-    return {
-      placement: verifyPlacementToken(token, id, this.#config.passPubkeys),
-      pass,
-      used: false,
-    };
+    const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
+    // The Door's view of a box leaves its volumes out, and the site's has them: so a sandbox this client did not make
+    // is known to hold a volume from its first request.
+    if (siteHoldsVolume(value.sandbox)) this.rememberBoxVolume(id);
+    return { placement, pass, used: false };
   }
 
   private cacheCreateSession(value: Record<string, unknown>, id: string): {
@@ -2947,7 +2952,8 @@ export class AmberClient {
           : refusal === 'moved'
             ? VOLUME_MOVED_RETRY_MS[Math.min(moved++, VOLUME_MOVED_RETRY_MS.length - 1)]
             : undefined;
-        if (delayMs === undefined || Date.now() + delayMs >= deadline) throw error;
+        // `!(... < deadline)` also stops at once when the timeout is not a number.
+        if (delayMs === undefined || !(Date.now() + delayMs < deadline)) throw error;
         await sleep(delayMs);
       }
     }
@@ -3178,7 +3184,17 @@ export class AmberClient {
    * machine is still making or giving back with `busy`.
    */
   async deleteVolume(id: string): Promise<AmberVolumeData> {
-    return volumeData(await this.requestSite('DELETE', `/api/v1/volumes/${encodeURIComponent(volumeId(id))}`));
+    const target = `/api/v1/volumes/${encodeURIComponent(volumeId(id))}`;
+    try {
+      return volumeData(await this.requestSite('DELETE', target));
+    } catch (error) {
+      // A sandbox holds the volume, and waiting does not free it: the provider's settle loop stops at once. `busy` is
+      // left as it is, because a host gives the volume back within moments.
+      if (error && typeof error === 'object' && (error as { code?: string }).code === 'volume_in_use') {
+        (error as { volumeHeld?: boolean }).volumeHeld = true;
+      }
+      throw error;
+    }
   }
 
   async list(labels: Record<string, string> = {}): Promise<AmberSandbox[]> {
@@ -3235,8 +3251,9 @@ export class AmberClient {
   async destroy(id: string): Promise<void> {
     boxId(id);
     // A box that holds a volume gives it back as its VM ends (VOL-22). Waiting for that frees the volume for the next
-    // sandbox or for its delete as soon as destroy returns.
-    const hadVolume = this.#boxVolumes.delete(id);
+    // sandbox or for its delete as soon as destroy returns. The mark stays until the site deletes the box, so a destroy
+    // that is tried again after a failed site request still waits.
+    const knewVolume = this.#boxVolumes.has(id);
     this.#boxHomes.delete(id);
     this.#boxRoot.delete(id);
     this.evictSandbox(id);
@@ -3244,12 +3261,17 @@ export class AmberClient {
     try {
       deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
     } catch (error) {
-      if ((error as { status?: number }).status === 404) return;
+      if ((error as { status?: number }).status === 404) {
+        this.#boxVolumes.delete(id);
+        return;
+      }
       throw error;
     } finally {
       this.#boxHomes.delete(id);
       this.evictSandbox(id);
     }
+    this.#boxVolumes.delete(id);
+    const hadVolume = knewVolume || siteHoldsVolume(deleted.sandbox);
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
     if (typeof token !== 'string' || typeof pass !== 'string' || !pass || this.#closed) return;
@@ -3283,7 +3305,8 @@ export class AmberClient {
           {
             timeoutMs: remMs,
             signal: controller.signal,
-            unrefSocket: true,
+            // A delete that destroy waits for keeps Node running until it ends.
+            unrefSocket: !hadVolume,
           },
         );
       } finally {
@@ -3295,7 +3318,14 @@ export class AmberClient {
         this.#deleteControllers.delete(controller);
         this.dropIdleDoors(placement);
       });
-    if (hadVolume) await doorDelete;
+    if (!hadVolume) return;
+    // The wait for a Door slot has an unref'd timer: this one keeps Node running for the same bound.
+    const hold = setTimeout(() => undefined, cleanupTimeoutMs);
+    try {
+      await doorDelete;
+    } finally {
+      clearTimeout(hold);
+    }
   }
 
   async extendLease(id: string, ttlSeconds: number | null): Promise<void> {
