@@ -105,7 +105,14 @@ async function waitForSnapshot(config: TangleConfig, id: string, options?: { tim
   }
 }
 
-function createOptions(config: TangleConfig, options: CreateInstanceOptions): CreateSandboxOptions {
+/** Select a durable workspace directly or via an inline AgentProfile. */
+export type TangleCreateOptions = CreateInstanceOptions & Pick<CreateSandboxOptions, 'workspace' | 'backend' | 'cwd' | 'ownerContext'>;
+
+function selectsWorkspace(options: Pick<CreateSandboxOptions, 'workspace' | 'backend'>): boolean {
+  return options.workspace !== undefined || options.backend?.profile?.workspace !== undefined;
+}
+
+function createOptions(config: TangleConfig, options: TangleCreateOptions): CreateSandboxOptions {
   const source = options.snapshotId === undefined ? undefined : snapshotSource(options.snapshotId);
   if (source && options.templateId !== undefined) {
     throw new TypeError('Choose one Tangle create source: snapshotId or templateId.');
@@ -123,12 +130,18 @@ function createOptions(config: TangleConfig, options: CreateInstanceOptions): Cr
   if (agent !== undefined && typeof agent !== 'boolean') {
     throw new TypeError('Tangle agent must be a boolean.');
   }
+  const named = selectsWorkspace(options);
+  if (named && (options.ephemeral || options.bare)) {
+    throw new TypeError('A named Tangle workspace requires a managed sandbox with durable storage.');
+  }
   // Always keyed, so a create whose outcome is unknown can be joined. The default name comes from the
   // key, so a create sent again with the same key carries the same body.
   const idempotencyKey = typeof options.idempotencyKey === 'string' ? options.idempotencyKey : randomUUID();
   return {
     name: options.name ?? `computesdk-${createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 8)}`,
     ...source,
+    // The native SDK validates paths and both selectors, then checks the server's confirmation.
+    ...(named ? { workspace: options.workspace, backend: options.backend, cwd: options.cwd, ownerContext: options.ownerContext } : {}),
     ...(agent !== undefined ? { agent } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
@@ -159,9 +172,10 @@ async function discard(sdk: Sandbox, id: string, failure: unknown): Promise<void
   });
 }
 
-/** Only a refusal shows a failed create left nothing behind; without a sandbox id, anything else is unknown. */
-function outcomeUnknown(error: unknown): boolean {
+function outcomeUnknown(error: unknown, request: CreateSandboxOptions): boolean {
   if (!(error instanceof SandboxError)) return true;
+  // An unconfirmed workspace can carry a resource ID without proving this call allocated it.
+  if (selectsWorkspace(request) && (!error.retryable || error.resourceId !== undefined)) return false;
   if (error.allocationId !== undefined || error.createFailureDisposition === 'not-admitted' || NO_ROOM.has(error.code)) return false;
   return !(error.status >= 400 && error.status < 500 && !error.retryable);
 }
@@ -171,7 +185,7 @@ async function admit(sdk: Sandbox, request: CreateSandboxOptions): Promise<Sandb
   try {
     return await sdk.create(request);
   } catch (error) {
-    if (!outcomeUnknown(error)) throw error;
+    if (!outcomeUnknown(error, request)) throw error;
     return sdk.create(request).catch((joined: unknown) => {
       // Keep the first failure reachable when the second fails too, unless the second carries its own cause.
       if (joined instanceof Error && !('cause' in joined)) Object.assign(joined, { cause: error });
@@ -193,23 +207,22 @@ function status(sandbox: SandboxInstance): InstanceInfo['status'] {
   }
 }
 
-export const tangle = defineProvider<SandboxInstance, TangleConfig>({
+const provider = defineProvider<SandboxInstance, TangleConfig>({
   name: 'tangle',
   methods: {
     instances: {
       create: async (config, options = {}) => {
         const sdk = client(config);
         const request = createOptions(config, options);
-        // A rejected create returns no id, so the caller could never delete what it left behind. With a
-        // caller's key the platform can return a sandbox another call allocated, so delete only one under
-        // the provider's own key or one the platform says this call created.
+        // A named workspace may be replayed even with a generated key after a lost reply.
+        const requireReceipt = selectsWorkspace(request) || typeof options.idempotencyKey === 'string';
         const owned = (receipt: { outcome: string } | null | undefined): boolean =>
-          typeof options.idempotencyKey !== 'string' || receipt?.outcome === 'created';
+          !requireReceipt || receipt?.outcome === 'created';
         let sandbox: SandboxInstance;
         try {
           sandbox = await admit(sdk, request);
         } catch (error) {
-          // The SDK names the sandbox a failed readiness wait leaves behind.
+          // Only the SDK's allocation ID is eligible for cleanup, never a resource ID alone.
           if (error instanceof SandboxError && error.allocationId !== undefined && owned(error.createReceipt)) {
             await discard(sdk, error.allocationId, error);
           }
@@ -329,3 +342,11 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
     },
   },
 });
+
+// Keep the generated provider intact and type both aliases for its open-ended create options.
+type Provider = ReturnType<typeof provider>;
+type Instances = Omit<Provider['instances'], 'create'> & {
+  create(options?: TangleCreateOptions): ReturnType<Provider['instances']['create']>;
+};
+type TangleProvider = Omit<Provider, 'instances' | 'sandbox'> & { readonly instances: Instances; readonly sandbox: Instances };
+export const tangle: (config: Parameters<typeof provider>[0]) => TangleProvider = provider;

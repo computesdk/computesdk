@@ -46,6 +46,12 @@ try {
 }
 ```
 
+### Named workspaces
+
+Pass `{ workspace: { name: 'alice' }, cwd: 'checkout' }` to `compute.instances.create()` to start in a subdirectory of a durable workspace. An inline `backend.profile.workspace` selects the same workspace. When both names are supplied they must agree. Omit both to keep the default. A name selects storage within the sandbox and grants no access to another user.
+
+For a named launch, the adapter forwards the native profile and optional `ownerContext`. It rejects ephemeral or bare launches and requires the server to confirm the selection. A failed launch may report a `resourceId` on a replay. The adapter cleans up only when a receipt confirms a new allocation.
+
 ## Supported operations
 
 - `instances.create`, `getById`, `list` (deleted sandboxes omitted), `destroy`
