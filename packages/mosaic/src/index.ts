@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { RequestQueue } from './request-queue.js';
-import { defineProvider, escapeShellArg, startShellProcess, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, startShellProcess, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -10,11 +10,14 @@ import type {
   InstanceSizeSupport,
   CreateSnapshotOptions,
   CreateTemplateOptions,
+  CreateVolumeOptions,
   FileEntry,
   ListSnapshotsOptions,
   ListTemplatesOptions,
+  ListVolumesOptions,
   RunCommandOptions,
   InstanceInfo,
+  Volume,
 } from '@computesdk/provider';
 
 const PROVIDER = 'mosaic' as const;
@@ -223,6 +226,64 @@ interface MarFileEntry {
   kind: 'file' | 'directory' | 'symlink';
   size: number;
   modified_at_ns: number;
+}
+
+interface MarVolumeInfo {
+  name: string;
+  mount_path?: string;
+  created_at?: string;
+  objects?: number;
+  size_bytes?: number;
+}
+
+export interface MosaicVolume extends Volume {
+  id: string;
+  name: string;
+  mountPath: string;
+  createdAt?: string;
+  objects?: number;
+  sizeBytes?: number;
+}
+
+function asVolume(info: MarVolumeInfo): MosaicVolume {
+  return {
+    id: info.name,
+    name: info.name,
+    mountPath: info.mount_path ?? '/mnt/data',
+    ...(info.created_at ? { createdAt: info.created_at } : {}),
+    ...(info.objects !== undefined ? { objects: info.objects } : {}),
+    ...(info.size_bytes !== undefined ? { sizeBytes: info.size_bytes } : {}),
+    native: info,
+  };
+}
+
+function mapVolumes(
+  volumes: unknown,
+): Array<{ name: string; mount_path: string; read_only: boolean }> | undefined {
+  if (volumes === undefined) return undefined;
+  if (Array.isArray(volumes) && volumes.length === 0) return undefined;
+  if (isUnifiedVolumeMounts(volumes)) {
+    return volumes.map((mount) => {
+      const ref = resolveVolumeRef(mount.volume);
+      const name = ref.name ?? ref.id;
+      if (!name) {
+        throw new Error('A Mosaic volume mount needs the volume name or id.');
+      }
+      return {
+        name,
+        mount_path: mount.mountPath,
+        read_only: mount.readOnly === true,
+      };
+    });
+  }
+  return volumes as Array<{ name: string; mount_path: string; read_only: boolean }>;
+}
+
+function maxLifetimeSecondsFor(timeoutMs?: number): number | undefined {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return undefined;
+  }
+  return Math.max(1, Math.ceil(timeoutMs / 1000));
 }
 
 class MosaicApiError extends Error {
@@ -932,7 +993,7 @@ function resolveSize(config: MosaicConfig, profile: InstanceSizeProfile, options
   return { status: 'unsupported', reason: `The configured Mosaic template '${config.template}' serves only 1, 2 and 4 vCPU; configure template '${LARGE_SHAPE_TEMPLATE}' or pass templateId '${LARGE_SHAPE_TEMPLATE}' for ${profile.vcpus} vCPU.` };
 }
 
-export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot, MosaicSnapshot>({
+export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot, MosaicSnapshot, MosaicVolume>({
   name: PROVIDER,
   sizes: resolveSize,
   methods: {
@@ -942,6 +1003,13 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         const boot = bootFrom(resolved, options);
         const memoryMb = memoryFor(resolved, options);
         const vcpu = vcpuFor(resolved, options);
+        const volumes = mapVolumes(options?.volumes);
+        const maxLifetimeSeconds = maxLifetimeSecondsFor(options?.timeout);
+        const defaultCreateHttpTimeoutMs = boot.image ? 210_000 : DEFAULT_TIMEOUT_MS;
+        const createHttpTimeoutMs = Math.max(
+          config.requestTimeoutMs ?? defaultCreateHttpTimeoutMs,
+          typeof options?.timeout === 'number' && Number.isFinite(options.timeout) ? options.timeout : 0,
+        );
         const created = await request<MarCreateResponse>(
           config,
           '/v1/sandboxes',
@@ -956,10 +1024,12 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
               enable_ssh: false,
               network_enabled: resolved.networkEnabled,
               ...(options?.metadata ? { metadata: options.metadata } : {}),
+              ...(volumes ? { volumes } : {}),
+              ...(maxLifetimeSeconds !== undefined ? { max_lifetime_seconds: maxLifetimeSeconds } : {}),
             }),
             signal: options?.signal,
           },
-          options?.timeout ?? (boot.image && config.requestTimeoutMs === undefined ? 210_000 : undefined),
+          createHttpTimeoutMs,
         );
         const sandbox = sandboxHandle({
           id: created.id,
@@ -1304,6 +1374,51 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
 
       delete: async (config, templateId) => {
         await request<void>(config, `/v1/snapshots/${encodeURIComponent(templateId)}`, { method: 'DELETE' });
+      },
+    },
+
+    volume: {
+      create: async (config, options: CreateVolumeOptions) => {
+        const info = await request<MarVolumeInfo>(config, '/v1/volumes', {
+          method: 'POST',
+          body: JSON.stringify({ name: options.name }),
+        });
+        return asVolume(info);
+      },
+
+      get: async (config, volumeIdOrName) => {
+        try {
+          const info = await request<MarVolumeInfo>(
+            config,
+            `/v1/volumes/${encodeURIComponent(volumeIdOrName)}`,
+            { method: 'GET' },
+          );
+          return asVolume(info);
+        } catch (error) {
+          if (error instanceof MosaicApiError && error.status === 404) return null;
+          throw error;
+        }
+      },
+
+      list: async (config, options?: ListVolumesOptions) => {
+        const result = await request<{ volumes?: MarVolumeInfo[] }>(config, '/v1/volumes', {
+          method: 'GET',
+        });
+        const volumes = (result.volumes ?? []).map(asVolume);
+        return options?.limit !== undefined ? volumes.slice(0, options.limit) : volumes;
+      },
+
+      delete: async (config, volumeIdOrName) => {
+        try {
+          await request<void>(
+            config,
+            `/v1/volumes/${encodeURIComponent(volumeIdOrName)}`,
+            { method: 'DELETE' },
+          );
+        } catch (error) {
+          if (error instanceof MosaicApiError && error.status === 404) return;
+          throw error;
+        }
       },
     },
   },
