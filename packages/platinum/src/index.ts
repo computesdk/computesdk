@@ -29,6 +29,13 @@ export interface PlatinumConfig {
   template?: string;
   /** How long create waits for the sandbox to reach `running`, in ms (default 60000; 120000 from a snapshot) */
   timeout?: number;
+  /**
+   * The type of a volume `volume.create` makes when its options name none (default `block`). On a `block`
+   * volume each mount is its own copy at disk speed, and changes move between mounts as commits (a mount
+   * commits in the background). `sharedfs` is one live file system every mount sees at once, with locks across
+   * sandboxes, at network file-system speed.
+   */
+  volumeType?: 'block' | 'sharedfs';
 }
 
 /** A disk snapshot, as `snapshot.create` and `snapshot.list` return it. */
@@ -487,6 +494,51 @@ function templateOf(row: Record<string, unknown>): PlatinumTemplate {
   };
 }
 
+type VolumeCreateOpts = NonNullable<Parameters<Platinum['volumes']['create']>[1]>;
+
+/**
+ * Platinum's options for `volume.create`. Its own `type`, `syncMode`, `retention` and `source` pass through. A create
+ * that names no type gets `config.volumeType`, else `block`; one with `syncMode` or `retention` and no type is left to
+ * the API, which makes it block (`sharedfs` with either is a 400), so `config.volumeType` does not apply to it.
+ */
+function volumeCreateOptions(config: PlatinumConfig, options: CreateVolumeOptions): VolumeCreateOpts {
+  const { type, syncMode, retention, source } = options as Partial<VolumeCreateOpts>;
+  const out: VolumeCreateOpts = {};
+  if (syncMode) out.syncMode = syncMode;
+  if (retention) out.retention = retention;
+  if (source) out.source = source;
+  const blockByItself = Boolean(syncMode || retention);
+  const named = type || (blockByItself ? undefined : config.volumeType);
+  if (named) {
+    if (named !== 'block' && named !== 'sharedfs') throw new Error(`Unknown Platinum volume type "${String(named)}": use "block" or "sharedfs".`);
+    out.type = named;
+  } else if (!blockByItself) out.type = 'block';
+  return out;
+}
+
+/**
+ * How long a create that mounts a volume waits out 409 `volume_flushing`. That is the answer when a sandbox destroyed
+ * just before (one DELETE, no wait) is still saving its last writes to the volume, after the API has already held the
+ * create 15 s for them. The API refuses the mount before any sandbox exists, so the create is sent again after the
+ * `retry_after` it names.
+ */
+const VOLUME_FLUSH_WAIT_MS = 60_000;
+
+async function retryWhileFlushing<T>(create: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const end = Date.now() + VOLUME_FLUSH_WAIT_MS;
+  for (;;) {
+    try {
+      return await create();
+    } catch (error) {
+      if (!(error instanceof PlatinumError) || error.code !== 'volume_flushing' || signal?.aborted) throw error;
+      const asked = Number((error.body as { retry_after?: unknown } | null | undefined)?.retry_after);
+      const wait = Math.min(Number.isFinite(asked) && asked > 0 ? asked * 1000 : 2_000, end - Date.now());
+      if (wait <= 0) throw error;
+      await sleep(wait);
+    }
+  }
+}
+
 /** Plain data: the SDK's `Volume` handle carries the client, and with it the API key. */
 function volumeInfo(volume: { toJSON(): VolumeData }): PlatinumVolumeInfo {
   const native = volume.toJSON();
@@ -513,11 +565,12 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, Platinum
           sandbox = await createFromSnapshot(config, client, options);
         } else {
           // One POST that the API holds until the sandbox runs (?wait_for_state=running).
-          const created = await client.sandboxes.create(specOf(config, options), {
+          const spec = specOf(config, options);
+          const created = await retryWhileFlushing(() => client.sandboxes.create(spec, {
             waitForRunning: true,
             waitTimeoutMs: config.timeout,
             signal: options?.signal,
-          });
+          }), options?.signal);
           // The SDK pins the handle to the sandbox's own control plane; only the hosted API has others.
           sandbox = isHosted(client)
             ? created
@@ -803,7 +856,7 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, Platinum
 
     volume: {
       create: async (config: PlatinumConfig, options: CreateVolumeOptions): Promise<PlatinumVolumeInfo> => {
-        return volumeInfo(await clientOf(config).volumes.create(options.name));
+        return volumeInfo(await clientOf(config).volumes.create(options.name, volumeCreateOptions(config, options)));
       },
 
       get: async (config: PlatinumConfig, volumeIdOrName: string): Promise<PlatinumVolumeInfo | null> => {

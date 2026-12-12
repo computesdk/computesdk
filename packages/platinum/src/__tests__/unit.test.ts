@@ -686,7 +686,7 @@ describe('Platinum volumes (mock-only)', () => {
     const volume = await p.volume!.create({ name: 'data-vol' });
     expect(volume).toEqual({ id: expect.stringMatching(/^vol_/), name: 'data-vol', native: { id: volume.id, name: 'data-vol', kind: 'volume' } });
     expect(JSON.stringify(volume)).not.toContain('pt_secret');
-    expect(sdk.volumeCreate).toHaveBeenCalledWith('data-vol');
+    expect(sdk.volumeCreate).toHaveBeenCalledWith('data-vol', { type: 'block' });
     expect((await p.volume!.get('data-vol'))?.id).toBe(volume.id);
     expect(await p.volume!.get('vol_us')).toBeNull(); // in another region
     expect((await p.volume!.list()).map((v) => v.name)).toContain('data-vol');
@@ -732,6 +732,46 @@ describe('Platinum volumes (mock-only)', () => {
       '/ref': expect.objectContaining({ volume: 'shared-ref', isReadOnly: true }),
     });
     await p.volume!.delete(volume.id);
+  });
+
+  it('makes a block volume unless told otherwise, and passes Platinum volume options through', async () => {
+    await provider().volume!.create({ name: 'v-default', sizeBytes: 1 << 30, mountPath: '/data' });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-default', { type: 'block' });
+    await provider().volume!.create({ name: 'v-shared', type: 'sharedfs' });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-shared', { type: 'sharedfs' });
+    await platinum({ apiKey: 'pt_test', volumeType: 'sharedfs' }).volume!.create({ name: 'v-config' });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-config', { type: 'sharedfs' });
+    // syncMode and retention ask the API for a block volume themselves; no type is added beside them.
+    await provider().volume!.create({ name: 'v-git', syncMode: 'git' });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-git', { syncMode: 'git' });
+    await expect(provider().volume!.create({ name: 'v-bad', type: 'nfs' })).rejects.toThrow(/Unknown Platinum volume type "nfs"/);
+    // A configured sharedfs never rides along with syncMode or retention (the API refuses sharedfs with either).
+    await platinum({ apiKey: 'pt_test', volumeType: 'sharedfs' }).volume!.create({ name: 'v-git2', syncMode: 'git' });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-git2', { syncMode: 'git' });
+    const retention = { mode: 'window', days: 7 };
+    await provider().volume!.create({ name: 'v-ret', retention });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-ret', { retention });
+    const source = { provider: 's3', bucket: 'b' };
+    await provider().volume!.create({ name: 'v-src', source });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-src', { source, type: 'block' });
+    // Empty values are not options: the SDK drops them, so they must not stop the block default either.
+    await provider().volume!.create({ name: 'v-empty', syncMode: '', retention: null });
+    expect(sdk.volumeCreate).toHaveBeenLastCalledWith('v-empty', { type: 'block' });
+  });
+
+  it('sends a create again while a just-destroyed sandbox is still saving to its volume (409 volume_flushing)', async () => {
+    const flushing = new sdk.PlatinumError('POST /v1/sandboxes → 409 [volume_flushing]: retry shortly', 409,
+      { code: 'volume_flushing', retry_after: 0.01 }, 'volume_flushing');
+    sdk.create.mockRejectedValueOnce(flushing).mockRejectedValueOnce(flushing);
+    const before = sdk.create.mock.calls.length;
+    const { instanceId } = await provider().instances.create({ volumes: [{ volume: 'data', mountPath: '/data' }] });
+    expect(instanceId).toBe('sbx_1');
+    expect(sdk.create.mock.calls.length - before).toBe(3);
+    // Any other refusal is not retried.
+    const calls = sdk.create.mock.calls.length;
+    sdk.create.mockRejectedValueOnce(new sdk.PlatinumError('404 [volume_not_found]', 404, {}, 'volume_not_found'));
+    await expect(provider().instances.create({ volumes: [{ volume: 'data', mountPath: '/data' }] })).rejects.toThrow(/volume_not_found/);
+    expect(sdk.create.mock.calls.length - calls).toBe(1);
   });
 
   it("passes Platinum's own volumes map through and refuses two volumes on one path", async () => {

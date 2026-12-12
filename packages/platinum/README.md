@@ -44,6 +44,8 @@ interface PlatinumConfig {
   template?: string;
   /** How long create waits for the sandbox to reach `running`, in ms (default 60000; 120000 from a snapshot) */
   timeout?: number;
+  /** The type of a volume `volume.create` makes when its options name none (default 'block') */
+  volumeType?: 'block' | 'sharedfs';
 }
 ```
 
@@ -102,6 +104,10 @@ Platinum enforces template minimums on `cpu` and `ram_mb`, so keep the template'
 - **Filesystem** uses Platinum's files API. A write is one request, or for a big file the SDK's parts, joined in the sandbox. A file over 16 MiB is read in parallel 16 MiB ranges, and read again if it changes meanwhile. Content round-trips exactly, a leading byte-order mark included.
 - **Snapshots** (`compute.snapshot`) are disk-only snapshots of the root filesystem: no memory or processes, and `/tmp`, a tmpfs, is not captured (it comes back empty). `create` returns once the snapshot can be restored. The source keeps running, and one snapshot restores into any number of sandboxes with `create({ snapshotId })`. `list()` walks the organization's live sandboxes (`list({ instanceId })` reads one).
 - **Volumes** (`compute.volume`) create, get, list and delete Platinum volumes, which create-time `volumes` mount. `delete` waits while a just-destroyed sandbox releases the volume, and fails at once while a sandbox that still exists holds it.
+  - `create` makes a `block` volume unless its options or `volumeType` name `sharedfs`. On a block volume each mount is its own copy, at disk speed; changes move between mounts as commits, which a mount makes in the background. A `sharedfs` volume is one live file system: every mount sees each write, and locks hold across sandboxes, at network file-system speed. Pick `sharedfs` when sandboxes work on the same files at the same time.
+  - Platinum's own `type`, `syncMode`, `retention` and `source` go to the create as given. `sizeBytes` is ignored: a Platinum volume has no fixed size.
+  - A `sharedfs` create where no host serves shared volumes is refused (503 `sharedfs_unavailable`) after the SDK's retries; leave the type out to get a block volume.
+  - A create that mounts a volume a just-destroyed sandbox is still saving to (409 `volume_flushing`) is sent again for up to 60 s.
 - **Pause/resume** are Platinum's stop and start: memory, processes and disk are kept, and resume continues them. Each returns once the sandbox is `stopped` / `running`. Only a running sandbox can be paused.
 - **Lifetime**: `compute.sandbox.lifetime` is `{ maxMs: 86400000, extendable: true }`. `instance.extendLifetime(ms)` keeps a sandbox alive at least `ms` more from now; it never shortens a lifetime or gives one to a sandbox that has none.
 - **`getUrl()`** exposes the port and returns its preview URL. The URL carries its access token.
