@@ -217,6 +217,7 @@ async function request<T>(call: () => Promise<T>, retryOnNetworkError: boolean):
 // ─── Create-body mapping ────────────────────────────────────────────────────
 
 const RESOURCE_ALIASES: Record<string, 'cpus' | 'memoryMb' | 'ephemeralDiskMb'> = {
+  cpu: 'cpus',
   cpus: 'cpus',
   vcpus: 'cpus',
   memoryMb: 'memoryMb',
@@ -227,12 +228,22 @@ const RESOURCE_ALIASES: Record<string, 'cpus' | 'memoryMb' | 'ephemeralDiskMb'> 
   diskMiB: 'ephemeralDiskMb',
 };
 
-/** Keys consumed by this mapping or handled elsewhere — never resource keys. */
+/**
+ * Keys consumed by this mapping or handled elsewhere — never resource keys.
+ * Includes the universal `CreateInstanceOptions` lifecycle keys every
+ * provider receives (metadata, namespace, runtime, …): the platform API has
+ * no field for most of them, so they are accepted and not forwarded rather
+ * than rejected as if they were malformed resource requests. Truly unknown
+ * keys still throw, so typos don't silently vanish.
+ */
 const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
   'strategy', 'byok', 'only', 'ignore', 'ports',
+  'metadata', 'namespace', 'directory', 'runtime', 'ephemeral', 'egress',
+  'volumes', 'sizeClass', 'cpuLimit', 'resources', 'launch_parameters',
+  'deploymentPlan', 'vmTier',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -313,6 +324,11 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
     } else if (!mapped) {
       throw invalidArgument('The platform provider supports size, or cpus/memoryMb/diskMb');
     }
+  }
+  // The Vercel-style nested form carries its vCPU count under `resources`.
+  const nestedVcpus = (opts.resources as { vcpus?: unknown } | undefined)?.vcpus;
+  if (resources.cpus === undefined && typeof nestedVcpus === 'number') {
+    resources.cpus = nestedVcpus;
   }
   const hasResources = Object.keys(resources).length > 0;
 

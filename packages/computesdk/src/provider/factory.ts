@@ -134,6 +134,12 @@ function emitMissingOutput(
  * to the stream (before truncation), so the undelivered tail is the last
  * `totalBytes - seen.bytes` bytes of the current buffer — correct even when
  * the buffer was truncated or is identical to the previous snapshot.
+ *
+ * The tail start is aligned back to a UTF-8 character boundary: when a
+ * multi-byte character straddled the previous snapshot, its first bytes were
+ * already counted in `seen.bytes` but could not be emitted then (the daemon
+ * withholds the incomplete character), so slicing exactly at the byte offset
+ * would cut the completed character in half and emit replacement characters.
  */
 export function emitProcessDiff(
   seen: { bytes: number },
@@ -146,7 +152,15 @@ export function emitProcessDiff(
   seen.bytes = totalBytes;
   if (newBytes <= 0 || !emit) return;
   const buf = Buffer.from(buffer, 'utf8');
-  emit(buf.subarray(Math.max(0, buf.length - newBytes)).toString('utf8'));
+  let start = Math.max(0, buf.length - newBytes);
+  // Walk back over continuation bytes (10xxxxxx) to the character's leading
+  // byte, so a character split across snapshots is emitted whole once its
+  // remaining bytes arrive. Bounded: UTF-8 sequences are at most 4 bytes.
+  for (let steps = 0; start > 0 && steps < 3 && (buf[start]! & 0xc0) === 0x80; steps++) {
+    start--;
+  }
+  const text = buf.subarray(start).toString('utf8');
+  if (text) emit(text);
 }
 
 function parseSseDataLines(raw: string): string[] {
