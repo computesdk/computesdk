@@ -26,6 +26,12 @@ const COMMAND_HTTP_TIMEOUT_BUFFER_MS = 5_000;
 // cannot abort a long build. Short commands keep synchronous /exec for 1-RTT
 // latency.
 const DETACHED_COMMAND_THRESHOLD_MS = 60_000;
+/**
+ * How long a finished detached command may keep draining before it returns.
+ * Descendants it leaves running (e.g. `nohup … &`) keep `draining` true for
+ * their lifetime; the synchronous path returns when the command itself exits.
+ */
+const DETACHED_DRAIN_GRACE_MS = 2_000;
 const PROCESS_HTTP_TIMEOUT_MS = 30_000;
 const PROCESS_KILL_TIMEOUT_MS = 5_000;
 const PROCESS_POLL_INITIAL_MS = 200;
@@ -372,6 +378,7 @@ async function execDetached(
   let stdoutOffset = 0;
   let stderrOffset = 0;
   let idlePolls = 0;
+  let finishedAt: number | undefined;
 
   for (;;) {
     let logs: MarProcessLogs;
@@ -404,7 +411,11 @@ async function execDetached(
     stdoutOffset = logs.next_stdout_offset;
     stderrOffset = logs.next_stderr_offset;
 
-    if (logs.state === 'finished' && !logs.draining) break;
+    if (logs.state === 'finished') {
+      if (!logs.draining) break;
+      finishedAt ??= Date.now();
+      if (Date.now() - finishedAt >= DETACHED_DRAIN_GRACE_MS) break;
+    }
 
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
