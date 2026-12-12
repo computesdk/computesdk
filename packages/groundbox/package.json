@@ -43,7 +43,7 @@
   ],
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@groundbox/sdk": "^0.6.8",
+    "@groundbox/sdk": "^0.6.20",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

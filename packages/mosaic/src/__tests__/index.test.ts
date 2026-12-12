@@ -976,4 +976,139 @@ describe('Mosaic ComputeSDK provider', () => {
     await expect(sandbox.filesystem.exists('/workspace/a.txt')).rejects.toThrow(/sandbox_not_found/);
     expect(calls.some((call) => call.url.endsWith('/exec'))).toBe(false);
   });
+
+  it('creates, inspects, lists, deletes, and mounts persistent volumes', async () => {
+    const calls = gateway({
+      'POST /v1/volumes': (body) => json({ name: body.name, mount_path: '/mnt/data' }, 201),
+      'GET /v1/volumes/datasets': () =>
+        json({ name: 'datasets', mount_path: '/mnt/data', objects: 4, size_bytes: 1024 }),
+      'GET /v1/volumes/missing': () =>
+        json({ error: 'not_found', message: "This organization has no volume named 'missing'." }, 404),
+      'GET /v1/volumes': () =>
+        json({
+          volumes: [
+            { name: 'alpha', created_at: '2026-01-01T00:00:00Z', mount_path: '/mnt/data' },
+            { name: 'datasets', created_at: '2026-01-02T00:00:00Z', mount_path: '/mnt/data' },
+          ],
+        }),
+      'POST /v1/sandboxes': () => json({ id: 'sbx-vol', state: 'running', tti_ms: 9 }),
+      'DELETE /v1/volumes/datasets': () => json({ deleted: 'datasets', deleted_objects: 4 }),
+      'DELETE /v1/volumes/missing': () => json({ error: 'not_found' }, 404),
+    });
+
+    const sdk = compute({ provider: mosaic(config) });
+    const created = await sdk.volume.create({ name: 'datasets' });
+    expect(created).toMatchObject({ id: 'datasets', name: 'datasets', mountPath: '/mnt/data' });
+
+    const inspected = await sdk.volume.get('datasets');
+    expect(inspected).toMatchObject({
+      id: 'datasets',
+      name: 'datasets',
+      mountPath: '/mnt/data',
+      objects: 4,
+      sizeBytes: 1024,
+    });
+    expect(await sdk.volume.get('missing')).toBeNull();
+
+    const all = await sdk.volume.list();
+    expect(all.map((v) => v.name)).toEqual(['alpha', 'datasets']);
+    const limited = await sdk.volume.list({ limit: 1 });
+    expect(limited.map((v) => v.name)).toEqual(['alpha']);
+
+    await sdk.sandbox.create({
+      volumes: [
+        { volume: created, mountPath: '/mnt/csdk-vol' },
+        { volume: 'alpha', mountPath: '/mnt/alpha', readOnly: true },
+      ],
+    });
+    const createCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/v1/sandboxes'));
+    expect(createCall?.body.volumes).toEqual([
+      { name: 'datasets', mount_path: '/mnt/csdk-vol', read_only: false },
+      { name: 'alpha', mount_path: '/mnt/alpha', read_only: true },
+    ]);
+
+    await sdk.volume.delete('datasets');
+    await sdk.volume.delete('missing');
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => new URL(c.url).pathname)).toEqual([
+      '/v1/volumes/datasets',
+      '/v1/volumes/missing',
+    ]);
+  });
+
+  it('passes through native Mosaic volume specs untouched and omits empty volumes arrays', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-native', state: 'running', tti_ms: 5 }),
+    });
+
+    const provider = mosaic(config);
+    await provider.sandbox.create({ volumes: [] });
+    await provider.sandbox.create({
+      volumes: [{ name: 'datasets', mount_path: '/mnt/data', read_only: false }] as any,
+    });
+
+    expect(calls[0].body.volumes).toBeUndefined();
+    expect(calls[1].body.volumes).toEqual([
+      { name: 'datasets', mount_path: '/mnt/data', read_only: false },
+    ]);
+  });
+
+  it.each([
+    { timeout: 240_000, expected: 240 },
+    { timeout: 5_100, expected: 6 },
+    { timeout: 250, expected: 1 },
+  ])('forwards create timeout $timeout ms as max_lifetime_seconds=$expected', async ({ timeout, expected }) => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-deadline', state: 'running', tti_ms: 8 }),
+    });
+
+    await mosaic(config).sandbox.create({ templateId: 'node-20', timeout });
+    expect(calls[0].body.max_lifetime_seconds).toBe(expected);
+  });
+
+  it('omits max_lifetime_seconds when create timeout is non-positive or absent', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-no-deadline', state: 'running', tti_ms: 8 }),
+    });
+
+    const provider = mosaic(config);
+    await provider.sandbox.create({ templateId: 'node-20' });
+    await provider.sandbox.create({ templateId: 'node-20', timeout: 0 });
+    await provider.sandbox.create({ templateId: 'node-20', timeout: -5_000 });
+    expect(calls[0].body).not.toHaveProperty('max_lifetime_seconds');
+    expect(calls[1].body).not.toHaveProperty('max_lifetime_seconds');
+    expect(calls[2].body).not.toHaveProperty('max_lifetime_seconds');
+  });
+
+  it('volume.list returns empty array when gateway omits volumes field', async () => {
+    gateway({
+      'GET /v1/volumes': () => json({}),
+    });
+
+    const sdk = mosaic(config);
+    expect(await sdk.volume.list()).toEqual([]);
+  });
+
+  it('does not shorten create HTTP wait below caller timeout or requestTimeoutMs floor', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-long-create', state: 'running', tti_ms: 8 }),
+    });
+
+    await mosaic(config).sandbox.create({ image: 'python:3.12-slim', timeout: 600_000 });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(true);
+
+    setTimeoutSpy.mockClear();
+    await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
+      image: 'python:3.12-slim',
+      timeout: 600_000,
+    });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(true);
+
+    setTimeoutSpy.mockClear();
+    await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
+      image: 'python:3.12-slim',
+      timeout: 10_000,
+    });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 45_000)).toBe(true);
+  });
 });
