@@ -59,14 +59,6 @@ function snapshotSource(id: string): { fromSandboxId: string; fromSnapshot: stri
 }
 
 type WorkspaceCapture = Pick<SnapshotResult, 'snapshotId' | 'sizeBytes' | 'remoteSync'> & { createdAt: Date | string; tags?: string[] };
-type AccountCapture = WorkspaceCapture & { sandboxId: string; sandboxExists: boolean; countsTowardLimit?: boolean };
-type AccountCaptureList = {
-  complete: boolean;
-  snapshots: AccountCapture[];
-  retryable?: boolean;
-  olderNotListed?: number;
-  excluded?: { platform?: { count?: number } };
-};
 
 function workspaceSnapshot(sandboxId: string, snapshot: WorkspaceCapture) {
   const tags = snapshot.tags ?? [];
@@ -81,23 +73,6 @@ function workspaceSnapshot(sandboxId: string, snapshot: WorkspaceCapture) {
   };
 }
 
-class SnapshotListingUnavailable extends Error {}
-
-// The native account list includes retained sources. Its typed SDK decoder currently drops remoteSync.
-async function accountSnapshots(sdk: Sandbox, sandboxId?: string, signal?: AbortSignal) {
-  const query = sandboxId === undefined ? '' : `?${new URLSearchParams({ sandboxId })}`;
-  const response = await sdk.fetch(`/v1/snapshots${query}`, { signal }, signal ? { timeoutMs: null } : undefined);
-  if (!response.ok) {
-    await response.body?.cancel();
-    const message = `Tangle could not list snapshots (HTTP ${response.status}).`;
-    if ([408, 429, 500, 502, 503, 504].includes(response.status)) throw new SnapshotListingUnavailable(message);
-    throw new Error(message);
-  }
-  const listing = await response.json() as AccountCaptureList;
-  if (!Array.isArray(listing.snapshots) || typeof listing.complete !== 'boolean') throw new Error('Invalid Tangle snapshot listing.');
-  return listing;
-}
-
 async function waitForSnapshot(config: TangleConfig, id: string, options?: { timeoutMs?: number }): Promise<void> {
   const { fromSandboxId, fromSnapshot } = snapshotSource(id);
   const timeoutMs = options?.timeoutMs ?? 300_000;
@@ -109,8 +84,12 @@ async function waitForSnapshot(config: TangleConfig, id: string, options?: { tim
   let pollMs = 200;
   try {
     for (;;) {
-      const result = await accountSnapshots(sdk, fromSandboxId, signal).catch((error: unknown) => {
-        if (error instanceof SnapshotListingUnavailable || error instanceof NetworkError) return undefined;
+      const result = await sdk.listSnapshots({ sandboxId: fromSandboxId, signal }).catch((error: unknown) => {
+        if (error instanceof NetworkError) return undefined;
+        if (error instanceof SandboxError) {
+          if ([408, 429, 500, 502, 503, 504].includes(error.status)) return undefined;
+          throw Object.assign(new Error(`Tangle could not list snapshots (HTTP ${error.status}).`), { cause: error });
+        }
         throw error;
       });
       const row = result?.snapshots.find(row => row.sandboxId === fromSandboxId && row.snapshotId === fromSnapshot);
@@ -325,11 +304,8 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
       },
       list: async (config, options) => {
         const sandboxId = options?.instanceId ?? options?.sandboxId;
-        const result = await accountSnapshots(client(config), sandboxId);
-        // The default view omits platform backups. This alone sets complete=false, even after every cell and source answered.
-        const omitted = result.excluded?.platform?.count ?? 0;
-        const onlyPlatformOmitted = result.retryable === false && result.olderNotListed === 0 && Number.isSafeInteger(omitted) && omitted > 0;
-        if (result.retryable === true || (result.olderNotListed ?? 0) > 0 || (!result.complete && !onlyPlatformOmitted)) {
+        const result = await client(config).listSnapshots({ sandboxId });
+        if (!result.customerSnapshotsComplete) {
           throw new Error('Tangle could not list all snapshots. Retry or filter by source instance ID.');
         }
         const customer = result.snapshots.filter(row => row.countsTowardLimit !== false);

@@ -174,7 +174,8 @@ it('lists all customer captures when only platform backups were excluded, and re
     expect((await list()).map(row => row.id)).toEqual(['source:customer']);
     inventory = [service];
     expect(await list()).toEqual([]);
-    for (extra of [{ retryable: true }, { olderNotListed: 1 }, { retryable: undefined },
+    for (extra of [{ complete: undefined }, { complete: true, retryable: true }, { complete: true, olderNotListed: 1 },
+      { retryable: true }, { olderNotListed: 1 }, { retryable: undefined },
       { olderNotListed: undefined }, { excluded: undefined }, { excluded: { platform: { count: 0 } } }]) {
       await expect(list()).rejects.toThrow(/could not list all/);
     }
