@@ -66,6 +66,27 @@ describe('amber provider person defaults and per-sandbox home resolution', () =>
     )).toThrow(/inherit their parent user and home directory/);
   });
 
+  it('runs commands as root with the default person, from the provider config or one create, and on a restore', () => {
+    for (const [config, options] of [
+      [{ apiKey: 'test', user: 'root' }, {}],
+      [{ apiKey: 'test' }, { user: 'root' }],
+      [{ apiKey: 'test', user: 'builder' }, { user: 'root' }],
+    ] as const) {
+      expect(amberProviderTestHooks.amberCreateOptions(config, options)).toMatchObject({
+        user: 'root',
+        person: { name: 'amber', home: '/home/amber' },
+      });
+    }
+    // A named user in one create wins over root in the provider config.
+    const named = amberProviderTestHooks.amberCreateOptions({ apiKey: 'test', user: 'root' }, { user: 'builder' });
+    expect(named.user).toBe('builder');
+    expect(named).not.toHaveProperty('person');
+    // A restore keeps its parent's user, and can still ask for root.
+    expect(amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { snapshotId: SNAP_A, user: 'root' }).user).toBe('root');
+    expect(() => amberProviderTestHooks.amberCreateOptions({ apiKey: 'test' }, { snapshotId: SNAP_A, user: 'builder' }))
+      .toThrow(/inherit their parent user and home directory/);
+  });
+
   it('resolves relative filesystem paths to /home/amber by default, /home/agent for person: null, and custom homes', async () => {
     const createdPersons: Array<AmberPerson | null | undefined> = [];
     vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (

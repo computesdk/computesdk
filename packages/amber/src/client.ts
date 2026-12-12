@@ -43,6 +43,12 @@ const doorTlsTickets = new Map<string, { session: Buffer; certificate: Buffer }>
 const MAX_PREWARM_SESSIONS = 8;
 const PREWARM_CONCURRENCY = 4;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
+/** The content type of a stream whose frames go in a request body, and come back in the answer's body (PLC-22). */
+const FRAMES_TYPE = 'application/x-amber-frames';
+/** The largest request body that the Door takes, so the largest stream that can go with its frames in a body. */
+const DOOR_BODY_BYTES = 64 * 1024;
+/** How long a stream in a body waits for the last chunk of its answer after its End frame, to keep the connection. */
+const ANSWER_END_WAIT_MS = 1_000;
 /** A stream with no bytes for this long is dropped. The host sends a keepalive frame every 30 s, even to a paused box. */
 const STALL_TIMEOUT_MS = 90_000;
 /** Streams a download may use in all: the first, and up to three that resume or start again. */
@@ -246,7 +252,10 @@ export interface AmberConfig {
   timeout?: number;
   /** Background Door sessions per sandbox. Defaults to 1, or 0 when tracking more than 32 sandboxes. */
   prewarmSessions?: number;
-  /** Default provisioned Linux username, with home /home/<user>. */
+  /**
+   * Default provisioned Linux username, with home /home/<user>. `root` provisions no user of its own: it runs every
+   * command that is not in the background as root (CRW-54), in the box's home directory unless the command names one.
+   */
   user?: string;
   /** Default non-root user and home directory created inside new microVMs (`null` keeps `agent`). */
   person?: AmberPerson | null;
@@ -278,14 +287,19 @@ export interface AmberCreateOptions {
   ttlSeconds?: number | null;
   readyTimeoutMs?: number;
   template?: string;
+  /** A Linux username to provision, or `root` to run the sandbox's commands as root. */
   user?: string;
   person?: AmberPerson | null;
 }
 
-/** A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. */
+/**
+ * A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. It
+ * runs its commands as root if its parent does, or if it asks with `user: 'root'`.
+ */
 export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person' | 'user'> & {
   /** Whether to pre-bind background Door sessions on the forked sandbox. Defaults to `ttlSeconds !== null`. */
   prewarm?: boolean;
+  user?: 'root';
 };
 
 export interface AmberCopyInOptions {
@@ -588,7 +602,7 @@ export function normalizeAmberUser(value: unknown): string | undefined {
   if (typeof value !== 'string') throw safeError('Amber user must be a Linux username');
   const user = value.trim();
   if (!user) return undefined;
-  if (user === 'root') throw safeError('Amber Door does not support native root commands. Use sudo inside a provisioned sandbox.');
+  if (user === 'root') return user;
   if (!PERSON_NAME_PATTERN.test(user) || RESERVED_PERSON_NAMES.has(user)) {
     throw safeError('Amber user must match /^[a-z_][a-z0-9_-]{0,31}$/ and must not be "agent" or "owner"');
   }
@@ -1117,6 +1131,7 @@ function buildRawRequest(options: {
   idempotencyKey?: string;
   sessionPass?: string;
   upgrade?: boolean;
+  contentType?: string;
 }): Buffer {
   const body = options.body ?? Buffer.alloc(0);
   if (
@@ -1137,7 +1152,9 @@ function buildRawRequest(options: {
     'Accept-Encoding: identity',
     `Content-Length: ${body.length}`,
   ];
-  if (body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) lines.push('Content-Type: application/json');
+  if (body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) {
+    lines.push(`Content-Type: ${options.contentType ?? 'application/json'}`);
+  }
   if (options.upgrade) {
     lines.push('Connection: Upgrade', 'Upgrade: amber-frames');
   } else {
@@ -1199,6 +1216,7 @@ function rawExchange(
   request: Buffer,
   timeoutMs: number,
   signal?: AbortSignal,
+  framesAnswer = false,
 ): Promise<HttpReply> {
   if (signal?.aborted) {
     socket.destroy();
@@ -1257,6 +1275,11 @@ function rawExchange(
         return;
       }
       if ((parsed!.status >= 100 && parsed!.status < 200) || parsed!.status === 204 || parsed!.status === 304) {
+        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
+        return;
+      }
+      // A stream's frames come in the answer's body as they are made, so the head is the whole reply here.
+      if (framesAnswer && parsed!.status === 200 && hasFramesType(parsed!.headers)) {
         finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
         return;
       }
@@ -1356,6 +1379,108 @@ function canKeepHttpReply(reply: HttpReply): boolean {
 function doorReplyError(reply: HttpReply): Error & { status?: number; code?: string } {
   const code = responseCode(reply);
   return safeError(`Amber Door request failed (${reply.status}, ${code})`, reply.status, code);
+}
+
+function hasFramesType(headers: Record<string, string[]>): boolean {
+  return headers['content-type']?.some((value) => value.split(';', 1)[0].trim().toLowerCase() === FRAMES_TYPE) ?? false;
+}
+
+function isChunked(headers: Record<string, string[]>): boolean {
+  return headers['transfer-encoding']?.some((value) => value.toLowerCase().split(',').map((item) => item.trim()).includes('chunked')) ?? false;
+}
+
+/** Whether the Door keeps the connection after this reply, apart from what its body leaves on the socket. */
+function keepsConnection(reply: HttpReply): boolean {
+  return reply.httpVersion === '1.1'
+    && !reply.headers.connection?.some((value) => value.split(',').some((word) => word.trim().toLowerCase() === 'close'));
+}
+
+/**
+ * A stream's frames as one request body (PLC-22): the start, the input, and the end of the input. `undefined` when
+ * they do not fit in the Door's body limit, so the stream switches to frames as before.
+ */
+function framesInBody(start: Buffer, input?: Buffer): Buffer | undefined {
+  const data = input ?? Buffer.alloc(0);
+  const size = 5 + start.length + data.length + 5 * Math.ceil(data.length / MAX_FRAME_BYTES) + INPUT_END.length;
+  if (start.length > MAX_FRAME_BYTES || size > DOOR_BODY_BYTES) return undefined;
+  const out = Buffer.allocUnsafe(size);
+  out[0] = 1;
+  out.writeUInt32BE(start.length, 1);
+  start.copy(out, 5);
+  let at = 5 + start.length;
+  for (let from = 0; from < data.length; from += MAX_FRAME_BYTES) {
+    const piece = data.subarray(from, from + MAX_FRAME_BYTES);
+    out[at] = 2;
+    out.writeUInt32BE(piece.length, at + 1);
+    piece.copy(out, at + 5);
+    at += 5 + piece.length;
+  }
+  INPUT_END.copy(out, at);
+  return out;
+}
+
+/**
+ * Whether the reply comes from a Door older than PLC-22. Such a Door passes frames in a body on as a plain request, and
+ * the service answers that the operation streams frames, before it does anything.
+ */
+function asksForSwitch(reply: HttpReply): boolean {
+  if (reply.status !== 400 || responseCode(reply) !== 'usage') return false;
+  const error = jsonObject(reply.body, 'Amber Door').error as Record<string, unknown>;
+  return typeof error.message === 'string' && error.message.includes('streams frames');
+}
+
+/** Takes a chunked body as it arrives and gives back its bytes. `done` once the last chunk and its trailers came. */
+class ChunkedReader {
+  #pending = Buffer.alloc(0);
+  #state: 'size' | 'data' | 'crlf' | 'trailer' | 'done' = 'size';
+  #left = 0;
+
+  get done(): boolean {
+    return this.#state === 'done';
+  }
+
+  /** Bytes that came after the last chunk. A connection with any is not used again. */
+  get extra(): number {
+    return this.#state === 'done' ? this.#pending.length : 0;
+  }
+
+  push(chunk: Buffer): Buffer[] {
+    const data = this.#pending.length ? Buffer.concat([this.#pending, chunk]) : chunk;
+    const out: Buffer[] = [];
+    let at = 0;
+    while (at < data.length && this.#state !== 'done') {
+      if (this.#state === 'data') {
+        const take = Math.min(this.#left, data.length - at);
+        out.push(data.subarray(at, at + take));
+        at += take;
+        this.#left -= take;
+        if (this.#left === 0) this.#state = 'crlf';
+      } else if (this.#state === 'crlf') {
+        if (data.length - at < 2) break;
+        if (data[at] !== 13 || data[at + 1] !== 10) throw safeError('Amber Door returned malformed chunked data');
+        at += 2;
+        this.#state = 'size';
+      } else {
+        const end = data.indexOf('\r\n', at, 'ascii');
+        if (end < 0) {
+          if (data.length - at > 4_096) throw safeError('Amber Door returned malformed chunked data');
+          break;
+        }
+        const line = data.toString('ascii', at, end);
+        at = end + 2;
+        if (this.#state === 'trailer') {
+          if (!line) this.#state = 'done';
+          continue;
+        }
+        const size = line.split(';', 1)[0].trim();
+        if (!/^[0-9a-fA-F]{1,8}$/.test(size)) throw safeError('Amber Door returned malformed chunked data');
+        this.#left = Number.parseInt(size, 16);
+        this.#state = this.#left === 0 ? 'trailer' : 'data';
+      }
+    }
+    this.#pending = at < data.length ? Buffer.from(data.subarray(at)) : Buffer.alloc(0);
+    return out;
+  }
 }
 
 class FrameDecoder {
@@ -1482,19 +1607,34 @@ interface FrameStreamOptions {
   discardStdout?: boolean;
 }
 
+interface FrameStreamResult {
+  end: Record<string, unknown>;
+  stdout: Buffer;
+  stderr: Buffer;
+  /** The stream came in an answer's body that ended whole, so its connection can serve the next request (PLC-22). */
+  reusable: boolean;
+}
+
+/**
+ * Reads a stream's frames from `socket`. With `answer`, they come in the chunked body of a `200` (PLC-22), the input
+ * already went in the request, and the stream ends with its End frame and the answer's last chunk.
+ */
 function runFrameStream(
   socket: tls.TLSSocket,
   earlyBytes: Buffer,
   input: Buffer | undefined,
   timeoutMs: number | null,
   callbacks: FrameStreamOptions = {},
-): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
+  answer?: { keep: boolean },
+): Promise<FrameStreamResult> {
   return new Promise((resolve, reject) => {
     const decoder = new FrameDecoder();
-    decoder.push(earlyBytes);
+    const chunked = answer ? new ChunkedReader() : undefined;
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
+    let ended: Record<string, unknown> | undefined;
+    let endWait: ReturnType<typeof setTimeout> | undefined;
     let onDrain: (() => void) | undefined;
     const timer = timeoutMs === null
       ? undefined
@@ -1511,6 +1651,7 @@ function runFrameStream(
     const cleanup = () => {
       clearTimeout(timer);
       clearTimeout(stallTimer);
+      clearTimeout(endWait);
       socket.removeListener('data', onData);
       socket.removeListener('error', onError);
       socket.removeListener('close', onClose);
@@ -1526,8 +1667,32 @@ function runFrameStream(
       if (settled) return;
       settled = true;
       cleanup();
+      const reusable = answer?.keep === true && chunked!.done && chunked!.extra === 0;
       if (error) reject(error);
-      else resolve({ end: end!, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+      else resolve({ end: end!, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), reusable });
+    };
+    const endWith = (end: Record<string, unknown>) => finish(callbacks.keepEndError ? undefined : endFrameError(end), end);
+    // In an answer's body, the End frame comes before the last chunk: wait a moment for it, to keep the connection.
+    const endStream = (end: Record<string, unknown>) => {
+      if (chunked && !chunked.done) {
+        ended = end;
+        endWait ??= setTimeout(() => endWith(end), ANSWER_END_WAIT_MS);
+        return;
+      }
+      endWith(end);
+    };
+    const take = (bytes: Buffer): boolean => {
+      if (!chunked) {
+        decoder.push(bytes);
+        return true;
+      }
+      try {
+        for (const piece of chunked.push(bytes)) decoder.push(piece);
+      } catch (error) {
+        finish(error as Error);
+        return false;
+      }
+      return true;
     };
     // A caller's output callback that throws ends the stream with its error, never as an uncaught exception.
     const deliver = (callback: ((chunk: Buffer) => void) | undefined, payload: Buffer): boolean => {
@@ -1574,7 +1739,7 @@ function runFrameStream(
             finish(error as Error);
             return;
           }
-          finish(callbacks.keepEndError ? undefined : endFrameError(end), end);
+          endStream(end);
           return;
         } else {
           finish(safeError('Amber frame stream sent an unexpected frame kind'));
@@ -1618,20 +1783,32 @@ function runFrameStream(
       };
       pump();
     };
+    const afterEnd = () => {
+      if (ended && chunked?.done) endWith(ended);
+    };
     const onData = (chunk: Buffer) => {
       heard();
-      decoder.push(chunk);
-      drain();
+      if (!take(chunk)) return;
+      if (!ended) drain();
+      afterEnd();
     };
-    const onError = () => finish(safeError('Amber frame stream connection failed', undefined, 'stream_dropped'));
-    const onClose = () => finish(safeError('Amber frame stream closed before its End frame', undefined, 'stream_dropped'));
+    const lost = (message: string) => {
+      // After the End frame, only the answer's last chunk was missing: the stream is whole, its connection is not.
+      if (ended) endWith(ended);
+      else finish(safeError(message, undefined, 'stream_dropped'));
+    };
+    const onError = () => lost('Amber frame stream connection failed');
+    const onClose = () => lost('Amber frame stream closed before its End frame');
     socket.on('data', onData);
     socket.once('error', onError);
     socket.once('close', onClose);
     heard();
+    if (!take(earlyBytes)) return;
     drain();
+    afterEnd();
     if (settled) return;
     socket.resume();
+    if (answer) return;
     if (input && input.length) writeBatchedInput(input);
     else if (!socket.destroyed) socket.write(INPUT_END);
   });
@@ -1691,6 +1868,10 @@ export class AmberClient {
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, SessionSeed>();
   readonly #boxHomes = new Map<string, string>();
+  /** Doors, by machine, that answered frames in a body by asking for a switch: they are older than PLC-22. */
+  readonly #switchOnlyDoors = new Set<string>();
+  /** Whether each sandbox this client made runs its commands as root. A sandbox not here follows `config.user`. */
+  readonly #boxRoot = new Map<string, boolean>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
   readonly #readySessions = new Map<string, ParkedSession[]>();
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
@@ -1860,6 +2041,16 @@ export class AmberClient {
       this.rememberSession(id, seed);
     }
     return { placement, seed };
+  }
+
+  private rememberBoxRoot(id: string, root: boolean): void {
+    this.#boxRoot.delete(id);
+    this.#boxRoot.set(id, root);
+    while (this.#boxRoot.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#boxRoot.keys().next().value;
+      if (oldest === undefined) break;
+      this.#boxRoot.delete(oldest);
+    }
   }
 
   private rememberBoxHome(id: string, homeDir: string): void {
@@ -2557,27 +2748,43 @@ export class AmberClient {
     body: Record<string, unknown>,
     input?: Buffer,
     options: FrameStreamOptions & { timeoutMs?: number | null } = {},
-  ): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
+  ): Promise<FrameStreamResult> {
+    const start = Buffer.from(JSON.stringify(body));
+    const timeoutMs = options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs;
     return this.withSession(id, async (socket, placement, fromCache) => {
+      // A stream that fits in one request body goes in it, so the connection and its session serve the next request.
+      const framed = this.#switchOnlyDoors.has(placement.mid) ? undefined : framesInBody(start, input);
+      if (framed) {
+        const reply = await rawExchange(socket, buildRawRequest({
+          method: 'POST',
+          target,
+          host: placement.sname,
+          body: framed,
+          contentType: FRAMES_TYPE,
+        }), this.#config.timeoutMs, undefined, true);
+        if (reply.status === 200 && hasFramesType(reply.headers)) {
+          if (!isChunked(reply.headers)) throw safeError('Amber Door answered a stream without chunked encoding');
+          return runFrameStream(socket, reply.earlyBytes, undefined, timeoutMs, options, { keep: keepsConnection(reply) });
+        }
+        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+        if (!asksForSwitch(reply)) throw doorReplyError(reply);
+        // A Door older than PLC-22: this stream and the next ones to it switch to frames.
+        this.#switchOnlyDoors.add(placement.mid);
+        if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+      }
       const reply = await rawExchange(socket, buildRawRequest({
         method: 'POST',
         target,
         host: placement.sname,
-        body: Buffer.from(JSON.stringify(body)),
+        body: start,
         upgrade: true,
       }), this.#config.timeoutMs);
       if (reply.status !== 101) {
         if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
-      return runFrameStream(
-        socket,
-        reply.earlyBytes,
-        input,
-        options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs,
-        options,
-      );
-    });
+      return runFrameStream(socket, reply.earlyBytes, input, timeoutMs, options);
+    }, (result) => result.reusable);
   }
 
   private async reconcileAllocation(label: string): Promise<void> {
@@ -2605,8 +2812,12 @@ export class AmberClient {
     const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const template = options.template === undefined ? undefined : validateAmberTemplate(options.template);
-    const user = normalizeAmberUser(options.user)
-      ?? (options.person === undefined ? this.#config.user : undefined);
+    const requested = normalizeAmberUser(options.user);
+    // Root provisions no user of its own: the box gets its person as it would otherwise, and its commands run as root.
+    const runAsRoot = requested === 'root' || (requested === undefined && this.#config.user === 'root');
+    const user = runAsRoot
+      ? undefined
+      : requested ?? (options.person === undefined ? this.#config.user : undefined);
     const rawPerson = user
       ? { name: user, home: `/home/${user}` }
       : options.person !== undefined ? options.person : this.#config.person;
@@ -2669,11 +2880,13 @@ export class AmberClient {
         ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? person.home)
         : DEFAULT_AGENT_HOME;
       this.rememberBoxHome(id, homeDir);
+      this.rememberBoxRoot(id, runAsRoot);
       if (!sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, homeDir);
     } catch (error) {
       if (id) {
         this.#boxHomes.delete(id);
+        this.#boxRoot.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -2698,6 +2911,11 @@ export class AmberClient {
     if ((options as { template?: unknown }).template !== undefined) {
       throw safeError('Amber forks keep their parent\'s disk image, so fork() does not take a template option');
     }
+    const user = (options as { user?: unknown }).user;
+    if (user !== undefined && user !== 'root') {
+      throw safeError('Amber forks keep their parent\'s user, so fork() takes only user "root", to run commands as root');
+    }
+    const runAsRoot = user === 'root' || (this.#boxRoot.get(parentId) ?? this.#config.user === 'root');
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const siteBody: Record<string, unknown> = {};
@@ -2742,11 +2960,13 @@ export class AmberClient {
       data.expires_at ??= siteBox.expires_at;
       const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.#boxHomes.get(parentId);
       if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
+      this.rememberBoxRoot(id, runAsRoot);
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, inheritedHome ?? null);
     } catch (error) {
       if (id) {
         this.#boxHomes.delete(id);
+        this.#boxRoot.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -2808,6 +3028,7 @@ export class AmberClient {
   async destroy(id: string): Promise<void> {
     boxId(id);
     this.#boxHomes.delete(id);
+    this.#boxRoot.delete(id);
     this.evictSandbox(id);
     let deleted: Record<string, unknown>;
     try {
@@ -2884,6 +3105,14 @@ export class AmberClient {
       : undefined;
     if (commandTimeoutMs !== undefined) body.timeout_ms = commandTimeoutMs;
     if (options.background) body.detach = true;
+    if (this.#boxRoot.get(id) ?? this.#config.user === 'root') {
+      // The host runs only a command that is not detached as root (CRW-54).
+      if (options.background) throw safeError('Amber runs a command as root only when it is not in the background');
+      body.user = 'root';
+      // Root's own home is /root. The copies and relative paths use the box's home, so its commands start there too.
+      const home = this.#boxHomes.get(id);
+      if (options.cwd === undefined && home !== undefined) body.cwd = home;
+    }
     const started = Date.now();
     const outDecoder = options.onStdout ? new StringDecoder('utf8') : undefined;
     const errDecoder = options.onStderr ? new StringDecoder('utf8') : undefined;

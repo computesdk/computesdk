@@ -273,10 +273,13 @@ function createLabels(options?: CreateInstanceOptions): Record<string, string> |
 
 function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions): AmberCreateOptions {
   const user = normalizeAmberUser(options?.user);
+  const configUser = normalizeAmberUser(config.user);
+  // Root provisions no user of its own: the sandbox gets its person as it would otherwise, and runs commands as root.
+  const runAsRoot = user === 'root' || (user === undefined && configUser === 'root');
   if (options?.snapshotId !== undefined && (options.network !== undefined || options.egress !== undefined)) {
     throw new Error('Amber forked sandboxes inherit their parent network mode, so snapshotId cannot be combined with network or egress overrides.');
   }
-  if (options?.snapshotId !== undefined && (user !== undefined || options.person !== undefined)) {
+  if (options?.snapshotId !== undefined && ((user !== undefined && user !== 'root') || options.person !== undefined)) {
     throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with user or person overrides.');
   }
   let template: string | undefined;
@@ -307,8 +310,8 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (typeof rawEgress === 'string' && rawNetwork !== undefined && rawNetwork !== rawEgress) {
     throw new Error(`Amber egress ${JSON.stringify(rawEgress)} conflicts with network ${JSON.stringify(rawNetwork)}.`);
   }
-  const selectedUser = options?.snapshotId === undefined
-    ? user ?? (options?.person === undefined ? normalizeAmberUser(config.user) : undefined)
+  const selectedUser = options?.snapshotId === undefined && !runAsRoot
+    ? user ?? (options?.person === undefined ? configUser : undefined)
     : undefined;
   const rawPerson = options?.snapshotId !== undefined || selectedUser !== undefined
     ? undefined
@@ -338,14 +341,14 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     readyTimeoutMs: options?.readyTimeoutMs,
     ...(template !== undefined ? { template } : {}),
     ...(person !== undefined ? { person } : {}),
-    ...(selectedUser !== undefined ? { user: selectedUser } : {}),
+    ...(runAsRoot ? { user: 'root' } : selectedUser !== undefined ? { user: selectedUser } : {}),
   };
 }
 
 /** A restore keeps the network of the snapshot it forks, so the provider-level network is not sent. */
 function forkOptionsOf(mapped: AmberCreateOptions): AmberForkOptions {
   const { size, name, labels, ttlSeconds, readyTimeoutMs } = mapped;
-  return { size, name, labels, ttlSeconds, readyTimeoutMs };
+  return { size, name, labels, ttlSeconds, readyTimeoutMs, ...(mapped.user === 'root' ? { user: 'root' as const } : {}) };
 }
 
 function abortReason(signal: AbortSignal): unknown {

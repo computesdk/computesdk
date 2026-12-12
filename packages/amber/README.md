@@ -72,6 +72,7 @@ The default Level 0 network is non-public but still permits the Amber model gate
 ## Commands, files, and lifecycle
 
 - `runCommand` supports `cwd`, `env`, millisecond timeouts, output callbacks, and native detached background execution. A timeout is rounded up to a whole millisecond. A timeout of 0 or less means no timeout.
+- `user: 'root'`, in the provider config or in one `instances.create()`, runs the sandbox's commands as root (user 0, with `HOME=/root`). A command starts in the sandbox home directory unless `cwd` names another. The sandbox keeps its person, and file copies still run as that user. A command in the background cannot run as root. If a root command's timeout passes, or its stream breaks, the host deletes the sandbox, because root can start processes that the command's own kill cannot reach. A fork of a root sandbox runs its commands as root too.
 - A command with no timeout runs until it ends. The host sends a keepalive frame every 30 seconds, so the adapter gives up a command or copy stream only when it sends nothing for 90 seconds.
 - Files use Amber's `copy-in` and `copy-out` frame streams. Reads and writes reject mismatched byte counts or SHA-256 digests.
 - A read that breaks or goes silent is tried again, up to 4 streams in all. The next stream resumes where the last one broke when the sandbox can resume, and starts again at byte 0 when it cannot or when the file changed.
@@ -80,7 +81,8 @@ The default Level 0 network is non-public but still permits the Amber model gate
 - Pass `templateId` to `instances.create()` (or `template` in native `AmberCreateOptions`) to boot a sandbox from an Amber template. Template slugs must match `/^[A-Za-z0-9_-]{1,64}$/` (1 to 64 ASCII letters, digits, dashes, and underscores, with no dot).
 - Create defaults to a one-hour lease. `timeout` sets the create lease, and `extendLifetime(ms)` extends it from now.
 - `getById`, `list`, and `destroy` use the account's Amber site routes. `list` leaves out snapshots. Destroying a missing sandbox is a no-op.
-- One client serves all calls of one provider config. The first command after `create` uses the connection that made the sandbox. New connections to one host wait for a slot, 24 at a time, until each is authenticated.
+- One client serves all calls of one provider config. The first command after `create` uses the connection that made the sandbox.
+- A command or copy whose frames fit in 64 KiB goes in the body of one request, and its output comes back in the body of the answer. The connection and its session then serve the next request. A larger copy switches the connection to a frame stream, which uses the connection up. So does every stream to an Amber host from before this change: the adapter learns that from the host's first answer, and switches for that host from then on. New connections to one host wait for a slot, 24 at a time, until each is authenticated.
 - Preview URLs are not exposed by this provider.
 
 ## Snapshots

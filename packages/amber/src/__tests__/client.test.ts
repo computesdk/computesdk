@@ -46,13 +46,21 @@ const placementPublicDer = placementKeyPair.publicKey.export({ format: 'der', ty
 const placementPublicRaw = placementPublicDer.subarray(placementPublicDer.length - 32);
 const placementKid = `pk_${createHash('sha256').update(placementPublicRaw).digest().subarray(0, 8).toString('hex')}`;
 const openServers: tls.Server[] = [];
+/** Sockets the test servers took. A client keeps a socket after a stream in a body, so the end of a test ends them. */
+const openSockets = new Set<tls.TLSSocket>();
 
 afterEach(async () => {
+  for (const socket of openSockets) socket.destroy();
+  openSockets.clear();
   await Promise.all(openServers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
 async function listen(handler?: (socket: tls.TLSSocket) => void): Promise<{ server: tls.Server; port: number }> {
   const server = tls.createServer({ key: KEY, cert: CERT, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' }, handler);
+  server.on('secureConnection', (socket) => {
+    openSockets.add(socket);
+    socket.on('close', () => openSockets.delete(socket));
+  });
   openServers.push(server);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -460,11 +468,21 @@ describe('Amber session refresh', () => {
           if (first === 'POST /v1/sessions HTTP/1.1') {
             socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
           } else if (first === `POST /v1/boxes/${BOX_ID}/exec HTTP/1.1`) {
-            socket.write(Buffer.concat([
-              Buffer.from('HTTP/1.1 101 Switching Protocols\r\nUpgrade: amber-frames\r\nConnection: Upgrade\r\n\r\n'),
+            const frames = Buffer.concat([
               frame(4, output.subarray(0, split)),
               frame(4, output.subarray(split)),
               frame(6, Buffer.from(JSON.stringify({ exit_code: 0, duration_ms: 1 }))),
+            ]);
+            // Frames in the body come back in chunks of 3 bytes, so the chunks cut the frames and the characters too.
+            const chunks: Buffer[] = [];
+            for (let at = 0; at < frames.length; at += 3) {
+              const piece = frames.subarray(at, at + 3);
+              chunks.push(Buffer.from(`${piece.length.toString(16)}\r\n`), piece, Buffer.from('\r\n'));
+            }
+            socket.write(Buffer.concat([
+              Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: application/x-amber-frames\r\nTransfer-Encoding: chunked\r\n\r\n'),
+              ...chunks,
+              Buffer.from('0\r\n\r\n'),
             ]));
           }
         }
@@ -882,6 +900,46 @@ interface FakeDoor {
   boxGetReplyEnding?: 'close' | 'extra-bytes';
   /** When true, echoes requested `body.person` in POST /v1/boxes response `data`. */
   confirmPersonOnCreate?: boolean;
+  /** Takes a stream's frames in its request body (PLC-22). False answers as a Door older than PLC-22. */
+  framesInBody: boolean;
+}
+
+/** Where a stream of the fake Door writes: the socket after a 101, or the chunked body of a 200 (PLC-22). */
+interface StreamOut {
+  write(data: Buffer | string): unknown;
+  end(data?: Buffer): unknown;
+}
+
+/** Writes a stream into the chunked body of a 200, as the Door does for frames in a body. The End frame ends it. */
+function chunkedOut(socket: tls.TLSSocket): StreamOut {
+  const chunk = (data: Buffer) => Buffer.concat([Buffer.from(`${data.length.toString(16)}\r\n`), data, Buffer.from('\r\n')]);
+  return {
+    write: (data) => {
+      if (data === SWITCH) {
+        return socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/x-amber-frames\r\nTransfer-Encoding: chunked\r\n\r\n');
+      }
+      const bytes = Buffer.from(data);
+      socket.write(chunk(bytes));
+      return bytes[0] === 6 ? socket.write('0\r\n\r\n') : true;
+    },
+    // A cut stream: the answer ends with no last chunk.
+    end: (data) => (data ? socket.end(chunk(data)) : socket.end()),
+  };
+}
+
+/** The frames of a request body: the start's JSON and the input. */
+function bodyFrames(raw: Buffer): { start: Record<string, unknown>; input: Buffer } {
+  let start: Record<string, unknown> = {};
+  const input: Buffer[] = [];
+  for (let at = 0; at + 5 <= raw.length;) {
+    const kind = raw[at];
+    const length = raw.readUInt32BE(at + 1);
+    const payload = raw.subarray(at + 5, at + 5 + length);
+    if (kind === 1) start = JSON.parse(payload.toString('utf8')) as Record<string, unknown>;
+    if (kind === 2) input.push(payload);
+    at += 5 + length;
+  }
+  return { start, input: Buffer.concat(input) };
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -912,12 +970,13 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     hangDelete: false,
     createBoxId: BOX_ID,
     boxStates: new Map<string, string>(),
+    framesInBody: true,
     ...setup,
   };
   let unproven = 0;
   let createBoxIndex = 0;
   const spent = new Set<string>();
-  const serveCopyOut = (socket: tls.TLSSocket, body: Record<string, unknown>): boolean => {
+  const serveCopyOut = (socket: tls.TLSSocket, out: StreamOut, body: Record<string, unknown>): boolean => {
     const fault = door.faults.shift() ?? {};
     if ('replaceWith' in fault) door.file = fault.replaceWith ?? null;
     const resumed = 'offset' in body;
@@ -926,11 +985,11 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
       socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
       return false;
     }
-    socket.write(SWITCH);
+    out.write(SWITCH);
     void (async () => {
       const file = door.file;
       if (!file) {
-        socket.write(frame(6, Buffer.from(JSON.stringify({ error: { code: 'copy_failed', message: 'not found' } }))));
+        out.write(frame(6, Buffer.from(JSON.stringify({ error: { code: 'copy_failed', message: 'not found' } }))));
         return;
       }
       let start = 0;
@@ -940,7 +999,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           const error = door.mismatchShape === 'copy_failed'
             ? { code: 'copy_failed', message: '/home/agent/out.bin: prefix_mismatch: the file changed' }
             : { code: 'prefix_mismatch', message: 'the file changed' };
-          socket.write(frame(6, Buffer.from(JSON.stringify({ error }))));
+          out.write(frame(6, Buffer.from(JSON.stringify({ error }))));
           return;
         }
         start = offset;
@@ -950,29 +1009,29 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
       let quieted = false;
       for (let at = 0; at < rest.length; at += 16_384) {
         if (fault.endError !== undefined && sent >= (fault.endErrorAfter ?? 0)) {
-          socket.write(frame(6, Buffer.from(JSON.stringify({ error: { code: fault.endError, message: 'host says no' } }))));
+          out.write(frame(6, Buffer.from(JSON.stringify({ error: { code: fault.endError, message: 'host says no' } }))));
           return;
         }
         if (fault.dropAfter !== undefined && sent >= fault.dropAfter) {
           // Half a frame, then the connection ends. `end` flushes what was written first, as a peer that closed would.
-          socket.end(Buffer.from([4, 0, 0, 64, 0, 1, 2]));
+          out.end(Buffer.from([4, 0, 0, 64, 0, 1, 2]));
           return;
         }
         if (fault.stallAfter !== undefined && sent >= fault.stallAfter) return;
         if (fault.quietAfter !== undefined && sent >= fault.quietAfter && !quieted) {
           quieted = true;
           for (let quiet = 0; quiet < (fault.quietForMs ?? 0); quiet += fault.keepaliveEveryMs ?? 100) {
-            socket.write(frame(4));
+            out.write(frame(4));
             await pause(fault.keepaliveEveryMs ?? 100);
           }
         }
         const piece = rest.subarray(at, at + 16_384);
-        socket.write(frame(4, Buffer.from(piece)));
+        out.write(frame(4, Buffer.from(piece)));
         sent += piece.length;
       }
       const echo = resumed ? (door.mode === 'resume' ? start : undefined) : door.fullEndOffset;
       const end = { size: rest.length, sha256: sha(rest), ...(echo !== undefined ? { offset: echo } : {}) };
-      socket.write(frame(6, Buffer.from(JSON.stringify(end))));
+      out.write(frame(6, Buffer.from(JSON.stringify(end))));
     })();
     return true;
   };
@@ -1005,7 +1064,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
         const head = buffered.subarray(0, headEnd).toString('ascii');
         const length = Number(/\r\nContent-Length: (\d+)/i.exec(`\r\n${head}`)?.[1] ?? 0);
         if (buffered.length < headEnd + 4 + length) return;
-        const raw = buffered.subarray(headEnd + 4, headEnd + 4 + length).toString('utf8');
+        const raw = Buffer.from(buffered.subarray(headEnd + 4, headEnd + 4 + length));
         buffered = buffered.subarray(headEnd + 4 + length);
         const headLines = head.split('\r\n');
         const [method, target] = headLines[0].split(' ');
@@ -1014,9 +1073,27 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           const at = line.indexOf(':');
           if (at > 0) headers[line.slice(0, at).trim().toLowerCase()] = line.slice(at + 1).trim();
         }
-        const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+        const inBody = headers['content-type'] === 'application/x-amber-frames';
+        const framed = inBody ? bodyFrames(raw) : undefined;
+        const body = framed ? framed.start : raw.length ? JSON.parse(raw.toString('utf8')) as Record<string, unknown> : {};
+        const out: StreamOut = inBody
+          ? chunkedOut(socket)
+          : { write: (data) => socket.write(data), end: (data) => (data ? socket.end(data) : socket.end()) };
         onSocket += 1;
         door.requests.push({ method, target, body, headers });
+        const streamOp = /\/(exec|copy-in|copy-out)$/.exec(target)?.[1];
+        if (inBody && streamOp && !door.framesInBody) {
+          // A Door older than PLC-22 passes the request on, and the service asks for a switch to frames.
+          prove();
+          const json = JSON.stringify({
+            error: {
+              code: 'usage',
+              message: `${streamOp} streams frames: send \`Connection: Upgrade\` and \`Upgrade: amber-frames\`, and send no frame before the 101`,
+            },
+          });
+          socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          continue;
+        }
         if (method === 'POST' && target === '/v1/sessions') {
           if (socketSessionBound) {
             prove();
@@ -1111,11 +1188,14 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           const json = JSON.stringify({ data: { id: boxTargetId, state } });
           socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (target === `/v1/boxes/${BOX_ID}/copy-out`) {
-          upgraded = serveCopyOut(socket, body);
+          upgraded = serveCopyOut(socket, out, body) && !inBody;
         } else if (/^\/v1\/boxes\/box_[a-z2-7]{16}\/copy-in$/.test(target)) {
-          upgraded = true;
-          socket.write(SWITCH);
-          if (door.copyInMode === 'verify') {
+          upgraded = !inBody;
+          out.write(SWITCH);
+          if (door.copyInMode === 'verify' && framed) {
+            door.copyInChunks += 1;
+            out.write(frame(6, Buffer.from(JSON.stringify({ size: framed.input.length, sha256: sha(framed.input) }))));
+          } else if (door.copyInMode === 'verify') {
             let rx = Buffer.alloc(0);
             const received: Buffer[] = [];
             socket.on('data', (frameChunk: Buffer) => {
@@ -1138,10 +1218,10 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             });
           }
         } else if (/^\/v1\/boxes\/box_[a-z2-7]{16}\/exec$/.test(target)) {
-          upgraded = true;
-          socket.write(SWITCH);
-          for (const text of door.execStdout) socket.write(frame(4, Buffer.from(text)));
-          const end = () => socket.write(frame(6, Buffer.from(JSON.stringify(door.execEnd))));
+          upgraded = !inBody;
+          out.write(SWITCH);
+          for (const text of door.execStdout) out.write(frame(4, Buffer.from(text)));
+          const end = () => out.write(frame(6, Buffer.from(JSON.stringify(door.execEnd))));
           if (door.execDelayMs) setTimeout(end, door.execDelayMs);
           else end();
         }
@@ -1346,15 +1426,75 @@ describe('Amber downloads that survive a broken stream', () => {
 });
 
 describe('Amber Door connections', () => {
-  it('runs the first command on the socket that made the sandbox', async () => {
-    const door = await fakeDoor();
+  it('runs the first command on the socket that made the sandbox, and the next one too after a stream in a body', async () => {
+    for (const framesInBody of [true, false]) {
+      const door = await fakeDoor({ framesInBody });
+      const client = doorClient(door);
+      const sandbox = await client.create({ network: 'none' });
+      expect(door.requests.find((request) => request.target === '/v1/boxes')?.body.network).toBe('none');
+      await sandbox.exec('true');
+      expect(door.connections).toBe(1);
+      await sandbox.exec('true');
+      // A switch to frames uses up its socket. A stream in a body leaves it for the next request (PLC-22).
+      expect(door.connections).toBe(framesInBody ? 1 : 2);
+      client.close();
+    }
+  });
+
+  it('sends a small stream with its frames in the body, and keeps its socket and session for the next request', async () => {
+    const door = await fakeDoor({ execStdout: ['one ', 'two'], copyInMode: 'verify' });
     const client = doorClient(door);
-    const sandbox = await client.create({ network: 'none' });
-    expect(door.requests.find((request) => request.target === '/v1/boxes')?.body.network).toBe('none');
-    await sandbox.exec('true');
-    expect(door.connections).toBe(1);
-    await sandbox.exec('true');
-    expect(door.connections).toBe(2);
+    try {
+      const sandbox = await client.create();
+      const first = await sandbox.exec('echo one two', { env: { A: '1' } });
+      expect(first).toMatchObject({ stdout: 'one two', exitCode: 0 });
+      await sandbox.copyIn('/home/agent/small.txt', Buffer.from('small'));
+      expect((await sandbox.copyOut('/home/agent/out.bin')).equals(DATA)).toBe(true);
+      await sandbox.pause();
+      await sandbox.exec('true');
+      expect(door.connections).toBe(1);
+      expect(door.requests.filter(({ target }) => target === '/v1/sessions')).toHaveLength(1);
+      const streams = door.requests.filter(({ target }) => /\/(exec|copy-in|copy-out)$/.test(target));
+      expect(streams).toHaveLength(4);
+      for (const { headers } of streams) {
+        expect(headers['content-type']).toBe('application/x-amber-frames');
+        expect(headers).not.toHaveProperty('upgrade');
+      }
+      expect(streams[0].body).toEqual({ argv: ['sh', '-c', 'echo one two'], env: { A: '1' } });
+    } finally {
+      client.close();
+    }
+  });
+
+  it('switches to frames for a stream over the Door\'s body limit, and on a Door older than PLC-22 from then on', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      await sandbox.copyIn('/home/agent/big.bin', Buffer.alloc(64 * 1024, 7));
+      const big = door.requests.find(({ target }) => target.endsWith('/copy-in'));
+      expect(big?.headers.upgrade).toBe('amber-frames');
+    } finally {
+      client.close();
+    }
+
+    const older = await fakeDoor({ framesInBody: false, execStdout: ['old'] });
+    const olderClient = doorClient(older);
+    try {
+      const sandbox = await olderClient.create();
+      expect((await sandbox.exec('echo old')).stdout).toBe('old');
+      expect((await sandbox.exec('echo old')).stdout).toBe('old');
+      const execs = older.requests.filter(({ target }) => target.endsWith('/exec'));
+      // The first stream asks once with frames in the body, is told to switch, and switches on the same socket.
+      expect(execs.map(({ headers }) => headers.upgrade ?? headers['content-type'])).toEqual([
+        'application/x-amber-frames',
+        'amber-frames',
+        'amber-frames',
+      ]);
+      expect(older.connections).toBe(2);
+    } finally {
+      olderClient.close();
+    }
   });
 
   it('leaves no Door socket open after destroy', async () => {
@@ -1603,7 +1743,8 @@ describe('Amber session prewarming', () => {
 
   it.each([undefined, 1])('adapts prewarm for 33 tracked boxes with prewarmSessions=%s', async (prewarmSessions) => {
     const ids = Array.from({ length: 33 }, (_, index) => trackedBoxId(index + 1));
-    const door = await fakeDoor({ createBoxIds: ids, bindSessionOnCreate: true });
+    // A switch to frames uses up its socket, which is what this test is about: so the Door is one from before PLC-22.
+    const door = await fakeDoor({ createBoxIds: ids, bindSessionOnCreate: true, framesInBody: false });
     const keys = signedPlacement(door.port).keys;
     const get = vi.fn();
     let index = 0;
@@ -1622,7 +1763,7 @@ describe('Amber session prewarming', () => {
     });
     try {
       const sandboxes = [];
-      for (const _id of ids) sandboxes.push(await client.create());
+      for (let index = 0; index < ids.length; index += 1) sandboxes.push(await client.create());
       await sandboxes.at(-1)!.exec('true');
       if (prewarmSessions === undefined) {
         expect(get).not.toHaveBeenCalled();
@@ -1726,7 +1867,8 @@ describe('Amber session prewarming', () => {
   });
 
   it('keeps first-exec TTI free of site GETs, then replenishes one session after the stream finishes', async () => {
-    const door = await fakeDoor({ singleUsePasses: true, execDelayMs: 80 });
+    // A switch to frames uses up its socket, which is what this test is about: so the Door is one from before PLC-22.
+    const door = await fakeDoor({ singleUsePasses: true, execDelayMs: 80, framesInBody: false });
     const signed = signedPlacement(door.port);
     let seq = 0;
     let siteGets = 0;
@@ -1810,7 +1952,8 @@ describe('Amber session prewarming', () => {
   });
 
   it('shares the 128-socket per-Door-host idle budget with prewarmed sessions', async () => {
-    const door = await fakeDoor();
+    // A switch to frames uses up its socket, which is what this test is about: so the Door is one from before PLC-22.
+    const door = await fakeDoor({ framesInBody: false });
     const signed = signedPlacement(door.port);
     let seq = 0;
     const clients: AmberClient[] = [];
@@ -2358,7 +2501,6 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(sandbox.homeDir).toBe('/home/build_user');
       await client.create({ ttlSeconds: null });
       await expect(client.create({ ttlSeconds: Infinity })).rejects.toThrow(/ttlSeconds/);
-      await expect(client.create({ user: 'root' })).rejects.toThrow(/does not support native root/);
       await expect(client.create({ user: 'broken name' })).rejects.toThrow(/Amber user must match/);
       const creates = door.requests.filter(({ target }) => target === '/v1/boxes');
       expect(creates).toHaveLength(2);
@@ -2370,6 +2512,66 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       expect(creates[1].body).not.toHaveProperty('person');
     } finally {
       client.close();
+    }
+  });
+
+  it('runs the commands of a sandbox made with user root as root, in the home of its person', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create({ user: 'root', person: { name: 'amber', home: '/home/amber' } });
+      expect(sandbox.homeDir).toBe('/home/amber');
+      await sandbox.exec('id -u');
+      await sandbox.exec('pwd', { cwd: '/tmp' });
+      await expect(sandbox.exec('sleep 9', { background: true })).rejects.toThrow(/root only when it is not in the background/);
+      await sandbox.copyIn('/home/amber/a.txt', Buffer.from('a'));
+      const created = door.requests.find(({ target }) => target === '/v1/boxes');
+      expect(created?.body.person).toEqual({ name: 'amber', home: '/home/amber' });
+      expect(created?.body).not.toHaveProperty('user');
+      expect(door.requests.filter(({ target }) => target.endsWith('/exec')).map(({ body }) => body)).toEqual([
+        { argv: ['sh', '-c', 'id -u'], user: 'root', cwd: '/home/amber' },
+        { argv: ['sh', '-c', 'pwd'], cwd: '/tmp', user: 'root' },
+      ]);
+      // The copies take no root: they run as the box's own user.
+      expect(door.requests.find(({ target }) => target.endsWith('/copy-in'))?.body).not.toHaveProperty('user');
+    } finally {
+      client.close();
+    }
+  });
+
+  it('runs the commands of a fork of a root sandbox, and of a client set to root, as root', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    const child = signedPlacement(door.port, CHILD_ID);
+    const client = doorClient(door, {
+      siteRequest: async (method: string, target: string) => {
+        if (method === 'POST' && target === `/api/v1/sandboxes/${BOX_ID}/fork`) {
+          return { placement_token: child.token, fork_pass: 'fork', session_pass: 'session', sandbox: { id: CHILD_ID } };
+        }
+        if (method === 'POST') {
+          return { placement_token: signed.token, create_pass: 'create', session_pass: 'session', sandbox: { id: BOX_ID } };
+        }
+        const id = target.includes(CHILD_ID) ? CHILD_ID : BOX_ID;
+        return { placement_token: id === CHILD_ID ? child.token : signed.token, session_pass: 'session', sandbox: { id } };
+      },
+    });
+    const rooted = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0, user: 'root' }, {
+      siteRequest: async () => ({ placement_token: signed.token, session_pass: 'session', sandbox: { id: BOX_ID } }),
+    });
+    try {
+      const parent = await client.create({ user: 'root' });
+      await (await client.fork(parent.id)).exec('id -u');
+      await rooted.exec(BOX_ID, 'id -u');
+      await expect(client.fork(BOX_ID, { user: 'agent' } as never)).rejects.toThrow(/takes only user "root"/);
+      const execs = door.requests.filter(({ target }) => target.endsWith('/exec'));
+      expect(execs.map(({ target, body }) => [target, body.user, body.cwd])).toEqual([
+        [`/v1/boxes/${CHILD_ID}/exec`, 'root', '/home/agent'],
+        // A client set to root that did not make the sandbox does not know its home, so root starts in its own.
+        [`/v1/boxes/${BOX_ID}/exec`, 'root', undefined],
+      ]);
+    } finally {
+      client.close();
+      rooted.close();
     }
   });
 
@@ -2540,10 +2742,12 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
   });
 
   it('binds X-Amber-Session-Pass in 1 RTT on sequence-91 create & fork and skips extra /v1/sessions', async () => {
+    // A switch to frames uses up its socket, which is what this test is about: so the Door is one from before PLC-22.
     const door = await fakeDoor({
       bindSessionOnCreate: true,
       requireBoundSession: true,
       singleUsePasses: true,
+      framesInBody: false,
     });
     const parentSigned = signedPlacement(door.port, BOX_ID);
     const childSigned = signedPlacement(door.port, CHILD_ID);
