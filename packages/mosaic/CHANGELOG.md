@@ -1,5 +1,12 @@
 # @computesdk/mosaic
 
+## 0.1.42
+
+### Patch Changes
+
+- e3e15cd: Forward `CreateInstanceOptions.timeout` as `max_lifetime_seconds` on `POST /v1/sandboxes` so Mosaic enforces caller-specified sandbox deadlines even while commands remain active, without shortening the create HTTP wait below the caller's timeout or `requestTimeoutMs`.
+- e3e15cd: Implement persistent volume CRUD (`volume.create`, `volume.get`, `volume.list`, `volume.delete`) and unified `CreateInstanceOptions.volumes` mount forwarding in `@computesdk/mosaic`.
+
 ## 0.1.41
 
 ### Patch Changes
