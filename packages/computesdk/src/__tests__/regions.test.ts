@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compute, type DirectProvider } from '../compute';
 import { defineProvider } from '../provider/factory';
 import { createRegionManager, type RegionResolver } from '../provider/regions';
-import { REGION_CLASSES, RegionError, type RegionClass } from '../regions';
+import { REGION_CLASSES, REGION_UMBRELLAS, US_REGION_CLASSES, RegionError, isRegionManager, regionIdsFor, type RegionClass, type RegionManager } from '../regions';
 import { platform } from '../router/provider';
 
 const selectable: RegionResolver<unknown> = {
@@ -31,9 +31,63 @@ function adapter(regions?: RegionResolver<Record<string, unknown>>) {
 }
 
 describe('standard regions', () => {
-  it('defines the four US areas plus broad us', () => {
-    expect(REGION_CLASSES).toEqual(['us', 'us-east', 'us-central', 'us-south', 'us-west']);
+  it('defines global standard areas with US areas first and continent umbrellas', () => {
+    expect(US_REGION_CLASSES).toEqual(['us', 'us-east', 'us-central', 'us-south', 'us-west']);
+    expect(REGION_CLASSES.slice(0, 5)).toEqual(US_REGION_CLASSES);
+    expect(REGION_CLASSES).toEqual(expect.arrayContaining(['ca', 'ca-central', 'eu', 'eu-west', 'eu-central', 'eu-north', 'ap', 'ap-southeast', 'ap-northeast', 'sa', 'me', 'af']));
     expect(Object.isFrozen(REGION_CLASSES)).toBe(true);
+    expect(Object.isFrozen(US_REGION_CLASSES)).toBe(true);
+    expect(Object.isFrozen(REGION_UMBRELLAS)).toBe(true);
+  });
+
+  it('restricts broad umbrellas strictly to their own sub-areas', () => {
+    const multiRegion = {
+      placement: 'selectable' as const,
+      regions: { 'us-west': ['sfo1'], 'us-east': ['iad1'], 'ca-central': ['yul1'], 'eu-west': ['lhr1'], 'eu-central': ['fra1'], 'ap-southeast': ['sin1'] },
+    };
+    expect(regionIdsFor(multiRegion, 'us')).toEqual(['sfo1', 'iad1']);
+    expect(regionIdsFor(multiRegion, 'ca')).toEqual(['yul1']);
+    expect(regionIdsFor(multiRegion, 'eu')).toEqual(['lhr1', 'fra1']);
+    expect(regionIdsFor(multiRegion, 'ap')).toEqual(['sin1']);
+    expect(regionIdsFor(multiRegion, 'sa')).toEqual([]);
+    expect(regionIdsFor(multiRegion, 'us-east')).toEqual(['iad1']);
+    expect(regionIdsFor(multiRegion, 'us-central')).toEqual([]);
+
+    const euOnly = createRegionManager({}, { support: () => ({ placement: 'fixed', regions: { 'eu-west': ['fr'] } }) });
+    expect(euOnly.resolve('eu')).toMatchObject({ status: 'supported', region: 'fr' });
+    expect(euOnly.resolve('eu-west')).toMatchObject({ status: 'supported', region: 'fr' });
+    expect(euOnly.resolve('eu-central')).toMatchObject({ status: 'unsupported' });
+    expect(euOnly.resolve('us')).toMatchObject({ status: 'unsupported' });
+  });
+
+  it('exposes catalog() defaulting to support() and allowing per-account providers to list all offered regions', () => {
+    const selectableMgr = createRegionManager({}, selectable);
+    expect(selectableMgr.catalog?.()).toEqual(selectableMgr.support());
+
+    const perAccountMgr = createRegionManager({ region: 'aws-us-east-1' }, {
+      support: (cfg: { region?: string }) => cfg.region === 'aws-us-east-1'
+        ? { placement: 'per-account', regions: { 'us-east': ['aws-us-east-1'] } }
+        : { placement: 'per-account', regions: {} },
+      catalog: () => ({
+        placement: 'per-account',
+        regions: { 'us-east': ['aws-us-east-1'], 'us-west': ['aws-us-west-2'], 'us-central': ['gcp-us-central1'] },
+      }),
+    });
+    expect(perAccountMgr.support().regions).toEqual({ 'us-east': ['aws-us-east-1'] });
+    expect(perAccountMgr.catalog?.().regions).toEqual({
+      'us-east': ['aws-us-east-1'],
+      'us-west': ['aws-us-west-2'],
+      'us-central': ['gcp-us-central1'],
+    });
+    expect(perAccountMgr.resolve('us-west')).toMatchObject({ status: 'unsupported' });
+
+    const legacyMgr: RegionManager = {
+      contract: 'computesdk.regions.v1',
+      support: () => ({ placement: 'fixed', regions: { 'us-east': ['iad1'] } }),
+      resolve: () => ({ status: 'unsupported', requested: 'us-west', placement: 'fixed', reason: 'fixed', provenance: 'adapter-declared' }),
+    };
+    expect(isRegionManager(legacyMgr)).toBe(true);
+    expect((legacyMgr.catalog?.() ?? legacyMgr.support()).regions).toEqual({ 'us-east': ['iad1'] });
   });
 
   it('maps an area to the first declared id, and us to any declared id', () => {

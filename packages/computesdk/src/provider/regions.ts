@@ -10,6 +10,11 @@ export interface RegionResolver<TConfig> {
   routed?: boolean;
   /** Where this config (and, at create, these options) can place instances. Options that bypass region selection should report `unknown`. */
   support(config: TConfig, options?: CreateInstanceOptions): RegionSupport;
+  /**
+   * All regions this provider offers across any valid config/credential (independent of `config`).
+   * Omit when `support()` already represents the full provider catalog.
+   */
+  catalog?(): RegionSupport;
   /** Native create options that place on `region`, one of the ids from `support`. Required for `selectable`. */
   nativeOptions?(region: string, config: TConfig): Readonly<Record<string, unknown>>;
 }
@@ -20,6 +25,7 @@ const UNKNOWN: RegionSupport = Object.freeze({
 
 export function createRegionManager<TConfig>(config: TConfig, resolver?: RegionResolver<TConfig>): RegionManager {
   const support = (options?: CreateInstanceOptions): RegionSupport => resolver?.support(config, options) ?? UNKNOWN;
+  const catalog = (): RegionSupport => resolver?.catalog ? resolver.catalog() : support();
   const resolve = (regionClass: RegionClass, options?: CreateInstanceOptions): RegionResolution => {
     const requested = getRegionClass(regionClass);
     const declared = support(options);
@@ -50,7 +56,7 @@ export function createRegionManager<TConfig>(config: TConfig, resolver?: RegionR
     }
     return Object.freeze({ ...base, status: 'supported', placement: declared.placement, region, nativeOptions });
   };
-  return Object.freeze({ contract: 'computesdk.regions.v1' as const, ...(resolver?.routed ? { routed: true } : {}), support, resolve });
+  return Object.freeze({ contract: 'computesdk.regions.v1' as const, ...(resolver?.routed ? { routed: true } : {}), support, catalog, resolve });
 }
 
 /** Merge a region patch, refusing a caller's native selector that names a different place. */

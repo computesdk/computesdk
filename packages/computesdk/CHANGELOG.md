@@ -1,5 +1,12 @@
 # computesdk
 
+## 4.1.33
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+  - daemond@0.1.12
+
 ## 4.1.32
 
 ### Patch Changes

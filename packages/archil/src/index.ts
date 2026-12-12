@@ -655,6 +655,13 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
         ? { placement: 'per-account', regions: { [area]: [region!] } }
         : { placement: 'per-account', regions: {}, ...(region ? {} : { reason: 'No Archil region is configured.' }) };
     },
+    catalog: () => {
+      const regions: Partial<Record<RegionClass, string[]>> = {};
+      for (const [id, area] of Object.entries(ARCHIL_US_REGIONS)) {
+        regions[area] = [...(regions[area] ?? []), id];
+      }
+      return { placement: 'per-account', regions };
+    },
   },
   sizes: (config, profile, options) => {
     if (options?.sandbox !== undefined && (options.sandbox === null || typeof options.sandbox !== 'object' || Array.isArray(options.sandbox))) {

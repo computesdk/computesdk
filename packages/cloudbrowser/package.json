@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/cloudbrowser",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Cloudbrowser adapter for ComputeSDK. Create managed Chrome sessions and connect over CDP.",
   "author": "Cloudbrowser",
   "license": "MIT",

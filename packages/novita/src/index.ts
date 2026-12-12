@@ -163,6 +163,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
       }
       return { placement: 'per-account', regions: {} };
     },
+    catalog: () => ({ placement: 'per-account', regions: { 'us-west': ['us-phx-1'], 'us-east': ['us-va-1'] } }),
   },
   sizes: (config, profile, options) => {
     const conflict = (['cpuCount', 'memoryMB', 'build'] as const).find(key => (options as Record<string, unknown> | undefined)?.[key] !== undefined);

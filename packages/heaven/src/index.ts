@@ -152,10 +152,9 @@ export interface HeavenProvider extends Provider<HeavenComputer, HeavenTemplate,
 
 const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplate, HeavenSnapshot>({
   name: 'heaven',
-  // https://heaven.dev/docs/performance#latency: one region, Montreal.
+  // https://heaven.dev/docs/performance#latency: one region, Montreal, Canada.
   regions: {
-    support: () => ({ placement: 'fixed', regions: {}, reason: 'Heaven Computers run in one region, Montreal, Canada; none runs in the US.' }),
-    nativeOptions: () => ({}),
+    support: () => ({ placement: 'fixed', regions: { 'ca-central': ['montreal'] } }),
   },
   // A Computer takes any whole vCPUs and memory up to its pool's, so every standard size is exact.
   sizes: (_config, profile, options) => {

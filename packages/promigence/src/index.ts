@@ -451,6 +451,9 @@ const BASE_TIER: Tier = 'small';
 /** The ComputeSDK provider: `promigence({ apiKey })`, or `promigence({})` to read the environment. */
 export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
   name: PROVIDER,
+  regions: {
+    support: () => ({ placement: 'provider-placed', regions: {} }),
+  },
   // A tier is chosen only when a sandbox is created from an image; a snapshot keeps the tier it
   // was built at, and the built-in base is small.
   sizes: (config, profile, options) => {

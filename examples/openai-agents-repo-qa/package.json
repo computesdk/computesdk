@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/example-openai-agents-repo-qa",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "private": true,
   "type": "module",
   "description": "An OpenAI Agents SDK agent that clones a GitHub repo into a ComputeSDK sandbox and answers questions about it",
