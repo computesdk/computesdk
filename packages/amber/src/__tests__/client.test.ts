@@ -933,8 +933,10 @@ interface FakeDoor {
   deleteDelayMs: number;
   /** DELETE /v1/boxes/{id} requests answered so far. */
   deletesAnswered: number;
-  /** Refuses this many POST /v1/boxes with 409 volume_in_use, as a host that still holds the volume. */
+  /** Refuses this many POST /v1/boxes with a 409, as a host that still holds the volume, or cannot take it yet. */
   refuseCreates: number;
+  /** The code of those refusals. */
+  refuseCode: 'volume_in_use' | 'moved';
   /** Sandbox ID returned by POST /v1/boxes (defaults to BOX_ID). */
   createBoxId: string;
   /** Sandbox IDs returned by consecutive POST /v1/boxes requests. */
@@ -1017,6 +1019,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     deleteDelayMs: 0,
     deletesAnswered: 0,
     refuseCreates: 0,
+    refuseCode: 'volume_in_use',
     createBoxId: BOX_ID,
     boxStates: new Map<string, string>(),
     framesInBody: true,
@@ -1175,7 +1178,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
         } else if (method === 'POST' && target === '/v1/boxes' && door.refuseCreates > 0) {
           door.refuseCreates -= 1;
           prove();
-          const json = JSON.stringify({ error: { code: 'volume_in_use', message: 'The volume is held.' } });
+          const json = JSON.stringify({ error: { code: door.refuseCode, message: 'The volume cannot be attached here now.' } });
           socket.write(`HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'POST' && target === '/v1/boxes') {
           const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
@@ -3541,6 +3544,42 @@ describe('Amber volumes', () => {
       expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(6);
       await expect(client.create()).rejects.toMatchObject({ code: 'volume_in_use' });
       expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(7);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks the site again after a host that cannot take the volume yet answers moved', async () => {
+    const door = await fakeDoor({ refuseCreates: 1, refuseCode: 'moved' });
+    const { client, site } = volumeClient(door);
+    try {
+      const started = Date.now();
+      await client.create({ volumes: [{ id: VOLUME_ID, mountPath: '/data' }] });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+      const creates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
+      expect(creates.map((r) => r.headers.authorization)).toEqual(['AmberPass create-1', 'AmberPass create-2']);
+      expect(site.map((call) => `${call.method} ${call.target}`)).toEqual([
+        'POST /api/v1/sandboxes',
+        `DELETE /api/v1/sandboxes/${BOX_ID}`,
+        'POST /api/v1/sandboxes',
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('stops asking again for a moved volume when the next wait would pass the create\'s timeout', async () => {
+    const door = await fakeDoor({ refuseCreates: 10, refuseCode: 'moved' });
+    const { client } = volumeClient(door);
+    try {
+      // Tries at 0 s and 1 s. The next wait, 2 s, would end past 1.5 s.
+      await expect(client.create({ volumes: [{ id: VOLUME_ID, mountPath: '/data' }], readyTimeoutMs: 1_500 }))
+        .rejects.toMatchObject({ code: 'moved' });
+      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(2);
+      // A create with no volume is never asked again.
+      door.refuseCreates = 1;
+      await expect(client.create()).rejects.toMatchObject({ code: 'moved' });
+      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(3);
     } finally {
       client.close();
     }

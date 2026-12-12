@@ -1857,8 +1857,13 @@ class RefreshSessionError extends Error {}
 const VOLUME_ID = /^vol_[a-z2-7]{16}$/;
 /** Waits between creates that a host refused because it still held the volume: about 2.3 s over 6 tries. */
 const VOLUME_IN_USE_RETRY_MS = [75, 150, 300, 600, 1_200];
+/**
+ * Waits between creates whose volume the site placed on a host that cannot take it yet (`moved`, VOL-39). This happens
+ * after a first attach that failed, until the volume's home host reports it, within 60 s. The last wait repeats.
+ */
+const VOLUME_MOVED_RETRY_MS = [1_000, 2_000, 5_000];
 /** Door refusals of a create with a volume, after the site placed it: only these are tried again. */
-const HOST_VOLUME_REFUSALS = new WeakSet<object>();
+const HOST_VOLUME_REFUSALS = new WeakMap<object, 'volume_in_use' | 'moved'>();
 
 function volumeId(value: unknown): string {
   if (typeof value !== 'string' || !VOLUME_ID.test(value)) throw safeError('Amber volume ID must match /^vol_[a-z2-7]{16}$/');
@@ -2926,14 +2931,23 @@ export class AmberClient {
     options: AmberCreateOptions = {},
     defaultEnvs?: Record<string, string>,
   ): Promise<AmberSandbox> {
-    // A host can hold a volume for a moment after its last box was deleted on the site by another caller. The Door
-    // then refuses the create with `volume_in_use`, and the create pass is spent: so each try asks the site again.
-    for (let attempt = 0; ; attempt += 1) {
+    // A host can hold a volume for a moment after its last box was deleted on the site by another caller, and the
+    // site can place a volume on a host that cannot take it yet. The Door then refuses the create with
+    // `volume_in_use` or `moved`, and the create pass is spent: so each try asks the site again, within the timeout.
+    const deadline = Date.now() + (options.readyTimeoutMs ?? this.#config.timeoutMs);
+    let inUse = 0;
+    let moved = 0;
+    for (;;) {
       try {
         return await this.createOnce(options, defaultEnvs);
       } catch (error) {
-        const delayMs = VOLUME_IN_USE_RETRY_MS[attempt];
-        if (delayMs === undefined || !HOST_VOLUME_REFUSALS.has(error as object)) throw error;
+        const refusal = error && typeof error === 'object' ? HOST_VOLUME_REFUSALS.get(error) : undefined;
+        const delayMs = refusal === 'volume_in_use'
+          ? VOLUME_IN_USE_RETRY_MS[inUse++]
+          : refusal === 'moved'
+            ? VOLUME_MOVED_RETRY_MS[Math.min(moved++, VOLUME_MOVED_RETRY_MS.length - 1)]
+            : undefined;
+        if (delayMs === undefined || Date.now() + delayMs >= deadline) throw error;
         await sleep(delayMs);
       }
     }
@@ -3028,7 +3042,8 @@ export class AmberClient {
       return new AmberSandbox(this, data, defaultEnvs, homeDir);
     } catch (error) {
       if (id) {
-        if (volumes && (error as { code?: string }).code === 'volume_in_use') HOST_VOLUME_REFUSALS.add(error as object);
+        const code = error && typeof error === 'object' ? (error as { code?: string }).code : undefined;
+        if (volumes && (code === 'volume_in_use' || code === 'moved')) HOST_VOLUME_REFUSALS.set(error as object, code);
         this.#boxHomes.delete(id);
         this.#boxRoot.delete(id);
         this.#boxVolumes.delete(id);
