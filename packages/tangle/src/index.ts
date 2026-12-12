@@ -7,7 +7,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus } from '@tangle-network/sandbox';
+import { setTimeout as delay } from 'node:timers/promises';
+import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
@@ -51,6 +52,7 @@ async function readText(sandbox: SandboxInstance, path: string): Promise<string>
 }
 
 const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
+const SNAPSHOT_NAME_TAG = 'computesdk-name.';
 /** The most the runtime allows per command; the SDK accepts whole ms from 100 to 600000 and defaults to 30 s. */
 const EXEC_TIMEOUT_MS = 600_000;
 /** Every status `getById` returns; `deleted` records are history. */
@@ -91,9 +93,65 @@ function client(config: TangleConfig): Sandbox {
   return new Sandbox({ apiKey, baseUrl: config.baseUrl || env('TANGLE_SANDBOX_BASE_URL') || DEFAULT_BASE_URL });
 }
 
+// Native snapshots are scoped to a source sandbox. Keep both IDs in the public handle so
+// a second process can restore or delete it after the source instance has been retired.
+function snapshotSource(id: string): { fromSandboxId: string; fromSnapshot: string } {
+  const match = /^([A-Za-z0-9_-][A-Za-z0-9._-]*):([A-Za-z0-9_-][A-Za-z0-9._-]*)$/.exec(id);
+  if (!match) throw new TypeError('Expected a snapshot ID returned by the Tangle provider.');
+  return { fromSandboxId: match[1], fromSnapshot: match[2] };
+}
+
+type WorkspaceCapture = Pick<SnapshotResult, 'snapshotId' | 'sizeBytes' | 'remoteSync'> & { createdAt: Date | string; tags?: string[] };
+
+function workspaceSnapshot(sandboxId: string, snapshot: WorkspaceCapture) {
+  const tags = snapshot.tags ?? [];
+  const nameTag = tags.find(tag => tag.startsWith(SNAPSHOT_NAME_TAG));
+  return {
+    id: `${sandboxId}:${snapshot.snapshotId}`, provider: 'tangle', createdAt: new Date(snapshot.createdAt),
+    metadata: {
+      sandboxId, snapshotId: snapshot.snapshotId, tags, sizeBytes: snapshot.sizeBytes,
+      ...(snapshot.remoteSync && { remoteSync: snapshot.remoteSync }),
+      ...(nameTag ? { name: Buffer.from(nameTag.slice(SNAPSHOT_NAME_TAG.length), 'base64url').toString('utf8') } : {}),
+    },
+  };
+}
+
+async function waitForSnapshot(config: TangleConfig, id: string, options?: { timeoutMs?: number }): Promise<void> {
+  const { fromSandboxId, fromSnapshot } = snapshotSource(id);
+  const timeoutMs = options?.timeoutMs ?? 300_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new RangeError('timeoutMs must be a positive, 32-bit integer.');
+  }
+  const sdk = client(config);
+  const signal = AbortSignal.timeout(timeoutMs);
+  let pollMs = 200;
+  try {
+    for (;;) {
+      const result = await sdk.listSnapshots({ sandboxId: fromSandboxId, signal }).catch((error: unknown) => {
+        if (error instanceof NetworkError) return undefined;
+        if (error instanceof SandboxError) {
+          if ([408, 429, 500, 502, 503, 504].includes(error.status)) return undefined;
+          throw Object.assign(new Error(`Tangle could not list snapshots (HTTP ${error.status}).`), { cause: error });
+        }
+        throw error;
+      });
+      const row = result?.snapshots.find(row => row.sandboxId === fromSandboxId && row.snapshotId === fromSnapshot);
+      if (row?.remoteSync === 'failed') throw new Error(`Tangle remote sync failed for snapshot ${id}.`);
+      // A deleted source is listed from its remote repository. Live captures need an explicit sync acknowledgement.
+      if (row?.remoteSync === 'synced' || (row?.sandboxExists === false && row.remoteSync === undefined)) return;
+      await delay(pollMs, undefined, { signal });
+      pollMs = Math.min(2 * pollMs, 2_000);
+    }
+  } catch (error) {
+    if (signal.aborted) throw new Error(`Timed out after ${timeoutMs} ms waiting for Tangle snapshot ${id} to reach remote storage.`);
+    throw error;
+  }
+}
+
 function createOptions(config: TangleConfig, options: CreateInstanceOptions): CreateSandboxOptions {
-  if (options.snapshotId !== undefined) {
-    throw new Error('The Tangle provider does not restore snapshots; use getInstance() for native snapshot APIs.');
+  const source = options.snapshotId === undefined ? undefined : snapshotSource(options.snapshotId);
+  if (source && options.templateId !== undefined) {
+    throw new TypeError('Choose one Tangle create source: snapshotId or templateId.');
   }
   if (options.runtime !== undefined) {
     throw new Error('Tangle does not map runtime names; select an image such as "node:22" or "python:3.12-slim".');
@@ -113,6 +171,7 @@ function createOptions(config: TangleConfig, options: CreateInstanceOptions): Cr
   const idempotencyKey = typeof options.idempotencyKey === 'string' ? options.idempotencyKey : randomUUID();
   return {
     name: options.name ?? `computesdk-${createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 8)}`,
+    ...source,
     ...(agent !== undefined ? { agent } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
@@ -272,6 +331,43 @@ export const tangle = defineProvider<SandboxInstance, TangleConfig>({
         })),
         exists: (sandbox, path) => sandbox.fs.exists(path),
         remove: (sandbox, path) => sandbox.fs.delete(path, { recursive: true }),
+      },
+    },
+    snapshot: {
+      capabilities: { scope: 'volume', path: '/home/agent', memory: false, destroysSource: false, fork: true, readiness: 'eventual' },
+      waitUntilReady: waitForSnapshot,
+      create: async (config, sandboxId, options) => {
+        // ComputeSDK treats scope as a hint. Every capture has the advertised volume scope.
+        if (options?.metadata && Object.keys(options.metadata).length) throw new Error('Tangle workspace snapshots accept tags, not custom metadata.');
+        const sandbox = await client(config).get(sandboxId);
+        if (!sandbox) throw new Error(`Tangle sandbox ${sandboxId} was not found.`);
+        const tags = options?.name ? [SNAPSHOT_NAME_TAG + Buffer.from(options.name).toString('base64url')] : [];
+        const snapshot = await sandbox.snapshot({ tags, idempotencyKey: randomUUID() });
+        return workspaceSnapshot(sandboxId, snapshot);
+      },
+      list: async (config, options) => {
+        const sandboxId = options?.instanceId ?? options?.sandboxId;
+        const result = await client(config).listSnapshots({ sandboxId });
+        if (!result.customerSnapshotsComplete) {
+          throw new Error('Tangle could not list all snapshots. Retry or filter by source instance ID.');
+        }
+        const customer = result.snapshots.filter(row => row.countsTowardLimit !== false);
+        const rows = options?.limit === undefined ? customer : customer.slice(0, options.limit);
+        return rows.map(row => workspaceSnapshot(row.sandboxId, row));
+      },
+      delete: async (config, id) => {
+        const { fromSandboxId, fromSnapshot } = snapshotSource(id);
+        // This endpoint also accepts retained snapshots whose source can no longer be loaded with get().
+        const response = await client(config).fetch(`/v1/sandboxes/${fromSandboxId}/snapshots/${fromSnapshot}`, { method: 'DELETE' });
+        if (response.status === 404) { await response.body?.cancel(); return; }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`Tangle could not delete snapshot ${id} (HTTP ${response.status}).`);
+        }
+        const receipt = await response.json() as { outcome?: string };
+        if (receipt.outcome !== 'deleted' && receipt.outcome !== 'already_absent') {
+          throw new Error(`Tangle did not confirm deletion of snapshot ${id}.`);
+        }
       },
     },
   },

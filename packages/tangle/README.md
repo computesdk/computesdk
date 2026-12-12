@@ -52,11 +52,13 @@ try {
 - `runCommand` with `cwd`, `env`, `timeout` and `background`; a foreground `timeout` defaults to 600000 ms (10 minutes), the runtime's maximum, and must be a whole number of ms from 100 to 600000; a background command has no limit unless `timeout` is set
 - `filesystem`: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`. Text reads accept up to 256 MiB of UTF-8 data. Reads above the inline limit use temporary space on the client for one file. For larger files, use the native SDK’s `fs.download` with an explicit byte limit.
 - `getUrl`, through the SDK's port exposure
+- `snapshot.create`, `list`, `delete` and `instances.create({ snapshotId })` capture and restore the workspace under `/home/agent`. Capture keeps the source running. Capture always saves workspace files, including when the caller supplies the optional `full` scope hint. Restored processes start fresh. The handle includes the source ID and works across SDK clients.
+- A capture can finish before its remote copy is ready. Call `await compute.snapshot.waitUntilReady(id, { timeoutMs: 300_000 })` before deleting the source or restoring on another host. A new client can use the same handle. `metadata.remoteSync` shows the native state when reported.
+- Snapshot names up to 84 UTF-8 bytes fit in a Tangle tag. The name is available as `metadata.name` on capture and when listing snapshots from another client.
 - `getInstance()` returns the native `SandboxInstance` for other SDK features
 
 ## Not supported
 
-- `snapshotId` on create throws; use the native SDK for snapshots.
 - `runtime` names throw; pick an image such as `node:22` or `python:3.12-slim`.
 
 ## Tests
