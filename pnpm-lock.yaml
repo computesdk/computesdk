@@ -400,8 +400,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       anchorbrowser:
-        specifier: ^0.16.3
-        version: 0.16.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^1.0.0
+        version: 1.0.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -7499,9 +7499,8 @@ packages:
     resolution: {integrity: sha512-S2Hw0TtNkMJhIabBwIojKL9YHO5T0n5eNqWJ7Lrlel/zDbftQpxpapi8tZs3X1HWa+u+QeydGmzzNU0m09+Rcg==}
     engines: {node: '>=0.4.2'}
 
-  anchorbrowser@0.16.3:
-    resolution: {integrity: sha512-slz85Zmj0T3XDOKLH8n7nxcLFHcvpPJInCHcysuOyUbP2sMAyhMwMS6LiS727WqnTMaVGx4p6KgJpIJ8+FWhlw==}
-    deprecated: 'anchorbrowser 0.x.x is deprecated. Upgrade to anchorbrowser@^1.0.0 — see the migration guide: https://github.com/anchorbrowser/AnchorBrowser-SDK-Typescript/blob/main/MIGRATION.md'
+  anchorbrowser@1.0.0:
+    resolution: {integrity: sha512-U77JjthzYrGRFfNurK8U/Gg00K6+D7Fj4SXxhEcoZ7ABFa69K8i79b8rMGVNnzuatDDIP7u2fSFvadKD02wA3Q==}
 
   ansi-colors@4.1.3:
     resolution: {integrity: sha512-/6w/C21Pm1A7aZitlI5Ni/2J6FFQN8i1Cvz3kHABAAbw93v/NlvKdVOqz7CCWz/3iv/JplRSEEZ83XION15ovw==}
@@ -15684,10 +15683,10 @@ snapshots:
 
   amdefine@1.0.1: {}
 
-  anchorbrowser@0.16.3(bufferutil@4.1.0)(utf-8-validate@6.0.6):
+  anchorbrowser@1.0.0(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     dependencies:
       playwright: 1.60.0
-      ws: 8.18.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate

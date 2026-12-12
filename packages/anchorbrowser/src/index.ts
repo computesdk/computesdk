@@ -5,13 +5,26 @@
  * profiles, extensions, and session recordings via the Anchor Browser platform.
  */
 
-import Anchorbrowser from 'anchorbrowser';
+import {
+  createAnchorbrowserClient,
+  Extensions,
+  NotFoundError,
+  Profiles,
+  Recordings,
+  Sessions,
+} from 'anchorbrowser';
 import type {
-  SessionCreateParams,
-  SessionCreateResponse,
-  SessionRetrieveResponse,
-} from 'anchorbrowser/resources/sessions/sessions';
-import type { AllStatusResponse } from 'anchorbrowser/resources/sessions/all';
+  BrowserConfig,
+  Client,
+  ExtensionResponse,
+  ExtensionResponseSchema,
+  GetSessionResponse,
+  ProxyConfig as AnchorProxyConfig,
+  SessionConfig,
+  SessionCreateRequestSchema,
+  SessionCreateResponseSchema,
+  SessionStatus,
+} from 'anchorbrowser';
 import { defineBrowserProvider } from '@computesdk/provider';
 
 import type {
@@ -47,9 +60,9 @@ export interface AnchorBrowserConfig {
  * three so callers can narrow on the field they need.
  */
 export type AnchorBrowserSession =
-  | NonNullable<SessionCreateResponse['data']>
-  | NonNullable<SessionRetrieveResponse['data']>
-  | NonNullable<NonNullable<AllStatusResponse['data']>['items']>[number];
+  | NonNullable<SessionCreateResponseSchema['data']>
+  | NonNullable<GetSessionResponse['data']>
+  | SessionStatus;
 
 /**
  * Resolve config values from explicit config or environment variables
@@ -69,11 +82,19 @@ function resolveConfig(config: AnchorBrowserConfig) {
 }
 
 /**
- * Create an Anchor Browser SDK client from config
+ * Build the per-request options every Anchor SDK call takes: a client bound
+ * to this provider's key and base URL, plus the request timeout if one is set.
+ *
+ * The SDK also exports a shared default `client`. It is deliberately not used
+ * here, so two providers configured with different keys never share state.
  */
-function createClient(config: AnchorBrowserConfig): Anchorbrowser {
+function requestOptions(config: AnchorBrowserConfig): { client: Client; signal?: AbortSignal } {
   const { apiKey, baseURL, timeout } = resolveConfig(config);
-  return new Anchorbrowser({ apiKey, baseURL, timeout });
+  const client = createAnchorbrowserClient({
+    baseUrl: baseURL.replace(/\/$/, ''),
+    auth: () => apiKey,
+  });
+  return timeout ? { client, signal: AbortSignal.timeout(timeout) } : { client };
 }
 
 /**
@@ -102,7 +123,7 @@ function buildCdpUrl(baseURL: string, sessionId: string, apiKey: string): string
  * Anchor only accepts one proxy per session — when multiple are passed
  * we honor the first one.
  */
-function buildProxyParams(proxy: ProxyConfig): NonNullable<NonNullable<SessionCreateParams['session']>['proxy']> {
+function buildProxyParams(proxy: ProxyConfig): AnchorProxyConfig {
   if (proxy.type === 'custom' && proxy.server) {
     return {
       active: true,
@@ -125,7 +146,7 @@ function buildProxyParams(proxy: ProxyConfig): NonNullable<NonNullable<SessionCr
   if (proxy.geolocation?.city) {
     anchorProxy.city = proxy.geolocation.city;
   }
-  return anchorProxy as unknown as NonNullable<NonNullable<SessionCreateParams['session']>['proxy']>;
+  return anchorProxy as unknown as AnchorProxyConfig;
 }
 
 /**
@@ -134,10 +155,10 @@ function buildProxyParams(proxy: ProxyConfig): NonNullable<NonNullable<SessionCr
  * solver needs an active proxy), `proxies: true` maps to a US Anchor proxy,
  * and the provider's `hardware` config is sent on every session.
  */
-function mapSessionOptions(options?: CreateBrowserSessionOptions, hardware?: AnchorBrowserConfig['hardware']): SessionCreateParams {
-  const params: SessionCreateParams = {};
-  const session: NonNullable<SessionCreateParams['session']> & { hardware?: 'mac' } = {};
-  const browser: NonNullable<SessionCreateParams['browser']> = {};
+function mapSessionOptions(options?: CreateBrowserSessionOptions, hardware?: AnchorBrowserConfig['hardware']): SessionCreateRequestSchema {
+  const params: SessionCreateRequestSchema = {};
+  const session: SessionConfig & { hardware?: 'mac' } = {};
+  const browser: BrowserConfig = {};
 
   if (hardware) session.hardware = hardware;
   if (!options) return hardware ? { session } : {};
@@ -236,9 +257,11 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
     // ─── Session Lifecycle ─────────────────────────────────────────────
     session: {
       create: async (config, options) => {
-        const client = createClient(config);
         const { apiKey, baseURL } = resolveConfig(config);
-        const response = await client.sessions.create(mapSessionOptions(options, config.hardware));
+        const response = await Sessions.createSession({
+          ...requestOptions(config),
+          body: mapSessionOptions(options, config.hardware),
+        });
         const data = response.data;
         if (!data?.id) {
           throw new Error('Anchor Browser session creation returned no session id');
@@ -252,10 +275,12 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       },
 
       getById: async (config, sessionId) => {
-        const client = createClient(config);
         const { apiKey, baseURL } = resolveConfig(config);
         try {
-          const response = await client.sessions.retrieve(sessionId);
+          const response = await Sessions.getSession({
+            ...requestOptions(config),
+            path: { session_id: sessionId },
+          });
           const data = response.data;
           if (!data?.session_id) return null;
           return {
@@ -270,8 +295,7 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       },
 
       list: async (config) => {
-        const client = createClient(config);
-        const response = await client.sessions.all.status();
+        const response = await Sessions.getAllSessionsStatus(requestOptions(config));
         const items = response.data?.items ?? [];
         // Anchor's list endpoint returns lean items without a CDP URL.
         // Callers that need a connectable URL should use provider.getConnectUrl(sessionId).
@@ -283,8 +307,10 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       },
 
       destroy: async (config, sessionId) => {
-        const client = createClient(config);
-        await client.sessions.delete(sessionId);
+        await Sessions.deleteSession({
+          ...requestOptions(config),
+          path: { session_id: sessionId },
+        });
       },
 
       getConnectUrl: async (config, sessionId) => {
@@ -302,7 +328,6 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
     // session id via `metadata.sessionId` on the create options.
     profile: {
       create: async (config, options) => {
-        const client = createClient(config);
         const name = options?.name;
         if (!name) {
           throw new Error(
@@ -316,11 +341,14 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
             `Pass the source session id via 'metadata.sessionId' on the create options.`
           );
         }
-        await client.profiles.create({
-          name,
-          source: 'session',
-          session_id: sessionId,
-          description: options?.metadata?.description as string | undefined,
+        await Profiles.createProfile({
+          ...requestOptions(config),
+          body: {
+            name,
+            source: 'session',
+            session_id: sessionId,
+            description: options?.metadata?.description as string | undefined,
+          },
         });
         return {
           profileId: name,
@@ -330,9 +358,11 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       },
 
       get: async (config, profileId) => {
-        const client = createClient(config);
         try {
-          const response = await client.profiles.retrieve(profileId);
+          const response = await Profiles.getProfile({
+            ...requestOptions(config),
+            path: { name: profileId },
+          });
           const data = response.data;
           if (!data?.name) return null;
           return {
@@ -347,8 +377,7 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       },
 
       list: async (config) => {
-        const client = createClient(config);
-        const response = await client.profiles.list();
+        const response = await Profiles.listProfiles(requestOptions(config));
         const items = response.data?.items ?? [];
         return items
           .filter((p): p is typeof p & { name: string } => Boolean(p.name))
@@ -361,50 +390,76 @@ export const anchorbrowser = defineBrowserProvider<AnchorBrowserSession, AnchorB
       },
 
       delete: async (config, profileId) => {
-        const client = createClient(config);
-        await client.profiles.delete(profileId);
+        await Profiles.deleteProfile({
+          ...requestOptions(config),
+          path: { name: profileId },
+        });
       },
     },
 
     // ─── Extensions ────────────────────────────────────────────────────
     //
-    // Anchor exposes a list-only extensions API in the SDK (uploads happen
-    // via the dashboard). We surface get/list-style access; create/delete
-    // throw with a pointer to the dashboard.
+    // Anchor requires a name for every uploaded extension and expects the
+    // file as a ZIP archive.
     extension: {
-      create: async () => {
-        throw new Error(
-          `Anchor Browser does not expose an extension upload endpoint via the SDK. ` +
-          `Upload extensions from the Anchor Browser dashboard, then reference them ` +
-          `by extension id via 'extensionIds' on session create.`
-        );
-      },
-
-      get: async (config, extensionId) => {
-        const client = createClient(config);
-        const response = await client.extensions.list();
-        const found = (response.data ?? []).find((e) => e.id === extensionId);
-        if (!found?.id) return null;
+      create: async (config, options) => {
+        const name = options.name;
+        if (!name) {
+          throw new Error(
+            `Anchor Browser requires an extension name. Pass 'name' on the create options.`
+          );
+        }
+        const blob = typeof options.file === 'string'
+          ? new Blob([options.file])
+          : new Blob([new Uint8Array(options.file).buffer as ArrayBuffer]);
+        const response = await Extensions.uploadExtension({
+          ...requestOptions(config),
+          body: { name, file: new File([blob], `${name}.zip`) },
+        });
+        const data = response.data;
+        if (!data?.id) {
+          throw new Error('Anchor Browser extension upload returned no extension id');
+        }
         return {
-          extensionId: found.id,
-          name: found.name ?? found.manifest?.name,
+          extensionId: data.id,
+          name: data.name ?? name,
         } satisfies BrowserExtension;
       },
 
-      delete: async () => {
-        throw new Error(
-          `Anchor Browser does not expose an extension delete endpoint via the SDK. ` +
-          `Manage extensions from the Anchor Browser dashboard instead.`
-        );
+      get: async (config, extensionId) => {
+        try {
+          const response: ExtensionResponseSchema & ExtensionResponse = await Extensions.getExtension({
+            ...requestOptions(config),
+            path: { id: extensionId },
+          });
+          const found = response.data ?? response;
+          if (!found?.id) return null;
+          return {
+            extensionId: found.id,
+            name: found.name ?? found.manifest?.name,
+          } satisfies BrowserExtension;
+        } catch (error) {
+          if (error instanceof NotFoundError) return null;
+          throw error;
+        }
+      },
+
+      delete: async (config, extensionId) => {
+        await Extensions.deleteExtension({
+          ...requestOptions(config),
+          path: { id: extensionId },
+        });
       },
     },
 
     // ─── Recordings ────────────────────────────────────────────────────
     recording: {
       get: async (config, sessionId) => {
-        const client = createClient(config);
         try {
-          const response = await client.sessions.recordings.list(sessionId);
+          const response = await Recordings.listRecordings({
+            ...requestOptions(config),
+            path: { session_id: sessionId },
+          });
           const items = response.data?.items ?? [];
           if (items.length === 0) return null;
           // Prefer the primary recording; fall back to the first item.
