@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@tangle-network/sandbox": "1.0.985",
+    "@tangle-network/sandbox": "1.0.989",
     "computesdk": "workspace:*"
   },
   "devDependencies": {
