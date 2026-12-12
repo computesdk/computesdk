@@ -3774,8 +3774,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@tangle-network/sandbox':
-        specifier: 1.0.980
-        version: 1.0.980(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
+        specifier: 1.0.985
+        version: 1.0.985(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -7042,8 +7042,8 @@ packages:
   '@tangle-network/agent-trace-contract@2.2.2':
     resolution: {integrity: sha512-46CGFTHw1E+Fvykjdf3tS0ysQugv+DdM9TptHjALVeFzO+Z4Baiw6XWJLYiP3fx/UEk3QCIiITD1qoPi8XfgkA==}
 
-  '@tangle-network/sandbox@1.0.980':
-    resolution: {integrity: sha512-KMoM/nwjqDY6PZW8okdbzqA0CzneYqOBeZAJd+4pp2K0ZtKFg8uX6xtM4GTYOOqIcbekk0XxVvuWx+r5A58y3g==}
+  '@tangle-network/sandbox@1.0.985':
+    resolution: {integrity: sha512-h/wsOd3nSKZ8PU8x6+g6xLdKDNbsA1c9UhJ1W4Msel0cFrGbjBzeUvhUCW+Rwy6I6HiB4phb+scxA617i1TjEQ==}
     peerDependencies:
       '@mastra/core': ^1.36.0
       '@modelcontextprotocol/sdk': ^1.30.0
@@ -14889,7 +14889,7 @@ snapshots:
 
   '@tangle-network/agent-trace-contract@2.2.2': {}
 
-  '@tangle-network/sandbox@1.0.980(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
+  '@tangle-network/sandbox@1.0.985(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.4
       '@tangle-network/agent-interface': 5.10.47
