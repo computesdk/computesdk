@@ -77,6 +77,34 @@ describe('platform router options', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it('accepts universal create options instead of rejecting them as resource keys', async () => {
+    const { provider, sent } = setup();
+    await provider.instances!.create({
+      metadata: { team: 'a' },
+      namespace: 'ns',
+      directory: '/work',
+      runtime: 'node',
+      ephemeral: true,
+    });
+    // None of these have a platform field, so nothing is forwarded — but the
+    // create must not fail with the size/resources error.
+    expect(sent()).toEqual({});
+  });
+
+  it('maps cpu and nested resources.vcpus onto resources.cpus', async () => {
+    const { provider, sent } = setup();
+    await provider.instances!.create({ cpu: 2 });
+    expect(sent()).toEqual({ resources: { cpus: 2 } });
+    await provider.instances!.create({ resources: { vcpus: 4 } });
+    expect(sent()).toEqual({ resources: { cpus: 4 } });
+  });
+
+  it('still rejects truly unknown create keys before networking', async () => {
+    const { provider, fetcher } = setup();
+    await expect(provider.instances!.create({ bogusOption: 1 } as never)).rejects.toThrow('supports size');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('validates values before networking', async () => {
     const { provider, fetcher } = setup();
     await expect(provider.instances!.create({ strategy: 'fastest' })).rejects.toThrow('strategy must be');

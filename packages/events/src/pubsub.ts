@@ -93,10 +93,14 @@ export class EventsPubSubClient extends EventEmitter {
       });
 
       this.socket.on('error', (error) => {
+        const wasConnected = this.state === 'connected';
         this.state = 'error';
         this.connectionPromise = null;
-        this.emit('error', error);
+        this.emitError(error);
         reject(new EventsPubSubError(`Connection error: ${error.message}`));
+        if (wasConnected) {
+          this.scheduleReconnect();
+        }
       });
 
       this.socket.on('close', () => {
@@ -165,6 +169,17 @@ export class EventsPubSubClient extends EventEmitter {
     return super.on(event, listener);
   }
 
+  /**
+   * Emit an error only when someone is listening. Node's EventEmitter throws
+   * on an unlistened 'error' event, which would crash the host process
+   * instead of letting connect() reject.
+   */
+  private emitError(error: Error): void {
+    if (this.listenerCount('error') > 0) {
+      this.emit('error', error);
+    }
+  }
+
   private sendCommand(command: string): void {
     if (this.socket && !this.socket.destroyed) {
       this.socket.write(`${command}\r\n`);
@@ -181,7 +196,7 @@ export class EventsPubSubClient extends EventEmitter {
     // Prevent unbounded buffer growth (DoS protection)
     if (this.buffer.length > MAX_BUFFER_SIZE) {
       const error = new EventsPubSubError('Buffer overflow - connection terminated');
-      this.emit('error', error);
+      this.emitError(error);
       this.socket?.destroy();
       this.buffer = '';
       rejectConnect?.(error);
@@ -216,9 +231,11 @@ export class EventsPubSubClient extends EventEmitter {
     if (line.startsWith('-ERR')) {
       const errorMessage = line.slice(5);
       const error = new EventsPubSubError(errorMessage);
-      this.emit('error', error);
+      this.emitError(error);
       if (this.state === 'connecting') {
+        this.state = 'disconnected';
         rejectConnect?.(error);
+        this.socket?.destroy();
       }
       return;
     }

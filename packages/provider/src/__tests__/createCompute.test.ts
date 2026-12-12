@@ -152,6 +152,35 @@ describe('createCompute function', () => {
     expect(typeof compute2.sandbox.create).toBe('function')
   })
 
+  it('forwards plan, pause and lifetime from the provider instances manager', async () => {
+    const mockProvider = createMockProvider('full-provider') as any
+    const plan = vi.fn().mockResolvedValue({ ok: true, providerOrder: [] })
+    mockProvider.instances.plan = plan
+    mockProvider.instances.pause = { memory: true }
+    mockProvider.instances.lifetime = { maxLifetimeMs: 3_600_000, extendable: true }
+
+    const compute = createCompute({
+      defaultProvider: mockProvider
+    })
+
+    expect(compute.instances.pause).toEqual({ memory: true })
+    expect(compute.instances.lifetime).toEqual({ maxLifetimeMs: 3_600_000, extendable: true })
+    await expect(compute.instances.plan!({ memoryMb: 512 })).resolves.toEqual({ ok: true, providerOrder: [] })
+    expect(plan).toHaveBeenCalledWith({ memoryMb: 512 })
+  })
+
+  it('leaves plan, pause and lifetime undefined when the provider does not declare them', () => {
+    const mockProvider = createMockProvider('bare-provider')
+
+    const compute = createCompute({
+      defaultProvider: mockProvider
+    })
+
+    expect(compute.instances.plan).toBeUndefined()
+    expect(compute.instances.pause).toBeUndefined()
+    expect(compute.instances.lifetime).toBeUndefined()
+  })
+
   it('should handle getConfig and clearConfig', () => {
     const mockProvider = createMockProvider('test-provider')
     

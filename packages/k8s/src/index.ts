@@ -142,12 +142,19 @@ async function waitForPodRunning(core: CoreV1Api, namespace: string, podName: st
   throw new Error(`Timed out waiting for pod ${namespace}/${podName} to become Running`);
 }
 
+interface ExecInPodOptions {
+  timeout?: number;
+  onStdout?: (data: string) => void;
+  onStderr?: (data: string) => void;
+}
+
 async function execInPod(
   kc: KubeConfig,
   namespace: string,
   podName: string,
   command: string,
-): Promise<{ stdout: string; stderr: string }> {
+  options: ExecInPodOptions = {},
+): Promise<{ stdout: string; stderr: string; timedOut?: boolean }> {
   const exec = new Exec(kc);
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -155,14 +162,21 @@ async function execInPod(
   let err = '';
 
   stdout.on('data', chunk => {
-    out += chunk.toString('utf8');
+    const text = chunk.toString('utf8');
+    out += text;
+    options.onStdout?.(text);
   });
   stderr.on('data', chunk => {
-    err += chunk.toString('utf8');
+    const text = chunk.toString('utf8');
+    err += text;
+    options.onStderr?.(text);
   });
 
-  await new Promise<void>((resolve, reject) => {
-    exec.exec(
+  let socket: { close?: () => void } | undefined;
+  let expired = false;
+
+  const completion = new Promise<void>((resolve, reject) => {
+    const pending = exec.exec(
       namespace,
       podName,
       'sandbox',
@@ -171,15 +185,34 @@ async function execInPod(
       stderr,
       null,
       false,
-      (status) => {
-        if (status?.status === 'Success') {
-          resolve();
-        } else {
-          resolve();
-        }
-      },
-    ).catch(reject);
+      () => resolve(),
+    );
+    pending.then((ws) => {
+      socket = ws;
+      if (expired) ws.close?.();
+    }, () => undefined);
+    pending.catch(reject);
   });
+
+  if (options.timeout && options.timeout > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        // Closing the exec socket ends the session; the in-pod process may
+        // outlive it, but the caller stops waiting here.
+        socket?.close?.();
+        resolve('timeout');
+      }, options.timeout);
+    });
+    const result = await Promise.race([completion.then(() => 'done' as const), deadline]);
+    clearTimeout(timer);
+    if (result === 'timeout') {
+      return { stdout: out, stderr: err, timedOut: true };
+    }
+  } else {
+    await completion;
+  }
 
   await new Promise(r => setTimeout(r, 25));
 
@@ -195,11 +228,14 @@ function loadKubeConfigFromHandle(sandbox: K8sSandboxHandle): KubeConfig {
   });
 }
 
+function shQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 function withCommandOptions(command: string, options?: RunCommandOptions): string {
   let full = command;
-  if (options?.cwd) {
-    full = `cd "${escapeShellArg(options.cwd)}" && ${full}`;
-  }
+  // Env assignments must prefix the command itself, not the `cd` that
+  // precedes it, or they would only apply to `cd`.
   if (options?.env && Object.keys(options.env).length > 0) {
     const envPrefix = Object.entries(options.env)
       .map(([k, v]) => {
@@ -211,8 +247,11 @@ function withCommandOptions(command: string, options?: RunCommandOptions): strin
       .join(' ');
     full = `${envPrefix} ${full}`;
   }
+  if (options?.cwd) {
+    full = `cd "${escapeShellArg(options.cwd)}" && ${full}`;
+  }
   if (options?.background) {
-    full = `nohup ${full} >/tmp/computesdk-bg.log 2>&1 &`;
+    full = `nohup /bin/sh -c ${shQuoteSingle(full)} >/tmp/computesdk-bg.log 2>&1 &`;
   }
   return full;
 }
@@ -394,7 +433,20 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
         const wrappedCommand = `(${fullCommand}); __ec=$?; printf '\n__COMPUTESDK_EXIT_CODE__=%s\n' "$__ec"`;
 
         const kc = loadKubeConfigFromHandle(sandbox);
-        const result = await execInPod(kc, sandbox.namespace, getPodName(sandbox), wrappedCommand);
+        const result = await execInPod(kc, sandbox.namespace, getPodName(sandbox), wrappedCommand, {
+          timeout: options?.timeout,
+          onStdout: options?.onStdout,
+          onStderr: options?.onStderr,
+        });
+        if (result.timedOut) {
+          const message = `Command timed out after ${options!.timeout}ms`;
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr ? `${result.stderr}\n${message}` : message,
+            exitCode: 124,
+            durationMs: Date.now() - start,
+          };
+        }
         const parsed = parseExitCode(result.stdout, result.stderr);
 
         return {

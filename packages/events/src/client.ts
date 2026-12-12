@@ -55,7 +55,7 @@ export class EventsClient {
       await this.handleErrorResponse(response);
     }
 
-    const result = (await response.json()) as {
+    const result = (await this.readJson(response)) as {
       success: boolean;
       data: StoreEventResult;
     };
@@ -104,7 +104,7 @@ export class EventsClient {
       await this.handleErrorResponse(response);
     }
 
-    const result = (await response.json()) as {
+    const result = (await this.readJson(response)) as {
       success: boolean;
       data: {
         sandboxId: string;
@@ -137,14 +137,19 @@ export class EventsClient {
   private async fetch(path: string, init: RequestInit): Promise<Response> {
     const url = `${this.gatewayUrl}${path}`;
     const controller = new AbortController();
+    // The deadline intentionally stays armed after headers arrive: fetch()
+    // resolves at headers, so clearing the timer here would leave body
+    // reads (response.json()/text()) unbounded. The timer aborts a stalled
+    // body read; firing after a completed read is a no-op. unref() keeps a
+    // finished request from holding the process open until it fires.
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+    (timeoutId as { unref?: () => void }).unref?.();
 
     try {
-      const response = await fetch(url, {
+      return await fetch(url, {
         ...init,
         signal: controller.signal,
       });
-      return response;
     } catch (error) {
       if (error instanceof Error) {
         if (error.name === 'AbortError') {
@@ -156,13 +161,37 @@ export class EventsClient {
         throw new EventsNetworkError(`Network error: ${error.message}`, error);
       }
       throw error;
-    } finally {
-      clearTimeout(timeoutId);
+    }
+  }
+
+  /** Read a JSON body, mapping a deadline abort to the timeout error. */
+  private async readJson(response: Response): Promise<unknown> {
+    try {
+      return await response.json();
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new EventsNetworkError(
+          `Request timed out after ${this.timeout}ms`,
+          error
+        );
+      }
+      throw error;
     }
   }
 
   private async handleErrorResponse(response: Response): Promise<never> {
-    const text = await response.text().catch(() => response.statusText);
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new EventsNetworkError(
+          `Request timed out after ${this.timeout}ms`,
+          error
+        );
+      }
+      text = response.statusText;
+    }
 
     if (response.status === 401) {
       throw new EventsAuthError(text || 'Authentication required');

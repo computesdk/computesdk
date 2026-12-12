@@ -98,9 +98,16 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
 
       list: async (config: Leap0Config) => {
         const client = createLeap0Client(config);
-        const response = await client.sandboxes.list();
+        // The API pages by page/pageSize; walk every page until totalItems
+        // is covered instead of silently returning only the first page.
+        const items: Array<{ id: string }> = [];
+        for (let page = 1; ; page++) {
+          const response = await client.sandboxes.list({ page, pageSize: 100 });
+          items.push(...response.items);
+          if (response.items.length === 0 || items.length >= response.totalItems) break;
+        }
         const results = await Promise.allSettled(
-          response.items.map((item) => client.sandboxes.get(item.id)),
+          items.map((item) => client.sandboxes.get(item.id)),
         );
         const sandboxes: Leap0Sandbox[] = [];
         for (const result of results) {

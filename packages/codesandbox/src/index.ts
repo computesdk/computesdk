@@ -3,7 +3,7 @@
  */
 
 import { CodeSandbox } from '@codesandbox/sdk';
-import type { Sandbox as CodesandboxNativeSandbox, SandboxClient } from '@codesandbox/sdk';
+import type { Sandbox as CodesandboxNativeSandbox, SandboxClient, HostToken } from '@codesandbox/sdk';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, InstanceSizeClass } from '@computesdk/provider';
@@ -80,6 +80,8 @@ interface SandboxState {
   /** Latest SDK handle for this sandbox id (replaced on resume). */
   current: CodesandboxNativeSandbox;
   client?: Promise<SandboxClient>;
+  /** Cached preview token for private sandboxes, minted on first getUrl. */
+  hostToken?: HostToken;
 }
 
 const states = new WeakMap<CodesandboxNativeSandbox, SandboxState>();
@@ -409,7 +411,35 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
 
       getUrl: async (sandbox: CodesandboxSandbox, options: { port: number; protocol?: string }): Promise<string> => {
         const protocol = options.protocol || 'https';
-        return `${protocol}://${sandbox.id}.${sandbox.cluster}.csb.app:${options.port}`;
+        const state = states.get(sandbox);
+        // An already-open session knows the correct host shape and carries a
+        // preview token when the session was created with one.
+        if (state?.client) {
+          try {
+            const client = await state.client;
+            const url = client.hosts.getUrl(options.port, protocol);
+            if (url.includes('preview_token=')) return url;
+          } catch { /* fall through to the token-minting path below */ }
+        }
+        // CodeSandbox hosts are addressed as <sandboxId>-<port>.csb.app (the
+        // port is part of the subdomain, not a URL port suffix). Private
+        // sandboxes additionally require a preview token.
+        const publicUrl = `${protocol}://${sandbox.id}-${options.port}.csb.app`;
+        if (!state?.sdk) return publicUrl;
+        try {
+          const info = await state.sdk.sandboxes.get(sandbox.id);
+          if (info.privacy !== 'private') return publicUrl;
+          let token = state.hostToken;
+          if (!token || (token.expiresAt && token.expiresAt.getTime() <= Date.now() + 60_000)) {
+            token = await state.sdk.hosts.createToken(sandbox.id, {
+              expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+            });
+            state.hostToken = token;
+          }
+          return state.sdk.hosts.getUrl(token, options.port, protocol);
+        } catch {
+          return publicUrl;
+        }
       },
 
       filesystem: {

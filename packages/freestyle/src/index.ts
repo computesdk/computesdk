@@ -15,6 +15,7 @@ import {
   Freestyle,
   FreestyleApiError,
   type Vm,
+  type VmData,
   type FirewallSpec,
   type SnapshotData,
 } from 'freestyle';
@@ -461,11 +462,18 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
       list: async (config: FreestyleConfig) => {
         const client = clientFor(resolveConfig(config));
         // Only the VMs this provider created — metadata keeps `list` from
-        // returning unrelated VMs on a shared account.
-        const { vms } = await client.vms.list({
-          metadata: `purpose:${SANDBOX_METADATA_MARKER}`,
-          limit: 200,
-        });
+        // returning unrelated VMs on a shared account. The API pages at
+        // `limit`, so walk offsets until `totalCount` is covered.
+        const vms: VmData[] = [];
+        for (let offset = 0; ; offset += SNAPSHOT_PAGE_SIZE) {
+          const page = await client.vms.list({
+            metadata: `purpose:${SANDBOX_METADATA_MARKER}`,
+            limit: SNAPSHOT_PAGE_SIZE,
+            offset,
+          });
+          vms.push(...page.vms);
+          if (page.vms.length === 0 || offset + page.vms.length >= page.totalCount) break;
+        }
         return vms.map((vm) => ({ instance: client.vms.ref(vm.id), instanceId: vm.id }));
       },
 
@@ -598,11 +606,20 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         options?: ListSnapshotsOptions,
       ): Promise<FreestyleSnapshot[]> => {
         const client = clientFor(resolveConfig(config));
-        const { snapshots } = await client.vms.snapshots.list({
-          sourceVmId: options?.sandboxId,
-          limit: options?.limit ?? SNAPSHOT_PAGE_SIZE,
-        });
-        return snapshots.map(toSnapshot);
+        // Without an explicit limit, return every snapshot (paging past the
+        // first page); with one, stop once it is satisfied.
+        const wanted = options?.limit;
+        const snapshots: SnapshotData[] = [];
+        for (let offset = 0; wanted === undefined || snapshots.length < wanted; offset += SNAPSHOT_PAGE_SIZE) {
+          const page = await client.vms.snapshots.list({
+            sourceVmId: options?.sandboxId,
+            limit: SNAPSHOT_PAGE_SIZE,
+            offset,
+          });
+          snapshots.push(...page.snapshots);
+          if (page.snapshots.length === 0 || offset + page.snapshots.length >= page.totalCount) break;
+        }
+        return snapshots.slice(0, wanted).map(toSnapshot);
       },
 
       delete: async (config: FreestyleConfig, snapshotId: string) => {

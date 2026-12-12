@@ -74,6 +74,19 @@ export function createCompute<TInstance = any>(
     getById: id => provider.instances.getById(id),
     list: () => provider.instances.list(),
     destroy: id => provider.instances.destroy(id),
+    // Forward the optional capability members the provider declared;
+    // rebuilding the manager by hand must not silently drop them.
+    ...(provider.instances.pause !== undefined ? { pause: provider.instances.pause } : {}),
+    ...(provider.instances.lifetime !== undefined ? { lifetime: provider.instances.lifetime } : {}),
+    ...(typeof provider.instances.plan === 'function'
+      ? {
+          plan: async (options?: Parameters<NonNullable<Provider<TInstance>['instances']['plan']>>[0]) => {
+            assertInstanceSizeSupported(provider, options);
+            assertRegionSupported(provider, options);
+            return provider.instances.plan!(options);
+          },
+        }
+      : {}),
   };
 
   return {
