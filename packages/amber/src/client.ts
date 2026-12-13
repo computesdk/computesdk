@@ -1884,6 +1884,28 @@ interface CreateItem {
   failed: (error: unknown) => void;
 }
 
+/** What a fork that never reached the site fails with when its client closes. */
+const FORK_CLOSED = 'Amber client closed before the fork reached the site';
+
+/** A fork that waits for one counted site call with the identical forks of its turn (AmberClient.reserveFork). */
+interface ForkReserve {
+  /** The body that this fork sends to the site alone, with its own request label. */
+  body: Record<string, unknown>;
+  requestLabel: string;
+  done: (placed: Record<string, unknown>) => void;
+  failed: (error: unknown) => void;
+}
+
+/**
+ * Whether the site refused a counted fork call before it placed any fork, so that each fork can ask alone: a counted
+ * call is all or none, so 429 `limit_reached` and 503 `no_room` can refuse it where some forks alone still fit. A
+ * 400 or 422 is also a site that does not take `count`.
+ */
+function countRefusedBeforePlacing(error: unknown): boolean {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  return status === 400 || status === 422 || (status === 429 && code === 'limit_reached') || (status === 503 && code === 'no_room');
+}
+
 /** The calls of a turn's creates: at most MAX_CREATE_BATCH creates and CREATE_BATCH_BODY_BYTES of body in each. */
 function createBatchChunks(items: CreateItem[]): CreateItem[][] {
   const chunks: CreateItem[][] = [];
@@ -2117,6 +2139,10 @@ export class AmberClient {
    * `fork-batch` would spend the first fork's pass before it refused the path.
    */
   readonly #boxForkBatch = new Map<string, string>();
+  /** The identical forks of this turn that wait for one counted site call, by parent and options (reserveFork). */
+  readonly #forkReserves = new Map<string, ForkReserve[]>();
+  /** False once the site answered a counted fork call with one fork: a site from before `count` (reserveForkChunk). */
+  #siteTakesForkCount = true;
   /** The creates of this turn that wait for the site, sent together in a microtask (placeCreate). */
   #createWave: CreateItem[] | undefined;
   /** False once the site answered `POST /api/v1/sandboxes/batch` with 404 or 405: a site from before that path. */
@@ -2166,6 +2192,10 @@ export class AmberClient {
     this.#boxForkBatch.clear();
     for (const item of this.#createWave?.splice(0) ?? []) item.failed(safeError(CREATE_CLOSED));
     this.#createWave = undefined;
+    for (const group of this.#forkReserves.values()) {
+      for (const item of group.splice(0)) item.failed(safeError(FORK_CLOSED));
+    }
+    this.#forkReserves.clear();
     this.#boxHomes.clear();
     this.#boxRoot.clear();
     this.#boxVolumes.clear();
@@ -3375,12 +3405,18 @@ export class AmberClient {
       wave!.atSite -= 1;
       this.flushForkWave(parentId, wave!, false);
     };
+    // Batchable forks with no labels of their caller, such as restores of a snapshot, that start in one turn with the
+    // same options ask the site in one counted call, so that their passes come back together.
+    const counted = batchable && this.#siteTakesForkCount && (options.labels === undefined || Object.keys(options.labels).length === 0);
     let placed: Record<string, unknown>;
     try {
-      placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
+      placed = counted
+        ? await this.reserveFork(parentId, siteBody, requestLabel, user === 'root')
+        : await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
     } catch (error) {
       leaveWave();
-      await this.reconcileAllocation(requestLabel);
+      // A counted fork's call already looked for what the site placed under the label that it sent.
+      if (!counted) await this.reconcileAllocation(requestLabel);
       throw error;
     }
     let id: string | undefined;
@@ -3445,6 +3481,116 @@ export class AmberClient {
       }
       throw error;
     }
+  }
+
+  /**
+   * The site's placement of a fork that can share a counted call: the forks of one parent that start in one turn with
+   * the same size, lease and user go to the site as one `POST /api/v1/sandboxes/{parent}/fork` with `count`, sent from
+   * a microtask, with no timer. A fork alone goes with its own body, as before.
+   */
+  private reserveFork(parentId: string, body: Record<string, unknown>, requestLabel: string, root: boolean): Promise<Record<string, unknown>> {
+    const key = [parentId, body.size ?? '', body.ttl_seconds === undefined ? '-' : String(body.ttl_seconds), root ? 'root' : ''].join('|');
+    return new Promise((done, failed) => {
+      let group = this.#forkReserves.get(key);
+      if (!group) {
+        const started: ForkReserve[] = [];
+        this.#forkReserves.set(key, group = started);
+        queueMicrotask(() => this.flushForkReserves(parentId, key, started));
+      }
+      group.push({ body, requestLabel, done, failed });
+    });
+  }
+
+  /** Sends the counted calls of a turn, of at most MAX_FORK_BATCH forks each. Each fork's promise settles. */
+  private flushForkReserves(parentId: string, key: string, group: ForkReserve[]): void {
+    if (this.#forkReserves.get(key) === group) this.#forkReserves.delete(key);
+    const items = group.splice(0);
+    for (let i = 0; i < items.length; i += MAX_FORK_BATCH) {
+      const chunk = items.slice(i, i + MAX_FORK_BATCH);
+      void this.reserveForkChunk(parentId, chunk).catch((error: unknown) => {
+        for (const item of chunk) item.failed(error);
+      });
+    }
+  }
+
+  /**
+   * One counted site call for the forks of `chunk`, under one request label of its own. The site places all of them
+   * or none, and answers `{ forks }`, each entry as a fork alone gets it. Each fork then goes on as a fork alone, from
+   * its own entry: it calls the host, and on a failure deletes its own sandbox and no other.
+   *
+   * When the site refused the call before it placed any fork (`countRefusedBeforePlacing`), each fork asks alone, so
+   * that the forks that fit are still made. Any other failure, or no answer, can come after the site placed them, so
+   * none is sent again: the client looks once for what the site placed under the call's label, deletes it, and each
+   * fork fails. So does an answer that does not list each fork once, with its pass and the call's label. A site from
+   * before `count` answers with one fork: the client deletes it, and each fork asks alone, then and from then on.
+   */
+  private async reserveForkChunk(parentId: string, chunk: ForkReserve[]): Promise<void> {
+    const target = `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`;
+    const alone = async (item: ForkReserve) => {
+      try {
+        item.done(await this.requestSite('POST', target, item.body));
+      } catch (error) {
+        await this.reconcileAllocation(item.requestLabel);
+        item.failed(error);
+      }
+    };
+    if (this.#closed) {
+      for (const item of chunk) item.failed(safeError(FORK_CLOSED));
+      return;
+    }
+    if (chunk.length === 1) return alone(chunk[0]);
+    const groupLabel = randomBytes(12).toString('hex');
+    // The forks of a chunk share their body but for their own labels, which hold only their request label.
+    const body = { ...chunk[0].body, labels: { [REQUEST_LABEL_KEY]: groupLabel }, count: chunk.length };
+    let placed: Record<string, unknown>;
+    try {
+      placed = await this.requestSite('POST', target, body);
+    } catch (error) {
+      if (!countRefusedBeforePlacing(error)) {
+        await this.reconcileAllocation(groupLabel);
+        for (const item of chunk) item.failed(error);
+      } else if (this.#closed) {
+        for (const item of chunk) item.failed(safeError(FORK_CLOSED));
+      } else {
+        await Promise.all(chunk.map(alone));
+      }
+      return;
+    }
+    const forks = placed.forks;
+    if (forks === undefined && placed.sandbox && typeof placed.sandbox === 'object' && !Array.isArray(placed.sandbox)) {
+      // A site from before `count` made one fork and passed over the count: delete that one, and each fork asks alone.
+      this.#siteTakesForkCount = false;
+      await this.reconcileAllocation(groupLabel);
+      if (this.#closed) {
+        for (const item of chunk) item.failed(safeError(FORK_CLOSED));
+      } else {
+        await Promise.all(chunk.map(alone));
+      }
+      return;
+    }
+    const ids = new Set<string>();
+    // Each entry names its sandbox as fork() reads it (boxData), so a fork that fails after this deletes its own.
+    const whole = Array.isArray(forks) && forks.length === chunk.length && forks.every((entry) => {
+      const fork = entry as { sandbox?: unknown; fork_pass?: unknown; placement_token?: unknown } | null;
+      let box: AmberBoxData;
+      try {
+        box = boxData(fork?.sandbox);
+      } catch {
+        return false;
+      }
+      if (ids.has(box.id)) return false;
+      ids.add(box.id);
+      return (box.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY] === groupLabel
+        && typeof fork!.fork_pass === 'string' && fork!.fork_pass !== ''
+        && typeof fork!.placement_token === 'string';
+    });
+    if (!whole) {
+      await this.reconcileAllocation(groupLabel);
+      const error = safeError('Amber site did not answer each fork of its counted call once', 502, 'bad_reply');
+      for (const item of chunk) item.failed(error);
+      return;
+    }
+    chunk.forEach((item, i) => item.done((forks as Array<Record<string, unknown>>)[i]!));
   }
 
   private joinForkWave(parentId: string): ForkWave {
