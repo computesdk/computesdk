@@ -657,6 +657,56 @@ describe('Mosaic ComputeSDK provider', () => {
     ]);
   });
 
+  it('returns a detached command once it exits even if background descendants keep it draining', async () => {
+    vi.useFakeTimers();
+    const methods: string[] = [];
+    let logPolls = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      methods.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-bg', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-bg', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes/proc-bg/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes/proc-bg/logs') {
+        logPolls += 1;
+        const first = logPolls === 1;
+        return json({
+          stdout: first ? '321\n' : '',
+          stderr: '',
+          next_stdout_offset: 4,
+          next_stderr_offset: 0,
+          state: 'finished',
+          draining: true,
+        });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes/proc-bg' && init?.method === 'GET') {
+        return json({ id: 'proc-bg', state: 'finished', draining: true, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const started = Date.now();
+    const runPromise = sandbox.runCommand('nohup sh -c "while :; do sleep 1; done" >/dev/null 2>&1 & echo $!', {
+      timeout: 120_000,
+    });
+
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('321\n');
+    expect(result.exitCode).toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(methods).not.toContain('DELETE /v1/sandboxes/sbx-bg/processes/proc-bg');
+  });
+
   it('survives dropped connections and transient 502/409 errors on start, poll, and info without duplicate launches', async () => {
     vi.useFakeTimers();
     const seenStartKeys: string[] = [];
