@@ -920,6 +920,8 @@ interface FakeDoor {
   copyInMode: 'stall' | 'verify';
   /** Number of input frames observed by /copy-in when copyInMode === 'verify'. */
   copyInChunks: number;
+  /** In verify mode, the End of /copy-in reports a digest of other bytes. */
+  copyInWrongDigest: boolean;
   /** Whether /v1/sessions hangs indefinitely without replying. */
   hangSessions: boolean;
   /** Simulates sequence-91 inline session binding on POST /v1/boxes and /fork via X-Amber-Session-Pass. */
@@ -1020,6 +1022,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     singleUsePasses: false,
     copyInMode: 'stall',
     copyInChunks: 0,
+    copyInWrongDigest: false,
     hangSessions: false,
     bindSessionOnCreate: false,
     requireBoundSession: false,
@@ -1305,7 +1308,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           out.write(SWITCH);
           if (door.copyInMode === 'verify' && framed) {
             door.copyInChunks += 1;
-            out.write(frame(6, Buffer.from(JSON.stringify({ size: framed.input.length, sha256: sha(framed.input) }))));
+            const digest = sha(door.copyInWrongDigest ? Buffer.concat([framed.input, Buffer.from('x')]) : framed.input);
+            out.write(frame(6, Buffer.from(JSON.stringify({ size: framed.input.length, sha256: digest }))));
           } else if (door.copyInMode === 'verify') {
             let rx = Buffer.alloc(0);
             const received: Buffer[] = [];
@@ -1322,7 +1326,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
                   received.push(payload);
                 } else if (kind === 3) {
                   const full = Buffer.concat(received);
-                  socket.write(frame(6, Buffer.from(JSON.stringify({ size: full.length, sha256: sha(full) }))));
+                  const digest = sha(door.copyInWrongDigest ? Buffer.concat([full, Buffer.from('x')]) : full);
+                  socket.write(frame(6, Buffer.from(JSON.stringify({ size: full.length, sha256: digest }))));
                   return;
                 }
               }
@@ -1533,6 +1538,60 @@ describe('Amber downloads that survive a broken stream', () => {
     const downloaded = await client.copyOut(BOX_ID, '/home/agent/out.bin');
     expect(downloaded.equals(DATA)).toBe(true);
     client.close();
+  });
+
+  it('hashes an upload batch by batch as it goes to the socket, each byte once, and checks the End against it', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    const hashes = Object.getPrototypeOf(createHash('sha256')) as { update: (...args: unknown[]) => unknown };
+    const original = hashes.update;
+    const update = vi.spyOn(hashes, 'update');
+    try {
+      for (const size of [40 * 1024, 32 * 1024 * 1024]) {
+        const data = Buffer.alloc(size, 0x63);
+        update.mockClear();
+        door.copyInChunks = 0;
+        // For each update of the upload's bytes: where it starts and ends in the file, and the frames the Door had then.
+        const seen: Array<{ from: number; to: number; framesAtDoor: number }> = [];
+        update.mockImplementation(function (this: unknown, ...args: unknown[]) {
+          const chunk = args[0];
+          if (Buffer.isBuffer(chunk) && chunk.buffer === data.buffer) {
+            const from = chunk.byteOffset - data.byteOffset;
+            seen.push({ from, to: from + chunk.length, framesAtDoor: door.copyInChunks });
+          }
+          return original.apply(this, args);
+        });
+        await client.copyIn(BOX_ID, '/tmp/up.bin', data);
+        // Each byte is hashed once, in order, and all of them are.
+        expect(seen[0]?.from).toBe(0);
+        for (let i = 1; i < seen.length; i += 1) expect(seen[i].from).toBe(seen[i - 1].to);
+        expect(seen.at(-1)?.to).toBe(size);
+        if (size > 64 * 1024) {
+          // The large file is hashed in batches, and its end only after the Door had read frames of it.
+          expect(seen.length).toBeGreaterThan(1);
+          expect(seen.at(-1)!.framesAtDoor).toBeGreaterThan(0);
+        } else {
+          // A stream in a request body is hashed whole once it is sent.
+          expect(seen).toHaveLength(1);
+        }
+      }
+    } finally {
+      update.mockRestore();
+      client.close();
+    }
+  });
+
+  it('fails a copy-in whose End reports the digest of other bytes, in a body and in frames', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyInWrongDigest: true });
+    const client = doorClient(door);
+    try {
+      for (const size of [1024, 2 * 1024 * 1024]) {
+        await expect(client.copyIn(BOX_ID, '/tmp/up.bin', Buffer.alloc(size, 0x64)))
+          .rejects.toThrow('Amber copy-in integrity check failed');
+      }
+    } finally {
+      client.close();
+    }
   });
 });
 

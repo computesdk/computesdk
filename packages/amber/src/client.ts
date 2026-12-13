@@ -1640,6 +1640,8 @@ interface FrameStreamOptions {
   keepEndError?: boolean;
   /** Hands stdout only to onStdout, so a large download is not held twice. */
   discardStdout?: boolean;
+  /** Called after each batch of input goes to the socket, with how far into the input the sent bytes reach. */
+  onInputSent?: (upTo: number) => void;
 }
 
 interface FrameStreamResult {
@@ -1809,6 +1811,7 @@ function runFrameStream(
           if (isFinal) INPUT_END.copy(out, pos);
           offset = batchEnd;
           const ok = socket.write(out);
+          callbacks.onInputSent?.(offset);
           if (!ok && !isFinal) {
             onDrain = pump;
             socket.once('drain', pump);
@@ -4113,7 +4116,15 @@ export class AmberClient {
     data: Buffer,
     options?: AmberCopyInOptions,
   ): Promise<void> {
-    const digest = createHash('sha256').update(data).digest('hex');
+    // The digest follows the upload: each batch is hashed after it goes to the socket, while the network carries it.
+    const hash = createHash('sha256');
+    let hashed = 0;
+    const hashTo = (upTo: number) => {
+      // A stream sent again starts from byte 0, so only bytes past the hashed prefix are hashed: each once, in order.
+      if (upTo <= hashed) return;
+      hash.update(data.subarray(hashed, upTo));
+      hashed = upTo;
+    };
     const body: Record<string, unknown> = options?.createParents === true
       ? { path: remotePath, create_parents: true }
       : { path: remotePath };
@@ -4122,9 +4133,11 @@ export class AmberClient {
       `/v1/boxes/${encodeURIComponent(id)}/copy-in`,
       body,
       data,
-      { timeoutMs: null, stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS },
+      { timeoutMs: null, stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS, onInputSent: hashTo },
     );
-    if (stream.end.size !== data.length || stream.end.sha256 !== digest) {
+    // A stream with its frames in the request body hands no batches to the socket: its bytes are hashed here.
+    hashTo(data.length);
+    if (stream.end.size !== data.length || stream.end.sha256 !== hash.digest('hex')) {
       throw safeError('Amber copy-in integrity check failed');
     }
   }
