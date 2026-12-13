@@ -86,7 +86,7 @@ function placement(port: number, pin = CERT_PIN, nextPin?: Buffer): PlacementAns
   };
 }
 
-function signedPlacement(port: number, id = BOX_ID): { token: string; keys: string } {
+function signedPlacement(port: number, id = BOX_ID, mid = 'machine_test'): { token: string; keys: string } {
   const encode = amberTestHooks.cborEncode;
   const protectedBytes = encode(new Map<never, never>([[1, -8], [4, Buffer.from(placementKid)]] as never));
   const now = Math.floor(Date.now() / 1000);
@@ -101,7 +101,7 @@ function signedPlacement(port: number, id = BOX_ID): { token: string; keys: stri
     ['sid', id],
     ['sname', 'door.test'],
     ['gen', 1],
-    ['mid', 'machine_test'],
+    ['mid', mid],
     ['addr', `127.0.0.1:${port}`],
     ['pin', CERT_PIN],
   ] as never));
@@ -954,6 +954,10 @@ interface FakeDoor {
   forkBatchErrors?: Map<string, { status: number; code: string }>;
   /** The host's refusal of a whole fork batch, with its error code and `data.started`; 'close' ends the connection. */
   forkBatchRefusal?: { status: number; code: string; started?: boolean } | 'close';
+  /** How long the host takes to answer a fork batch. */
+  forkBatchDelayMs?: number;
+  /** Says `fork_batch: true` in each create and fork answer, as a Level 0 host that takes `fork-batch` does. */
+  forkBatch?: boolean;
 }
 
 /** Where a stream of the fake Door writes: the socket after a 101, or the chunked body of a 200 (PLC-22). */
@@ -1202,6 +1206,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
                 state: 'running',
                 ...(typeof body.name === 'string' ? { name: body.name } : {}),
                 ...(door.confirmPersonOnCreate && body.person ? { person: body.person } : {}),
+                ...(door.forkBatch ? { fork_batch: true } : {}),
               },
             });
             const connection = door.closeOnCreate ? 'close' : 'keep-alive';
@@ -1217,24 +1222,28 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             socket.destroy();
             return;
           }
+          let json: string;
+          let status = '200 OK';
           if (refusal) {
             const error = {
               code: refusal.code, message: 'the host refused the batch', fix: 'check the children', retryable: false,
               ...(refusal.started !== undefined ? { data: { started: refusal.started } } : {}),
             };
-            const json = JSON.stringify({ error });
-            socket.write(`HTTP/1.1 ${refusal.status} Refused\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
-            continue;
+            json = JSON.stringify({ error });
+            status = `${refusal.status} Refused`;
+          } else {
+            const forks = (body.forks as Array<{ fork_pass: string }>).map(({ fork_pass: pass }) => {
+              const id = pass.split(':')[1] ?? CHILD_ID;
+              const refused = door.forkBatchErrors?.get(id);
+              if (refused) return { id, status: refused.status, error: { code: refused.code, message: 'the host refused this fork' } };
+              door.boxStates.set(id, 'running');
+              return { id, status: 201, data: { id, state: 'running', ...(door.forkBatch ? { fork_batch: true } : {}) } };
+            });
+            json = JSON.stringify({ data: { forks } });
           }
-          const forks = (body.forks as Array<{ fork_pass: string }>).map(({ fork_pass: pass }) => {
-            const id = pass.split(':')[1] ?? CHILD_ID;
-            const refused = door.forkBatchErrors?.get(id);
-            if (refused) return { id, status: refused.status, error: { code: refused.code, message: 'the host refused this fork' } };
-            door.boxStates.set(id, 'running');
-            return { id, status: 201, data: { id, state: 'running' } };
-          });
-          const json = JSON.stringify({ data: { forks } });
-          socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          const answer = () => socket.write(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          if (door.forkBatchDelayMs) setTimeout(answer, door.forkBatchDelayMs);
+          else answer();
         } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/fork$/.test(target)) {
           prove();
           const inlinePass = headers['x-amber-session-pass'];
@@ -1246,7 +1255,14 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           }
           const forkedId = /^AmberPass fork-pass:(box_[a-z2-7]{16})$/.exec(headers.authorization ?? '')?.[1] ?? CHILD_ID;
           door.boxStates.set(forkedId, 'running');
-          const json = JSON.stringify({ data: { id: forkedId, state: 'running', ...(typeof body.name === 'string' ? { name: body.name } : {}) } });
+          const json = JSON.stringify({
+            data: {
+              id: forkedId,
+              state: 'running',
+              ...(typeof body.name === 'string' ? { name: body.name } : {}),
+              ...(door.forkBatch ? { fork_batch: true } : {}),
+            },
+          });
           socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'DELETE' && /^\/v1\/boxes\/box_[a-z2-7]{16}$/.test(target)) {
           prove();
@@ -3776,23 +3792,33 @@ describe('AmberClient fork batches', () => {
   });
 
   /**
-   * A client whose site places each fork of BOX_ID as a new child, answering the nth fork after `delayMs(n)`. Each
-   * child's fork pass names it (`fork-pass:<id>`), so the fake Door makes that child.
+   * A client whose site places each fork as a new child on `mid`, answering the nth fork after `delayMs(n)`. Each
+   * child's fork pass names it (`fork-pass:<id>`), so the fake Door makes that child. The client first makes BOX_ID,
+   * on a host that says it takes `fork-batch`, unless `parent` says the host does not (`plain`) or the client never
+   * made BOX_ID (`unknown`).
    */
-  function batchClient(door: FakeDoor, delayMs: (n: number) => number = () => 0, siteFails: (n: number) => boolean = () => false) {
+  async function batchClient(
+    door: FakeDoor,
+    delayMs: (n: number) => number = () => 0,
+    siteFails: (n: number) => boolean = () => false,
+    { parent = 'batch', mid = 'machine_test' }: { parent?: 'batch' | 'plain' | 'unknown'; mid?: string } = {},
+  ) {
     const site: Array<{ method: string; target: string; body?: Record<string, unknown> }> = [];
     let forks = 0;
     const keys = signedPlacement(door.port).keys;
     const client = new AmberClient({ apiKey: 'test', passPubkeys: keys }, {
       siteRequest: async (method, target, body) => {
         site.push({ method, target, body });
-        if (method === 'POST' && target === `/api/v1/sandboxes/${BOX_ID}/fork`) {
+        if (method === 'POST' && target === '/api/v1/sandboxes') {
+          return { placement_token: signedPlacement(door.port).token, create_pass: 'create', sandbox: { id: BOX_ID } };
+        }
+        if (method === 'POST' && /^\/api\/v1\/sandboxes\/box_[a-z2-7]{16}\/fork$/.test(target)) {
           const n = forks++;
           const id = trackedBoxId(1_000 + n);
           await pause(delayMs(n));
           if (siteFails(n)) throw amberTestHooks.safeError('Amber site request failed (409, conflict)', 409, 'conflict');
           return {
-            placement_token: signedPlacement(door.port, id).token,
+            placement_token: signedPlacement(door.port, id, mid).token,
             fork_pass: `fork-pass:${id}`,
             session_pass: `child-session-${n}`,
             sandbox: { id, state: 'running', labels: body?.labels },
@@ -3803,6 +3829,12 @@ describe('AmberClient fork batches', () => {
     });
     const prewarmed = vi.spyOn(AmberClient.prototype as unknown as { schedulePrewarm: (id: string, n?: number) => void }, 'schedulePrewarm')
       .mockImplementation(() => undefined);
+    door.forkBatch = parent === 'batch';
+    if (parent !== 'unknown') {
+      expect((await client.create()).id).toBe(BOX_ID);
+      prewarmed.mockClear();
+      site.length = 0;
+    }
     return { client, site, prewarmed };
   }
   const batches = (door: FakeDoor) => door.requests.filter((r) => r.target === `/v1/boxes/${BOX_ID}/fork-batch`);
@@ -3812,7 +3844,7 @@ describe('AmberClient fork batches', () => {
   it('sends 5 forks that start together as one fork-batch, even when the site answers them a few ms apart', async () => {
     const door = await fakeDoor();
     // The site answers the 5 forks 0, 3, 6, 9 and 12 ms after they start.
-    const { client, prewarmed } = batchClient(door, (n) => n * 3);
+    const { client, prewarmed } = await batchClient(door, (n) => n * 3);
     try {
       const children = await Promise.all(Array.from({ length: 5 }, () => client.fork(BOX_ID)));
       const ids = childIds(0, 5);
@@ -3839,7 +3871,7 @@ describe('AmberClient fork batches', () => {
     const door = await fakeDoor();
     const ids = childIds(0, 3);
     door.forkBatchErrors = new Map([[ids[1], { status: 503, code: 'busy' }]]);
-    const { client, site } = batchClient(door);
+    const { client, site } = await batchClient(door);
     try {
       const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
       expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
@@ -3855,7 +3887,7 @@ describe('AmberClient fork batches', () => {
 
   it('keeps one fork, and a fork with a name, on the single call with its session bound to the socket', async () => {
     const door = await fakeDoor({ bindSessionOnCreate: true });
-    const { client, prewarmed } = batchClient(door);
+    const { client, prewarmed } = await batchClient(door);
     try {
       expect((await client.fork(BOX_ID)).id).toBe(childIds(0, 1)[0]);
       await Promise.all([client.fork(BOX_ID, { name: 'one' }), client.fork(BOX_ID, { name: 'two' })]);
@@ -3875,7 +3907,7 @@ describe('AmberClient fork batches', () => {
 
   it('splits 40 forks that start together into batches of 32 and 8', async () => {
     const door = await fakeDoor();
-    const { client } = batchClient(door);
+    const { client } = await batchClient(door);
     try {
       const children = await Promise.all(Array.from({ length: 40 }, () => client.fork(BOX_ID)));
       expect(children.map((child) => child.id)).toEqual(childIds(0, 40));
@@ -3887,13 +3919,13 @@ describe('AmberClient fork batches', () => {
   });
 
   for (const refusal of [
-    { status: 404, code: 'not_found' },
+    { status: 413, code: 'too_large' },
     { status: 400, code: 'usage' },
     { status: 503, code: 'busy', started: false },
   ]) {
     it(`sends each fork alone with its own pass when the host refuses the whole batch before a spend: ${JSON.stringify(refusal)}`, async () => {
       const door = await fakeDoor({ forkBatchRefusal: refusal });
-      const { client, site } = batchClient(door);
+      const { client, site } = await batchClient(door);
       try {
         const children = await Promise.all(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
         const ids = childIds(0, 3);
@@ -3908,6 +3940,8 @@ describe('AmberClient fork batches', () => {
   }
 
   for (const refusal of [
+    { status: 404, code: 'not_found' },
+    { status: 405, code: 'method_not_allowed' },
     { status: 503, code: 'busy' },
     { status: 503, code: 'busy', started: true },
     { status: 401, code: 'unauthorized' },
@@ -3915,7 +3949,7 @@ describe('AmberClient fork batches', () => {
   ]) {
     it(`fails each fork without sending its pass again when a batch refusal can follow a spend: ${JSON.stringify(refusal)}`, async () => {
       const door = await fakeDoor({ forkBatchRefusal: refusal });
-      const { client, site } = batchClient(door);
+      const { client, site } = await batchClient(door);
       try {
         const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
         for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: { status: refusal.status, code: refusal.code } });
@@ -3931,7 +3965,7 @@ describe('AmberClient fork batches', () => {
   it('sends the other forks of a wave as soon as a sibling\'s site call fails, with no wait for it', async () => {
     const door = await fakeDoor();
     // The second fork's site call fails after 5 ms; the others are placed at once.
-    const { client } = batchClient(door, (n) => (n === 1 ? 5 : 0), (n) => n === 1);
+    const { client } = await batchClient(door, (n) => (n === 1 ? 5 : 0), (n) => n === 1);
     try {
       const started = Date.now();
       const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
@@ -3949,7 +3983,7 @@ describe('AmberClient fork batches', () => {
   it('fails the ready forks of a wave when the client closes during their wait', async () => {
     const door = await fakeDoor();
     // The first fork is ready at once and waits for the second, whose site answer comes 200 ms later.
-    const { client, site } = batchClient(door, (n) => (n === 1 ? 200 : 0));
+    const { client, site } = await batchClient(door, (n) => (n === 1 ? 200 : 0));
     const outcomes = Promise.allSettled([client.fork(BOX_ID), client.fork(BOX_ID)]);
     await pause(5);
     client.close();
@@ -3961,7 +3995,7 @@ describe('AmberClient fork batches', () => {
 
   it('fails each fork of a batch that got no answer, and deletes each on the site', async () => {
     const door = await fakeDoor({ forkBatchRefusal: 'close' });
-    const { client, site } = batchClient(door);
+    const { client, site } = await batchClient(door);
     try {
       const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
       expect(outcomes.map((o) => o.status)).toEqual(['rejected', 'rejected', 'rejected']);
@@ -3972,5 +4006,120 @@ describe('AmberClient fork batches', () => {
     } finally {
       client.close();
     }
+  });
+
+  for (const parent of ['plain', 'unknown'] as const) {
+    it(`keeps forks that start together on single calls when the parent's host never said it takes batches: ${parent}`, async () => {
+      const door = await fakeDoor();
+      const { client } = await batchClient(door, () => 0, () => false, { parent });
+      try {
+        const children = await Promise.all(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+        expect(children.map((child) => child.id)).toEqual(childIds(0, 3));
+        expect(batches(door)).toHaveLength(0);
+        expect(alone(door)).toHaveLength(3);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  it('sends a fork alone when the site places it on another machine than the one that said it takes batches', async () => {
+    const door = await fakeDoor();
+    const { client } = await batchClient(door, () => 0, () => false, { mid: 'machine_other' });
+    try {
+      await Promise.all(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+      expect(batches(door)).toHaveLength(0);
+      expect(alone(door)).toHaveLength(3);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('learns from a fork\'s answer that its host takes batches, so restores of a snapshot go as one batch', async () => {
+    const door = await fakeDoor();
+    // The client never made BOX_ID, so the snapshot itself is a single fork. Its answer says `fork_batch: true`.
+    const { client } = await batchClient(door, () => 0, () => false, { parent: 'unknown' });
+    door.forkBatch = true;
+    try {
+      const snapshot = await client.fork(BOX_ID, { ttlSeconds: null, prewarm: false });
+      await Promise.all(Array.from({ length: 3 }, () => client.fork(snapshot.id)));
+      const fromSnapshot = door.requests.filter((r) => r.target === `/v1/boxes/${snapshot.id}/fork-batch`);
+      expect(fromSnapshot.map((r) => (r.body.forks as unknown[]).length)).toEqual([3]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends the next forks alone after the host answers a batch with 404', async () => {
+    const door = await fakeDoor({ forkBatchRefusal: { status: 404, code: 'not_found' } });
+    const { client } = await batchClient(door);
+    try {
+      await Promise.allSettled(Array.from({ length: 2 }, () => client.fork(BOX_ID)));
+      door.forkBatchRefusal = undefined;
+      await Promise.all(Array.from({ length: 2 }, () => client.fork(BOX_ID)));
+      expect(batches(door)).toHaveLength(1);
+      expect(alone(door)).toHaveLength(2);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('refuses a ready timeout that is not a whole number from 1 to 300000 before it asks the site, and the other forks of the wave go on', async () => {
+    const door = await fakeDoor();
+    const { client, site } = await batchClient(door);
+    try {
+      for (const readyTimeoutMs of [0, 1.5, 300_001, Number.NaN, 1n, '5000']) {
+        await expect(client.fork(BOX_ID, { readyTimeoutMs: readyTimeoutMs as number }))
+          .rejects.toThrow('Amber readyTimeoutMs must be an integer from 1 through 300000');
+      }
+      expect(site).toHaveLength(0);
+      const outcomes = await Promise.allSettled([
+        client.fork(BOX_ID),
+        client.fork(BOX_ID, { readyTimeoutMs: 1n as unknown as number }),
+        client.fork(BOX_ID, { readyTimeoutMs: 300_000 }),
+        client.fork(BOX_ID),
+      ]);
+      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+      // The fork with 300000 ms goes alone, as a batch takes 60000 ms at most.
+      expect(batches(door).map((r) => (r.body.forks as unknown[]).length)).toEqual([2]);
+      expect(alone(door)).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails each fork of a wave, rather than leaving it waiting, when its batch cannot be prepared', async () => {
+    const door = await fakeDoor();
+    const { client, site } = await batchClient(door);
+    const byteLength = Buffer.byteLength.bind(Buffer);
+    vi.spyOn(Buffer, 'byteLength').mockImplementation(((value: string, encoding?: BufferEncoding) => {
+      if (typeof value === 'string' && value.includes('"fork_pass"')) throw new Error('the batch could not be measured');
+      return byteLength(value, encoding);
+    }) as typeof Buffer.byteLength);
+    try {
+      const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+      for (const outcome of outcomes) {
+        expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'the batch could not be measured' } });
+      }
+      expect(batches(door)).toHaveLength(0);
+      expect(alone(door)).toHaveLength(0);
+      expect(site.filter((call) => call.method === 'DELETE').map((call) => call.target).sort())
+        .toEqual(childIds(0, 3).map((id) => `/api/v1/sandboxes/${id}`).sort());
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails the forks of a batch refused before a spend, rather than sending them alone, once the client closed', async () => {
+    const door = await fakeDoor({ forkBatchRefusal: { status: 400, code: 'usage' }, forkBatchDelayMs: 100 });
+    const { client } = await batchClient(door);
+    const outcomes = Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+    for (let waited = 0; batches(door).length === 0 && waited < 2_000; waited += 5) await pause(5);
+    expect(batches(door)).toHaveLength(1);
+    client.close();
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { message: expect.stringMatching(/closed before the fork reached its host/) } });
+    }
+    expect(alone(door)).toHaveLength(0);
   });
 });

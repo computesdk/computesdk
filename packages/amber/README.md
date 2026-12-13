@@ -101,7 +101,7 @@ try {
 ```
 
 - Each restore is a new fork of the snapshot, so one snapshot restores into many sandboxes. A snapshot outlives its source.
-- Restores of one snapshot that start together go to its host in one call, of up to 32. The host pauses the snapshot once and copies its disk for all of them in one step.
+- Restores of one snapshot that start together go to its host in one call, of up to 32, when this client made the snapshot and its host takes such calls. The host pauses the snapshot once and copies its disk for all of them in one step.
 - A restore keeps the files on disk. It does not keep running processes, and it does not keep `/tmp`, `/run`, or `/dev/shm`, which are in memory. `snapshot.capabilities` says the same.
 - A snapshot has no lease. Delete it with `compute.snapshot.delete(id)` when you no longer need it. `snapshot.delete` does nothing for an ID that is not there, or for the ID of a sandbox that is not a snapshot. It never deletes a normal sandbox.
 - A restore gets the one-hour default lease, or the `timeout` or `ttlSeconds` you give. It does not take the snapshot's lack of a lease.

@@ -1875,6 +1875,8 @@ const MAX_FORK_BATCH = 32;
 const FORK_WAVE_WAIT_MS = 15;
 /** The longest `ready_timeout_ms` that a host takes for a fork in a batch. A fork that asks for more goes alone. */
 const MAX_BATCH_READY_TIMEOUT_MS = 60_000;
+/** The longest `ready_timeout_ms` that a host takes for any create or fork (MAX_READY_TIMEOUT_MS in amber-orchestrator). */
+const MAX_READY_TIMEOUT_MS = 300_000;
 
 type HostPassReply = { reply: HttpReply; sessionParked: boolean };
 
@@ -1902,9 +1904,46 @@ function forkBatchEntry(job: ForkJob): { fork_pass: string; options: Record<stri
   return { fork_pass: job.forkPass, options: job.options };
 }
 
-/** Whether a host refused a whole `fork-batch` before it spent any pass, so that each fork can go alone. */
+/**
+ * The calls of ready forks: one `fork-batch` for each Door, of at most MAX_FORK_BATCH forks and DOOR_BODY_BYTES of
+ * body. A Door is its machine, address and pins. The box name that a placement also names is each child's own, so it
+ * is not part of the key: the batch goes with the first child's placement, as a single fork goes with its child's.
+ */
+function forkBatchChunks(jobs: ForkJob[]): ForkJob[][] {
+  const doors = new Map<string, ForkJob[]>();
+  for (const job of jobs) {
+    const { mid, host, port, pin, nextPin } = job.placement;
+    const key = [mid, host, port, pin.toString('hex'), nextPin?.toString('hex') ?? ''].join('|');
+    doors.set(key, [...(doors.get(key) ?? []), job]);
+  }
+  const chunks: ForkJob[][] = [];
+  // `{"forks":[` and `]}`, and a comma between two entries.
+  const frame = Buffer.byteLength('{"forks":[]}');
+  for (const group of doors.values()) {
+    let chunk: ForkJob[] = [];
+    let bytes = frame;
+    for (const job of group) {
+      const entry = Buffer.byteLength(JSON.stringify(forkBatchEntry(job)));
+      if (chunk.length && (chunk.length >= MAX_FORK_BATCH || bytes + 1 + entry > DOOR_BODY_BYTES)) {
+        chunks.push(chunk);
+        chunk = [];
+        bytes = frame;
+      }
+      bytes += (chunk.length ? 1 : 0) + entry;
+      chunk.push(job);
+    }
+    if (chunk.length) chunks.push(chunk);
+  }
+  return chunks;
+}
+
+/**
+ * Whether a host refused a whole `fork-batch` before it spent any pass, so that each fork can go alone: 413 from the
+ * Door's body limit, 400 `usage` (more forks than the host takes at once), or 503 that says `started: false`. A 404
+ * or 405 is not one: a host from before `fork-batch` spends the first pass on an unknown path before it answers 404.
+ */
 function forkBatchRefusedBeforeSpend(reply: HttpReply): boolean {
-  if (reply.status === 404 || reply.status === 405 || reply.status === 413) return true;
+  if (reply.status === 413) return true;
   if (reply.status === 400) return responseCode(reply) === 'usage';
   if (reply.status !== 503) return false;
   try {
@@ -2036,6 +2075,12 @@ export class AmberClient {
   readonly #deleteControllers = new Set<AbortController>();
   /** Forks of each parent that started together, so that their calls to the host go as one `fork-batch`. */
   readonly #forkWaves = new Map<string, ForkWave>();
+  /**
+   * The machine of each sandbox whose host said, in the answer to its create or fork, that it takes `fork-batch`
+   * (`fork_batch: true`). Only forks of these parents, placed on that machine, go in a batch: a host from before
+   * `fork-batch` would spend the first fork's pass before it refused the path.
+   */
+  readonly #boxForkBatch = new Map<string, string>();
   readonly #boxEpochs = new Map<string, number>();
   readonly #activeBoxOps = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
@@ -2078,6 +2123,7 @@ export class AmberClient {
     this.#prewarmControllers.clear();
     for (const wave of this.#forkWaves.values()) this.failForkWave(wave);
     this.#forkWaves.clear();
+    this.#boxForkBatch.clear();
     this.#boxHomes.clear();
     this.#boxRoot.clear();
     this.#boxVolumes.clear();
@@ -2229,6 +2275,18 @@ export class AmberClient {
       const oldest = this.#boxRoot.keys().next().value;
       if (oldest === undefined) break;
       this.#boxRoot.delete(oldest);
+    }
+  }
+
+  /** Notes whether the host of a sandbox takes `fork-batch`, as its create or fork answer said, and on which machine. */
+  private rememberForkBatch(id: string, data: Record<string, unknown>, placement: PlacementAnswer): void {
+    this.#boxForkBatch.delete(id);
+    if (data.fork_batch !== true) return;
+    this.#boxForkBatch.set(id, placement.mid);
+    while (this.#boxForkBatch.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#boxForkBatch.keys().next().value;
+      if (oldest === undefined) break;
+      this.#boxForkBatch.delete(oldest);
     }
   }
 
@@ -3097,6 +3155,7 @@ export class AmberClient {
         : DEFAULT_AGENT_HOME;
       this.rememberBoxHome(id, homeDir);
       this.rememberBoxRoot(id, runAsRoot);
+      this.rememberForkBatch(id, data, placement);
       if (volumes || dataHoldsVolume(data)) this.rememberBoxVolume(id);
       if (!sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, homeDir);
@@ -3107,6 +3166,7 @@ export class AmberClient {
         this.#boxHomes.delete(id);
         this.#boxRoot.delete(id);
         this.#boxVolumes.delete(id);
+        this.#boxForkBatch.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -3135,6 +3195,13 @@ export class AmberClient {
     if (user !== undefined && user !== 'root') {
       throw safeError('Amber forks keep their parent\'s user, so fork() takes only user "root", to run commands as root');
     }
+    const readyTimeoutMs = options.readyTimeoutMs as unknown;
+    if (
+      readyTimeoutMs !== undefined
+      && !(Number.isInteger(readyTimeoutMs) && (readyTimeoutMs as number) >= 1 && (readyTimeoutMs as number) <= MAX_READY_TIMEOUT_MS)
+    ) {
+      throw safeError(`Amber readyTimeoutMs must be an integer from 1 through ${MAX_READY_TIMEOUT_MS}`);
+    }
     const runAsRoot = user === 'root' || (this.#boxRoot.get(parentId) ?? this.#config.user === 'root');
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
@@ -3146,10 +3213,12 @@ export class AmberClient {
     // Sent only when asked: a host from before volumes refuses a field it does not know.
     if (options.detachVolumes === true) siteBody.detach_volumes = true;
     // Forks of one parent that start together go to its host in one call, which pauses the parent once for all of
-    // them. A batch takes only labels and a ready timeout of 60 s at most, so a fork with more goes alone.
+    // them. A batch takes only labels and a ready timeout of 60 s at most, so a fork with more goes alone. So does a
+    // fork of a parent whose host this client has not seen say that it takes batches.
     const batchable = options.name === undefined
       && options.detachVolumes !== true
-      && (options.readyTimeoutMs === undefined || options.readyTimeoutMs <= MAX_BATCH_READY_TIMEOUT_MS);
+      && (options.readyTimeoutMs === undefined || options.readyTimeoutMs <= MAX_BATCH_READY_TIMEOUT_MS)
+      && this.#boxForkBatch.has(parentId);
     const wave = batchable ? this.joinForkWave(parentId) : undefined;
     let inWave = wave !== undefined;
     const leaveWave = () => {
@@ -3181,6 +3250,8 @@ export class AmberClient {
       if (options.detachVolumes === true) hostBody.detach_volumes = true;
       const shouldPrewarm = options.prewarm ?? (options.ttlSeconds !== null);
       const childId = id;
+      // The parent moved to a machine whose host has not said that it takes batches: this fork goes alone.
+      if (placement.mid !== this.#boxForkBatch.get(parentId)) leaveWave();
       const alone = () => this.hostPassRequest(
         placement,
         forkPass,
@@ -3210,6 +3281,7 @@ export class AmberClient {
       const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.#boxHomes.get(parentId);
       if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
       this.rememberBoxRoot(id, runAsRoot);
+      this.rememberForkBatch(id, data, placement);
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, inheritedHome ?? null);
     } catch (error) {
@@ -3217,6 +3289,7 @@ export class AmberClient {
       if (id) {
         this.#boxHomes.delete(id);
         this.#boxRoot.delete(id);
+        this.#boxForkBatch.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
@@ -3261,37 +3334,20 @@ export class AmberClient {
   }
 
   /**
-   * The host calls of ready forks: one `fork-batch` for each Door, of at most MAX_FORK_BATCH forks and DOOR_BODY_BYTES
-   * of body, and a fork alone as before. A Door is its machine, address and pins. The box name that a placement also
-   * names is each child's own, so it is not part of the key: the batch goes with the first child's placement, as a
-   * single fork goes with its child's.
+   * Sends ready forks to the host (`forkBatchChunks`). Each fork's promise settles whatever is thrown: a throw before
+   * any call fails every fork, and a throw in one call fails the forks of that call that are not settled yet.
    */
   private async forkOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
-    const doors = new Map<string, ForkJob[]>();
-    for (const job of jobs) {
-      const { mid, host, port, pin, nextPin } = job.placement;
-      const key = [mid, host, port, pin.toString('hex'), nextPin?.toString('hex') ?? ''].join('|');
-      doors.set(key, [...(doors.get(key) ?? []), job]);
+    let chunks: ForkJob[][];
+    try {
+      chunks = forkBatchChunks(jobs);
+    } catch (error) {
+      for (const job of jobs) job.failed(error);
+      return;
     }
-    const calls: Promise<void>[] = [];
-    // `{"forks":[` and `]}`, and a comma between two entries.
-    const frame = Buffer.byteLength('{"forks":[]}');
-    for (const group of doors.values()) {
-      let chunk: ForkJob[] = [];
-      let bytes = frame;
-      for (const job of group) {
-        const entry = Buffer.byteLength(JSON.stringify(forkBatchEntry(job)));
-        if (chunk.length && (chunk.length >= MAX_FORK_BATCH || bytes + 1 + entry > DOOR_BODY_BYTES)) {
-          calls.push(this.forkBatchOnHost(parentId, chunk));
-          chunk = [];
-          bytes = frame;
-        }
-        bytes += (chunk.length ? 1 : 0) + entry;
-        chunk.push(job);
-      }
-      if (chunk.length) calls.push(this.forkBatchOnHost(parentId, chunk));
-    }
-    await Promise.all(calls);
+    await Promise.all(chunks.map((chunk) => this.forkBatchOnHost(parentId, chunk).catch((error: unknown) => {
+      for (const job of chunk) job.failed(error);
+    })));
   }
 
   /**
@@ -3300,11 +3356,11 @@ export class AmberClient {
    * fork, by its ID. A fork that the host refused fails alone, and its caller deletes it on the site. An answer that
    * does not name a fork exactly once, with that fork's own box, fails that fork.
    *
-   * Each fork goes alone with its own pass only when the whole call was refused before any pass was spent: 404 or 405
-   * (a host with no `fork-batch`), 413, 400 `usage` (more forks than the host takes at once), or 503 that says
-   * `started: false` (no room for the fork workers, or the parent did not get ready). Any other refusal, a 503 without
-   * `started: false` included, or no answer, can come after the passes were spent: sending them again would only be
-   * refused. So each fork fails, and its caller deletes it on the site.
+   * Each fork goes alone with its own pass only when the whole call was refused before any pass was spent
+   * (`forkBatchRefusedBeforeSpend`), and the client is still open. Any other refusal, a 503 without `started: false`
+   * included, or no answer, can come after the passes were spent: sending them again would only be refused. So each
+   * fork fails, and its caller deletes it on the site. A 404 or 405 also says that the host does not take batches,
+   * so the next forks of the parent go alone.
    */
   private async forkBatchOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
     const alone = (job: ForkJob) => job.alone().then(job.done, job.failed);
@@ -3323,8 +3379,14 @@ export class AmberClient {
       return;
     }
     if (reply.status !== 200) {
-      if (forkBatchRefusedBeforeSpend(reply)) await Promise.all(jobs.map(alone));
-      else for (const job of jobs) job.failed(doorReplyError(reply));
+      if (reply.status === 404 || reply.status === 405) this.#boxForkBatch.delete(parentId);
+      if (!forkBatchRefusedBeforeSpend(reply)) {
+        for (const job of jobs) job.failed(doorReplyError(reply));
+      } else if (this.#closed) {
+        for (const job of jobs) job.failed(safeError('Amber client closed before the fork reached its host'));
+      } else {
+        await Promise.all(jobs.map(alone));
+      }
       return;
     }
     let forks: unknown[];
@@ -3475,6 +3537,7 @@ export class AmberClient {
     const knewVolume = this.#boxVolumes.has(id);
     this.#boxHomes.delete(id);
     this.#boxRoot.delete(id);
+    this.#boxForkBatch.delete(id);
     this.evictSandbox(id);
     let deleted: Record<string, unknown>;
     try {
