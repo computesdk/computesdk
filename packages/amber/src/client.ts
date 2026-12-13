@@ -1652,7 +1652,9 @@ class PackedInput {
   readonly bodySize: number | undefined;
   readonly #codec: ZstdCodec;
   readonly #early: Buffer[] = [];
+  readonly #hash = createHash('sha256');
   #last: { index: number; payload: Buffer } | undefined;
+  #sent = 0;
 
   constructor(data: Buffer, codec: ZstdCodec, start: Buffer) {
     this.data = data;
@@ -1661,7 +1663,7 @@ class PackedInput {
     this.slices = Math.ceil(data.length / MAX_ZSTD_PLAIN);
     let size = 5 + start.length + INPUT_END.length;
     while (this.#early.length < this.slices && size <= DOOR_BODY_BYTES) {
-      const payload = codec.pack(this.plain(this.#early.length));
+      const payload = this.pack(this.#early.length);
       this.#early.push(payload);
       size += 5 + payload.length;
     }
@@ -1670,16 +1672,19 @@ class PackedInput {
       : undefined;
   }
 
-  /** The bytes of slice `index`, as they are. */
-  plain(index: number): Buffer {
-    return this.data.subarray(index * MAX_ZSTD_PLAIN, (index + 1) * MAX_ZSTD_PLAIN);
+  private pack(index: number): Buffer {
+    // Take one snapshot for both the digest and the payload. Only the payload has to survive this call.
+    const plain = Buffer.from(this.data.subarray(index * MAX_ZSTD_PLAIN, (index + 1) * MAX_ZSTD_PLAIN));
+    const payload = this.#codec.pack(plain);
+    this.#hash.update(plain);
+    return payload;
   }
 
   /** The payload of slice `index`: packed already, or packed now. */
   payload(index: number): Buffer {
     const early = this.#early[index];
     if (early) return early;
-    if (this.#last?.index !== index) this.#last = { index, payload: this.#codec.pack(this.plain(index)) };
+    if (this.#last?.index !== index) this.#last = { index, payload: this.pack(index) };
     return this.#last.payload;
   }
 
@@ -1701,15 +1706,13 @@ class PackedInput {
     return out;
   }
 
-  /**
-   * Hands `sent` the slices whose payloads are `payloads`, from slice `first`, with where each starts in the input. A
-   * slice that went as it is comes from the bytes that went, and a packed one from `data`.
-   */
-  eachSlice(sent: (piece: Buffer, from: number) => void, payloads: readonly Buffer[] = this.#early, first = 0): void {
-    payloads.forEach((payload, at) => {
-      const index = first + at;
-      sent(payload[0] === ZSTD_RAW ? payload.subarray(1) : this.plain(index), index * MAX_ZSTD_PLAIN);
-    });
+  markSent(slices: number): void {
+    this.#sent = slices;
+  }
+
+  /** A packed slice can be staged ahead of a write. Expose the digest only once every slice was sent. */
+  sentSha256(): string | undefined {
+    return this.#sent === this.slices ? this.#hash.digest('hex') : undefined;
   }
 }
 
@@ -1956,6 +1959,8 @@ interface FrameStreamResult {
   end: Record<string, unknown>;
   stdout: Buffer;
   stderr: Buffer;
+  /** The local digest of the file bytes sent in packed frames. */
+  inputSha256?: string;
   /** The stream came in an answer's body that ended whole, so its connection can serve the next request (PLC-22). */
   reusable: boolean;
 }
@@ -2014,7 +2019,13 @@ function runFrameStream(
       cleanup();
       const reusable = answer?.keep === true && chunked!.done && chunked!.extra === 0;
       if (error) reject(error);
-      else resolve({ end: end!, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), reusable });
+      else resolve({
+        end: end!,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+        inputSha256: input instanceof PackedInput ? input.sentSha256() : undefined,
+        reusable,
+      });
     };
     const endWith = (end: Record<string, unknown>) => finish(callbacks.keepEndError ? undefined : endFrameError(end), end);
     // In an answer's body, the End frame comes before the last chunk: wait a moment for it, to keep the connection.
@@ -2144,7 +2155,6 @@ function runFrameStream(
       const pump = () => {
         onDrain = undefined;
         while (!settled && !socket.destroyed && index < packed.slices) {
-          const first = index;
           const batch: Buffer[] = [];
           let batchBytes = 0;
           while (index < packed.slices) {
@@ -2165,7 +2175,7 @@ function runFrameStream(
           }
           if (isFinal) INPUT_END.copy(out, pos);
           const ok = socket.write(out);
-          if (callbacks.onInputSent) packed.eachSlice(callbacks.onInputSent, batch, first);
+          packed.markSent(index);
           if (!ok && !isFinal) {
             onDrain = pump;
             socket.once('drain', pump);
@@ -2499,6 +2509,7 @@ export class AmberClient {
    */
   readonly #copyZstdDoors = new Set<string>();
   /** Whether each sandbox this client made runs its commands as root. A sandbox not here follows `config.user`. */
+  /** Command identity stays attached to a sandbox through cache pressure and failed deletes. */
   readonly #boxRoot = new Map<string, boolean>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
   readonly #readySessions = new Map<string, ParkedSession[]>();
@@ -2783,16 +2794,6 @@ export class AmberClient {
   /** Whether this client made or listed the sandbox as a snapshot, and has not destroyed it since. */
   isKnownSnapshot(id: string): boolean {
     return this.#knownSnapshots.has(id);
-  }
-
-  private rememberBoxRoot(id: string, root: boolean): void {
-    this.#boxRoot.delete(id);
-    this.#boxRoot.set(id, root);
-    while (this.#boxRoot.size > MAX_TRACKED_BOXES) {
-      const oldest = this.#boxRoot.keys().next().value;
-      if (oldest === undefined) break;
-      this.#boxRoot.delete(oldest);
-    }
   }
 
   /** Notes whether the host of a sandbox takes `fork-batch`, as its create or fork answer said, and on which machine. */
@@ -3834,13 +3835,10 @@ export class AmberClient {
           }), this.#config.timeoutMs, undefined, true);
           if (reply.status === 200 && hasFramesType(reply.headers)) {
             if (!isChunked(reply.headers)) throw safeError('Amber Door answered a stream without chunked encoding');
-            const stream = runFrameStream(socket, reply.earlyBytes, undefined, timeoutMs, streamOptions, { keep: keepsConnection(reply) });
             // The Door took the body: its input is the bytes in `framed`, after the start frame.
-            if (options.onInputSent) {
-              if (packedInput) packedInput.eachSlice(options.onInputSent);
-              else eachInputPiece(framed, 5 + start.length, 0, options.onInputSent);
-            }
-            return stream;
+            if (packedInput) packedInput.markSent(packedInput.slices);
+            else if (options.onInputSent) eachInputPiece(framed, 5 + start.length, 0, options.onInputSent);
+            return runFrameStream(socket, reply.earlyBytes, packedInput, timeoutMs, streamOptions, { keep: keepsConnection(reply) });
           }
           if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
           if (zstd && refusesCompression(reply)) {
@@ -4058,7 +4056,7 @@ export class AmberClient {
         ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? person.home)
         : DEFAULT_AGENT_HOME;
       this.rememberBoxHome(id, homeDir);
-      this.rememberBoxRoot(id, runAsRoot);
+      this.#boxRoot.set(id, runAsRoot);
       this.rememberForkBatch(id, data, placement);
       this.noteCopyZstd(placement, data);
       if (volumes || dataHoldsVolume(data)) this.rememberBoxVolume(id);
@@ -4215,7 +4213,7 @@ export class AmberClient {
       data.expires_at ??= siteBox.expires_at;
       const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.#boxHomes.get(parentId);
       if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
-      this.rememberBoxRoot(id, runAsRoot);
+      this.#boxRoot.set(id, runAsRoot);
       this.rememberForkBatch(id, data, placement);
       this.noteCopyZstd(placement, data);
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
@@ -4614,25 +4612,19 @@ export class AmberClient {
     // destroy returns: create and the provider's volume.delete retry that brief lag. The mark stays until the site
     // deletes the box, so a destroy that is tried again after a failed site request still waits.
     const knewVolume = this.#boxVolumes.has(id);
+    let deleted: Record<string, unknown> | undefined;
+    try {
+      deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) throw error;
+    }
     this.#knownSnapshots.delete(id);
     this.#boxHomes.delete(id);
     this.#boxRoot.delete(id);
     this.#boxForkBatch.delete(id);
-    this.evictSandbox(id);
-    let deleted: Record<string, unknown>;
-    try {
-      deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
-    } catch (error) {
-      if ((error as { status?: number }).status === 404) {
-        this.#boxVolumes.delete(id);
-        return;
-      }
-      throw error;
-    } finally {
-      this.#boxHomes.delete(id);
-      this.evictSandbox(id);
-    }
     this.#boxVolumes.delete(id);
+    this.evictSandbox(id);
+    if (!deleted) return;
     const hadVolume = knewVolume || siteHoldsVolume(deleted.sandbox);
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
@@ -4763,10 +4755,7 @@ export class AmberClient {
     data: Buffer,
     options?: AmberCopyInOptions,
   ): Promise<void> {
-    // The digest follows the upload: each batch is hashed from the bytes that went to the socket, after they went, while
-    // the network carries them. A caller that changes `data` during the call cannot make the digest differ from them.
-    // Packed with zstd, a slice that went as it is is hashed from the bytes that went, and a packed one from `data`,
-    // after its frame went: a caller that changes `data` during the call can make that copy fail its check, never pass.
+    // Plain input is hashed from the bytes handed to the socket. The packed input hashes each slice as it is packed.
     let hash = createHash('sha256');
     let hashed = 0;
     const sent = (piece: Buffer, from: number) => {
@@ -4793,7 +4782,8 @@ export class AmberClient {
         copyZstd: 'in',
       },
     );
-    if (hashed !== data.length || stream.end.size !== data.length || stream.end.sha256 !== hash.digest('hex')) {
+    const digest = stream.inputSha256 ?? (hashed === data.length ? hash.digest('hex') : undefined);
+    if (digest === undefined || stream.end.size !== data.length || stream.end.sha256 !== digest) {
       throw safeError('Amber copy-in integrity check failed');
     }
   }

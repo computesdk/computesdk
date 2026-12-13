@@ -2579,12 +2579,16 @@ describe('Amber session prewarming', () => {
     }
   });
 
-  it('bounds retained session seeds and epochs across more than 2048 sandbox lifecycles', async () => {
+  it.each([
+    ['amber', 'root', 'root'],
+    ['root', 'amber', undefined],
+  ] as const)('bounds session caches on a %s client without losing the %s override', async (user, override, commandUser) => {
     const ids = Array.from({ length: 2_050 }, (_, index) => trackedBoxId(index + 1));
+    const firstId = ids[0];
     const door = await fakeDoor({ createBoxIds: ids });
     const keys = signedPlacement(door.port).keys;
     let createIndex = 0;
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 0 }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 0, user }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
           const id = ids[createIndex];
@@ -2596,14 +2600,29 @@ describe('Amber session prewarming', () => {
             sandbox: { id, state: 'running' },
           };
         }
+        if (method === 'POST' && target === `/api/v1/sandboxes/${firstId}/fork`) {
+          return { placement_token: signedPlacement(door.port, CHILD_ID).token, fork_pass: 'fork', session_pass: 'child', sandbox: { id: CHILD_ID } };
+        }
+        if (method === 'GET' && target === `/api/v1/sandboxes/${firstId}`) {
+          return { placement_token: signedPlacement(door.port, firstId).token, session_pass: 'first', sandbox: { id: firstId } };
+        }
         if (method === 'DELETE') return {};
         throw new Error(`unexpected site request: ${method} ${target}`);
       },
     });
     try {
-      for (let i = 0; i < ids.length; i += 1) await client.create();
+      const first = await client.create({ user: override });
+      for (let i = 1; i < ids.length; i += 1) await client.create();
       expect(amberTestHooks.clientState(client).sessionSeeds).toBe(2_048);
 
+      await first.exec('true');
+      await client.exec(first.id, 'true');
+      const child = await client.fork(first.id);
+      await child.exec('true');
+      const execs = door.requests.filter(({ target }) => target.endsWith('/exec'));
+      expect(execs.map(({ body }) => body.user)).toEqual([commandUser, commandUser, commandUser]);
+
+      await child.destroy();
       for (const id of ids) await client.destroy(id);
       const state = amberTestHooks.clientState(client);
       expect(state.sessionSeeds).toBe(0);
@@ -3456,6 +3475,45 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     } finally {
       client.close();
       rooted.close();
+    }
+  });
+
+  it.each([200, 404])('keeps the sandbox command user and home until a final %i delete', async (status) => {
+    const door = await fakeDoor();
+    const parent = signedPlacement(door.port);
+    const child = signedPlacement(door.port, CHILD_ID);
+    let deletes = 0;
+    const client = doorClient(door, {
+      siteRequest: async (method: string, target: string) => {
+        if (method === 'DELETE') {
+          deletes += 1;
+          if (deletes === 1) throw amberTestHooks.safeError('unavailable', 503, 'internal');
+          if (status === 404) throw amberTestHooks.safeError('gone', 404, 'not_found');
+          return {};
+        }
+        if (target.endsWith('/fork')) {
+          return { placement_token: child.token, fork_pass: 'fork', session_pass: 'child', sandbox: { id: CHILD_ID } };
+        }
+        return { placement_token: parent.token, create_pass: 'create', session_pass: 'parent', sandbox: { id: BOX_ID } };
+      },
+    });
+    try {
+      const sandbox = await client.create({ user: 'root', person: { name: 'amber', home: '/home/amber' } });
+      await expect(sandbox.destroy()).rejects.toMatchObject({ status: 503 });
+      await client.exec(sandbox.id, 'pwd');
+      await (await client.fork(sandbox.id)).exec('pwd');
+      await sandbox.destroy();
+
+      // The fake Site can attach the same ID again to exercise the client's state after the confirmed deletion.
+      await client.exec(sandbox.id, 'pwd');
+      const execs = door.requests.filter(({ target }) => target.endsWith('/exec'));
+      expect(execs.map(({ body }) => [body.user, body.cwd])).toEqual([
+        ['root', '/home/amber'],
+        ['root', '/home/amber'],
+        [undefined, undefined],
+      ]);
+    } finally {
+      client.close();
     }
   });
 
@@ -5617,6 +5675,29 @@ describe.runIf(NODE_HAS_ZSTD)('copy_zstd with zstd in node:zlib', () => {
     }
   });
 
+  it.each([true, false])('checks bytes packed before the caller mutates its buffer (inline support: %s)', async (framesInBody) => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'both', framesInBody });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      const original = Buffer.alloc(100 * 1024, 0x61);
+      const file = Buffer.from(original);
+      door.onCopyIn = () => file.fill(0x62);
+
+      await sandbox.copyIn('/tmp/upload', file);
+      expect(file[0]).toBe(0x62);
+      expect(Buffer.concat(door.copyInPayloads.map(refUnpack)).equals(original)).toBe(true);
+      const copies = door.requests.filter(({ target }) => target.endsWith('/copy-in'));
+      expect(copies.at(-1)?.headers.upgrade !== undefined).toBe(!framesInBody);
+
+      door.copyInWrongDigest = true;
+      original.copy(file);
+      await expect(sandbox.copyIn('/tmp/upload', file)).rejects.toThrow('Amber copy-in integrity check failed');
+    } finally {
+      client.close();
+    }
+  });
+
   it('learns copy_zstd from a session answer, and moves 4 MiB of base64 each way under 78% of its bytes', async () => {
     const text = base64Of(3 << 20);
     const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session', file: text });
@@ -5810,19 +5891,6 @@ describe.runIf(NODE_HAS_ZSTD)('copy_zstd with zstd in node:zlib', () => {
       door.copyOutPayloads = [Buffer.concat([Buffer.from([1]), squeezed])];
       expect((await client.copyOut(BOX_ID, '/home/agent/out.txt')).toString()).toBe('a'.repeat(1_000));
     } finally {
-      client.close();
-    }
-  });
-
-  it('fails a packed copy in whose caller changed its buffer during the call, and never passes it', async () => {
-    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session' });
-    const client = doorClient(door);
-    try {
-      const data = Buffer.alloc(40 * 1024, 0x65);
-      door.onCopyIn = () => data.fill(0x66);
-      await expect(client.copyIn(BOX_ID, '/tmp/up.bin', data)).rejects.toThrow('Amber copy-in integrity check failed');
-    } finally {
-      door.onCopyIn = undefined;
       client.close();
     }
   });
