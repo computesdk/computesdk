@@ -4154,6 +4154,7 @@ export class AmberClient {
       throw safeError('Amber labels must be an object');
     }
     const runAsRoot = user === 'root' || (this.#boxCommand.get(parentId)?.root ?? this.#defaultCommand.root);
+    const parentHome = this.knownHome(parentId);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const siteBody: Record<string, unknown> = {};
@@ -4235,7 +4236,7 @@ export class AmberClient {
         data.name ??= siteBox.name ?? options.name;
       }
       data.expires_at ??= siteBox.expires_at;
-      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.knownHome(parentId);
+      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.knownHome(parentId) ?? parentHome;
       this.rememberBoxCommand(id, runAsRoot, inheritedHome);
       this.rememberForkBatch(id, data, placement);
       this.noteCopyZstd(placement, data);

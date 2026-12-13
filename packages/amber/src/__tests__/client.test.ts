@@ -995,6 +995,7 @@ interface FakeDoor {
   forkBatchRefusal?: { status: number; code: string; started?: boolean } | 'close';
   /** How long the host takes to answer a fork batch. */
   forkBatchDelayMs?: number;
+  holdForkReply?: (answer: () => void) => void;
   /** Says `fork_batch: true` in each create and fork answer, as a Level 0 host that takes `fork-batch` does. */
   forkBatch?: boolean;
   /** Says `copy_zstd: true` in its answers to creates and forks, to sessions, or to both, as a host that takes it. */
@@ -1336,7 +1337,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             json = JSON.stringify({ data: { forks } });
           }
           const answer = () => socket.write(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
-          if (door.forkBatchDelayMs) setTimeout(answer, door.forkBatchDelayMs);
+          if (door.holdForkReply) door.holdForkReply(answer);
+          else if (door.forkBatchDelayMs) setTimeout(answer, door.forkBatchDelayMs);
           else answer();
         } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/fork$/.test(target)) {
           prove();
@@ -1358,7 +1360,9 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
               ...saysZstd('create'),
             },
           });
-          socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          const answer = () => { socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`); };
+          if (door.holdForkReply) door.holdForkReply(answer);
+          else answer();
         } else if (method === 'DELETE' && /^\/v1\/boxes\/box_[a-z2-7]{16}$/.test(target)) {
           prove();
           if (door.hangDelete) return;
@@ -3452,6 +3456,44 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
         // Once the home is known, root's commands start there, where the copies and relative paths go.
         { argv: ['sh', '-c', 'id -u'], user: 'root', cwd: '/home/amber' },
       ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it.each([1, 2])('keeps the root command home when the parent is deleted before %i fork replies arrive', async (count) => {
+    const door = await fakeDoor({ forkBatch: count > 1, bindSessionOnCreate: true });
+    const reply = new Promise<() => void>((resolve) => { door.holdForkReply = resolve; });
+    const parent = signedPlacement(door.port);
+    let n = 0;
+    const client = doorClient(door, {
+      siteRequest: async (method: string, target: string, body?: Record<string, unknown>) => {
+        if (method === 'DELETE') return {};
+        if (target.endsWith('/fork')) {
+          const fork = () => {
+            const id = trackedBoxId(1000 + n++);
+            return {
+              sandbox: { id, state: 'running', labels: body?.labels },
+              placement_token: signedPlacement(door.port, id).token,
+              fork_pass: 'fork-pass:' + id, session_pass: 'child-' + id,
+            };
+          };
+          return body?.count ? { forks: Array.from({ length: Number(body.count) }, fork) } : fork();
+        }
+        return { placement_token: parent.token, create_pass: 'create', session_pass: 'parent', sandbox: { id: BOX_ID } };
+      },
+    });
+    try {
+      const box = await client.create({ user: 'root', person: { name: 'alice', home: '/home/alice' } });
+      const pending = Promise.all(Array.from({ length: count }, () => client.fork(box.id)));
+      const release = await reply;
+      expect(door.boxStates.get(trackedBoxId(1000 + count - 1))).toBe('running');
+      await box.destroy();
+      release();
+      const children = await pending;
+      for (const child of children) await child.exec('pwd');
+      const commands = door.requests.filter(r => r.target.endsWith('/exec'));
+      expect(commands.map(({ body }) => [body.user, body.cwd])).toEqual(children.map(() => ['root', '/home/alice']));
     } finally {
       client.close();
     }
