@@ -533,6 +533,53 @@ describe('amber provider volumes', () => {
       .rejects.toThrow(/no volume named "missing"/);
   });
 
+  it('refuses a name that two volumes share for get, delete and mount, and still takes an ID or a handle', async () => {
+    const OTHER = 'vol_bbbbbbbbbbbbbbbb';
+    // Amber lists the newest volume first, and both are named "dup".
+    const listed = vi.spyOn(AmberClient.prototype, 'listVolumes').mockResolvedValue([
+      data({ id: OTHER, name: 'dup' }),
+      data({ name: 'dup' }),
+    ]);
+    const byId = vi.spyOn(AmberClient.prototype, 'getVolume').mockImplementation(async (id) => data({ id, name: 'dup' }));
+    const deleted = vi.spyOn(AmberClient.prototype, 'deleteVolume').mockImplementation(async (id) => data({ id, name: 'dup' }));
+    const mounts: unknown[] = [];
+    const create = vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient, options: AmberCreateOptions = {}) {
+      mounts.push(options.volumes);
+      return new AmberSandbox(this, { id: BOX_A }, undefined, '/home/amber');
+    });
+    const provider = amber({ apiKey: 'test-volumes' });
+    const ambiguous = /Amber has 2 volumes named "dup"; pass a volume ID or handle instead\./;
+
+    await expect(provider.volume!.get('dup')).rejects.toThrow(ambiguous);
+    await expect(provider.volume!.delete('dup')).rejects.toThrow(ambiguous);
+    await expect(provider.sandbox.create({ volumes: [{ volume: 'dup', mountPath: '/data' }] })).rejects.toThrow(ambiguous);
+    expect(deleted).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(byId).not.toHaveBeenCalled();
+    expect(listed).toHaveBeenCalledTimes(3);
+
+    // An ID or a handle with an ID names one volume, so the shared name does not matter and no list is read.
+    listed.mockClear();
+    expect(await provider.volume!.get(VOL)).toMatchObject({ id: VOL, name: 'dup' });
+    await provider.volume!.delete(OTHER);
+    await provider.sandbox.create({ volumes: [{ volume: { id: VOL, name: 'dup' }, mountPath: '/data' }] });
+    await provider.sandbox.create({ volumes: [{ volume: OTHER, mountPath: '/data', readOnly: true }] });
+    expect(deleted.mock.calls).toEqual([[OTHER]]);
+    expect(mounts).toEqual([
+      [{ id: VOL, mountPath: '/data', mode: 'rw' }],
+      [{ id: OTHER, mountPath: '/data', mode: 'ro' }],
+    ]);
+    expect(listed).not.toHaveBeenCalled();
+
+    // A name that no volume has: get gives null, delete does nothing, and a mount is refused.
+    expect(await provider.volume!.get('missing')).toBeNull();
+    await provider.volume!.delete('missing');
+    await expect(provider.sandbox.create({ volumes: [{ volume: 'missing', mountPath: '/data' }] }))
+      .rejects.toThrow(/no volume named "missing"/);
+    expect(deleted).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses two volumes, and a volume with a snapshot', async () => {
     const create = vi.spyOn(AmberClient.prototype, 'create');
     const fork = vi.spyOn(AmberClient.prototype, 'fork');

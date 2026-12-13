@@ -102,7 +102,7 @@ try {
 
 - Each restore is a new fork of the snapshot, so one snapshot restores into many sandboxes. A snapshot outlives its source.
 - A restore keeps the files on disk. It does not keep running processes, and it does not keep `/tmp`, `/run`, or `/dev/shm`, which are in memory. `snapshot.capabilities` says the same.
-- A snapshot has no lease. Delete it with `compute.snapshot.delete(id)` when you no longer need it. `snapshot.delete` refuses an ID that belongs to a sandbox that is not a snapshot.
+- A snapshot has no lease. Delete it with `compute.snapshot.delete(id)` when you no longer need it. `snapshot.delete` does nothing for an ID that is not there, or for the ID of a sandbox that is not a snapshot. It never deletes a normal sandbox.
 - A restore gets the one-hour default lease, or the `timeout` or `ttlSeconds` you give. It does not take the snapshot's lack of a lease.
 - `metadata` becomes labels on the snapshot. Entries that are not text, or that Amber's label rules refuse, are left out. Amber allows 16 labels on a sandbox, and the adapter uses up to 4 of them.
 - `compute.snapshot.list({ instanceId })` lists the snapshots of one source.
@@ -126,7 +126,8 @@ const reader = await compute.instances.create({ volumes: [{ volume, mountPath: '
 - A volume holds whole GiB, from 1 through 64. The adapter rounds `sizeBytes` up to whole GiB. With no size, a volume holds 4 GiB.
 - A sandbox mounts one volume at most. One sandbox writes to a volume, or many sandboxes read it with `readOnly: true`, never both. Another writer gets `volume_in_use`.
 - `volume` takes the handle that `volume.create` returns, a volume ID, or a volume name. On the native client, `volumes` takes `{ id, mountPath, mode }`, with `mode` set to `rw` or `ro`.
-- `sandbox.destroy()` returns after the host gives the volume back. The next sandbox can then mount the volume, and `compute.volume.delete()` can delete it.
+- Volume names are not unique. If two volumes share a name, `volume.get`, `volume.delete`, and a mount by that name are refused. Pass the volume handle or ID instead.
+- The site deletes the sandbox first, and that delete is final. `sandbox.destroy()` then waits for the host to give the volume back, for 5 seconds at most, or less if the client timeout is shorter. If the host is slower, the next create that mounts the volume and `compute.volume.delete()` try again for a short time.
 - `compute.volume.delete()` refuses a volume that a sandbox holds. It waits up to 60 seconds for a volume that a host is still giving back.
 - A fork never takes a volume. `compute.snapshot.create()` of a sandbox that holds a volume keeps the disk and leaves the volume out. A native `fork()` of that sandbox needs `detachVolumes: true`. A restore from a snapshot cannot mount a volume.
 

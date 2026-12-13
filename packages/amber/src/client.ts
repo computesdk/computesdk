@@ -3250,9 +3250,10 @@ export class AmberClient {
 
   async destroy(id: string): Promise<void> {
     boxId(id);
-    // A box that holds a volume gives it back as its VM ends (VOL-22). Waiting for that frees the volume for the next
-    // sandbox or for its delete as soon as destroy returns. The mark stays until the site deletes the box, so a destroy
-    // that is tried again after a failed site request still waits.
+    // A box that holds a volume gives it back as its VM ends (VOL-22). The site delete is final, and destroy then waits
+    // for the host to give the volume back, within min(timeoutMs, 5 s). A host that is slower can still hold it when
+    // destroy returns: create and the provider's volume.delete retry that brief lag. The mark stays until the site
+    // deletes the box, so a destroy that is tried again after a failed site request still waits.
     const knewVolume = this.#boxVolumes.has(id);
     this.#boxHomes.delete(id);
     this.#boxRoot.delete(id);

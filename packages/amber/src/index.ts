@@ -379,15 +379,27 @@ async function amberVolumeMounts(client: AmberClient, volumes: unknown): Promise
   }));
 }
 
+/**
+ * The one volume with this name, or null when there is none. Amber lets two volumes share a name, so a name that
+ * matches more than one is refused: the adapter never picks one of them to get, mount or delete.
+ */
+async function volumeByName(client: AmberClient, name: string): Promise<AmberVolumeData | null> {
+  const matches = (await client.listVolumes()).filter((volume) => volume.name === name);
+  if (matches.length > 1) {
+    throw new Error(`Amber has ${matches.length} volumes named ${JSON.stringify(name)}; pass a volume ID or handle instead.`);
+  }
+  return matches[0] ?? null;
+}
+
 async function volumeIdByName(client: AmberClient, name: string | undefined): Promise<string> {
-  const found = name === undefined ? undefined : (await client.listVolumes()).find((volume) => volume.name === name);
+  const found = name === undefined ? null : await volumeByName(client, name);
   if (!found) throw new Error(`Amber has no volume named ${JSON.stringify(name)}.`);
   return found.id;
 }
 
 async function findVolume(client: AmberClient, idOrName: string): Promise<AmberVolumeData | null> {
   if (VOLUME_ID.test(idOrName)) return client.getVolume(idOrName);
-  return (await client.listVolumes()).find((volume) => volume.name === idOrName) ?? null;
+  return volumeByName(client, idOrName);
 }
 
 /** Whole GiB for a create: `sizeGib` or `sizeBytes` rounded up, or 4. A size of zero or less, or over 64 GiB, is refused. */
