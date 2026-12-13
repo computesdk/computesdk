@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INSTANCE_SIZE_PROFILES, InstanceSizeError, type InstanceSizeClass } from 'computesdk';
 import { sprites } from '../index';
 
-// Sprites have one fixed shape (8 vCPUs, platform-managed memory, 100 GB)
-// and POST /v1/sprites has no CPU/RAM/disk fields. Ways the mapping could fail:
+// S2 sizes per create with config.max_cpus (1-16) and config.max_ram_gb (<=32).
+// Ways the mapping could fail:
 // - wrong shape: some class resolves 'supported' and claims a size Sprites can't pick;
 // - silent default boot: create({ sizeClass }) reaches POST /v1/sprites and
 //   boots the fixed shape labelled as the requested size;
@@ -20,7 +20,7 @@ describe('sprites standard sizes', () => {
 
   beforeEach(() => {
     fetchMock.mockReset();
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: 'sprite-1', name: 'sprite-1', status: 'cold' }), { status: 201 }));
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ id: 'sprite-1', name: 'sprite-1', status: 'cold' }), { status: 201 }));
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -34,19 +34,34 @@ describe('sprites standard sizes', () => {
     expect(provider.sizes.list().map(r => r.requested.sizeClass)).toEqual(CLASSES);
   });
 
-  it.each(CLASSES)('resolves %s as unsupported with the fixed-shape reason', sizeClass => {
-    const resolution = sprites({ apiKey: 'test' }).sizes.resolve(sizeClass);
-    expect(resolution.status).toBe('unsupported');
-    expect(resolution).not.toHaveProperty('nativeOptions');
-    expect(resolution).not.toHaveProperty('resolved');
-    expect((resolution as { reason: string }).reason).toMatch(/fixed shape.*8 vCPUs.*no CPU, memory or disk fields/);
+  const SUPPORTED = CLASSES.filter(c => INSTANCE_SIZE_PROFILES[c].vcpus <= 16 && INSTANCE_SIZE_PROFILES[c].memoryMiB <= 32768);
+  const UNSUPPORTED = CLASSES.filter(c => !SUPPORTED.includes(c));
+
+  it('supports xs-2xl and refuses larger classes', () => {
+    expect(SUPPORTED).toEqual(['xs', 'sm', 'md', 'lg', 'xl', '2xl']);
+    expect(UNSUPPORTED).toEqual(['3xl']);
   });
 
-  it.each(CLASSES)('refuses create({ sizeClass: %s }) without calling the API', async sizeClass => {
-    const error = await sprites({ apiKey: 'test' }).sandbox.create({ sizeClass }).catch(e => e);
+  it.each(SUPPORTED)('resolves %s to S2 config.max_cpus / max_ram_gb', sizeClass => {
+    const { vcpus, memoryMiB } = INSTANCE_SIZE_PROFILES[sizeClass];
+    const resolution = sprites({ apiKey: 'test' }).sizes.resolve(sizeClass);
+    expect(resolution.status).toBe('supported');
+    expect((resolution as { nativeOptions: unknown }).nativeOptions).toEqual({ config: { max_cpus: vcpus, max_ram_gb: memoryMiB / 1024 } });
+  });
+
+  it.each(SUPPORTED)('sends create({ sizeClass: %s }) as config in the POST body', async sizeClass => {
+    const { vcpus, memoryMiB } = INSTANCE_SIZE_PROFILES[sizeClass];
+    await sprites({ apiKey: 'test' }).sandbox.create({ name: 'sized', sizeClass });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.config).toMatchObject({ max_cpus: vcpus, max_ram_gb: memoryMiB / 1024 });
+    expect(body).not.toHaveProperty('sizeClass');
+  });
+
+  it.each(UNSUPPORTED)('refuses create({ sizeClass: %s }) without calling the API', async sizeClass => {
+    const error = await sprites({ apiKey: 'test' }).sandbox.create({ sizeClass }).catch((e: any) => e);
     expect(error).toBeInstanceOf(InstanceSizeError);
     expect(error.code).toBe('unsupported');
-    expect(error.fallback).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -59,14 +74,22 @@ describe('sprites standard sizes', () => {
     },
   );
 
-  it('still creates without sizeClass and sends no sizing fields', async () => {
+  it('still creates without sizeClass and sends no sizing fields (only the idle defaults)', async () => {
     const sandbox = await sprites({ apiKey: 'test' }).sandbox.create({ name: 'plain' });
     expect(sandbox.sizing).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.sprites.dev/v1/sprites');
     const body = JSON.parse(init.body);
-    expect(body).toEqual({ name: 'plain', url_settings: { auth: 'public' } });
+    expect(body).toEqual({ name: 'plain', url_settings: { auth: 'public' }, config: { auto_idle: 'suspend', idle_timeout_ms: 300000 } });
+  });
+
+  it('maps timeout to idle_timeout_ms and lets caller config win', async () => {
+    await sprites({ apiKey: 'test' }).sandbox.create({ name: 't', timeout: 90_000 } as any);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).config).toEqual({ auto_idle: 'suspend', idle_timeout_ms: 90000 });
+    fetchMock.mockClear();
+    await sprites({ apiKey: 'test' }).sandbox.create({ name: 'u', config: { auto_idle: false } } as any);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).config).toEqual({ auto_idle: false, idle_timeout_ms: 300000 });
   });
 
   it('treats sizeClass: undefined as no request', async () => {
