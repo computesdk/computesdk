@@ -2032,6 +2032,124 @@ describe('Amber session passes and lanes', () => {
     }
   });
 
+  /** The client's private acquireSeed, to drive callers of a shared request directly. */
+  type Seeds = {
+    acquireSeed: (id: string, timeoutMs: number, background?: boolean, signal?: AbortSignal) => Promise<{ seed: { pass: string } } | null>;
+  };
+
+  it('sends no request for passes and dials no Door once the client closes: before, in the same turn, and while one is out', async () => {
+    const door = await fakeDoor();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const signals: AbortSignal[] = [];
+    const prototype = AmberClient.prototype as unknown as { requestSite: (...args: unknown[]) => Promise<unknown> };
+    const requestSite = prototype.requestSite;
+    vi.spyOn(prototype, 'requestSite').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      if (args[0] === 'GET') signals.push(args[3] as AbortSignal);
+      return requestSite.apply(this, args);
+    });
+    try {
+      // Closed before the call.
+      const before = passClient(door);
+      before.client.close();
+      await expect(before.client.exec(BOX_ID, 'true')).rejects.toThrow('Amber client is closed');
+      expect(before.gets).toEqual([]);
+      // Closed in the same turn, before the shared request goes out.
+      const queued = passClient(door);
+      const outcomes = Promise.allSettled([queued.client.exec(BOX_ID, 'true'), queued.client.copyIn(BOX_ID, '/tmp/a', upload)]);
+      queued.client.close();
+      for (const outcome of await outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'Amber client is closed' } });
+      expect(queued.gets).toEqual([]);
+      // Closed while the shared request is out: it is aborted, and its answer goes to no one.
+      const during = passClient(door, { gate: () => gate });
+      const waiting = Promise.allSettled([
+        during.client.exec(BOX_ID, 'true'),
+        during.client.copyIn(BOX_ID, '/tmp/a', upload),
+        (during.client as unknown as Seeds).acquireSeed(BOX_ID, 5_000, true),
+      ]);
+      await vi.waitFor(() => expect(during.gets).toHaveLength(1));
+      during.client.close();
+      const [command, copy, prewarm] = await waiting;
+      expect(command).toMatchObject({ status: 'rejected', reason: { message: 'Amber client is closed' } });
+      expect(copy).toMatchObject({ status: 'rejected', reason: { message: 'Amber client is closed' } });
+      expect(prewarm).toEqual({ status: 'fulfilled', value: null });
+      expect(signals.at(-1)!.aborted).toBe(true);
+      open();
+      await pause(50);
+      expect(during.gets).toHaveLength(1);
+      expect(door.connections).toBe(0);
+    } finally {
+      open();
+    }
+  });
+
+  it('starts a new request for a caller that comes while one is out, and serves callers in the foreground before prewarms', async () => {
+    const door = await fakeDoor();
+    const gates: Array<() => void> = [];
+    let many = true;
+    const signed = signedPlacement(door.port);
+    const gets: string[] = [];
+    let n = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
+      siteRequest: async (method, target) => {
+        gets.push(target);
+        await new Promise<void>((resolve) => gates.push(resolve));
+        const asked = new URL(target, 'https://site.test').searchParams.get('sessions');
+        const passes = Array.from({ length: asked !== null && many ? Number(asked) : 1 }, () => `pass-${++n}`);
+        return {
+          placement_token: signed.token,
+          sandbox: { id: BOX_ID, state: 'running' },
+          session_pass: passes[0],
+          ...(asked !== null && many ? { session_passes: passes } : {}),
+        };
+      },
+    });
+    const seeds = client as unknown as Seeds;
+    try {
+      const first = seeds.acquireSeed(BOX_ID, 5_000, true);
+      await vi.waitFor(() => expect(gets).toHaveLength(1));
+      // The first request is out: a caller now starts its own, and never waits behind the prewarm's.
+      const second = seeds.acquireSeed(BOX_ID, 5_000);
+      await vi.waitFor(() => expect(gets).toHaveLength(2));
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}`, `/api/v1/sandboxes/${BOX_ID}`]);
+      gates[1]!();
+      expect((await second)!.seed.pass).toBe('pass-1');
+      gates[0]!();
+      expect((await first)!.seed.pass).toBe('pass-2');
+      // A site that gives one pass: the caller in the foreground gets it, though the prewarm came first.
+      many = false;
+      const prewarm = seeds.acquireSeed(BOX_ID, 5_000, true);
+      const command = seeds.acquireSeed(BOX_ID, 5_000);
+      await vi.waitFor(() => expect(gets).toHaveLength(3));
+      expect(gets[2]).toBe(`/api/v1/sandboxes/${BOX_ID}?sessions=4`);
+      gates[2]!();
+      expect((await command)!.seed.pass).toBe('pass-3');
+      // The prewarm asks again, alone.
+      await vi.waitFor(() => expect(gets).toHaveLength(4));
+      expect(gets[3]).toBe(`/api/v1/sandboxes/${BOX_ID}`);
+      gates[3]!();
+      expect((await prewarm)!.seed.pass).toBe('pass-4');
+    } finally {
+      for (const open of gates) open();
+      client.close();
+    }
+  });
+
+  it('hands over no session that is not healthy: the waiter stays to bind its own', () => {
+    const client = new AmberClient({ apiKey: 'test' }, { siteRequest: async () => ({}) });
+    const lanes = { epoch: 0, active: 1, waiting: [vi.fn()] };
+    const socket = new tls.TLSSocket(new net.Socket());
+    socket.destroy();
+    const placement = { exp: Math.floor(Date.now() / 1000) + 300 };
+    const handOff = (client as unknown as { handOff: (id: string, lanes: unknown, bound: unknown) => boolean }).handOff.bind(client);
+    expect(handOff(BOX_ID, lanes, { socket, placement, fromCache: true })).toBe(false);
+    expect(lanes.waiting).toHaveLength(1);
+    expect(lanes.waiting[0]).not.toHaveBeenCalled();
+    client.close();
+  });
+
   it('lets a caller that leaves a shared request leave it to the others, and aborts it when the last one leaves', async () => {
     const door = await fakeDoor();
     let open!: () => void;
@@ -2046,9 +2164,7 @@ describe('Amber session passes and lanes', () => {
       if (args[0] === 'GET') signals.push(args[3] as AbortSignal);
       return requestSite.apply(this, args);
     });
-    const seeds = client as unknown as {
-      acquireSeed: (id: string, timeoutMs: number, background?: boolean, signal?: AbortSignal) => Promise<{ seed: { pass: string } } | null>;
-    };
+    const seeds = client as unknown as Seeds;
     try {
       const leaving = new AbortController();
       const first = seeds.acquireSeed(BOX_ID, 5_000, true, leaving.signal);

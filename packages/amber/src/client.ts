@@ -1994,6 +1994,9 @@ function noAnswer(error: unknown): boolean {
   return typeof ((error ?? {}) as { status?: unknown }).status !== 'number';
 }
 
+/** What an operation fails with when it needs a session pass after its client closed. */
+const CLIENT_CLOSED = 'Amber client is closed';
+
 /** What a fork that never reached the site fails with when its client closes. */
 const FORK_CLOSED = 'Amber client closed before the fork reached the site';
 
@@ -2212,8 +2215,10 @@ export class AmberClient {
   readonly #config: ResolvedConfig;
   readonly #dependencies: AmberClientDependencies;
   readonly #sessions = new Map<string, BoxSessions>();
-  /** The shared request for session passes that each sandbox's callers join now (acquireSeed). */
+  /** The shared request for session passes that each sandbox's callers join now, before it goes out (acquireSeed). */
   readonly #seedRefills = new Map<string, SeedRefill>();
+  /** The shared requests for passes that went out and wait for the site, so close() can end them. */
+  readonly #refillsOut = new Set<SeedRefill>();
   /** Whether the site gives several session passes for `?sessions=N`: unknown until a shared request is answered. */
   #siteGivesSessions: boolean | undefined;
   /** The short operations of each sandbox that hold or wait for a session (laneSession). */
@@ -2300,6 +2305,10 @@ export class AmberClient {
       for (const wake of lanes.waiting.splice(0)) wake(null);
     }
     this.#lanes.clear();
+    // No request for passes goes out after this, and none that is out hands a pass to anyone.
+    for (const refill of [...this.#seedRefills.values(), ...this.#refillsOut]) this.endRefill(refill);
+    this.#seedRefills.clear();
+    this.#refillsOut.clear();
     this.#knownSnapshots.clear();
     for (const end of [...this.#closeWaits]) end();
     this.#boxHomes.clear();
@@ -3060,11 +3069,11 @@ export class AmberClient {
 
   /**
    * One session pass for a sandbox, spent by this caller alone. A pass the client holds goes first. Otherwise the
-   * callers that find none in one turn, and those that come while its request is out, share one
-   * `GET /api/v1/sandboxes/{id}`. It asks for a pass for each of them, and at least MIN_SESSIONS_ASKED, with
-   * `?sessions=N`, when more than one waits. The passes beyond them are held for the next callers. A caller that leaves,
-   * by its timeout or its signal, leaves the request to the others. A site that gives one pass for `?sessions=N` is
-   * from before it: then each caller asks alone, as before.
+   * callers that find none in one turn share one `GET /api/v1/sandboxes/{id}`. It asks for a pass for each of them, and
+   * at least MIN_SESSIONS_ASKED, with `?sessions=N`, when more than one waits. The passes beyond them are held for the
+   * next callers. A caller that leaves, by its timeout or its signal, leaves the request to the others. A site that
+   * gives one pass for `?sessions=N` is from before it: then each caller asks alone, as before. A closed client asks for
+   * none: a background caller gets null, and any other fails.
    */
   private acquireSeed(
     id: string,
@@ -3072,6 +3081,7 @@ export class AmberClient {
     background = false,
     signal?: AbortSignal,
   ): Promise<{ seed: SessionSeed; fromCache: boolean } | null> {
+    if (this.#closed) return background ? Promise.resolve(null) : Promise.reject(safeError(CLIENT_CLOSED));
     const held = this.takeSeed(id);
     if (held) return Promise.resolve({ seed: held, fromCache: true });
     if (signal?.aborted) return Promise.reject(safeError('Amber site request aborted'));
@@ -3107,6 +3117,11 @@ export class AmberClient {
 
   /** Puts a waiter on the sandbox's shared request for passes: the one of its epoch, or a new one sent in a microtask. */
   private joinRefill(id: string, waiter: SeedWaiter): void {
+    if (this.#closed) {
+      if (waiter.background) waiter.give(null);
+      else waiter.fail(safeError(CLIENT_CLOSED));
+      return;
+    }
     const epoch = this.epochOf(id);
     if (this.#siteGivesSessions === false) {
       const alone: SeedRefill = { epoch, waiters: [waiter] };
@@ -3125,6 +3140,16 @@ export class AmberClient {
     refill.waiters.push(waiter);
   }
 
+  /** Ends a request for passes as its client closes: it is aborted, and its waiters get no pass. */
+  private endRefill(refill: SeedRefill): void {
+    refill.controller?.abort();
+    for (const waiter of refill.waiters.splice(0)) {
+      waiter.refill = undefined;
+      if (waiter.background) waiter.give(null);
+      else waiter.fail(safeError(CLIENT_CLOSED));
+    }
+  }
+
   /** Takes a waiter off its request, and aborts the request once no one waits for it. */
   private leaveRefill(waiter: SeedWaiter): void {
     const refill = waiter.refill;
@@ -3135,13 +3160,15 @@ export class AmberClient {
     if (!refill.waiters.length) refill.controller?.abort();
   }
 
-  /** Sends a shared request for passes, and hands one to each of its waiters, in the order they came. */
+  /**
+   * Sends a shared request for passes, and hands one to each of its waiters: callers in the foreground first, then
+   * prewarms, each in the order they came. The request leaves the sandbox's slot as it goes out, so a caller that comes
+   * later starts the next one, with its own timeout, rather than wait behind this one.
+   */
   private async sendRefill(id: string, refill: SeedRefill): Promise<void> {
-    const forget = () => {
-      if (this.#seedRefills.get(id) === refill) this.#seedRefills.delete(id);
-    };
-    if (!refill.waiters.length) {
-      forget();
+    if (this.#seedRefills.get(id) === refill) this.#seedRefills.delete(id);
+    if (!refill.waiters.length || this.#closed) {
+      this.endRefill(refill);
       return;
     }
     const count = refill.waiters.length;
@@ -3150,6 +3177,7 @@ export class AmberClient {
       : 1;
     const controller = new AbortController();
     refill.controller = controller;
+    this.#refillsOut.add(refill);
     const timeoutMs = Math.max(1, Math.max(...refill.waiters.map((waiter) => waiter.deadlineMs)) - Date.now());
     const target = `/api/v1/sandboxes/${encodeURIComponent(id)}${asked > 1 ? `?sessions=${asked}` : ''}`;
     let reply: Record<string, unknown> | undefined;
@@ -3159,10 +3187,11 @@ export class AmberClient {
     } catch (error) {
       failure = error;
     }
-    forget();
-    // Callers that come from now on start the next request; these are this one's.
+    this.#refillsOut.delete(refill);
     const waiters = refill.waiters.splice(0);
     for (const waiter of waiters) waiter.refill = undefined;
+    // close() already ended this request's waiters.
+    if (this.#closed) return;
     let answer: ReturnType<AmberClient['seedsFromSite']> | undefined;
     if (reply) {
       try {
@@ -3176,11 +3205,12 @@ export class AmberClient {
       return;
     }
     const cold = this.hasColdWakeHint(reply);
-    if (asked > 1 && !cold) this.#siteGivesSessions = Array.isArray(reply.session_passes);
-    const moved = this.#closed || this.epochOf(id) !== refill.epoch;
+    const given = reply.session_passes;
+    if (asked > 1 && !cold) this.#siteGivesSessions = Array.isArray(given) && given.length > 1;
+    const moved = this.epochOf(id) !== refill.epoch;
     const { placement, seeds } = answer;
     const leftover: SeedWaiter[] = [];
-    for (const waiter of waiters) {
+    for (const waiter of [...waiters.filter((each) => !each.background), ...waiters.filter((each) => each.background)]) {
       if (waiter.background && (cold || moved)) {
         waiter.give(null);
         continue;
@@ -3194,7 +3224,7 @@ export class AmberClient {
       waiter.give(seed);
     }
     if (!moved) this.rememberSession(id, placement, seeds);
-    // Waiters that came after the request went out and found no pass left ask again, together.
+    // Waiters that found no pass left, as when the site gave one, ask again together.
     for (const waiter of leftover) this.joinRefill(id, waiter);
   }
 
@@ -3366,7 +3396,16 @@ export class AmberClient {
 
   /** Hands a kept session to the first short operation that waits for one at the same epoch. */
   private handOff(id: string, lanes: BoxLanes, bound: BoundSession): boolean {
-    if (this.#closed || this.epochOf(id) !== lanes.epoch) return false;
+    if (this.#closed || this.epochOf(id) !== lanes.epoch || !lanes.waiting.length) return false;
+    // The same health that a parked session needs (parkReadySession).
+    const { socket, placement } = bound;
+    if (
+      placement.exp < Math.floor(Date.now() / 1000) + 5
+      || socket.destroyed
+      || !socket.writable
+      || socket.readableEnded
+      || socket.readableLength > 0
+    ) return false;
     const wake = lanes.waiting.shift();
     if (!wake) return false;
     wake({ socket: bound.socket, placement: bound.placement, fromCache: true });
