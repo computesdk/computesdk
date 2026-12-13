@@ -521,3 +521,144 @@ describe('codewire @codewire/sdk@0.2.0 typed method wiring', () => {
     }
   });
 });
+
+describe('codewire context cache and snapshot delete retries', () => {
+  it('caches organization discovery across separate codewire() instances and evicts on failure', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const prevOrg = process.env.CODEWIRE_ORGANIZATION_ID;
+    const prevShortOrg = process.env.CODEWIRE_ORG_ID;
+    delete process.env.CODEWIRE_ORGANIZATION_ID;
+    delete process.env.CODEWIRE_ORG_ID;
+
+    try {
+      let listOrgCalls = 0;
+      let listSnapCalls = 0;
+      fetchSpy.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith('/codewire.v1.OrganizationService/ListOrganizations')) {
+          listOrgCalls += 1;
+          return new Response(
+            JSON.stringify({ organizations: [{ organization: { id: 'org-cached-1' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.endsWith('/codewire.v1.SnapshotService/ListSnapshots')) {
+          listSnapCalls += 1;
+          return new Response(JSON.stringify({ snapshots: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error(`unexpected fetch url: ${url}`);
+      });
+
+      const p1 = codewire({
+        apiKey: 'cw_cache_test_key_1',
+        apiUrl: 'https://cache-test.example.invalid',
+      });
+      const p2 = codewire({
+        apiKey: 'cw_cache_test_key_1',
+        apiUrl: 'https://cache-test.example.invalid',
+      });
+
+      await p1.snapshot!.list();
+      await p2.snapshot!.list();
+
+      expect(listOrgCalls).toBe(1);
+      expect(listSnapCalls).toBe(2);
+
+      // Transient discovery failure must not poison the cache for subsequent calls.
+      let failOnce = true;
+      let retryOrgCalls = 0;
+      fetchSpy.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith('/codewire.v1.OrganizationService/ListOrganizations')) {
+          retryOrgCalls += 1;
+          if (failOnce) {
+            failOnce = false;
+            return new Response(JSON.stringify({ code: 'unavailable', message: 'temporary' }), {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({ organizations: [{ organization: { id: 'org-recovered' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.endsWith('/codewire.v1.SnapshotService/ListSnapshots')) {
+          return new Response(JSON.stringify({ snapshots: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error(`unexpected fetch url: ${url}`);
+      });
+
+      const pFail = codewire({
+        apiKey: 'cw_cache_test_key_retry',
+        apiUrl: 'https://cache-retry.example.invalid',
+      });
+      await expect(pFail.snapshot!.list()).rejects.toThrow(/ListOrganizations failed/);
+
+      const pRecover = codewire({
+        apiKey: 'cw_cache_test_key_retry',
+        apiUrl: 'https://cache-retry.example.invalid',
+      });
+      await expect(pRecover.snapshot!.list()).resolves.toEqual([]);
+      expect(retryOrgCalls).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevOrg !== undefined) process.env.CODEWIRE_ORGANIZATION_ID = prevOrg;
+      if (prevShortOrg !== undefined) process.env.CODEWIRE_ORG_ID = prevShortOrg;
+    }
+  });
+
+  it('retries snapshot.delete on 409 SNAPSHOT_IN_USE and does not retry 500 errors', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      let attempts = 0;
+      fetchSpy.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith('/codewire.v1.SnapshotService/DeleteSnapshot')) {
+          attempts += 1;
+          if (attempts < 3) {
+            return new Response(
+              JSON.stringify({ code: 'failed_precondition', message: 'SNAPSHOT_IN_USE' }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response('{}', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error(`unexpected fetch url: ${url}`);
+      });
+
+      const provider = codewire({
+        apiKey: 'cw_snap_retry_key',
+        organizationId: 'org-snap-retry',
+        apiUrl: 'https://snap-retry.example.invalid',
+      });
+
+      await provider.snapshot!.delete('snap-in-use-1');
+      expect(attempts).toBe(3);
+
+      // Non-retryable 500 error fails on first attempt.
+      let errAttempts = 0;
+      fetchSpy.mockImplementation(async () => {
+        errAttempts += 1;
+        return new Response(JSON.stringify({ code: 'internal', message: 'boom' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+
+      await expect(provider.snapshot!.delete('snap-boom')).rejects.toThrow(/DeleteSnapshot failed/);
+      expect(errAttempts).toBe(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

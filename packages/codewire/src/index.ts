@@ -134,6 +134,15 @@ type ConfigWithContext = CodewireConfig & {
 const DEFAULT_API_URL = 'https://codewire.sh';
 const DEFAULT_TTL_SECONDS = 3600;
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
+const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 15_000;
+const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
+const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
+
+// Reuse resolved organization discovery and Codewire clients across repeated
+// `codewire({ apiKey })` factory calls with identical credentials so callers
+// that create fresh provider instances per operation do not pay an extra
+// `ListOrganizations` round trip on every create.
+const resolvedContextCache = new Map<string, Promise<ResolvedContext>>();
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -277,28 +286,58 @@ async function discoverOrganizationId(apiUrl: string, apiKey: string): Promise<s
 }
 
 async function getContext(config: ConfigWithContext): Promise<ResolvedContext> {
-  if (!config.__ctxPromise) {
-    config.__ctxPromise = (async () => {
-      const apiKey = resolveApiKey(config);
-      const apiUrl = resolveApiUrl(config);
-      const orgId =
-        config.organizationId ??
-        process.env.CODEWIRE_ORGANIZATION_ID ??
-        process.env.CODEWIRE_ORG_ID ??
-        (await discoverOrganizationId(apiUrl, apiKey));
+  if (config.__ctxPromise) {
+    return config.__ctxPromise;
+  }
+
+  const apiKey = resolveApiKey(config);
+  const apiUrl = resolveApiUrl(config);
+  const explicitOrgId =
+    config.organizationId ??
+    process.env.CODEWIRE_ORGANIZATION_ID ??
+    process.env.CODEWIRE_ORG_ID;
+  const timeout = config.timeout ?? 120_000;
+  const cacheKey = `${apiUrl}\0${apiKey}\0${explicitOrgId ?? ''}\0${timeout}`;
+
+  let cached = resolvedContextCache.get(cacheKey);
+  if (!cached) {
+    const pending = (async () => {
+      const orgId = explicitOrgId ?? (await discoverOrganizationId(apiUrl, apiKey));
       const client = new Codewire({
         apiKey,
         organizationId: orgId,
         apiUrl,
-        timeout: config.timeout ?? 120_000,
+        timeout,
       });
       return { client, orgId, apiUrl, apiKey };
     })().catch((err) => {
-      config.__ctxPromise = undefined;
+      if (resolvedContextCache.get(cacheKey) === pending) {
+        resolvedContextCache.delete(cacheKey);
+      }
+      if (config.__ctxPromise === pending) {
+        config.__ctxPromise = undefined;
+      }
       throw err;
     });
+    resolvedContextCache.set(cacheKey, pending);
+    cached = pending;
   }
-  return config.__ctxPromise;
+
+  config.__ctxPromise = cached;
+  return cached;
+}
+
+function isSnapshotInUseError(err: unknown): boolean {
+  const e = err as Error & { status?: number; code?: string };
+  if (e?.status === 409) {
+    return true;
+  }
+  const code = typeof e?.code === 'string' ? e.code.toLowerCase() : '';
+  if (code === 'failed_precondition' || code === 'already_exists') {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return msg.includes('snapshot_in_use') || msg.includes('in use');
 }
 
 function mapStatus(state: string): 'running' | 'stopped' | 'error' {
@@ -1075,20 +1114,30 @@ export const codewire = defineProvider<
 
       delete: async (config: ConfigWithContext, snapshotId: string): Promise<void> => {
         const ctx = await getContext(config);
-        try {
-          await connectPost(
-            ctx.apiUrl,
-            ctx.apiKey,
-            'codewire.v1.SnapshotService/DeleteSnapshot',
-            { orgId: ctx.orgId, snapshotId },
-            30_000
-          );
-        } catch (err) {
-          const e = err as Error & { status?: number; code?: string };
-          if (e.status === 404 || e.code === 'not_found') {
+        const deadline = Date.now() + SNAPSHOT_DELETE_RETRY_BUDGET_MS;
+        let backoffMs = SNAPSHOT_DELETE_INITIAL_BACKOFF_MS;
+        for (;;) {
+          try {
+            await connectPost(
+              ctx.apiUrl,
+              ctx.apiKey,
+              'codewire.v1.SnapshotService/DeleteSnapshot',
+              { orgId: ctx.orgId, snapshotId },
+              30_000
+            );
             return;
+          } catch (err) {
+            const e = err as Error & { status?: number; code?: string };
+            if (e.status === 404 || e.code === 'not_found') {
+              return;
+            }
+            const remainingMs = deadline - Date.now();
+            if (!isSnapshotInUseError(err) || remainingMs <= 0) {
+              throw err;
+            }
+            await new Promise((r) => setTimeout(r, Math.min(backoffMs, remainingMs)));
+            backoffMs = Math.min(backoffMs * 2, SNAPSHOT_DELETE_MAX_BACKOFF_MS);
           }
-          throw err;
         }
       },
     },

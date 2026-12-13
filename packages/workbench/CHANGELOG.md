@@ -1,5 +1,17 @@
 # @computesdk/workbench
 
+## 33.0.71
+
+### Patch Changes
+
+- Updated dependencies [cce661f]
+- Updated dependencies [1e8149c]
+- Updated dependencies [dbaa0d3]
+  - @computesdk/e2b@1.7.91
+  - @computesdk/boat@1.0.22
+  - @computesdk/daytona@1.7.78
+  - @computesdk/microsandbox@0.1.45
+
 ## 33.0.70
 
 ### Patch Changes

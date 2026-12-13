@@ -7,6 +7,7 @@ import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
+import { createComputer } from './create';
 import { gateOf } from './gate';
 import type { HeavenComputer, HeavenConfig, Operation } from './client';
 import { run, stream } from './commands';
@@ -174,7 +175,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
         let created: CreateAnswer;
         for (;;) {
           try {
-            created = await change<CreateAnswer>(config, '/v1/computer/create', body, { throwBusy: true });
+            created = await createComputer(config, body, options?.name === undefined);
             break;
           } catch (error) {
             // The pool is creating as many Computers as it creates at once: wait for room, then ask again.
