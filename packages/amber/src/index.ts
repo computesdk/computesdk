@@ -674,6 +674,7 @@ const makeProviderDefinition = (
           if (held || (error as { code?: string }).code !== 'volume_attached') throw error;
           return fork(true);
         });
+        client.rememberKnownSnapshot(snapshot.id);
         return snapshotOf(snapshot.data, name);
       },
 
@@ -681,6 +682,9 @@ const makeProviderDefinition = (
         const source = options?.instanceId ?? options?.sandboxId;
         const client = providerClientFor(config);
         const sandboxes = await client.list();
+        for (const sandbox of sandboxes) {
+          if (isSnapshot(sandbox.data)) client.rememberKnownSnapshot(sandbox.id);
+        }
         const found = sandboxes
           .map((sandbox) => sandbox.data)
           .filter((data) => isSnapshot(data) && (source === undefined || data.labels?.[SNAPSHOT_SOURCE_LABEL] === source))
@@ -689,8 +693,14 @@ const makeProviderDefinition = (
       },
 
       delete: async (config, snapshotId): Promise<void> => {
-        // The site filters the list without assigning cold boxes a wake placement.
         const client = providerClientFor(config);
+        // A snapshot this client made or listed needs no list: it is a snapshot until it is destroyed.
+        if (client.isKnownSnapshot(snapshotId)) {
+          await client.destroy(snapshotId);
+          return;
+        }
+        // Any other id is checked first, so that snapshot.delete never destroys a sandbox that is not a snapshot. The
+        // site filters the list without assigning cold boxes a wake placement.
         const snapshots = await client.list({ [SNAPSHOT_LABEL]: 'true' });
         if (!snapshots.some((sandbox) => sandbox.id === snapshotId && isSnapshot(sandbox.data))) return;
         await client.destroy(snapshotId);

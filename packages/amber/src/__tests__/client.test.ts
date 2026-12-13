@@ -6,6 +6,7 @@ import {
   X509Certificate,
   createHash,
   generateKeyPairSync,
+  hash,
   sign,
 } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -851,7 +852,8 @@ describe('Amber provider mapping', () => {
       expect(forkClients).toEqual([originalClient]);
       await original.destroy();
       await originalProvider.snapshot!.delete(snapshot.id);
-      expect(listClients).toEqual([originalClient]);
+      // The original client made the snapshot and still knows it: so the delete needs no list.
+      expect(listClients).toEqual([]);
       expect(destroyClients).toEqual([originalClient, originalClient]);
     } finally {
       create.mockRestore();
@@ -870,7 +872,7 @@ describe('Amber provider mapping', () => {
 const DATA = Buffer.concat(Array.from({ length: 6400 }, (_, i) => createHash('sha256').update(String(i)).digest()));
 const CHANGED = Buffer.from(DATA).reverse();
 const SWITCH = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: amber-frames\r\nConnection: Upgrade\r\n\r\n';
-const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+const sha = (data: Buffer) => hash('sha256', data);
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What goes wrong on one copy-out stream of the fake Door. */
@@ -922,6 +924,8 @@ interface FakeDoor {
   copyInChunks: number;
   /** In verify mode, the End of /copy-in reports a digest of other bytes. */
   copyInWrongDigest: boolean;
+  /** Called when /copy-in is asked for, before the Door answers. */
+  onCopyIn: (() => void) | undefined;
   /** Whether /v1/sessions hangs indefinitely without replying. */
   hangSessions: boolean;
   /** Simulates sequence-91 inline session binding on POST /v1/boxes and /fork via X-Amber-Session-Pass. */
@@ -1023,6 +1027,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     copyInMode: 'stall',
     copyInChunks: 0,
     copyInWrongDigest: false,
+    onCopyIn: undefined,
     hangSessions: false,
     bindSessionOnCreate: false,
     requireBoundSession: false,
@@ -1304,6 +1309,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
         } else if (target === `/v1/boxes/${BOX_ID}/copy-out`) {
           upgraded = serveCopyOut(socket, out, body) && !inBody;
         } else if (/^\/v1\/boxes\/box_[a-z2-7]{16}\/copy-in$/.test(target)) {
+          door.onCopyIn?.();
           upgraded = !inBody;
           out.write(SWITCH);
           if (door.copyInMode === 'verify' && framed) {
@@ -1540,7 +1546,7 @@ describe('Amber downloads that survive a broken stream', () => {
     client.close();
   });
 
-  it('hashes an upload batch by batch as it goes to the socket, each byte once, and checks the End against it', async () => {
+  it('hashes an upload batch by batch from the bytes that went to the socket, each byte once, and checks the End against it', async () => {
     const door = await fakeDoor({ copyInMode: 'verify' });
     const client = doorClient(door);
     const hashes = Object.getPrototypeOf(createHash('sha256')) as { update: (...args: unknown[]) => unknown };
@@ -1548,35 +1554,52 @@ describe('Amber downloads that survive a broken stream', () => {
     const update = vi.spyOn(hashes, 'update');
     try {
       for (const size of [40 * 1024, 32 * 1024 * 1024]) {
-        const data = Buffer.alloc(size, 0x63);
-        update.mockClear();
+        const data = Buffer.allocUnsafe(size);
+        for (let i = 0; i < size; i += 1) data[i] = i % 251;
         door.copyInChunks = 0;
-        // For each update of the upload's bytes: where it starts and ends in the file, and the frames the Door had then.
-        const seen: Array<{ from: number; to: number; framesAtDoor: number }> = [];
+        // Each piece the client hashed once the Door got the copy-in, whether it was read from `data` itself, and the
+        // frames the Door had then. The session's own hashing comes before.
+        let asked = false;
+        door.onCopyIn = () => {
+          asked = true;
+        };
+        const seen: Array<{ piece: Buffer; fromData: boolean; framesAtDoor: number }> = [];
         update.mockImplementation(function (this: unknown, ...args: unknown[]) {
-          const chunk = args[0];
-          if (Buffer.isBuffer(chunk) && chunk.buffer === data.buffer) {
-            const from = chunk.byteOffset - data.byteOffset;
-            seen.push({ from, to: from + chunk.length, framesAtDoor: door.copyInChunks });
-          }
+          const piece = args[0];
+          if (asked && Buffer.isBuffer(piece)) seen.push({ piece, fromData: piece.buffer === data.buffer, framesAtDoor: door.copyInChunks });
           return original.apply(this, args);
         });
         await client.copyIn(BOX_ID, '/tmp/up.bin', data);
-        // Each byte is hashed once, in order, and all of them are.
-        expect(seen[0]?.from).toBe(0);
-        for (let i = 1; i < seen.length; i += 1) expect(seen[i].from).toBe(seen[i - 1].to);
-        expect(seen.at(-1)?.to).toBe(size);
+        // Each byte is hashed once, in order, and all of them are: from the bytes made for the socket, not from `data`.
+        expect(seen.some((each) => each.fromData)).toBe(false);
+        expect(Buffer.concat(seen.map((each) => each.piece)).equals(data)).toBe(true);
         if (size > 64 * 1024) {
           // The large file is hashed in batches, and its end only after the Door had read frames of it.
           expect(seen.length).toBeGreaterThan(1);
           expect(seen.at(-1)!.framesAtDoor).toBeGreaterThan(0);
         } else {
-          // A stream in a request body is hashed whole once it is sent.
+          // A stream in a request body is hashed whole once the Door took it.
           expect(seen).toHaveLength(1);
         }
       }
     } finally {
+      door.onCopyIn = undefined;
       update.mockRestore();
+      client.close();
+    }
+  });
+
+  it('checks a copy-in against the bytes that went, when the caller changes its buffer during the call', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    try {
+      for (const size of [40 * 1024, 2 * 1024 * 1024]) {
+        const data = Buffer.alloc(size, 0x65);
+        door.onCopyIn = () => data.fill(0x66);
+        await expect(client.copyIn(BOX_ID, '/tmp/up.bin', data)).resolves.toBeUndefined();
+      }
+    } finally {
+      door.onCopyIn = undefined;
       client.close();
     }
   });
@@ -1815,7 +1838,8 @@ describe('Amber Door connections', () => {
   });
 
   it('holds fresh dials to one Door to 24 until each is proven', async () => {
-    const door = await fakeDoor({ sessionDelayMs: 40 });
+    // Each command takes longer than a short operation waits for a lane, so each binds a session of its own.
+    const door = await fakeDoor({ sessionDelayMs: 40, execDelayMs: 600 });
     const client = doorClient(door);
     await Promise.all(Array.from({ length: 36 }, () => client.exec(BOX_ID, 'true')));
     expect(door.connections).toBe(36);
@@ -1903,6 +1927,232 @@ describe('Amber Door connections', () => {
   });
 });
 
+describe('Amber session passes and lanes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A client whose site answers `GET /api/v1/sandboxes/{id}` with new passes `pass-1`, `pass-2` and on. With
+   * `?sessions=N` it gives N in `session_passes`, as the site does, unless `many` is false, as a site from before it.
+   */
+  function passClient(
+    door: FakeDoor,
+    answer: { many?: boolean; expiresAt?: () => number | undefined; gate?: () => Promise<void>; prewarmSessions?: number } = {},
+  ) {
+    const signed = signedPlacement(door.port);
+    const gets: string[] = [];
+    let n = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: answer.prewarmSessions ?? 0 }, {
+      siteRequest: async (method, target) => {
+        if (method !== 'GET') return {};
+        gets.push(target);
+        await answer.gate?.();
+        const asked = new URL(target, 'https://site.test').searchParams.get('sessions');
+        const many = asked !== null && answer.many !== false;
+        const passes = Array.from({ length: many ? Number(asked) : 1 }, () => `pass-${++n}`);
+        const expiresAt = answer.expiresAt ? answer.expiresAt() : Math.floor(Date.now() / 1_000) + 300;
+        return {
+          placement_token: signed.token,
+          sandbox: { id: BOX_ID, state: 'running' },
+          session_pass: passes[0],
+          ...(many ? { session_passes: passes, ...(expiresAt === undefined ? {} : { session_pass_expires_at: expiresAt }) } : {}),
+        };
+      },
+    });
+    return { client, gets };
+  }
+  const binds = (door: FakeDoor) => door.requests.filter((r) => r.target === '/v1/sessions').map((r) => r.headers.authorization);
+  const upload = Buffer.alloc(100 * 1024, 0x67);
+  const uploads = (client: AmberClient, n: number) => Promise.all(Array.from({ length: n }, (_, i) => client.copyIn(BOX_ID, `/tmp/up${i}.bin`, upload)));
+
+  it('asks the site once, with ?sessions=10, for 10 uploads that start together, and binds each with a pass of its own', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door);
+    try {
+      await uploads(client, 10);
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=10`]);
+      expect(binds(door)).toHaveLength(10);
+      expect(new Set(binds(door)).size).toBe(10);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks plainly for one caller, and holds the passes beyond the callers of a shared request for the next ones', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door);
+    try {
+      await uploads(client, 1);
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}`]);
+      await uploads(client, 2);
+      await uploads(client, 2);
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}`, `/api/v1/sandboxes/${BOX_ID}?sessions=4`]);
+      expect(binds(door)).toEqual(['AmberPass pass-1', 'AmberPass pass-2', 'AmberPass pass-3', 'AmberPass pass-4', 'AmberPass pass-5'].map(String));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('spends no held pass past its expiry: the site\'s less 60 s, or 240 s after it came', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    let expiresAt: number | undefined = Math.floor(Date.now() / 1_000) + 30;
+    const { client, gets } = passClient(door, { expiresAt: () => expiresAt });
+    try {
+      await uploads(client, 2);
+      await uploads(client, 1);
+      // The site said the passes end in 30 s: the two held ones are within the margin, so the next upload asks again.
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=4`, `/api/v1/sandboxes/${BOX_ID}`]);
+      gets.length = 0;
+      expiresAt = undefined;
+      await uploads(client, 2);
+      await uploads(client, 1);
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=4`]);
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 241_000);
+      await uploads(client, 1);
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=4`, `/api/v1/sandboxes/${BOX_ID}`]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks alone, as before, once the site gives one pass for ?sessions=N', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door, { many: false });
+    try {
+      await uploads(client, 3);
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=4`, `/api/v1/sandboxes/${BOX_ID}`, `/api/v1/sandboxes/${BOX_ID}`]);
+      gets.length = 0;
+      await uploads(client, 3);
+      expect(gets).toEqual(Array(3).fill(`/api/v1/sandboxes/${BOX_ID}`));
+      expect(new Set(binds(door)).size).toBe(6);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('lets a caller that leaves a shared request leave it to the others, and aborts it when the last one leaves', async () => {
+    const door = await fakeDoor();
+    let open!: () => void;
+    let gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const { client, gets } = passClient(door, { gate: () => gate });
+    const signals: AbortSignal[] = [];
+    const prototype = AmberClient.prototype as unknown as { requestSite: (...args: unknown[]) => Promise<unknown> };
+    const requestSite = prototype.requestSite;
+    vi.spyOn(prototype, 'requestSite').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      if (args[0] === 'GET') signals.push(args[3] as AbortSignal);
+      return requestSite.apply(this, args);
+    });
+    const seeds = client as unknown as {
+      acquireSeed: (id: string, timeoutMs: number, background?: boolean, signal?: AbortSignal) => Promise<{ seed: { pass: string } } | null>;
+    };
+    try {
+      const leaving = new AbortController();
+      const first = seeds.acquireSeed(BOX_ID, 5_000, true, leaving.signal);
+      const second = seeds.acquireSeed(BOX_ID, 5_000);
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      leaving.abort();
+      await expect(first).rejects.toThrow('Amber site request aborted');
+      expect(signals[0]!.aborted).toBe(false);
+      open();
+      expect((await second)!.seed.pass).toBe('pass-1');
+      expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=4`]);
+      // A caller alone on its request aborts it when it leaves.
+      gate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const other = trackedBoxId(1);
+      const last = new AbortController();
+      const alone = seeds.acquireSeed(other, 5_000, true, last.signal);
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+      last.abort();
+      await expect(alone).rejects.toThrow('Amber site request aborted');
+      expect(signals[1]!.aborted).toBe(true);
+    } finally {
+      open();
+      client.close();
+    }
+  });
+
+  for (const prewarmSessions of [0, 1]) {
+    it(`serves 11 short reads of one sandbox that start together on at most 2 sessions (prewarm ${prewarmSessions})`, async () => {
+      const door = await fakeDoor({ singleUsePasses: true });
+      const { client, gets } = passClient(door, { prewarmSessions });
+      try {
+        const reads = await Promise.all(Array.from({ length: 11 }, () => client.copyOut(BOX_ID, '/home/agent/out.bin')));
+        for (const read of reads) expect(read.equals(DATA)).toBe(true);
+        expect(binds(door).length).toBeLessThanOrEqual(2);
+        expect(gets).toEqual([`/api/v1/sandboxes/${BOX_ID}?sessions=4`]);
+        const commands = await Promise.all(Array.from({ length: 11 }, () => client.exec(BOX_ID, 'true')));
+        expect(commands.every((result) => result.exitCode === 0)).toBe(true);
+        await pause(50);
+        expect(binds(door).length).toBeLessThanOrEqual(2);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  it('binds a session of its own for a short operation that waits 250 ms for a busy lane', async () => {
+    const door = await fakeDoor({ singleUsePasses: true, execDelayMs: 600 });
+    const { client } = passClient(door);
+    try {
+      const started = Date.now();
+      const timings = await Promise.all(Array.from({ length: 3 }, () => client.exec(BOX_ID, 'sleep').then(() => Date.now() - started)));
+      expect(binds(door)).toHaveLength(3);
+      // The third waited for a lane, not for a command to end.
+      expect(Math.max(...timings)).toBeLessThan(600 + 250 + 400);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('drops a sandbox\'s prewarm that waits for a slot when a command binds a session of its own', async () => {
+    const ids = Array.from({ length: 5 }, (_, i) => trackedBoxId(300 + i));
+    const door = await fakeDoor({ createBoxIds: ids });
+    const keys = signedPlacement(door.port, ids[0]).keys;
+    const tokens = new Map(ids.map((id) => [id, signedPlacement(door.port, id).token]));
+    let made = 0;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const gets: string[] = [];
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 1 }, {
+      siteRequest: async (method, target) => {
+        if (method === 'POST') {
+          const id = ids[made++]!;
+          return { placement_token: tokens.get(id), create_pass: `create-${id}`, sandbox: { id, state: 'running' } };
+        }
+        if (method !== 'GET') return {};
+        gets.push(target);
+        const id = target.split('/').pop()!.split('?')[0]!;
+        // The prewarms of the first four hold the 4 prewarm slots until the gate opens.
+        if (id !== ids[4]) await gate;
+        return { placement_token: tokens.get(id), session_pass: `session-${id}-${gets.length}`, sandbox: { id, state: 'running' } };
+      },
+    });
+    try {
+      for (const id of ids) {
+        const sandbox = await client.create();
+        expect(sandbox.id).toBe(id);
+      }
+      await vi.waitFor(() => expect(gets).toHaveLength(4));
+      // The fifth sandbox's prewarm waits for a slot: the command binds its own session, and the prewarm goes.
+      expect((await client.exec(ids[4]!, 'true')).exitCode).toBe(0);
+      open();
+      await pause(100);
+      expect(gets.filter((target) => target.includes(ids[4]!))).toHaveLength(1);
+    } finally {
+      open();
+      client.close();
+    }
+  });
+});
+
 describe('Amber session prewarming', () => {
   it('validates prewarmSessions config bounds and defaults to 1', () => {
     expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://explicit.example' }, () => ({})).prewarmSessions).toBe(1);
@@ -1984,7 +2234,7 @@ describe('Amber session prewarming', () => {
     }
   }, 60_000);
 
-  it('protects an in-flight prewarm epoch while pruning and advances it after reuse', async () => {
+  it('protects the epoch of a command that waits for its pass while pruning, and advances it after reuse', async () => {
     const door = await fakeDoor();
     const signed = signedPlacement(door.port);
     let resolveSeed!: (value: Record<string, unknown>) => void;
@@ -1992,7 +2242,7 @@ describe('Amber session prewarming', () => {
     const pendingSeed = new Promise<Record<string, unknown>>((resolve) => {
       resolveSeed = resolve;
     });
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1 }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
           return {
@@ -2009,8 +2259,11 @@ describe('Amber session prewarming', () => {
         throw new Error(`unexpected site request: ${method} ${target}`);
       },
     });
+    let command: Promise<unknown> | undefined;
     try {
       await client.create();
+      // The command waits for its pass across the destroy: it holds the sandbox's epoch until it ends.
+      command = client.exec(BOX_ID, 'true').catch((error: unknown) => error);
       await vi.waitFor(() => {
         expect(seedRequests).toBe(1);
         expect(amberTestHooks.clientState(client).activeBoxOps).toBe(1);
@@ -2027,9 +2280,36 @@ describe('Amber session prewarming', () => {
       expect(underPressure.boxEpochs).toBeLessThanOrEqual(2_048);
 
       resolveSeed({});
+      expect(await command).toMatchObject({ message: 'Amber site returned incomplete session credentials' });
       await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(0));
       await client.destroy(BOX_ID);
       expect(amberTestHooks.clientState(client, BOX_ID).epoch).toBeGreaterThan(invalidatedEpoch!);
+    } finally {
+      resolveSeed({});
+      await command;
+      client.close();
+    }
+  });
+
+  it('drops a prewarm that waits for its pass when its sandbox is destroyed', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    let resolveSeed!: (value: Record<string, unknown>) => void;
+    const pendingSeed = new Promise<Record<string, unknown>>((resolve) => {
+      resolveSeed = resolve;
+    });
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1 }, {
+      siteRequest: async (method) => {
+        if (method === 'POST') return { placement_token: signed.token, create_pass: 'create', sandbox: { id: BOX_ID, state: 'running' } };
+        if (method === 'GET') return pendingSeed;
+        return {};
+      },
+    });
+    try {
+      await client.create();
+      await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(1));
+      await client.destroy(BOX_ID);
+      await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(0));
     } finally {
       resolveSeed({});
       client.close();
@@ -2529,10 +2809,11 @@ describe('Amber snapshots', () => {
     expect((await provider.sandbox.list()).map((sandbox) => sandbox.sandboxId)).toEqual([BOX_ID]);
   });
 
+  // Each delete test has a client of its own: a client that made or listed a snapshot deletes it with no list.
   it('deletes a snapshot by deleting its sandbox', async () => {
     const list = vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { 'computesdk.snapshot': 'true' })]);
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
-    await amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID);
+    await amber({ apiKey: 'snapshot-delete' }).snapshot!.delete(CHILD_ID);
     expect(list).toHaveBeenCalledWith({ 'computesdk.snapshot': 'true' });
     expect(destroy).toHaveBeenCalledWith(CHILD_ID);
   });
@@ -2540,15 +2821,47 @@ describe('Amber snapshots', () => {
   it('refuses to delete a live sandbox through snapshot.delete', async () => {
     vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(CHILD_ID, { team: 'sdk' })]);
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
-    await amber({ apiKey: 'test' }).snapshot!.delete(BOX_ID);
-    await amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID);
+    await amber({ apiKey: 'snapshot-delete-live' }).snapshot!.delete(BOX_ID);
+    await amber({ apiKey: 'snapshot-delete-live' }).snapshot!.delete(CHILD_ID);
     expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('deletes a snapshot that the client made or listed with no list first, and checks any other id', async () => {
+    const other = 'box_cccccccccccccccc';
+    vi.spyOn(AmberClient.prototype, 'fork').mockResolvedValue(box(CHILD_ID, { 'computesdk.snapshot': 'true' }));
+    const list = vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID), box(other, { 'computesdk.snapshot': 'true' })]);
+    const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
+    const provider = amber({ apiKey: 'snapshot-delete-known' });
+    const made = await provider.snapshot!.create(BOX_ID);
+    await provider.snapshot!.delete(made.id);
+    expect(list).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenLastCalledWith(CHILD_ID);
+    await provider.snapshot!.list();
+    list.mockClear();
+    await provider.snapshot!.delete(other);
+    expect(list).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenLastCalledWith(other);
+    // A sandbox that the client never saw as a snapshot is checked, and left alone.
+    await provider.snapshot!.delete(BOX_ID);
+    expect(list).toHaveBeenCalledWith({ 'computesdk.snapshot': 'true' });
+    expect(destroy).not.toHaveBeenCalledWith(BOX_ID);
+  });
+
+  it('forgets a known snapshot when the client destroys it, and when it closes', async () => {
+    const client = new AmberClient({ apiKey: 'test' }, { siteRequest: async () => ({}) });
+    client.rememberKnownSnapshot(CHILD_ID);
+    client.rememberKnownSnapshot(BOX_ID);
+    await client.destroy(CHILD_ID);
+    expect(client.isKnownSnapshot(CHILD_ID)).toBe(false);
+    expect(client.isKnownSnapshot(BOX_ID)).toBe(true);
+    client.close();
+    expect(client.isKnownSnapshot(BOX_ID)).toBe(false);
   });
 
   it('does nothing when the snapshot is already gone', async () => {
     vi.spyOn(AmberClient.prototype, 'list').mockResolvedValue([box(BOX_ID)]);
     const destroy = vi.spyOn(AmberClient.prototype, 'destroy').mockResolvedValue(undefined);
-    await expect(amber({ apiKey: 'test' }).snapshot!.delete(CHILD_ID)).resolves.toBeUndefined();
+    await expect(amber({ apiKey: 'snapshot-delete-gone' }).snapshot!.delete(CHILD_ID)).resolves.toBeUndefined();
     expect(destroy).not.toHaveBeenCalled();
   });
 
@@ -3418,17 +3731,14 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       siteRequest: async (method, target, body) => {
         siteCalls.push(`${method} ${target}`);
         if (method === 'POST' && target === '/api/v1/sandboxes') return place(body!);
-        if (method === 'POST' && target === '/api/v1/sandboxes/batch') {
-          return { results: (body!.creates as Array<Record<string, unknown>>).map((create) => ({ status: 201, body: place(create) })) };
-        }
         throw new Error(`unexpected site call ${method} ${target}`);
       },
     });
     try {
       const sandboxes = await Promise.all(burstIds.map((_, idx) => client.create({ name: `burst-${idx}` })));
       expect(sandboxes).toHaveLength(24);
-      // The site placed the 24 in one call; each still made its own Door call.
-      expect(siteCalls).toEqual(['POST /api/v1/sandboxes/batch']);
+      // Each create asked the site alone and made its own Door call.
+      expect(siteCalls).toEqual(Array(24).fill('POST /api/v1/sandboxes'));
       // All 24 POST /v1/boxes dials proceed concurrently in a single wave (no 6-slot serialization)
       // and all 24 pre-bound 1-RTT create sockets remain parked (no 16-socket per-host eviction).
       expect(door.maxUnproven).toBe(24);
@@ -4507,18 +4817,20 @@ describe('AmberClient fork batches', () => {
   });
 });
 
-describe('AmberClient create batches', () => {
+describe('AmberClient creates', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   type SiteCall = { method: string; target: string; body?: Record<string, unknown> };
-  type Creates = Array<Record<string, unknown>>;
   /**
-   * A client whose site places each create as a new sandbox of the fake Door, with a create pass that names it, alone
-   * or in a batch. `batch` answers a batch in place of the site, which by default answers each create in its place.
+   * A client whose site places each create as a new sandbox of the fake Door, with a create pass that names it.
+   * `answer` answers a create in place of the site, which by default places it.
    */
-  function createClient(door: FakeDoor, batch?: (creates: Creates, place: (create: Record<string, unknown>) => Record<string, unknown>) => unknown) {
+  function createClient(
+    door: FakeDoor,
+    answer?: (create: Record<string, unknown>, place: (create: Record<string, unknown>) => Record<string, unknown>) => unknown,
+  ) {
     const site: SiteCall[] = [];
     let n = 0;
     const place = (create: Record<string, unknown>) => {
@@ -4528,11 +4840,7 @@ describe('AmberClient create batches', () => {
     const client = new AmberClient({ apiKey: 'test', passPubkeys: signedPlacement(door.port).keys }, {
       siteRequest: async (method, target, body) => {
         site.push({ method, target, body });
-        if (method === 'POST' && target === '/api/v1/sandboxes') return place(body!);
-        if (method === 'POST' && target === '/api/v1/sandboxes/batch') {
-          const creates = body!.creates as Creates;
-          return (batch ? await batch(creates, place) : { results: creates.map((create) => ({ status: 201, body: place(create) })) }) as Record<string, unknown>;
-        }
+        if (method === 'POST' && target === '/api/v1/sandboxes') return (answer ? await answer(body!, place) : place(body!)) as Record<string, unknown>;
         if (method === 'GET') return { sandboxes: [] };
         return {};
       },
@@ -4545,17 +4853,17 @@ describe('AmberClient create batches', () => {
   const labelOf = (create: Record<string, unknown>) => (create.labels as Record<string, string>).computesdk_req;
   /** The labels that the client looked for on the site after a create failed (reconcileAllocation). */
   const lookedFor = (site: SiteCall[]) => site.filter((call) => call.method === 'GET').map((call) => call.target.split('computesdk_req=')[1]);
-  const refused = (status: number, code: string) => ({ status, body: { error: { code, message: 'refused' } } });
+  const refusal = (status: number, code: string) => amberTestHooks.safeError(`Amber site request failed (${status}, ${code})`, status, code);
   const many = <T,>(n: number, make: () => Promise<T>) => Promise.allSettled(Array.from({ length: n }, make));
 
-  it('places 5 creates that start together in one site call, and makes each on its Door with a call of its own', async () => {
+  it('sends each create of a turn alone, as POST /api/v1/sandboxes with the body it had, and makes each on its Door', async () => {
     const door = await fakeDoor();
     const { client, site } = createClient(door);
     try {
       const made = await Promise.all(Array.from({ length: 5 }, () => client.create()));
-      expect(posts(site)).toEqual(['/api/v1/sandboxes/batch']);
-      const creates = site[0]!.body!.creates as Creates;
-      expect(new Set(creates.map(labelOf)).size).toBe(5);
+      expect(posts(site)).toEqual(Array(5).fill('/api/v1/sandboxes'));
+      for (const call of site) expect(Object.keys(call.body!).sort()).toEqual(['labels', 'name', 'size', 'ttl_seconds']);
+      expect(new Set(site.map((call) => labelOf(call.body!))).size).toBe(5);
       expect(made.map((sandbox) => sandbox.id).sort()).toEqual(Array.from({ length: 5 }, (_, i) => trackedBoxId(2_000 + i)).sort());
       const doorCreates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
       expect(doorCreates.map((r) => r.headers.authorization).sort()).toEqual(made.map((sandbox) => `AmberPass create-pass:${sandbox.id}`).sort());
@@ -4564,61 +4872,26 @@ describe('AmberClient create batches', () => {
     }
   });
 
-  it('keeps a create alone, and a create with a volume, on POST /api/v1/sandboxes with the body it had', async () => {
+  it('looks for the sandbox of a refused create only when the refusal can come after a placement', async () => {
     const door = await fakeDoor();
-    const { client, site } = createClient(door);
-    try {
-      await client.create();
-      expect(posts(site)).toEqual(['/api/v1/sandboxes']);
-      expect(Object.keys(site[0]!.body!).sort()).toEqual(['labels', 'name', 'size', 'ttl_seconds']);
-      site.length = 0;
-      // The site places no volume here, so these fail after the site: only where they went counts.
-      await many(2, () => client.create({ volumes: [{ id: 'vol_aaaaaaaaaaaaaaaa', mountPath: '/data' }] }));
-      expect(posts(site)).toEqual(['/api/v1/sandboxes', '/api/v1/sandboxes']);
-    } finally {
-      client.close();
-    }
-  });
-
-  for (const status of [404, 405]) {
-    it(`sends each create alone when the site answers the batch with ${status}, and from then on`, async () => {
-      const door = await fakeDoor();
-      const { client, site } = createClient(door, () => {
-        throw amberTestHooks.safeError(`Amber site request failed (${status}, not_found)`, status, 'not_found');
-      });
-      try {
-        await Promise.all(Array.from({ length: 3 }, () => client.create()));
-        await Promise.all(Array.from({ length: 2 }, () => client.create()));
-        expect(posts(site)).toEqual(['/api/v1/sandboxes/batch', ...Array(5).fill('/api/v1/sandboxes')]);
-        expect(lookedFor(site)).toEqual([]);
-      } finally {
-        client.close();
-      }
+    const refusals = [refusal(429, 'limit_reached'), refusal(503, 'no_room'), refusal(400, 'bad_request'), refusal(500, 'internal')];
+    let n = 0;
+    let afterPlacement = '';
+    const { client, site } = createClient(door, (create, place) => {
+      const refused = refusals[n++];
+      if (!refused) return place(create);
+      if (refused.status === 500) afterPlacement = labelOf(create);
+      throw refused;
     });
-  }
-
-  it('fails only the creates that the site refused in a batch, each with the error its own call would get', async () => {
-    const door = await fakeDoor();
-    const refusals: Record<number, ReturnType<typeof refused>> = {
-      1: refused(429, 'limit_reached'),
-      2: refused(503, 'no_room'),
-      3: refused(400, 'bad_request'),
-      4: refused(500, 'internal'),
-    };
-    const { client, site } = createClient(door, (creates, place) => ({
-      results: creates.map((create, i) => refusals[i] ?? { status: 201, body: place(create) }),
-    }));
     try {
       const outcomes = await many(6, () => client.create());
-      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'rejected', 'rejected', 'rejected', 'fulfilled']);
-      expect((outcomes[1] as PromiseRejectedResult).reason).toMatchObject({ status: 429, code: 'limit_reached' });
-      expect((outcomes[2] as PromiseRejectedResult).reason).toMatchObject({ status: 503, code: 'no_room' });
-      expect((outcomes[3] as PromiseRejectedResult).reason).toMatchObject({ status: 400, code: 'bad_request' });
-      expect((outcomes[4] as PromiseRejectedResult).reason).toMatchObject({ status: 500, code: 'internal' });
+      expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(2);
+      const reasons = outcomes.flatMap((o) => (o.status === 'rejected' ? [o.reason as { status: number; code: string }] : []));
+      expect(reasons.map(({ status, code }) => `${status} ${code}`).sort())
+        .toEqual(['400 bad_request', '429 limit_reached', '500 internal', '503 no_room']);
       expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(2);
       // Only the 500 can come after a placement: the refusals before one need no look for their sandbox.
-      const creates = site[0]!.body!.creates as Creates;
-      expect(lookedFor(site)).toEqual([labelOf(creates[4]!)]);
+      expect(lookedFor(site)).toEqual([afterPlacement]);
     } finally {
       client.close();
     }
@@ -4628,7 +4901,7 @@ describe('AmberClient create batches', () => {
     ['503', amberTestHooks.safeError('Amber site request failed (503, internal)', 503, 'internal'), 1],
     ['no answer', amberTestHooks.safeError('Amber site could not be reached'), 2],
   ] as const) {
-    it(`never sends again a batch that may have placed creates (${what}): each create fails and looks for its sandbox by its label`, async () => {
+    it(`fails a create that may have been placed (${what}), sends it only once, and looks for its sandbox by its label`, async () => {
       const door = await fakeDoor();
       const { client, site } = createClient(door, () => {
         throw failure;
@@ -4636,9 +4909,9 @@ describe('AmberClient create batches', () => {
       try {
         const outcomes = await many(3, () => client.create());
         for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: failure });
-        expect(posts(site)).toEqual(['/api/v1/sandboxes/batch']);
+        expect(posts(site)).toEqual(Array(3).fill('/api/v1/sandboxes'));
         // With no answer, a look that found nothing looks once more: the site can commit after the connection broke.
-        const labels = (site[0]!.body!.creates as Creates).map(labelOf);
+        const labels = site.filter((call) => call.method === 'POST').map((call) => labelOf(call.body!));
         expect(lookedFor(site).sort()).toEqual(labels.flatMap((label) => Array(looks).fill(label)).sort());
         expect(door.requests.filter((r) => r.target === '/v1/boxes')).toHaveLength(0);
       } finally {
@@ -4647,29 +4920,24 @@ describe('AmberClient create batches', () => {
     });
   }
 
-  for (const [status, code] of [[400, 'bad_request'], [413, 'too_large'], [422, 'unprocessable']] as const) {
-    it(`sends each create alone when the site refuses the whole batch with ${status}, and batches the next turn`, async () => {
-      const door = await fakeDoor();
-      let refuse = true;
-      const { client, site } = createClient(door, (creates, place) => {
-        if (refuse) {
-          refuse = false;
-          throw amberTestHooks.safeError(`Amber site request failed (${status}, ${code})`, status, code);
-        }
-        return { results: creates.map((create) => ({ status: 201, body: place(create) })) };
-      });
-      try {
-        await Promise.all(Array.from({ length: 3 }, () => client.create()));
-        await Promise.all(Array.from({ length: 2 }, () => client.create()));
-        expect(posts(site)).toEqual(['/api/v1/sandboxes/batch', ...Array(3).fill('/api/v1/sandboxes'), '/api/v1/sandboxes/batch']);
-        expect(lookedFor(site)).toEqual([]);
-      } finally {
-        client.close();
-      }
-    });
-  }
+  it('fails a create whose body cannot be sent, with no site call and no look for its sandbox', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door);
+    try {
+      const outcomes = await Promise.allSettled([
+        client.create(),
+        client.create({ labels: { bad: 1n as unknown as string } }),
+        client.create(),
+      ]);
+      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+      expect(posts(site)).toEqual(Array(2).fill('/api/v1/sandboxes'));
+      expect(lookedFor(site)).toEqual([]);
+    } finally {
+      client.close();
+    }
+  });
 
-  it('looks for the sandboxes of a batch with no answer at most 8 at a time, and deletes one that the site placed late', async () => {
+  it('looks for the sandboxes of creates with no answer at most 8 at a time, and deletes one that the site placed late', async () => {
     let label0 = '';
     let now = 0;
     let most = 0;
@@ -4680,7 +4948,7 @@ describe('AmberClient create batches', () => {
     const client = new AmberClient({ apiKey: 'test', prewarmSessions: 0 }, {
       siteRequest: async (method, target, body) => {
         if (method === 'POST') {
-          label0 = labelOf((body!.creates as Creates)[0]!);
+          label0 ||= labelOf(body!);
           throw failure;
         }
         if (method === 'DELETE') {
@@ -4776,16 +5044,15 @@ describe('AmberClient create batches', () => {
       res.end(JSON.stringify(body));
     };
 
-    it('fails each create at once, sends none again, and looks for each, when the batch answer is cut after its head', async () => {
+    it('fails a create at once, sends it only once, and looks for its sandbox, when the answer is cut after its head', async () => {
       const { client, seen } = await localSite((call, res) => {
-        if (call.target === '/api/v1/sandboxes/batch') {
-          res.writeHead(200, { 'content-type': 'application/json', 'content-length': '8192' });
-          res.write('{"results":[{"status":201,"body":{"sandbox":');
+        if (call.method === 'POST') {
+          res.writeHead(201, { 'content-type': 'application/json', 'content-length': '8192' });
+          res.write('{"sandbox":');
           setTimeout(() => res.socket?.destroy(), 10);
           return;
         }
-        if (call.method === 'GET') return json(res, 200, { sandboxes: [] });
-        json(res, 500, { error: { code: 'internal' } });
+        json(res, 200, { sandboxes: [] });
       });
       try {
         const started = Date.now();
@@ -4796,38 +5063,14 @@ describe('AmberClient create batches', () => {
           expect(((outcome as PromiseRejectedResult).reason as { status?: number }).status).toBeUndefined();
         }
         const posted = seen.filter((call) => call.method === 'POST');
-        expect(posted.map((call) => call.target)).toEqual(['/api/v1/sandboxes/batch']);
-        const labels = (posted[0]!.body!.creates as Creates).map(labelOf);
+        expect(posted.map((call) => call.target)).toEqual(Array(3).fill('/api/v1/sandboxes'));
+        const labels = posted.map((call) => labelOf(call.body!));
         const looked = seen.filter((call) => call.method === 'GET').map((call) => decodeURIComponent(call.target).split('computesdk_req=')[1]);
         expect(looked.sort()).toEqual([...labels, ...labels].sort());
       } finally {
         client.close();
       }
     });
-
-    for (const status of [404, 405]) {
-      it(`sends each create alone when the site answers the batch with a plain-text ${status}`, async () => {
-        const { client, seen } = await localSite((call, res) => {
-          if (call.target === '/api/v1/sandboxes/batch') {
-            res.writeHead(status, { 'content-type': 'text/plain' });
-            res.end('Not Found');
-            return;
-          }
-          if (call.method === 'POST') return json(res, 429, { error: { code: 'limit_reached', message: 'cap' } });
-          json(res, 200, { sandboxes: [] });
-        });
-        try {
-          const outcomes = await many(3, () => client.create());
-          for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: { status: 429, code: 'limit_reached' } });
-          expect(seen.map((call) => `${call.method} ${call.target}`)).toEqual([
-            'POST /api/v1/sandboxes/batch',
-            ...Array(3).fill('POST /api/v1/sandboxes'),
-          ]);
-        } finally {
-          client.close();
-        }
-      });
-    }
 
     it('keeps the status of a refusal whose body is not JSON', async () => {
       const { client } = await localSite((call, res) => {
@@ -4841,94 +5084,5 @@ describe('AmberClient create batches', () => {
         client.close();
       }
     });
-  });
-
-  it('fails every create of a batch whose results do not match it one to one, and a create given another sandbox', async () => {
-    const door = await fakeDoor();
-    let answer: 'short' | 'swapped' = 'short';
-    const { client, site } = createClient(door, (creates, place) => {
-      const results = creates.map((create) => ({ status: 201, body: place(create) }));
-      if (answer === 'short') return { results: results.slice(1) };
-      const [first, second] = [results[0]!.body.sandbox, results[1]!.body.sandbox];
-      [results[0]!.body.sandbox, results[1]!.body.sandbox] = [second, first];
-      return { results };
-    });
-    try {
-      for (const outcome of await many(3, () => client.create())) {
-        expect(outcome).toMatchObject({ status: 'rejected', reason: { status: 502, code: 'bad_reply' } });
-      }
-      expect(lookedFor(site)).toHaveLength(3);
-      answer = 'swapped';
-      site.length = 0;
-      const outcomes = await many(3, () => client.create());
-      expect(outcomes.map((o) => o.status)).toEqual(['rejected', 'rejected', 'fulfilled']);
-      expect((outcomes[0] as PromiseRejectedResult).reason).toMatchObject({ status: 502, code: 'bad_reply' });
-      expect(lookedFor(site)).toHaveLength(2);
-    } finally {
-      client.close();
-    }
-  });
-
-  it('splits 130 creates into site calls of 100 and 30, and keeps each call under 64 KiB', async () => {
-    const door = await fakeDoor();
-    const { client, site } = createClient(door, (creates) => ({ results: creates.map(() => refused(409, 'conflict')) }));
-    try {
-      await many(130, () => client.create());
-      expect(site.filter((c) => c.target === '/api/v1/sandboxes/batch').map((c) => (c.body!.creates as Creates).length)).toEqual([100, 30]);
-      site.length = 0;
-      // 15 labels of 64 characters each make a body of about 1.6 KiB: 60 of them do not fit in one call.
-      const labels = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`key${i}`, 'v'.repeat(64)]));
-      await many(60, () => client.create({ labels }));
-      const calls = site.filter((c) => c.target === '/api/v1/sandboxes/batch');
-      expect(calls.length).toBeGreaterThan(1);
-      expect(calls.reduce((n, c) => n + (c.body!.creates as Creates).length, 0)).toBe(60);
-      for (const call of calls) expect(Buffer.byteLength(JSON.stringify(call.body))).toBeLessThanOrEqual(64 * 1024);
-    } finally {
-      client.close();
-    }
-  });
-
-  it('fails a create whose body cannot be sent alone, and places the others of its turn', async () => {
-    const door = await fakeDoor();
-    const { client, site } = createClient(door);
-    try {
-      const outcomes = await Promise.allSettled([
-        client.create(),
-        client.create({ labels: { bad: 1n as unknown as string } }),
-        client.create(),
-      ]);
-      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
-      expect(site.filter((c) => c.target === '/api/v1/sandboxes/batch').map((c) => (c.body!.creates as Creates).length)).toEqual([2]);
-    } finally {
-      client.close();
-    }
-  });
-
-  it('fails the creates of a turn, with no site call, when the client closes before they are sent', async () => {
-    const door = await fakeDoor();
-    const { client, site } = createClient(door);
-    const outcomes = many(3, () => client.create());
-    client.close();
-    for (const outcome of await outcomes) {
-      expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'Amber client closed before the create reached the site' } });
-    }
-    expect(posts(site)).toEqual([]);
-    expect(lookedFor(site)).toEqual([]);
-  });
-
-  it('fails the creates of a batch that the site does not take, rather than sending them alone, once the client closed', async () => {
-    const door = await fakeDoor();
-    const { client, site } = createClient(door, async () => {
-      await pause(50);
-      throw amberTestHooks.safeError('Amber site request failed (404, not_found)', 404, 'not_found');
-    });
-    const outcomes = many(3, () => client.create());
-    await pause(10);
-    client.close();
-    for (const outcome of await outcomes) {
-      expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'Amber client closed before the create reached the site' } });
-    }
-    expect(posts(site)).toEqual(['/api/v1/sandboxes/batch']);
-    expect(lookedFor(site)).toEqual([]);
   });
 });
