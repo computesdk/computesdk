@@ -2137,6 +2137,35 @@ describe('Amber session passes and lanes', () => {
     }
   });
 
+  it('holds no pass of a cold sandbox, so a later prewarm binds no session on it', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    const gets: string[] = [];
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1 }, {
+      siteRequest: async (method, target) => {
+        gets.push(target);
+        return {
+          placement_token: signed.token,
+          session_pass: `pass-${gets.length}`,
+          wake_pass: 'wake',
+          sandbox: { id: BOX_ID, state: 'cold' },
+        };
+      },
+    });
+    const prewarm = (client as unknown as { schedulePrewarm: (id: string, n?: number) => void }).schedulePrewarm.bind(client);
+    try {
+      for (const asked of [1, 2]) {
+        prewarm(BOX_ID, 1);
+        await vi.waitFor(() => expect(gets).toHaveLength(asked));
+        await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(0));
+      }
+      expect(door.requests.filter((r) => r.target === '/v1/sessions')).toHaveLength(0);
+      expect(door.connections).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
   it('hands over no session that is not healthy: the waiter stays to bind its own', () => {
     const client = new AmberClient({ apiKey: 'test' }, { siteRequest: async () => ({}) });
     const lanes = { epoch: 0, active: 1, waiting: [vi.fn()] };

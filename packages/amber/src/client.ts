@@ -3223,7 +3223,8 @@ export class AmberClient {
       seed.used = true;
       waiter.give(seed);
     }
-    if (!moved) this.rememberSession(id, placement, seeds);
+    // A pass of a cold sandbox is never held: a later prewarm would spend it and wake the sandbox.
+    if (!moved && !cold) this.rememberSession(id, placement, seeds);
     // Waiters that found no pass left, as when the site gave one, ask again together.
     for (const waiter of leftover) this.joinRefill(id, waiter);
   }
