@@ -250,6 +250,18 @@ class ComputeManager {
     return [known, ...providers.filter((p) => p !== known)];
   }
 
+  /**
+   * Destroy goes only to the provider that owns the instance. Falling
+   * through to other providers after the owner's destroy fails can
+   * false-succeed (many destroys treat not-found as success, or a different
+   * provider may own an unrelated instance with the same id) while the real
+   * instance keeps billing — so the owner's failure is the result.
+   */
+  private getDestroyCandidates(instanceId: string): DirectProvider[] {
+    const known = this.instanceProviders.get(instanceId);
+    return known ? [known] : this.getProviders();
+  }
+
   private getSnapshotDeleteCandidates(snapshotId: string): DirectProvider[] {
     const known = this.snapshotProviders.get(snapshotId);
     const providers = this.getProviders().filter((p) => !!p.snapshot);
@@ -411,7 +423,7 @@ class ComputeManager {
     },
 
     destroy: async (instanceId: string): Promise<void> => {
-      const candidates = this.getByIdCandidates(instanceId);
+      const candidates = this.getDestroyCandidates(instanceId);
       const errors: string[] = [];
 
       for (const [index, provider] of candidates.entries()) {

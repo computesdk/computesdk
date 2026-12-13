@@ -1,6 +1,6 @@
 import Docker from 'dockerode';
 import { PassThrough } from 'stream';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult,
   RunCommandOptions,
@@ -58,36 +58,72 @@ async function waitUntilRunning(container: Docker.Container, timeoutMs = 4000) {
   throw new Error('Container did not reach Running state in time');
 }
 
+/** Quote a path for `/bin/sh`; double quotes still expand $() and backticks. */
+function shellPath(path: string): string {
+  return `"${escapeShellArg(path.startsWith('-') ? `./${path}` : path)}"`;
+}
+
+interface RunExecOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  timeout?: number;
+  onStdout?: (data: string) => void;
+  onStderr?: (data: string) => void;
+}
+
 async function runExec(
   handle: DockerSandboxHandle,
   shellCommand: string,
-  attachTTY = false
+  options: RunExecOptions = {}
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   await waitUntilRunning(handle.container);
   const exec = await handle.container.exec({
     Cmd: ['/bin/sh', '-c', shellCommand],
     AttachStdout: true,
     AttachStderr: true,
-    Tty: attachTTY,
+    Tty: false,
+    ...(options.cwd ? { WorkingDir: options.cwd } : {}),
+    ...(options.env && Object.keys(options.env).length > 0
+      ? { Env: Object.entries(options.env).map(([k, v]) => `${k}=${v}`) }
+      : {}),
   });
   const stream = (await exec.start({ hijack: true, stdin: false })) as NodeJS.ReadableStream;
   let stdout = '';
   let stderr = '';
-  await new Promise<void>((resolve, reject) => {
-    if (attachTTY) {
-      stream.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
-      stream.on('end', resolve);
-      stream.on('error', reject);
-      return;
-    }
+  const completed = new Promise<void>((resolve, reject) => {
     const out = new PassThrough();
     const err = new PassThrough();
-    out.on('data', (c: Buffer) => (stdout += c.toString('utf8')));
-    err.on('data', (c: Buffer) => (stderr += c.toString('utf8')));
+    out.on('data', (c: Buffer) => {
+      const text = c.toString('utf8');
+      stdout += text;
+      options.onStdout?.(text);
+    });
+    err.on('data', (c: Buffer) => {
+      const text = c.toString('utf8');
+      stderr += text;
+      options.onStderr?.(text);
+    });
     (handle.docker as any).modem.demuxStream(stream as any, out as any, err as any);
     stream.on('end', resolve);
     stream.on('error', reject);
   });
+  if (options.timeout && options.timeout > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), options.timeout);
+    });
+    const result = await Promise.race([completed.then(() => 'done' as const), timedOut]);
+    clearTimeout(timer);
+    if (result === 'timeout') {
+      // Docker has no exec-kill endpoint; destroying the hijacked stream
+      // detaches us and the in-container process is left to finish on its own.
+      (stream as any).destroy?.();
+      const message = `Command timed out after ${options.timeout}ms`;
+      return { stdout, stderr: stderr ? `${stderr}\n${message}` : message, exitCode: 124 };
+    }
+  } else {
+    await completed;
+  }
   const inspect = await exec.inspect();
   return { stdout, stderr, exitCode: inspect.ExitCode ?? 0 };
 }
@@ -220,9 +256,22 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
         } catch { /* ok if already gone */ }
       },
 
-      runCommand: async (handle: DockerSandboxHandle, command: string, _options?: RunCommandOptions): Promise<CommandResult> => {
+      runCommand: async (handle: DockerSandboxHandle, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         const start = Date.now();
-        const { stdout, stderr, exitCode } = await runExec(handle, command);
+        if (options?.background) {
+          const { stderr, exitCode } = await runExec(handle, `( ${command}\n) </dev/null >/dev/null 2>&1 &`, {
+            cwd: options.cwd,
+            env: options.env,
+          });
+          return { stdout: '', stderr, exitCode, durationMs: Date.now() - start };
+        }
+        const { stdout, stderr, exitCode } = await runExec(handle, command, {
+          cwd: options?.cwd,
+          env: options?.env,
+          timeout: options?.timeout,
+          onStdout: options?.onStdout,
+          onStderr: options?.onStderr,
+        });
         return { stdout, stderr, exitCode, durationMs: Date.now() - start };
       },
 
@@ -262,23 +311,26 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
 
       filesystem: {
         readFile: async (handle: DockerSandboxHandle, path: string): Promise<string> => {
-          const cmd = `if [ -f ${JSON.stringify(path)} ]; then base64 ${JSON.stringify(path)} | tr -d '\\n'; else exit 1; fi`;
+          const p = shellPath(path);
+          const cmd = `if [ -f ${p} ]; then base64 ${p} | tr -d '\\n'; else exit 1; fi`;
           const { stdout, exitCode, stderr } = await runExec(handle, cmd);
           if (exitCode !== 0) throw new Error(stderr || `File not found: ${path}`);
           return Buffer.from(stdout, 'base64').toString('utf8');
         },
         writeFile: async (handle: DockerSandboxHandle, path: string, content: string): Promise<void> => {
           const b64 = Buffer.from(content, 'utf8').toString('base64');
-          const cmd = `mkdir -p $(dirname ${JSON.stringify(path)}) && echo "${b64}" | base64 -d > ${JSON.stringify(path)}`;
+          const p = shellPath(path);
+          const cmd = `mkdir -p "$(dirname ${p})" && printf '%s' '${b64}' | base64 -d > ${p}`;
           const { exitCode, stderr } = await runExec(handle, cmd);
           if (exitCode !== 0) throw new Error(stderr || `Failed to write: ${path}`);
         },
         mkdir: async (handle: DockerSandboxHandle, path: string): Promise<void> => {
-          const { exitCode, stderr } = await runExec(handle, `mkdir -p ${JSON.stringify(path)}`);
+          const { exitCode, stderr } = await runExec(handle, `mkdir -p ${shellPath(path)}`);
           if (exitCode !== 0) throw new Error(stderr || `Failed to mkdir: ${path}`);
         },
         readdir: async (handle: DockerSandboxHandle, path: string): Promise<FileEntry[]> => {
-          const { stdout, exitCode, stderr } = await runExec(handle, `if [ -d ${JSON.stringify(path)} ]; then ls -la ${JSON.stringify(path)}; else exit 1; fi`);
+          const p = shellPath(path);
+          const { stdout, exitCode, stderr } = await runExec(handle, `if [ -d ${p} ]; then ls -la ${p}; else exit 1; fi`);
           if (exitCode !== 0) throw new Error(stderr || `Not a directory: ${path}`);
           const lines = stdout.split('\n').slice(1);
           const entries: FileEntry[] = [];
@@ -292,11 +344,11 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
           return entries;
         },
         exists: async (handle: DockerSandboxHandle, path: string): Promise<boolean> => {
-          const { exitCode } = await runExec(handle, `test -e ${JSON.stringify(path)}`);
+          const { exitCode } = await runExec(handle, `test -e ${shellPath(path)}`);
           return exitCode === 0;
         },
         remove: async (handle: DockerSandboxHandle, path: string): Promise<void> => {
-          const { exitCode, stderr } = await runExec(handle, `rm -rf ${JSON.stringify(path)}`);
+          const { exitCode, stderr } = await runExec(handle, `rm -rf ${shellPath(path)}`);
           if (exitCode !== 0) throw new Error(stderr || `Failed to remove: ${path}`);
         },
       },

@@ -196,6 +196,26 @@ describe('compute multi-provider', () => {
     expect(firstDestroy).not.toHaveBeenCalled();
   });
 
+  it('does not fall through to other providers when the owner destroy fails', async () => {
+    const ownerDestroy = vi.fn(async () => {
+      throw new Error('owner destroy failed');
+    });
+    const otherDestroy = vi.fn(async () => {});
+
+    const owner = makeProvider('e2b', {
+      create: async () => makeSandbox('e2b-owned', 'e2b'),
+      destroy: ownerDestroy,
+    });
+    const other = makeProvider('modal', { destroy: otherDestroy });
+
+    const sdk = compute({ providers: [owner, other] });
+    const sandbox = await sdk.sandbox.create();
+
+    await expect(sdk.sandbox.destroy(sandbox.sandboxId)).rejects.toThrow(/owner destroy failed/);
+    expect(ownerDestroy).toHaveBeenCalledWith('e2b-owned');
+    expect(otherDestroy).not.toHaveBeenCalled();
+  });
+
   it('routes snapshot create and delete to sandbox-affine provider', async () => {
     const e2bSnapshotDelete = vi.fn(async () => {});
     const modalSnapshotCreate = vi.fn(async () => ({
