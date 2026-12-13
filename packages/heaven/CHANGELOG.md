@@ -1,5 +1,11 @@
 # @computesdk/heaven
 
+## 1.0.8
+
+### Patch Changes
+
+- 81bb4e2: Send simultaneous creates with matching settings in one request to Heaven. Each caller gets its own Computer as soon as it is running.
+
 ## 1.0.7
 
 ### Patch Changes

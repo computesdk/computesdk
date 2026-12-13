@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 34.0.0
+
+### Patch Changes
+
+- Updated dependencies [8f23a1c]
+  - @computesdk/sprites@0.2.0
+
 ## 33.0.71
 
 ### Patch Changes

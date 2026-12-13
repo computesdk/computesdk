@@ -1,5 +1,12 @@
 # @computesdk/tangle
 
+## 1.1.15
+
+### Patch Changes
+
+- 31d9b00: Allow callers to select Docker or Firecracker through the Tangle `runtimeBackend` option.
+- 1a6126c: Update `@tangle-network/sandbox` to 1.0.1003 for interrupted upload cleanup and negotiated native zstd compression.
+
 ## 1.1.14
 
 ### Patch Changes
