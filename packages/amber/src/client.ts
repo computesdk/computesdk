@@ -1867,6 +1867,42 @@ const HOST_VOLUME_REFUSALS = new WeakMap<object, 'volume_in_use' | 'moved'>();
 
 /** The most forks that one `fork-batch` call takes: the host's cap (MAX_FORK_BATCH in amber-orchestrator). */
 const MAX_FORK_BATCH = 32;
+/** The most creates of one `POST /api/v1/sandboxes/batch`. The site takes 128 (MAX_CREATE_BATCH in its sandboxes.ts). */
+const MAX_CREATE_BATCH = 100;
+/** The most bytes of the body of one `POST /api/v1/sandboxes/batch`. The site takes 1 MiB. */
+const CREATE_BATCH_BODY_BYTES = 64 * 1024;
+/** What a create that never reached the site fails with when its client closes. */
+const CREATE_CLOSED = 'Amber client closed before the create reached the site';
+
+/** A create that waits to be placed by the site, with the other creates of its turn (AmberClient.placeCreate). */
+interface CreateItem {
+  body: Record<string, unknown>;
+  /** The bytes of `body` as JSON, measured when the create joined its turn. */
+  bytes: number;
+  requestLabel: string;
+  done: (placed: Record<string, unknown>) => void;
+  failed: (error: unknown) => void;
+}
+
+/** The calls of a turn's creates: at most MAX_CREATE_BATCH creates and CREATE_BATCH_BODY_BYTES of body in each. */
+function createBatchChunks(items: CreateItem[]): CreateItem[][] {
+  const chunks: CreateItem[][] = [];
+  // `{"creates":[` and `]}`, and a comma between two bodies.
+  const frame = Buffer.byteLength('{"creates":[]}');
+  let chunk: CreateItem[] = [];
+  let bytes = frame;
+  for (const item of items) {
+    if (chunk.length && (chunk.length >= MAX_CREATE_BATCH || bytes + 1 + item.bytes > CREATE_BATCH_BODY_BYTES)) {
+      chunks.push(chunk);
+      chunk = [];
+      bytes = frame;
+    }
+    bytes += (chunk.length ? 1 : 0) + item.bytes;
+    chunk.push(item);
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
+}
 /**
  * How long the forks of one parent that are ready for the host wait for the forks of the same wave whose site answer
  * is still on its way. The wait starts when the first fork is ready, so a slow site answer never holds up the others
@@ -2081,6 +2117,10 @@ export class AmberClient {
    * `fork-batch` would spend the first fork's pass before it refused the path.
    */
   readonly #boxForkBatch = new Map<string, string>();
+  /** The creates of this turn that wait for the site, sent together in a microtask (placeCreate). */
+  #createWave: CreateItem[] | undefined;
+  /** False once the site answered `POST /api/v1/sandboxes/batch` with 404 or 405: a site from before that path. */
+  #siteTakesCreateBatch = true;
   readonly #boxEpochs = new Map<string, number>();
   readonly #activeBoxOps = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
@@ -2124,6 +2164,8 @@ export class AmberClient {
     for (const wave of this.#forkWaves.values()) this.failForkWave(wave);
     this.#forkWaves.clear();
     this.#boxForkBatch.clear();
+    for (const item of this.#createWave?.splice(0) ?? []) item.failed(safeError(CREATE_CLOSED));
+    this.#createWave = undefined;
     this.#boxHomes.clear();
     this.#boxRoot.clear();
     this.#boxVolumes.clear();
@@ -3101,7 +3143,7 @@ export class AmberClient {
     if (template !== undefined) siteBody.template = template;
     let placed: Record<string, unknown>;
     try {
-      placed = await this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+      placed = await this.placeCreate(siteBody, requestLabel, volumes !== undefined);
     } catch (error) {
       // The site refuses a volume that a live sandbox holds, and waiting does not free it (VOL-15): so the
       // provider's settle loop stops at once.
@@ -3174,6 +3216,112 @@ export class AmberClient {
       }
       throw error;
     }
+  }
+
+  /**
+   * The site's placement of one create. The creates that start in one turn go to the site together, in one
+   * `POST /api/v1/sandboxes/batch` sent from a microtask, with no timer; the site places them in one transaction. A
+   * create alone, a create with a volume, and each create of a site from before that path go as
+   * `POST /api/v1/sandboxes`, as before. Only the placement is shared: each create still calls its Door on its own, as
+   * soon as its placement is back.
+   */
+  private placeCreate(siteBody: Record<string, unknown>, requestLabel: string, withVolume: boolean): Promise<Record<string, unknown>> {
+    if (withVolume || !this.#siteTakesCreateBatch || this.#closed) return this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+    // A body that cannot be sent fails its own create here, and never the others of its turn.
+    let bytes: number;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(siteBody));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return new Promise((done, failed) => {
+      let wave = this.#createWave;
+      if (!wave) {
+        const started: CreateItem[] = [];
+        wave = this.#createWave = started;
+        queueMicrotask(() => this.flushCreateWave(started));
+      }
+      wave.push({ body: siteBody, bytes, requestLabel, done, failed });
+    });
+  }
+
+  /** Sends the creates of a turn. Each create's promise settles whatever is thrown, so none is left waiting. */
+  private flushCreateWave(wave: CreateItem[]): void {
+    if (this.#createWave === wave) this.#createWave = undefined;
+    const items = wave.splice(0);
+    if (!items.length) return;
+    let chunks: CreateItem[][];
+    try {
+      chunks = createBatchChunks(items);
+    } catch (error) {
+      for (const item of items) item.failed(error);
+      return;
+    }
+    for (const chunk of chunks) {
+      void this.placeCreateBatch(chunk).catch((error: unknown) => {
+        for (const item of chunk) item.failed(error);
+      });
+    }
+  }
+
+  /**
+   * One `POST /api/v1/sandboxes/batch`, with the body of each create, as `POST /api/v1/sandboxes` takes it. The site
+   * answers `{ results }`, one `{ status, body }` for each create in its place, each as `POST /api/v1/sandboxes` would
+   * answer it. A create that the site made must carry its own request label, or it fails. A create that the site
+   * refused fails alone, with the error that its own call would get.
+   *
+   * Only a 404 or a 405 (a site from before the batch path, which placed nothing) sends each create alone, and the
+   * client remembers it. Any other failure, or no answer, can come after the site placed some or all of the creates,
+   * so none is sent again: each create fails, and `createOnce` looks for what the site placed under its label and
+   * deletes it, as for a create alone.
+   */
+  private async placeCreateBatch(chunk: CreateItem[]): Promise<void> {
+    const alone = (item: CreateItem) => this.requestSite('POST', '/api/v1/sandboxes', item.body).then(item.done, item.failed);
+    if (chunk.length === 1 || !this.#siteTakesCreateBatch) {
+      await Promise.all(chunk.map(alone));
+      return;
+    }
+    let answer: Record<string, unknown>;
+    try {
+      answer = await this.requestSite('POST', '/api/v1/sandboxes/batch', { creates: chunk.map((item) => item.body) });
+    } catch (error) {
+      const status = (error as { status?: unknown } | null)?.status;
+      if (status !== 404 && status !== 405) {
+        for (const item of chunk) item.failed(error);
+        return;
+      }
+      this.#siteTakesCreateBatch = false;
+      if (this.#closed) {
+        for (const item of chunk) item.failed(safeError(CREATE_CLOSED));
+        return;
+      }
+      await Promise.all(chunk.map(alone));
+      return;
+    }
+    const results = answer.results;
+    if (!Array.isArray(results) || results.length !== chunk.length) {
+      const error = safeError('Amber site did not answer each create of its batch once', 502, 'bad_reply');
+      for (const item of chunk) item.failed(error);
+      return;
+    }
+    chunk.forEach((item, i) => {
+      const result = results[i] as { status?: unknown; body?: unknown } | null;
+      const status = typeof result?.status === 'number' ? result.status : 0;
+      const body = result?.body && typeof result.body === 'object' && !Array.isArray(result.body)
+        ? result.body as Record<string, unknown>
+        : {};
+      if (status >= 200 && status < 300) {
+        const sandbox = body.sandbox as { labels?: Record<string, unknown> } | null | undefined;
+        if (sandbox && typeof sandbox === 'object' && sandbox.labels?.[REQUEST_LABEL_KEY] === item.requestLabel) item.done(body);
+        else item.failed(safeError('Amber site answered a create of its batch with another sandbox', 502, 'bad_reply'));
+      } else if (status >= 400) {
+        const nested = body.error;
+        const code = normalizeErrorCode(nested && typeof nested === 'object' ? (nested as Record<string, unknown>).code : undefined);
+        item.failed(safeError(`Amber site request failed (${status}, ${code})`, status, code));
+      } else {
+        item.failed(safeError('Amber site answered a create of its batch with no status', 502, 'bad_reply'));
+      }
+    });
   }
 
   async fork(

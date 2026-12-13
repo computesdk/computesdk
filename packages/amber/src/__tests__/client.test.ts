@@ -1189,7 +1189,9 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           const json = JSON.stringify({ error: { code: door.refuseCode, message: 'The volume cannot be attached here now.' } });
           socket.write(`HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'POST' && target === '/v1/boxes') {
-          const id = door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
+          // A create pass that names its box (`create-pass:<id>`) makes that box, as a fork pass does.
+          const named = /^AmberPass create-pass:(box_[a-z2-7]{16})$/.exec(headers.authorization ?? '')?.[1];
+          const id = named ?? door.createBoxIds?.[createBoxIndex++] ?? door.createBoxId;
           const reply = () => {
             prove();
             const inlinePass = headers['x-amber-session-pass'];
@@ -3338,20 +3340,26 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
       sharedKeys = signed.keys;
     }
     let nextIdx = 0;
+    const siteCalls: string[] = [];
+    const place = (create: Record<string, unknown>) => {
+      const id = burstIds[nextIdx++];
+      return {
+        placement_token: tokens.get(id),
+        create_pass: `create-${id}`,
+        session_pass: `session-${id}`,
+        sandbox: { id, state: 'running', labels: create.labels },
+      };
+    };
     const client = new AmberClient({
       apiKey: 'test',
       passPubkeys: sharedKeys,
       prewarmSessions: 0,
     }, {
-      siteRequest: async (method, target) => {
-        if (method === 'POST' && target === '/api/v1/sandboxes') {
-          const id = burstIds[nextIdx++];
-          return {
-            placement_token: tokens.get(id),
-            create_pass: `create-${id}`,
-            session_pass: `session-${id}`,
-            sandbox: { id, state: 'running' },
-          };
+      siteRequest: async (method, target, body) => {
+        siteCalls.push(`${method} ${target}`);
+        if (method === 'POST' && target === '/api/v1/sandboxes') return place(body!);
+        if (method === 'POST' && target === '/api/v1/sandboxes/batch') {
+          return { results: (body!.creates as Array<Record<string, unknown>>).map((create) => ({ status: 201, body: place(create) })) };
         }
         throw new Error(`unexpected site call ${method} ${target}`);
       },
@@ -3359,6 +3367,8 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
     try {
       const sandboxes = await Promise.all(burstIds.map((_, idx) => client.create({ name: `burst-${idx}` })));
       expect(sandboxes).toHaveLength(24);
+      // The site placed the 24 in one call; each still made its own Door call.
+      expect(siteCalls).toEqual(['POST /api/v1/sandboxes/batch']);
       // All 24 POST /v1/boxes dials proceed concurrently in a single wave (no 6-slot serialization)
       // and all 24 pre-bound 1-RTT create sockets remain parked (no 16-socket per-host eviction).
       expect(door.maxUnproven).toBe(24);
@@ -4121,5 +4131,223 @@ describe('AmberClient fork batches', () => {
       expect(outcome).toMatchObject({ status: 'rejected', reason: { message: expect.stringMatching(/closed before the fork reached its host/) } });
     }
     expect(alone(door)).toHaveLength(0);
+  });
+});
+
+describe('AmberClient create batches', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type SiteCall = { method: string; target: string; body?: Record<string, unknown> };
+  type Creates = Array<Record<string, unknown>>;
+  /**
+   * A client whose site places each create as a new sandbox of the fake Door, with a create pass that names it, alone
+   * or in a batch. `batch` answers a batch in place of the site, which by default answers each create in its place.
+   */
+  function createClient(door: FakeDoor, batch?: (creates: Creates, place: (create: Record<string, unknown>) => Record<string, unknown>) => unknown) {
+    const site: SiteCall[] = [];
+    let n = 0;
+    const place = (create: Record<string, unknown>) => {
+      const id = trackedBoxId(2_000 + n++);
+      return { placement_token: signedPlacement(door.port, id).token, create_pass: `create-pass:${id}`, sandbox: { id, state: 'running', labels: create.labels } };
+    };
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signedPlacement(door.port).keys }, {
+      siteRequest: async (method, target, body) => {
+        site.push({ method, target, body });
+        if (method === 'POST' && target === '/api/v1/sandboxes') return place(body!);
+        if (method === 'POST' && target === '/api/v1/sandboxes/batch') {
+          const creates = body!.creates as Creates;
+          return (batch ? await batch(creates, place) : { results: creates.map((create) => ({ status: 201, body: place(create) })) }) as Record<string, unknown>;
+        }
+        if (method === 'GET') return { sandboxes: [] };
+        return {};
+      },
+    });
+    vi.spyOn(AmberClient.prototype as unknown as { schedulePrewarm: (id: string, n?: number) => void }, 'schedulePrewarm')
+      .mockImplementation(() => undefined);
+    return { client, site };
+  }
+  const posts = (site: SiteCall[]) => site.filter((call) => call.method === 'POST').map((call) => call.target);
+  const labelOf = (create: Record<string, unknown>) => (create.labels as Record<string, string>).computesdk_req;
+  /** The labels that the client looked for on the site after a create failed (reconcileAllocation). */
+  const lookedFor = (site: SiteCall[]) => site.filter((call) => call.method === 'GET').map((call) => call.target.split('computesdk_req=')[1]);
+  const refused = (status: number, code: string) => ({ status, body: { error: { code, message: 'refused' } } });
+  const many = <T,>(n: number, make: () => Promise<T>) => Promise.allSettled(Array.from({ length: n }, make));
+
+  it('places 5 creates that start together in one site call, and makes each on its Door with a call of its own', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door);
+    try {
+      const made = await Promise.all(Array.from({ length: 5 }, () => client.create()));
+      expect(posts(site)).toEqual(['/api/v1/sandboxes/batch']);
+      const creates = site[0]!.body!.creates as Creates;
+      expect(new Set(creates.map(labelOf)).size).toBe(5);
+      expect(made.map((sandbox) => sandbox.id).sort()).toEqual(Array.from({ length: 5 }, (_, i) => trackedBoxId(2_000 + i)).sort());
+      const doorCreates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
+      expect(doorCreates.map((r) => r.headers.authorization).sort()).toEqual(made.map((sandbox) => `AmberPass create-pass:${sandbox.id}`).sort());
+    } finally {
+      client.close();
+    }
+  });
+
+  it('keeps a create alone, and a create with a volume, on POST /api/v1/sandboxes with the body it had', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door);
+    try {
+      await client.create();
+      expect(posts(site)).toEqual(['/api/v1/sandboxes']);
+      expect(Object.keys(site[0]!.body!).sort()).toEqual(['labels', 'name', 'size', 'ttl_seconds']);
+      site.length = 0;
+      // The site places no volume here, so these fail after the site: only where they went counts.
+      await many(2, () => client.create({ volumes: [{ id: 'vol_aaaaaaaaaaaaaaaa', mountPath: '/data' }] }));
+      expect(posts(site)).toEqual(['/api/v1/sandboxes', '/api/v1/sandboxes']);
+    } finally {
+      client.close();
+    }
+  });
+
+  for (const status of [404, 405]) {
+    it(`sends each create alone when the site answers the batch with ${status}, and from then on`, async () => {
+      const door = await fakeDoor();
+      const { client, site } = createClient(door, () => {
+        throw amberTestHooks.safeError(`Amber site request failed (${status}, not_found)`, status, 'not_found');
+      });
+      try {
+        await Promise.all(Array.from({ length: 3 }, () => client.create()));
+        await Promise.all(Array.from({ length: 2 }, () => client.create()));
+        expect(posts(site)).toEqual(['/api/v1/sandboxes/batch', ...Array(5).fill('/api/v1/sandboxes')]);
+        expect(lookedFor(site)).toEqual([]);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  it('fails only the creates that the site refused in a batch, each with the error its own call would get', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door, (creates, place) => ({
+      results: creates.map((create, i) => (i === 1 ? refused(429, 'limit_reached') : i === 2 ? refused(503, 'no_room') : { status: 201, body: place(create) })),
+    }));
+    try {
+      const outcomes = await many(4, () => client.create());
+      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'rejected', 'fulfilled']);
+      expect((outcomes[1] as PromiseRejectedResult).reason).toMatchObject({ status: 429, code: 'limit_reached' });
+      expect((outcomes[2] as PromiseRejectedResult).reason).toMatchObject({ status: 503, code: 'no_room' });
+      expect(door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes')).toHaveLength(2);
+      const creates = site[0]!.body!.creates as Creates;
+      expect(lookedFor(site)).toEqual([labelOf(creates[1]!), labelOf(creates[2]!)]);
+    } finally {
+      client.close();
+    }
+  });
+
+  for (const [what, failure] of [
+    ['503', amberTestHooks.safeError('Amber site request failed (503, internal)', 503, 'internal')],
+    ['400', amberTestHooks.safeError('Amber site request failed (400, bad_request)', 400, 'bad_request')],
+    ['no answer', amberTestHooks.safeError('Amber site could not be reached')],
+  ] as const) {
+    it(`never sends again a batch that may have placed creates (${what}): each create fails and looks for its sandbox by its label`, async () => {
+      const door = await fakeDoor();
+      const { client, site } = createClient(door, () => {
+        throw failure;
+      });
+      try {
+        const outcomes = await many(3, () => client.create());
+        for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: failure });
+        expect(posts(site)).toEqual(['/api/v1/sandboxes/batch']);
+        expect(lookedFor(site).sort()).toEqual((site[0]!.body!.creates as Creates).map(labelOf).sort());
+        expect(door.requests.filter((r) => r.target === '/v1/boxes')).toHaveLength(0);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  it('fails every create of a batch whose results do not match it one to one, and a create given another sandbox', async () => {
+    const door = await fakeDoor();
+    let answer: 'short' | 'swapped' = 'short';
+    const { client, site } = createClient(door, (creates, place) => {
+      const results = creates.map((create) => ({ status: 201, body: place(create) }));
+      if (answer === 'short') return { results: results.slice(1) };
+      const [first, second] = [results[0]!.body.sandbox, results[1]!.body.sandbox];
+      [results[0]!.body.sandbox, results[1]!.body.sandbox] = [second, first];
+      return { results };
+    });
+    try {
+      for (const outcome of await many(3, () => client.create())) {
+        expect(outcome).toMatchObject({ status: 'rejected', reason: { status: 502, code: 'bad_reply' } });
+      }
+      expect(lookedFor(site)).toHaveLength(3);
+      answer = 'swapped';
+      site.length = 0;
+      const outcomes = await many(3, () => client.create());
+      expect(outcomes.map((o) => o.status)).toEqual(['rejected', 'rejected', 'fulfilled']);
+      expect((outcomes[0] as PromiseRejectedResult).reason).toMatchObject({ status: 502, code: 'bad_reply' });
+      expect(lookedFor(site)).toHaveLength(2);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('splits 130 creates into site calls of 100 and 30, and keeps each call under 64 KiB', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door, (creates) => ({ results: creates.map(() => refused(409, 'conflict')) }));
+    try {
+      await many(130, () => client.create());
+      expect(site.filter((c) => c.target === '/api/v1/sandboxes/batch').map((c) => (c.body!.creates as Creates).length)).toEqual([100, 30]);
+      site.length = 0;
+      // 15 labels of 64 characters each make a body of about 1.6 KiB: 60 of them do not fit in one call.
+      const labels = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`key${i}`, 'v'.repeat(64)]));
+      await many(60, () => client.create({ labels }));
+      const calls = site.filter((c) => c.target === '/api/v1/sandboxes/batch');
+      expect(calls.length).toBeGreaterThan(1);
+      expect(calls.reduce((n, c) => n + (c.body!.creates as Creates).length, 0)).toBe(60);
+      for (const call of calls) expect(Buffer.byteLength(JSON.stringify(call.body))).toBeLessThanOrEqual(64 * 1024);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails a create whose body cannot be sent alone, and places the others of its turn', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door);
+    try {
+      const outcomes = await Promise.allSettled([
+        client.create(),
+        client.create({ labels: { bad: 1n as unknown as string } }),
+        client.create(),
+      ]);
+      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+      expect(site.filter((c) => c.target === '/api/v1/sandboxes/batch').map((c) => (c.body!.creates as Creates).length)).toEqual([2]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails the creates of a turn, with no site call, when the client closes before they are sent', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door);
+    const outcomes = many(3, () => client.create());
+    client.close();
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'Amber client closed before the create reached the site' } });
+    }
+    expect(posts(site)).toEqual([]);
+  });
+
+  it('fails the creates of a batch that the site does not take, rather than sending them alone, once the client closed', async () => {
+    const door = await fakeDoor();
+    const { client, site } = createClient(door, async () => {
+      await pause(50);
+      throw amberTestHooks.safeError('Amber site request failed (404, not_found)', 404, 'not_found');
+    });
+    const outcomes = many(3, () => client.create());
+    await pause(10);
+    client.close();
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'Amber client closed before the create reached the site' } });
+    }
+    expect(posts(site)).toEqual(['/api/v1/sandboxes/batch']);
   });
 });
