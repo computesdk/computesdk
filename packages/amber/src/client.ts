@@ -1865,6 +1865,39 @@ const VOLUME_MOVED_RETRY_MS = [1_000, 2_000, 5_000];
 /** Door refusals of a create with a volume, after the site placed it: only these are tried again. */
 const HOST_VOLUME_REFUSALS = new WeakMap<object, 'volume_in_use' | 'moved'>();
 
+/** The most forks that one `fork-batch` call takes: the host's cap (MAX_FORK_BATCH in amber-orchestrator). */
+const MAX_FORK_BATCH = 32;
+/**
+ * How long the forks of one parent that are ready for the host wait for the forks of the same wave whose site answer
+ * is still on its way. The wait starts when the first fork is ready, so a slow site answer never holds up the others
+ * for longer.
+ */
+const FORK_WAVE_WAIT_MS = 15;
+/** The longest `ready_timeout_ms` that a host takes for a fork in a batch. A fork that asks for more goes alone. */
+const MAX_BATCH_READY_TIMEOUT_MS = 60_000;
+
+type HostPassReply = { reply: HttpReply; sessionParked: boolean };
+
+/** A fork that the site placed, waiting for its call to the host. */
+interface ForkJob {
+  id: string;
+  placement: PlacementAnswer;
+  forkPass: string;
+  /** What the fork's entry in a batch carries: `labels` and `ready_timeout_ms`, as the single call sends them. */
+  options: Record<string, unknown>;
+  /** The fork's own call to the host, with its session bound to the socket, as a fork that goes alone makes it. */
+  alone: () => Promise<HostPassReply>;
+  done: (reply: HostPassReply) => void;
+  failed: (error: unknown) => void;
+}
+
+/** The forks of one parent that started together: how many wait for the site, and those that are ready. */
+interface ForkWave {
+  atSite: number;
+  ready: ForkJob[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 function volumeId(value: unknown): string {
   if (typeof value !== 'string' || !VOLUME_ID.test(value)) throw safeError('Amber volume ID must match /^vol_[a-z2-7]{16}$/');
   return value;
@@ -1984,6 +2017,8 @@ export class AmberClient {
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
   readonly #prewarmControllers = new Map<string, Set<AbortController>>();
   readonly #deleteControllers = new Set<AbortController>();
+  /** Forks of each parent that started together, so that their calls to the host go as one `fork-batch`. */
+  readonly #forkWaves = new Map<string, ForkWave>();
   readonly #boxEpochs = new Map<string, number>();
   readonly #activeBoxOps = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
@@ -3091,10 +3126,24 @@ export class AmberClient {
     if (options.ttlSeconds !== undefined) siteBody.ttl_seconds = options.ttlSeconds;
     // Sent only when asked: a host from before volumes refuses a field it does not know.
     if (options.detachVolumes === true) siteBody.detach_volumes = true;
+    // Forks of one parent that start together go to its host in one call, which pauses the parent once for all of
+    // them. A batch takes only labels and a ready timeout of 60 s at most, so a fork with more goes alone.
+    const batchable = options.name === undefined
+      && options.detachVolumes !== true
+      && (options.readyTimeoutMs === undefined || options.readyTimeoutMs <= MAX_BATCH_READY_TIMEOUT_MS);
+    const wave = batchable ? this.joinForkWave(parentId) : undefined;
+    let inWave = wave !== undefined;
+    const leaveWave = () => {
+      if (!inWave) return;
+      inWave = false;
+      wave!.atSite -= 1;
+      this.flushForkWave(parentId, wave!, false);
+    };
     let placed: Record<string, unknown>;
     try {
       placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
     } catch (error) {
+      leaveWave();
       await this.reconcileAllocation(requestLabel);
       throw error;
     }
@@ -3112,7 +3161,8 @@ export class AmberClient {
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
       if (options.detachVolumes === true) hostBody.detach_volumes = true;
       const shouldPrewarm = options.prewarm ?? (options.ttlSeconds !== null);
-      const { reply, sessionParked } = await this.hostPassRequest(
+      const childId = id;
+      const alone = () => this.hostPassRequest(
         placement,
         forkPass,
         'POST',
@@ -3120,8 +3170,19 @@ export class AmberClient {
         hostBody,
         requestLabel,
         shouldPrewarm,
-        shouldPrewarm ? { bindSession: { id, epoch, seed } } : {},
+        shouldPrewarm ? { bindSession: { id: childId, epoch, seed } } : {},
       );
+      const { reply, sessionParked } = inWave
+        ? await new Promise<HostPassReply>((done, failed) => {
+          inWave = false;
+          const batchOptions: Record<string, unknown> = {};
+          if (siteBox.labels) batchOptions.labels = siteBox.labels;
+          if (options.readyTimeoutMs !== undefined) batchOptions.ready_timeout_ms = options.readyTimeoutMs;
+          wave!.ready.push({ id: childId, placement, forkPass, options: batchOptions, alone, done, failed });
+          wave!.atSite -= 1;
+          this.flushForkWave(parentId, wave!, false);
+        })
+        : await alone();
       const data = hostData(reply, id);
       if (siteBox.name !== undefined || options.name !== undefined) {
         data.name ??= siteBox.name ?? options.name;
@@ -3133,6 +3194,7 @@ export class AmberClient {
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, inheritedHome ?? null);
     } catch (error) {
+      leaveWave();
       if (id) {
         this.#boxHomes.delete(id);
         this.#boxRoot.delete(id);
@@ -3143,6 +3205,101 @@ export class AmberClient {
       }
       throw error;
     }
+  }
+
+  private joinForkWave(parentId: string): ForkWave {
+    let wave = this.#forkWaves.get(parentId);
+    if (!wave) this.#forkWaves.set(parentId, wave = { atSite: 0, ready: [] });
+    wave.atSite += 1;
+    return wave;
+  }
+
+  /**
+   * Sends the ready forks of a wave to the host once no fork of the wave waits for the site, once they fill a batch,
+   * or once the first of them waited FORK_WAVE_WAIT_MS. Otherwise it starts that wait.
+   */
+  private flushForkWave(parentId: string, wave: ForkWave, waited: boolean): void {
+    if (!wave.atSite && this.#forkWaves.get(parentId) === wave) this.#forkWaves.delete(parentId);
+    if (!wave.ready.length) return;
+    if (waited || !wave.atSite || wave.ready.length >= MAX_FORK_BATCH) {
+      clearTimeout(wave.timer);
+      wave.timer = undefined;
+      void this.forkOnHost(parentId, wave.ready.splice(0));
+      return;
+    }
+    wave.timer ??= setTimeout(() => this.flushForkWave(parentId, wave, true), FORK_WAVE_WAIT_MS);
+  }
+
+  /** The host calls of ready forks: one `fork-batch` for each Door and each MAX_FORK_BATCH, and a fork alone as before. */
+  private async forkOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
+    const doors = new Map<string, ForkJob[]>();
+    for (const job of jobs) {
+      const key = `${job.placement.mid} ${job.placement.host}:${job.placement.port}`;
+      doors.set(key, [...(doors.get(key) ?? []), job]);
+    }
+    const calls: Promise<void>[] = [];
+    for (const group of doors.values()) {
+      for (let at = 0; at < group.length; at += MAX_FORK_BATCH) {
+        calls.push(this.forkBatchOnHost(parentId, group.slice(at, at + MAX_FORK_BATCH)));
+      }
+    }
+    await Promise.all(calls);
+  }
+
+  /**
+   * One `POST /v1/boxes/{parent}/fork-batch`, authorized by the first fork's pass, with each fork's pass in the body.
+   * The host spends the passes together, pauses the parent once, and answers each fork in its place in `forks`. A
+   * fork that the host refused fails alone, and its caller deletes it on the site. A host that refused the whole call
+   * spent no pass (it takes fewer forks at once, has no room for the fork workers, or has no `fork-batch`), so each
+   * fork goes alone with its own pass. With no answer, or with a 500, 502 or 504, the passes may be spent, so each
+   * fork fails and its caller deletes it on the site.
+   */
+  private async forkBatchOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
+    const alone = (job: ForkJob) => job.alone().then(job.done, job.failed);
+    if (jobs.length === 1) return alone(jobs[0]);
+    let reply: HttpReply;
+    try {
+      ({ reply } = await this.hostPassRequest(
+        jobs[0].placement,
+        jobs[0].forkPass,
+        'POST',
+        `/v1/boxes/${encodeURIComponent(parentId)}/fork-batch`,
+        { forks: jobs.map((job) => ({ fork_pass: job.forkPass, options: job.options })) },
+      ));
+    } catch (error) {
+      for (const job of jobs) job.failed(error);
+      return;
+    }
+    if (reply.status !== 200 && reply.status !== 500 && reply.status !== 502 && reply.status !== 504) {
+      await Promise.all(jobs.map(alone));
+      return;
+    }
+    let forks: unknown[];
+    try {
+      if (reply.status !== 200) throw doorReplyError(reply);
+      const parsed = jsonObject(reply.body, 'Amber Door');
+      if (!Array.isArray(parsed.forks)) throw safeError('Amber Door returned no forks for a fork batch');
+      forks = parsed.forks;
+    } catch (error) {
+      for (const job of jobs) job.failed(error);
+      return;
+    }
+    jobs.forEach((job, index) => {
+      const answer = forks.find((child) => (child as { id?: unknown } | null)?.id === job.id) ?? forks[index];
+      const child = answer && typeof answer === 'object' ? answer as Record<string, unknown> : {};
+      const status = typeof child.status === 'number' ? child.status : 502;
+      const ok = status >= 200 && status < 300 && child.data !== null && typeof child.data === 'object';
+      const body = JSON.stringify(ok ? { data: child.data } : { error: child.error ?? { code: 'internal' } });
+      const childReply: HttpReply = {
+        httpVersion: reply.httpVersion,
+        status: ok ? status : Math.max(status, 400),
+        headers: {},
+        body: Buffer.from(body),
+        earlyBytes: Buffer.alloc(0),
+      };
+      if (ok) job.done({ reply: childReply, sessionParked: false });
+      else job.failed(doorReplyError(childReply));
+    });
   }
 
   /** Makes a volume. No machine is involved: the volume is made where a sandbox first mounts it (VOL-2). */

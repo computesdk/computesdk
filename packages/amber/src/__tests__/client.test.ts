@@ -950,6 +950,10 @@ interface FakeDoor {
   confirmPersonOnCreate?: boolean;
   /** Takes a stream's frames in its request body (PLC-22). False answers as a Door older than PLC-22. */
   framesInBody: boolean;
+  /** Children of a fork batch that the host refuses, by ID: their status and error code. */
+  forkBatchErrors?: Map<string, { status: number; code: string }>;
+  /** A status for the whole fork batch, as a host that refuses it before it spends a pass; 0 closes the connection. */
+  forkBatchStatus?: number;
 }
 
 /** Where a stream of the fake Door writes: the socket after a 101, or the chunked body of a 200 (PLC-22). */
@@ -1206,6 +1210,26 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           };
           if (door.createDelayMs) setTimeout(reply, door.createDelayMs);
           else reply();
+        } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/fork-batch$/.test(target)) {
+          prove();
+          if (door.forkBatchStatus === 0) {
+            socket.destroy();
+            return;
+          }
+          if (door.forkBatchStatus !== undefined) {
+            const json = JSON.stringify({ error: { code: 'usage', message: 'the host refused the batch' } });
+            socket.write(`HTTP/1.1 ${door.forkBatchStatus} Refused\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+            continue;
+          }
+          const forks = (body.forks as Array<{ fork_pass: string }>).map(({ fork_pass: pass }) => {
+            const id = pass.split(':')[1] ?? CHILD_ID;
+            const refused = door.forkBatchErrors?.get(id);
+            if (refused) return { id, status: refused.status, error: { code: refused.code, message: 'the host refused this fork' } };
+            door.boxStates.set(id, 'running');
+            return { id, status: 201, data: { id, state: 'running' } };
+          });
+          const json = JSON.stringify({ forks });
+          socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'POST' && /^\/v1\/boxes\/box_[a-z2-7]{16}\/fork$/.test(target)) {
           prove();
           const inlinePass = headers['x-amber-session-pass'];
@@ -1215,8 +1239,9 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             socketSessionBound = true;
             boundHeader = 'X-Amber-Session-Bound: 1\r\n';
           }
-          door.boxStates.set(CHILD_ID, 'running');
-          const json = JSON.stringify({ data: { id: CHILD_ID, state: 'running', ...(typeof body.name === 'string' ? { name: body.name } : {}) } });
+          const forkedId = /^AmberPass fork-pass:(box_[a-z2-7]{16})$/.exec(headers.authorization ?? '')?.[1] ?? CHILD_ID;
+          door.boxStates.set(forkedId, 'running');
+          const json = JSON.stringify({ data: { id: forkedId, state: 'running', ...(typeof body.name === 'string' ? { name: body.name } : {}) } });
           socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
         } else if (method === 'DELETE' && /^\/v1\/boxes\/box_[a-z2-7]{16}$/.test(target)) {
           prove();
@@ -3737,5 +3762,151 @@ describe('Amber volumes', () => {
     const busy = await client.deleteVolume(VOLUME_ID).catch((error: unknown) => error);
     expect(busy).toMatchObject({ code: 'busy' });
     expect(busy).not.toHaveProperty('volumeHeld');
+  });
+});
+
+describe('AmberClient fork batches', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A client whose site places each fork of BOX_ID as a new child, answering the nth fork after `delayMs(n)`. Each
+   * child's fork pass names it (`fork-pass:<id>`), so the fake Door makes that child.
+   */
+  function batchClient(door: FakeDoor, delayMs: (n: number) => number = () => 0) {
+    const site: Array<{ method: string; target: string; body?: Record<string, unknown> }> = [];
+    let forks = 0;
+    const keys = signedPlacement(door.port).keys;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys }, {
+      siteRequest: async (method, target, body) => {
+        site.push({ method, target, body });
+        if (method === 'POST' && target === `/api/v1/sandboxes/${BOX_ID}/fork`) {
+          const n = forks++;
+          const id = trackedBoxId(1_000 + n);
+          await pause(delayMs(n));
+          return {
+            placement_token: signedPlacement(door.port, id).token,
+            fork_pass: `fork-pass:${id}`,
+            session_pass: `child-session-${n}`,
+            sandbox: { id, state: 'running', labels: body?.labels },
+          };
+        }
+        return {};
+      },
+    });
+    const prewarmed = vi.spyOn(AmberClient.prototype as unknown as { schedulePrewarm: (id: string, n?: number) => void }, 'schedulePrewarm')
+      .mockImplementation(() => undefined);
+    return { client, site, prewarmed };
+  }
+  const batches = (door: FakeDoor) => door.requests.filter((r) => r.target === `/v1/boxes/${BOX_ID}/fork-batch`);
+  const alone = (door: FakeDoor) => door.requests.filter((r) => r.target === `/v1/boxes/${BOX_ID}/fork`);
+  const childIds = (from: number, count: number) => Array.from({ length: count }, (_, i) => trackedBoxId(1_000 + from + i));
+
+  it('sends 5 forks that start together as one fork-batch, even when the site answers them a few ms apart', async () => {
+    const door = await fakeDoor();
+    // The site answers the 5 forks 0, 3, 6, 9 and 12 ms after they start.
+    const { client, prewarmed } = batchClient(door, (n) => n * 3);
+    try {
+      const children = await Promise.all(Array.from({ length: 5 }, () => client.fork(BOX_ID)));
+      const ids = childIds(0, 5);
+      expect(children.map((child) => child.id)).toEqual(ids);
+      expect(alone(door)).toHaveLength(0);
+      const [batch, ...more] = batches(door);
+      expect(more).toHaveLength(0);
+      // Authorized by the first pass, with every pass in the body, and no idempotency key: the passes are single-use.
+      expect(batch.headers.authorization).toBe(`AmberPass fork-pass:${ids[0]}`);
+      expect(batch.headers['idempotency-key']).toBeUndefined();
+      expect(batch.headers['x-amber-session-pass']).toBeUndefined();
+      const sent = batch.body.forks as Array<{ fork_pass: string; options: { labels: Record<string, string> } }>;
+      expect(sent.map((fork) => fork.fork_pass)).toEqual(ids.map((id) => `fork-pass:${id}`));
+      expect(sent.every((fork) => Object.keys(fork).sort().join() === 'fork_pass,options')).toBe(true);
+      expect(new Set(sent.map((fork) => fork.options.labels.computesdk_req)).size).toBe(5);
+      // No session was bound on the batch's socket, so each child gets one session made ahead.
+      expect(prewarmed.mock.calls).toEqual(ids.map((id) => [id, 1]));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails only the fork that the host refused in a batch, and deletes that one on the site', async () => {
+    const door = await fakeDoor();
+    const ids = childIds(0, 3);
+    door.forkBatchErrors = new Map([[ids[1], { status: 503, code: 'busy' }]]);
+    const { client, site } = batchClient(door);
+    try {
+      const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+      expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+      expect((outcomes[0] as PromiseFulfilledResult<{ id: string }>).value.id).toBe(ids[0]);
+      expect((outcomes[2] as PromiseFulfilledResult<{ id: string }>).value.id).toBe(ids[2]);
+      expect((outcomes[1] as PromiseRejectedResult).reason).toMatchObject({ status: 503, code: 'busy' });
+      expect(batches(door)).toHaveLength(1);
+      expect(site.filter((call) => call.method === 'DELETE').map((call) => call.target)).toEqual([`/api/v1/sandboxes/${ids[1]}`]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('keeps one fork, and a fork with a name, on the single call with its session bound to the socket', async () => {
+    const door = await fakeDoor({ bindSessionOnCreate: true });
+    const { client, prewarmed } = batchClient(door);
+    try {
+      expect((await client.fork(BOX_ID)).id).toBe(childIds(0, 1)[0]);
+      await Promise.all([client.fork(BOX_ID, { name: 'one' }), client.fork(BOX_ID, { name: 'two' })]);
+      expect(batches(door)).toHaveLength(0);
+      const singles = alone(door);
+      expect(singles).toHaveLength(3);
+      for (const request of singles) {
+        expect(request.headers['idempotency-key']).toMatch(/^[0-9a-f]{24}$/);
+        expect(request.headers['x-amber-session-pass']).toMatch(/^child-session-\d$/);
+      }
+      // Each session was bound on its fork's socket, so none is made ahead.
+      expect(prewarmed).not.toHaveBeenCalled();
+    } finally {
+      client.close();
+    }
+  });
+
+  it('splits 40 forks that start together into batches of 32 and 8', async () => {
+    const door = await fakeDoor();
+    const { client } = batchClient(door);
+    try {
+      const children = await Promise.all(Array.from({ length: 40 }, () => client.fork(BOX_ID)));
+      expect(children.map((child) => child.id)).toEqual(childIds(0, 40));
+      expect(batches(door).map((r) => (r.body.forks as unknown[]).length)).toEqual([32, 8]);
+      expect(alone(door)).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends each fork alone with its own pass when the host refuses the whole batch', async () => {
+    const door = await fakeDoor({ forkBatchStatus: 404 });
+    const { client, site } = batchClient(door);
+    try {
+      const children = await Promise.all(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+      const ids = childIds(0, 3);
+      expect(children.map((child) => child.id)).toEqual(ids);
+      expect(batches(door)).toHaveLength(1);
+      expect(alone(door).map((r) => r.headers.authorization).sort()).toEqual(ids.map((id) => `AmberPass fork-pass:${id}`).sort());
+      expect(site.filter((call) => call.method === 'DELETE')).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails each fork of a batch that got no answer, and deletes each on the site', async () => {
+    const door = await fakeDoor({ forkBatchStatus: 0 });
+    const { client, site } = batchClient(door);
+    try {
+      const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+      expect(outcomes.map((o) => o.status)).toEqual(['rejected', 'rejected', 'rejected']);
+      // A pass may be spent with no answer, so no fork is sent again.
+      expect(alone(door)).toHaveLength(0);
+      expect(site.filter((call) => call.method === 'DELETE').map((call) => call.target).sort())
+        .toEqual(childIds(0, 3).map((id) => `/api/v1/sandboxes/${id}`).sort());
+    } finally {
+      client.close();
+    }
   });
 });
