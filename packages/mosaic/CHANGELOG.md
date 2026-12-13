@@ -1,5 +1,11 @@
 # @computesdk/mosaic
 
+## 0.1.43
+
+### Patch Changes
+
+- 15f3940: Return long (detached) commands once the command exits, even when it leaves background processes running. Previously a command such as `nohup worker & echo started` with a timeout of 60s or more waited until its timeout.
+
 ## 0.1.42
 
 ### Patch Changes
