@@ -1873,6 +1873,35 @@ const MAX_CREATE_BATCH = 100;
 const CREATE_BATCH_BODY_BYTES = 64 * 1024;
 /** What a create that never reached the site fails with when its client closes. */
 const CREATE_CLOSED = 'Amber client closed before the create reached the site';
+/** How many label sweeps (reconcileAllocation) of one client ask the site at one time. */
+const MAX_LABEL_SWEEPS = 8;
+/** How long a sweep that found nothing after a failure with no answer waits before it looks once more. */
+const SWEEP_AGAIN_MS = 150;
+/** Errors of a create or fork that the client never sent to the site. */
+const UNSENT = new WeakSet<object>();
+
+/** An error for a create or fork that the client never sent to the site, so that no sweep looks for it. */
+function unsentError(message: string): Error {
+  const error = safeError(message);
+  UNSENT.add(error);
+  return error;
+}
+
+/**
+ * Whether a failed create or fork placed nothing on the site, so that no sweep of its label is needed: the client did
+ * not send it, or the site refused it before any placement.
+ */
+function placedNothing(error: unknown): boolean {
+  if (error && typeof error === 'object' && UNSENT.has(error)) return true;
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  return status === 400 || status === 401 || status === 403 || status === 404 || status === 405 || status === 413
+    || status === 415 || status === 422 || (status === 429 && code === 'limit_reached') || (status === 503 && code === 'no_room');
+}
+
+/** Whether a failure came with no answer from the site: no HTTP status, as a lost connection or a cut answer. */
+function noAnswer(error: unknown): boolean {
+  return typeof ((error ?? {}) as { status?: unknown }).status !== 'number';
+}
 
 /** A create that waits to be placed by the site, with the other creates of its turn (AmberClient.placeCreate). */
 interface CreateItem {
@@ -1894,6 +1923,8 @@ interface ForkReserve {
   requestLabel: string;
   done: (placed: Record<string, unknown>) => void;
   failed: (error: unknown) => void;
+  /** Takes the fork out of its parent's host wave, so that the others need not wait while it cleans up. */
+  leave: () => void;
 }
 
 /**
@@ -2143,6 +2174,11 @@ export class AmberClient {
   readonly #forkReserves = new Map<string, ForkReserve[]>();
   /** False once the site answered a counted fork call with one fork: a site from before `count` (reserveForkChunk). */
   #siteTakesForkCount = true;
+  /** Label sweeps that ask the site now, and those that wait for one of them to end (sweepLabel). */
+  #labelSweeps = 0;
+  readonly #sweepsWaiting: Array<() => void> = [];
+  /** Waits that close() ends at once (pauseUnlessClosed). */
+  readonly #closeWaits = new Set<() => void>();
   /** The creates of this turn that wait for the site, sent together in a microtask (placeCreate). */
   #createWave: CreateItem[] | undefined;
   /** False once the site answered `POST /api/v1/sandboxes/batch` with 404 or 405: a site from before that path. */
@@ -2190,12 +2226,13 @@ export class AmberClient {
     for (const wave of this.#forkWaves.values()) this.failForkWave(wave);
     this.#forkWaves.clear();
     this.#boxForkBatch.clear();
-    for (const item of this.#createWave?.splice(0) ?? []) item.failed(safeError(CREATE_CLOSED));
+    for (const item of this.#createWave?.splice(0) ?? []) item.failed(unsentError(CREATE_CLOSED));
     this.#createWave = undefined;
     for (const group of this.#forkReserves.values()) {
-      for (const item of group.splice(0)) item.failed(safeError(FORK_CLOSED));
+      for (const item of group.splice(0)) item.failed(unsentError(FORK_CLOSED));
     }
     this.#forkReserves.clear();
+    for (const end of [...this.#closeWaits]) end();
     this.#boxHomes.clear();
     this.#boxRoot.clear();
     this.#boxVolumes.clear();
@@ -2253,6 +2290,16 @@ export class AmberClient {
       }, (response) => {
         const chunks: Buffer[] = [];
         let length = 0;
+        // An answer cut after its head ends with no 'end': it fails with no status, so no create or fork is sent again.
+        const interrupted = () => {
+          request.destroy();
+          done(safeError('Amber site response ended before it was complete'));
+        };
+        response.once('error', interrupted);
+        response.once('aborted', interrupted);
+        response.once('close', () => {
+          if (!response.complete) interrupted();
+        });
         response.on('data', (chunk: Buffer) => {
           length += chunk.length;
           if (length > MAX_RESPONSE_BYTES) {
@@ -2264,19 +2311,25 @@ export class AmberClient {
         });
         response.on('end', () => {
           const raw = Buffer.concat(chunks);
+          const status = response.statusCode ?? 500;
+          const failed = status < 200 || status >= 300;
           let parsed: Record<string, unknown> = {};
+          let plain = false;
           if (raw.length) {
             try {
               parsed = jsonObject(raw, 'Amber site');
             } catch (error) {
-              done(error);
-              return;
+              // A refusal keeps its status when its body is not JSON, as from a proxy or an older route.
+              if (!failed) {
+                done(error);
+                return;
+              }
+              plain = true;
             }
           }
-          const status = response.statusCode ?? 500;
-          if (status < 200 || status >= 300) {
+          if (failed) {
             const nested = parsed.error;
-            const code = normalizeErrorCode(nested && typeof nested === 'object'
+            const code = plain ? 'unknown' : normalizeErrorCode(nested && typeof nested === 'object'
               ? (nested as Record<string, unknown>).code
               : undefined);
             done(safeError(`Amber site request failed (${status}, ${code})`, status, code));
@@ -3098,22 +3151,58 @@ export class AmberClient {
     }, (result) => result.reusable);
   }
 
-  private async reconcileAllocation(label: string): Promise<void> {
+  /**
+   * Deletes, best effort, what the site placed under a request label after a create or fork failed with `after`. A
+   * failure that placed nothing (placedNothing) needs no sweep. After a failure with no answer, the site can commit
+   * just after the connection broke: so a sweep that found nothing looks once more, SWEEP_AGAIN_MS later.
+   */
+  private async reconcileAllocation(label: string, after?: unknown): Promise<void> {
+    if (after !== undefined && placedNothing(after)) return;
+    if (await this.sweepLabel(label) > 0 || this.#closed || after === undefined || !noAnswer(after)) return;
+    await this.pauseUnlessClosed(SWEEP_AGAIN_MS);
+    if (!this.#closed) await this.sweepLabel(label);
+  }
+
+  /** One sweep of a label: at most MAX_LABEL_SWEEPS of a client at a time. Answers how many sandboxes it found. */
+  private async sweepLabel(label: string): Promise<number> {
+    if (this.#labelSweeps >= MAX_LABEL_SWEEPS) await new Promise<void>((go) => this.#sweepsWaiting.push(go));
+    else this.#labelSweeps += 1;
     try {
       const found = await this.requestSite('GET', `/api/v1/sandboxes?label=${REQUEST_LABEL_KEY}=${label}`);
       const sandboxes = Array.isArray(found.sandboxes) ? found.sandboxes : [];
+      let count = 0;
       for (const item of sandboxes) {
         if (!item || typeof item !== 'object') continue;
         const labels = (item as Record<string, unknown>).labels;
         if (!labels || typeof labels !== 'object' || (labels as Record<string, unknown>)[REQUEST_LABEL_KEY] !== label) continue;
         const id = (item as Record<string, unknown>).id;
         if (typeof id === 'string' && /^box_[a-z2-7]{16}$/.test(id)) {
+          count += 1;
           await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
         }
       }
+      return count;
     } catch {
       // The original allocation error remains the useful failure. The sweep is best effort.
+      return 0;
+    } finally {
+      const next = this.#sweepsWaiting.shift();
+      if (next) next();
+      else this.#labelSweeps -= 1;
     }
+  }
+
+  /** Waits `ms`, or less if the client closes. */
+  private pauseUnlessClosed(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.#closeWaits.delete(end);
+        resolve();
+      };
+      const timer = setTimeout(end, ms);
+      this.#closeWaits.add(end);
+    });
   }
 
   async create(
@@ -3180,7 +3269,7 @@ export class AmberClient {
       if (error && typeof error === 'object' && (error as { code?: string }).code === 'volume_in_use') {
         (error as { volumeHeld?: boolean }).volumeHeld = true;
       }
-      await this.reconcileAllocation(requestLabel);
+      await this.reconcileAllocation(requestLabel, error);
       throw error;
     }
     let id: string | undefined;
@@ -3242,7 +3331,7 @@ export class AmberClient {
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
-        await this.reconcileAllocation(requestLabel);
+        await this.reconcileAllocation(requestLabel, error);
       }
       throw error;
     }
@@ -3262,6 +3351,7 @@ export class AmberClient {
     try {
       bytes = Buffer.byteLength(JSON.stringify(siteBody));
     } catch (error) {
+      if (error && typeof error === 'object') UNSENT.add(error);
       return Promise.reject(error);
     }
     return new Promise((done, failed) => {
@@ -3316,13 +3406,16 @@ export class AmberClient {
       answer = await this.requestSite('POST', '/api/v1/sandboxes/batch', { creates: chunk.map((item) => item.body) });
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;
-      if (status !== 404 && status !== 405) {
+      // 404 and 405: a site from before the batch path. 400, 413 and 422: the site refused the batch as a whole, and
+      // placed none of it. Either way each create goes alone, so that one create cannot fail the others of its turn.
+      const older = status === 404 || status === 405;
+      if (!older && status !== 400 && status !== 413 && status !== 422) {
         for (const item of chunk) item.failed(error);
         return;
       }
-      this.#siteTakesCreateBatch = false;
+      if (older) this.#siteTakesCreateBatch = false;
       if (this.#closed) {
-        for (const item of chunk) item.failed(safeError(CREATE_CLOSED));
+        for (const item of chunk) item.failed(unsentError(CREATE_CLOSED));
         return;
       }
       await Promise.all(chunk.map(alone));
@@ -3342,7 +3435,7 @@ export class AmberClient {
         : {};
       if (status >= 200 && status < 300) {
         const sandbox = body.sandbox as { labels?: Record<string, unknown> } | null | undefined;
-        if (sandbox && typeof sandbox === 'object' && sandbox.labels?.[REQUEST_LABEL_KEY] === item.requestLabel) item.done(body);
+        if (sandbox && typeof sandbox === 'object' && !Array.isArray(sandbox) && sandbox.labels?.[REQUEST_LABEL_KEY] === item.requestLabel) item.done(body);
         else item.failed(safeError('Amber site answered a create of its batch with another sandbox', 502, 'bad_reply'));
       } else if (status >= 400) {
         const nested = body.error;
@@ -3380,6 +3473,16 @@ export class AmberClient {
     ) {
       throw safeError(`Amber readyTimeoutMs must be an integer from 1 through ${MAX_READY_TIMEOUT_MS}`);
     }
+    // Checked before the fork joins its parent's wave, which a throw after that would leave waiting for it.
+    const ttlSeconds = options.ttlSeconds as unknown;
+    if (ttlSeconds !== undefined && ttlSeconds !== null
+      && (!Number.isInteger(ttlSeconds) || (ttlSeconds as number) < 1 || (ttlSeconds as number) > 604_800)) {
+      throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
+    }
+    const forkLabels = options.labels as unknown;
+    if (forkLabels !== undefined && (!forkLabels || typeof forkLabels !== 'object' || Array.isArray(forkLabels))) {
+      throw safeError('Amber labels must be an object');
+    }
     const runAsRoot = user === 'root' || (this.#boxRoot.get(parentId) ?? this.#config.user === 'root');
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
@@ -3411,12 +3514,12 @@ export class AmberClient {
     let placed: Record<string, unknown>;
     try {
       placed = counted
-        ? await this.reserveFork(parentId, siteBody, requestLabel, user === 'root')
+        ? await this.reserveFork(parentId, siteBody, requestLabel, user === 'root', leaveWave)
         : await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
     } catch (error) {
       leaveWave();
       // A counted fork's call already looked for what the site placed under the label that it sent.
-      if (!counted) await this.reconcileAllocation(requestLabel);
+      if (!counted) await this.reconcileAllocation(requestLabel, error);
       throw error;
     }
     let id: string | undefined;
@@ -3477,7 +3580,7 @@ export class AmberClient {
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
-        await this.reconcileAllocation(requestLabel);
+        await this.reconcileAllocation(requestLabel, error);
       }
       throw error;
     }
@@ -3488,8 +3591,14 @@ export class AmberClient {
    * the same size, lease and user go to the site as one `POST /api/v1/sandboxes/{parent}/fork` with `count`, sent from
    * a microtask, with no timer. A fork alone goes with its own body, as before.
    */
-  private reserveFork(parentId: string, body: Record<string, unknown>, requestLabel: string, root: boolean): Promise<Record<string, unknown>> {
-    const key = [parentId, body.size ?? '', body.ttl_seconds === undefined ? '-' : String(body.ttl_seconds), root ? 'root' : ''].join('|');
+  private reserveFork(
+    parentId: string,
+    body: Record<string, unknown>,
+    requestLabel: string,
+    root: boolean,
+    leave: () => void,
+  ): Promise<Record<string, unknown>> {
+    const key = JSON.stringify([parentId, body.size ?? null, body.ttl_seconds === undefined ? 'inherit' : body.ttl_seconds, root]);
     return new Promise((done, failed) => {
       let group = this.#forkReserves.get(key);
       if (!group) {
@@ -3497,7 +3606,7 @@ export class AmberClient {
         this.#forkReserves.set(key, group = started);
         queueMicrotask(() => this.flushForkReserves(parentId, key, started));
       }
-      group.push({ body, requestLabel, done, failed });
+      group.push({ body, requestLabel, done, failed, leave });
     });
   }
 
@@ -3522,7 +3631,8 @@ export class AmberClient {
    * that the forks that fit are still made. Any other failure, or no answer, can come after the site placed them, so
    * none is sent again: the client looks once for what the site placed under the call's label, deletes it, and each
    * fork fails. So does an answer that does not list each fork once, with its pass and the call's label. A site from
-   * before `count` answers with one fork: the client deletes it, and each fork asks alone, then and from then on.
+   * before `count` answers with one whole fork (verifiedSingleFork): the first fork takes it, and the others ask alone,
+   * then and from then on.
    */
   private async reserveForkChunk(parentId: string, chunk: ForkReserve[]): Promise<void> {
     const target = `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`;
@@ -3530,15 +3640,19 @@ export class AmberClient {
       try {
         item.done(await this.requestSite('POST', target, item.body));
       } catch (error) {
-        await this.reconcileAllocation(item.requestLabel);
+        item.leave();
+        await this.reconcileAllocation(item.requestLabel, error);
         item.failed(error);
       }
     };
     if (this.#closed) {
-      for (const item of chunk) item.failed(safeError(FORK_CLOSED));
+      for (const item of chunk) item.failed(unsentError(FORK_CLOSED));
       return;
     }
-    if (chunk.length === 1) return alone(chunk[0]);
+    if (chunk.length === 1 || !this.#siteTakesForkCount) {
+      await Promise.all(chunk.map(alone));
+      return;
+    }
     const groupLabel = randomBytes(12).toString('hex');
     // The forks of a chunk share their body but for their own labels, which hold only their request label.
     const body = { ...chunk[0].body, labels: { [REQUEST_LABEL_KEY]: groupLabel }, count: chunk.length };
@@ -3547,25 +3661,29 @@ export class AmberClient {
       placed = await this.requestSite('POST', target, body);
     } catch (error) {
       if (!countRefusedBeforePlacing(error)) {
-        await this.reconcileAllocation(groupLabel);
+        for (const item of chunk) item.leave();
+        await this.reconcileAllocation(groupLabel, error);
         for (const item of chunk) item.failed(error);
       } else if (this.#closed) {
-        for (const item of chunk) item.failed(safeError(FORK_CLOSED));
+        for (const item of chunk) item.failed(unsentError(FORK_CLOSED));
       } else {
         await Promise.all(chunk.map(alone));
       }
       return;
     }
     const forks = placed.forks;
-    if (forks === undefined && placed.sandbox && typeof placed.sandbox === 'object' && !Array.isArray(placed.sandbox)) {
-      // A site from before `count` made one fork and passed over the count: delete that one, and each fork asks alone.
+    const single = forks === undefined ? this.verifiedSingleFork(parentId, placed, groupLabel) : undefined;
+    if (single !== undefined) {
+      // A site from before `count` made one fork and passed over the count. The first fork takes it, and the others
+      // ask alone, then and from then on.
       this.#siteTakesForkCount = false;
-      await this.reconcileAllocation(groupLabel);
       if (this.#closed) {
-        for (const item of chunk) item.failed(safeError(FORK_CLOSED));
-      } else {
-        await Promise.all(chunk.map(alone));
+        await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(single)}`).catch(() => undefined);
+        for (const item of chunk) item.failed(unsentError(FORK_CLOSED));
+        return;
       }
+      chunk[0]!.done(placed);
+      await Promise.all(chunk.slice(1).map(alone));
       return;
     }
     const ids = new Set<string>();
@@ -3578,19 +3696,37 @@ export class AmberClient {
       } catch {
         return false;
       }
-      if (ids.has(box.id)) return false;
+      // An answer that names the parent must never lead a failed fork to delete the parent.
+      if (box.id === parentId || ids.has(box.id)) return false;
       ids.add(box.id);
       return (box.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY] === groupLabel
         && typeof fork!.fork_pass === 'string' && fork!.fork_pass !== ''
         && typeof fork!.placement_token === 'string';
     });
     if (!whole) {
+      for (const item of chunk) item.leave();
       await this.reconcileAllocation(groupLabel);
       const error = safeError('Amber site did not answer each fork of its counted call once', 502, 'bad_reply');
       for (const item of chunk) item.failed(error);
       return;
     }
     chunk.forEach((item, i) => item.done((forks as Array<Record<string, unknown>>)[i]!));
+  }
+
+  /**
+   * The sandbox ID of an answer to a counted call that is one whole fork of `parentId` under `groupLabel`, with its
+   * pass and a placement token that verifies: the answer of a site from before `count`. Else undefined.
+   */
+  private verifiedSingleFork(parentId: string, placed: Record<string, unknown>, groupLabel: string): string | undefined {
+    try {
+      const box = boxData(placed.sandbox);
+      if (box.id === parentId || (box.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY] !== groupLabel) return undefined;
+      if (typeof placed.fork_pass !== 'string' || !placed.fork_pass || typeof placed.placement_token !== 'string') return undefined;
+      verifyPlacementToken(placed.placement_token, box.id, this.#config.passPubkeys);
+      return box.id;
+    } catch {
+      return undefined;
+    }
   }
 
   private joinForkWave(parentId: string): ForkWave {
@@ -4252,6 +4388,8 @@ export class AmberSandbox {
 
 export const amberTestHooks = {
   cborEncode: encodeCbor,
+  /** The agent of every site request: a test points it at a local site. */
+  siteAgent: SITE_AGENT,
   connectPinnedDoor,
   doorSettings,
   normalizeErrorCode,
