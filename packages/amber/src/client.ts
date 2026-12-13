@@ -49,6 +49,11 @@ const SESSION_PASS_SKEW_SECS = 60;
 /** The fewest and the most session passes that one shared `GET /api/v1/sandboxes/{id}?sessions=N` asks for. */
 const MIN_SESSIONS_ASKED = 4;
 const MAX_SESSIONS_ASKED = 16;
+/**
+ * How long after an upload that switched to frames another one counts as a repeat upload: its prewarm asks the site
+ * for MIN_SESSIONS_ASKED passes, so the uploads after it find a pass held.
+ */
+const REPEAT_UPLOAD_MS = 60_000;
 /** The most unspent session passes the client holds for one sandbox. */
 const MAX_HELD_SEEDS = 16;
 /**
@@ -430,11 +435,15 @@ interface SessionSeed {
 interface BoxSessions {
   placement: PlacementAnswer;
   seeds: SessionSeed[];
+  /** When an upload on this placement last switched to frames, by `performance.now()`. */
+  lastUploadSwitchAt?: number;
 }
 
 /** A caller that waits for a session pass from a site request that it shares with others (AmberClient.acquireSeed). */
 interface SeedWaiter {
   background: boolean;
+  /** A prewarm after an upload that came soon after another: its request asks for MIN_SESSIONS_ASKED passes. */
+  repeatUpload?: boolean;
   /** When the caller stops waiting, in ms. */
   deadlineMs: number;
   /** The request it waits for now. */
@@ -475,6 +484,7 @@ interface ParkedSession {
 
 interface PrewarmJob {
   epoch: number;
+  repeatUpload: boolean;
   controller: AbortController;
   started: boolean;
   claimed: boolean;
@@ -2201,6 +2211,8 @@ function runFrameStream(
 }
 
 class RefreshSessionError extends Error {}
+/** A Door that said copy_zstd refused `compression` and its connection went with it: the copy goes again, as it is. */
+class RetryPlainCopy extends Error {}
 
 const VOLUME_ID = /^vol_[a-z2-7]{16}$/;
 /** Waits between creates that a host refused because it still held the volume: about 2.3 s over 6 tries. */
@@ -2529,6 +2541,8 @@ export class AmberClient {
 
   /** Notes whether a Door takes zstd on copies, from its answer to a create, a fork or a session (copy_zstd). */
   private noteCopyZstd(placement: PlacementAnswer, data: unknown): void {
+    // An answer that comes after close() notes nothing.
+    if (this.#closed) return;
     if (data && typeof data === 'object' && (data as { copy_zstd?: unknown }).copy_zstd === true) {
       this.#copyZstdDoors.add(placement.mid);
     } else {
@@ -2546,8 +2560,10 @@ export class AmberClient {
     boxHomes: number;
     activeBoxOps: number;
     epoch: number | undefined;
+    copyZstdDoors: number;
   } {
     return {
+      copyZstdDoors: this.#copyZstdDoors.size,
       boxEpochs: this.#boxEpochs.size,
       sessionSeeds: this.#sessions.size,
       boxHomes: this.#boxHomes.size,
@@ -2586,6 +2602,7 @@ export class AmberClient {
     this.#boxRoot.clear();
     this.#boxVolumes.clear();
     this.#switchOnlyDoors.clear();
+    this.#copyZstdDoors.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
     }
@@ -2808,11 +2825,16 @@ export class AmberClient {
       if (known.placement.exp <= now) this.#sessions.delete(knownId);
     }
     const known = this.#sessions.get(id);
-    const kept = known && this.samePlacement(known.placement, placement)
-      ? known.seeds.filter((seed) => !seed.used && seed.expiresAtMs > nowMs)
-      : [];
+    const same = known !== undefined && this.samePlacement(known.placement, placement);
+    const kept = same ? known.seeds.filter((seed) => !seed.used && seed.expiresAtMs > nowMs) : [];
+    // When the last upload switched counts only on the same machine.
+    const lastUploadSwitchAt = same && known.placement.mid === placement.mid ? known.lastUploadSwitchAt : undefined;
     this.#sessions.delete(id);
-    this.#sessions.set(id, { placement, seeds: [...kept, ...seeds].slice(-MAX_HELD_SEEDS) });
+    this.#sessions.set(id, {
+      placement,
+      seeds: [...kept, ...seeds].slice(-MAX_HELD_SEEDS),
+      ...(lastUploadSwitchAt === undefined ? {} : { lastUploadSwitchAt }),
+    });
     while (this.#sessions.size > MAX_TRACKED_BOXES) {
       const oldest = this.#sessions.keys().next().value;
       if (oldest === undefined) break;
@@ -3228,10 +3250,15 @@ export class AmberClient {
     return undefined;
   }
 
-  private async sessionSeedForPrewarm(id: string, epoch: number, signal: AbortSignal): Promise<SessionSeed | null> {
+  private async sessionSeedForPrewarm(
+    id: string,
+    epoch: number,
+    signal: AbortSignal,
+    repeatUpload = false,
+  ): Promise<SessionSeed | null> {
     if (this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
     // A background caller never wakes a sleeping or cold sandbox: it gets no pass for one.
-    const got = await this.acquireSeed(id, this.#config.timeoutMs, true, signal);
+    const got = await this.acquireSeed(id, this.#config.timeoutMs, true, signal, repeatUpload);
     if (!got || this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
     return got.seed;
   }
@@ -3246,7 +3273,7 @@ export class AmberClient {
       releaseSlot = await this.#prewarmSlots.acquire(undefined, job.controller.signal);
       if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch || this.prewarmTarget() === 0) return null;
       job.started = true;
-      const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal);
+      const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal, job.repeatUpload);
       if (
         !seed || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch || this.prewarmTarget() === 0
       ) return null;
@@ -3293,7 +3320,7 @@ export class AmberClient {
     return prewarmSessions;
   }
 
-  private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions): void {
+  private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions, repeatUpload = false): void {
     const target = Math.min(requestedTarget, this.prewarmTarget());
     if (this.#closed || target <= 0) return;
     const ready = this.#readySessions.get(id)?.length ?? 0;
@@ -3314,7 +3341,7 @@ export class AmberClient {
     for (let i = 0; i < needed; i += 1) {
       const controller = new AbortController();
       controllers.add(controller);
-      const job: PrewarmJob = { epoch, controller, started: false, claimed: false, promise: Promise.resolve(null) };
+      const job: PrewarmJob = { epoch, repeatUpload, controller, started: false, claimed: false, promise: Promise.resolve(null) };
       jobs.add(job);
       job.promise = this.prewarmOne(id, job);
     }
@@ -3352,6 +3379,7 @@ export class AmberClient {
     timeoutMs: number,
     background = false,
     signal?: AbortSignal,
+    repeatUpload = false,
   ): Promise<{ seed: SessionSeed; fromCache: boolean } | null> {
     if (this.#closed) return background ? Promise.resolve(null) : Promise.reject(safeError(CLIENT_CLOSED));
     const held = this.takeSeed(id);
@@ -3367,6 +3395,7 @@ export class AmberClient {
       };
       const waiter: SeedWaiter = {
         background,
+        repeatUpload,
         deadlineMs: Date.now() + timeoutMs,
         give: (seed) => {
           if (done) return;
@@ -3444,9 +3473,11 @@ export class AmberClient {
       return;
     }
     const count = refill.waiters.length;
-    const asked = count > 1 && this.#siteGivesSessions !== false
-      ? Math.min(MAX_SESSIONS_ASKED, Math.max(count, MIN_SESSIONS_ASKED))
-      : 1;
+    // The prewarm after a repeat upload asks for MIN_SESSIONS_ASKED as well, so the next uploads find passes held. A
+    // prewarm after a lone upload asks for one.
+    const many = this.#siteGivesSessions !== false
+      && (count > 1 || refill.waiters.some((waiter) => waiter.background && Boolean(waiter.repeatUpload)));
+    const asked = many ? Math.min(MAX_SESSIONS_ASKED, Math.max(count, MIN_SESSIONS_ASKED)) : 1;
     const controller = new AbortController();
     refill.controller = controller;
     this.#refillsOut.add(refill);
@@ -3462,8 +3493,8 @@ export class AmberClient {
     this.#refillsOut.delete(refill);
     const waiters = refill.waiters.splice(0);
     for (const waiter of waiters) waiter.refill = undefined;
-    // close() already ended this request's waiters.
-    if (this.#closed) return;
+    // close() already ended this request's waiters. A request whose last waiter left holds none of the passes it got.
+    if (this.#closed || !waiters.length || controller.signal.aborted) return;
     let answer: ReturnType<AmberClient['seedsFromSite']> | undefined;
     if (reply) {
       try {
@@ -3728,7 +3759,8 @@ export class AmberClient {
           if (!handed && this.epochOf(id) === epoch) this.schedulePrewarm(id);
           return result;
         } catch (error) {
-          if (attempt === 0 && error instanceof RefreshSessionError) {
+          // A second stale session ends the loop, with an error that says so.
+          if (error instanceof RefreshSessionError) {
             this.evictSandbox(id);
             continue;
           }
@@ -3815,7 +3847,7 @@ export class AmberClient {
             // A Door that went back to before copy_zstd: the copy goes again as it is, as do the next ones to it.
             this.#copyZstdDoors.delete(placement.mid);
             zstd = false;
-            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RetryPlainCopy();
             continue;
           }
           if (!asksForSwitch(reply)) throw doorReplyError(reply);
@@ -3835,17 +3867,31 @@ export class AmberClient {
           if (zstd && refusesCompression(reply)) {
             this.#copyZstdDoors.delete(placement.mid);
             zstd = false;
-            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RetryPlainCopy();
             continue;
           }
           throw doorReplyError(reply);
         }
-        // The switch uses this connection up. During a large upload, get the next session ready in the background.
-        if (input?.length) this.schedulePrewarm(id);
+        // The switch uses this connection up. During a large upload, get the next session ready in the background. An
+        // upload that comes soon after another on this placement is a repeat upload (REPEAT_UPLOAD_MS).
+        if (input?.length) {
+          const known = this.#sessions.get(id);
+          const same = known !== undefined && known.placement.mid === placement.mid && this.samePlacement(known.placement, placement);
+          const now = performance.now();
+          const repeatUpload = same && known.lastUploadSwitchAt !== undefined && now - known.lastUploadSwitchAt <= REPEAT_UPLOAD_MS;
+          if (same) known.lastUploadSwitchAt = now;
+          this.schedulePrewarm(id, this.#config.prewarmSessions, repeatUpload);
+        }
         return runFrameStream(socket, reply.earlyBytes, packedInput ?? input, timeoutMs, streamOptions);
       }
       // A stream that fits in one body is short; a larger upload binds a session of its own, so uploads run in parallel.
-    }, (result) => result.reusable, short);
+    }, (result) => result.reusable, short).catch((error: unknown) => {
+      // The refused copy goes again once, as it is, on a session of its own: it never asks for zstd again.
+      if (error instanceof RetryPlainCopy && options.copyZstd) {
+        return this.sessionFrames(id, target, body, input, { ...options, copyZstd: undefined });
+      }
+      throw error;
+    });
   }
 
   /**

@@ -920,6 +920,8 @@ interface CopyFault {
   /** After `endErrorAfter` bytes (default 0), sends an End frame with this error code. */
   endError?: string;
   endErrorAfter?: number;
+  /** The plain bytes of the first frames, in order, before frames of the usual size. */
+  pieces?: number[];
 }
 
 interface FakeDoor {
@@ -997,8 +999,10 @@ interface FakeDoor {
   forkBatch?: boolean;
   /** Says `copy_zstd: true` in its answers to creates and forks, to sessions, or to both, as a host that takes it. */
   copyZstd?: 'create' | 'session' | 'both';
-  /** Refuses `compression` on a copy with 400, as a host from before copy_zstd does, as after a rollback. */
-  refuseCompression?: boolean;
+  /** Refuses `compression` on a copy with 400, as a host from before copy_zstd does, as after a rollback. 'close' also ends the connection. */
+  refuseCompression?: boolean | 'close';
+  /** Answers the next streams, one each, with a 409 moved or a switch demand (PLC-22), and ends the connection. */
+  streamRefusals?: Array<'moved' | 'switch'>;
   /** The input payloads of packed copy-ins, as they came. */
   copyInPayloads: Buffer[];
   /** The bytes of the Stdout frames of packed copy-outs, headers included. */
@@ -1126,7 +1130,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
       let sent = 0;
       let quieted = false;
       const step = packs ? 65_535 : 16_384;
-      for (let at = 0; at < rest.length; at += step) {
+      const pieces = [...(fault.pieces ?? [])];
+      for (let at = 0, size = pieces.shift() ?? step; at < rest.length; at += size, size = pieces.shift() ?? step) {
         if (fault.endError !== undefined && sent >= (fault.endErrorAfter ?? 0)) {
           out.write(frame(6, Buffer.from(JSON.stringify({ error: { code: fault.endError, message: 'host says no' } }))));
           return;
@@ -1144,7 +1149,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             await pause(fault.keepaliveEveryMs ?? 100);
           }
         }
-        const piece = rest.subarray(at, at + step);
+        const piece = rest.subarray(at, at + size);
         const payload = Buffer.from(packs ? refPack(piece) : piece);
         if (packs) door.copyOutWire += 5 + payload.length;
         out.write(frame(4, payload));
@@ -1215,11 +1220,27 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
           continue;
         }
+        if (streamOp && door.streamRefusals?.length) {
+          prove();
+          const moved = door.streamRefusals.shift() === 'moved';
+          const json = JSON.stringify(moved
+            ? { error: { code: 'moved', message: 'The sandbox moved.' } }
+            : { error: { code: 'usage', message: `${streamOp} streams frames: send \`Connection: Upgrade\` and \`Upgrade: amber-frames\`, and send no frame before the 101` } });
+          const status = moved ? '409 Conflict' : '400 Bad Request';
+          socket.end(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
+          return;
+        }
         if (streamOp && door.refuseCompression && 'compression' in body) {
           prove();
           const op = streamOp === 'copy-in' ? 'copyIn' : 'copyOut';
           const json = JSON.stringify({ error: { code: 'usage', message: `${op} does not take "compression"; it takes path, user` } });
-          socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          const connection = door.refuseCompression === 'close' ? 'close' : 'keep-alive';
+          const text = `HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: ${connection}\r\n\r\n${json}`;
+          if (connection === 'close') {
+            socket.end(text);
+            return;
+          }
+          socket.write(text);
           continue;
         }
         if (method === 'POST' && target === '/v1/sessions') {
@@ -2101,8 +2122,154 @@ describe('Amber session passes and lanes', () => {
 
   /** The client's private acquireSeed, to drive callers of a shared request directly. */
   type Seeds = {
-    acquireSeed: (id: string, timeoutMs: number, background?: boolean, signal?: AbortSignal) => Promise<{ seed: { pass: string } } | null>;
+    acquireSeed: (
+      id: string,
+      timeoutMs: number,
+      background?: boolean,
+      signal?: AbortSignal,
+      repeatUpload?: boolean,
+    ) => Promise<{ seed: { pass: string } } | null>;
   };
+  const plainGet = `/api/v1/sandboxes/${BOX_ID}`;
+  const groupGet = `/api/v1/sandboxes/${BOX_ID}?sessions=4`;
+
+  /**
+   * Runs `n` uploads that each switch to frames, one after another, each once the prewarm of the one before it settled.
+   * Answers the upload after which each site request came, in order.
+   */
+  async function uploadsInTurn(client: AmberClient, gets: string[], n: number): Promise<number[]> {
+    const askedAfter: number[] = [];
+    for (let i = 1; i <= n; i += 1) {
+      const before = gets.length;
+      await client.copyIn(BOX_ID, `/tmp/up${i}.bin`, upload);
+      await vi.waitFor(() => expect(amberTestHooks.clientState(client).activeBoxOps).toBe(0));
+      for (let k = before; k < gets.length; k += 1) askedAfter.push(i);
+    }
+    return askedAfter;
+  }
+
+  it('asks plainly for the prewarm of an upload with no other upload in the last 60 s', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door, { prewarmSessions: 1 });
+    try {
+      expect(await uploadsInTurn(client, gets, 1)).toEqual([1, 1]);
+      expect(gets).toEqual([plainGet, plainGet]);
+      // 61 s later the next upload is alone again. The one after it, at once, is a repeat upload.
+      const real = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => real() + 61_000);
+      expect(await uploadsInTurn(client, gets, 2)).toEqual([1, 2]);
+      expect(gets).toEqual([plainGet, plainGet, plainGet, groupGet]);
+      expect(new Set(binds(door)).size).toBe(binds(door).length);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks for 4 passes in the prewarms of repeat uploads: at uploads 2, 6, 10 and 14 of 16', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door, { prewarmSessions: 1 });
+    try {
+      // Upload 1 asks for its own pass and for its prewarm's, each alone. The prewarms after it ask for 4 when none is held.
+      expect(await uploadsInTurn(client, gets, 16)).toEqual([1, 1, 2, 6, 10, 14]);
+      expect(gets).toEqual([plainGet, plainGet, groupGet, groupGet, groupGet, groupGet]);
+      expect(binds(door)).toHaveLength(17);
+      expect(new Set(binds(door)).size).toBe(17);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks alone in the prewarms of repeat uploads once the site gives one pass for ?sessions=N', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door, { prewarmSessions: 1, many: false });
+    try {
+      expect(await uploadsInTurn(client, gets, 5)).toEqual([1, 1, 2, 3, 4, 5]);
+      expect(gets).toEqual([plainGet, plainGet, groupGet, plainGet, plainGet, plainGet]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks alone for each upload when prewarms are off, however often uploads come', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', singleUsePasses: true });
+    const { client, gets } = passClient(door, { prewarmSessions: 0 });
+    try {
+      expect(await uploadsInTurn(client, gets, 16)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+      expect(gets).toEqual(Array(16).fill(plainGet));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('holds no pass for the prewarm of a repeat upload to a cold sandbox, and learns nothing of the site from it', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    const gets: string[] = [];
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 1 }, {
+      siteRequest: async (method, target) => {
+        gets.push(target);
+        const asked = Number(new URL(target, 'https://site.test').searchParams.get('sessions') ?? 1);
+        const passes = Array.from({ length: asked }, (_, i) => `pass-${gets.length}-${i}`);
+        return { placement_token: signed.token, session_pass: passes[0], session_passes: passes, wake_pass: 'wake', sandbox: { id: BOX_ID, state: 'cold' } };
+      },
+    });
+    const seeds = client as unknown as Seeds;
+    try {
+      expect(await seeds.acquireSeed(BOX_ID, 5_000, true, undefined, true)).toBeNull();
+      expect(await seeds.acquireSeed(BOX_ID, 5_000, true, undefined, true)).toBeNull();
+      expect(gets).toEqual([groupGet, groupGet]);
+      expect(amberTestHooks.clientState(client).sessionSeeds).toBe(0);
+      expect(door.connections).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('holds none of the passes of a request whose last waiter left, by its signal or by its timeout', async () => {
+    const door = await fakeDoor();
+    const signed = signedPlacement(door.port);
+    const gets: string[] = [];
+    const gates: Array<() => void> = [];
+    let answered = 0;
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: signed.keys, prewarmSessions: 0 }, {
+      siteRequest: async (method, target) => {
+        gets.push(target);
+        const n = gets.length;
+        await new Promise<void>((resolve) => gates.push(resolve));
+        answered += 1;
+        const asked = Number(new URL(target, 'https://site.test').searchParams.get('sessions') ?? 1);
+        const passes = Array.from({ length: asked }, (_, i) => `pass-${n}-${i}`);
+        return { placement_token: signed.token, session_pass: passes[0], session_passes: passes, sandbox: { id: BOX_ID, state: 'running' } };
+      },
+    });
+    const seeds = client as unknown as Seeds;
+    try {
+      const controller = new AbortController();
+      const aborted = seeds.acquireSeed(BOX_ID, 5_000, true, controller.signal, true);
+      await vi.waitFor(() => expect(gets).toEqual([groupGet]));
+      controller.abort();
+      await expect(aborted).rejects.toThrow('Amber site request aborted');
+      gates[0]!();
+      await vi.waitFor(() => expect(answered).toBe(1));
+      await pause(10);
+      expect(amberTestHooks.clientState(client).sessionSeeds).toBe(0);
+      const timedOut = seeds.acquireSeed(BOX_ID, 50, true, undefined, true).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(gets).toEqual([groupGet, groupGet]));
+      expect(await timedOut).toMatchObject({ message: 'Amber site request timed out' });
+      gates[1]!();
+      await vi.waitFor(() => expect(answered).toBe(2));
+      await pause(10);
+      expect(amberTestHooks.clientState(client).sessionSeeds).toBe(0);
+      // No pass was held: the next caller asks the site again.
+      const next = seeds.acquireSeed(BOX_ID, 5_000);
+      await vi.waitFor(() => expect(gets).toEqual([groupGet, groupGet, plainGet]));
+      gates[2]!();
+      expect((await next)!.seed.pass).toBe('pass-3-0');
+    } finally {
+      for (const open of gates) open();
+      client.close();
+    }
+  });
 
   it('sends no request for passes and dials no Door once the client closes: before, in the same turn, and while one is out', async () => {
     const door = await fakeDoor();
@@ -4678,6 +4845,36 @@ describe('AmberClient fork batches', () => {
     }
   });
 
+  it('learns copy_zstd from the answer to a fork that goes alone', async () => {
+    const door = await fakeDoor();
+    const { client } = await batchClient(door);
+    try {
+      expect(amberTestHooks.clientState(client).copyZstdDoors).toBe(0);
+      door.copyZstd = 'create';
+      await client.fork(BOX_ID);
+      expect(alone(door)).toHaveLength(1);
+      expect(batches(door)).toHaveLength(0);
+      expect(amberTestHooks.clientState(client).copyZstdDoors).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('learns copy_zstd from the answer to a fork-batch', async () => {
+    const door = await fakeDoor();
+    const { client } = await batchClient(door);
+    try {
+      expect(amberTestHooks.clientState(client).copyZstdDoors).toBe(0);
+      door.copyZstd = 'create';
+      await Promise.all(Array.from({ length: 3 }, () => client.fork(BOX_ID)));
+      expect(alone(door)).toHaveLength(0);
+      expect(batches(door)).toHaveLength(1);
+      expect(amberTestHooks.clientState(client).copyZstdDoors).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
   it('refuses a ready timeout that is not a whole number from 1 to 300000 before it asks the site, and the other forks of the wave go on', async () => {
     const door = await fakeDoor();
     const { client, site } = await batchClient(door);
@@ -5327,6 +5524,18 @@ describe('copy_zstd', () => {
     }
   });
 
+  it('fails with a message, not a bare error, when the Door answers moved on both sessions', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', streamRefusals: ['moved', 'moved'] });
+    const client = doorClient(door);
+    try {
+      const error = await client.copyIn(BOX_ID, '/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61)).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ name: 'AmberError', message: 'Amber sandbox moved while refreshing its session' });
+      expect(door.requests.filter(({ target }) => target.endsWith('/copy-in'))).toHaveLength(2);
+    } finally {
+      client.close();
+    }
+  });
+
   it('leaves zstd off where the Node that runs has none, whatever the Door says', async () => {
     const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'both' });
     const client = doorClient(door, { zstd: null });
@@ -5490,6 +5699,75 @@ describe.runIf(NODE_HAS_ZSTD)('copy_zstd with zstd in node:zlib', () => {
       const copies = door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target)).map(({ body }) => body.compression);
       // The refused copy goes again at once as it is, and the copies after it never ask.
       expect(copies).toEqual(['zstd', 'zstd', undefined, undefined, undefined]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends a copy again as it is, once, when a Door refuses compression and ends the connection', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session', refuseCompression: 'close' });
+    const client = doorClient(door);
+    try {
+      await client.copyIn(BOX_ID, '/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61));
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+      const copies = door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target)).map(({ body }) => body.compression);
+      expect(copies).toEqual(['zstd', undefined, 'zstd', undefined]);
+      expect(door.copyInPayloads).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  for (const first of ['moved', 'switch'] as const) {
+    it(`sends a copy as it is when the Door refuses compression and ends the connection, after a ${first === 'moved' ? '409 moved' : 'switch demand'} that ended the first`, async () => {
+      const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session', refuseCompression: 'close', streamRefusals: [first] });
+      const client = doorClient(door);
+      try {
+        await client.copyIn(BOX_ID, '/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61));
+        const copies = door.requests.filter(({ target }) => target.endsWith('/copy-in'));
+        expect(copies.map(({ body }) => body.compression)).toEqual(['zstd', 'zstd', undefined]);
+        // After a switch demand, the copies to the Door switch to frames.
+        expect(copies.map(({ headers }) => headers.upgrade ?? 'body')).toEqual(
+          first === 'moved' ? ['body', 'body', 'amber-frames'] : ['body', 'amber-frames', 'amber-frames'],
+        );
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  it('forgets on close() which Doors take zstd, and learns nothing from a session answer that comes after close()', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session' });
+    const client = doorClient(door);
+    await client.copyIn(BOX_ID, '/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61));
+    expect(amberTestHooks.clientState(client).copyZstdDoors).toBe(1);
+    client.close();
+    expect(amberTestHooks.clientState(client).copyZstdDoors).toBe(0);
+    const late = doorClient(door);
+    door.sessionDelayMs = 100;
+    try {
+      const copy = late.copyIn(BOX_ID, '/home/agent/b.txt', Buffer.alloc(100 * 1024, 0x61)).catch(() => undefined);
+      await vi.waitFor(() => expect(door.requests.filter(({ target }) => target === '/v1/sessions')).toHaveLength(2));
+      late.close();
+      await copy;
+      expect(amberTestHooks.clientState(late).copyZstdDoors).toBe(0);
+    } finally {
+      late.close();
+    }
+  });
+
+  it('resumes a packed copy out at 65,536, after a frame of 65,535 bytes and a raw frame of 1 byte', async () => {
+    const text = base64Of(150_000);
+    expect(refPack(text.subarray(65_535, 65_536))[0]).toBe(0);
+    const door = await fakeDoor({ copyZstd: 'session', file: text, faults: [{ pieces: [65_535, 1], dropAfter: 65_536 }] });
+    const client = doorClient(door);
+    try {
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.b64')).equals(text)).toBe(true);
+      const asked = door.requests.filter(({ target }) => target.endsWith('/copy-out')).map(({ body }) => body);
+      expect(asked).toEqual([
+        { path: '/home/agent/out.b64', compression: 'zstd' },
+        { path: '/home/agent/out.b64', offset: 65_536, prefix_sha256: sha(text.subarray(0, 65_536)), compression: 'zstd' },
+      ]);
     } finally {
       client.close();
     }
