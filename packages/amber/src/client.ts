@@ -415,6 +415,11 @@ interface ResolvedConfig {
   passPubkeys: string;
 }
 
+interface BoxCommand {
+  root: boolean;
+  home?: string;
+}
+
 interface HttpReply {
   httpVersion: '1.0' | '1.1';
   status: number;
@@ -2496,7 +2501,11 @@ export class AmberClient {
   #siteGivesSessions: boolean | undefined;
   /** The short operations of each sandbox that hold or wait for a session (laneSession). */
   readonly #lanes = new Map<string, BoxLanes>();
+  /** The bounded home cache for sandboxes created by another client. */
   readonly #boxHomes = new Map<string, string>();
+  /** Command identity for sandboxes created or forked here, retained until deletion or close. */
+  readonly #boxCommand = new Map<string, BoxCommand>();
+  readonly #defaultCommand: BoxCommand;
   /** Sandboxes this client knows to hold a volume: their delete waits for the Door, so the volume is free after it. */
   readonly #boxVolumes = new Set<string>();
   /** Snapshots that this client made or listed and has not destroyed, oldest first (rememberKnownSnapshot). */
@@ -2508,9 +2517,6 @@ export class AmberClient {
    * with zstd. A Door that never said it, as a host from before it, is never sent `compression`.
    */
   readonly #copyZstdDoors = new Set<string>();
-  /** Whether each sandbox this client made runs its commands as root. A sandbox not here follows `config.user`. */
-  /** Command identity stays attached to a sandbox through cache pressure and failed deletes. */
-  readonly #boxRoot = new Map<string, boolean>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
   readonly #readySessions = new Map<string, ParkedSession[]>();
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
@@ -2542,6 +2548,10 @@ export class AmberClient {
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+    const { user, person } = this.#config;
+    const root = user === 'root';
+    const home = user && !root ? `/home/${user}` : person?.home ?? DEFAULT_AGENT_HOME;
+    this.#defaultCommand = { root, home };
   }
 
   /** The zstd that copies use, when there is one. */
@@ -2610,7 +2620,7 @@ export class AmberClient {
     this.#knownSnapshots.clear();
     for (const end of [...this.#closeWaits]) end();
     this.#boxHomes.clear();
-    this.#boxRoot.clear();
+    this.#boxCommand.clear();
     this.#boxVolumes.clear();
     this.#switchOnlyDoors.clear();
     this.#copyZstdDoors.clear();
@@ -2808,7 +2818,22 @@ export class AmberClient {
     }
   }
 
+  private knownHome(id: string): string | undefined {
+    return this.#boxCommand.get(id)?.home ?? this.#boxHomes.get(id);
+  }
+
+  private rememberBoxCommand(id: string, root: boolean, home: string | undefined): void {
+    this.#boxHomes.delete(id);
+    const defaults = this.#defaultCommand;
+    this.#boxCommand.set(id, root === defaults.root && home === defaults.home ? defaults : { root, home });
+  }
+
   private rememberBoxHome(id: string, homeDir: string): void {
+    const command = this.#boxCommand.get(id);
+    if (command) {
+      if (command.home !== homeDir) this.rememberBoxCommand(id, command.root, homeDir);
+      return;
+    }
     this.#boxHomes.delete(id);
     this.#boxHomes.set(id, homeDir);
     while (this.#boxHomes.size > MAX_TRACKED_BOXES) {
@@ -3313,10 +3338,10 @@ export class AmberClient {
   private prewarmTarget(): number {
     const { prewarmSessions, prewarmSessionsExplicit } = this.#config;
     if (prewarmSessionsExplicit) return prewarmSessions;
-    let tracked = this.#boxHomes.size;
+    let tracked = this.#boxCommand.size + this.#boxHomes.size;
     if (tracked > MAX_ADAPTIVE_PREWARM_BOXES || this.#sessions.size > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
     for (const id of this.#sessions.keys()) {
-      if (!this.#boxHomes.has(id) && ++tracked > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
+      if (!this.#boxCommand.has(id) && !this.#boxHomes.has(id) && ++tracked > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
     }
     return prewarmSessions;
   }
@@ -3982,7 +4007,7 @@ export class AmberClient {
     const template = options.template === undefined ? undefined : validateAmberTemplate(options.template);
     const requested = normalizeAmberUser(options.user);
     // Root provisions no user of its own: the box gets its person as it would otherwise, and its commands run as root.
-    const runAsRoot = requested === 'root' || (requested === undefined && this.#config.user === 'root');
+    const runAsRoot = requested === 'root' || (requested === undefined && this.#defaultCommand.root);
     const user = runAsRoot
       ? undefined
       : requested ?? (options.person === undefined ? this.#config.user : undefined);
@@ -4055,8 +4080,7 @@ export class AmberClient {
       const homeDir = person
         ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? person.home)
         : DEFAULT_AGENT_HOME;
-      this.rememberBoxHome(id, homeDir);
-      this.#boxRoot.set(id, runAsRoot);
+      this.rememberBoxCommand(id, runAsRoot, homeDir);
       this.rememberForkBatch(id, data, placement);
       this.noteCopyZstd(placement, data);
       if (volumes || dataHoldsVolume(data)) this.rememberBoxVolume(id);
@@ -4067,7 +4091,7 @@ export class AmberClient {
         const code = error && typeof error === 'object' ? (error as { code?: string }).code : undefined;
         if (volumes && (code === 'volume_in_use' || code === 'moved')) HOST_VOLUME_REFUSALS.set(error as object, code);
         this.#boxHomes.delete(id);
-        this.#boxRoot.delete(id);
+        this.#boxCommand.delete(id);
         this.#boxVolumes.delete(id);
         this.#boxForkBatch.delete(id);
         this.evictSandbox(id);
@@ -4129,7 +4153,7 @@ export class AmberClient {
     if (forkLabels !== undefined && (!forkLabels || typeof forkLabels !== 'object' || Array.isArray(forkLabels))) {
       throw safeError('Amber labels must be an object');
     }
-    const runAsRoot = user === 'root' || (this.#boxRoot.get(parentId) ?? this.#config.user === 'root');
+    const runAsRoot = user === 'root' || (this.#boxCommand.get(parentId)?.root ?? this.#defaultCommand.root);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const siteBody: Record<string, unknown> = {};
@@ -4211,9 +4235,8 @@ export class AmberClient {
         data.name ??= siteBox.name ?? options.name;
       }
       data.expires_at ??= siteBox.expires_at;
-      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.#boxHomes.get(parentId);
-      if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
-      this.#boxRoot.set(id, runAsRoot);
+      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.knownHome(parentId);
+      this.rememberBoxCommand(id, runAsRoot, inheritedHome);
       this.rememberForkBatch(id, data, placement);
       this.noteCopyZstd(placement, data);
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
@@ -4222,7 +4245,7 @@ export class AmberClient {
       leaveWave();
       if (id) {
         this.#boxHomes.delete(id);
-        this.#boxRoot.delete(id);
+        this.#boxCommand.delete(id);
         this.#boxForkBatch.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
@@ -4563,8 +4586,8 @@ export class AmberClient {
     return items.flatMap((item) => {
       try {
         const data = boxData(item);
-        const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
-        const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
+        const parentHome = typeof data.fork_of === 'string' ? this.knownHome(data.fork_of) : undefined;
+        const knownHome = extractBoxPersonHome(data) ?? this.knownHome(data.id) ?? parentHome;
         if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
         if (dataHoldsVolume(data)) this.rememberBoxVolume(data.id);
         return [new AmberSandbox(this, data, {}, knownHome ?? null)];
@@ -4577,8 +4600,8 @@ export class AmberClient {
   async get(id: string): Promise<AmberSandbox | null> {
     try {
       const data = await this.boxInfo(id);
-      const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
-      const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
+      const parentHome = typeof data.fork_of === 'string' ? this.knownHome(data.fork_of) : undefined;
+      const knownHome = extractBoxPersonHome(data) ?? this.knownHome(data.id) ?? parentHome;
       if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
       if (dataHoldsVolume(data)) this.rememberBoxVolume(data.id);
       return new AmberSandbox(this, data, {}, knownHome ?? null);
@@ -4620,7 +4643,7 @@ export class AmberClient {
     }
     this.#knownSnapshots.delete(id);
     this.#boxHomes.delete(id);
-    this.#boxRoot.delete(id);
+    this.#boxCommand.delete(id);
     this.#boxForkBatch.delete(id);
     this.#boxVolumes.delete(id);
     this.evictSandbox(id);
@@ -4701,12 +4724,12 @@ export class AmberClient {
       : undefined;
     if (commandTimeoutMs !== undefined) body.timeout_ms = commandTimeoutMs;
     if (options.background) body.detach = true;
-    if (options.asRoot ?? this.#boxRoot.get(id) ?? this.#config.user === 'root') {
+    if (options.asRoot ?? this.#boxCommand.get(id)?.root ?? this.#defaultCommand.root) {
       // The host runs only a command that is not detached as root (CRW-54).
       if (options.background) throw safeError('Amber runs a command as root only when it is not in the background');
       body.user = 'root';
       // Root's own home is /root. The copies and relative paths use the box's home, so its commands start there too.
-      const home = this.#boxHomes.get(id);
+      const home = this.knownHome(id);
       if (options.cwd === undefined && home !== undefined) body.cwd = home;
     }
     const started = Date.now();

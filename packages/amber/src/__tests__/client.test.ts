@@ -2580,15 +2580,16 @@ describe('Amber session prewarming', () => {
   });
 
   it.each([
-    ['amber', 'root', 'root'],
-    ['root', 'amber', undefined],
-  ] as const)('bounds session caches on a %s client without losing the %s override', async (user, override, commandUser) => {
+    ['amber', 'root', 'root', '/home/amber'],
+    ['root', 'amber', undefined, undefined],
+  ] as const)('bounds session caches on a %s client without losing the %s override', async (user, override, commandUser, cwd) => {
     const ids = Array.from({ length: 2_050 }, (_, index) => trackedBoxId(index + 1));
-    const firstId = ids[0];
+    const [firstId, defaultId] = ids;
+    const person = { name: 'amber', home: '/home/amber' };
     const door = await fakeDoor({ createBoxIds: ids });
     const keys = signedPlacement(door.port).keys;
     let createIndex = 0;
-    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 0, user }, {
+    const client = new AmberClient({ apiKey: 'test', passPubkeys: keys, prewarmSessions: 0, user, person }, {
       siteRequest: async (method, target) => {
         if (method === 'POST' && target === '/api/v1/sandboxes') {
           const id = ids[createIndex];
@@ -2603,24 +2604,38 @@ describe('Amber session prewarming', () => {
         if (method === 'POST' && target === `/api/v1/sandboxes/${firstId}/fork`) {
           return { placement_token: signedPlacement(door.port, CHILD_ID).token, fork_pass: 'fork', session_pass: 'child', sandbox: { id: CHILD_ID } };
         }
-        if (method === 'GET' && target === `/api/v1/sandboxes/${firstId}`) {
-          return { placement_token: signedPlacement(door.port, firstId).token, session_pass: 'first', sandbox: { id: firstId } };
+        if (method === 'GET') {
+          const id = target.split('/').at(-1);
+          if (id === firstId || id === defaultId) {
+            return { placement_token: signedPlacement(door.port, id).token, session_pass: `session-${id}`, sandbox: { id } };
+          }
         }
         if (method === 'DELETE') return {};
         throw new Error(`unexpected site request: ${method} ${target}`);
       },
     });
     try {
-      const first = await client.create({ user: override });
-      for (let i = 1; i < ids.length; i += 1) await client.create();
+      const first = await client.create({ user: override, person });
+      await client.create();
+      for (let i = 2; i < ids.length; i += 1) await client.create();
       expect(amberTestHooks.clientState(client).sessionSeeds).toBe(2_048);
 
       await first.exec('true');
       await client.exec(first.id, 'true');
       const child = await client.fork(first.id);
+      expect(child.homeDirKnown).toBe(true);
+      expect(child.homeDir).toBe(person.home);
       await child.exec('true');
+      await client.exec(first.id, 'true', { cwd: '/tmp' });
+      await client.exec(defaultId, 'true');
       const execs = door.requests.filter(({ target }) => target.endsWith('/exec'));
-      expect(execs.map(({ body }) => body.user)).toEqual([commandUser, commandUser, commandUser]);
+      expect(execs.map(({ body }) => [body.user, body.cwd])).toEqual([
+        [commandUser, cwd],
+        [commandUser, cwd],
+        [commandUser, cwd],
+        [commandUser, '/tmp'],
+        user === 'root' ? ['root', person.home] : [undefined, undefined],
+      ]);
 
       await child.destroy();
       for (const id of ids) await client.destroy(id);
@@ -3436,6 +3451,34 @@ describe('Amber Wave A + sequence-91 client capabilities', () => {
         { argv: ['sh', '-c', 'pwd'] },
         // Once the home is known, root's commands start there, where the copies and relative paths go.
         { argv: ['sh', '-c', 'id -u'], user: 'root', cwd: '/home/amber' },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('keeps the home of a root fork of an unknown sandbox unset until it is learned', async () => {
+    const door = await fakeDoor({ execStdout: ['/home/custom\n'] });
+    const child = signedPlacement(door.port, CHILD_ID);
+    const client = doorClient(door, {
+      siteRequest: async (method: string) => ({
+        placement_token: child.token,
+        ...(method === 'POST' ? { fork_pass: 'fork' } : {}),
+        session_pass: 'child',
+        sandbox: { id: CHILD_ID },
+      }),
+    });
+    try {
+      const sandbox = await client.fork(BOX_ID, { user: 'root' });
+      expect(sandbox.homeDirKnown).toBe(false);
+      await client.exec(sandbox.id, 'true');
+      expect(await sandbox.resolveHomeDir()).toBe('/home/custom');
+      await client.exec(sandbox.id, 'true');
+      const execs = door.requests.filter(({ target }) => target.endsWith('/exec'));
+      expect(execs.map(({ body }) => [body.user, body.cwd])).toEqual([
+        ['root', undefined],
+        [undefined, undefined],
+        ['root', '/home/custom'],
       ]);
     } finally {
       client.close();
