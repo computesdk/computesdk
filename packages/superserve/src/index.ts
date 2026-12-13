@@ -18,6 +18,7 @@ import {
 } from '@superserve/sdk';
 import type {
   ResolvedConfig,
+  SandboxInfo,
   SnapshotInfo,
   TemplateCreateOptions,
   TemplateInfo,
@@ -45,7 +46,13 @@ export interface SuperserveConfig {
   apiKey?: string;
   /** API base URL. Falls back to `SUPERSERVE_BASE_URL` env var, then the `@superserve/sdk` default. */
   baseUrl?: string;
-  /** Default auto-pause timeout in milliseconds. */
+  /**
+   * Ignored. In ComputeSDK a timeout ends (deletes) a sandbox, and Superserve
+   * has no delete-at-time timer: its `timeoutSeconds` and
+   * `idleTimeoutSeconds` pause the sandbox, and `autoDeleteSeconds` arms on
+   * every pause, user-initiated ones included. Enforce lifetime by calling
+   * `destroy()`; pass Superserve's own pause timers as create options.
+   */
   timeout?: number;
   /** Template to boot per standard `sizeClass`; defaults to {@link SUPERSERVE_SIZE_TEMPLATES}. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
@@ -339,6 +346,41 @@ function toTemplate(info: TemplateInfo) {
   };
 }
 
+/**
+ * The SDK's handle constructor. Internal to `@superserve/sdk`; every public
+ * factory (`connect`, `create`) activates the sandbox, which resumes a paused
+ * one, and there is no read-only static get.
+ */
+type SandboxConstructor = new (
+  info: Pick<SandboxInfo, 'id'> & Partial<SandboxInfo>,
+  accessToken: string,
+  config: ResolvedConfig,
+  routingHint?: string,
+) => SuperserveSandbox;
+
+/**
+ * A handle to an existing sandbox that never resumes it. Looking a sandbox
+ * up (status checks, reapers, attach) must not change its state: pause and
+ * resume are the caller's to choose. A live sandbox is connected as usual;
+ * a paused one gets a handle built from `GET /sandboxes/{id}` with no access
+ * token, so it stays paused until `resume()` or a command, file or desktop
+ * call (the SDK activates on demand when its token is missing). Null when
+ * the sandbox is deleted.
+ */
+async function lookupSandbox(sandboxId: string, connection: ResolvedConfig): Promise<SuperserveSandbox | null> {
+  const Ctor = SuperserveSandbox as unknown as SandboxConstructor;
+  let info: SandboxInfo;
+  try {
+    info = await new Ctor({ id: sandboxId }, '', connection).getInfo();
+  } catch (error) {
+    if (error instanceof NotFoundError) return null;
+    throw error;
+  }
+  if (info.status === 'deleted') return null;
+  if (info.status === 'paused' || info.status === 'pausing') return new Ctor(info, '', connection);
+  return SuperserveSandbox.connect(sandboxId, connection);
+}
+
 export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
   name: 'superserve',
   regions: {
@@ -386,7 +428,11 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         const baseUrl = resolveBaseUrl(config);
 
         const {
-          timeout: requestedTimeoutMs,
+          // A timeout means delete, never pause, so it isn't mapped to
+          // Superserve's auto-pause `timeoutSeconds` (see `SuperserveConfig.timeout`);
+          // callers who want Superserve's pause timers pass `timeoutSeconds` /
+          // `idleTimeoutSeconds` themselves, in `providerOptions`.
+          timeout: _timeout,
           envs,
           name,
           metadata,
@@ -398,9 +444,6 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
           ...providerOptions
         } = options || {};
 
-        const ttMs = requestedTimeoutMs ?? config.timeout;
-        const timeoutSeconds = ttMs !== undefined ? Math.max(1, Math.ceil(ttMs / 1000)) : undefined;
-
         try {
           const createOptions = {
             apiKey,
@@ -408,7 +451,6 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
             name: name ?? generateSandboxName(),
             ...(templateId ? { fromTemplate: templateId } : {}),
             ...(snapshotId ? { fromSnapshot: snapshotId } : {}),
-            ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
             ...(metadata ? { metadata: metadata as Record<string, string> } : {}),
             ...(envs ? { envVars: envs } : {}),
             ...providerOptions,
@@ -437,7 +479,8 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         const baseUrl = resolveBaseUrl(config);
         try {
           const connection = resolveConfig({ apiKey, baseUrl });
-          const sandbox = await SuperserveSandbox.connect(sandboxId, connection);
+          const sandbox = await lookupSandbox(sandboxId, connection);
+          if (sandbox === null) return null;
           volumeConnections.set(sandbox, connection);
           return { instance: sandbox, instanceId: sandbox.id };
         } catch {
