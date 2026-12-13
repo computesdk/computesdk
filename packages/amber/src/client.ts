@@ -1898,6 +1898,23 @@ interface ForkWave {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+function forkBatchEntry(job: ForkJob): { fork_pass: string; options: Record<string, unknown> } {
+  return { fork_pass: job.forkPass, options: job.options };
+}
+
+/** Whether a host refused a whole `fork-batch` before it spent any pass, so that each fork can go alone. */
+function forkBatchRefusedBeforeSpend(reply: HttpReply): boolean {
+  if (reply.status === 404 || reply.status === 405 || reply.status === 413) return true;
+  if (reply.status === 400) return responseCode(reply) === 'usage';
+  if (reply.status !== 503) return false;
+  try {
+    const error = jsonObject(reply.body, 'Amber Door').error as { data?: { started?: unknown } } | undefined;
+    return error?.data?.started === false;
+  } catch {
+    return false;
+  }
+}
+
 function volumeId(value: unknown): string {
   if (typeof value !== 'string' || !VOLUME_ID.test(value)) throw safeError('Amber volume ID must match /^vol_[a-z2-7]{16}$/');
   return value;
@@ -2059,6 +2076,8 @@ export class AmberClient {
       for (const controller of controllers) controller.abort();
     }
     this.#prewarmControllers.clear();
+    for (const wave of this.#forkWaves.values()) this.failForkWave(wave);
+    this.#forkWaves.clear();
     this.#boxHomes.clear();
     this.#boxRoot.clear();
     this.#boxVolumes.clear();
@@ -3221,6 +3240,10 @@ export class AmberClient {
   private flushForkWave(parentId: string, wave: ForkWave, waited: boolean): void {
     if (!wave.atSite && this.#forkWaves.get(parentId) === wave) this.#forkWaves.delete(parentId);
     if (!wave.ready.length) return;
+    if (this.#closed) {
+      this.failForkWave(wave);
+      return;
+    }
     if (waited || !wave.atSite || wave.ready.length >= MAX_FORK_BATCH) {
       clearTimeout(wave.timer);
       wave.timer = undefined;
@@ -3230,29 +3253,58 @@ export class AmberClient {
     wave.timer ??= setTimeout(() => this.flushForkWave(parentId, wave, true), FORK_WAVE_WAIT_MS);
   }
 
-  /** The host calls of ready forks: one `fork-batch` for each Door and each MAX_FORK_BATCH, and a fork alone as before. */
+  /** Stops a wave's wait, and fails its ready forks: their callers delete them on the site. */
+  private failForkWave(wave: ForkWave): void {
+    clearTimeout(wave.timer);
+    wave.timer = undefined;
+    for (const job of wave.ready.splice(0)) job.failed(safeError('Amber client closed before the fork reached its host'));
+  }
+
+  /**
+   * The host calls of ready forks: one `fork-batch` for each Door, of at most MAX_FORK_BATCH forks and DOOR_BODY_BYTES
+   * of body, and a fork alone as before. A Door is its machine, address and pins. The box name that a placement also
+   * names is each child's own, so it is not part of the key: the batch goes with the first child's placement, as a
+   * single fork goes with its child's.
+   */
   private async forkOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
     const doors = new Map<string, ForkJob[]>();
     for (const job of jobs) {
-      const key = `${job.placement.mid} ${job.placement.host}:${job.placement.port}`;
+      const { mid, host, port, pin, nextPin } = job.placement;
+      const key = [mid, host, port, pin.toString('hex'), nextPin?.toString('hex') ?? ''].join('|');
       doors.set(key, [...(doors.get(key) ?? []), job]);
     }
     const calls: Promise<void>[] = [];
+    // `{"forks":[` and `]}`, and a comma between two entries.
+    const frame = Buffer.byteLength('{"forks":[]}');
     for (const group of doors.values()) {
-      for (let at = 0; at < group.length; at += MAX_FORK_BATCH) {
-        calls.push(this.forkBatchOnHost(parentId, group.slice(at, at + MAX_FORK_BATCH)));
+      let chunk: ForkJob[] = [];
+      let bytes = frame;
+      for (const job of group) {
+        const entry = Buffer.byteLength(JSON.stringify(forkBatchEntry(job)));
+        if (chunk.length && (chunk.length >= MAX_FORK_BATCH || bytes + 1 + entry > DOOR_BODY_BYTES)) {
+          calls.push(this.forkBatchOnHost(parentId, chunk));
+          chunk = [];
+          bytes = frame;
+        }
+        bytes += (chunk.length ? 1 : 0) + entry;
+        chunk.push(job);
       }
+      if (chunk.length) calls.push(this.forkBatchOnHost(parentId, chunk));
     }
     await Promise.all(calls);
   }
 
   /**
    * One `POST /v1/boxes/{parent}/fork-batch`, authorized by the first fork's pass, with each fork's pass in the body.
-   * The host spends the passes together, pauses the parent once, and answers each fork in its place in `forks`. A
-   * fork that the host refused fails alone, and its caller deletes it on the site. A host that refused the whole call
-   * spent no pass (it takes fewer forks at once, has no room for the fork workers, or has no `fork-batch`), so each
-   * fork goes alone with its own pass. With no answer, or with a 500, 502 or 504, the passes may be spent, so each
-   * fork fails and its caller deletes it on the site.
+   * The host spends the passes together, pauses the parent once, and answers `{ data: { forks } }`, one entry for each
+   * fork, by its ID. A fork that the host refused fails alone, and its caller deletes it on the site. An answer that
+   * does not name a fork exactly once, with that fork's own box, fails that fork.
+   *
+   * Each fork goes alone with its own pass only when the whole call was refused before any pass was spent: 404 or 405
+   * (a host with no `fork-batch`), 413, 400 `usage` (more forks than the host takes at once), or 503 that says
+   * `started: false` (no room for the fork workers, or the parent did not get ready). Any other refusal, a 503 without
+   * `started: false` included, or no answer, can come after the passes were spent: sending them again would only be
+   * refused. So each fork fails, and its caller deletes it on the site.
    */
   private async forkBatchOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
     const alone = (job: ForkJob) => job.alone().then(job.done, job.failed);
@@ -3264,42 +3316,51 @@ export class AmberClient {
         jobs[0].forkPass,
         'POST',
         `/v1/boxes/${encodeURIComponent(parentId)}/fork-batch`,
-        { forks: jobs.map((job) => ({ fork_pass: job.forkPass, options: job.options })) },
+        { forks: jobs.map(forkBatchEntry) },
       ));
     } catch (error) {
       for (const job of jobs) job.failed(error);
       return;
     }
-    if (reply.status !== 200 && reply.status !== 500 && reply.status !== 502 && reply.status !== 504) {
-      await Promise.all(jobs.map(alone));
+    if (reply.status !== 200) {
+      if (forkBatchRefusedBeforeSpend(reply)) await Promise.all(jobs.map(alone));
+      else for (const job of jobs) job.failed(doorReplyError(reply));
       return;
     }
     let forks: unknown[];
     try {
-      if (reply.status !== 200) throw doorReplyError(reply);
-      const parsed = jsonObject(reply.body, 'Amber Door');
-      if (!Array.isArray(parsed.forks)) throw safeError('Amber Door returned no forks for a fork batch');
-      forks = parsed.forks;
+      const data = jsonObject(reply.body, 'Amber Door').data as Record<string, unknown> | null | undefined;
+      const listed = data && typeof data === 'object' && !Array.isArray(data) ? data.forks : undefined;
+      if (!Array.isArray(listed)) throw safeError('Amber Door returned no forks for a fork batch', 502, 'bad_reply');
+      forks = listed;
     } catch (error) {
       for (const job of jobs) job.failed(error);
       return;
     }
-    jobs.forEach((job, index) => {
-      const answer = forks.find((child) => (child as { id?: unknown } | null)?.id === job.id) ?? forks[index];
-      const child = answer && typeof answer === 'object' ? answer as Record<string, unknown> : {};
-      const status = typeof child.status === 'number' ? child.status : 502;
-      const ok = status >= 200 && status < 300 && child.data !== null && typeof child.data === 'object';
-      const body = JSON.stringify(ok ? { data: child.data } : { error: child.error ?? { code: 'internal' } });
-      const childReply: HttpReply = {
+    for (const job of jobs) {
+      const named = forks.filter((child) => (child as { id?: unknown } | null)?.id === job.id);
+      const child = named.length === 1 ? named[0] as Record<string, unknown> : undefined;
+      const status = typeof child?.status === 'number' ? child.status : 0;
+      const data = child?.data;
+      const childReply = (code: number, body: unknown): HttpReply => ({
         httpVersion: reply.httpVersion,
-        status: ok ? status : Math.max(status, 400),
+        status: code,
         headers: {},
-        body: Buffer.from(body),
+        body: Buffer.from(JSON.stringify(body)),
         earlyBytes: Buffer.alloc(0),
-      };
-      if (ok) job.done({ reply: childReply, sessionParked: false });
-      else job.failed(doorReplyError(childReply));
-    });
+      });
+      if (!child || status < 200) {
+        job.failed(safeError('Amber Door did not answer this fork exactly once in its fork batch', 502, 'bad_reply'));
+      } else if (status < 300) {
+        if (data && typeof data === 'object' && !Array.isArray(data) && (data as { id?: unknown }).id === job.id) {
+          job.done({ reply: childReply(status, { data }), sessionParked: false });
+        } else {
+          job.failed(safeError('Amber Door answered a fork in its fork batch with another box', 502, 'bad_reply'));
+        }
+      } else {
+        job.failed(doorReplyError(childReply(Math.max(status, 400), { error: child.error ?? { code: 'internal' } })));
+      }
+    }
   }
 
   /** Makes a volume. No machine is involved: the volume is made where a sandbox first mounts it (VOL-2). */
