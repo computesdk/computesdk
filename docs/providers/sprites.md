@@ -102,6 +102,8 @@ interface SpritesConfig {
   baseUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
+  /** S2 only: the account commands and file calls run as, such as "root" - defaults to the image's user */
+  user?: string;
 }
 ```
 
@@ -124,3 +126,4 @@ interface SpritesConfig {
 
 - **Long silent commands.** On S2, commands run over WebSocket exec and can stay silent for as long as they need. On v1 they run over HTTP exec, and Node's `fetch` gives up on a response that sends nothing for 300 s, so a v1 command that prints nothing for over 5 minutes fails with `terminated`. Print progress, or run it with `background: true` and poll.
 - **Latency.** Opening a WebSocket adds about 50 ms to each S2 command. File operations stay on HTTP exec, which is faster for short calls.
+- **Running as another user.** S2 runs commands as the image's default user (`sprite` in the base image). Set `user` to run every command and file call as another account, such as `sprites({ user: 'root' })`, a uid, or `user:group`. An unknown account fails the call. With `user` set, calls on a v1 sprite fail rather than run as the default user.

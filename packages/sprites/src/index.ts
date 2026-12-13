@@ -38,6 +38,13 @@ export interface SpritesConfig {
   baseUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
+  /**
+   * Sprites 2 only: the account every command and file call runs as, such as
+   * `root`, a uid, or `user:group`. Unset or empty keeps the image's default
+   * user (`sprite` in the base image). A Sprites 1 sprite rejects the call
+   * rather than ignore the option.
+   */
+  user?: string;
 }
 
 /** A restore point: a stopped "holder" sprite forked from the source's checkpoint, so it outlives the source. */
@@ -146,6 +153,22 @@ async function getSprite(token: string, baseUrl: string, name: string): Promise<
   return data;
 }
 
+/** Records the configured `user` on a sprite object, so its exec calls carry it; returns the sprite. */
+function withUser(sandbox: SpritesSandbox, config: SpritesConfig): SpritesSandbox {
+  if (config.user === undefined || config.user === null) return sandbox;
+  if (typeof config.user !== 'string') throw new TypeError(`Sprites provider option "user" must be a string, got ${typeof config.user}`);
+  const user = config.user.trim();
+  if (user) sandbox._user = user;
+  return sandbox;
+}
+
+/** The account an exec runs as, or undefined for the image's default; only S2 can run an exec as another user. */
+function execUser(sandbox: SpritesSandbox): string | undefined {
+  const user: string | undefined = sandbox._user;
+  if (user && !isS2(sandbox)) throw new Error(`Sprites provider option "user" needs a Sprites 2 sprite; ${sandbox.name} has backend ${sandbox.backend ?? 'sprites_1'}`);
+  return user;
+}
+
 function mergedEnv(sandbox: SpritesSandbox, options?: RunCommandOptions): Record<string, string> {
   const env: Record<string, string> = { ...(sandbox._envs ?? {}), ...(options?.env ?? {}) };
   for (const key of Object.keys(env)) {
@@ -185,6 +208,8 @@ async function s2Exec(sandbox: SpritesSandbox, script: string, options: RunComma
     stream: true,
   };
   if (options?.cwd) body.cwd = options.cwd;
+  const user = execUser(sandbox);
+  if (user) body.user = user;
   const env = mergedEnv(sandbox, options);
   if (Object.keys(env).length > 0) body.env = env;
 
@@ -281,6 +306,8 @@ function s2WsUrl(sandbox: SpritesSandbox, argv: string[], options?: RunCommandOp
   url.searchParams.set('path', argv[0]);
   url.searchParams.set('stdin', 'false');
   if (options?.cwd) url.searchParams.set('dir', options.cwd);
+  const user = execUser(sandbox);
+  if (user) url.searchParams.set('user', user);
   for (const [key, value] of Object.entries(mergedEnv(sandbox, options))) url.searchParams.append('env', `${key}=${value}`);
   return url.toString();
 }
@@ -378,6 +405,8 @@ async function execFrames(sandbox: SpritesSandbox, script: string | Uint8Array, 
   // Also accepted by v1; without it an S2 org would kill silent commands at 30 s.
   url.searchParams.set('timeout_ms', String(execTimeoutMs(options)));
   if (options?.cwd) url.searchParams.set('dir', options.cwd);
+  const user = execUser(sandbox);
+  if (user) url.searchParams.set('user', user);
   for (const [key, value] of Object.entries(mergedEnv(sandbox, options))) url.searchParams.append('env', `${key}=${value}`);
 
   const controller = new AbortController();
@@ -547,6 +576,8 @@ async function s2ExecRaw(sandbox: SpritesSandbox, argv: string[]): Promise<{ std
   for (const arg of argv) url.searchParams.append('cmd', arg);
   url.searchParams.set('frames', 'length');
   url.searchParams.set('timeout_ms', String(execTimeoutMs(undefined)));
+  const user = execUser(sandbox);
+  if (user) url.searchParams.set('user', user);
   for (const [key, value] of Object.entries(mergedEnv(sandbox, undefined))) url.searchParams.append('env', `${key}=${value}`);
   const res = await fetchWithConnectRetry(url.toString(), {
     method: 'POST',
@@ -743,7 +774,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           if (snapshotId) {
             const data = await restoreSnapshot(token, baseUrl, snapshotId, spriteName);
             if (envs && Object.keys(envs).length > 0) data._envs = envs;
-            return { instance: data, instanceId: data.name };
+            return { instance: withUser(data, config), instanceId: data.name };
           }
 
           const body: Record<string, any> = {
@@ -783,7 +814,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           data._baseUrl = baseUrl;
           if (envs && Object.keys(envs).length > 0) data._envs = envs;
 
-          return { instance: data, instanceId: data.name };
+          return { instance: withUser(data, config), instanceId: data.name };
         } catch (error) {
           if (error instanceof Error && error.message.includes('Sprites API error')) throw error;
           throw new Error(`Failed to create Sprites sandbox: ${error instanceof Error ? error.message : String(error)}`);
@@ -794,7 +825,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
         const { token, baseUrl } = credentials(config);
         try {
           const data = await getSprite(token, baseUrl, sandboxId);
-          return data ? { instance: data, instanceId: data.name } : null;
+          return data ? { instance: withUser(data, config), instanceId: data.name } : null;
         } catch { return null; }
       },
 
@@ -816,7 +847,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           } while (continuation);
           return all
             .filter((sprite) => !String(sprite.name ?? '').startsWith(SNAPSHOT_PREFIX))
-            .map((sprite: SpritesSandbox) => { sprite._token = token; sprite._baseUrl = baseUrl; return { instance: sprite, instanceId: sprite.name }; });
+            .map((sprite: SpritesSandbox) => { sprite._token = token; sprite._baseUrl = baseUrl; return { instance: withUser(sprite, config), instanceId: sprite.name }; });
         } catch { return []; }
       },
 
