@@ -116,7 +116,7 @@ interface SpritesConfig {
 | `runCommand` | ✅ | v1: binary exec stream. S2: WebSocket exec, so long commands that print nothing for minutes aren't cut off; falls back to HTTP exec if a WebSocket can't be opened. Supports `cwd`, `env`, `timeout` and `background`. |
 | `getInfo` | ✅ | Includes the sprite's `backend`. |
 | `getUrl` | ✅ | Returns the Sprite's public URL (Sprites are created with public auth). |
-| `filesystem` | ✅ | v1: native file API. S2: every operation runs over exec, and one whose exec stream is lost (`exec_stream_lost`) runs again, since each is safe to repeat. S2 doesn't implement `fs/read` or `fs/list` yet, and its `fs/write` writes files as root, so the exec user can't change them afterwards. |
+| `filesystem` | ✅ | v1: native file API. S2: every operation runs over exec, and one whose exec stream is lost (`exec_stream_lost`) runs again, since each is safe to repeat. Files over 8 MiB move in 8 MiB chunks, four at a time. S2 doesn't implement `fs/read` or `fs/list` yet, and its `fs/write` writes files as root, so the exec user can't change them afterwards. |
 | `pause` / `resume` | ✅ S2 only | Suspend and start. Memory and running processes are kept. |
 | `snapshot` | ✅ S2 only | A checkpoint forked into a stopped holder sprite, so a snapshot outlives its source. `create({ snapshotId })` forks from it. Restores keep the source's size. |
 
