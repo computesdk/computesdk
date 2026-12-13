@@ -1,5 +1,12 @@
 # @computesdk/example-basic
 
+## 0.4.160
+
+### Patch Changes
+
+- Updated dependencies [0c1d320]
+  - @computesdk/superserve@0.3.0
+
 ## 0.4.159
 
 ### Patch Changes

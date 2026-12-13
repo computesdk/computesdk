@@ -1,5 +1,13 @@
 # @computesdk/workbench
 
+## 34.0.1
+
+### Patch Changes
+
+- Updated dependencies [3a90229]
+  - @computesdk/boat@1.0.23
+  - @computesdk/freestyle@0.2.38
+
 ## 34.0.0
 
 ### Patch Changes
