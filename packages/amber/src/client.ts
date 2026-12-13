@@ -20,6 +20,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import * as zlib from 'node:zlib';
 
 const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
 const DEFAULT_AGENT_HOME = '/home/agent';
@@ -491,6 +492,8 @@ export interface AmberClientDependencies {
   stallTimeoutMs?: number;
   /** Waits before each download retry. Defaults to 250, 500 and 1000 ms. */
   copyRetryDelaysMs?: readonly number[];
+  /** zstd for copies to a Door that takes it. Defaults to the one in `node:zlib`, when it has one; null turns it off. */
+  zstd?: ZstdCodec | null;
 }
 
 interface DoorTrustStat {
@@ -1519,6 +1522,207 @@ function framesInBody(start: Buffer, input?: Buffer): Buffer | undefined {
 }
 
 /**
+ * The most bytes that one frame of a copy packed with zstd carries once unpacked: one less than a frame, so that the same
+ * bytes sent as they are still fit behind their mode byte (copy_zstd).
+ */
+const MAX_ZSTD_PLAIN = MAX_FRAME_BYTES - 1;
+/** The mode byte before each non-empty frame of a packed copy: the bytes as they are, or one zstd frame of them. */
+const ZSTD_RAW = 0x00;
+const ZSTD_PACKED = 0x01;
+/** The largest zstd window that a packed frame may ask for: 64 KiB, so windowLog 16. */
+const ZSTD_MAX_WINDOW = 64 * 1024;
+const ZSTD_MAGIC = 0xfd2fb528;
+
+type ZstdCall = (data: Buffer, options: { params: Record<number, number>; maxOutputLength?: number }) => Buffer;
+
+/** A copy's frames packed with zstd, as the host's relay packs and unpacks them (copy_zstd). */
+export interface ZstdCodec {
+  /** 1 to 65,535 bytes as the payload of one frame: one zstd frame behind 0x01 when that is smaller, else 0x00 and the bytes. */
+  pack(plain: Buffer): Buffer;
+  /** The bytes that a packed payload carries, or `undefined` when the payload breaks the rules. */
+  unpack(payload: Buffer): Buffer | undefined;
+}
+
+/**
+ * zstd from `node:zlib`, found at run time: Node 22.15 and later has it, and the types this package builds with do not
+ * name it. `undefined` when the Node that runs lacks any part of it: copies then go as they are.
+ */
+export function zstdCodec(lib: object): ZstdCodec | undefined {
+  const compress: unknown = 'zstdCompressSync' in lib ? lib.zstdCompressSync : undefined;
+  const decompress: unknown = 'zstdDecompressSync' in lib ? lib.zstdDecompressSync : undefined;
+  const constants: unknown = 'constants' in lib ? lib.constants : undefined;
+  if (typeof compress !== 'function' || typeof decompress !== 'function' || !constants || typeof constants !== 'object') {
+    return undefined;
+  }
+  const named = (name: string): number | undefined => {
+    const value = name in constants ? (constants as Record<string, unknown>)[name] : undefined;
+    return typeof value === 'number' ? value : undefined;
+  };
+  const level = named('ZSTD_c_compressionLevel');
+  const windowLog = named('ZSTD_c_windowLog');
+  const windowLogMax = named('ZSTD_d_windowLogMax');
+  if (level === undefined || windowLog === undefined || windowLogMax === undefined) return undefined;
+  const squeeze = compress as ZstdCall;
+  const unsqueeze = decompress as ZstdCall;
+  const packParams = { [level]: 1, [windowLog]: 16 };
+  const unpackParams = { [windowLogMax]: 16 };
+  return {
+    pack(plain) {
+      // The output may take one byte less than the bytes as they are would: a slice that packs no smaller fails fast.
+      if (plain.length >= 3) {
+        try {
+          const squeezed = squeeze(plain, { params: packParams, maxOutputLength: plain.length - 2 });
+          if (1 + squeezed.length < plain.length) return Buffer.concat([Buffer.from([ZSTD_PACKED]), squeezed]);
+        } catch {
+          // It packs no smaller: it goes as it is.
+        }
+      }
+      return Buffer.concat([Buffer.from([ZSTD_RAW]), plain]);
+    },
+    unpack(payload) {
+      const rest = payload.subarray(1);
+      if (rest.length === 0) return undefined;
+      if (payload[0] === ZSTD_RAW) return rest.length <= MAX_ZSTD_PLAIN ? rest : undefined;
+      // One zstd frame and nothing after it: a decoder would also read a second frame, or stop at bytes that follow.
+      if (payload[0] !== ZSTD_PACKED || zstdFrameSize(rest) !== rest.length) return undefined;
+      let plain: Buffer;
+      try {
+        plain = unsqueeze(rest, { params: unpackParams, maxOutputLength: MAX_ZSTD_PLAIN });
+      } catch {
+        return undefined;
+      }
+      return plain.length >= 1 && plain.length <= MAX_ZSTD_PLAIN ? plain : undefined;
+    },
+  };
+}
+
+/**
+ * The size of the zstd frame at the start of `bytes`, read from its header and its blocks, when it asks for a window of
+ * at most 64 KiB and needs no dictionary. A frame in one segment has no window of its own: its content is its window,
+ * and the decoder's output limit holds that to 65,535 bytes.
+ */
+function zstdFrameSize(bytes: Buffer): number | undefined {
+  if (bytes.length < 6 || bytes.readUInt32LE(0) !== ZSTD_MAGIC) return undefined;
+  const descriptor = bytes[4];
+  if ((descriptor & 0x0b) !== 0) return undefined;
+  const single = (descriptor & 0x20) !== 0;
+  let at = 5;
+  if (!single) {
+    const window = bytes[at];
+    const base = 2 ** (10 + (window >> 3));
+    if (base + (base / 8) * (window & 7) > ZSTD_MAX_WINDOW) return undefined;
+    at += 1;
+  }
+  at += [single ? 1 : 0, 2, 4, 8][descriptor >> 6];
+  for (;;) {
+    if (at + 3 > bytes.length) return undefined;
+    const block = bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16);
+    const type = (block >> 1) & 3;
+    if (type === 3) return undefined;
+    at += 3 + (type === 1 ? 1 : block >>> 3);
+    if (block & 1) break;
+  }
+  if (descriptor & 0x04) at += 4;
+  return at <= bytes.length ? at : undefined;
+}
+
+/** The zstd of the Node that runs, when it has one. */
+const NODE_ZSTD = zstdCodec(zlib);
+
+/**
+ * A copy's input packed for a Door that takes zstd (copy_zstd), in slices of 65,535 bytes. The first slices are packed
+ * as it is made, up to the Door's body limit: an input that packs that small goes in one request body (PLC-22). The rest
+ * are packed as they are sent, so that packing runs while the network carries what went before.
+ */
+class PackedInput {
+  readonly data: Buffer;
+  readonly start: Buffer;
+  readonly slices: number;
+  /** The size of the stream's frames in one request body, or `undefined` when they do not fit in the Door's body limit. */
+  readonly bodySize: number | undefined;
+  readonly #codec: ZstdCodec;
+  readonly #early: Buffer[] = [];
+  #last: { index: number; payload: Buffer } | undefined;
+
+  constructor(data: Buffer, codec: ZstdCodec, start: Buffer) {
+    this.data = data;
+    this.start = start;
+    this.#codec = codec;
+    this.slices = Math.ceil(data.length / MAX_ZSTD_PLAIN);
+    let size = 5 + start.length + INPUT_END.length;
+    while (this.#early.length < this.slices && size <= DOOR_BODY_BYTES) {
+      const payload = codec.pack(this.plain(this.#early.length));
+      this.#early.push(payload);
+      size += 5 + payload.length;
+    }
+    this.bodySize = this.#early.length === this.slices && size <= DOOR_BODY_BYTES && start.length <= MAX_FRAME_BYTES
+      ? size
+      : undefined;
+  }
+
+  /** The bytes of slice `index`, as they are. */
+  plain(index: number): Buffer {
+    return this.data.subarray(index * MAX_ZSTD_PLAIN, (index + 1) * MAX_ZSTD_PLAIN);
+  }
+
+  /** The payload of slice `index`: packed already, or packed now. */
+  payload(index: number): Buffer {
+    const early = this.#early[index];
+    if (early) return early;
+    if (this.#last?.index !== index) this.#last = { index, payload: this.#codec.pack(this.plain(index)) };
+    return this.#last.payload;
+  }
+
+  /** The stream's frames as one request body: the start, the packed input, and the end of the input. */
+  body(): Buffer | undefined {
+    if (this.bodySize === undefined) return undefined;
+    const out = Buffer.allocUnsafe(this.bodySize);
+    out[0] = 1;
+    out.writeUInt32BE(this.start.length, 1);
+    this.start.copy(out, 5);
+    let at = 5 + this.start.length;
+    for (const payload of this.#early) {
+      out[at] = 2;
+      out.writeUInt32BE(payload.length, at + 1);
+      payload.copy(out, at + 5);
+      at += 5 + payload.length;
+    }
+    INPUT_END.copy(out, at);
+    return out;
+  }
+
+  /**
+   * Hands `sent` the slices whose payloads are `payloads`, from slice `first`, with where each starts in the input. A
+   * slice that went as it is comes from the bytes that went, and a packed one from `data`.
+   */
+  eachSlice(sent: (piece: Buffer, from: number) => void, payloads: readonly Buffer[] = this.#early, first = 0): void {
+    payloads.forEach((payload, at) => {
+      const index = first + at;
+      sent(payload[0] === ZSTD_RAW ? payload.subarray(1) : this.plain(index), index * MAX_ZSTD_PLAIN);
+    });
+  }
+}
+
+/**
+ * Whether a Door refused a copy's `compression`: a host from before copy_zstd, as after a rollback. It refuses before the
+ * copy starts, so the copy can go again as it is.
+ */
+function refusesCompression(reply: HttpReply): boolean {
+  if (reply.status !== 400 || responseCode(reply) !== 'usage') return false;
+  const error = jsonObject(reply.body, 'Amber Door').error as Record<string, unknown>;
+  return typeof error.message === 'string' && error.message.includes('does not take "compression"');
+}
+
+/** The `data` of a Door's JSON answer, or `undefined` when it has none. */
+function answerData(reply: HttpReply): unknown {
+  try {
+    return jsonObject(reply.body, 'Amber Door').data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * When a session pass stops being good to spend, in ms: the site's `session_pass_expires_at` when it gives one, else
  * the pass's life from now, less a margin for clock skew, and never past the placement's own expiry.
  */
@@ -1734,6 +1938,8 @@ interface FrameStreamOptions {
    * again, as on a second attempt after a session was refreshed.
    */
   onInputSent?: (piece: Buffer, from: number) => void;
+  /** Unpacks each non-empty stdout frame of a copy out that asked for zstd. `undefined` ends the stream as a fault. */
+  unpackStdout?: (payload: Buffer) => Buffer | undefined;
 }
 
 interface FrameStreamResult {
@@ -1751,7 +1957,7 @@ interface FrameStreamResult {
 function runFrameStream(
   socket: tls.TLSSocket,
   earlyBytes: Buffer,
-  input: Buffer | undefined,
+  input: Buffer | PackedInput | undefined,
   timeoutMs: number | null,
   callbacks: FrameStreamOptions = {},
   answer?: { keep: boolean },
@@ -1852,8 +2058,14 @@ function runFrameStream(
         const { kind, payload } = parsed;
         if (kind === 4) {
           if (payload.length) {
-            if (!callbacks.discardStdout) stdout.push(payload);
-            if (!deliver(callbacks.onStdout, payload)) return;
+            // A packed frame that breaks the rules is never taken as the file's bytes.
+            const plain = callbacks.unpackStdout ? callbacks.unpackStdout(payload) : payload;
+            if (!plain) {
+              finish(safeError('Amber copy-out sent a packed frame that breaks the rules', undefined, 'protocol'));
+              return;
+            }
+            if (!callbacks.discardStdout) stdout.push(plain);
+            if (!deliver(callbacks.onStdout, plain)) return;
           }
         } else if (kind === 5) {
           if (payload.length) {
@@ -1915,6 +2127,44 @@ function runFrameStream(
       };
       pump();
     };
+    // As writeBatchedInput, for input packed with zstd: each slice is packed as its batch is made, after the batch
+    // before it went to the socket, so packing runs while the network carries it.
+    const writePackedInput = (packed: PackedInput) => {
+      let index = 0;
+      const pump = () => {
+        onDrain = undefined;
+        while (!settled && !socket.destroyed && index < packed.slices) {
+          const first = index;
+          const batch: Buffer[] = [];
+          let batchBytes = 0;
+          while (index < packed.slices) {
+            const payload = packed.payload(index);
+            if (batch.length && batchBytes + 5 + payload.length > WRITE_BATCH_BYTES) break;
+            batch.push(payload);
+            batchBytes += 5 + payload.length;
+            index += 1;
+          }
+          const isFinal = index >= packed.slices;
+          const out = Buffer.allocUnsafe(batchBytes + (isFinal ? INPUT_END.length : 0));
+          let pos = 0;
+          for (const payload of batch) {
+            out[pos] = 2;
+            out.writeUInt32BE(payload.length, pos + 1);
+            payload.copy(out, pos + 5);
+            pos += 5 + payload.length;
+          }
+          if (isFinal) INPUT_END.copy(out, pos);
+          const ok = socket.write(out);
+          if (callbacks.onInputSent) packed.eachSlice(callbacks.onInputSent, batch, first);
+          if (!ok && !isFinal) {
+            onDrain = pump;
+            socket.once('drain', pump);
+            return;
+          }
+        }
+      };
+      pump();
+    };
     const afterEnd = () => {
       if (!chunked?.done || settled) return;
       if (ended) endWith(ended);
@@ -1944,7 +2194,8 @@ function runFrameStream(
     if (settled) return;
     socket.resume();
     if (answer) return;
-    if (input && input.length) writeBatchedInput(input);
+    if (input instanceof PackedInput && input.slices) writePackedInput(input);
+    else if (Buffer.isBuffer(input) && input.length) writeBatchedInput(input);
     else if (!socket.destroyed) socket.write(INPUT_END);
   });
 }
@@ -2230,6 +2481,11 @@ export class AmberClient {
   readonly #knownSnapshots = new Set<string>();
   /** Doors, by machine, that answered frames in a body by asking for a switch: they are older than PLC-22. */
   readonly #switchOnlyDoors = new Set<string>();
+  /**
+   * Doors, by machine, whose last answer to a create, a fork or a session said `copy_zstd: true`: their copies go packed
+   * with zstd. A Door that never said it, as a host from before it, is never sent `compression`.
+   */
+  readonly #copyZstdDoors = new Set<string>();
   /** Whether each sandbox this client made runs its commands as root. A sandbox not here follows `config.user`. */
   readonly #boxRoot = new Map<string, boolean>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
@@ -2263,6 +2519,21 @@ export class AmberClient {
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+  }
+
+  /** The zstd that copies use, when there is one. */
+  private get zstd(): ZstdCodec | undefined {
+    const chosen = this.#dependencies.zstd;
+    return chosen === undefined ? NODE_ZSTD : chosen ?? undefined;
+  }
+
+  /** Notes whether a Door takes zstd on copies, from its answer to a create, a fork or a session (copy_zstd). */
+  private noteCopyZstd(placement: PlacementAnswer, data: unknown): void {
+    if (data && typeof data === 'object' && (data as { copy_zstd?: unknown }).copy_zstd === true) {
+      this.#copyZstdDoors.add(placement.mid);
+    } else {
+      this.#copyZstdDoors.delete(placement.mid);
+    }
   }
 
   [REMEMBER_BOX_HOME](id: string, homeDir: string): void {
@@ -2989,6 +3260,7 @@ export class AmberClient {
         socket.destroy();
         return null;
       }
+      this.noteCopyZstd(seed.placement, answerData(reply));
       if (job.claimed) return { socket, placement: seed.placement };
       this.parkReadySession(id, job.epoch, seed.placement, socket);
       return null;
@@ -3328,6 +3600,7 @@ export class AmberClient {
         if (isMoved(reply) || ((fromCache || retriedFromPool) && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
+      this.noteCopyZstd(seed.placement, answerData(reply));
       return { socket, placement: seed.placement, fromCache };
     } catch (error) {
       socket.destroy();
@@ -3494,50 +3767,85 @@ export class AmberClient {
     target: string,
     body: Record<string, unknown>,
     input?: Buffer,
-    options: FrameStreamOptions & { timeoutMs?: number | null } = {},
+    options: FrameStreamOptions & { timeoutMs?: number | null; copyZstd?: 'in' | 'out' } = {},
   ): Promise<FrameStreamResult> {
-    const start = Buffer.from(JSON.stringify(body));
     const timeoutMs = options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs;
+    // A copy goes packed with zstd to a Door that said it takes it (copy_zstd), and as it is to any other.
+    const codec = options.copyZstd ? this.zstd : undefined;
+    const plainStart = Buffer.from(JSON.stringify(body));
+    const zstdStart = codec ? Buffer.from(JSON.stringify({ ...body, compression: 'zstd' })) : plainStart;
+    let packedOnce: PackedInput | undefined;
+    const packed = () => (codec && input ? (packedOnce ??= new PackedInput(input, codec, zstdStart)) : undefined);
+    const packs = (placement: PlacementAnswer | undefined) => codec !== undefined && placement !== undefined
+      && this.#copyZstdDoors.has(placement.mid);
+    // On a Door known to take zstd, an input is short when it packs into one request body.
+    const known = packs(this.#sessions.get(id)?.placement) ? packed() : undefined;
+    const short = (known ? known.bodySize !== undefined : framedSize(plainStart, input) !== undefined)
+      && !this.switchesOnly(id);
     return this.withSession(id, async (socket, placement, fromCache) => {
-      // A stream that fits in one request body goes in it, so the connection and its session serve the next request.
-      const framed = this.#switchOnlyDoors.has(placement.mid) ? undefined : framesInBody(start, input);
-      if (framed) {
+      let zstd = packs(placement);
+      for (;;) {
+        const start = zstd ? zstdStart : plainStart;
+        const packedInput = zstd ? packed() : undefined;
+        const streamOptions = zstd && codec && options.copyZstd === 'out' ? { ...options, unpackStdout: codec.unpack } : options;
+        // A stream that fits in one request body goes in it, so the connection and its session serve the next request.
+        const framed = this.#switchOnlyDoors.has(placement.mid)
+          ? undefined
+          : packedInput ? packedInput.body() : framesInBody(start, input);
+        if (framed) {
+          const reply = await rawExchange(socket, buildRawRequest({
+            method: 'POST',
+            target,
+            host: placement.sname,
+            body: framed,
+            contentType: FRAMES_TYPE,
+          }), this.#config.timeoutMs, undefined, true);
+          if (reply.status === 200 && hasFramesType(reply.headers)) {
+            if (!isChunked(reply.headers)) throw safeError('Amber Door answered a stream without chunked encoding');
+            const stream = runFrameStream(socket, reply.earlyBytes, undefined, timeoutMs, streamOptions, { keep: keepsConnection(reply) });
+            // The Door took the body: its input is the bytes in `framed`, after the start frame.
+            if (options.onInputSent) {
+              if (packedInput) packedInput.eachSlice(options.onInputSent);
+              else eachInputPiece(framed, 5 + start.length, 0, options.onInputSent);
+            }
+            return stream;
+          }
+          if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+          if (zstd && refusesCompression(reply)) {
+            // A Door that went back to before copy_zstd: the copy goes again as it is, as do the next ones to it.
+            this.#copyZstdDoors.delete(placement.mid);
+            zstd = false;
+            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+            continue;
+          }
+          if (!asksForSwitch(reply)) throw doorReplyError(reply);
+          // A Door older than PLC-22: this stream and the next ones to it switch to frames.
+          this.#switchOnlyDoors.add(placement.mid);
+          if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+        }
         const reply = await rawExchange(socket, buildRawRequest({
           method: 'POST',
           target,
           host: placement.sname,
-          body: framed,
-          contentType: FRAMES_TYPE,
-        }), this.#config.timeoutMs, undefined, true);
-        if (reply.status === 200 && hasFramesType(reply.headers)) {
-          if (!isChunked(reply.headers)) throw safeError('Amber Door answered a stream without chunked encoding');
-          const stream = runFrameStream(socket, reply.earlyBytes, undefined, timeoutMs, options, { keep: keepsConnection(reply) });
-          // The Door took the body: its input is the bytes in `framed`, after the start frame.
-          if (options.onInputSent) eachInputPiece(framed, 5 + start.length, 0, options.onInputSent);
-          return stream;
+          body: start,
+          upgrade: true,
+        }), this.#config.timeoutMs);
+        if (reply.status !== 101) {
+          if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+          if (zstd && refusesCompression(reply)) {
+            this.#copyZstdDoors.delete(placement.mid);
+            zstd = false;
+            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+            continue;
+          }
+          throw doorReplyError(reply);
         }
-        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
-        if (!asksForSwitch(reply)) throw doorReplyError(reply);
-        // A Door older than PLC-22: this stream and the next ones to it switch to frames.
-        this.#switchOnlyDoors.add(placement.mid);
-        if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+        // The switch uses this connection up. During a large upload, get the next session ready in the background.
+        if (input?.length) this.schedulePrewarm(id);
+        return runFrameStream(socket, reply.earlyBytes, packedInput ?? input, timeoutMs, streamOptions);
       }
-      const reply = await rawExchange(socket, buildRawRequest({
-        method: 'POST',
-        target,
-        host: placement.sname,
-        body: start,
-        upgrade: true,
-      }), this.#config.timeoutMs);
-      if (reply.status !== 101) {
-        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
-        throw doorReplyError(reply);
-      }
-      // The switch uses this connection up. During a large upload, get the next session ready in the background.
-      if (input?.length) this.schedulePrewarm(id);
-      return runFrameStream(socket, reply.earlyBytes, input, timeoutMs, options);
       // A stream that fits in one body is short; a larger upload binds a session of its own, so uploads run in parallel.
-    }, (result) => result.reusable, framedSize(start, input) !== undefined && !this.switchesOnly(id));
+    }, (result) => result.reusable, short);
   }
 
   /**
@@ -3706,6 +4014,7 @@ export class AmberClient {
       this.rememberBoxHome(id, homeDir);
       this.rememberBoxRoot(id, runAsRoot);
       this.rememberForkBatch(id, data, placement);
+      this.noteCopyZstd(placement, data);
       if (volumes || dataHoldsVolume(data)) this.rememberBoxVolume(id);
       if (!sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, homeDir);
@@ -3862,6 +4171,7 @@ export class AmberClient {
       if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
       this.rememberBoxRoot(id, runAsRoot);
       this.rememberForkBatch(id, data, placement);
+      this.noteCopyZstd(placement, data);
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, inheritedHome ?? null);
     } catch (error) {
@@ -4409,6 +4719,8 @@ export class AmberClient {
   ): Promise<void> {
     // The digest follows the upload: each batch is hashed from the bytes that went to the socket, after they went, while
     // the network carries them. A caller that changes `data` during the call cannot make the digest differ from them.
+    // Packed with zstd, a slice that went as it is is hashed from the bytes that went, and a packed one from `data`,
+    // after its frame went: a caller that changes `data` during the call can make that copy fail its check, never pass.
     let hash = createHash('sha256');
     let hashed = 0;
     const sent = (piece: Buffer, from: number) => {
@@ -4428,7 +4740,12 @@ export class AmberClient {
       `/v1/boxes/${encodeURIComponent(id)}/copy-in`,
       body,
       data,
-      { timeoutMs: null, stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS, onInputSent: sent },
+      {
+        timeoutMs: null,
+        stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS,
+        onInputSent: sent,
+        copyZstd: 'in',
+      },
     );
     if (hashed !== data.length || stream.end.size !== data.length || stream.end.sha256 !== hash.digest('hex')) {
       throw safeError('Amber copy-in integrity check failed');
@@ -4471,6 +4788,7 @@ export class AmberClient {
           stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS,
           keepEndError: true,
           discardStdout: true,
+          copyZstd: 'out',
           onStdout: (chunk) => {
             chunks.push(chunk);
             whole.update(chunk);

@@ -7,12 +7,14 @@ import {
   createHash,
   generateKeyPairSync,
   hash,
+  randomBytes,
   sign,
 } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import * as zlib from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -20,6 +22,7 @@ import {
   AmberSandbox,
   amberTestHooks,
   connectPinnedDoor,
+  zstdCodec,
   type AmberConfig,
   type PlacementAnswer,
 } from '../client.js';
@@ -875,6 +878,33 @@ const SWITCH = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: amber-frames\r\nCon
 const sha = (data: Buffer) => hash('sha256', data);
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** zstd as the fake Door uses it, straight from node:zlib: Node 22.15 and later has it. */
+const zstdLib = zlib as unknown as {
+  zstdCompressSync?: (data: Buffer) => Buffer;
+  zstdDecompressSync?: (data: Buffer) => Buffer;
+};
+const NODE_HAS_ZSTD = zstdCodec(zlib) !== undefined;
+/** A slice as a host packs it: one zstd frame behind 0x01 when that is smaller, else 0x00 and the bytes. */
+function refPack(plain: Buffer): Buffer {
+  const squeezed = zstdLib.zstdCompressSync!(plain);
+  return 1 + squeezed.length < plain.length ? Buffer.concat([Buffer.from([1]), squeezed]) : Buffer.concat([Buffer.from([0]), plain]);
+}
+function refUnpack(payload: Buffer): Buffer {
+  if (payload[0] === 0) return payload.subarray(1);
+  if (payload[0] === 1) return zstdLib.zstdDecompressSync!(payload.subarray(1));
+  throw new Error(`mode ${payload[0]}`);
+}
+/** Base64 text of random bytes: six bits in each byte, as a file of keys or encoded data has. */
+const base64Of = (bytes: number) => Buffer.from(randomBytes(bytes).toString('base64'));
+/** A zstd frame of one raw block, with a window of its own of 2^`log` bytes. */
+function handMadeFrame(log: number, content: Buffer): Buffer {
+  const block = (content.length << 3) | 1;
+  return Buffer.concat([
+    Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, (log - 10) << 3, block & 0xff, (block >> 8) & 0xff, (block >> 16) & 0xff]),
+    content,
+  ]);
+}
+
 /** What goes wrong on one copy-out stream of the fake Door. */
 interface CopyFault {
   /** Sends this many bytes in whole frames, then half a frame, then closes. */
@@ -965,6 +995,16 @@ interface FakeDoor {
   forkBatchDelayMs?: number;
   /** Says `fork_batch: true` in each create and fork answer, as a Level 0 host that takes `fork-batch` does. */
   forkBatch?: boolean;
+  /** Says `copy_zstd: true` in its answers to creates and forks, to sessions, or to both, as a host that takes it. */
+  copyZstd?: 'create' | 'session' | 'both';
+  /** Refuses `compression` on a copy with 400, as a host from before copy_zstd does, as after a rollback. */
+  refuseCompression?: boolean;
+  /** The input payloads of packed copy-ins, as they came. */
+  copyInPayloads: Buffer[];
+  /** The bytes of the Stdout frames of packed copy-outs, headers included. */
+  copyOutWire: number;
+  /** Stdout payloads that a packed copy-out sends as they are, in place of the file, before its End. */
+  copyOutPayloads?: Buffer[];
 }
 
 /** Where a stream of the fake Door writes: the socket after a 101, or the chunked body of a 200 (PLC-22). */
@@ -991,7 +1031,7 @@ function chunkedOut(socket: tls.TLSSocket): StreamOut {
 }
 
 /** The frames of a request body: the start's JSON and the input. */
-function bodyFrames(raw: Buffer): { start: Record<string, unknown>; input: Buffer } {
+function bodyFrames(raw: Buffer): { start: Record<string, unknown>; input: Buffer; pieces: Buffer[] } {
   let start: Record<string, unknown> = {};
   const input: Buffer[] = [];
   for (let at = 0; at + 5 <= raw.length;) {
@@ -1002,7 +1042,7 @@ function bodyFrames(raw: Buffer): { start: Record<string, unknown>; input: Buffe
     if (kind === 2) input.push(payload);
     at += 5 + length;
   }
-  return { start, input: Buffer.concat(input) };
+  return { start, input: Buffer.concat(input), pieces: input };
 }
 
 async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
@@ -1040,8 +1080,11 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
     createBoxId: BOX_ID,
     boxStates: new Map<string, string>(),
     framesInBody: true,
+    copyInPayloads: [],
+    copyOutWire: 0,
     ...setup,
   };
+  const saysZstd = (on: 'create' | 'session') => (door.copyZstd === on || door.copyZstd === 'both' ? { copy_zstd: true } : {});
   let unproven = 0;
   let createBoxIndex = 0;
   const spent = new Set<string>();
@@ -1055,8 +1098,14 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
       return false;
     }
     out.write(SWITCH);
+    const packs = body.compression === 'zstd';
     void (async () => {
       const file = door.file;
+      if (packs && door.copyOutPayloads && file) {
+        for (const payload of door.copyOutPayloads) out.write(frame(4, Buffer.from(payload)));
+        out.write(frame(6, Buffer.from(JSON.stringify({ size: file.length, sha256: sha(file) }))));
+        return;
+      }
       if (!file) {
         out.write(frame(6, Buffer.from(JSON.stringify({ error: { code: 'copy_failed', message: 'not found' } }))));
         return;
@@ -1076,7 +1125,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
       const rest = file.subarray(start);
       let sent = 0;
       let quieted = false;
-      for (let at = 0; at < rest.length; at += 16_384) {
+      const step = packs ? 65_535 : 16_384;
+      for (let at = 0; at < rest.length; at += step) {
         if (fault.endError !== undefined && sent >= (fault.endErrorAfter ?? 0)) {
           out.write(frame(6, Buffer.from(JSON.stringify({ error: { code: fault.endError, message: 'host says no' } }))));
           return;
@@ -1094,8 +1144,10 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
             await pause(fault.keepaliveEveryMs ?? 100);
           }
         }
-        const piece = rest.subarray(at, at + 16_384);
-        out.write(frame(4, Buffer.from(piece)));
+        const piece = rest.subarray(at, at + step);
+        const payload = Buffer.from(packs ? refPack(piece) : piece);
+        if (packs) door.copyOutWire += 5 + payload.length;
+        out.write(frame(4, payload));
         sent += piece.length;
       }
       const echo = resumed ? (door.mode === 'resume' ? start : undefined) : door.fullEndOffset;
@@ -1163,6 +1215,13 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
           continue;
         }
+        if (streamOp && door.refuseCompression && 'compression' in body) {
+          prove();
+          const op = streamOp === 'copy-in' ? 'copyIn' : 'copyOut';
+          const json = JSON.stringify({ error: { code: 'usage', message: `${op} does not take "compression"; it takes path, user` } });
+          socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
+          continue;
+        }
         if (method === 'POST' && target === '/v1/sessions') {
           if (socketSessionBound) {
             prove();
@@ -1188,7 +1247,9 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           const reply = () => {
             prove();
             socketSessionBound = true;
-            socket.write('HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+            const said = saysZstd('session');
+            const json = 'copy_zstd' in said ? JSON.stringify({ data: { session_id: 'sess_aaaaaaaaaaaaaaaa', ...said } }) : '';
+            socket.write(`HTTP/1.1 201 Created\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
           };
           if (door.sessionDelayMs) setTimeout(reply, door.sessionDelayMs);
           else reply();
@@ -1218,6 +1279,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
                 ...(typeof body.name === 'string' ? { name: body.name } : {}),
                 ...(door.confirmPersonOnCreate && body.person ? { person: body.person } : {}),
                 ...(door.forkBatch ? { fork_batch: true } : {}),
+                ...saysZstd('create'),
               },
             });
             const connection = door.closeOnCreate ? 'close' : 'keep-alive';
@@ -1248,7 +1310,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
               const refused = door.forkBatchErrors?.get(id);
               if (refused) return { id, status: refused.status, error: { code: refused.code, message: 'the host refused this fork' } };
               door.boxStates.set(id, 'running');
-              return { id, status: 201, data: { id, state: 'running', ...(door.forkBatch ? { fork_batch: true } : {}) } };
+              return { id, status: 201, data: { id, state: 'running', ...(door.forkBatch ? { fork_batch: true } : {}), ...saysZstd('create') } };
             });
             json = JSON.stringify({ data: { forks } });
           }
@@ -1272,6 +1334,7 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
               state: 'running',
               ...(typeof body.name === 'string' ? { name: body.name } : {}),
               ...(door.forkBatch ? { fork_batch: true } : {}),
+              ...saysZstd('create'),
             },
           });
           socket.write(`HTTP/1.1 201 Created\r\n${boundHeader}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`);
@@ -1312,10 +1375,13 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
           door.onCopyIn?.();
           upgraded = !inBody;
           out.write(SWITCH);
+          const packedIn = body.compression === 'zstd';
           if (door.copyInMode === 'verify' && framed) {
             door.copyInChunks += 1;
-            const digest = sha(door.copyInWrongDigest ? Buffer.concat([framed.input, Buffer.from('x')]) : framed.input);
-            out.write(frame(6, Buffer.from(JSON.stringify({ size: framed.input.length, sha256: digest }))));
+            if (packedIn) door.copyInPayloads.push(...framed.pieces);
+            const input = packedIn ? Buffer.concat(framed.pieces.map(refUnpack)) : framed.input;
+            const digest = sha(door.copyInWrongDigest ? Buffer.concat([input, Buffer.from('x')]) : input);
+            out.write(frame(6, Buffer.from(JSON.stringify({ size: input.length, sha256: digest }))));
           } else if (door.copyInMode === 'verify') {
             let rx = Buffer.alloc(0);
             const received: Buffer[] = [];
@@ -1329,7 +1395,8 @@ async function fakeDoor(setup: Partial<FakeDoor> = {}): Promise<FakeDoor> {
                 const payload = Buffer.from(rx.subarray(5, 5 + len));
                 rx = rx.subarray(5 + len);
                 if (kind === 2) {
-                  received.push(payload);
+                  if (packedIn && payload.length) door.copyInPayloads.push(payload);
+                  received.push(packedIn && payload.length ? refUnpack(payload) : payload);
                 } else if (kind === 3) {
                   const full = Buffer.concat(received);
                   const digest = sha(door.copyInWrongDigest ? Buffer.concat([full, Buffer.from('x')]) : full);
@@ -5229,5 +5296,256 @@ describe('AmberClient creates', () => {
         client.close();
       }
     });
+  });
+});
+
+describe('copy_zstd', () => {
+  it('finds zstd in node:zlib at run time, and goes without it where a part is missing', () => {
+    expect(zstdCodec({})).toBeUndefined();
+    const parts = { zstdCompressSync: () => Buffer.alloc(0), zstdDecompressSync: () => Buffer.alloc(0) };
+    expect(zstdCodec({ ...parts, constants: {} })).toBeUndefined();
+    expect(zstdCodec({ ...parts, constants: { ZSTD_c_compressionLevel: 100, ZSTD_c_windowLog: 101 } })).toBeUndefined();
+    expect(zstdCodec({ zstdCompressSync: parts.zstdCompressSync, constants: zlib.constants })).toBeUndefined();
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    expect(zstdCodec(zlib) !== undefined).toBe(major > 22 || (major === 22 && minor >= 15));
+  });
+
+  it('stays dormant on a Door that never said copy_zstd: no copy asks for compression', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify' });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      await sandbox.copyIn('/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61));
+      await sandbox.copyIn('/home/agent/b.txt', Buffer.alloc(300 * 1024, 0x62));
+      expect((await sandbox.copyOut('/home/agent/out.bin')).equals(DATA)).toBe(true);
+      const copies = door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target));
+      expect(copies).toHaveLength(3);
+      for (const { body } of copies) expect(body).not.toHaveProperty('compression');
+      expect(door.copyInPayloads).toHaveLength(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('leaves zstd off where the Node that runs has none, whatever the Door says', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'both' });
+    const client = doorClient(door, { zstd: null });
+    try {
+      await client.copyIn(BOX_ID, '/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61));
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+      for (const { body } of door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target))) {
+        expect(body).not.toHaveProperty('compression');
+      }
+    } finally {
+      client.close();
+    }
+  });
+});
+
+describe.runIf(NODE_HAS_ZSTD)('copy_zstd with zstd in node:zlib', () => {
+  const codec = zstdCodec(zlib)!;
+
+  it('packs and unpacks slices as the host relay does', () => {
+    const text = base64Of(49_152).subarray(0, 65_535);
+    const packed = codec.pack(text);
+    expect(packed[0]).toBe(1);
+    expect(packed.length).toBeLessThan(text.length);
+    expect(codec.unpack(packed)!.equals(text)).toBe(true);
+    // The host unpacks it with libzstd: its own unpacker reads the same frame.
+    expect(refUnpack(packed).equals(text)).toBe(true);
+    const random = randomBytes(65_535);
+    expect(codec.pack(random)[0]).toBe(0);
+    expect(codec.pack(random).length).toBe(65_536);
+    for (const tiny of [Buffer.from('a'), Buffer.from('ab'), Buffer.from('aaa')]) {
+      expect(codec.pack(tiny)).toEqual(Buffer.concat([Buffer.from([0]), tiny]));
+      expect(codec.unpack(codec.pack(tiny))!.equals(tiny)).toBe(true);
+    }
+    // A frame with a window of exactly 64 KiB is taken.
+    expect(codec.unpack(Buffer.concat([Buffer.from([1]), handMadeFrame(16, Buffer.from('window'))]))).toEqual(Buffer.from('window'));
+  });
+
+  it('refuses a packed stdout payload that breaks the rules', () => {
+    const text = base64Of(3_000);
+    const squeezed = zstdLib.zstdCompressSync!(text.subarray(0, 1_000));
+    const wide = handMadeFrame(17, text.subarray(0, 1_000));
+    // A frame zstd itself reads, whose window alone is too large.
+    expect(zstdLib.zstdDecompressSync!(wide).equals(text.subarray(0, 1_000))).toBe(true);
+    const cases: Array<[string, Buffer]> = [
+      ['an unknown mode', Buffer.from([2, 1, 2, 3])],
+      ['a raw payload with nothing in it', Buffer.from([0])],
+      ['a mode byte with nothing after it', Buffer.from([1])],
+      ['a zstd frame cut short', Buffer.concat([Buffer.from([1]), squeezed.subarray(0, -1)])],
+      ['bytes after the zstd frame', Buffer.concat([Buffer.from([1]), squeezed, Buffer.from([0])])],
+      ['two zstd frames', Buffer.concat([Buffer.from([1]), squeezed, squeezed])],
+      ['a zstd frame of more than 65,535 bytes', Buffer.concat([Buffer.from([1]), zstdLib.zstdCompressSync!(Buffer.alloc(65_536))])],
+      ['a zstd frame of nothing', Buffer.concat([Buffer.from([1]), zstdLib.zstdCompressSync!(Buffer.alloc(0))])],
+      ['a window over 64 KiB', Buffer.concat([Buffer.from([1]), wide])],
+      ['a skippable frame', Buffer.from([1, 0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0])],
+      ['bytes that are not zstd', Buffer.concat([Buffer.from([1]), Buffer.from('plain text, not zstd')])],
+    ];
+    for (const [what, payload] of cases) expect(codec.unpack(payload), what).toBeUndefined();
+  });
+
+  it('learns copy_zstd from a create answer, and sends a file that packs small in one request body', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'create', bindSessionOnCreate: true });
+    const client = doorClient(door);
+    try {
+      const sandbox = await client.create();
+      // 100 KiB that packs to a few dozen bytes, as the benchmark's snapshot files do.
+      const file = Buffer.alloc(100 * 1024, 0x61);
+      await sandbox.copyIn('/home/agent/file_0.bin', file);
+      expect(door.requests.filter(({ target }) => target === '/v1/sessions')).toHaveLength(0);
+      const copies = door.requests.filter(({ target }) => target.endsWith('/copy-in'));
+      expect(copies).toHaveLength(1);
+      expect(copies[0].body).toEqual({ path: '/home/agent/file_0.bin', compression: 'zstd' });
+      expect(copies[0].headers['content-type']).toBe('application/x-amber-frames');
+      expect(copies[0].headers).not.toHaveProperty('upgrade');
+      expect(door.copyInPayloads.map((payload) => payload[0])).toEqual([1, 1]);
+      expect(door.copyInPayloads.reduce((sum, payload) => sum + payload.length, 0)).toBeLessThan(200);
+      expect(door.connections).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('learns copy_zstd from a session answer, and moves 4 MiB of base64 each way under 78% of its bytes', async () => {
+    const text = base64Of(3 << 20);
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session', file: text });
+    const client = doorClient(door);
+    try {
+      await client.copyIn(BOX_ID, '/home/agent/up.b64', text);
+      const copyIn = door.requests.find(({ target }) => target.endsWith('/copy-in'))!;
+      expect(copyIn.body.compression).toBe('zstd');
+      expect(copyIn.headers.upgrade).toBe('amber-frames');
+      const inWire = door.copyInPayloads.reduce((sum, payload) => sum + 5 + payload.length, 0);
+      expect(Buffer.concat(door.copyInPayloads.map(refUnpack)).equals(text)).toBe(true);
+      expect(inWire / text.length).toBeLessThan(0.78);
+      expect(door.copyInPayloads.every((payload) => refUnpack(payload).length <= 65_535)).toBe(true);
+      const down = await client.copyOut(BOX_ID, '/home/agent/down.b64');
+      expect(down.equals(text)).toBe(true);
+      expect(door.requests.find(({ target }) => target.endsWith('/copy-out'))!.body.compression).toBe('zstd');
+      expect(door.copyOutWire / text.length).toBeLessThan(0.78);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends bytes that do not pack as they are, with one mode byte a frame', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session' });
+    const client = doorClient(door);
+    try {
+      const file = randomBytes(200 * 1024);
+      await client.copyIn(BOX_ID, '/home/agent/random.bin', file);
+      expect(door.copyInPayloads).toHaveLength(Math.ceil(file.length / 65_535));
+      expect(door.copyInPayloads.every((payload) => payload[0] === 0)).toBe(true);
+      expect(Buffer.concat(door.copyInPayloads.map((payload) => payload.subarray(1))).equals(file)).toBe(true);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('copies an empty file in and out, packed', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session', file: Buffer.alloc(0) });
+    const client = doorClient(door);
+    try {
+      await client.copyIn(BOX_ID, '/home/agent/empty', Buffer.alloc(0));
+      expect(door.copyInPayloads).toHaveLength(0);
+      expect((await client.copyOut(BOX_ID, '/home/agent/empty')).length).toBe(0);
+      for (const { body } of door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target))) {
+        expect(body.compression).toBe('zstd');
+      }
+    } finally {
+      client.close();
+    }
+  });
+
+  it('resumes a packed copy out from where it broke, with its offset and the hash of what it has', async () => {
+    const text = base64Of(150_000);
+    const door = await fakeDoor({ copyZstd: 'session', file: text, faults: [{ dropAfter: 65_535 }] });
+    const client = doorClient(door);
+    try {
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.b64')).equals(text)).toBe(true);
+      const asked = door.requests.filter(({ target }) => target.endsWith('/copy-out')).map(({ body }) => body);
+      expect(asked).toEqual([
+        { path: '/home/agent/out.b64', compression: 'zstd' },
+        { path: '/home/agent/out.b64', offset: 65_535, prefix_sha256: sha(text.subarray(0, 65_535)), compression: 'zstd' },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends a copy again as it is when a Door that said copy_zstd refuses compression after a rollback, and the next ones too', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session' });
+    const client = doorClient(door);
+    try {
+      const file = Buffer.alloc(100 * 1024, 0x61);
+      await client.copyIn(BOX_ID, '/home/agent/a.txt', file);
+      // The host goes back to a release from before copy_zstd, under the session the client holds.
+      door.copyZstd = undefined;
+      door.refuseCompression = true;
+      await client.copyIn(BOX_ID, '/home/agent/b.txt', file);
+      await client.copyIn(BOX_ID, '/home/agent/c.txt', file);
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+      const copies = door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target)).map(({ body }) => body.compression);
+      // The refused copy goes again at once as it is, and the copies after it never ask.
+      expect(copies).toEqual(['zstd', 'zstd', undefined, undefined, undefined]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('asks again each time a Door says copy_zstd yet refuses it, and every copy still goes', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session', refuseCompression: true, framesInBody: false });
+    const client = doorClient(door);
+    try {
+      await client.copyIn(BOX_ID, '/home/agent/a.txt', Buffer.alloc(100 * 1024, 0x61));
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.bin')).equals(DATA)).toBe(true);
+      const copies = door.requests.filter(({ target }) => /\/copy-(in|out)$/.test(target)).map(({ body }) => body.compression);
+      expect(copies.filter((compression) => compression === undefined)).toHaveLength(2);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails a packed copy out on a frame that breaks the rules, and never takes its bytes', async () => {
+    const squeezed = zstdLib.zstdCompressSync!(Buffer.from('a'.repeat(1_000)));
+    const door = await fakeDoor({ copyZstd: 'session', file: Buffer.from('a'.repeat(1_000)) });
+    const client = doorClient(door);
+    try {
+      for (const bad of [
+        Buffer.from([2, 1, 2, 3]),
+        Buffer.concat([Buffer.from([1]), squeezed, Buffer.from([0])]),
+        Buffer.concat([Buffer.from([1]), squeezed, squeezed]),
+        Buffer.concat([Buffer.from([1]), handMadeFrame(17, Buffer.from('wide'))]),
+        Buffer.concat([Buffer.from([1]), zstdLib.zstdCompressSync!(Buffer.alloc(65_536))]),
+      ]) {
+        door.copyOutPayloads = [bad];
+        const before = door.requests.length;
+        await expect(client.copyOut(BOX_ID, '/home/agent/out.txt')).rejects.toMatchObject({
+          message: 'Amber copy-out sent a packed frame that breaks the rules',
+          code: 'protocol',
+        });
+        // Not tried again: a frame that breaks the rules is the host's fault, not the network's.
+        expect(door.requests.slice(before).filter(({ target }) => target.endsWith('/copy-out'))).toHaveLength(1);
+      }
+      door.copyOutPayloads = [Buffer.concat([Buffer.from([1]), squeezed])];
+      expect((await client.copyOut(BOX_ID, '/home/agent/out.txt')).toString()).toBe('a'.repeat(1_000));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails a packed copy in whose caller changed its buffer during the call, and never passes it', async () => {
+    const door = await fakeDoor({ copyInMode: 'verify', copyZstd: 'session' });
+    const client = doorClient(door);
+    try {
+      const data = Buffer.alloc(40 * 1024, 0x65);
+      door.onCopyIn = () => data.fill(0x66);
+      await expect(client.copyIn(BOX_ID, '/tmp/up.bin', data)).rejects.toThrow('Amber copy-in integrity check failed');
+    } finally {
+      door.onCopyIn = undefined;
+      client.close();
+    }
   });
 });
