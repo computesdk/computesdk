@@ -116,9 +116,12 @@ export function formatByokDetail(p: ByokProvider): string {
   return lines.join('\n');
 }
 
+// `running` and `maxConcurrent` are typed as numbers, but nothing checks that
+// on the wire, so they go through safeTerm like every other API field.
 function concurrencyText(c: ByokConcurrency): string {
-  if (c.maxConcurrent === null) return `${c.running} running, ${pc.dim('no limit')}`;
-  const text = `${c.running} of ${c.maxConcurrent} running`;
+  const running = safeTerm(String(c.running));
+  if (c.maxConcurrent === null) return `${running} running, ${pc.dim('no limit')}`;
+  const text = `${running} of ${safeTerm(String(c.maxConcurrent))} running`;
   return c.running >= c.maxConcurrent ? `${pc.yellow(text)} ${pc.dim('(full: creates go to the next provider)')}` : text;
 }
 
@@ -303,7 +306,7 @@ export function registerByokCommands(program: Command): void {
   const writeLimit = async (provider: string, maxConcurrent: number | null, opts: CommonOpts) => {
     const data = await (await client(opts)).put<{ provider: ByokProvider }>(providerPath(provider, '/concurrency'), { maxConcurrent });
     output(opts, data, (d) => {
-      const live = d.provider.concurrency ? ` (${d.provider.concurrency.running} running now)` : '';
+      const live = d.provider.concurrency ? ` (${safeTerm(String(d.provider.concurrency.running))} running now)` : '';
       console.log(maxConcurrent === null
         ? `${safeTerm(d.provider.provider)} key has no concurrency limit${live}`
         : `${safeTerm(d.provider.provider)} key runs at most ${maxConcurrent} sandboxes at once${live}`);

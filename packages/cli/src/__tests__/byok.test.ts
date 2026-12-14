@@ -191,6 +191,18 @@ describe('compute byok concurrency', () => {
     expect(stdout).toMatch(/next provider/);
   });
 
+  it('set and clear never print control sequences from the live count', async () => {
+    const evil = 'x\u001b]0;pwned\u0007\u001b[2J';
+    fetchMock
+      .mockResolvedValueOnce(json({ provider: { ...BLAXEL, concurrency: { maxConcurrent: 10, running: evil } } }))
+      .mockResolvedValueOnce(json({ provider: { ...BLAXEL, concurrency: { maxConcurrent: null, running: evil } } }));
+    expect(await cli('concurrency', 'set', 'blaxel', '10')).toBe(0);
+    expect(await cli('concurrency', 'clear', 'blaxel')).toBe(0);
+    expect(stdout).toMatch(/running now/);
+    // eslint-disable-next-line no-control-regex
+    expect(stdout).not.toMatch(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/);
+  });
+
   it('clear PUTs null', async () => {
     fetchMock.mockResolvedValueOnce(json({ provider: { ...LIMITED, concurrency: { maxConcurrent: null, running: 3 } } }));
     expect(await cli('concurrency', 'clear', 'blaxel', '--json')).toBe(0);

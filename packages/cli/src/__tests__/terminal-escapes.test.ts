@@ -59,10 +59,19 @@ describe('API fields never reach the terminal with control sequences', () => {
     expect(hasControl(row)).toBe(false);
   });
 
-  it('byok: provider, regions, last tested and verify output', () => {
+  it('byok: provider, regions, last tested, concurrency and verify output', () => {
     const key = { provider: EVIL, keyHint: EVIL, lastCheckedAt: EVIL, status: 'connected' as const, statusDetail: EVIL, actCapable: false, credential: 'key' as const, fields: [] };
-    const provider: ByokProvider = { provider: EVIL, regions: [EVIL], key, rate, customRate: null, platformRate: rate };
-    const text = [formatByokRow(provider), formatByokDetail(provider), formatByokVerify({ key, verified: false })].join('\n');
+    // Typed as numbers, but nothing checks that on the wire.
+    const concurrency = { running: EVIL, maxConcurrent: EVIL } as unknown as ByokProvider['concurrency'];
+    const unlimited = { running: EVIL, maxConcurrent: null } as unknown as ByokProvider['concurrency'];
+    const provider: ByokProvider = { provider: EVIL, regions: [EVIL], key, rate, customRate: null, platformRate: rate, concurrency };
+    const text = [
+      formatByokRow(provider),
+      formatByokDetail(provider),
+      formatByokDetail({ ...provider, concurrency: unlimited }),
+      formatByokVerify({ key, verified: false }),
+    ].join('\n');
+    expect(text).toContain('concurrency');
     expect(hasControl(text)).toBe(false);
   });
 
