@@ -23,6 +23,8 @@ export interface BeadConfig {
   domain?: string;
   /** Machine lifetime in milliseconds (default 300000) */
   timeout?: number;
+  /** Guest user for commands and processes. Defaults to the sandbox user. */
+  user?: 'root' | 'user';
 }
 
 /** The domain used when none is configured. */
@@ -165,14 +167,14 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
 
       runCommand: (sandbox: E2BSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
-        runE2BCommand(sandbox, command, options),
+        runE2BCommand(sandbox, command, options, configOf.get(sandbox)?.user),
 
       // envd streams output, takes stdin and signals processes itself.
       streamCommand: (sandbox: E2BSandbox, command: string, options: RunCommandOptions): Promise<CommandResult> =>
-        runE2BCommand(sandbox, command, options),
+        runE2BCommand(sandbox, command, options, configOf.get(sandbox)?.user),
 
       startProcess: (sandbox: E2BSandbox, command: string, options: StartProcessOptions) =>
-        startE2BProcess(sandbox, command, options),
+        startE2BProcess(sandbox, command, options, configOf.get(sandbox)?.user),
 
       getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => {
         const info = await sandbox.getInfo();
@@ -204,7 +206,11 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
 
       filesystem: {
-        readFile: async (sandbox: E2BSandbox, path: string): Promise<string> => sandbox.files.read(path),
+        readFile: async (sandbox: E2BSandbox, path: string): Promise<string> => {
+          // Bound idle time on the wire instead of timing out a progressing download.
+          const stream = await sandbox.files.read(path, { format: 'stream' });
+          return new Response(stream).text();
+        },
         writeFile: async (sandbox: E2BSandbox, path: string, content: string): Promise<void> => { await sandbox.files.write(path, content); },
         mkdir: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.makeDir(path); },
         readdir: async (sandbox: E2BSandbox, path: string): Promise<FileEntry[]> => {

@@ -69,9 +69,10 @@ function killScript(pid: number, signal: string): string {
   ].join('; ');
 }
 
-export async function signalProcess(sandbox: E2BSandbox, pid: number, signal: string): Promise<void> {
+export async function signalProcess(sandbox: E2BSandbox, pid: number, signal: string, user?: string): Promise<void> {
   try {
     await sandbox.commands.run(killScript(pid, signal), {
+      user,
       timeoutMs: KILL_REQUEST_TIMEOUT_MS,
       requestTimeoutMs: KILL_REQUEST_TIMEOUT_MS,
     });
@@ -130,10 +131,12 @@ function launch(
     stdin?: boolean;
     onStdout?: (data: string) => void;
     onStderr?: (data: string) => void;
-  }
+  },
+  user?: string
 ): Promise<CommandHandle> {
   return sandbox.commands.run(inProcessGroup(command), {
     background: true,
+    user,
     // 0 disables the SDK's 60s default; deadlines are enforced here instead.
     timeoutMs: 0,
     cwd: options.cwd,
@@ -151,7 +154,8 @@ function launch(
 export async function runE2BCommand(
   sandbox: E2BSandbox,
   command: string,
-  options: RunCommandOptions = {}
+  options: RunCommandOptions = {},
+  user?: string
 ): Promise<CommandResult> {
   const startTime = Date.now();
   const durationMs = () => Date.now() - startTime;
@@ -163,7 +167,7 @@ export async function runE2BCommand(
       env: options.env,
       onStdout: options.onStdout,
       onStderr: options.onStderr,
-    });
+    }, user);
   } catch (error) {
     return {
       stdout: '',
@@ -196,7 +200,7 @@ export async function runE2BCommand(
     const stdout = handle.stdout;
     const stderr = handle.stderr;
     await handle.disconnect();
-    await signalProcess(sandbox, handle.pid, 'SIGKILL').catch(() => {});
+    await signalProcess(sandbox, handle.pid, 'SIGKILL', user).catch(() => {});
     return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs() };
   } finally {
     clearTimeout(timer);
@@ -214,7 +218,8 @@ class E2BProcessHandle implements ProcessHandle {
   constructor(
     private readonly sandbox: E2BSandbox,
     private readonly handle: CommandHandle,
-    private readonly options: StartProcessOptions
+    private readonly options: StartProcessOptions,
+    private readonly user?: string
   ) {
     this.jobId = String(handle.pid);
     this.exited = settle(handle, () => this.sentSignal).then((exit) => {
@@ -274,7 +279,7 @@ class E2BProcessHandle implements ProcessHandle {
     if (this.exit) return;
     const name = `SIG${signal.replace(/^SIG/i, '').toUpperCase()}`;
     this.sentSignal = name;
-    await signalProcess(this.sandbox, this.handle.pid, name);
+    await signalProcess(this.sandbox, this.handle.pid, name, this.user);
   }
 }
 
@@ -282,8 +287,9 @@ class E2BProcessHandle implements ProcessHandle {
 export async function startE2BProcess(
   sandbox: E2BSandbox,
   command: string,
-  options: StartProcessOptions = {}
+  options: StartProcessOptions = {},
+  user?: string
 ): Promise<ProcessHandle> {
-  const handle = await launch(sandbox, command, options);
-  return new E2BProcessHandle(sandbox, handle, options);
+  const handle = await launch(sandbox, command, options, user);
+  return new E2BProcessHandle(sandbox, handle, options, user);
 }
