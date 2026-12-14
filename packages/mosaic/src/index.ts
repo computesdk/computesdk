@@ -316,6 +316,162 @@ async function killProcessBestEffort(config: MosaicConfig, processPath: string):
   }
 }
 
+interface DetachedLogState {
+  stdout: string;
+  stderr: string;
+  stdoutOffset: number;
+  stderrOffset: number;
+  finishedAt?: number;
+  finished: boolean;
+}
+
+/**
+ * Streams detached process logs over SSE (`/processes/{id}/stream`) to avoid
+ * polling backoff latency. Returns `finished: false` on unsupported endpoints
+ * or dropped streams so the caller can resume from the last offsets via `/logs`.
+ */
+async function streamDetachedLogs(
+  sandbox: MosaicSandbox,
+  processPath: string,
+  options: RunCommandOptions,
+  deadline: number,
+  timeoutMs: number,
+  state: Omit<DetachedLogState, 'finished'>,
+): Promise<DetachedLogState> {
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    throw new CommandTimeoutError(timeoutMs);
+  }
+  const resolved = resolvedConfig(sandbox.config);
+  const releaseRequestSlot = await requestQueue.acquire(
+    resolved.maxConcurrentRequests,
+    resolved.requestQueuePolicy === 'exec-first',
+  );
+  const controller = new AbortController();
+  const drainGraceSentinel = Symbol('drain-grace');
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadlineTimer = setTimeout(
+    () => controller.abort(new CommandTimeoutError(timeoutMs)),
+    remainingMs,
+  );
+  let { stdout, stderr, stdoutOffset, stderrOffset, finishedAt } = state;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+
+  const armDrainTimer = () => {
+    if (drainTimer !== undefined || finishedAt === undefined) return;
+    const graceRemaining = DETACHED_DRAIN_GRACE_MS - (Date.now() - finishedAt);
+    if (graceRemaining <= 0) {
+      controller.abort(drainGraceSentinel);
+      return;
+    }
+    drainTimer = setTimeout(() => controller.abort(drainGraceSentinel), graceRemaining);
+  };
+
+  try {
+    const query = `stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`;
+    const response = await fetch(`${resolved.baseUrl}${processPath}/stream?${query}`, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        accept: 'text/event-stream',
+        ...(resolved.apiKey ? { authorization: `Bearer ${resolved.apiKey}` } : {}),
+      },
+    });
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!response.ok || !contentType.toLowerCase().includes('text/event-stream') || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: false };
+    }
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+      } else if (done) {
+        buffer += decoder.decode().replace(/\r\n/g, '\n');
+      }
+
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const rawEvent = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf('\n\n');
+
+        let eventName = '';
+        const dataLines: string[] = [];
+        for (const line of rawEvent.split('\n')) {
+          if (line.startsWith(':')) continue;
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            const raw = line.slice(5);
+            dataLines.push(raw.startsWith(' ') ? raw.slice(1) : raw);
+          }
+        }
+        if (eventName === 'error') {
+          return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: false };
+        }
+        if ((eventName === '' || eventName === 'logs') && dataLines.length > 0) {
+          let logs: MarProcessLogs;
+          try {
+            logs = JSON.parse(dataLines.join('\n')) as MarProcessLogs;
+          } catch {
+            return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: false };
+          }
+          if (logs.stdout) {
+            stdout += logs.stdout;
+            options.onStdout?.(logs.stdout);
+          }
+          if (logs.stderr) {
+            stderr += logs.stderr;
+            options.onStderr?.(logs.stderr);
+          }
+          stdoutOffset = logs.next_stdout_offset;
+          stderrOffset = logs.next_stderr_offset;
+
+          if (logs.state === 'finished') {
+            if (!logs.draining) {
+              return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: true };
+            }
+            finishedAt ??= Date.now();
+            if (Date.now() - finishedAt >= DETACHED_DRAIN_GRACE_MS) {
+              return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: true };
+            }
+            armDrainTimer();
+          }
+        }
+      }
+
+      if (done) {
+        const finished = finishedAt !== undefined && Date.now() - finishedAt >= DETACHED_DRAIN_GRACE_MS;
+        return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished };
+      }
+    }
+  } catch (error) {
+    if (controller.signal.aborted) {
+      if (controller.signal.reason === drainGraceSentinel) {
+        return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: true };
+      }
+      if (controller.signal.reason instanceof CommandTimeoutError || Date.now() >= deadline) {
+        throw new CommandTimeoutError(timeoutMs);
+      }
+    }
+    if (error instanceof CommandTimeoutError) throw error;
+    return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: false };
+  } finally {
+    if (reader) {
+      await reader.cancel().catch(() => {});
+    }
+    clearTimeout(deadlineTimer);
+    if (drainTimer !== undefined) clearTimeout(drainTimer);
+    releaseRequestSlot();
+  }
+}
+
 async function execDetached(
   sandbox: MosaicSandbox,
   command: string,
@@ -394,8 +550,29 @@ async function execDetached(
   let stderrOffset = 0;
   let idlePolls = 0;
   let finishedAt: number | undefined;
+  let streamFinished = false;
 
-  for (;;) {
+  try {
+    const streamed = await streamDetachedLogs(
+      sandbox,
+      processPath,
+      options,
+      deadline,
+      timeoutMs,
+      { stdout, stderr, stdoutOffset, stderrOffset, finishedAt },
+    );
+    stdout = streamed.stdout;
+    stderr = streamed.stderr;
+    stdoutOffset = streamed.stdoutOffset;
+    stderrOffset = streamed.stderrOffset;
+    finishedAt = streamed.finishedAt;
+    streamFinished = streamed.finished;
+  } catch (error) {
+    await killProcessBestEffort(sandbox.config, processPath);
+    throw error;
+  }
+
+  for (; !streamFinished;) {
     let logs: MarProcessLogs;
     try {
       logs = await withTransientRetries(
@@ -447,15 +624,45 @@ async function execDetached(
   }
 
   // Once finished, drain any trailing output written between the guest's log
-  // read and its exit-file check, then read the final exit code. Each attempt
-  // stays bounded by PROCESS_HTTP_TIMEOUT_MS and PROCESS_MAX_TRANSIENT_RETRIES
-  // without misreporting an already-finished command as timed out.
-  for (let drainPass = 0; drainPass < 10; drainPass += 1) {
-    const trailing = await withTransientRetries(
+  // read and its exit-file check, and read the final exit code concurrently.
+  // Each attempt stays bounded by PROCESS_HTTP_TIMEOUT_MS and
+  // PROCESS_MAX_TRANSIENT_RETRIES without misreporting an already-finished
+  // command as timed out.
+  const drainTrailingLogs = async () => {
+    for (let drainPass = 0; drainPass < 10; drainPass += 1) {
+      const trailing = await withTransientRetries(
+        (attemptTimeoutMs) =>
+          request<MarProcessLogs>(
+            sandbox.config,
+            `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
+            { method: 'GET' },
+            attemptTimeoutMs,
+            'exec',
+          ),
+        Number.POSITIVE_INFINITY,
+        timeoutMs,
+      );
+      if (trailing.stdout) {
+        stdout += trailing.stdout;
+        options.onStdout?.(trailing.stdout);
+      }
+      if (trailing.stderr) {
+        stderr += trailing.stderr;
+        options.onStderr?.(trailing.stderr);
+      }
+      const advanced = trailing.next_stdout_offset > stdoutOffset || trailing.next_stderr_offset > stderrOffset;
+      stdoutOffset = trailing.next_stdout_offset;
+      stderrOffset = trailing.next_stderr_offset;
+      if (!trailing.stdout && !trailing.stderr && !advanced) break;
+    }
+  };
+
+  const fetchFinalInfo = () =>
+    withTransientRetries(
       (attemptTimeoutMs) =>
-        request<MarProcessLogs>(
+        request<MarProcessInfo>(
           sandbox.config,
-          `${processPath}/logs?stdout_offset=${stdoutOffset}&stderr_offset=${stderrOffset}`,
+          processPath,
           { method: 'GET' },
           attemptTimeoutMs,
           'exec',
@@ -463,32 +670,8 @@ async function execDetached(
       Number.POSITIVE_INFINITY,
       timeoutMs,
     );
-    if (trailing.stdout) {
-      stdout += trailing.stdout;
-      options.onStdout?.(trailing.stdout);
-    }
-    if (trailing.stderr) {
-      stderr += trailing.stderr;
-      options.onStderr?.(trailing.stderr);
-    }
-    const advanced = trailing.next_stdout_offset > stdoutOffset || trailing.next_stderr_offset > stderrOffset;
-    stdoutOffset = trailing.next_stdout_offset;
-    stderrOffset = trailing.next_stderr_offset;
-    if (!trailing.stdout && !trailing.stderr && !advanced) break;
-  }
 
-  const info = await withTransientRetries(
-    (attemptTimeoutMs) =>
-      request<MarProcessInfo>(
-        sandbox.config,
-        processPath,
-        { method: 'GET' },
-        attemptTimeoutMs,
-        'exec',
-      ),
-    Number.POSITIVE_INFINITY,
-    timeoutMs,
-  );
+  const [, info] = await Promise.all([drainTrailingLogs(), fetchFinalInfo()]);
   if (info.termination?.timed_out) {
     throw new CommandTimeoutError(timeoutMs);
   }

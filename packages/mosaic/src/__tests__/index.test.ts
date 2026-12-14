@@ -941,6 +941,159 @@ describe('Mosaic ComputeSDK provider', () => {
     }
   });
 
+  it('streams detached command logs over SSE without polling backoff', async () => {
+    const encoder = new TextEncoder();
+    const logQueries: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-sse', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-sse', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse/stream' && init?.method === 'GET') {
+        expect(url.search).toBe('?stdout_offset=0&stderr_offset=0');
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'hello\n', stderr: '', next_stdout_offset: 6, next_stderr_offset: 0, state: 'running' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'world\n', stderr: 'warn\n', next_stdout_offset: 12, next_stderr_offset: 5, state: 'finished', draining: false })}\n\n`,
+            ));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse/logs' && init?.method === 'GET') {
+        logQueries.push(url.search);
+        return json({ stdout: '', stderr: '', next_stdout_offset: 12, next_stderr_offset: 5, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse' && init?.method === 'GET') {
+        return json({ id: 'proc-sse', state: 'finished', exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const result = await sandbox.runCommand('build.sh', { timeout: 120_000 });
+
+    expect(result.stdout).toBe('hello\nworld\n');
+    expect(result.stderr).toBe('warn\n');
+    expect(result.exitCode).toBe(0);
+    // Only the single trailing drain call after SSE delivered state=finished.
+    expect(logQueries).toEqual(['?stdout_offset=12&stderr_offset=5']);
+  });
+
+  it('falls back to /logs polling from the last streamed offset when SSE drops mid-command', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+    const logQueries: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-drop', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-drop', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop/stream' && init?.method === 'GET') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'part1\n', stderr: '', next_stdout_offset: 6, next_stderr_offset: 0, state: 'running' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode('event: error\ndata: {"error":"dropped"}\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop/logs' && init?.method === 'GET') {
+        logQueries.push(url.search);
+        if (logQueries.length === 1) {
+          return json({ stdout: 'part2\n', stderr: '', next_stdout_offset: 12, next_stderr_offset: 0, state: 'finished', draining: false });
+        }
+        return json({ stdout: '', stderr: '', next_stdout_offset: 12, next_stderr_offset: 0, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop' && init?.method === 'GET') {
+        return json({ id: 'proc-drop', state: 'finished', exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const runPromise = sandbox.runCommand('build.sh', { timeout: 120_000 });
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('part1\npart2\n');
+    expect(result.exitCode).toBe(0);
+    expect(logQueries).toEqual([
+      '?stdout_offset=6&stderr_offset=0',
+      '?stdout_offset=12&stderr_offset=0',
+    ]);
+  });
+
+  it('bounds SSE draining grace when background descendants keep a finished process draining', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-sse-bg', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-sse-bg', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg/stream' && init?.method === 'GET') {
+        const signal = init.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'bg\n', stderr: '', next_stdout_offset: 3, next_stderr_offset: 0, state: 'finished', draining: true })}\n\n`,
+            ));
+            signal?.addEventListener('abort', () => {
+              controller.error(signal.reason ?? new Error('aborted'));
+            }, { once: true });
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg/logs' && init?.method === 'GET') {
+        return json({ stdout: '', stderr: '', next_stdout_offset: 3, next_stderr_offset: 0, state: 'finished', draining: true });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg' && init?.method === 'GET') {
+        return json({ id: 'proc-sse-bg', state: 'finished', draining: true, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const started = Date.now();
+    const runPromise = sandbox.runCommand('bg.sh', { timeout: 120_000 });
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('bg\n');
+    expect(result.exitCode).toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
   it('prioritizes queued exec requests when requestQueuePolicy is exec-first and honors abort while queued', async () => {
     let releaseFirst!: () => void;
     let markFirstEntered!: () => void;
