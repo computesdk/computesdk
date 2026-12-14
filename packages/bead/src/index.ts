@@ -28,6 +28,9 @@ export interface BeadConfig {
 /** The domain used when none is configured. */
 export const BEAD_DOMAIN = 'bead.run';
 
+const DEFAULT_TIMEOUT_MS = 300_000;
+const MIN_CONNECT_TIMEOUT_MS = 1_000;
+
 /**
  * bead's public sizes by standard `sizeClass`. A create picks a size by its
  * vCPU count (`cpuCount`); omitted, it gets `small` (2 vCPU / 4 GiB). `3xl` has no bead size.
@@ -121,7 +124,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         const createOpts: Record<string, any> = {
           ...providerOptions,
           ...connectionOptions(config),
-          timeoutMs: timeout ?? config.timeout ?? 300000, envs, metadata,
+          timeoutMs: timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS, envs, metadata,
         };
         try {
           const templateOrSnapshot = templateId || snapshotId;
@@ -139,7 +142,13 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         // Resolved first, so a missing key or a set E2B_SANDBOX_URL is thrown, not reported as not found.
         const connection = connectionOptions(config);
         try {
-          return opened(await E2BSandbox.connect(sandboxId, connection), config);
+          const info = await E2BSandbox.getInfo(sandboxId, connection);
+          // Connect can extend a running lease. Use its minimum so lookups
+          // preserve an active deadline, and give a paused sandbox a new lease.
+          const timeoutMs = info.state === 'paused'
+            ? config.timeout ?? DEFAULT_TIMEOUT_MS
+            : MIN_CONNECT_TIMEOUT_MS;
+          return opened(await E2BSandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
         } catch { return null; }
       },
 
@@ -225,7 +234,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
 
     snapshot: {
       // Disk, memory and device state; the source keeps running. Restore with `create({ snapshotId })`.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, fork: true },
       create: async (config: BeadConfig, sandboxId: string, options?: { name?: string }) => {
         // waitUntil localUsable: bead answers once the snapshot can be restored on its host, or at its request
         // deadline (about 13 s) with the snapshot as it then stands; only then is it polled.
