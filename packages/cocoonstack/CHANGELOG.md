@@ -1,5 +1,14 @@
 # @computesdk/cocoonstack
 
+## 1.0.19
+
+### Patch Changes
+
+- 6bbe60d: Declare the sandbox lifetime: a 5 minute claim lease by default, 24 hours at most, not extendable. A configured `ttlSeconds` is now capped at 24 hours too.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.18
 
 ### Patch Changes

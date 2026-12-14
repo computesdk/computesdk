@@ -1,5 +1,14 @@
 # @computesdk/agent37
 
+## 0.1.27
+
+### Patch Changes
+
+- 6bbe60d: Declare that instances have no lifetime limit: they run until destroyed.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.1.26
 
 ### Patch Changes

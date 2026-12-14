@@ -1,5 +1,14 @@
 # @computesdk/boat
 
+## 1.0.25
+
+### Patch Changes
+
+- 6bbe60d: Declare Boat's one-hour default lifetime and support `extendLifetime`, which moves the sandbox's auto-stop to the given time from now without ever moving it earlier.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.24
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @computesdk/modal
 
+## 1.9.50
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.9.49
 
 ### Patch Changes

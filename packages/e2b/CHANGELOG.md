@@ -1,5 +1,14 @@
 # @computesdk/e2b
 
+## 1.7.93
+
+### Patch Changes
+
+- 6bbe60d: E2B instances declare their lifetime (300,000 ms default, 24-hour maximum per E2B's Pro plan) and support `extendLifetime(ms)` through `Sandbox.setTimeout`, capped at 24 hours.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.7.92
 
 ### Patch Changes

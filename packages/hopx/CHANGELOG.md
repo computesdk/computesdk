@@ -1,5 +1,14 @@
 # @computesdk/hopx
 
+## 0.2.65
+
+### Patch Changes
+
+- 6bbe60d: Add `extendLifetime`, which resets a sandbox's auto-kill timeout to the given time from now. The provider now declares that sandboxes run until destroyed unless created with a `timeout`.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.2.64
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @computesdk/daytona
 
+## 1.7.80
+
+### Patch Changes
+
+- 6bbe60d: Add `extendLifetime` to the Daytona v2 and v0 providers: it resets the sandbox deadline to the given time from now. `daytona-v0` now declares that its sandboxes have no deadline unless created with a `timeout`.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.7.79
 
 ### Patch Changes

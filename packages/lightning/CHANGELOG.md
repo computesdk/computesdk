@@ -1,5 +1,14 @@
 # @computesdk/lightning
 
+## 1.0.40
+
+### Patch Changes
+
+- 6bbe60d: Lightning instances support `extendLifetime(ms)` through `extendTimeout`, adding only the time needed to reach now + ms from the sandbox's `createdAt` + `timeout`.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.39
 
 ### Patch Changes

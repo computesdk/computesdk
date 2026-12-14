@@ -1,5 +1,14 @@
 # @computesdk/beam
 
+## 0.3.45
+
+### Patch Changes
+
+- 6bbe60d: Declare Beam's default five-minute keep-warm lifetime and support `extendLifetime` through Beam's `updateTtl`.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.3.44
 
 ### Patch Changes

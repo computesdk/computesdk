@@ -1,5 +1,14 @@
 # @computesdk/vercel
 
+## 1.7.73
+
+### Patch Changes
+
+- 6bbe60d: Vercel instances declare their lifetime (300,000 ms default, 24-hour maximum per the @vercel/sandbox README) and support `extendLifetime(ms)` through `extendTimeout`, adding only the time needed to reach now + ms.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.7.72
 
 ### Patch Changes

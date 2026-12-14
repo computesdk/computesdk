@@ -1,5 +1,14 @@
 # @computesdk/aws
 
+## 1.0.35
+
+### Patch Changes
+
+- 6bbe60d: Declare instance lifetimes: an AgentCore session lasts 15 minutes by default and 8 hours at most; an EC2 instance has no lifetime limit. Neither can be extended.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.34
 
 ### Patch Changes

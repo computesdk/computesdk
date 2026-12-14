@@ -1,5 +1,14 @@
 # @computesdk/pethost
 
+## 1.1.3
+
+### Patch Changes
+
+- 6bbe60d: Add `extendLifetime(ms)`: it sets a sandbox's `deleteAfterSeconds` to its age plus `ms`, and leaves a sandbox without a lifetime alone.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.1.2
 
 ### Patch Changes

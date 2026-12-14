@@ -1,5 +1,12 @@
 # @computesdk/r2
 
+## 1.2.44
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - @computesdk/provider@2.1.41
+
 ## 1.2.43
 
 ### Patch Changes

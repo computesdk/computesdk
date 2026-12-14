@@ -1,5 +1,14 @@
 # @computesdk/runloop
 
+## 1.3.93
+
+### Patch Changes
+
+- 6bbe60d: Declare the devbox lifetime: 30 minutes by default, 48 hours at most, not extendable.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.3.92
 
 ### Patch Changes

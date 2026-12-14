@@ -1,5 +1,14 @@
 # @computesdk/upstash
 
+## 0.3.52
+
+### Patch Changes
+
+- 6bbe60d: Stop sending a create `timeout` as the Upstash SDK's HTTP request timeout. An ephemeral box now gets it as its `ttl` (whole seconds, at most 3 days); a default box, which takes no lifetime, ignores it.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.3.51
 
 ### Patch Changes

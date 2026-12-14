@@ -1,5 +1,14 @@
 # @computesdk/isorun
 
+## 0.1.41
+
+### Patch Changes
+
+- 6bbe60d: Declare the Isorun lifetime (5 minutes by default) and support `extendLifetime`, which resets the auto-destroy timer from now.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.1.40
 
 ### Patch Changes

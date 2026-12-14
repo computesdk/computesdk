@@ -1,5 +1,14 @@
 # @computesdk/offstage
 
+## 1.0.11
+
+### Patch Changes
+
+- 6bbe60d: Declare the sandbox lifetime: at most 24 hours from create, not extendable.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.10
 
 ### Patch Changes

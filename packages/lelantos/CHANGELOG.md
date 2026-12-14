@@ -1,5 +1,14 @@
 # @computesdk/lelantos
 
+## 0.2.41
+
+### Patch Changes
+
+- 6bbe60d: Lelantos instances declare their default lifetime (300,000 ms) and support `extendLifetime(ms)`, which sets the sandbox to expire `ms` from now.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.2.40
 
 ### Patch Changes

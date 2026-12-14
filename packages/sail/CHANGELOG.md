@@ -1,5 +1,14 @@
 # @computesdk/sail
 
+## 1.0.42
+
+### Patch Changes
+
+- 6bbe60d: Declare that a Sailbox has no lifetime limit unless a create `timeout` sets one.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.41
 
 ### Patch Changes
