@@ -16,7 +16,7 @@ vi.mock('../actions-client.js', async (importOriginal) => {
   };
 });
 
-const { registerByokCommands, parseRateArgs, keyBody } = await import('../byok.js');
+const { registerByokCommands, parseRateArgs, parseConcurrencyLimit, keyBody } = await import('../byok.js');
 const { resolveActionsAuth } = await import('../actions-client.js');
 
 class Exit extends Error {
@@ -176,5 +176,49 @@ describe('compute byok rate', () => {
     expect(() => parseRateArgs('-1', undefined)).toThrow();
     expect(() => parseRateArgs('2000', undefined)).toThrow();
     expect(() => parseRateArgs('1', 'day')).toThrow(/--per/);
+  });
+});
+
+describe('compute byok concurrency', () => {
+  const LIMITED = { ...BLAXEL, concurrency: { maxConcurrent: 10, running: 3 } };
+
+  it('set PUTs maxConcurrent and says a full key routes on rather than failing', async () => {
+    fetchMock.mockResolvedValueOnce(json({ provider: LIMITED }));
+    expect(await cli('concurrency', 'set', 'blaxel', '10')).toBe(0);
+    expect(requests()).toEqual([{ method: 'PUT', url: '/api/v1/providers/blaxel/concurrency', body: { maxConcurrent: 10 } }]);
+    expect(stdout).toMatch(/at most 10/);
+    expect(stdout).toMatch(/3 running/);
+    expect(stdout).toMatch(/next provider/);
+  });
+
+  it('clear PUTs null', async () => {
+    fetchMock.mockResolvedValueOnce(json({ provider: { ...LIMITED, concurrency: { maxConcurrent: null, running: 3 } } }));
+    expect(await cli('concurrency', 'clear', 'blaxel', '--json')).toBe(0);
+    expect(requests()).toEqual([{ method: 'PUT', url: '/api/v1/providers/blaxel/concurrency', body: { maxConcurrent: null } }]);
+    expect(JSON.parse(stdout).provider.concurrency.maxConcurrent).toBeNull();
+  });
+
+  it('set refuses a limit the route would, before any request', async () => {
+    for (const bad of ['0', '-1', '1.5', 'ten', '1000001']) {
+      expect(await cli('concurrency', 'set', 'blaxel', bad, '--json')).toBe(1);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('parseConcurrencyLimit takes whole numbers from 1 to 1000000', () => {
+    expect(parseConcurrencyLimit('1')).toBe(1);
+    expect(parseConcurrencyLimit('1000000')).toBe(1_000_000);
+    expect(() => parseConcurrencyLimit('0')).toThrow(/<max>/);
+    expect(() => parseConcurrencyLimit('2.5')).toThrow(/<max>/);
+    expect(() => parseConcurrencyLimit('')).toThrow(/<max>/);
+  });
+
+  it('show prints the limit and live count, and tolerates a platform without the field', async () => {
+    fetchMock.mockResolvedValueOnce(json({ provider: LIMITED })).mockResolvedValueOnce(json({ provider: BLAXEL }));
+    expect(await cli('show', 'blaxel')).toBe(0);
+    expect(stdout).toMatch(/concurrency\s+3 of 10 running/);
+    stdout = '';
+    expect(await cli('show', 'blaxel')).toBe(0);
+    expect(stdout).not.toMatch(/concurrency/);
   });
 });

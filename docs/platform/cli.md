@@ -197,11 +197,18 @@ compute byok verify <provider>                 # probe it with a real sandbox
 compute byok remove <provider> [-y]
 compute byok rate set <provider> <usd> [--per second|minute|hour]
 compute byok rate clear <provider>
+compute byok concurrency set <provider> <max>   # at most <max> sandboxes at once on the key
+compute byok concurrency clear <provider>
 ```
 
 A custom rate is for the org's own cost reporting (typically what it pays the
 provider): sandbox costs on that provider are reported at it instead of the
 platform rate. It never changes what the org is billed.
+
+A concurrency limit caps how many sandboxes run on the org's key at once.
+At the limit, creates skip the key and place on the next provider in the
+routing order; only a create with every usable provider full fails (429
+`concurrency_limit_reached`).
 `compute actions providers configure|verify|remove` still work but are
 deprecated in favour of these.
 
