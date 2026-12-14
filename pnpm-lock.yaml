@@ -478,7 +478,7 @@ importers:
     dependencies:
       '@arker-ai/sdk':
         specifier: ^1.3.0
-        version: 1.3.0(@computesdk/daytona@1.7.78(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.91)(@computesdk/modal@1.9.48)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
+        version: 1.3.0(@computesdk/daytona@1.7.79(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.92)(@computesdk/modal@1.9.49)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -2571,8 +2571,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       modal:
-        specifier: 0.11.2
-        version: 0.11.2
+        specifier: 0.12.0
+        version: 0.12.0
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -4792,17 +4792,17 @@ packages:
   '@computesdk/cmd@0.4.2':
     resolution: {integrity: sha512-T2gT9D8OXQWU4kRQ7G8W4UEbJuMaAVV4Vg6IZZtW1u8SjdjP/O6o5gyk50uYpQo1eeDGEnvlB7p50i5bBp+nDA==}
 
-  '@computesdk/daytona@1.7.78':
-    resolution: {integrity: sha512-yIWXRVZ73diKAIc5coeg39OH1WZZfUlaJQ4fsUgCMYUVcC6CVfH67Wl6vDdeSjCayrkp0+sZMRDLMi+vTqp3dQ==}
+  '@computesdk/daytona@1.7.79':
+    resolution: {integrity: sha512-RnDG+o+WWexG1xb4hkEi5LyVkoJ3TfhlZEk3UZ/0Bs+kTWNvaoUfZlsuUOaREb/YVe50xIIMFam03iz+Ro7UtA==}
 
-  '@computesdk/e2b@1.7.91':
-    resolution: {integrity: sha512-suwF0Y9Q/vTZk7Vib0wUnfFHi8IzRsHQVEy4iTpjsaNSYsdMMaB6g1a85sVaDY4xX6mBb9Q215AxomM1Ud5iKw==}
+  '@computesdk/e2b@1.7.92':
+    resolution: {integrity: sha512-IJz8NBuXZznqK+ZWdSz8VHaYLwqB8sqWtCfVQnBwWJ0p36YGKvEQvDK+TbxF9mlGwpeBcxnZZ2eT6CnyHtF5Qw==}
 
-  '@computesdk/modal@1.9.48':
-    resolution: {integrity: sha512-fhMWdvcH21zexn6gmuo6xLoOstPhJaXDbpi1xrRolIs0KpYay6ActZrTpRn5p4IBPfx8HrLh4U3BsRSEtR3dFA==}
+  '@computesdk/modal@1.9.49':
+    resolution: {integrity: sha512-9f8QOAi80FVd32pDR7M5fSN3Is1Lhrzkg9tz778jhD8mspTMOb1ovWcfk/ZLySZgRb+tw4wwJXLdsS5v3/uhIw==}
 
-  '@computesdk/provider@2.1.39':
-    resolution: {integrity: sha512-ddG54epE4Bwj1hkJICMjcBmo9JqPtHdXrG/ykUfKMpXAHHp4jSOd+gACHXI6ileX9fPRZ9yusXySR9xkziVTBw==}
+  '@computesdk/provider@2.1.40':
+    resolution: {integrity: sha512-WE/VEdIW1x8WKHKM4Cz399GHLlYJCM05O9QgikAmmOYM77gb2q3+K9w3QEVNG+xfE54/GzSv7rBSTecqozX7Vw==}
 
   '@connectrpc/connect-node@2.1.2':
     resolution: {integrity: sha512-+i/aAOpsI8sIx1mbYp6d99zvxaUSF6t/jP9Ux9maAmjsZPgmIQ3JuIeYi0zJIP9zlCnBlJjkpPosshCgdRuThQ==}
@@ -8044,8 +8044,8 @@ packages:
     resolution: {integrity: sha512-jpKJjBTretQACTGLNuvnozP1JdP2ZLrjdGdBgk/tz1VfXlUcBhhSZW6vEsuThmeot/yjvSrPQKEgfF3X2Lpi8Q==}
     hasBin: true
 
-  computesdk@4.1.33:
-    resolution: {integrity: sha512-ARn1x+j2RCdLH+5oc064kSbmpPIO3LP8z54qADkz2FB+d586EshBoTKH53UTp86GmyZNloecov1dtxF3gljYoA==}
+  computesdk@4.1.34:
+    resolution: {integrity: sha512-IkOuksOe0+y1HhnpbYWYEOIW3If9Wc1NHZvkKEf7Ggo5hk8zOgm40BV8DmrFbHgmZDZ+aDaXCVDNqHOR9Uq6yw==}
 
   concat-map@0.0.1:
     resolution: {integrity: sha512-/Srv4dswyQNBfohGpz9o6Yb3Gz3SrUDqBH5rTuhGR7ahtlbYKnVxw2bCFMRljaA7EXHaXZ8wsHdodFvbkhKmqg==}
@@ -9779,6 +9779,9 @@ packages:
 
   modal@0.11.2:
     resolution: {integrity: sha512-niCPjxpacby5aWDKE5uq0hvYGZJ1md0vRhSxIZYsozSi2Y6ddEdoaXYFjh/zI6cczhIW5uL3m+juhsxaO8yd0Q==}
+
+  modal@0.12.0:
+    resolution: {integrity: sha512-J+7bhCqsBlLEpvTv6HRDTIqLjaRoErLIgjHLMpRyQeXSlqrSYBiCEoKk/KXzl2s7W9bxAI07QXQkYXL4PsQ6OQ==}
 
   modern-tar@0.7.5:
     resolution: {integrity: sha512-YTefgdpKKFgoTDbEUqXqgUJct2OG6/4hs4XWLsxcHkDLj/x/V8WmKIRppPnXP5feQ7d1vuYWSp3qKkxfwaFaxA==}
@@ -11922,15 +11925,15 @@ snapshots:
 
   '@archildata/api-types@0.0.24': {}
 
-  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.78(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.91)(@computesdk/modal@1.9.48)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
+  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.79(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.92)(@computesdk/modal@1.9.49)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
     dependencies:
       dockerfile-ast: 0.7.1
       tar: 7.5.23
       ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
-      '@computesdk/daytona': 1.7.78(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      '@computesdk/e2b': 1.7.91
-      '@computesdk/modal': 1.9.48
+      '@computesdk/daytona': 1.7.79(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      '@computesdk/e2b': 1.7.92
+      '@computesdk/modal': 1.9.49
       computesdk: link:packages/computesdk
     transitivePeerDependencies:
       - bufferutil
@@ -12781,11 +12784,11 @@ snapshots:
   '@computesdk/cmd@0.4.2':
     optional: true
 
-  '@computesdk/daytona@1.7.78(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@computesdk/daytona@1.7.79(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      '@computesdk/provider': 2.1.39
+      '@computesdk/provider': 2.1.40
       '@daytona/sdk': 2.12.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      computesdk: 4.1.33
+      computesdk: 4.1.34
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - bufferutil
@@ -12794,24 +12797,24 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@computesdk/e2b@1.7.91':
+  '@computesdk/e2b@1.7.92':
     dependencies:
-      '@computesdk/provider': 2.1.39
-      computesdk: 4.1.33
+      '@computesdk/provider': 2.1.40
+      computesdk: 4.1.34
       e2b: 2.64.0
     optional: true
 
-  '@computesdk/modal@1.9.48':
+  '@computesdk/modal@1.9.49':
     dependencies:
-      '@computesdk/provider': 2.1.39
-      computesdk: 4.1.33
+      '@computesdk/provider': 2.1.40
+      computesdk: 4.1.34
       modal: 0.11.2
     optional: true
 
-  '@computesdk/provider@2.1.39':
+  '@computesdk/provider@2.1.40':
     dependencies:
       '@computesdk/cmd': 0.4.2
-      computesdk: 4.1.33
+      computesdk: 4.1.34
       daemond: 0.1.12
     optional: true
 
@@ -13324,7 +13327,7 @@ snapshots:
     dependencies:
       lodash.camelcase: 4.3.0
       long: 5.3.2
-      protobufjs: 7.5.4
+      protobufjs: 7.6.4
       yargs: 17.7.2
 
   '@grpc/proto-loader@0.8.1':
@@ -16274,7 +16277,7 @@ snapshots:
       amdefine: 1.0.1
       commander: 2.8.1
 
-  computesdk@4.1.33:
+  computesdk@4.1.34:
     dependencies:
       '@benchsdk/cli': 0.9.5
       '@computesdk/cmd': 0.4.2
@@ -18452,6 +18455,17 @@ snapshots:
       ufo: 1.6.4
 
   modal@0.11.2:
+    dependencies:
+      '@grpc/grpc-js': 1.14.7
+      cbor-x: 1.6.0
+      long: 5.3.2
+      nice-grpc: 2.1.12
+      protobufjs: 7.6.4
+      smol-toml: 1.9.1
+      uuid: 11.1.1
+    optional: true
+
+  modal@0.12.0:
     dependencies:
       '@grpc/grpc-js': 1.14.7
       cbor-x: 1.6.0
