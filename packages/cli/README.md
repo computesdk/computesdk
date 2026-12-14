@@ -474,12 +474,19 @@ compute byok verify blaxel                  # test the stored key with a real sa
 compute byok remove blaxel -y               # delete the key
 compute byok rate set blaxel 0.09 --per hour
 compute byok rate clear blaxel
+compute byok concurrency set blaxel 10       # at most 10 sandboxes at once on your key
+compute byok concurrency clear blaxel
 ```
 
 A custom rate is for your own cost reporting (typically what you pay the
 provider): sandbox costs on that provider are reported at it instead of the
 platform rate. It doesn't change what you're billed, and it applies to
 sandboxes created after you set it.
+
+A concurrency limit caps how many sandboxes run on your key at once. At the
+limit, new sandboxes skip your key and go to the next provider in your
+routing instead of failing; a create fails (429 `concurrency_limit_reached`)
+only when every provider it can use is full.
 
 With a user login, run `compute login` again once to pick up the `providers`
 scopes these commands need. `compute actions providers configure|verify|remove`
