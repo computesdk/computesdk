@@ -1,5 +1,11 @@
 # @computesdk/modal
 
+## 1.9.51
+
+### Patch Changes
+
+- 3fb6f88: Upgrade Modal SDK from 0.11.2 to [0.12.0](https://modal.com/docs/sdk/js/releases#0120-2026-12-01).
+
 ## 1.9.50
 
 ### Patch Changes

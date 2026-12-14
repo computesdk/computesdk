@@ -1,5 +1,12 @@
 # @computesdk/example-basic
 
+## 0.4.163
+
+### Patch Changes
+
+- Updated dependencies [3fb6f88]
+  - @computesdk/modal@1.9.51
+
 ## 0.4.162
 
 ### Patch Changes
