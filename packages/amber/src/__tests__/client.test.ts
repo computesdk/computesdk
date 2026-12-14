@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import * as http2 from 'node:http2';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
@@ -15,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import * as zlib from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AmberClient,
@@ -51,6 +53,8 @@ const placementPublicDer = placementKeyPair.publicKey.export({ format: 'der', ty
 const placementPublicRaw = placementPublicDer.subarray(placementPublicDer.length - 32);
 const placementKid = `pk_${createHash('sha256').update(placementPublicRaw).digest().subarray(0, 8).toString('hex')}`;
 const openServers: tls.Server[] = [];
+// No test dials the live site ahead of its calls: the HTTP/2 site tests turn this on where they test it.
+amberTestHooks.sitePool.settings.prewarm = false;
 /** Sockets the test servers took. A client keeps a socket after a stream in a body, so the end of a test ends them. */
 const openSockets = new Set<tls.TLSSocket>();
 
@@ -5632,6 +5636,562 @@ describe('AmberClient creates', () => {
       });
       try {
         await expect(client.create()).rejects.toMatchObject({ status: 502, code: 'unknown' });
+      } finally {
+        client.close();
+      }
+    });
+  });
+});
+
+describe('Amber site over HTTP/2', () => {
+  type Call = {
+    method: string;
+    target: string;
+    body?: Record<string, unknown>;
+    headers: http2.IncomingHttpHeaders;
+    /** The site connection that carried it, numbered from 0 in the order they opened. */
+    connection: number;
+    stream: http2.ServerHttp2Stream;
+  };
+  type SiteCaller = {
+    requestSite(method: string, target: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  };
+  const pool = amberTestHooks.sitePool;
+  const { NGHTTP2_CANCEL, NGHTTP2_INTERNAL_ERROR, NGHTTP2_NO_ERROR, NGHTTP2_REFUSED_STREAM } = http2.constants;
+  afterEach(() => {
+    const options = amberTestHooks.siteAgent.options as Record<string, unknown>;
+    delete options.ca;
+    delete options.lookup;
+    amberTestHooks.siteAgent.destroy();
+    pool.reset();
+    Object.assign(pool.settings, { maxStreams: 100, idleMs: 90_000, prewarm: false });
+  });
+
+  /** Points the site dial and SITE_AGENT at this machine for door.test, and trusts the test CERT. */
+  function trustLocalSite(): void {
+    Object.assign(amberTestHooks.siteAgent.options as Record<string, unknown>, {
+      ca: CERT,
+      lookup: (_host: string, options: { all?: boolean }, done: (...args: unknown[]) => void) => (options?.all
+        ? done(null, [{ address: '127.0.0.1', family: 4 }])
+        : done(null, '127.0.0.1', 4)),
+    });
+  }
+
+  async function listening(server: net.Server): Promise<number> {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    return (server.address() as net.AddressInfo).port;
+  }
+
+  /** A site on this machine that speaks only h2, reached as door.test. `answer` gets each call once its body is in. */
+  async function h2Site(
+    answer: (call: Call, calls: Call[]) => void,
+    settings?: http2.Settings,
+    later?: (call: Call) => void,
+  ) {
+    const calls: Call[] = [];
+    const numbers = new WeakMap<object, number>();
+    let connections = 0;
+    const server = http2.createSecureServer({ key: KEY, cert: CERT, allowHTTP1: false, settings });
+    server.on('secureConnection', (socket: tls.TLSSocket) => {
+      openSockets.add(socket);
+      socket.on('close', () => openSockets.delete(socket));
+    });
+    server.on('session', (session) => {
+      numbers.set(session, connections);
+      connections += 1;
+    });
+    server.on('stream', (stream, headers) => {
+      const parts: Buffer[] = [];
+      stream.on('error', () => undefined);
+      stream.on('data', (part: Buffer) => parts.push(part));
+      stream.on('end', () => {
+        const raw = Buffer.concat(parts).toString();
+        const call: Call = {
+          method: String(headers[':method']),
+          target: String(headers[':path']),
+          body: raw ? JSON.parse(raw) as Record<string, unknown> : undefined,
+          headers,
+          connection: numbers.get(stream.session as object) ?? -1,
+          stream,
+        };
+        calls.push(call);
+        if (later && call.connection > 0) later(call);
+        else answer(call, calls);
+      });
+    });
+    openServers.push(server);
+    const port = await listening(server);
+    trustLocalSite();
+    const siteUrl = `https://door.test:${port}`;
+    return {
+      server,
+      calls,
+      siteUrl,
+      connections: () => connections,
+      client: (config: AmberConfig = {}) => new AmberClient({ apiKey: 'test', siteUrl, prewarmSessions: 0, ...config }),
+    };
+  }
+
+  function reply(stream: http2.ServerHttp2Stream, status: number, body: unknown): void {
+    if (stream.closed || stream.destroyed) return;
+    stream.respond({ ':status': status, 'content-type': 'application/json' });
+    stream.end(JSON.stringify(body));
+  }
+
+  const lease = `/api/v1/sandboxes/${BOX_ID}/lease`;
+  // Origins that the tests before these left in the pool, as HTTP/1.1 sites, do not count here.
+  beforeEach(() => pool.reset());
+
+  it('sends 100 calls at once as streams of one TLS connection, the one a new client dialed ahead', async () => {
+    pool.settings.prewarm = true;
+    const site = await h2Site((_call, calls) => {
+      // No call is answered before all 100 are open at once.
+      if (calls.length === 100) for (const each of calls) reply(each.stream, 200, {});
+    });
+    const client = site.client({ prewarmSite: true });
+    try {
+      expect(pool.state()).toEqual([{ origin: site.siteUrl, http1: false, dialing: true, streams: [] }]);
+      await Promise.all(Array.from({ length: 100 }, () => client.extendLease(BOX_ID, 60)));
+      expect(site.connections()).toBe(1);
+      expect(site.calls).toHaveLength(100);
+      for (const call of site.calls) {
+        expect(call).toMatchObject({ method: 'POST', target: lease, body: { ttl_seconds: 60 }, connection: 0 });
+        expect(call.headers).toMatchObject({
+          authorization: 'Bearer test',
+          'content-type': 'application/json',
+          'user-agent': 'computesdk-amber',
+        });
+      }
+      // Each stream gives its place back when it closes, just after its answer.
+      await vi.waitFor(() => expect(pool.state()).toEqual([{ origin: site.siteUrl, http1: false, dialing: false, streams: [0] }]));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('opens another connection only when each one carries its most streams, and one dial serves every waiting call', async () => {
+    pool.settings.maxStreams = 5;
+    const site = await h2Site((_call, calls) => {
+      if (calls.length === 12) for (const each of calls) reply(each.stream, 200, {});
+    });
+    const client = site.client();
+    try {
+      await Promise.all(Array.from({ length: 12 }, () => client.extendLease(BOX_ID, 60)));
+      expect(site.connections()).toBe(3);
+      const per = [0, 1, 2].map((n) => site.calls.filter((call) => call.connection === n).length);
+      expect(per).toEqual([5, 5, 2]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('keeps to the site\'s own stream limit when it is under 100', async () => {
+    pool.settings.prewarm = true;
+    let acknowledged = false;
+    const site = await h2Site((_call, calls) => {
+      if (calls.length === 6) for (const each of calls) reply(each.stream, 200, {});
+    }, { maxConcurrentStreams: 5 });
+    site.server.on('session', (session) => session.once('localSettings', () => {
+      acknowledged = true;
+    }));
+    const client = site.client({ prewarmSite: true });
+    try {
+      // The client acknowledged the site's SETTINGS on the connection it dialed ahead, so it knows the limit.
+      await vi.waitFor(() => expect(acknowledged).toBe(true));
+      await Promise.all(Array.from({ length: 6 }, () => client.extendLease(BOX_ID, 60)));
+      expect(site.connections()).toBe(2);
+      expect(site.calls.filter((call) => call.connection === 0)).toHaveLength(5);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends a call that the site refused unread once more, and only once, so a create refused twice is never looked for', async () => {
+    let refusals = 1;
+    const site = await h2Site((call) => {
+      if (call.method === 'POST' && refusals > 0) {
+        refusals -= 1;
+        call.stream.close(NGHTTP2_REFUSED_STREAM);
+        return;
+      }
+      reply(call.stream, 200, { sandboxes: [] });
+    });
+    const client = site.client();
+    try {
+      await client.extendLease(BOX_ID, 60);
+      expect(site.calls.map((call) => call.target)).toEqual([lease, lease]);
+      refusals = 3;
+      const failed = await client.create().catch((error: unknown) => error);
+      expect(failed).toMatchObject({ name: 'AmberError', message: 'Amber site could not be reached' });
+      await pause(200);
+      // Two creates went, both refused unread, and no sweep looked for a sandbox that the site never placed.
+      expect(site.calls.slice(2).map((call) => `${call.method} ${call.target}`)).toEqual([
+        'POST /api/v1/sandboxes',
+        'POST /api/v1/sandboxes',
+      ]);
+      expect(refusals).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('moves a call that a GOAWAY left unread to a new connection', async () => {
+    const site = await h2Site((call, calls) => {
+      // The site reads the first stream, then says GOAWAY with that stream as its last: the second one is unread.
+      if (calls.length !== 2) return;
+      call.stream.session?.goaway(NGHTTP2_NO_ERROR, calls[0].stream.id);
+      reply(calls[0].stream, 200, {});
+    }, undefined, (call) => call.connection > 0 && reply(call.stream, 200, {}));
+    const client = site.client();
+    try {
+      await Promise.all([client.extendLease(BOX_ID, 60), client.extendLease(BOX_ID, 60)]);
+      expect(site.calls.map((call) => call.connection)).toEqual([0, 0, 1]);
+      expect(site.connections()).toBe(2);
+      await vi.waitFor(() => expect(pool.state()[0].streams).toEqual([0]));
+    } finally {
+      client.close();
+    }
+  });
+
+  it('never sends a call again once the site may have read it, and a create cut after its head looks for its sandbox', async () => {
+    const site = await h2Site((call) => {
+      if (call.method === 'GET') return reply(call.stream, 200, { sandboxes: [] });
+      if (call.target === '/api/v1/sandboxes') {
+        call.stream.respond({ ':status': 201, 'content-type': 'application/json', 'content-length': '8192' });
+        call.stream.write('{"sandbox":');
+        setTimeout(() => call.stream.close(NGHTTP2_INTERNAL_ERROR), 10);
+        return;
+      }
+      call.stream.close(NGHTTP2_INTERNAL_ERROR);
+    });
+    const client = site.client();
+    try {
+      await expect(client.extendLease(BOX_ID, 60)).rejects.toMatchObject({ message: 'Amber site could not be reached' });
+      const failed = await client.create().catch((error: unknown) => error);
+      expect(failed).toMatchObject({ message: 'Amber site response ended before it was complete' });
+      expect((failed as { status?: number }).status).toBeUndefined();
+      const posts = site.calls.filter((call) => call.method === 'POST');
+      expect(posts.map((call) => call.target)).toEqual([lease, '/api/v1/sandboxes']);
+      const label = (posts[1].body!.labels as Record<string, string>).computesdk_req;
+      const looked = site.calls.filter((call) => call.method === 'GET');
+      expect(looked.length).toBeGreaterThan(0);
+      for (const call of looked) expect(decodeURIComponent(call.target)).toContain(`computesdk_req=${label}`);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('never takes an answer that a reset cut for a whole one, even when its bytes so far are valid JSON', async () => {
+    const site = await h2Site((call) => {
+      call.stream.respond({ ':status': 200, 'content-type': 'application/json' });
+      call.stream.write('{}');
+      // A reset with no END_STREAM, after the first bytes reached the client.
+      setTimeout(() => call.stream.destroy(new Error('cut')), 20);
+    });
+    const client = site.client();
+    try {
+      await expect(client.extendLease(BOX_ID, 60)).rejects.toMatchObject({
+        message: 'Amber site response ended before it was complete',
+      });
+      expect(site.calls).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('aborts, times out and caps an answer as the HTTP/1.1 path does, and keeps the connection for the next call', async () => {
+    const resets: Array<[string, number]> = [];
+    const site = await h2Site((call) => {
+      call.stream.on('close', () => resets.push([call.target, call.stream.rstCode]));
+      if (call.target === '/big') {
+        call.stream.respond({ ':status': 200, 'content-type': 'application/json' });
+        call.stream.write(Buffer.alloc(8 * 1024 * 1024 + 1, 0x20));
+      } else if (call.target === '/ok') {
+        reply(call.stream, 200, { ok: true });
+      } else if (call.target === '/refused') {
+        reply(call.stream, 503, { error: { code: 'no_room' } });
+      } else if (call.target === '/plain') {
+        call.stream.respond({ ':status': 502, 'content-type': 'text/html' });
+        call.stream.end('<html>Bad gateway</html>');
+      }
+      // '/hang' never answers.
+    });
+    const client = site.client({ timeout: 300 });
+    const request = (target: string, signal?: AbortSignal) =>
+      (client as unknown as SiteCaller).requestSite('GET', target, undefined, signal);
+    try {
+      const controller = new AbortController();
+      const aborted = request('/hang', controller.signal);
+      await vi.waitFor(() => expect(site.calls).toHaveLength(1));
+      controller.abort();
+      await expect(aborted).rejects.toMatchObject({ message: 'Amber site request aborted' });
+      const started = Date.now();
+      await expect(request('/hang')).rejects.toMatchObject({ message: 'Amber site request timed out' });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      await expect(request('/big')).rejects.toMatchObject({ message: 'Amber site response is too large' });
+      await expect(request('/refused')).rejects.toMatchObject({ status: 503, code: 'no_room' });
+      await expect(request('/plain')).rejects.toMatchObject({ status: 502, code: 'unknown' });
+      await expect(request('/ok')).resolves.toEqual({ ok: true });
+      expect(site.connections()).toBe(1);
+      // The client cancels each stream that it gave up on: the two hung ones and the one that grew too large.
+      await vi.waitFor(() => expect(resets).toHaveLength(6));
+      expect(resets.filter(([, code]) => code === NGHTTP2_CANCEL).map(([target]) => target).sort())
+        .toEqual(['/big', '/hang', '/hang']);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('sends its calls through the HTTP/1.1 agent when the site does not offer h2', async () => {
+    pool.settings.prewarm = true;
+    const versions: string[] = [];
+    const server = https.createServer({ key: KEY, cert: CERT }, (req, res) => {
+      versions.push(req.httpVersion);
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    server.on('secureConnection', (socket) => {
+      openSockets.add(socket);
+      socket.on('close', () => openSockets.delete(socket));
+    });
+    openServers.push(server);
+    const siteUrl = `https://door.test:${await listening(server)}`;
+    trustLocalSite();
+    const client = new AmberClient({ apiKey: 'test', siteUrl, prewarmSessions: 0, prewarmSite: true });
+    try {
+      await Promise.all(Array.from({ length: 3 }, () => client.extendLease(BOX_ID, 60)));
+      expect(versions).toEqual(['1.1', '1.1', '1.1']);
+      expect(pool.state()).toEqual([{ origin: siteUrl, http1: true, dialing: false, streams: [] }]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('dials ahead for the production site or prewarmSite: true, never on this machine or with a fake site', async () => {
+    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test' }, () => ({})).prewarmSite).toBe(true);
+    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', prewarmSite: false }, () => ({})).prewarmSite).toBe(false);
+    expect(amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', siteUrl: 'https://door.test' }, () => ({})).prewarmSite)
+      .toBe(false);
+    expect(() => amberTestHooks.resolveAmberConfigWithDoor({ apiKey: 'test', prewarmSite: 'yes' as unknown as boolean }, () => ({})))
+      .toThrow('Amber prewarmSite must be true or false');
+    pool.settings.prewarm = true;
+    const site = await h2Site((call) => reply(call.stream, 200, {}));
+    const { port } = new URL(site.siteUrl);
+    new AmberClient({ apiKey: 'test', siteUrl: site.siteUrl, prewarmSessions: 0 }).close();
+    new AmberClient({ apiKey: 'test', siteUrl: `https://localhost:${port}`, prewarmSessions: 0, prewarmSite: true }).close();
+    new AmberClient({ apiKey: 'test', siteUrl: `https://127.0.0.1:${port}`, prewarmSessions: 0, prewarmSite: true }).close();
+    new AmberClient({ apiKey: 'test', siteUrl: site.siteUrl, prewarmSessions: 0, prewarmSite: true }, { siteRequest: async () => ({}) }).close();
+    await pause(100);
+    expect(site.connections()).toBe(0);
+    expect(pool.state()).toEqual([]);
+    new AmberClient({ apiKey: 'test', siteUrl: site.siteUrl, prewarmSessions: 0, prewarmSite: true }).close();
+    await vi.waitFor(() => expect(site.connections()).toBe(1));
+
+    const gone = net.createServer();
+    const deadPort = await listening(gone);
+    await new Promise<void>((resolve) => gone.close(() => resolve()));
+    const offline = new AmberClient({ apiKey: 'test', siteUrl: `https://door.test:${deadPort}`, prewarmSessions: 0, prewarmSite: true });
+    try {
+      await vi.waitFor(() => expect(pool.state().find((entry) => entry.origin.endsWith(`:${deadPort}`))).toEqual(
+        { origin: `https://door.test:${deadPort}`, http1: false, dialing: false, streams: [] },
+      ));
+      await expect(offline.extendLease(BOX_ID, 60)).rejects.toMatchObject({ message: 'Amber site could not be reached' });
+    } finally {
+      offline.close();
+    }
+  });
+
+  it('lets Node exit while a connection idles, and while a dial ahead is still out', async () => {
+    const ts = (await import('typescript')).default;
+    const dir = fs.mkdtempSync(join(tmpdir(), 'amber-site-h2-'));
+    try {
+      const source = fs.readFileSync(join(__dirname, '..', 'client.ts'), 'utf8');
+      const compiled = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      });
+      fs.writeFileSync(join(dir, 'client.mjs'), compiled.outputText);
+      fs.writeFileSync(join(dir, 'child.mjs'), [
+        "import { AmberClient, amberTestHooks } from './client.mjs';",
+        'const [port, mode] = process.argv.slice(2);',
+        'Object.assign(amberTestHooks.siteAgent.options, {',
+        '  ca: process.env.SITE_CA,',
+        "  lookup: (_host, options, done) => (options?.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)),",
+        '});',
+        "const client = new AmberClient({ apiKey: 'test', siteUrl: `https://door.test:${port}`, prewarmSessions: 0, prewarmSite: true });",
+        `if (mode === 'call') await client.extendLease('${BOX_ID}', 60);`,
+        "import { writeSync } from 'node:fs';",
+        "process.on('exit', () => writeSync(1, JSON.stringify(amberTestHooks.sitePool.state())));",
+      ].join('\n'));
+      const run = (port: number, mode: string) => new Promise<{ ms: number; out: string }>((resolve, reject) => {
+        const started = Date.now();
+        execFile(process.execPath, [join(dir, 'child.mjs'), String(port), mode], {
+          env: { ...process.env, SITE_CA: CERT },
+          timeout: 20_000,
+        }, (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}`));
+          else resolve({ ms: Date.now() - started, out: stdout });
+        });
+      });
+
+      const site = await h2Site((call) => reply(call.stream, 200, {}));
+      const port = Number(new URL(site.siteUrl).port);
+      const called = await run(port, 'call');
+      expect(JSON.parse(called.out)).toEqual([{ origin: site.siteUrl, http1: false, dialing: false, streams: [0] }]);
+      expect(site.calls).toHaveLength(1);
+      expect(called.ms).toBeLessThan(10_000);
+
+      // A site that takes the TCP connection and never answers TLS: the dial ahead is still out when the script ends.
+      const silent = net.createServer((socket) => {
+        socket.on('error', () => undefined);
+        openSockets.add(socket as tls.TLSSocket);
+      });
+      openServers.push(silent as unknown as tls.Server);
+      const silentPort = await listening(silent);
+      const warmed = await run(silentPort, 'warm');
+      expect(JSON.parse(warmed.out)).toEqual([
+        { origin: `https://door.test:${silentPort}`, http1: false, dialing: true, streams: [] },
+      ]);
+      expect(warmed.ms).toBeLessThan(10_000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  describe('creates of one turn', () => {
+    const noRoom = { error: { code: 'no_room', message: 'No room.' } };
+    const labelOf = (body: unknown) => ((body as Record<string, unknown>).labels as Record<string, string>).computesdk_req;
+    const asked = (calls: Call[]) => calls.map((call) => `${call.method} ${call.target}`);
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('go as batch calls of about equal size, at most 50, and a create alone goes as before', async () => {
+      const site = await h2Site((call) => {
+        if (call.target === '/api/v1/sandboxes/batch') {
+          const creates = call.body!.creates as unknown[];
+          reply(call.stream, 200, { results: creates.map(() => ({ status: 503, body: noRoom })) });
+        } else if (call.method === 'POST') {
+          reply(call.stream, 503, noRoom);
+        } else {
+          reply(call.stream, 200, { sandboxes: [] });
+        }
+      });
+      const client = site.client();
+      try {
+        await expect(client.create()).rejects.toMatchObject({ status: 503, code: 'no_room' });
+        expect(asked(site.calls)).toEqual(['POST /api/v1/sandboxes']);
+
+        const five = await Promise.allSettled(Array.from({ length: 5 }, () => client.create()));
+        for (const outcome of five) {
+          expect(outcome).toMatchObject({ status: 'rejected', reason: { status: 503, code: 'no_room', name: 'AmberError' } });
+        }
+        const batch = site.calls[1];
+        expect(asked(site.calls.slice(1))).toEqual(['POST /api/v1/sandboxes/batch']);
+        const bodies = batch.body!.creates as Record<string, unknown>[];
+        expect(bodies).toHaveLength(5);
+        for (const body of bodies) expect(Object.keys(body).sort()).toEqual(['labels', 'name', 'size', 'ttl_seconds']);
+        expect(new Set(bodies.map(labelOf)).size).toBe(5);
+
+        const many = await Promise.allSettled(Array.from({ length: 101 }, () => client.create()));
+        expect(many.every((outcome) => outcome.status === 'rejected')).toBe(true);
+        const batches = site.calls.slice(2);
+        expect(asked(batches)).toEqual(Array(3).fill('POST /api/v1/sandboxes/batch'));
+        expect(batches.map((call) => (call.body!.creates as unknown[]).length)).toEqual([34, 34, 33]);
+        expect(site.connections()).toBe(1);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('give each create its own result: a placed one goes on to its Door, and a failure looks only for its own sandbox', async () => {
+      vi.spyOn(AmberClient.prototype as unknown as { schedulePrewarm: (id: string, n?: number) => void }, 'schedulePrewarm')
+        .mockImplementation(() => undefined);
+      const door = await fakeDoor();
+      const placedId = trackedBoxId(3_000);
+      const site = await h2Site((call) => {
+        if (call.method === 'GET') return reply(call.stream, 200, { sandboxes: [] });
+        const [first, second, third, fourth] = call.body!.creates as Record<string, unknown>[];
+        reply(call.stream, 200, { results: [
+          {
+            status: 201,
+            body: {
+              placement_token: signedPlacement(door.port, placedId).token,
+              create_pass: `create-pass:${placedId}`,
+              sandbox: { id: placedId, state: 'running', labels: first.labels },
+            },
+          },
+          { status: 422, body: { error: { code: 'bad_request', message: 'No.' } } },
+          { status: 500, body: { error: { code: 'internal', message: 'Something went wrong.' } } },
+          { status: 201, body: 'not an object' },
+        ] });
+        expect([second, third, fourth].every((body) => typeof labelOf(body) === 'string')).toBe(true);
+      });
+      const client = site.client({ passPubkeys: signedPlacement(door.port).keys });
+      try {
+        const [made, badRequest, internal, invalid] = await Promise.allSettled(Array.from({ length: 4 }, () => client.create()));
+        expect(made).toMatchObject({ status: 'fulfilled', value: { id: placedId } });
+        expect(badRequest).toMatchObject({ status: 'rejected', reason: { status: 422, code: 'bad_request' } });
+        expect(internal).toMatchObject({ status: 'rejected', reason: { status: 500, code: 'internal' } });
+        expect(invalid).toMatchObject({ status: 'rejected', reason: { message: 'Amber site returned invalid JSON' } });
+        const creates = site.calls[0].body!.creates as Record<string, unknown>[];
+        const looked = site.calls.filter((call) => call.method === 'GET')
+          .map((call) => decodeURIComponent(call.target).split('computesdk_req=')[1]);
+        expect([...new Set(looked)].sort()).toEqual([labelOf(creates[2]), labelOf(creates[3])].sort());
+        const doorCreates = door.requests.filter((r) => r.method === 'POST' && r.target === '/v1/boxes');
+        expect(doorCreates.map((r) => r.headers.authorization)).toEqual([`AmberPass create-pass:${placedId}`]);
+      } finally {
+        client.close();
+      }
+    });
+
+    it('go alone when the site has no batch route, then and from then on', async () => {
+      const site = await h2Site((call) => {
+        if (call.target === '/api/v1/sandboxes/batch') return reply(call.stream, 404, { error: { code: 'not_found' } });
+        if (call.method === 'POST') return reply(call.stream, 503, noRoom);
+        reply(call.stream, 200, { sandboxes: [] });
+      });
+      const client = site.client();
+      try {
+        const first = await Promise.allSettled(Array.from({ length: 3 }, () => client.create()));
+        expect(first.every((outcome) => outcome.status === 'rejected' && (outcome.reason as { code?: string }).code === 'no_room'))
+          .toBe(true);
+        await Promise.allSettled(Array.from({ length: 2 }, () => client.create()));
+        expect(asked(site.calls)).toEqual([
+          'POST /api/v1/sandboxes/batch',
+          ...Array(5).fill('POST /api/v1/sandboxes'),
+        ]);
+        const batched = (site.calls[0].body!.creates as unknown[]).map(labelOf);
+        expect(site.calls.slice(1, 4).map((call) => labelOf(call.body)).sort()).toEqual([...batched].sort());
+      } finally {
+        client.close();
+      }
+    });
+
+    it('fail each create of a batch cut before its answer, never send one again, and each looks for its own sandbox', async () => {
+      const site = await h2Site((call) => {
+        if (call.method === 'GET') return reply(call.stream, 200, { sandboxes: [] });
+        call.stream.close(NGHTTP2_INTERNAL_ERROR);
+      });
+      const client = site.client();
+      try {
+        const outcomes = await Promise.allSettled(Array.from({ length: 3 }, () => client.create()));
+        const reasons = outcomes.map((outcome) => (outcome as PromiseRejectedResult).reason as { message: string; status?: number });
+        expect(reasons.map((reason) => [reason.message, reason.status])).toEqual(
+          Array(3).fill(['Amber site could not be reached', undefined]),
+        );
+        expect(new Set(reasons).size).toBe(3);
+        const posts = site.calls.filter((call) => call.method === 'POST');
+        expect(posts.map((call) => call.target)).toEqual(['/api/v1/sandboxes/batch']);
+        const labels = (posts[0].body!.creates as unknown[]).map(labelOf);
+        const looked = site.calls.filter((call) => call.method === 'GET')
+          .map((call) => decodeURIComponent(call.target).split('computesdk_req=')[1]);
+        expect(looked.sort()).toEqual([...labels, ...labels].sort());
       } finally {
         client.close();
       }

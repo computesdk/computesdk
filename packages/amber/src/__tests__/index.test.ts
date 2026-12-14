@@ -14,6 +14,11 @@ import {
   type AmberPerson,
 } from '../index.js';
 
+import { amberTestHooks } from '../client.js';
+
+// No test dials the live site ahead of its calls.
+amberTestHooks.sitePool.settings.prewarm = false;
+
 const BOX_A = 'box_aaaaaaaaaaaaaaaa';
 const SNAP_A = 'box_bbbbbbbbbbbbbbbb';
 const RESTORED_A = 'box_cccccccccccccccc';

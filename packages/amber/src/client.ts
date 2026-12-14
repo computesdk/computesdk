@@ -1,4 +1,6 @@
+import * as http2 from 'node:http2';
 import * as https from 'node:https';
+import { isIP } from 'node:net';
 import * as tls from 'node:tls';
 import {
   X509Certificate,
@@ -274,6 +276,11 @@ export interface AmberConfig {
   /** Background Door sessions per sandbox. Defaults to 1, or 0 when tracking more than 32 sandboxes. */
   prewarmSessions?: number;
   /**
+   * Whether a new client dials its site at once, so its first call pays no TCP and TLS handshake. Defaults to true for
+   * the production site only: a lookup of any other name could hold Node open while it waits.
+   */
+  prewarmSite?: boolean;
+  /**
    * Default provisioned Linux username, with home /home/<user>. `root` provisions no user of its own: it runs every
    * command that is not in the background as root (CRW-54), in the box's home directory unless the command names one.
    */
@@ -410,6 +417,7 @@ interface ResolvedConfig {
   size?: 'mu' | 's' | 'm' | 'l';
   prewarmSessions: number;
   prewarmSessionsExplicit: boolean;
+  prewarmSite: boolean;
   user?: string;
   person?: AmberPerson | null;
   passPubkeys: string;
@@ -802,18 +810,23 @@ function resolveAmberConfigWithDoor(
   if (!Number.isInteger(prewarmSessions) || prewarmSessions < 0 || prewarmSessions > MAX_PREWARM_SESSIONS) {
     throw safeError(`Amber prewarmSessions must be an integer from 0 through ${MAX_PREWARM_SESSIONS}`);
   }
+  if (config.prewarmSite !== undefined && typeof config.prewarmSite !== 'boolean') {
+    throw safeError('Amber prewarmSite must be true or false');
+  }
   const person = resolveOptionalPerson(config.person);
   const user = normalizeAmberUser(config.user);
+  const resolvedSite = parsed.toString().replace(/\/$/, '');
 
   return {
     apiKey,
-    siteUrl: parsed.toString().replace(/\/$/, ''),
+    siteUrl: resolvedSite,
     timeoutMs,
     ttlSeconds,
     network: config.network ?? 'default',
     size: config.size,
     prewarmSessions,
     prewarmSessionsExplicit: config.prewarmSessions !== undefined,
+    prewarmSite: config.prewarmSite ?? resolvedSite === DEFAULT_SITE_URL,
     user,
     person,
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
@@ -2489,6 +2502,384 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * HTTP/2 site connections, by origin, shared by every client in the process like SITE_AGENT. One TLS connection
+ * carries up to `maxStreams` site calls at once, so 100 creates at once pay one TCP and TLS handshake, not 100. An
+ * idle connection holds no ref, so it never keeps Node open. It closes after `idleMs`, longer than the 60 s that a
+ * caller can wait between a create and its delete. `prewarm` lets a client dial its site when it is made. A site that
+ * does not choose h2 by ALPN gets its calls through SITE_AGENT.
+ */
+const SITE_H2 = { maxStreams: 100, idleMs: 90_000, prewarm: true };
+/**
+ * The receive windows of a site connection: 1 MiB for each stream and 4 MiB for the connection, so 100 answers at once
+ * never wait on Node's 64 KiB default. Each answer stays capped at MAX_RESPONSE_BYTES.
+ */
+const SITE_STREAM_WINDOW = 1024 * 1024;
+const SITE_CONNECTION_WINDOW = 4 * 1024 * 1024;
+/** Hosts that a new client does not dial ahead: a site on this machine costs no handshake worth saving. */
+const LOOPBACK_SITE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+interface SiteSession {
+  session: http2.ClientHttp2Session;
+  socket: tls.TLSSocket;
+  /** Calls that hold a stream of this connection, or are about to open one. */
+  active: number;
+  /** True once the connection said GOAWAY, failed or closed: it takes no new call. */
+  done: boolean;
+  /** The lowest last stream of the site's GOAWAYs: a stream above it went unread. */
+  goawayLast?: number;
+  idle?: ReturnType<typeof setTimeout>;
+}
+
+interface SiteDial {
+  /** The new connection, or undefined when the site chose HTTP/1.1. */
+  promise: Promise<SiteSession | undefined>;
+}
+
+interface SiteOrigin {
+  /** The site chose HTTP/1.1 by ALPN, so its calls go through SITE_AGENT. */
+  http1: boolean;
+  sessions: SiteSession[];
+  /** The one dial that every call to this origin waits for while no connection has a free stream. */
+  dial?: SiteDial;
+}
+
+const SITE_ORIGINS = new Map<string, SiteOrigin>();
+/** Errors of a site call that the site never read: no stream opened, REFUSED_STREAM, or a stream above a GOAWAY. */
+const SITE_PRESEND = new WeakSet<object>();
+
+function presendError(message: string): Error {
+  const error = safeError(message);
+  SITE_PRESEND.add(error);
+  return error;
+}
+
+function siteOrigin(url: URL): SiteOrigin {
+  let origin = SITE_ORIGINS.get(url.origin);
+  if (!origin) {
+    origin = { http1: false, sessions: [] };
+    SITE_ORIGINS.set(url.origin, origin);
+  }
+  return origin;
+}
+
+/** A connection of the origin with a free stream, claimed for one call: it holds a ref until its calls end. */
+function claimSiteSession(origin: SiteOrigin): SiteSession | undefined {
+  for (const entry of origin.sessions) {
+    if (entry.done || entry.session.closed || entry.session.destroyed) continue;
+    const limit = Math.min(entry.session.remoteSettings?.maxConcurrentStreams || SITE_H2.maxStreams, SITE_H2.maxStreams);
+    if (entry.active >= limit) continue;
+    entry.active += 1;
+    if (entry.active === 1) {
+      if (entry.idle) clearTimeout(entry.idle);
+      entry.idle = undefined;
+      entry.session.ref();
+      entry.socket.ref();
+    }
+    return entry;
+  }
+  return undefined;
+}
+
+function releaseSiteSession(origin: SiteOrigin, entry: SiteSession): void {
+  entry.active -= 1;
+  if (entry.active === 0) idleSiteSession(origin, entry);
+}
+
+/** An idle connection gives up its ref, and closes after `idleMs`, or at once when it takes no new call. */
+function idleSiteSession(origin: SiteOrigin, entry: SiteSession): void {
+  entry.session.unref();
+  entry.socket.unref();
+  if (entry.done) {
+    entry.session.close();
+    return;
+  }
+  if (entry.idle) clearTimeout(entry.idle);
+  entry.idle = setTimeout(() => {
+    dropSiteSession(origin, entry);
+    entry.session.close();
+  }, SITE_H2.idleMs);
+  entry.idle.unref();
+}
+
+function dropSiteSession(origin: SiteOrigin, entry: SiteSession): void {
+  entry.done = true;
+  if (entry.idle) clearTimeout(entry.idle);
+  entry.idle = undefined;
+  const at = origin.sessions.indexOf(entry);
+  if (at >= 0) origin.sessions.splice(at, 1);
+}
+
+function openSiteSession(url: URL, origin: SiteOrigin, socket: tls.TLSSocket): SiteSession {
+  const session = http2.connect(url.origin, {
+    createConnection: () => socket,
+    settings: { initialWindowSize: SITE_STREAM_WINDOW },
+  });
+  const entry: SiteSession = { session, socket, active: 0, done: false };
+  const end = () => dropSiteSession(origin, entry);
+  session.once('connect', () => {
+    try {
+      session.setLocalWindowSize(SITE_CONNECTION_WINDOW);
+    } catch {
+      // A connection that closed before this keeps the default window, and takes no call.
+    }
+  });
+  // An idle connection that fails or hears GOAWAY leaves the pool, and never throws: its calls fail on their own.
+  session.on('error', end);
+  session.on('goaway', (_code: number, lastStreamID: number) => {
+    if (Number.isInteger(lastStreamID) && lastStreamID >= 0) {
+      entry.goawayLast = Math.min(entry.goawayLast ?? lastStreamID, lastStreamID);
+    }
+    end();
+  });
+  session.on('close', end);
+  session.on('frameError', () => undefined);
+  origin.sessions.push(entry);
+  idleSiteSession(origin, entry);
+  return entry;
+}
+
+/**
+ * The one TCP and TLS dial of an origin that every waiting call shares. Its socket holds no ref: a call that waits
+ * holds its own timer. It offers h2 and HTTP/1.1 by ALPN and verifies the site's certificate as SITE_AGENT does,
+ * with the CA and lookup that a test sets on SITE_AGENT.
+ */
+function dialSite(url: URL, origin: SiteOrigin, timeoutMs: number): SiteDial {
+  if (origin.dial) return origin.dial;
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1');
+  const agent = SITE_AGENT.options;
+  const socket = tls.connect({
+    host,
+    port: Number(url.port) || 443,
+    ...(isIP(host) ? {} : { servername: host }),
+    ALPNProtocols: ['h2', 'http/1.1'],
+    rejectUnauthorized: true,
+    minVersion: 'TLSv1.2',
+    ca: agent.ca,
+    lookup: agent.lookup,
+  });
+  socket.unref();
+  const promise = new Promise<SiteSession | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => socket.destroy(safeError('Amber site request timed out')), timeoutMs);
+    timer.unref();
+    const failed = (error: Error) => {
+      clearTimeout(timer);
+      socket.destroy();
+      reject(error.name === 'AmberError' ? error : safeError('Amber site could not be reached'));
+    };
+    socket.once('error', failed);
+    socket.once('secureConnect', () => {
+      clearTimeout(timer);
+      socket.off('error', failed);
+      socket.on('error', () => undefined);
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 15_000);
+      if (socket.alpnProtocol !== 'h2') {
+        origin.http1 = true;
+        socket.destroy();
+        resolve(undefined);
+        return;
+      }
+      resolve(openSiteSession(url, origin, socket));
+    });
+  });
+  const dial: SiteDial = { promise };
+  const settled = () => {
+    if (origin.dial === dial) origin.dial = undefined;
+  };
+  promise.then(settled, settled);
+  origin.dial = dial;
+  return dial;
+}
+
+/** Dials the site of a new client in the background, so its first call finds a connection: errors are dropped. */
+function warmSiteOrigin(siteUrl: string, timeoutMs: number): void {
+  try {
+    const url = new URL(siteUrl);
+    if (!SITE_H2.prewarm || url.protocol !== 'https:' || LOOPBACK_SITE_HOSTS.has(url.hostname)) return;
+    const origin = siteOrigin(url);
+    if (origin.http1 || origin.dial || origin.sessions.some((entry) => !entry.done)) return;
+    dialSite(url, origin, timeoutMs).promise.catch(() => undefined);
+  } catch {
+    // A client made offline, or with a site that cannot be dialed, still works: its first call fails on its own.
+  }
+}
+
+/** Waits for a shared dial, but no longer than this call's own timeout or signal. Its timer keeps Node open. */
+function siteWait<T>(promise: Promise<T>, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      finish();
+      reject(safeError('Amber site request aborted'));
+    };
+    const timer = setTimeout(() => {
+      finish();
+      reject(safeError('Amber site request timed out'));
+    }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then((value) => {
+      finish();
+      resolve(value);
+    }, (error: unknown) => {
+      finish();
+      reject(error);
+    });
+  });
+}
+
+/** The JSON answer of a site call, or the error for its status: one rule for HTTP/1.1 and HTTP/2. */
+function siteAnswer(status: number, raw: Buffer): { error: unknown } | { value: Record<string, unknown> } {
+  const failed = status < 200 || status >= 300;
+  let parsed: Record<string, unknown> = {};
+  let plain = false;
+  if (raw.length) {
+    try {
+      parsed = jsonObject(raw, 'Amber site');
+    } catch (error) {
+      // A refusal keeps its status when its body is not JSON, as from a proxy or an older route.
+      if (!failed) return { error };
+      plain = true;
+    }
+  }
+  if (failed) return { error: siteRefusal(status, parsed, plain) };
+  return { value: parsed };
+}
+
+/** The error of a site refusal: its status, and the code of its JSON body, or `unknown` for a body that is not JSON. */
+function siteRefusal(status: number, parsed: Record<string, unknown>, plain: boolean): Error {
+  const nested = parsed.error;
+  const code = plain ? 'unknown' : normalizeErrorCode(nested && typeof nested === 'object'
+    ? (nested as Record<string, unknown>).code
+    : undefined);
+  return safeError(`Amber site request failed (${status}, ${code})`, status, code);
+}
+
+/** The path of a batch of creates on the site, `{ creates: [body, ...] }` answered `{ results: [{ status, body }] }`. */
+const CREATE_BATCH_PATH = '/api/v1/sandboxes/batch';
+/**
+ * The most creates in one batch call. The site takes up to 128; 50 keeps each answer small, so the creates of one
+ * turn go as parallel calls of about equal size: 100 creates as two calls of 50.
+ */
+const CREATE_BATCH_MOST = 50;
+/** Batch refusals that come before the site read any create of it: its creates go alone. */
+const BATCH_REFUSED_UNREAD = new Set([400, 404, 405, 413, 415, 422]);
+
+interface CreateItem {
+  body: Record<string, unknown>;
+  done: (placed: Record<string, unknown>) => void;
+  failed: (error: unknown) => void;
+}
+
+/** One create's answer in a batch, as `POST /api/v1/sandboxes` would give it alone. */
+function batchResult(result: unknown): { error: unknown } | { value: Record<string, unknown> } {
+  const { status, body } = (result && typeof result === 'object' ? result : {}) as { status?: unknown; body?: unknown };
+  if (typeof status !== 'number' || !Number.isInteger(status)) {
+    return { error: safeError('Amber site did not answer each create of its batch once') };
+  }
+  const parsed = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : undefined;
+  if (status >= 200 && status < 300) return parsed ? { value: parsed } : { error: safeError('Amber site returned invalid JSON') };
+  return { error: siteRefusal(status, parsed ?? {}, parsed === undefined) };
+}
+
+/** A copy of a batch's error for each of its creates, so that no create's handling changes another's error. */
+function copySiteError(error: unknown): unknown {
+  if (!error || typeof error !== 'object') return error;
+  const { message, status, code } = error as { message?: unknown; status?: number; code?: string };
+  const copy = safeError(typeof message === 'string' ? message : 'Amber site could not be reached', status, code);
+  if (UNSENT.has(error)) UNSENT.add(copy);
+  return copy;
+}
+
+/**
+ * One site call as a stream of a claimed connection, which it gives back when the stream closes. A failure is marked
+ * as never read (RFC 9113, 8.7) only when no stream opened, the site refused the stream with REFUSED_STREAM, or a
+ * GOAWAY named a last stream below this one, each before any answer. A stream that the site may have read, as one cut
+ * by a reset, a CANCEL, a timeout or a closed connection, is never sent again.
+ */
+function siteStream(
+  origin: SiteOrigin,
+  entry: SiteSession,
+  url: URL,
+  method: string,
+  encoded: Buffer,
+  headers: http2.OutgoingHttpHeaders,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let stream: http2.ClientHttp2Stream;
+    try {
+      stream = entry.session.request(
+        { ':method': method, ':path': `${url.pathname}${url.search}`, ...headers },
+        { endStream: encoded.length === 0 },
+      );
+    } catch {
+      // A connection that cannot open a stream takes no more calls. Nothing went out, so the call may go again.
+      dropSiteSession(origin, entry);
+      releaseSiteSession(origin, entry);
+      reject(presendError('Amber site could not be reached'));
+      return;
+    }
+    let answered = false;
+    let status = 500;
+    let length = 0;
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const done = (error: unknown, value?: Record<string, unknown>, cancel = true) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (error === undefined) {
+        resolve(value!);
+        return;
+      }
+      if (cancel && !stream.closed) stream.close(http2.constants.NGHTTP2_CANCEL);
+      reject(error);
+    };
+    const onAbort = () => done(safeError('Amber site request aborted'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    stream.setTimeout(timeoutMs, () => done(safeError('Amber site request timed out')));
+    stream.on('response', (head) => {
+      answered = true;
+      status = Number(head[':status']) || 500;
+    });
+    stream.on('data', (chunk: Buffer) => {
+      length += chunk.length;
+      if (length > MAX_RESPONSE_BYTES) {
+        done(safeError('Amber site response is too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    // 'end' comes only with END_STREAM: a stream that the site reset before it ends with 'close' alone, below.
+    stream.on('end', () => {
+      const answer = siteAnswer(status, Buffer.concat(chunks));
+      if ('error' in answer) done(answer.error, undefined, false);
+      else done(undefined, answer.value);
+    });
+    // The close below decides what a failed stream means.
+    stream.on('error', () => undefined);
+    stream.on('close', () => {
+      releaseSiteSession(origin, entry);
+      if (settled) return;
+      const above = stream.id !== undefined && entry.goawayLast !== undefined && stream.id > entry.goawayLast;
+      if (!answered && (stream.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM || above)) {
+        done(presendError('Amber site could not be reached'), undefined, false);
+      } else if (answered) {
+        // An answer cut after its head fails with no status, so no create or fork is sent again.
+        done(safeError('Amber site response ended before it was complete'), undefined, false);
+      } else {
+        done(safeError('Amber site could not be reached'), undefined, false);
+      }
+    });
+    if (encoded.length) stream.end(encoded);
+  });
+}
+
 export class AmberClient {
   readonly #config: ResolvedConfig;
   readonly #dependencies: AmberClientDependencies;
@@ -2534,6 +2925,10 @@ export class AmberClient {
   readonly #forkReserves = new Map<string, ForkReserve[]>();
   /** False once the site answered a counted fork call with one fork: a site from before `count` (reserveForkChunk). */
   #siteTakesForkCount = true;
+  /** The creates of this turn that wait for one microtask, to go to the site together (placeCreate). */
+  #createTurn: CreateItem[] | undefined;
+  /** False once the site answered a batch of creates as a path it does not have: a site from before the batch route. */
+  #siteTakesCreateBatch = true;
   /** Label sweeps that ask the site now, and those that wait for one of them to end (sweepLabel). */
   #labelSweeps = 0;
   readonly #sweepsWaiting: Array<() => void> = [];
@@ -2548,6 +2943,7 @@ export class AmberClient {
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+    if (!dependencies.siteRequest && this.#config.prewarmSite) warmSiteOrigin(this.#config.siteUrl, this.#config.timeoutMs);
     const { user, person } = this.#config;
     const root = user === 'root';
     const home = user && !root ? `/home/${user}` : person?.home ?? DEFAULT_AGENT_HOME;
@@ -2647,6 +3043,68 @@ export class AmberClient {
     if (this.#dependencies.siteRequest) return this.#dependencies.siteRequest(method, target, body);
     const url = new URL(target, `${this.#config.siteUrl}/`);
     const encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    if (url.protocol === 'https:') {
+      const origin = siteOrigin(url);
+      const headers: http2.OutgoingHttpHeaders = {
+        accept: 'application/json',
+        'accept-encoding': 'identity',
+        authorization: `Bearer ${this.#config.apiKey}`,
+        'content-length': String(encoded.length),
+        ...(encoded.length ? { 'content-type': 'application/json' } : {}),
+        'user-agent': 'computesdk-amber',
+      };
+      // A call that the site never read goes once more, within its time; one that the site may have read never does.
+      const deadline = Date.now() + timeoutMs;
+      for (let attempt = 0; ; attempt += 1) {
+        const left = attempt === 0 ? timeoutMs : deadline - Date.now();
+        if (left <= 0) throw safeError('Amber site request timed out');
+        const entry = await this.siteSession(url, origin, signal, left);
+        if (!entry) break;
+        if (signal?.aborted) {
+          releaseSiteSession(origin, entry);
+          throw safeError('Amber site request aborted');
+        }
+        try {
+          return await siteStream(origin, entry, url, method, encoded, headers, signal, left);
+        } catch (error) {
+          const unsent = error !== null && typeof error === 'object' && SITE_PRESEND.has(error);
+          if (!unsent || attempt > 0) {
+            if (unsent) UNSENT.add(error);
+            throw error;
+          }
+        }
+      }
+    }
+    return this.requestSiteHttp1(url, method, encoded, signal, timeoutMs);
+  }
+
+  /**
+   * A connection of the site's origin with a free stream, claimed for one call, or undefined when the site speaks
+   * HTTP/1.1. While no connection has a free stream, every call waits for the origin's one dial.
+   */
+  private async siteSession(
+    url: URL,
+    origin: SiteOrigin,
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+  ): Promise<SiteSession | undefined> {
+    for (let stale = 0; ;) {
+      if (origin.http1) return undefined;
+      const entry = claimSiteSession(origin);
+      if (entry) return entry;
+      const opened = await siteWait(dialSite(url, origin, timeoutMs).promise, signal, timeoutMs);
+      // A new connection that closed before any call took it counts against the call: the second one fails it.
+      if (opened?.done && (stale += 1) > 1) throw safeError('Amber site could not be reached');
+    }
+  }
+
+  private requestSiteHttp1(
+    url: URL,
+    method: string,
+    encoded: Buffer,
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       let settled = false;
       const onAbort = () => {
@@ -2697,32 +3155,9 @@ export class AmberClient {
           chunks.push(chunk);
         });
         response.on('end', () => {
-          const raw = Buffer.concat(chunks);
-          const status = response.statusCode ?? 500;
-          const failed = status < 200 || status >= 300;
-          let parsed: Record<string, unknown> = {};
-          let plain = false;
-          if (raw.length) {
-            try {
-              parsed = jsonObject(raw, 'Amber site');
-            } catch (error) {
-              // A refusal keeps its status when its body is not JSON, as from a proxy or an older route.
-              if (!failed) {
-                done(error);
-                return;
-              }
-              plain = true;
-            }
-          }
-          if (failed) {
-            const nested = parsed.error;
-            const code = plain ? 'unknown' : normalizeErrorCode(nested && typeof nested === 'object'
-              ? (nested as Record<string, unknown>).code
-              : undefined);
-            done(safeError(`Amber site request failed (${status}, ${code})`, status, code));
-            return;
-          }
-          done(undefined, parsed);
+          const answer = siteAnswer(response.statusCode ?? 500, Buffer.concat(chunks));
+          if ('error' in answer) done(answer.error);
+          else done(undefined, answer.value);
         });
       });
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -4105,7 +4540,8 @@ export class AmberClient {
 
   /**
    * The site's placement of one create, as `POST /api/v1/sandboxes`. A body that cannot be sent fails here, marked as
-   * never sent, so that no sweep looks for its label.
+   * never sent, so that no sweep looks for its label. The creates that start in one turn go from a microtask, with no
+   * timer: one alone as before, and two or more as `POST /api/v1/sandboxes/batch` calls (flushCreateTurn).
    */
   private placeCreate(siteBody: Record<string, unknown>): Promise<Record<string, unknown>> {
     try {
@@ -4114,7 +4550,96 @@ export class AmberClient {
       if (error && typeof error === 'object') UNSENT.add(error);
       return Promise.reject(error);
     }
-    return this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+    if (this.#dependencies.siteRequest || !this.#siteTakesCreateBatch) {
+      return this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+    }
+    return new Promise((done, failed) => {
+      let turn = this.#createTurn;
+      if (!turn) {
+        const started: CreateItem[] = [];
+        this.#createTurn = turn = started;
+        queueMicrotask(() => this.flushCreateTurn(started));
+      }
+      turn.push({ body: siteBody, done, failed });
+    });
+  }
+
+  /**
+   * Sends the creates of a turn in calls of about equal size, at most CREATE_BATCH_MOST each. A create alone goes
+   * alone, and so does each create to a site that speaks HTTP/1.1, as before: only an h2 site gets batches.
+   */
+  private flushCreateTurn(turn: CreateItem[]): void {
+    if (this.#createTurn === turn) this.#createTurn = undefined;
+    if (turn.length === 1) {
+      this.placeCreateAlone(turn[0]!);
+      return;
+    }
+    void this.siteSpeaksH2().then((h2) => {
+      if (!h2) {
+        for (const item of turn) this.placeCreateAlone(item);
+        return;
+      }
+      const calls = Math.ceil(turn.length / CREATE_BATCH_MOST);
+      for (let call = 0, at = 0; call < calls; call += 1) {
+        const chunk = turn.slice(at, at += Math.ceil((turn.length - at) / (calls - call)));
+        if (chunk.length === 1) this.placeCreateAlone(chunk[0]!);
+        else void this.placeCreateBatch(chunk);
+      }
+    });
+  }
+
+  /**
+   * Whether the site speaks h2: known from a connection it holds, or from the origin's one dial, which the calls would
+   * wait for anyway. A dial that fails answers false, so each create goes alone and fails on its own.
+   */
+  private async siteSpeaksH2(): Promise<boolean> {
+    try {
+      const url = new URL(this.#config.siteUrl);
+      const origin = siteOrigin(url);
+      if (origin.http1) return false;
+      if (origin.sessions.some((entry) => !entry.done)) return true;
+      await siteWait(dialSite(url, origin, this.#config.timeoutMs).promise, undefined, this.#config.timeoutMs);
+      return !origin.http1;
+    } catch {
+      return false;
+    }
+  }
+
+  private placeCreateAlone(item: CreateItem): void {
+    this.requestSite('POST', '/api/v1/sandboxes', item.body).then(item.done, item.failed);
+  }
+
+  /**
+   * One batch call for the creates of `chunk`. Each create gets its own result, as a create alone would, and fails or
+   * goes on alone: its label is its own, so a failure looks only for its own sandbox. A batch that the site refused
+   * unread sends its creates alone, and a site without the route gets each later create alone. Any other failure of
+   * the call, with or without a status, fails each create with it, as it would have failed alone.
+   */
+  private async placeCreateBatch(chunk: CreateItem[]): Promise<void> {
+    let answer: Record<string, unknown>;
+    try {
+      answer = await this.requestSite('POST', CREATE_BATCH_PATH, { creates: chunk.map((item) => item.body) });
+    } catch (error) {
+      const status = (error as { status?: unknown } | null)?.status;
+      if (status === 404 || status === 405) this.#siteTakesCreateBatch = false;
+      if (typeof status === 'number' && BATCH_REFUSED_UNREAD.has(status)) {
+        for (const item of chunk) this.placeCreateAlone(item);
+      } else {
+        for (const item of chunk) item.failed(copySiteError(error));
+      }
+      return;
+    }
+    const results = answer.results;
+    if (!Array.isArray(results) || results.length !== chunk.length) {
+      // The site may have placed some of them: each create looks for its own sandbox.
+      for (const item of chunk) item.failed(safeError('Amber site did not answer each create of its batch once'));
+      return;
+    }
+    chunk.forEach((item, index) => {
+      const result = batchResult(results[index]);
+      if ('error' in result) item.failed(result.error);
+      else item.done(result.value);
+    });
   }
 
   async fork(
@@ -5074,6 +5599,22 @@ export const amberTestHooks = {
   cborEncode: encodeCbor,
   /** The agent of every site request: a test points it at a local site. */
   siteAgent: SITE_AGENT,
+  /** The HTTP/2 site pool: its settings, its connections by origin, and a reset that closes them all. */
+  sitePool: {
+    settings: SITE_H2,
+    state: () => [...SITE_ORIGINS].map(([origin, entry]) => ({
+      origin,
+      http1: entry.http1,
+      dialing: entry.dial !== undefined,
+      streams: entry.sessions.map((session) => session.active),
+    })),
+    reset: () => {
+      for (const entry of SITE_ORIGINS.values()) {
+        for (const session of entry.sessions.splice(0)) session.session.destroy();
+      }
+      SITE_ORIGINS.clear();
+    },
+  },
   connectPinnedDoor,
   doorSettings,
   normalizeErrorCode,
