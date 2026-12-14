@@ -28,7 +28,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "freestyle": "^0.2.25",
+    "freestyle": "^0.2.26",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

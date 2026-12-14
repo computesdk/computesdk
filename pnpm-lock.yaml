@@ -1664,8 +1664,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       freestyle:
-        specifier: ^0.2.25
-        version: 0.2.25(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^0.2.26
+        version: 0.2.26(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -3222,8 +3222,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       railway:
-        specifier: ^3.22.0
-        version: 3.22.0
+        specifier: ^3.22.1
+        version: 3.22.1
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -3370,8 +3370,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       withruntime:
-        specifier: ^1.17.0
-        version: 1.17.0
+        specifier: ^1.19.1
+        version: 1.19.1
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -3774,8 +3774,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@tangle-network/sandbox':
-        specifier: 1.0.1043
-        version: 1.0.1043(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
+        specifier: 1.0.1064
+        version: 1.0.1064(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -3811,8 +3811,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@luxorai/sandbox':
-        specifier: ^1.12.0
-        version: 1.12.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^1.12.1
+        version: 1.12.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -5910,8 +5910,8 @@ packages:
     resolution: {integrity: sha512-qC72D4+CDdjGqJvkFMMEAtancHUQ7/d/tAiHf64z8MopFDmcrtbcJuerDtFceuAfQJ2pDSfCKCtbqoGBNnwg0w==}
     engines: {node: '>=8'}
 
-  '@luxorai/sandbox@1.12.0':
-    resolution: {integrity: sha512-6VWePlj82WOW+s5P4pWn3wFTJNeAF5eLJALDqVthE+LhGMgT9rQETPYkFJrcyCV420kHqNYCmUH5AMhXHlG1Gg==}
+  '@luxorai/sandbox@1.12.1':
+    resolution: {integrity: sha512-/Ni+mqn8ag1uG/JFntpH4K7IhbNhed3Z6tnenn8srhoP+vxSQO9wiCZvVG1I7rF+Y12051Hm1lSlals2mBA+gw==}
     engines: {node: '>=22'}
 
   '@manypkg/find-root@1.1.0':
@@ -7092,14 +7092,14 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@tangle-network/agent-interface@5.10.48':
-    resolution: {integrity: sha512-iNX2O539UhayA12/tez2MvjRV0fEWUflyp4hwHZaaqKB+tsKwkEh9wd0dFzN0ZYMDOLgph4a9W3C3sVskuUP6g==}
+  '@tangle-network/agent-interface@5.10.51':
+    resolution: {integrity: sha512-48iIxG5vJhKJx1tSgao14QlL9OTK7P8vUsiZLzdvVwIu1Qau/AMupqO3/0scqzApLlMaxShaWPBJiCFwMRG/rQ==}
 
   '@tangle-network/agent-trace-contract@2.2.2':
     resolution: {integrity: sha512-46CGFTHw1E+Fvykjdf3tS0ysQugv+DdM9TptHjALVeFzO+Z4Baiw6XWJLYiP3fx/UEk3QCIiITD1qoPi8XfgkA==}
 
-  '@tangle-network/sandbox@1.0.1043':
-    resolution: {integrity: sha512-NHTT5CLAC5BlBllyJSiYZkzNSdS8cSSuPyNb11zXvuUXISc+gQZI26EZznDlIj4b0mjpsP0WatosZnbdcobBbg==}
+  '@tangle-network/sandbox@1.0.1064':
+    resolution: {integrity: sha512-bOIWJEE29GOa/8I+pnlKY3m4hpt16TUZx3+RmLW0x/TnOmWf+zICMkfK5orTD4NzmmctUgRzCkg7GangM94DSg==}
     peerDependencies:
       '@mastra/core': ^1.36.0
       '@modelcontextprotocol/sdk': ^1.30.0
@@ -8723,8 +8723,8 @@ packages:
     resolution: {integrity: sha512-buRG0fpBtRHSTCOASe6hD258tEubFoRLb4ZNA6NxMVHNw2gOcwHo9wyablzMzOA5z9xA9L1KNjk/Nt6MT9aYow==}
     engines: {node: '>= 0.6'}
 
-  freestyle@0.2.25:
-    resolution: {integrity: sha512-x8JL0W3MBaDYdwZrAYxhNn9x18XqAgjx/K1S5C6cCK6dZ0CeHBXKwBQYkj5OkLWYzWggNF3CQXzTZV4wLIEsQA==}
+  freestyle@0.2.26:
+    resolution: {integrity: sha512-PfOr/29hQEdhC/kw0HlYfciCRxEV7tAe80gNMCK/3u+8EjhkZi3seo8tWcvRGuiibQkjtfVj3s5q9eKH8K/ipw==}
     hasBin: true
 
   fresh@2.0.0:
@@ -10423,8 +10423,8 @@ packages:
   queue-microtask@1.2.3:
     resolution: {integrity: sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A==}
 
-  railway@3.22.0:
-    resolution: {integrity: sha512-mKZBhtvr68B7lAhuRyP/PSOc1WfYk+I5RPB+4TU0rKsMyRgaQrGcJ0uotycTfzc7UgQrLfpyCeWUGi460HdnQg==}
+  railway@3.22.1:
+    resolution: {integrity: sha512-C1bXzKZmIrBTVjj+hKlj7RUyZy4zG/6U81iWGLLwrGl9scqDITntem7sfUSZP6YZRQB+UgM1UHnkO8drkyeVqQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -11539,8 +11539,8 @@ packages:
     resolution: {integrity: sha512-c9bZp7b5YtRj2wOe6dlj32MK+Bx/M/d+9VB2SHM1OtsUHR0aV0tdP6DWh/iMt0kWi1t5g1Iudu6hQRNd1A4PVA==}
     engines: {node: '>=18'}
 
-  withruntime@1.17.0:
-    resolution: {integrity: sha512-fdMJAs3UB9qNQHvlGe0ETCaV1yVmtE9hqU46MTzzp89YWEJvPf+NdceIDZoQ2PU5IAyBhxbpbVO2wzHtVHKVqQ==}
+  withruntime@1.19.1:
+    resolution: {integrity: sha512-cssJyPWtUvzx8Pw+NPKsX+lkSFAjcMQ/P14ZBgH3adaUNaRIVREJ1Qfph3RmumewCxPKNkxxOIvjXt7xaX1Qaw==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -13661,7 +13661,7 @@ snapshots:
     dependencies:
       '@lukeed/csprng': 1.1.0
 
-  '@luxorai/sandbox@1.12.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@luxorai/sandbox@1.12.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
       '@bufbuild/protobuf': 2.12.1
       '@connectrpc/connect': 2.1.2(@bufbuild/protobuf@2.12.1)
@@ -15071,11 +15071,11 @@ snapshots:
 
   '@tangle-network/agent-core@1.0.4':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.48
+      '@tangle-network/agent-interface': 5.10.51
       '@tangle-network/agent-trace-contract': 2.2.2
       zod: 4.6.7
 
-  '@tangle-network/agent-interface@5.10.48':
+  '@tangle-network/agent-interface@5.10.51':
     dependencies:
       '@noble/hashes': 2.4.0
       spdx-expression-parse: 5.0.0
@@ -15083,10 +15083,10 @@ snapshots:
 
   '@tangle-network/agent-trace-contract@2.2.2': {}
 
-  '@tangle-network/sandbox@1.0.1043(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
+  '@tangle-network/sandbox@1.0.1064(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.4
-      '@tangle-network/agent-interface': 5.10.48
+      '@tangle-network/agent-interface': 5.10.51
       '@tangle-network/agent-trace-contract': 2.2.2
       tar-stream: 3.2.2
       zod: 4.6.7
@@ -17174,7 +17174,7 @@ snapshots:
 
   forwarded@0.2.0: {}
 
-  freestyle@0.2.25(bufferutil@4.1.0)(utf-8-validate@6.0.6):
+  freestyle@0.2.26(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     dependencies:
       dotenv: 17.4.2
       ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
@@ -19105,7 +19105,7 @@ snapshots:
 
   queue-microtask@1.2.3: {}
 
-  railway@3.22.0:
+  railway@3.22.1:
     dependencies:
       '@graphql-typed-document-node/core': 3.2.0(graphql@16.14.2)
       graphql: 16.14.2
@@ -20598,7 +20598,7 @@ snapshots:
     dependencies:
       string-width: 7.2.0
 
-  withruntime@1.17.0: {}
+  withruntime@1.19.1: {}
 
   word-wrap@1.2.5: {}
 
