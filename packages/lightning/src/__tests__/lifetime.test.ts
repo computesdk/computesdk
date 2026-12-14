@@ -72,6 +72,13 @@ describe('lightning lifetime', () => {
     expect(h.extendTimeout).not.toHaveBeenCalled();
   });
 
+  it('leaves a sandbox with no timeout alone, so extending never gives it a limit', async () => {
+    const sandbox = await provider.sandbox.create();
+    h.timeout = 0;
+    await sandbox.extendLifetime!(60_000);
+    expect(h.extendTimeout).not.toHaveBeenCalled();
+  });
+
   it('adds the full ms when the deadline is unknown', async () => {
     const sandbox = await provider.sandbox.create();
     h.createdAt = undefined;

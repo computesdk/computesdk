@@ -80,7 +80,14 @@ const beamStamp = createConfigStamp<BeamConfig>();
 /** The keep-warm this adapter sends when create sets no timeout, in seconds. */
 const DEFAULT_KEEP_WARM_SECONDS = 300;
 
-/** Sandboxes created with `keepWarmSeconds: -1`, which Beam never times out. */
+/**
+ * Sandboxes this process created with `keepWarmSeconds: -1`, which Beam never
+ * times out. Beam's SDK can't read the keep-warm back: `Sandbox.connect`
+ * returns only the container and stub ids. A sandbox reached through
+ * `getById` (or after a restart) isn't in this set, so `extendLifetime` gives
+ * it a keep-warm even if it was created to never time out. The adapter itself
+ * never sends -1; only the native `keepWarmSeconds: -1` option does.
+ */
 const neverTimesOut = new WeakSet<SandboxInstance>();
 
 function beamKey(config: BeamConfig): string {
@@ -541,7 +548,8 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
       // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).
       extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
         if (!Number.isFinite(ms) || ms <= 0) throw new Error('Beam lifetime extension must be a positive number of milliseconds');
-        // One created to never time out has no deadline to move.
+        // One this process created to never time out has no deadline to move.
+        // A reattached one can't be told apart (see `neverTimesOut`).
         if (neverTimesOut.has(sandbox)) return;
         await withBeamInstance(sandbox, () => sandbox.updateTtl(Math.ceil(ms / 1000)));
       },

@@ -408,10 +408,13 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
       // No `lifetime`: the adapter sends no timeout unless asked and the SDK
       // states no default or total cap.
       // extendTimeout ADDS ms to the sandbox's timeout, which runs from
-      // createdAt, so add only what reaches now + ms. When the deadline can't
-      // be read, add the full ms: the sandbox then lives at least that long.
+      // createdAt, so add only what reaches now + ms. A timeout of 0 means
+      // none was set and nothing ends the sandbox, so it is left alone: adding
+      // to it would give it a limit. When only createdAt is missing, add the
+      // full ms: the sandbox then lives at least that long.
       extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
         await sandbox.refresh();
+        if (!sandbox.timeout) return;
         const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
         const deadline = created + (sandbox.timeout || NaN);
         const add = Math.ceil(Number.isFinite(deadline) ? Date.now() + ms - deadline : ms);

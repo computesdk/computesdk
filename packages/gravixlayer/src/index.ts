@@ -757,14 +757,23 @@ const createGravixLayerProvider = defineProvider<
       extendLifetime: async (sandbox: Runtime, ms: number): Promise<void> => {
         await sandbox.refresh()
         if (!sandbox.timeoutAt) return
+        // The SDK doesn't say whether setTimeout counts from now or from the
+        // runtime's start. First send elapsed + ms: counted from the start it
+        // lands on `target`, counted from now it lands later. Either way the
+        // deadline is never short of `target`, so it never falls in the past.
+        // Then read it back; if it landed well past `target`, it counts from
+        // now, so bring it down to ms.
         const target = Date.now() + ms
-        await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
-        await sandbox.refresh()
-        const deadline = sandbox.timeoutAt ? Date.parse(sandbox.timeoutAt) : NaN
         const startedAt = sandbox.startedAt ? Date.parse(sandbox.startedAt) : NaN
-        if (Number.isFinite(deadline) && Number.isFinite(startedAt) && deadline < target - 5_000) {
-          // Counted from the start, this lands at `target`, later than `deadline`.
+        if (!Number.isFinite(startedAt)) {
+          await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+        } else {
           await sandbox.setTimeout(Math.max(1, Math.ceil((target - startedAt) / 1000)))
+          await sandbox.refresh()
+          const deadline = sandbox.timeoutAt ? Date.parse(sandbox.timeoutAt) : NaN
+          if (Number.isFinite(deadline) && deadline > target + 5_000) {
+            await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+          }
         }
         // getInfo reads the lease from startedAt/timeoutAt from now on.
         createTimeoutMs.delete(sandbox)

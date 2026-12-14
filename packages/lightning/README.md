@@ -183,7 +183,7 @@ await sandbox.destroy();
 const native = sandbox.getInstance();
 ```
 
-Lifetime: `timeout` is sent only when set; no default or maximum is declared. `sandbox.extendLifetime(ms)` adds just enough time (via `extendTimeout`) to keep the sandbox alive until now + `ms`.
+Lifetime: `timeout` is sent only when set; no default or maximum is declared. `sandbox.extendLifetime(ms)` adds just enough time (via `extendTimeout`) to keep the sandbox alive until now + `ms`, and leaves a sandbox with no timeout alone.
 
 ## Error Handling
 
