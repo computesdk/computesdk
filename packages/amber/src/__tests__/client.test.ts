@@ -6117,6 +6117,39 @@ describe('Amber site over HTTP/2', () => {
       await expect(client.extendLease(BOX_ID, 60)).rejects.toMatchObject({ message: 'Amber site could not be reached' });
       expect(Date.now() - started).toBeLessThan(2_000);
       expect(site.calls).toEqual([]);
+      // The call ends after three connections, and the last one stays in the pool.
+      expect(site.connections()).toBe(3);
+      expect(pool.state().map((entry) => entry.streams)).toEqual([[0]]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('drops no connection for a call whose own time ran out, while a call with more time waits on it', async () => {
+    pool.settings.prewarm = true;
+    pool.settings.maxConnections = 1;
+    // So long that the short call's time runs out first, in its wait.
+    pool.settings.zeroLimitWaitMs = 10_000;
+    const sessions: http2.ServerHttp2Session[] = [];
+    let shut = false;
+    const site = await h2Site((call) => reply(call.stream, 200, {}));
+    site.server.on('session', (session) => {
+      sessions.push(session);
+      session.on('localSettings', (settings) => {
+        if (settings.maxConcurrentStreams === 0) shut = true;
+      });
+      session.settings({ maxConcurrentStreams: 0 });
+    });
+    const client = site.client({ prewarmSite: true });
+    const caller = client as unknown as SiteCaller;
+    try {
+      await vi.waitFor(() => expect(shut).toBe(true));
+      const long = caller.requestSite('POST', lease, { ttl_seconds: 60 }, undefined, 5_000);
+      await expect(caller.requestSite('POST', lease, { ttl_seconds: 60 }, undefined, 20))
+        .rejects.toMatchObject({ message: 'Amber site request timed out' });
+      sessions[0]!.settings({ maxConcurrentStreams: 1 });
+      await expect(long).resolves.toEqual({});
+      expect([site.connections(), site.calls.length]).toEqual([1, 1]);
     } finally {
       client.close();
     }
@@ -6245,6 +6278,46 @@ describe('Amber site over HTTP/2', () => {
       await expect(client.extendLease(BOX_ID, 60)).rejects.toMatchObject({ message: 'Amber site request timed out' });
       expect(Date.now() - started).toBeLessThan(1_500);
     } finally {
+      client.close();
+    }
+  });
+
+  it('clears the clock of an HTTP/1.1 call that is aborted', async () => {
+    const server = https.createServer({ key: KEY, cert: CERT }, (req) => req.resume());
+    server.on('secureConnection', (socket) => {
+      openSockets.add(socket);
+      socket.on('close', () => openSockets.delete(socket));
+    });
+    openServers.push(server);
+    let heard = 0;
+    server.on('request', () => {
+      heard += 1;
+    });
+    const siteUrl = `https://door.test:${await listening(server)}`;
+    trustLocalSite();
+    const client = new AmberClient({ apiKey: 'test', siteUrl, prewarmSessions: 0 });
+    const caller = client as unknown as SiteCaller;
+    const clocks: unknown[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const set = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+      const timer = realSetTimeout(run, ms);
+      // The call's time, less what passed before each timer was armed.
+      if (ms !== undefined && ms > 120_000 && ms <= 123_456) clocks.push(timer);
+      return timer;
+    }) as typeof setTimeout);
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const controller = new AbortController();
+      const call = caller.requestSite('POST', lease, { ttl_seconds: 60 }, controller.signal, 123_456);
+      await vi.waitFor(() => expect(heard).toBe(1));
+      controller.abort();
+      await expect(call).rejects.toMatchObject({ message: 'Amber site request aborted' });
+      // The dial's wait and the call's own clock: each timer armed for the call's time is cleared once it ends.
+      expect(clocks.length).toBeGreaterThan(0);
+      for (const clock of clocks) expect(cleared).toHaveBeenCalledWith(clock);
+    } finally {
+      set.mockRestore();
+      cleared.mockRestore();
       client.close();
     }
   });
@@ -6577,6 +6650,93 @@ describe('Amber site over HTTP/2', () => {
       } finally {
         first.close();
         second.close();
+      }
+    });
+
+    it('send nothing for the creates alone that wait for a stream when the client closes, and warn of nothing', async () => {
+      pool.settings.maxStreams = 1;
+      pool.settings.maxConnections = 1;
+      let release: () => void = () => undefined;
+      const site = await h2Site((call) => {
+        if (call.target === '/api/v1/sandboxes/batch') return reply(call.stream, 404, { error: { code: 'not_found' } });
+        // The first create alone holds the one stream until the test lets it go.
+        if (call.method === 'POST') {
+          release = () => reply(call.stream, 503, noRoom);
+          return;
+        }
+        reply(call.stream, 200, { sandboxes: [] });
+      });
+      const warnings: Error[] = [];
+      const warned = (warning: Error) => warnings.push(warning);
+      process.on('warning', warned);
+      const client = site.client();
+      try {
+        // Two creates of one turn learn that the site has no batch route, and then go alone.
+        const learned = [client.create(), client.create()];
+        await vi.waitFor(() => expect(asked(site.calls)).toEqual(['POST /api/v1/sandboxes/batch', 'POST /api/v1/sandboxes']));
+        // More than the 10 listeners on one signal after which Node 20 warns, each on the client's close.
+        const waiting = Array.from({ length: 12 }, () => client.create());
+        await pause(100);
+        client.close();
+        const ended = await Promise.allSettled(waiting);
+        for (const outcome of ended) {
+          expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'Amber client is closed' } });
+        }
+        release();
+        const reasons = (await Promise.allSettled(learned))
+          .map((outcome) => ((outcome as PromiseRejectedResult).reason as { message: string; code?: string }));
+        expect(reasons.map((reason) => reason.code ?? reason.message).sort()).toEqual(['Amber client is closed', 'no_room']);
+        await pause(100);
+        expect(asked(site.calls)).toEqual(['POST /api/v1/sandboxes/batch', 'POST /api/v1/sandboxes']);
+        expect(warnings.filter((warning) => warning.name === 'MaxListenersExceededWarning')).toEqual([]);
+      } finally {
+        process.off('warning', warned);
+        client.close();
+      }
+    });
+
+    it('send nothing for a create that waits for an HTTP/1.1 socket when its client closes', async () => {
+      const agent = amberTestHooks.siteAgent as https.Agent;
+      const limit = agent.maxSockets;
+      agent.maxSockets = 1;
+      let posts = 0;
+      let release: () => void = () => undefined;
+      const server = https.createServer({ key: KEY, cert: CERT }, (req, res) => {
+        req.resume();
+        if (req.method !== 'POST') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ sandboxes: [] }));
+          return;
+        }
+        posts += 1;
+        // The first create holds the one socket until the test lets it go.
+        release = () => {
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(noRoom));
+        };
+      });
+      server.on('secureConnection', (socket) => {
+        openSockets.add(socket);
+        socket.on('close', () => openSockets.delete(socket));
+      });
+      openServers.push(server);
+      const siteUrl = `https://door.test:${await listening(server)}`;
+      trustLocalSite();
+      const client = new AmberClient({ apiKey: 'test', siteUrl, prewarmSessions: 0 });
+      try {
+        const held = client.create();
+        await vi.waitFor(() => expect(posts).toBe(1));
+        const queued = client.create();
+        await pause(50);
+        client.close();
+        await expect(queued).rejects.toMatchObject({ message: 'Amber client is closed' });
+        release();
+        await expect(held).rejects.toMatchObject({ status: 503, code: 'no_room' });
+        await pause(100);
+        expect(posts).toBe(1);
+      } finally {
+        agent.maxSockets = limit;
+        client.close();
       }
     });
 

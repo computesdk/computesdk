@@ -1,3 +1,4 @@
+import { setMaxListeners } from 'node:events';
 import * as http2 from 'node:http2';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -2938,6 +2939,12 @@ function siteStream(
   timeoutMs: number,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    // A call whose time ran out opens no stream, and sends nothing.
+    if (!(timeoutMs > 0)) {
+      releaseSiteSession(origin, entry);
+      reject(unsentError('Amber site request timed out'));
+      return;
+    }
     let stream: http2.ClientHttp2Stream;
     try {
       stream = entry.session.request(
@@ -3090,6 +3097,8 @@ export class AmberClient {
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+    // Every create that waits for a connection listens to the close signal: there is no limit to how many do.
+    setMaxListeners(0, this.#closeController.signal);
     if (!dependencies.siteRequest && this.#config.prewarmSite) warmSiteOrigin(this.#config.siteUrl, this.#config.timeoutMs);
     const { user, person } = this.#config;
     const root = user === 'root';
@@ -3204,6 +3213,8 @@ export class AmberClient {
     const closed = () => sendsNothingOnceClosed && this.#closed;
     if (closed()) throw unsentError(CLIENT_CLOSED);
     if (!(timeoutMs > 0)) throw unsentError('Amber site request timed out');
+    // The call's one deadline, from before any work of its own: its encoding comes out of its time too.
+    const deadline = Date.now() + timeoutMs;
     const url = new URL(target, `${this.#config.siteUrl}/`);
     let encoded: Buffer;
     try {
@@ -3212,6 +3223,9 @@ export class AmberClient {
       if (error && typeof error === 'object') UNSENT.add(error);
       throw error;
     }
+    if (deadline - Date.now() <= 0) throw unsentError('Amber site request timed out');
+    // A create's wait for a connection, and for a socket on HTTP/1.1, also ends when its client closes.
+    const close = sendsNothingOnceClosed ? this.#closeController.signal : undefined;
     if (url.protocol === 'https:') {
       const origin = siteOrigin(url);
       const headers: http2.OutgoingHttpHeaders = {
@@ -3225,10 +3239,8 @@ export class AmberClient {
         'user-agent': 'computesdk-amber',
       };
       // A call that the site never read goes once more, within its time; one that the site may have read never does.
-      const deadline = Date.now() + timeoutMs;
-      // The wait for a connection also ends when a create's client closes. The stream itself listens to `signal` only.
-      const close = this.#closeController.signal;
-      const waits = sendsNothingOnceClosed ? signal ? AbortSignal.any([signal, close]) : close : signal;
+      // The stream itself listens to `signal` only, so a create that went out is never cut by its client's close.
+      const waits = close ? signal ? AbortSignal.any([signal, close]) : close : signal;
       for (let attempt = 0; ; attempt += 1) {
         if (closed()) throw unsentError(CLIENT_CLOSED);
         if (signal?.aborted) throw unsentError('Amber site request aborted');
@@ -3243,23 +3255,25 @@ export class AmberClient {
           if (error && typeof error === 'object') UNSENT.add(error);
           throw error;
         }
-        // Nothing goes out after the call's time, its abort, or its client's close: each fails it as never sent.
+        // Nothing goes out after the call's time, its abort, or its client's close: each fails it as never sent. The
+        // time left is read once, and is the time the stream or the HTTP/1.1 call gets.
+        const afterWait = deadline - Date.now();
         const fail = closed() ? CLIENT_CLOSED
           : signal?.aborted ? 'Amber site request aborted'
-          : deadline - Date.now() <= 0 ? 'Amber site request timed out'
+          : afterWait <= 0 ? 'Amber site request timed out'
           : undefined;
         if (fail) {
           if (entry) releaseSiteSession(origin, entry);
           throw unsentError(fail);
         }
         if (!entry) {
-          if (!h2Only) return this.requestSiteHttp1(url, method, encoded, signal, deadline - Date.now());
+          if (!h2Only) return this.requestSiteHttp1(url, method, encoded, signal, afterWait, close);
           const error = unsentError('Amber site speaks HTTP/1.1');
           SITE_NEEDS_H2.add(error);
           throw error;
         }
         try {
-          return await siteStream(origin, entry, url, method, encoded, headers, signal, deadline - Date.now());
+          return await siteStream(origin, entry, url, method, encoded, headers, signal, afterWait);
         } catch (error) {
           const unsent = error !== null && typeof error === 'object' && SITE_PRESEND.has(error);
           if (!unsent || attempt > 0) {
@@ -3269,7 +3283,7 @@ export class AmberClient {
         }
       }
     }
-    return this.requestSiteHttp1(url, method, encoded, signal, timeoutMs);
+    return this.requestSiteHttp1(url, method, encoded, signal, deadline - Date.now(), close);
   }
 
   /**
@@ -3303,13 +3317,16 @@ export class AmberClient {
         } catch (error) {
           if (signal?.aborted) throw error;
         }
+        // A call whose own time ran out drops no connection, as a call with more time may still wait on it.
+        if (deadline - Date.now() <= 0) throw unsentError('Amber site request timed out');
         const claimed = claimSiteSession(origin);
         if (claimed) return claimed;
         const shut = origin.sessions.find((entry) => entry.active === 0
           && entry.session.remoteSettings?.maxConcurrentStreams === 0);
         if (shut) {
+          if (stale >= 2) throw unsentError('Amber site could not be reached');
+          stale += 1;
           dropSiteSession(origin, shut);
-          if ((stale += 1) > 2) throw unsentError('Amber site could not be reached');
         }
         continue;
       }
@@ -3319,37 +3336,41 @@ export class AmberClient {
     }
   }
 
+  /**
+   * One site call over HTTP/1.1, through SITE_AGENT, within `timeoutMs` of wall-clock time. `closeSignal` is a create's
+   * client's close: while the request still waits for a socket it sent nothing, and the close ends it, as never sent.
+   */
   private requestSiteHttp1(
     url: URL,
     method: string,
     encoded: Buffer,
     signal: AbortSignal | undefined,
     timeoutMs: number,
+    closeSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
+    if (closeSignal?.aborted) return Promise.reject(unsentError(CLIENT_CLOSED));
     if (signal?.aborted) return Promise.reject(unsentError('Amber site request aborted'));
+    if (!(timeoutMs > 0)) return Promise.reject(unsentError('Amber site request timed out'));
     return new Promise((resolve, reject) => {
       let settled = false;
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        request.destroy(safeError('Amber site request aborted'));
-        reject(safeError('Amber site request aborted'));
-      };
       const done = (error?: unknown, value?: Record<string, unknown>) => {
         if (settled) return;
         settled = true;
         clearTimeout(clock);
         signal?.removeEventListener('abort', onAbort);
+        closeSignal?.removeEventListener('abort', onClose);
         if (error !== undefined) reject(error);
         else resolve(value!);
       };
-      // A wall clock to the call's deadline, over its wait for a socket and an answer that trickles in. `timeout`
-      // below ends only a socket that goes quiet. A call still waiting for a socket sent nothing.
-      const clock = setTimeout(() => {
-        const error = request.socket ? safeError('Amber site request timed out') : unsentError('Amber site request timed out');
+      /** Ends the call with `error`, then the request: the request's own events come later, and find it settled. */
+      const end = (error: Error) => {
         done(error);
         request.destroy(error);
-      }, timeoutMs);
+      };
+      const onAbort = () => end(safeError('Amber site request aborted'));
+      const onClose = () => {
+        if (!request.socket) end(unsentError(CLIENT_CLOSED));
+      };
       const request = https.request(url, {
         method,
         headers: {
@@ -3390,7 +3411,17 @@ export class AmberClient {
           else done(undefined, answer.value);
         });
       });
+      // A wall clock to the call's deadline, over its wait for a socket and an answer that trickles in. `timeout`
+      // above ends only a socket that goes quiet. A call still waiting for a socket sent nothing.
+      const clock = setTimeout(() => {
+        end(request.socket ? safeError('Amber site request timed out') : unsentError('Amber site request timed out'));
+      }, timeoutMs);
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (closeSignal) {
+        closeSignal.addEventListener('abort', onClose, { once: true });
+        // Once the request has its socket, it may go out: a close then leaves it alone.
+        request.once('socket', () => closeSignal.removeEventListener('abort', onClose));
+      }
       request.once('timeout', () => request.destroy(safeError('Amber site request timed out')));
       request.once('error', (error) => {
         if ((error as Error).name === 'AmberError') done(error);
@@ -4782,7 +4813,7 @@ export class AmberClient {
       return Promise.reject(error);
     }
     if (this.#dependencies.siteRequest || !this.#siteTakesCreateBatch) {
-      return this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+      return this.requestSite('POST', '/api/v1/sandboxes', siteBody, undefined, this.#config.timeoutMs, false, true);
     }
     return new Promise((done, failed) => {
       let turn = this.#createTurn;
