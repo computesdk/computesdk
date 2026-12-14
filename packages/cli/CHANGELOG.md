@@ -1,5 +1,11 @@
 # @computesdk/cli
 
+## 2.7.12
+
+### Patch Changes
+
+- 23afe8c: Add `compute byok concurrency set|clear` to set the most sandboxes an org runs on its own provider key at once, and show the limit and live count in `compute byok show`. A full key routes creates to the next provider instead of failing.
+
 ## 2.7.11
 
 ### Patch Changes
