@@ -232,7 +232,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
-  'strategy', 'byok', 'only', 'ignore', 'ports',
+  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -347,6 +347,11 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   if (label !== undefined) body.label = label;
   if (opts.secrets !== undefined) body.secrets = opts.secrets;
   if (opts.disk !== undefined) body.disk = opts.disk;
+
+  // The factory starts the egress router itself after create; the platform
+  // only records that one was asked for, so getById knows to look for it.
+  // Never the injector URL or token.
+  if (opts.egress && typeof opts.egress === 'object') body.egress = true;
 
   body.idempotencyKey = opts.idempotencyKey ?? `sdk-create:${randomUUID()}`;
   return body;
@@ -730,6 +735,10 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           throw error;
         }
       },
+
+      // The platform records whether the create asked for the egress router;
+      // null/absent (older rows or platforms) stays unknown, so getById probes.
+      egressRequested: (inst: PlatformInstance) => (inst.detail.egress === false ? false : undefined),
 
       filesystem: {
         readFile: async (inst: PlatformInstance, path: string): Promise<string> => {

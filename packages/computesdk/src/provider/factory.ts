@@ -371,6 +371,14 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   // Optional provider-specific typed getInstance method
   getInstance?: (instance: TInstance) => TInstance;
 
+  /**
+   * Optional: whether an egress router was ever requested for this instance,
+   * for providers that record it (the platform's `sandbox.egress`). `false`
+   * lets `getById` skip probing the instance for the router's pointer file;
+   * `undefined`, or no method, means unknown, so it probes.
+   */
+  egressRequested?: (instance: TInstance) => boolean | undefined;
+
   // Optional filesystem methods
   filesystem?: {
     readFile: (instance: TInstance, path: string, runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>) => Promise<string>;
@@ -1279,8 +1287,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const instance = this.wrap(result);
     // Reattach a running router's info; nothing to read if none ever ran.
     // Only via a native file API: the shell fallback would turn every getById
-    // into command execs on the box.
-    if (this.methods.filesystem) {
+    // into command execs on the box. A provider that records no router was
+    // requested skips the read entirely.
+    if (
+      this.methods.filesystem &&
+      this.methods.egressRequested?.(normalizeInstanceResult(result).instance) !== false
+    ) {
       instance.egress = await readInstanceEgress(instance).catch(() => undefined);
     }
     return instance;

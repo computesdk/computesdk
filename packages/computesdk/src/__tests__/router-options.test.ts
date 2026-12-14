@@ -87,3 +87,39 @@ describe('platform router options', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+describe('platform egress flag', () => {
+  const egress = { injectorUrl: 'https://injector.example', injectorToken: 'secret-token', credentialedHosts: ['api.example.com'] };
+
+  function reconnect(detailEgress: boolean | null | undefined) {
+    const urls: string[] = [];
+    const fetcher = vi.fn(async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes('/files')) return json({ error: 'path does not exist' }, 404);
+      return json({ sandbox: { ...detail, ...(detailEgress === undefined ? {} : { egress: detailEgress }) } });
+    });
+    const provider = platform({ apiKey: 'csdk_test', fetch: fetcher as unknown as typeof fetch });
+    return { provider, fileReads: () => urls.filter((url) => url.includes('/files')).length };
+  }
+
+  it('sends egress: true on create, never the injector settings', async () => {
+    const { provider, sent } = setup();
+    await provider.instances!.plan!({ egress });
+    expect(sent()).toEqual({ egress: true, dryRun: true });
+  });
+
+  it('skips the router probe on getById when the platform recorded no egress', async () => {
+    const { provider, fileReads } = reconnect(false);
+    const instance = await provider.instances!.getById('sb_route');
+    expect(instance?.egress).toBeUndefined();
+    expect(fileReads()).toBe(0);
+  });
+
+  it('still probes when egress was requested or is unknown', async () => {
+    for (const value of [true, null, undefined]) {
+      const { provider, fileReads } = reconnect(value);
+      await provider.instances!.getById('sb_route');
+      expect(fileReads()).toBe(1);
+    }
+  });
+});
