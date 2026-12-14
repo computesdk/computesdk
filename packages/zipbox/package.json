@@ -40,7 +40,8 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "@zipbox/sdk": "^0.6.0",
-    "computesdk": "workspace:*"
+    "computesdk": "workspace:*",
+    "undici": "6.29.2"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",

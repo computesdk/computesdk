@@ -61,7 +61,8 @@ const isGone = (status: SandboxStatus) => status === 'deleting' || status === 'd
 
 // Every new machine name is permanent, and an account holds 250 of them. Creating and destroying boxes under fresh
 // names would use the account up, so a create without a name reuses one from a pool of names this account owns:
-// `csdk-<account>-<n>`, the lowest n with no live box. https://zipbox.ai/docs/machine-limit
+// `csdk-<account>-<n>`, the lowest n with no box left: a box that is still deleting holds its name.
+// https://zipbox.ai/docs/machine-limit
 const prefixes = new WeakMap<Zipbox, Promise<string>>();
 const claiming = new Set<string>();
 const heldElsewhere = new Set<string>();
@@ -84,7 +85,7 @@ async function createFromPool(zb: Zipbox, options: { tier?: SandboxTier; ttlSeco
   const prefix = await poolPrefix(zb);
   let taken: string | undefined;
   for (;;) {
-    const live = new Set((await zb.sandboxes.list()).filter((b) => !isGone(b.status)).map((b) => b.name));
+    const live = new Set((await zb.sandboxes.list()).filter((b) => b.status !== 'destroyed').map((b) => b.name));
     // A name that was taken but has no box in this account is held by another account: skip it from now on.
     if (taken && !live.has(taken)) heldElsewhere.add(taken);
     let n = 0;
@@ -120,9 +121,17 @@ async function create(config: ZipboxConfig, options: CreateInstanceOptions = {})
   const tier = (options as { tier?: SandboxTier }).tier;
   const ttlSeconds = options.timeout ? Math.max(MIN_DEADLINE_S, Math.ceil(options.timeout / 1000)) : undefined;
   const settings = { ...(tier && { tier }), ...(ttlSeconds && { ttlSeconds }) };
+  // Built before the box exists, so an invalid name refuses the create instead of leaving a box behind.
+  const profile = options.envs && Object.keys(options.envs).length > 0 ? profileScript(options.envs) : undefined;
   const box = options.name ? await zb.sandboxes.create({ ...settings, name: options.name }) : await createFromPool(zb, settings);
-  if (options.envs && Object.keys(options.envs).length > 0) {
-    await box.files.write('/etc/profile.d/computesdk-env.sh', profileScript(options.envs));
+  if (profile) {
+    try {
+      await box.files.write('/etc/profile.d/computesdk-env.sh', profile);
+    } catch (error) {
+      // The caller never gets this box's id, so it can't delete it: delete it here.
+      await zb.sandboxes.delete(box.id).catch(() => undefined);
+      throw error;
+    }
   }
   return { instance: box, instanceId: box.id };
 }

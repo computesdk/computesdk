@@ -43,6 +43,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sandboxes.create.mockResolvedValue(box);
   sandboxes.list.mockResolvedValue([]);
+  sandboxes.delete.mockResolvedValue(undefined);
 });
 
 describe('config', () => {
@@ -68,6 +69,16 @@ describe('create', () => {
     ]);
     await provider.instances.create();
     expect(sandboxes.create.mock.calls[1][0].name).toBe(`${prefix}-1`);
+  });
+
+  it('treats a name whose box is still deleting as taken, and picks it again once destroyed', async () => {
+    const prefix = (await provider.instances.create(), sandboxes.create.mock.calls[0][0].name.slice(0, -2));
+    sandboxes.list.mockResolvedValue([{ id: 'a', name: `${prefix}-0`, status: 'deleting' }]);
+    await provider.instances.create();
+    expect(sandboxes.create.mock.calls[1][0].name).toBe(`${prefix}-1`);
+    sandboxes.list.mockResolvedValue([{ id: 'a', name: `${prefix}-0`, status: 'destroyed' }]);
+    await provider.instances.create();
+    expect(sandboxes.create.mock.calls[2][0].name).toBe(`${prefix}-0`);
   });
 
   it("retries past a name this account's other client took, without skipping it for good", async () => {
@@ -111,6 +122,17 @@ describe('create', () => {
   it('writes create envs where every login shell reads them', async () => {
     await provider.instances.create({ name: 'env', envs: { TOKEN: "it's" } });
     expect(box.files.write).toHaveBeenCalledWith('/etc/profile.d/computesdk-env.sh', "export TOKEN='it'\\''s'\n");
+  });
+
+  it('refuses an invalid env name before creating a box', async () => {
+    await expect(provider.instances.create({ name: 'env', envs: { 'BAD-NAME': 'x' } })).rejects.toThrow(/BAD-NAME/);
+    expect(sandboxes.create).not.toHaveBeenCalled();
+  });
+
+  it('deletes the box when writing its envs fails', async () => {
+    box.files.write.mockRejectedValueOnce(new ZipboxError('unavailable'));
+    await expect(provider.instances.create({ name: 'env', envs: { A: '1' } })).rejects.toThrow('unavailable');
+    expect(sandboxes.delete).toHaveBeenCalledWith(box.id);
   });
 
   it('refuses snapshots and templates', async () => {

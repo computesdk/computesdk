@@ -4215,6 +4215,9 @@ importers:
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
+      undici:
+        specifier: 6.29.2
+        version: 6.29.2
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
