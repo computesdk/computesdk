@@ -42,7 +42,9 @@ saves.
 `metadata` (stored as labels), `timeout`, `vcpus`, `memoryMiB`, `diskMiB` and
 `envs`. `timeout` is the sandbox's lifetime: Runtime deletes it then, 30 minutes
 when none is given (`create: { deleteAfterSeconds: 0 }` keeps it until
-destroyed). `sandbox.destroy()` deletes the sandbox, its memory and its disk.
+destroyed). `sandbox.extendLifetime(ms)` moves the end to `ms` from now
+(whole seconds, at most ten years per call, renewable without a total cap); it
+does nothing for a sandbox kept until destroyed. `sandbox.destroy()` deletes the sandbox, its memory and its disk.
 `sandbox.getInstance()` returns the `withruntime` sandbox for anything
 else Runtime offers: processes, terminals, previews, network rules, desktop
 and more.

@@ -50,6 +50,14 @@ export interface E2BConfig {
   diskMiB?: number;
 }
 
+/** Sandbox lifetime when neither the create options nor the config set `timeout`. */
+const E2B_DEFAULT_TIMEOUT_MS = 300_000;
+/**
+ * Longest an E2B sandbox can be kept alive. The e2b SDK's `Sandbox.setTimeout` doc states 24 hours on
+ * the Pro plan (1 hour on Hobby); this is the Pro plan limit.
+ */
+const E2B_MAX_LIFETIME_MS = 86_400_000;
+
 /** The disk every E2B team gets at least (Hobby's 10 GiB), declared when `diskMiB` isn't set. */
 export const E2B_DEFAULT_DISK_MIB = 10240;
 
@@ -190,7 +198,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        const timeout = options?.timeout ?? config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
 
         try {
           let sandbox: E2BSandbox;
@@ -333,6 +341,12 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       pause: async (sandbox: E2BSandbox): Promise<void> => { await sandbox.pause(); },
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: { memory: true },
+
+      lifetime: { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS },
+      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(Math.min(ms, E2B_MAX_LIFETIME_MS));
+      },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

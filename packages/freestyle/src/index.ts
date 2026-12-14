@@ -535,6 +535,23 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         };
       },
 
+      // No `lifetime` values: the adapter sets no `ttlSeconds`, so a running
+      // VM has no deadline, but Freestyle still pauses it when idle and
+      // deletes it after `autoDeleteSeconds` stopped, so it isn't unbounded.
+      extendLifetime: async (sandbox: Vm, ms: number) => {
+        const data = await sandbox.data();
+        const ttl = data.ttlSeconds;
+        if (ttl === undefined || ttl === null || ttl < 0) return; // no deadline
+        // `ttlSeconds` counts from creation, not from now (vms/types.d.ts
+        // UpdateVmOptions.ttlSeconds). Without a creation time, add ms to the
+        // ttl, which never shortens it.
+        const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
+        const totalMs = Number.isNaN(created)
+          ? ttl * 1000 + Math.max(0, ms)
+          : Date.now() + Math.max(0, ms) - created;
+        await sandbox.update({ ttlSeconds: Math.ceil(totalMs / 1000) });
+      },
+
       getUrl: async (_sandbox: Vm, options: { port: number; protocol?: string }): Promise<string> => {
         throw new Error(
           `Freestyle does not expose a per-port URL for port ${options.port}. Map a domain to the VM with ` +

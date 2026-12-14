@@ -285,6 +285,14 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
       resume: (sandbox) => sandbox.connect({ timeoutMs: sandboxTimeouts.get(sandbox) }),
       pauseCapabilities: { memory: true },
 
+      lifetime: { defaultMs: 300_000 },
+      // Novita's SDK states no maximum lifetime, so none is declared.
+      // setTimeout posts E2B's POST /sandboxes/{id}/timeout, which sets the expiry to `ms` from now
+      // (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox, ms) => {
+        await sandbox.setTimeout(ms);
+      },
+
       attachVolume: async (sandbox, volume, mountPath) => {
         const ref = resolveVolumeRef(volume);
         await sandbox.mountVolume(ref.name ?? ref.id!, mountPath);

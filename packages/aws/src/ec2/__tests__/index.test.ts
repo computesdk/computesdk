@@ -710,3 +710,9 @@ describe('helpers', () => {
     await expect(sandbox.getUrl({ port: 3000 })).resolves.toBe(`https://${INSTANCE_ID}-3000.example.test`);
   });
 });
+
+describe('ec2 lifetime', () => {
+  it('declares no lifetime limit: an instance runs until it is terminated', () => {
+    expect(ec2(makeConfig()).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});

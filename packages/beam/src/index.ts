@@ -77,6 +77,12 @@ const beamGate = createConfigGate();
 /** Stamps created/connected instances so their instance ops re-enter the gate under their own config. */
 const beamStamp = createConfigStamp<BeamConfig>();
 
+/** The keep-warm this adapter sends when create sets no timeout, in seconds. */
+const DEFAULT_KEEP_WARM_SECONDS = 300;
+
+/** Sandboxes created with `keepWarmSeconds: -1`, which Beam never times out. */
+const neverTimesOut = new WeakSet<SandboxInstance>();
+
 function beamKey(config: BeamConfig): string {
   return JSON.stringify(resolveBeamOpts(config));
 }
@@ -374,7 +380,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           const sandboxConfig: any = {
             name: sandboxName,
-            keepWarmSeconds: 300,
+            keepWarmSeconds: DEFAULT_KEEP_WARM_SECONDS,
             ...providerOptions,
           };
 
@@ -421,6 +427,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           cacheKey = sandboxCacheKey(sandboxConfig);
           const sandbox = getCachedSandbox(cacheKey, sandboxConfig);
           const instance = await sandbox.create({ waitForReady: false });
+          if (sandboxConfig.keepWarmSeconds === -1) neverTimesOut.add(instance);
           return { instance: beamStamp.stamp(instance, config), instanceId: instance.containerId };
         } catch (error) {
           if (cacheKey) sandboxCache.delete(cacheKey);
@@ -527,6 +534,16 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           timeout: 300000,
           metadata: { containerId: sandbox.containerId, runtime },
         };
+      },
+
+      // Beam ends a sandbox when its keep-warm runs out; no total cap is published.
+      lifetime: { defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 },
+      // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).
+      extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
+        if (!Number.isFinite(ms) || ms <= 0) throw new Error('Beam lifetime extension must be a positive number of milliseconds');
+        // One created to never time out has no deadline to move.
+        if (neverTimesOut.has(sandbox)) return;
+        await withBeamInstance(sandbox, () => sandbox.updateTtl(Math.ceil(ms / 1000)));
       },
 
       getUrl: async (sandbox: SandboxInstance, options: { port: number; protocol?: string }): Promise<string> =>

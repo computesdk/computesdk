@@ -120,6 +120,8 @@ Commands take `cwd`, `env`, `timeout` and `background`, and one that exits non-z
 
 The filesystem API reads, writes, lists and removes files, creates directories and checks whether a path exists. Sandboxes are managed with `create`, `getById`, `list` (every sandbox that has not ended) and `destroy`; snapshots with `snapshot.create(sandboxId)`, `snapshot.list()` and `snapshot.delete(id)`. Every sandbox runs under a spend cap: yours, `PROMIGENCE_SPEND_CAP`, or your organization's default.
 
+Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies, and no sandbox runs past your account's session limit (`me().limits.max_session_s`), so the provider declares neither. `extendLifetime(ms)` sets the timeout to what the sandbox has run plus `ms` (at least 60 s), clamped to that session limit.
+
 ### Supported runtimes
 
 The built-in base snapshot comes with Python, Node.js and Go, plus git and common build tools. Any container image works through `image`. So does any snapshot you build with the Promigence CLI, through `templateId`.

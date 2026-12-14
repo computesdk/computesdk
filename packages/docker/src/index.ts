@@ -127,6 +127,8 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
   name: PROVIDER,
   methods: {
     instances: {
+      // A container runs a keep-alive loop until it is stopped or removed.
+      lifetime: { unbounded: true },
       create: async (config: DockerConfig, options?: CreateInstanceOptions) => {
         const cfg: DockerConfig = { ...defaultDockerConfig, ...config };
         const effectiveRuntime: string = ((options as any)?.runtime ?? cfg.runtime ?? 'python') as string;

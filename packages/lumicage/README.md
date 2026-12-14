@@ -83,6 +83,7 @@ interface LumiCageConfig {
 - **Command execution**: real exit codes, env and cwd per command; a non-zero exit is returned, not thrown
 - **Streaming and processes**: stdout/stderr streaming, stdin, background processes and signals (envd, as on E2B)
 - **Pause/resume**: pause keeps memory and the filesystem
+- **Lifetime**: 300,000 ms by default (`timeout`); `instance.extendLifetime(ms)` sets the sandbox to expire `ms` from now. No maximum is declared
 - **Filesystem**: read, write, list, mkdir, exists, remove
 - **Preview URLs**: `getUrl({ port })` returns `https://{port}-{instanceId}.lumicage.dev`
 - **Snapshots and templates**: snapshot a running sandbox; list and delete templates

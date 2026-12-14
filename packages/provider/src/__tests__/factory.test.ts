@@ -797,6 +797,15 @@ describe('pause/resume and snapshot capabilities', () => {
     expect((await fixed.sandbox.create()).extendLifetime).toBeUndefined()
   })
 
+  it('passes an explicit no-limit lifetime through and refuses one with a max too', () => {
+    const forever = defineProvider({ name: 'mock', methods: { sandbox: { ...base(), lifetime: { unbounded: true } } } })({})
+    expect(forever.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    // A max and "no limit" contradict each other; the declaration is a bug.
+    expect(() =>
+      defineProvider({ name: 'mock', methods: { sandbox: { ...base(), lifetime: { maxMs: 3600000, unbounded: true } } } })({}),
+    ).toThrow(/maxMs.*unbounded/)
+  })
+
   it('exposes waitUntilReady for eventually-ready snapshots', async () => {
     const waitUntilReady = vi.fn().mockResolvedValue(undefined)
     const provider = defineProvider({

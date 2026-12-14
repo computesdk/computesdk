@@ -18,6 +18,8 @@ export interface FakeOptions {
   /** How long each line of the streaming loop takes, in ms (default 40). */
   tickMs?: number;
   snapshots?: Array<Record<string, unknown>>;
+  /** What `me()` reports as `limits.max_session_s`; absent when undefined. */
+  maxSessionS?: number;
 }
 
 export interface Call {
@@ -32,6 +34,8 @@ interface SandboxRow {
   state: string;
   created_at: string;
   timeout_ms?: number;
+  /** Running time since hand-over, paused time excluded; `null` when not known. */
+  elapsed_ms?: number | null;
   outcome?: string;
 }
 
@@ -308,6 +312,12 @@ export class FakeClient {
       s.state = 'paused';
       return { ok: true, sandbox_id: sandboxId, state: 'paused', paused_id: `pause_${sandboxId}`, took_ms: 5, ...(alreadyPaused ? { already_paused: true } : {}) };
     },
+    patch: async (sandboxId: string, opts: { timeoutMs?: number }) => {
+      this.record('sandboxes.patch', sandboxId, opts);
+      const s = this.need(sandboxId);
+      if (opts.timeoutMs !== undefined) s.timeout_ms = opts.timeoutMs;
+      return { ok: true, sandbox_id: sandboxId, ...(opts.timeoutMs === undefined ? {} : { timeout_ms: opts.timeoutMs }) };
+    },
     resume: async (sandboxId: string, opts?: Record<string, unknown>) => {
       this.record('sandboxes.resume', sandboxId, opts);
       const s = this.need(sandboxId);
@@ -411,7 +421,8 @@ export class FakeClient {
 
   async me() {
     this.record('me');
-    return { org_id: 'org_1', default_spend_cap: 2 };
+    const limits = this.cfg.maxSessionS === undefined ? {} : { limits: { max_session_s: this.cfg.maxSessionS } };
+    return { org_id: 'org_1', default_spend_cap: 2, ...limits };
   }
 
   /** One page of snapshots: `limit` of them, and an opaque cursor to the next page. */

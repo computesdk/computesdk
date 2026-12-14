@@ -68,6 +68,8 @@ function client(config: BoatConfig): BoatApi {
 }
 
 const LIFECYCLE_TIMEOUT_MS = 300_000;
+/** Boat stops a sandbox after one hour when no TTL is given (the SDK's ForkRequest.ttlSeconds). */
+const DEFAULT_LIFETIME_MS = 3_600_000;
 const LIFECYCLE_POLL_MS = 500;
 
 function seconds(ms: number): number {
@@ -281,6 +283,13 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
       pause: stopAndWait,
       resume: resumeAndWait,
       pauseCapabilities: { memory: false },
+      // Boat's TTL stops (archives) the sandbox, which can be resumed; no total cap is published.
+      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds. extendOnly never moves it
+      // earlier and leaves a sandbox with auto-stop disabled as it is (UpdateSandboxRequest).
+      extendLifetime: async (sandbox, ms) => {
+        await sandbox.api.update({ sandboxId: sandbox.id, updateSandboxRequest: { ttlSeconds: seconds(ms), extendOnly: true } });
+      },
     },
     snapshot: {
       create: (config, sandboxId, options) => saveSnapshot(client(config), config, sandboxId, options),

@@ -142,6 +142,37 @@ async function resume(sandbox: PethostSandbox): Promise<PethostSandbox> {
   return { ...sandbox, record };
 }
 
+/** Largest deleteAfterSeconds Pethost takes: a uint32 of seconds. */
+const MAX_DELETE_AFTER_SECONDS = 0xffffffff;
+
+/**
+ * Keeps a sandbox `ms` more from now: deleteAfterSeconds counts from its create, so it becomes the
+ * sandbox's age plus `ms`, in whole seconds rounded up. A sandbox without one (absent or 0) has no
+ * deadline, so nothing changes. The whole lifecycle group is sent back, since a group sent replaces
+ * the sandbox's.
+ */
+async function extendLifetime(sandbox: PethostSandbox, ms: number): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    const record = await sandbox.client.getSandbox({ sandboxId: sandbox.sandboxId });
+    const current = record.settings?.lifecycle;
+    if (!current?.deleteAfterSeconds) return;
+    if (!record.createTime) throw new Error(`Pethost did not answer when sandbox ${sandbox.sandboxId} was created, so its lifetime cannot be extended.`);
+    const age = Date.now() - record.createTime.getTime();
+    const deleteAfterSeconds = Math.min(Math.max(Math.ceil((age + Math.max(ms, 0)) / 1000), 1), MAX_DELETE_AFTER_SECONDS);
+    try {
+      await sandbox.client.updateSandbox({
+        sandboxId: sandbox.sandboxId,
+        ifRevision: record.revision,
+        settings: { lifecycle: { ...current, deleteAfterSeconds } },
+      });
+      return;
+    } catch (error) {
+      // Another call changed the sandbox's settings in between: read them again.
+      if (!isCode(error, 'ABORTED') || attempt >= 2) throw error;
+    }
+  }
+}
+
 export interface PethostProvider extends Provider<PethostSandbox, PethostTemplate, PethostSnapshot> {
   snapshot: ProviderSnapshotManager<PethostSnapshot>;
   template: ProviderTemplateManager<PethostTemplate, PethostCreateTemplateOptions>;
@@ -233,9 +264,10 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       },
       resume,
       pauseCapabilities: { memory: true },
-      // No cap on a sandbox's life unless create asks for one: it is deleted when asked, by its idle
-      // timer (timeout), or at the end of its deleteAfterSeconds.
+      // No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
+      // the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
       lifetime: {},
+      extendLifetime,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: sandbox => sandbox,
     },

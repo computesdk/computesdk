@@ -38,8 +38,17 @@ export interface UpstashConfig {
   apiKey?: string;
   /** Default runtime environment (e.g. 'node', 'python') */
   runtime?: string;
-  /** Execution timeout in milliseconds (default: 600000) */
+  /** Upstash Box SDK request timeout in milliseconds (the SDK defaults to 600000) */
   timeout?: number;
+}
+
+/** Longest ephemeral box `ttl` Upstash takes, in seconds (EphemeralBoxConfig). */
+const MAX_EPHEMERAL_TTL_SECONDS = 259_200;
+
+/** A create `timeout` (ms) as an ephemeral box `ttl`: whole seconds, rounded up, at most 3 days. */
+function ephemeralTtlSeconds(timeoutMs: number | undefined): number | undefined {
+  if (timeoutMs === undefined || !(timeoutMs > 0)) return undefined;
+  return Math.min(MAX_EPHEMERAL_TTL_SECONDS, Math.ceil(timeoutMs / 1000));
 }
 
 /**
@@ -171,10 +180,14 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
           );
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 600000;
+        // The SDK's `timeout` is its HTTP request deadline, not a lifetime, so
+        // only the configured one goes there; the SDK defaults it to 600000.
+        const timeout = config.timeout;
         const optRuntime = (options as any)?.runtime as string | undefined;
         const ephemeral = options?.ephemeral;
-        const ttl = (options as any)?.ttl as number | undefined;
+        // Only an ephemeral box has a lifetime: `ttl` seconds, at most 3 days.
+        // A full box has none, so a create `timeout` doesn't reach it.
+        const ttl = ((options as any)?.ttl as number | undefined) ?? ephemeralTtlSeconds(options?.timeout);
 
         try {
           let box: UpstashSandboxInstance;

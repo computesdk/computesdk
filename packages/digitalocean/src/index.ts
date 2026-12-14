@@ -373,6 +373,8 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
 
   methods: {
     instances: {
+      // Sandbox.create takes no lifetime: a sandbox runs (and bills) until it is killed.
+      lifetime: { unbounded: true },
       create: async (config, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const client = getClient(resolved);

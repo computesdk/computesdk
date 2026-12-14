@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compute } from 'computesdk';
 import { AuthError, EnvFailedError, PromigenceError } from '@promigence/sdk';
 import { promigence } from '../index';
@@ -679,5 +679,47 @@ describe('promigence provider (unit, fake client)', () => {
     expect(r.exitCode).toBe(0);
     expect(arg(client.last('sandboxes.exec'), 1).sh).toBe(cmd);
     expect(new TextDecoder().decode(client.fs.get('/tmp/job.sh')?.data)).toBe(script);
+  });
+
+  it('lifetime: declares no default or cap (both are account limits) and extends', () => {
+    expect(setup().provider.instances.lifetime).toEqual({ extendable: true });
+  });
+
+  /** A sandbox that has run `elapsed` ms, in a fake whose account caps sessions at `maxSessionS`. */
+  async function running(elapsed: number | null, maxSessionS?: number) {
+    const { client, c } = setup({ maxSessionS });
+    const sandbox = await c.instances.create({ timeout: 300_000 });
+    client.store.get(sandbox.instanceId)!.elapsed_ms = elapsed;
+    const patched = () => client.calls.filter((call) => call.name === 'sandboxes.patch').map((call) => arg(call.args, 1).timeoutMs);
+    return { client, sandbox, patched };
+  }
+
+  it('extendLifetime: sets the total running time to what the sandbox has run plus ms', async () => {
+    const { sandbox, patched } = await running(120_000);
+    await sandbox.extendLifetime!(600_000.4);
+    expect(patched()).toEqual([720_001]);
+  });
+
+  it("extendLifetime: clamps to the account's session limit", async () => {
+    const { sandbox, patched } = await running(120_000, 3600);
+    await sandbox.extendLifetime!(86_400_000);
+    expect(patched()).toEqual([3_600_000]);
+  });
+
+  it('extendLifetime: never asks for less than 60 s past what it has run, which Promigence refuses', async () => {
+    const { sandbox, patched } = await running(120_000);
+    await sandbox.extendLifetime!(10_000);
+    expect(patched()).toEqual([180_000]);
+  });
+
+  it("extendLifetime: without the running time, counts the sandbox's age, which is never less", async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2030-01-02T03:14:05.000Z') });
+    try {
+      const { sandbox, patched } = await running(null);
+      await sandbox.extendLifetime!(60_000);
+      expect(patched()).toEqual([660_000]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

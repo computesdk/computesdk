@@ -44,6 +44,8 @@ To call Promigence directly from your own code with your own credentials, use th
 
 `pause()`/`resume()` preserve memory. `snapshot.create()` now captures a running sandbox's rootfs and memory while keeping the source running, and reports ended background execs in `metadata.backgroundExecsKilled`. This exception matters even though `capabilities.memory` is `true`: do not assume every background exec survives capture. Restore with `snapshotId`.
 
+Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies, and no sandbox runs past your account's session limit (`me().limits.max_session_s`), so the provider declares neither. `extendLifetime(ms)` sets the timeout to what the sandbox has run plus `ms` (at least 60 s), clamped to that session limit.
+
 ## Installation & Setup
 
 ```bash

@@ -618,6 +618,31 @@ describe('run-cloud provider', () => {
     });
   });
 
+  it('declares its lifetime and restarts the window from now in whole seconds', async () => {
+    const provider = runCloud({ apiKey: 'rc_test' });
+    expect(provider.instances.lifetime).toEqual({ defaultMs: 300_000, extendable: true });
+    const sandbox = await provider.instances.create();
+    setTimeoutMock.mockImplementation(async (_id: string, seconds: number) =>
+      nativeSandbox({ timeoutSeconds: seconds }),
+    );
+
+    await sandbox.extendLifetime!(600_000);
+    expect(setTimeoutMock).toHaveBeenLastCalledWith('sbx_123', 600);
+    expect(sandbox.getInstance().sandbox.timeoutSeconds).toBe(600);
+    await sandbox.extendLifetime!(1);
+    expect(setTimeoutMock).toHaveBeenLastCalledWith('sbx_123', 1);
+    // One call may ask for at most 24 hours.
+    await sandbox.extendLifetime!(3 * 86_400_000);
+    expect(setTimeoutMock).toHaveBeenLastCalledWith('sbx_123', 86_400);
+  });
+
+  it('leaves a sandbox without a lifetime timer alone', async () => {
+    const sandbox = await runCloud({ apiKey: 'rc_test' }).instances.create();
+    getMock.mockResolvedValue(nativeSandbox({ timeoutSeconds: 0 }));
+    await sandbox.extendLifetime!(600_000);
+    expect(setTimeoutMock).not.toHaveBeenCalled();
+  });
+
   it('does not resume on unrelated errors', async () => {
     execMock.mockRejectedValueOnce(new RunCloudError(500, 'boom'));
     const sandbox = await runCloud({ apiKey: 'rc_test' }).sandbox.create();

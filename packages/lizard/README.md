@@ -70,7 +70,9 @@ Create options can override `templateId`, `timeout` and `size`; they also accept
 Sandbox lifetime and command timeout are separate. The sandbox lifetime accepts
 `0` (no deadline) or 1000–2147483647 ms. Command `timeout` accepts 1000–600000 ms,
 with the SDK's 60-second default when omitted. Commands do not extend the sandbox
-lifetime. Always destroy sandboxes when you finish.
+lifetime. `sandbox.extendLifetime(ms)` sets the deadline to `ms` from now
+(1000–2147483647 ms per call, with no total maximum) and leaves a sandbox
+without a deadline alone. Always destroy sandboxes when you finish.
 
 ## Commands and files
 

@@ -160,6 +160,23 @@ const PAUSE_TIMEOUT_MS = 60_000;
 const patchRule = (vm: VM, id: string, rule: Record<string, unknown> | null) =>
   vm.update({ policies: { rules: { [id]: rule } } } as unknown as PatchVmRequest);
 
+/**
+ * Keep a sandbox `ms` more from now. Its lifetime rule counts from its
+ * creation, so `after_created` becomes its age plus `ms`, in whole seconds
+ * rounded up. Past the 30 days Arker schedules, the rule is removed, as
+ * create leaves such a sandbox without one: it lives until it is destroyed.
+ * A sandbox without the rule has no deadline, so nothing changes.
+ */
+async function extendLifetime(sandbox: VM, ms: number): Promise<void> {
+  const fresh = await sandbox.refresh();
+  const rule = fresh.policies?.rules?.[LIFETIME_RULE] as ScheduleRule | undefined | null;
+  if (rule?.type !== 'schedule' || rule.after_created === undefined) return;
+  const created = fresh.created_at ? Date.parse(fresh.created_at) : Number.NaN;
+  if (Number.isNaN(created)) throw new Error(`Arker did not answer when VM ${sandbox.id} was created, so its lifetime cannot be extended`);
+  const lifetimeMs = Date.now() - created + Math.max(ms, 0);
+  await patchRule(sandbox, LIFETIME_RULE, lifetimeRule(Math.max(lifetimeMs, 1)));
+}
+
 const isNotFound = (err: unknown): boolean => err instanceof ArkerError && err.status === 404;
 
 /** True when an inbound rule already serves `port`. */
@@ -939,6 +956,11 @@ export const arker = defineProvider<VM, ArkerConfig>({
         startHold(sandbox);
       },
       pauseCapabilities: { memory: true },
+
+      // Arker deletes a VM only by a rule: without a timeout (or with one past
+      // the 30 days a rule schedules) a sandbox lives until it is destroyed.
+      lifetime: { unbounded: true },
+      extendLifetime,
 
       // --- Filesystem: file bodies over Arker's native sync API, the rest over runCommand ---
 

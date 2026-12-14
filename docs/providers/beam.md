@@ -58,6 +58,8 @@ See [Sandbox sizes](../reference/sizes.md).
 
 Snapshots declare rootfs and memory preservation with the source kept; the declared path is `/root`. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).
 
+Lifetime: `timeout` sets Beam's keep-warm (`keepWarmSeconds`, rounded up to whole seconds); with none, the adapter sends 300 seconds. `sandbox.extendLifetime(ms)` calls Beam's `updateTtl` with `ms` in whole seconds. It does nothing for a sandbox created with `keepWarmSeconds: -1` (never times out). No total maximum is declared.
+
 ## Installation & Setup
 
 ```bash

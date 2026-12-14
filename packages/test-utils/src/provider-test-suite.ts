@@ -489,6 +489,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
       describe('Lifetime', () => {
         it('should declare a consistent lifetime', () => {
           if (lifetime.defaultMs !== undefined) expect(lifetime.defaultMs).toBeGreaterThan(0);
+          expect(lifetime.unbounded && lifetime.maxMs !== undefined).toBeFalsy();
           if (lifetime.maxMs !== undefined && lifetime.defaultMs !== undefined) {
             expect(lifetime.maxMs).toBeGreaterThanOrEqual(lifetime.defaultMs);
           }

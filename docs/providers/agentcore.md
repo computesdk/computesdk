@@ -116,7 +116,7 @@ interface AgentCoreConfig {
 
 * **No preview URLs / ports.** AgentCore Code Interpreter has no inbound network endpoint, so `getUrl()` throws.
 * **No interactive PTY.** Commands are request/response.
-* **Sessions expire.** A session auto-terminates after its idle timeout; create a new sandbox afterward.
+* **Sessions expire.** A session ends `sessionTimeoutSeconds` after it starts, busy or not: 15 minutes by default, 8 hours at most. AgentCore cannot lengthen a running session, so `extendLifetime` is not available; create a new sandbox afterward.
 * **Filesystem persists, shell environment does not.** Files survive across `runCommand` calls, but each command runs in a fresh shell — `cd`, `export`, and shell variables do not carry over. Chain them in one command or use the `cwd`/`env` options.
 * **Background commands don't outlive the call.** `{ background: true }` returns immediately, but AgentCore terminates the process tree when the invocation ends, so the job is killed rather than left running.
 

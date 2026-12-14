@@ -115,6 +115,16 @@ class FakeSession {
   async waitResumed() {
     this.state = 'RUNNING';
   }
+  sticky = false;
+  extends: number[] = [];
+  refreshes = 0;
+  async refresh() {
+    this.refreshes++;
+  }
+  async extend(additionalMs: number) {
+    this.extends.push(additionalMs);
+    this.timeoutAt = new Date(this.timeoutAt.getTime() + Math.min(additionalMs, 86_400_000));
+  }
 }
 
 let shouldNotFind = false;
@@ -214,6 +224,32 @@ describe('luxor provider (mocked SDK)', () => {
     expect(sharedSession.state).toBe('PAUSED');
     await sandbox.resume!();
     expect(sharedSession.state).toBe('RUNNING');
+  });
+
+  it('declares its lifetime and extends from the refreshed deadline', async () => {
+    const provider = tenki({ apiKey: 'tk_test' });
+    expect(provider.sandbox.lifetime).toEqual({ defaultMs: 1_800_000, extendable: true });
+    const sandbox = await provider.sandbox.create();
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    sharedSession.extends = [];
+    sharedSession.refreshes = 0;
+    sharedSession.timeoutAt = new Date(now + 300_000);
+    // 10 minutes wanted, 5 left: add 5 more.
+    await sandbox.extendLifetime!(600_000);
+    expect(sharedSession.refreshes).toBe(1);
+    expect(sharedSession.extends).toEqual([300_000]);
+    // The deadline is already later: no call.
+    await sandbox.extendLifetime!(60_000);
+    expect(sharedSession.extends).toEqual([300_000]);
+    // Over 24h is split into calls of at most 24h each (one call is truncated at 24h).
+    await sandbox.extendLifetime!(50 * 3_600_000 + 0.5);
+    expect(sharedSession.extends).toEqual([300_000, 86_400_000, 86_400_000, 2 * 3_600_000 - 600_000 + 1]);
+    // A sticky session has no deadline: nothing to extend.
+    sharedSession.sticky = true;
+    await sandbox.extendLifetime!(100 * 3_600_000);
+    expect(sharedSession.extends).toHaveLength(4);
+    sharedSession.sticky = false;
   });
 
   it('restores from a snapshot via create({ snapshotId })', async () => {

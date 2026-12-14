@@ -89,6 +89,10 @@ interface LightningNativeSandbox {
   readonly runtime: string;
   readonly timeout: number;
   readonly createdAt: Date;
+  /** Add time (ms) to the sandbox's maximum lifetime. */
+  extendTimeout(timeout: number): Promise<void>;
+  /** Re-read remote state into this object. */
+  refresh(): Promise<void>;
   /** Return the public URL for one of the sandbox's exposed ports; throws if the port was not declared at create time. */
   getPortUrl(port: number | string): string;
   /** Capture a filesystem snapshot of this sandbox (waits for `ready` by default). */
@@ -400,6 +404,19 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
           };
         }
       },
+
+      // No `lifetime`: the adapter sends no timeout unless asked and the SDK
+      // states no default or total cap.
+      // extendTimeout ADDS ms to the sandbox's timeout, which runs from
+      // createdAt, so add only what reaches now + ms. When the deadline can't
+      // be read, add the full ms: the sandbox then lives at least that long.
+      extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
+        await sandbox.refresh();
+        const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
+        const deadline = created + (sandbox.timeout || NaN);
+        const add = Math.ceil(Number.isFinite(deadline) ? Date.now() + ms - deadline : ms);
+        if (add > 0) await sandbox.extendTimeout(add);
+      }),
 
       getInfo: async (sandbox: LightningNativeSandbox): Promise<InstanceInfo> => ({
         id: sandbox.sandboxId,

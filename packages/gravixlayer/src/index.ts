@@ -746,6 +746,30 @@ const createGravixLayerProvider = defineProvider<
       // Pause freezes memory: files and running processes survive resume.
       pauseCapabilities: { memory: true },
 
+      // A runtime "runs until you stop it, or until a timeout you set expires"
+      // (gravixlayer README, Runtimes); the adapter sets none unless asked.
+      lifetime: { unbounded: true },
+      // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);
+      // the SDK takes a positive whole number of seconds and returns the new `timeoutAt`.
+      // It doesn't say whether the seconds count from now or from the start, so the
+      // deadline is read back, and a deadline short of now + ms is fixed once by
+      // sending the time since the start plus ms.
+      extendLifetime: async (sandbox: Runtime, ms: number): Promise<void> => {
+        await sandbox.refresh()
+        if (!sandbox.timeoutAt) return
+        const target = Date.now() + ms
+        await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+        await sandbox.refresh()
+        const deadline = sandbox.timeoutAt ? Date.parse(sandbox.timeoutAt) : NaN
+        const startedAt = sandbox.startedAt ? Date.parse(sandbox.startedAt) : NaN
+        if (Number.isFinite(deadline) && Number.isFinite(startedAt) && deadline < target - 5_000) {
+          // Counted from the start, this lands at `target`, later than `deadline`.
+          await sandbox.setTimeout(Math.max(1, Math.ceil((target - startedAt) / 1000)))
+        }
+        // getInfo reads the lease from startedAt/timeoutAt from now on.
+        createTimeoutMs.delete(sandbox)
+      },
+
       filesystem: {
         readFile: async (sandbox: Runtime, path: string): Promise<string> => {
           return sandbox.file.downloadText(path)

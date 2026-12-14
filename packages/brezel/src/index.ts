@@ -176,6 +176,9 @@ export const brezel = defineProvider<Sandbox, ConfigWithClient>({
   name: 'brezel',
   methods: {
     instances: {
+      // Every create sends ttlSeconds (5 minutes unless `timeout` says otherwise)
+      // and refuses more than 30 days; the Brezel client has no call to extend it.
+      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_SANDBOX_TTL_MS },
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         validateCreateOptions(options)
         const { timeoutMs, ttlSeconds } = createTimeout(options)

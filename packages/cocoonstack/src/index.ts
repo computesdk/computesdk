@@ -372,7 +372,7 @@ function sizeFor(resolved: Resolved, options?: CreateSandboxOptions): Cocoonstac
 }
 
 function ttlFor(resolved: Resolved, options?: CreateSandboxOptions): number {
-  if (!options?.timeout) return resolved.ttlSeconds;
+  if (!options?.timeout) return Math.min(MAX_TTL_SECONDS, resolved.ttlSeconds);
   return Math.min(MAX_TTL_SECONDS, Math.ceil(options.timeout / 1000));
 }
 
@@ -590,6 +590,9 @@ const provider = defineProvider<CocoonstackSandbox, CocoonstackConfig>({
   name: PROVIDER,
   methods: {
     sandbox: {
+      // The claim lease: the node reaps the sandbox when it runs out. 300 s
+      // unless configured, at most 24 hours; nothing lengthens a lease.
+      lifetime: { defaultMs: DEFAULT_TTL_SECONDS * 1000, maxMs: MAX_TTL_SECONDS * 1000 },
       create: async (config, options) => {
         const resolved = resolve(config);
         const template = options?.templateId ?? options?.image ?? resolved.template;

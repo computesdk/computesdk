@@ -137,6 +137,7 @@ ec2({ launchTemplate: 'my-template', credentials: awsCredentialsProvider({ roleA
 - `getById` returns `null` for unknown, terminated/shutting-down, or untagged instances. `list` returns managed
   `pending`/`running` instances. `destroy` is idempotent and refuses to terminate untagged instances.
 - `getInstance()` / `getInfo().metadata` expose instance type, AZ, subnet, lifecycle (`spot`/`on-demand`), and launch time.
+- **Lifetime**: no limit. An instance runs until `destroy()` terminates it (AWS can still reclaim a Spot instance).
 - Not supported: `getUrl` (no inbound traffic) and the filesystem API.
 
 ## Testing

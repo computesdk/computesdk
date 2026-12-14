@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => {
   class NotFoundError extends Error {
@@ -54,6 +54,10 @@ const h = vi.hoisted(() => {
      * queue drains to it, 'active' when never scripted.
      */
     bucketGetStatuses: [] as string[],
+    /** The runtime's deadline; undefined when it runs until stopped. */
+    timeoutAt: '2026-09-25T00:30:00.000Z' as string | undefined,
+    /** What the fake `setTimeout` counts from. */
+    timeoutCountsFrom: 'now' as 'now' | 'start',
   }
 
   const record = (method: string, ...args: unknown[]) => state.calls.push({ method, args })
@@ -116,7 +120,7 @@ const h = vi.hoisted(() => {
       runtimeId: id,
       status: state.statuses.get(id) ?? 'running',
       startedAt: '2026-09-25T00:00:00.000Z',
-      timeoutAt: '2026-09-25T00:30:00.000Z',
+      timeoutAt: state.timeoutAt,
       metadata: { team: 'agents' },
       template: 'base-small',
     })
@@ -140,6 +144,12 @@ const h = vi.hoisted(() => {
       },
       refresh: vi.fn(async () => {
         record('refresh', id)
+      }),
+      setTimeout: vi.fn(async (timeout: number) => {
+        record('setTimeout', timeout)
+        const base = state.timeoutCountsFrom === 'start' ? Date.parse(info().startedAt) : Date.now()
+        state.timeoutAt = new Date(base + timeout * 1000).toISOString()
+        return { message: 'ok', timeout, timeoutAt: state.timeoutAt }
       }),
       runCmd: vi.fn(async (command: string, options: Record<string, unknown> = {}) => {
         record('runCmd', command, options)
@@ -351,6 +361,8 @@ beforeEach(() => {
   h.state.builders = []
   h.state.bucketCreateStatus = 'provisioning'
   h.state.bucketGetStatuses = []
+  h.state.timeoutAt = '2026-09-25T00:30:00.000Z'
+  h.state.timeoutCountsFrom = 'now'
   delete process.env.GRAVIXLAYER_API_KEY
   delete process.env.GRAVIXLAYER_BASE_URL
   delete process.env.GRAVIXLAYER_CLOUD
@@ -760,6 +772,51 @@ describe('lifecycle', () => {
   it('derives timeout from startedAt and timeoutAt when create timeout was not set', async () => {
     const sandbox = await provider().sandbox.getById(h.ids.live)
     expect((await sandbox!.getInfo()).timeout).toBe(1_800_000)
+  })
+})
+
+describe('lifetime', () => {
+  /** One hour after the fake runtime started, ten minutes before its deadline. */
+  const NOW = Date.parse('2026-09-25T01:00:00.000Z')
+  const timeoutAt = () => Date.parse(h.state.timeoutAt!)
+
+  beforeEach(() => {
+    h.state.timeoutAt = '2026-09-25T01:10:00.000Z'
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('declares no deadline of its own and resets an existing one from now in whole seconds, in one call', async () => {
+    const p = provider()
+    expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true })
+    const sandbox = await p.sandbox.create({ timeout: 60_000 })
+    await sandbox.extendLifetime!(90_500)
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([91])
+    expect(timeoutAt()).toBe(NOW + 91_000)
+    await sandbox.extendLifetime!(1)
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([91, 1])
+    // The create-time lease no longer describes the runtime; getInfo reads its deadline.
+    expect((await sandbox.getInfo()).timeout).toBe(3_601_000)
+  })
+
+  it('reaches now + ms once more when setTimeout counts from the start', async () => {
+    h.state.timeoutCountsFrom = 'start'
+    const sandbox = await provider().sandbox.create()
+    await sandbox.extendLifetime!(1_800_000)
+    // 1800 s from start lands in the past; the fix-up sends elapsed + ms.
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([1800, 5400])
+    expect(timeoutAt()).toBeGreaterThanOrEqual(NOW + 1_800_000)
+  })
+
+  it('leaves a runtime without a deadline alone', async () => {
+    h.state.timeoutAt = undefined
+    const sandbox = await provider().sandbox.create()
+    await sandbox.extendLifetime!(600_000)
+    expect(calls('refresh')).toHaveLength(1)
+    expect(calls('setTimeout')).toHaveLength(0)
   })
 })
 

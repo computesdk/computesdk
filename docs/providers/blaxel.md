@@ -46,6 +46,8 @@ To call Blaxel directly from your own code with your own credentials, use the ad
 
 `pause()`/`resume()` preserve memory, processes and files. `pause()` asks for a standby and returns once the control plane records one newer than the sandbox's last activity, within 60 s; a sandbox that has just started can ignore the request and goes to standby once idle (about 15 s). `resume()` wakes it with one request.
 
+**Lifetime:** without a `timeout` a sandbox has no ttl and is never deleted by Blaxel (`getInfo().timeout` is `0`). A `timeout` of 5 minutes or more is a ttl counted from creation; a shorter one is an `expires` date. `extendLifetime(ms)` moves either to `ms` from now (the ttl in whole seconds, 5 minutes minimum) and does nothing for a sandbox that never expires.
+
 Snapshots declare whole-rootfs and memory preservation with the source kept. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).
 
 ## Standard sizes

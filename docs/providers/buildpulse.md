@@ -69,6 +69,10 @@ interface BuildPulseConfig {
 }
 ```
 
+## Lifetime
+
+A sandbox is deleted `timeout` after create, 24 hours at most. BuildPulse cannot lengthen it, so `extendLifetime` is not available.
+
 ## Sizes
 
 One size, `x64-2x` (2 vCPU / 4096 MiB / 20 GiB disk): `instances.create({ sizeClass: 'md' })` selects it. Other standard tiers are `unsupported`. See [Sandbox sizes](../reference/sizes.md).

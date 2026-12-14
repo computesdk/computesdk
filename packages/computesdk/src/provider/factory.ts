@@ -365,7 +365,13 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
 
   /** How long instances may live. `extendable` is derived from `extendLifetime`. */
   lifetime?: Omit<LifetimeCapabilities, 'extendable'>;
-  /** Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`. */
+  /**
+   * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
+   * Keeps the instance alive for `ms` more from now, within `lifetime.maxMs`:
+   * the deadline becomes now + `ms`, not the old deadline + `ms`. A vendor
+   * that can only add time adds what that takes, and adds nothing when the
+   * deadline is already later.
+   */
   extendLifetime?: (instance: TInstance, ms: number) => Promise<void>;
 
   // Optional provider-specific typed getInstance method
@@ -1155,6 +1161,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
   ) {
     if (methods.pause && methods.resume) {
       this.pause = methods.pauseCapabilities ?? { memory: false };
+    }
+    if (methods.lifetime?.unbounded && methods.lifetime.maxMs !== undefined) {
+      throw new Error(`${providerName}: lifetime declares both maxMs and unbounded; a provider has a limit or it doesn't`);
     }
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
