@@ -5670,7 +5670,7 @@ describe('Amber site over HTTP/2', () => {
     delete options.lookup;
     amberTestHooks.siteAgent.destroy();
     pool.reset();
-    Object.assign(pool.settings, { maxStreams: 100, maxConnections: 8, idleMs: 90_000, prewarm: false });
+    Object.assign(pool.settings, { maxStreams: 100, maxConnections: 8, idleMs: 90_000, zeroLimitWaitMs: 50, prewarm: false });
   });
 
   /** Points the site dial and SITE_AGENT at this machine for door.test, and trusts the test CERT. */
@@ -6071,6 +6071,85 @@ describe('Amber site over HTTP/2', () => {
     }
   });
 
+  it('wakes a call at once when the site raises a stream limit of 0, on the connection it has', async () => {
+    pool.settings.prewarm = true;
+    pool.settings.maxConnections = 1;
+    // So long that only the site's new SETTINGS can wake the call in time.
+    pool.settings.zeroLimitWaitMs = 10_000;
+    const sessions: http2.ServerHttp2Session[] = [];
+    let shut = false;
+    const site = await h2Site((call) => reply(call.stream, 200, {}));
+    site.server.on('session', (session) => {
+      sessions.push(session);
+      session.on('localSettings', (settings) => {
+        if (settings.maxConcurrentStreams === 0) shut = true;
+      });
+      session.settings({ maxConcurrentStreams: 0 });
+    });
+    const client = site.client({ prewarmSite: true });
+    try {
+      await vi.waitFor(() => expect(shut).toBe(true));
+      const started = Date.now();
+      const call = client.extendLease(BOX_ID, 60);
+      await pause(50);
+      expect(site.calls).toEqual([]);
+      sessions[0]!.settings({ maxConcurrentStreams: 1 });
+      await call;
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect([site.connections(), site.calls.length]).toEqual([1, 1]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('fails a call fast, as never sent, at a site whose every connection allows no stream', async () => {
+    pool.settings.prewarm = true;
+    pool.settings.maxConnections = 1;
+    let acknowledged = 0;
+    const site = await h2Site(() => undefined, { maxConcurrentStreams: 0 });
+    site.server.on('session', (session) => session.once('localSettings', () => {
+      acknowledged += 1;
+    }));
+    const client = site.client({ prewarmSite: true, timeout: 10_000 });
+    try {
+      await vi.waitFor(() => expect(acknowledged).toBe(1));
+      const started = Date.now();
+      await expect(client.extendLease(BOX_ID, 60)).rejects.toMatchObject({ message: 'Amber site could not be reached' });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(site.calls).toEqual([]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('closes a connection whose limit fell to 0 and dials a new one, when no stream of the pool can free', async () => {
+    pool.settings.prewarm = true;
+    pool.settings.maxConnections = 1;
+    let first: http2.ServerHttp2Session | undefined;
+    let shut = false;
+    const site = await h2Site((call) => reply(call.stream, 200, {}));
+    site.server.on('session', (session) => {
+      if (first) return;
+      first = session;
+      session.on('localSettings', (settings) => {
+        if (settings.maxConcurrentStreams === 0) shut = true;
+      });
+      session.settings({ maxConcurrentStreams: 0 });
+    });
+    const client = site.client({ prewarmSite: true });
+    try {
+      await vi.waitFor(() => expect(shut).toBe(true));
+      const started = Date.now();
+      await client.extendLease(BOX_ID, 60);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(site.connections()).toBe(2);
+      expect(site.calls.map((call) => call.connection)).toEqual([1]);
+      await vi.waitFor(() => expect(first!.closed || first!.destroyed).toBe(true));
+    } finally {
+      client.close();
+    }
+  });
+
   it('keeps a dial that a call with a short timeout started for the calls that wait longer', async () => {
     const site = await h2Site((call) => reply(call.stream, 200, {}));
     const port = Number(new URL(site.siteUrl).port);
@@ -6123,6 +6202,51 @@ describe('Amber site over HTTP/2', () => {
     amber({ apiKey: 'test-factory', siteUrl: site.siteUrl, prewarmSessions: 0, prewarmSite: true });
     await vi.waitFor(() => expect(site.connections()).toBe(1));
     expect(site.calls).toEqual([]);
+  });
+
+  it('keeps at most 64 origins, and ends the one used least recently', async () => {
+    pool.settings.prewarm = true;
+    const gone = net.createServer();
+    const deadPort = await listening(gone);
+    await new Promise<void>((resolve) => gone.close(() => resolve()));
+    trustLocalSite();
+    const warm = (n: number) => new AmberClient({
+      apiKey: 'test', siteUrl: `https://o${n}.test:${deadPort}`, prewarmSessions: 0, prewarmSite: true,
+    }).close();
+    for (let n = 0; n < 64; n += 1) warm(n);
+    // The first origin is used again, so the second is the one used least recently.
+    warm(0);
+    warm(64);
+    const origins = pool.state().map((entry) => new URL(entry.origin).hostname);
+    expect(origins).toHaveLength(64);
+    expect(origins).toContain('o0.test');
+    expect(origins).not.toContain('o1.test');
+    expect(origins.at(-1)).toBe('o64.test');
+  });
+
+  it('ends an HTTP/1.1 call at its deadline, even while its answer trickles in', async () => {
+    const server = https.createServer({ key: KEY, cert: CERT }, (req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      // A byte every 30 ms: the socket never goes quiet for the call's whole time.
+      const tick = setInterval(() => res.write(' '), 30);
+      res.on('close', () => clearInterval(tick));
+    });
+    server.on('secureConnection', (socket) => {
+      openSockets.add(socket);
+      socket.on('close', () => openSockets.delete(socket));
+    });
+    openServers.push(server);
+    const siteUrl = `https://door.test:${await listening(server)}`;
+    trustLocalSite();
+    const client = new AmberClient({ apiKey: 'test', siteUrl, prewarmSessions: 0, timeout: 300 });
+    try {
+      const started = Date.now();
+      await expect(client.extendLease(BOX_ID, 60)).rejects.toMatchObject({ message: 'Amber site request timed out' });
+      expect(Date.now() - started).toBeLessThan(1_500);
+    } finally {
+      client.close();
+    }
   });
 
   it('sends its calls through the HTTP/1.1 agent when the site does not offer h2', async () => {
@@ -6357,17 +6481,20 @@ describe('Amber site over HTTP/2', () => {
         if (call.method === 'GET') return reply(call.stream, 200, { sandboxes: [] });
         const [a, b] = (call.body!.creates as Record<string, unknown>[]).map((body) => body.labels);
         const placed = (id: string, labels: unknown) => ({ status: 201, body: { sandbox: { id, state: 'placing', labels } } });
+        const one = 'box_aaaaaaaaaaaaaaaa';
+        const two = 'box_bbbbbbbbbbbbbbbb';
         const results: Record<string, unknown[]> = {
-          duplicate: [placed('box_one', a), placed('box_one', b)],
-          swapped: [placed('box_one', b), placed('box_two', a)],
-          noStatus: [{ status: 0, body: {} }, placed('box_two', b)],
-          notObject: [{ status: 201, body: 'not an object' }, placed('box_two', b)],
+          duplicate: [placed(one, a), placed(one, b)],
+          swapped: [placed(one, b), placed(two, a)],
+          noStatus: [{ status: 0, body: {} }, placed(two, b)],
+          notObject: [{ status: 201, body: 'not an object' }, placed(two, b)],
+          badId: [placed('box_bad', a), placed(two, b)],
         };
         reply(call.stream, 200, { results: results[shape] });
       });
       const client = site.client();
       try {
-        for (shape of ['duplicate', 'swapped', 'noStatus', 'notObject']) {
+        for (shape of ['duplicate', 'swapped', 'noStatus', 'notObject', 'badId']) {
           const before = site.calls.length;
           const outcomes = await Promise.allSettled([client.create(), client.create()]);
           for (const outcome of outcomes) {
@@ -6419,6 +6546,34 @@ describe('Amber site over HTTP/2', () => {
         expect(batches.map((call) => [call.headers.authorization, (call.body!.creates as unknown[]).length]).sort())
           .toEqual([['Bearer key-first', 3], ['Bearer key-second', 2]]);
         expect(site.connections()).toBe(1);
+      } finally {
+        first.close();
+        second.close();
+      }
+    });
+
+    it('send nothing for a create that waits for a stream when its client closes, and leave the other client alone', async () => {
+      pool.settings.maxStreams = 1;
+      pool.settings.maxConnections = 1;
+      let release: () => void = () => undefined;
+      const site = await h2Site((call) => {
+        if (call.method === 'GET') return reply(call.stream, 200, { sandboxes: [] });
+        // The first create holds the one stream until the test lets it go.
+        release = () => reply(call.stream, 503, noRoom);
+      });
+      const first = site.client();
+      const second = site.client();
+      try {
+        const held = first.create();
+        await vi.waitFor(() => expect(site.calls).toHaveLength(1));
+        const waiting = second.create();
+        await pause(50);
+        second.close();
+        await expect(waiting).rejects.toMatchObject({ message: 'Amber client is closed' });
+        release();
+        await expect(held).rejects.toMatchObject({ status: 503, code: 'no_room' });
+        await pause(100);
+        expect(asked(site.calls)).toEqual(['POST /api/v1/sandboxes']);
       } finally {
         first.close();
         second.close();
