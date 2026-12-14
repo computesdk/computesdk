@@ -1,5 +1,21 @@
 # @computesdk/tangle
 
+## 1.1.17
+
+### Patch Changes
+
+- 2244a31: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/freestyle: `freestyle` ^0.2.25 -> ^0.2.26
+  - @computesdk/railway: `railway` ^3.22.0 -> ^3.22.1
+  - @computesdk/runtime: `withruntime` ^1.17.0 -> ^1.19.1
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.1043 -> 1.0.1064
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.12.0 -> ^1.12.1
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 1.1.16
 
 ### Patch Changes

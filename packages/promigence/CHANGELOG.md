@@ -1,5 +1,13 @@
 # @computesdk/promigence
 
+## 1.0.31
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 1.0.30
 
 ### Patch Changes

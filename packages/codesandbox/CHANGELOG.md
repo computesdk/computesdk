@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.89
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 1.5.88
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @computesdk/cli
 
+## 2.7.11
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/platform@0.2.22
+
 ## 2.7.10
 
 ### Patch Changes

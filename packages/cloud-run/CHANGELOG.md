@@ -1,5 +1,11 @@
 # @computesdk/cloud-run
 
+## 0.1.46
+
+### Patch Changes
+
+- @computesdk/gcp@0.1.30
+
 ## 0.1.45
 
 ### Patch Changes
