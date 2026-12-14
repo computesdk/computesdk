@@ -276,8 +276,8 @@ export interface AmberConfig {
   /** Background Door sessions per sandbox. Defaults to 1, or 0 when tracking more than 32 sandboxes. */
   prewarmSessions?: number;
   /**
-   * Whether a new client dials its site at once, so its first call pays no TCP and TLS handshake. Defaults to true for
-   * the production site only: a lookup of any other name could hold Node open while it waits.
+   * Whether a new client dials its site at once, so the TCP and TLS handshake can overlap the work before its first
+   * call. Defaults to true for the production site only: a lookup of any other name could hold Node open while it waits.
    */
   prewarmSite?: boolean;
   /**
@@ -2509,7 +2509,9 @@ function sleep(ms: number): Promise<void> {
  * caller can wait between a create and its delete. `prewarm` lets a client dial its site when it is made. A site that
  * does not choose h2 by ALPN gets its calls through SITE_AGENT.
  */
-const SITE_H2 = { maxStreams: 100, idleMs: 90_000, prewarm: true };
+const SITE_H2 = { maxStreams: 100, maxConnections: 8, idleMs: 90_000, prewarm: true };
+/** The most site origins the pool keeps: the oldest one closes when another one opens. */
+const MAX_SITE_ORIGINS = 64;
 /**
  * The receive windows of a site connection: 1 MiB for each stream and 4 MiB for the connection, so 100 answers at once
  * never wait on Node's 64 KiB default. Each answer stays capped at MAX_RESPONSE_BYTES.
@@ -2526,6 +2528,11 @@ interface SiteSession {
   active: number;
   /** True once the connection said GOAWAY, failed or closed: it takes no new call. */
   done: boolean;
+  /**
+   * True once the site said GOAWAY. Node then gives each open stream the GOAWAY's code as its rstCode, so only a
+   * stream above goawayLast proves that the site never read it, whatever its rstCode says.
+   */
+  goawaySeen: boolean;
   /** The lowest last stream of the site's GOAWAYs: a stream above it went unread. */
   goawayLast?: number;
   idle?: ReturnType<typeof setTimeout>;
@@ -2534,6 +2541,7 @@ interface SiteSession {
 interface SiteDial {
   /** The new connection, or undefined when the site chose HTTP/1.1. */
   promise: Promise<SiteSession | undefined>;
+  socket: tls.TLSSocket;
 }
 
 interface SiteOrigin {
@@ -2542,6 +2550,11 @@ interface SiteOrigin {
   sessions: SiteSession[];
   /** The one dial that every call to this origin waits for while no connection has a free stream. */
   dial?: SiteDial;
+  /** The CA and lookup of SITE_AGENT that verified this origin's connections: another pair never reuses them. */
+  ca: unknown;
+  lookup: unknown;
+  /** Resolved when a stream of this origin closes or a connection leaves, for calls that wait at maxConnections. */
+  freed?: { promise: Promise<void>; resolve: () => void };
 }
 
 const SITE_ORIGINS = new Map<string, SiteOrigin>();
@@ -2555,19 +2568,63 @@ function presendError(message: string): Error {
 }
 
 function siteOrigin(url: URL): SiteOrigin {
+  const { ca, lookup } = SITE_AGENT.options;
   let origin = SITE_ORIGINS.get(url.origin);
+  if (origin && (origin.ca !== ca || origin.lookup !== lookup)) {
+    // A connection verified under another CA or lookup is never reused.
+    endSiteOrigin(origin);
+    SITE_ORIGINS.delete(url.origin);
+    origin = undefined;
+  }
   if (!origin) {
-    origin = { http1: false, sessions: [] };
+    const oldest = SITE_ORIGINS.size >= MAX_SITE_ORIGINS ? SITE_ORIGINS.keys().next().value : undefined;
+    if (oldest !== undefined) {
+      endSiteOrigin(SITE_ORIGINS.get(oldest)!);
+      SITE_ORIGINS.delete(oldest);
+    }
+    origin = { http1: false, sessions: [], ca, lookup };
     SITE_ORIGINS.set(url.origin, origin);
   }
   return origin;
+}
+
+/** Ends an origin that leaves the pool: its dial stops, and each connection closes once its streams end. */
+function endSiteOrigin(origin: SiteOrigin): void {
+  origin.dial?.socket.destroy();
+  for (const entry of origin.sessions.splice(0)) {
+    entry.done = true;
+    if (entry.idle) clearTimeout(entry.idle);
+    entry.idle = undefined;
+    entry.session.close();
+  }
+  wakeSiteWaiters(origin);
+}
+
+/** A promise that the next stream to close, or connection to leave, of this origin resolves. */
+function siteFreed(origin: SiteOrigin): Promise<void> {
+  if (!origin.freed) {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    origin.freed = { promise, resolve };
+  }
+  return origin.freed.promise;
+}
+
+function wakeSiteWaiters(origin: SiteOrigin): void {
+  const freed = origin.freed;
+  origin.freed = undefined;
+  freed?.resolve();
 }
 
 /** A connection of the origin with a free stream, claimed for one call: it holds a ref until its calls end. */
 function claimSiteSession(origin: SiteOrigin): SiteSession | undefined {
   for (const entry of origin.sessions) {
     if (entry.done || entry.session.closed || entry.session.destroyed) continue;
-    const limit = Math.min(entry.session.remoteSettings?.maxConcurrentStreams || SITE_H2.maxStreams, SITE_H2.maxStreams);
+    // A site that allows 0 streams gets none: its limit is 0, not the default.
+    const remote = entry.session.remoteSettings?.maxConcurrentStreams;
+    const limit = typeof remote === 'number' ? Math.min(remote, SITE_H2.maxStreams) : SITE_H2.maxStreams;
     if (entry.active >= limit) continue;
     entry.active += 1;
     if (entry.active === 1) {
@@ -2584,6 +2641,7 @@ function claimSiteSession(origin: SiteOrigin): SiteSession | undefined {
 function releaseSiteSession(origin: SiteOrigin, entry: SiteSession): void {
   entry.active -= 1;
   if (entry.active === 0) idleSiteSession(origin, entry);
+  wakeSiteWaiters(origin);
 }
 
 /** An idle connection gives up its ref, and closes after `idleMs`, or at once when it takes no new call. */
@@ -2608,6 +2666,9 @@ function dropSiteSession(origin: SiteOrigin, entry: SiteSession): void {
   entry.idle = undefined;
   const at = origin.sessions.indexOf(entry);
   if (at >= 0) origin.sessions.splice(at, 1);
+  // An idle connection that leaves has no stream to wait for, and no idle timer any more: it closes now.
+  if (entry.active === 0 && !entry.session.closed && !entry.session.destroyed) entry.session.close();
+  wakeSiteWaiters(origin);
 }
 
 function openSiteSession(url: URL, origin: SiteOrigin, socket: tls.TLSSocket): SiteSession {
@@ -2615,7 +2676,7 @@ function openSiteSession(url: URL, origin: SiteOrigin, socket: tls.TLSSocket): S
     createConnection: () => socket,
     settings: { initialWindowSize: SITE_STREAM_WINDOW },
   });
-  const entry: SiteSession = { session, socket, active: 0, done: false };
+  const entry: SiteSession = { session, socket, active: 0, done: false, goawaySeen: false };
   const end = () => dropSiteSession(origin, entry);
   session.once('connect', () => {
     try {
@@ -2627,6 +2688,7 @@ function openSiteSession(url: URL, origin: SiteOrigin, socket: tls.TLSSocket): S
   // An idle connection that fails or hears GOAWAY leaves the pool, and never throws: its calls fail on their own.
   session.on('error', end);
   session.on('goaway', (_code: number, lastStreamID: number) => {
+    entry.goawaySeen = true;
     if (Number.isInteger(lastStreamID) && lastStreamID >= 0) {
       entry.goawayLast = Math.min(entry.goawayLast ?? lastStreamID, lastStreamID);
     }
@@ -2642,7 +2704,8 @@ function openSiteSession(url: URL, origin: SiteOrigin, socket: tls.TLSSocket): S
 /**
  * The one TCP and TLS dial of an origin that every waiting call shares. Its socket holds no ref: a call that waits
  * holds its own timer. It offers h2 and HTTP/1.1 by ALPN and verifies the site's certificate as SITE_AGENT does,
- * with the CA and lookup that a test sets on SITE_AGENT.
+ * with the CA and lookup that a test sets on SITE_AGENT. Its own timer is at least DEFAULT_TIMEOUT_MS, so a call with
+ * a short timeout that started it never ends it for the calls that wait longer.
  */
 function dialSite(url: URL, origin: SiteOrigin, timeoutMs: number): SiteDial {
   if (origin.dial) return origin.dial;
@@ -2660,17 +2723,24 @@ function dialSite(url: URL, origin: SiteOrigin, timeoutMs: number): SiteDial {
   });
   socket.unref();
   const promise = new Promise<SiteSession | undefined>((resolve, reject) => {
-    const timer = setTimeout(() => socket.destroy(safeError('Amber site request timed out')), timeoutMs);
+    const timer = setTimeout(
+      () => socket.destroy(safeError('Amber site request timed out')),
+      Math.max(timeoutMs, DEFAULT_TIMEOUT_MS),
+    );
     timer.unref();
     const failed = (error: Error) => {
       clearTimeout(timer);
       socket.destroy();
       reject(error.name === 'AmberError' ? error : safeError('Amber site could not be reached'));
     };
+    // A site that closes the TCP connection during the handshake fails the dial at once.
+    const closed = () => failed(safeError('Amber site could not be reached'));
     socket.once('error', failed);
+    socket.once('close', closed);
     socket.once('secureConnect', () => {
       clearTimeout(timer);
       socket.off('error', failed);
+      socket.off('close', closed);
       socket.on('error', () => undefined);
       socket.setNoDelay(true);
       socket.setKeepAlive(true, 15_000);
@@ -2683,7 +2753,7 @@ function dialSite(url: URL, origin: SiteOrigin, timeoutMs: number): SiteDial {
       resolve(openSiteSession(url, origin, socket));
     });
   });
-  const dial: SiteDial = { promise };
+  const dial: SiteDial = { promise, socket };
   const settled = () => {
     if (origin.dial === dial) origin.dial = undefined;
   };
@@ -2705,7 +2775,10 @@ function warmSiteOrigin(siteUrl: string, timeoutMs: number): void {
   }
 }
 
-/** Waits for a shared dial, but no longer than this call's own timeout or signal. Its timer keeps Node open. */
+/**
+ * Waits for a shared dial or a free stream, but no longer than this call's own timeout or signal. Its timer keeps
+ * Node open. A call that gives up here opened no stream, so its error is marked as never sent.
+ */
 function siteWait<T>(promise: Promise<T>, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const finish = () => {
@@ -2714,12 +2787,16 @@ function siteWait<T>(promise: Promise<T>, signal: AbortSignal | undefined, timeo
     };
     const onAbort = () => {
       finish();
-      reject(safeError('Amber site request aborted'));
+      reject(unsentError('Amber site request aborted'));
     };
     const timer = setTimeout(() => {
       finish();
-      reject(safeError('Amber site request timed out'));
-    }, timeoutMs);
+      reject(unsentError('Amber site request timed out'));
+    }, Math.max(1, timeoutMs));
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
     signal?.addEventListener('abort', onAbort, { once: true });
     promise.then((value) => {
       finish();
@@ -2785,6 +2862,41 @@ function batchResult(result: unknown): { error: unknown } | { value: Record<stri
   return { error: siteRefusal(status, parsed ?? {}, parsed === undefined) };
 }
 
+/**
+ * Each create's answer in a batch, or undefined when the batch as a whole cannot be trusted: a status outside 100 to
+ * 599, a placed create whose body has no sandbox id, two placed creates with one id, or a placed create whose sandbox
+ * does not carry that create's own request label. Then no create takes any answer, and each looks for its own sandbox
+ * by its own label, so that no create can delete a sandbox that another one placed.
+ */
+function batchOutcomes(
+  chunk: CreateItem[],
+  results: unknown[],
+): Array<{ error: unknown } | { value: Record<string, unknown> }> | undefined {
+  const ids = new Set<string>();
+  const outcomes: Array<{ error: unknown } | { value: Record<string, unknown> }> = [];
+  for (const [index, item] of chunk.entries()) {
+    const result = results[index];
+    const { status, body } = (result && typeof result === 'object' ? result : {}) as { status?: unknown; body?: unknown };
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return undefined;
+    if (status >= 200 && status < 300) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+      const sandbox = (body as { sandbox?: unknown }).sandbox as { id?: unknown; labels?: unknown } | undefined;
+      const id = sandbox && typeof sandbox === 'object' ? sandbox.id : undefined;
+      const labels = sandbox?.labels && typeof sandbox.labels === 'object' ? sandbox.labels as Record<string, unknown> : {};
+      const own = (item.body.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY];
+      if (typeof id !== 'string' || !id || ids.has(id) || typeof own !== 'string' || labels[REQUEST_LABEL_KEY] !== own) {
+        return undefined;
+      }
+      ids.add(id);
+    }
+    outcomes.push(batchResult(result));
+  }
+  return outcomes;
+}
+
+/** Errors of a batch call that found the site speaking HTTP/1.1: its creates were not sent, and go alone. */
+const SITE_NEEDS_H2 = new WeakSet<object>();
+
 /** A copy of a batch's error for each of its creates, so that no create's handling changes another's error. */
 function copySiteError(error: unknown): unknown {
   if (!error || typeof error !== 'object') return error;
@@ -2796,9 +2908,10 @@ function copySiteError(error: unknown): unknown {
 
 /**
  * One site call as a stream of a claimed connection, which it gives back when the stream closes. A failure is marked
- * as never read (RFC 9113, 8.7) only when no stream opened, the site refused the stream with REFUSED_STREAM, or a
- * GOAWAY named a last stream below this one, each before any answer. A stream that the site may have read, as one cut
- * by a reset, a CANCEL, a timeout or a closed connection, is never sent again.
+ * as never read (RFC 9113, 8.7) only when no stream opened, the site refused the stream with REFUSED_STREAM before
+ * any GOAWAY, or a GOAWAY named a last stream below this one, each before any answer. A stream that the site may have
+ * read, as one cut by a reset, a CANCEL, a timeout or a closed connection, is never sent again. Its timer is a wall
+ * clock to the call's deadline, not an idle timer.
  */
 function siteStream(
   origin: SiteOrigin,
@@ -2825,13 +2938,16 @@ function siteStream(
       return;
     }
     let answered = false;
-    let status = 500;
+    let status = 0;
+    /** The answer's content-length, when it gave one: a body short of it is a cut answer. */
+    let declared: number | undefined;
     let length = 0;
     const chunks: Buffer[] = [];
     let settled = false;
     const done = (error: unknown, value?: Record<string, unknown>, cancel = true) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       if (error === undefined) {
         resolve(value!);
@@ -2842,10 +2958,16 @@ function siteStream(
     };
     const onAbort = () => done(safeError('Amber site request aborted'));
     signal?.addEventListener('abort', onAbort, { once: true });
-    stream.setTimeout(timeoutMs, () => done(safeError('Amber site request timed out')));
+    // The claimed connection holds a ref while this stream is open, so this timer need not.
+    const timer = setTimeout(() => done(safeError('Amber site request timed out')), Math.max(1, timeoutMs));
+    timer.unref();
     stream.on('response', (head) => {
+      const code = Number(head[':status']);
+      if (!Number.isInteger(code) || code < 100 || code > 599) return;
       answered = true;
-      status = Number(head[':status']) || 500;
+      status = code;
+      const size = head['content-length'];
+      if (typeof size === 'string' && /^\d+$/.test(size)) declared = Number(size);
     });
     stream.on('data', (chunk: Buffer) => {
       length += chunk.length;
@@ -2855,8 +2977,15 @@ function siteStream(
       }
       chunks.push(chunk);
     });
-    // 'end' comes only with END_STREAM: a stream that the site reset before it ends with 'close' alone, below.
+    // 'end' comes with END_STREAM, and also with a clean RST_STREAM(NO_ERROR), which Node ends the same way. So an end
+    // with no answer is left to 'close', below, and an answer short of its content-length is a cut answer.
     stream.on('end', () => {
+      if (!answered) return;
+      const reset = stream.rstCode !== undefined && stream.rstCode !== http2.constants.NGHTTP2_NO_ERROR;
+      if (stream.aborted || reset || (declared !== undefined && length !== declared)) {
+        done(safeError('Amber site response ended before it was complete'), undefined, false);
+        return;
+      }
       const answer = siteAnswer(status, Buffer.concat(chunks));
       if ('error' in answer) done(answer.error, undefined, false);
       else done(undefined, answer.value);
@@ -2866,8 +2995,10 @@ function siteStream(
     stream.on('close', () => {
       releaseSiteSession(origin, entry);
       if (settled) return;
-      const above = stream.id !== undefined && entry.goawayLast !== undefined && stream.id > entry.goawayLast;
-      if (!answered && (stream.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM || above)) {
+      const above = entry.goawaySeen && stream.id !== undefined && entry.goawayLast !== undefined
+        && stream.id > entry.goawayLast;
+      const refused = !entry.goawaySeen && stream.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM;
+      if (!answered && (refused || above)) {
         done(presendError('Amber site could not be reached'), undefined, false);
       } else if (answered) {
         // An answer cut after its head fails with no status, so no create or fork is sent again.
@@ -2992,6 +3123,10 @@ export class AmberClient {
   /** Closes all idle Door sockets and prewarmed sessions owned by this client. */
   close(): void {
     this.#closed = true;
+    // Creates that wait for this turn's microtask were not sent: they fail now, and look for nothing.
+    const turn = this.#createTurn;
+    this.#createTurn = undefined;
+    for (const item of turn?.splice(0) ?? []) item.failed(unsentError(CLIENT_CLOSED));
     for (const controller of this.#deleteControllers) controller.abort();
     this.#deleteControllers.clear();
     for (const controllers of this.#prewarmControllers.values()) {
@@ -3032,20 +3167,27 @@ export class AmberClient {
     }
   }
 
+  /**
+   * One site call with one deadline, `timeoutMs` from now, across its wait for a connection, its stream, its one
+   * resend, and its HTTP/1.1 fallback. `h2Only` fails the call, unsent, when the site speaks HTTP/1.1.
+   */
   private async requestSite(
     method: string,
     target: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
     timeoutMs = this.#config.timeoutMs,
+    h2Only = false,
   ): Promise<Record<string, unknown>> {
-    if (signal?.aborted) throw safeError('Amber site request aborted');
+    if (signal?.aborted) throw unsentError('Amber site request aborted');
     if (this.#dependencies.siteRequest) return this.#dependencies.siteRequest(method, target, body);
     const url = new URL(target, `${this.#config.siteUrl}/`);
     const encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
     if (url.protocol === 'https:') {
       const origin = siteOrigin(url);
       const headers: http2.OutgoingHttpHeaders = {
+        // Node would send `host:443`; HTTP/1.1 sends `url.host` in Host, so this does too.
+        ':authority': url.host,
         accept: 'application/json',
         'accept-encoding': 'identity',
         authorization: `Bearer ${this.#config.apiKey}`,
@@ -3056,16 +3198,29 @@ export class AmberClient {
       // A call that the site never read goes once more, within its time; one that the site may have read never does.
       const deadline = Date.now() + timeoutMs;
       for (let attempt = 0; ; attempt += 1) {
-        const left = attempt === 0 ? timeoutMs : deadline - Date.now();
-        if (left <= 0) throw safeError('Amber site request timed out');
-        const entry = await this.siteSession(url, origin, signal, left);
-        if (!entry) break;
+        if (signal?.aborted) throw unsentError('Amber site request aborted');
+        const left = deadline - Date.now();
+        if (left <= 0) throw unsentError('Amber site request timed out');
+        let entry: SiteSession | undefined;
+        try {
+          entry = await this.siteSession(url, origin, signal, left);
+        } catch (error) {
+          // No stream opened, so nothing of this call went out.
+          if (error && typeof error === 'object') UNSENT.add(error);
+          throw error;
+        }
+        if (!entry) {
+          if (!h2Only) return this.requestSiteHttp1(url, method, encoded, signal, Math.max(1, deadline - Date.now()));
+          const error = unsentError('Amber site speaks HTTP/1.1');
+          SITE_NEEDS_H2.add(error);
+          throw error;
+        }
         if (signal?.aborted) {
           releaseSiteSession(origin, entry);
-          throw safeError('Amber site request aborted');
+          throw unsentError('Amber site request aborted');
         }
         try {
-          return await siteStream(origin, entry, url, method, encoded, headers, signal, left);
+          return await siteStream(origin, entry, url, method, encoded, headers, signal, deadline - Date.now());
         } catch (error) {
           const unsent = error !== null && typeof error === 'object' && SITE_PRESEND.has(error);
           if (!unsent || attempt > 0) {
@@ -3080,7 +3235,8 @@ export class AmberClient {
 
   /**
    * A connection of the site's origin with a free stream, claimed for one call, or undefined when the site speaks
-   * HTTP/1.1. While no connection has a free stream, every call waits for the origin's one dial.
+   * HTTP/1.1. While no connection has a free stream, every call waits for the origin's one dial. At maxConnections
+   * full connections, a call waits for a stream to close instead, within its own time.
    */
   private async siteSession(
     url: URL,
@@ -3088,13 +3244,20 @@ export class AmberClient {
     signal: AbortSignal | undefined,
     timeoutMs: number,
   ): Promise<SiteSession | undefined> {
+    const deadline = Date.now() + timeoutMs;
     for (let stale = 0; ;) {
       if (origin.http1) return undefined;
       const entry = claimSiteSession(origin);
       if (entry) return entry;
-      const opened = await siteWait(dialSite(url, origin, timeoutMs).promise, signal, timeoutMs);
+      const left = deadline - Date.now();
+      if (left <= 0) throw unsentError('Amber site request timed out');
+      if (!origin.dial && origin.sessions.length >= SITE_H2.maxConnections) {
+        await siteWait(siteFreed(origin), signal, left);
+        continue;
+      }
+      const opened = await siteWait(dialSite(url, origin, left).promise, signal, left);
       // A new connection that closed before any call took it counts against the call: the second one fails it.
-      if (opened?.done && (stale += 1) > 1) throw safeError('Amber site could not be reached');
+      if (opened?.done && (stale += 1) > 1) throw unsentError('Amber site could not be reached');
     }
   }
 
@@ -3105,6 +3268,7 @@ export class AmberClient {
     signal: AbortSignal | undefined,
     timeoutMs: number,
   ): Promise<Record<string, unknown>> {
+    if (signal?.aborted) return Promise.reject(unsentError('Amber site request aborted'));
     return new Promise((resolve, reject) => {
       let settled = false;
       const onAbort = () => {
@@ -4544,6 +4708,7 @@ export class AmberClient {
    * timer: one alone as before, and two or more as `POST /api/v1/sandboxes/batch` calls (flushCreateTurn).
    */
   private placeCreate(siteBody: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.#closed) return Promise.reject(unsentError(CLIENT_CLOSED));
     try {
       JSON.stringify(siteBody);
     } catch (error) {
@@ -4565,65 +4730,103 @@ export class AmberClient {
   }
 
   /**
-   * Sends the creates of a turn in calls of about equal size, at most CREATE_BATCH_MOST each. A create alone goes
-   * alone, and so does each create to a site that speaks HTTP/1.1, as before: only an h2 site gets batches.
+   * Sends the creates of a turn in calls of about equal size, at most CREATE_BATCH_MOST each, all within one deadline
+   * from the flush. A create alone goes alone, and so does each create to a site that speaks HTTP/1.1, as before: only
+   * an h2 site gets batches. A dial that fails fails each create, as never sent, with no second dial for each.
    */
   private flushCreateTurn(turn: CreateItem[]): void {
     if (this.#createTurn === turn) this.#createTurn = undefined;
+    if (!turn.length) return;
+    if (this.#closed) {
+      for (const item of turn) item.failed(unsentError(CLIENT_CLOSED));
+      return;
+    }
     if (turn.length === 1) {
       this.placeCreateAlone(turn[0]!);
       return;
     }
-    void this.siteSpeaksH2().then((h2) => {
+    const deadline = Date.now() + this.#config.timeoutMs;
+    void this.siteSpeaksH2(deadline).then((h2) => {
+      if (this.#closed) {
+        for (const item of turn) item.failed(unsentError(CLIENT_CLOSED));
+        return;
+      }
+      if (typeof h2 !== 'boolean') {
+        for (const item of turn) item.failed(copySiteError(h2.error));
+        return;
+      }
       if (!h2) {
-        for (const item of turn) this.placeCreateAlone(item);
+        for (const item of turn) this.placeCreateAlone(item, deadline);
         return;
       }
       const calls = Math.ceil(turn.length / CREATE_BATCH_MOST);
       for (let call = 0, at = 0; call < calls; call += 1) {
         const chunk = turn.slice(at, at += Math.ceil((turn.length - at) / (calls - call)));
-        if (chunk.length === 1) this.placeCreateAlone(chunk[0]!);
-        else void this.placeCreateBatch(chunk);
+        if (chunk.length === 1) this.placeCreateAlone(chunk[0]!, deadline);
+        else void this.placeCreateBatch(chunk, deadline);
       }
     });
   }
 
   /**
    * Whether the site speaks h2: known from a connection it holds, or from the origin's one dial, which the calls would
-   * wait for anyway. A dial that fails answers false, so each create goes alone and fails on its own.
+   * wait for anyway. A dial that fails gives its error, marked as never sent.
    */
-  private async siteSpeaksH2(): Promise<boolean> {
+  private async siteSpeaksH2(deadline: number): Promise<boolean | { error: unknown }> {
     try {
       const url = new URL(this.#config.siteUrl);
       const origin = siteOrigin(url);
       if (origin.http1) return false;
       if (origin.sessions.some((entry) => !entry.done)) return true;
-      await siteWait(dialSite(url, origin, this.#config.timeoutMs).promise, undefined, this.#config.timeoutMs);
+      const left = deadline - Date.now();
+      await siteWait(dialSite(url, origin, left).promise, undefined, left);
       return !origin.http1;
-    } catch {
-      return false;
+    } catch (error) {
+      if (error && typeof error === 'object') UNSENT.add(error);
+      return { error };
     }
   }
 
-  private placeCreateAlone(item: CreateItem): void {
-    this.requestSite('POST', '/api/v1/sandboxes', item.body).then(item.done, item.failed);
+  private placeCreateAlone(item: CreateItem, deadline?: number): void {
+    if (this.#closed) {
+      item.failed(unsentError(CLIENT_CLOSED));
+      return;
+    }
+    const timeoutMs = deadline === undefined ? this.#config.timeoutMs : Math.max(1, deadline - Date.now());
+    this.requestSite('POST', '/api/v1/sandboxes', item.body, undefined, timeoutMs).then(item.done, item.failed);
   }
 
   /**
    * One batch call for the creates of `chunk`. Each create gets its own result, as a create alone would, and fails or
    * goes on alone: its label is its own, so a failure looks only for its own sandbox. A batch that the site refused
    * unread sends its creates alone, and a site without the route gets each later create alone. Any other failure of
-   * the call, with or without a status, fails each create with it, as it would have failed alone.
+   * the call, with or without a status, fails each create with it, as it would have failed alone. A batch goes only
+   * on an h2 connection: a site found speaking HTTP/1.1 gets its creates alone.
    */
-  private async placeCreateBatch(chunk: CreateItem[]): Promise<void> {
+  private async placeCreateBatch(chunk: CreateItem[], deadline: number): Promise<void> {
+    if (this.#closed) {
+      for (const item of chunk) item.failed(unsentError(CLIENT_CLOSED));
+      return;
+    }
     let answer: Record<string, unknown>;
     try {
-      answer = await this.requestSite('POST', CREATE_BATCH_PATH, { creates: chunk.map((item) => item.body) });
+      answer = await this.requestSite(
+        'POST',
+        CREATE_BATCH_PATH,
+        { creates: chunk.map((item) => item.body) },
+        undefined,
+        Math.max(1, deadline - Date.now()),
+        true,
+      );
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;
       if (status === 404 || status === 405) this.#siteTakesCreateBatch = false;
-      if (typeof status === 'number' && BATCH_REFUSED_UNREAD.has(status)) {
-        for (const item of chunk) this.placeCreateAlone(item);
+      const unread = (typeof status === 'number' && BATCH_REFUSED_UNREAD.has(status))
+        || (error !== null && typeof error === 'object' && SITE_NEEDS_H2.has(error));
+      if (unread && this.#closed) {
+        for (const item of chunk) item.failed(unsentError(CLIENT_CLOSED));
+      } else if (unread) {
+        for (const item of chunk) this.placeCreateAlone(item, deadline);
       } else {
         for (const item of chunk) item.failed(copySiteError(error));
       }
@@ -4635,8 +4838,13 @@ export class AmberClient {
       for (const item of chunk) item.failed(safeError('Amber site did not answer each create of its batch once'));
       return;
     }
+    const outcomes = batchOutcomes(chunk, results);
+    if (!outcomes) {
+      for (const item of chunk) item.failed(safeError('Amber site returned an inconsistent create batch'));
+      return;
+    }
     chunk.forEach((item, index) => {
-      const result = batchResult(results[index]);
+      const result = outcomes[index]!;
       if ('error' in result) item.failed(result.error);
       else item.done(result.value);
     });
@@ -5610,6 +5818,7 @@ export const amberTestHooks = {
     })),
     reset: () => {
       for (const entry of SITE_ORIGINS.values()) {
+        entry.dial?.socket.destroy();
         for (const session of entry.sessions.splice(0)) session.session.destroy();
       }
       SITE_ORIGINS.clear();

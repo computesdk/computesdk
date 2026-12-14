@@ -57,7 +57,7 @@ interface AmberConfig {
 
 `passPubkeys` is a test and staging override. Production callers should use the built-in pinned Amber signing key.
 
-The adapter sends its site calls over HTTP/2 when the site offers it, so many calls at once share one TLS connection. A new client dials the production site at once, so its first call does not wait for a handshake. `prewarmSite: false` turns this off. `prewarmSite: true` turns it on for another site.
+The adapter sends its site calls over HTTP/2 when the site offers it, so many calls at once share one TLS connection. A new client dials the production site at once, so the TLS handshake can overlap the work before its first call. `prewarmSite: false` turns this off. `prewarmSite: true` turns it on for another site.
 
 ## Sizes and networking
 

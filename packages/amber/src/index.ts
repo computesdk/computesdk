@@ -107,6 +107,7 @@ const SERIAL_CONFIG_KEYS = new Set([
   'ttlSeconds',
   'timeout',
   'prewarmSessions',
+  'prewarmSite',
   'user',
   'person',
   'passPubkeys',
