@@ -1,5 +1,13 @@
 # @computesdk/sandbox-cli
 
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 0.1.17
 
 ### Patch Changes

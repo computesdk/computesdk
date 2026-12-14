@@ -1,5 +1,11 @@
 # @computesdk/agentcore
 
+## 0.1.45
+
+### Patch Changes
+
+- @computesdk/aws@1.0.34
+
 ## 0.1.44
 
 ### Patch Changes

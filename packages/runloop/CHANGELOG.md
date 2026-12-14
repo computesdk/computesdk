@@ -1,5 +1,13 @@
 # @computesdk/runloop
 
+## 1.3.92
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 1.3.91
 
 ### Patch Changes

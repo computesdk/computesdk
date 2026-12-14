@@ -1,5 +1,13 @@
 # @computesdk/ec2-firecrab
 
+## 1.0.23
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 1.0.22
 
 ### Patch Changes

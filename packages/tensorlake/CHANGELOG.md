@@ -1,5 +1,13 @@
 # @computesdk/tensorlake
 
+## 0.1.53
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 0.1.52
 
 ### Patch Changes
