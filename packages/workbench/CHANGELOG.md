@@ -1,5 +1,12 @@
 # @computesdk/workbench
 
+## 34.0.4
+
+### Patch Changes
+
+- Updated dependencies [3fb6f88]
+  - @computesdk/modal@1.9.51
+
 ## 34.0.3
 
 ### Patch Changes
