@@ -382,6 +382,16 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
         await sandbox.start(LIFECYCLE_TIMEOUT_S);
       },
       pauseCapabilities: { memory: false },
+
+      // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams);
+      // auto-stop only stops the sandbox.
+      lifetime: { unbounded: true },
+      // `setTtl` re-anchors the deadline from now in whole minutes; 0 would turn the TTL off.
+      extendLifetime: async (sandbox: DaytonaV0Sandbox, ms: number): Promise<void> => {
+        await sandbox.refreshData();
+        if (!sandbox.autoDestroyAt) return;
+        await sandbox.setTtl(Math.max(1, Math.ceil(ms / 60_000)));
+      },
     },
 
     snapshot: {

@@ -46,6 +46,8 @@ To call Daytona directly from your own code with your own credentials, use the a
 
 `pause()`/`resume()` perform a stop/start and do not preserve running processes or memory. Snapshots capture the rootfs without memory and keep the source. Restore with `snapshotId`; disk preservation is not process suspension.
 
+**Lifetime:** a sandbox lives 5 minutes unless `timeout` says otherwise, and at most 24 hours. `instance.extendLifetime(ms)` resets the deadline to `ms` from now (rounded up to whole seconds, capped at 24 hours). On `daytona-v0`, a sandbox has no deadline unless created with `timeout`; `extendLifetime` resets an existing TTL to `ms` from now in whole minutes and leaves a sandbox without one alone.
+
 ## Installation & Setup
 
 ```bash

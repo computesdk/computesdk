@@ -113,6 +113,10 @@ describe('Brezel provider lifecycle boundaries', () => {
     expect(h.state.createOptions).toHaveLength(0)
   })
 
+  it('declares the 5 minute default lifetime and the 30 day cap, not extendable', () => {
+    expect(provider().sandbox.lifetime).toEqual({ defaultMs: 300_000, maxMs: 2_592_000_000, extendable: false })
+  })
+
   it('clamps short sandbox lifetimes to Brezel minimum', async () => {
     const sandbox = await provider().sandbox.create({ timeout: 5_000 })
     expect(h.state.createOptions).toEqual([

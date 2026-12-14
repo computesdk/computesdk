@@ -181,3 +181,9 @@ describe('snapshots', () => {
     await expect(provider.snapshot!.waitUntilReady!('sn_1')).rejects.toThrow(/failed/);
   });
 });
+
+describe('lifetime', () => {
+  it('declares no lifetime limit: sandboxes have had no lifetime timeout since SDK 0.6.0', () => {
+    expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});

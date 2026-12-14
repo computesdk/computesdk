@@ -108,7 +108,10 @@ Pausing keeps memory, so files anywhere on the filesystem and running
 processes survive (`sdk.sandbox.pause` is `{ memory: true }`). Resuming
 reconnects with the lifetime the sandbox was created with.
 
-Timeout extension, PTY, and other SDK features remain available through
+`sandbox.extendLifetime(ms)` sets the sandbox to expire `ms` from now (the
+default lifetime is 300,000 ms; no maximum is declared).
+
+PTY and other SDK features remain available through
 `sandbox.getInstance()` or a separate `Novita` client.
 
 ## Snapshots

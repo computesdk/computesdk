@@ -380,6 +380,13 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
         remove: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.remove(path); }
       },
 
+      lifetime: { defaultMs: 300_000 },
+      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not Lelantos's.
+      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(ms);
+      },
+
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },
 

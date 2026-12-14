@@ -24,6 +24,8 @@ const h = vi.hoisted(() => {
     pages: [] as string[][],
     snapshotDeleteMissing: false,
     extraSnapshots: 0,
+    /** Sandboxes kept until deleted: no deleteAt. */
+    undated: new Set<string>(),
   }
 
   const record = (method: string, ...args: unknown[]) => state.calls.push({ method, args })
@@ -38,7 +40,7 @@ const h = vi.hoisted(() => {
     memoryGB: 4,
     diskGB: 10,
     createdAt: '2026-09-25T00:00:00.000Z',
-    deleteAt: '2026-09-25T00:30:00.000Z',
+    deleteAt: state.undated.has(id) ? null : '2026-09-25T00:30:00.000Z',
   })
 
   class Sandbox {
@@ -54,6 +56,10 @@ const h = vi.hoisted(() => {
     }
     refresh = vi.fn(async () => {
       record('refresh', this.id)
+      return this
+    })
+    update = vi.fn(async (input: Record<string, unknown>) => {
+      record('update', this.id, input)
       return this
     })
     exec = vi.fn(async (command: unknown, options: Record<string, unknown> = {}) => {
@@ -243,6 +249,7 @@ beforeEach(() => {
   h.state.pages = []
   h.state.snapshotDeleteMissing = false
   h.state.extraSnapshots = 0
+  h.state.undated.clear()
 })
 
 describe('create', () => {
@@ -480,6 +487,37 @@ describe('lifecycle', () => {
   it('reads the lifetime of a sandbox reached by getById from its deleteAt', async () => {
     const sandbox = await provider().sandbox.getById('sbx_live')
     expect((await sandbox!.getInfo()).timeout).toBe(1_800_000)
+  })
+})
+
+describe('lifetime', () => {
+  it('declares a 30-minute default and no cap', () => {
+    expect(provider().instances.lifetime).toEqual({ defaultMs: 1_800_000, extendable: true })
+  })
+
+  it('renews the lifetime from now in whole seconds, at most ten years per call', async () => {
+    const sandbox = await provider().sandbox.create({ timeout: 60_000 })
+    await sandbox.extendLifetime!(1_500)
+    await sandbox.extendLifetime!(20 * 365 * 86_400_000)
+    expect(calls('update').map((call) => call.args)).toEqual([
+      ['sbx_new', { deleteAfterSeconds: 2 }],
+      ['sbx_new', { deleteAfterSeconds: 315_360_000 }],
+    ])
+    // getInfo then reads the renewed lifetime from deleteAt, not the create timeout.
+    expect((await sandbox.getInfo()).timeout).toBe(1_800_000)
+  })
+
+  it('leaves a sandbox kept until deleted without an end', async () => {
+    h.state.undated.add('sbx_kept')
+    const sandbox = await provider().sandbox.getById('sbx_kept')
+    await sandbox!.extendLifetime!(60_000)
+    expect(calls('update')).toHaveLength(0)
+  })
+
+  it('rejects a non-positive extension', async () => {
+    const sandbox = await provider().sandbox.create()
+    await expect(sandbox.extendLifetime!(0)).rejects.toThrow(/positive/)
+    expect(calls('update')).toHaveLength(0)
   })
 })
 

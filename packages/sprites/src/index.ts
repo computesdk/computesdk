@@ -724,6 +724,8 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
   },
   methods: {
     instances: {
+      // A sprite persists until it is deleted; idle only suspends it.
+      lifetime: { unbounded: true },
       create: async (config: SpritesConfig, options?: CreateInstanceOptions) => {
         const { token, baseUrl } = credentials(config);
         requireToken(token);

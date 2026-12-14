@@ -108,7 +108,7 @@ interface Kosa8Config {
 - **Command execution** with `cwd`, `env`, `timeout` and background commands
 - **Filesystem**: read, write, list, mkdir, exists and remove, run as shell commands over exec
 - **Pause and resume**: `pause()` puts the sandbox to sleep (memory and disk are snapshotted, its RAM is freed) and `resume()` wakes it. A command sent to a sleeping sandbox also wakes it.
-- **Lifetime**: `extendLifetime(ms)` moves the delete time of a sandbox created with `timeout`
+- **Lifetime**: `extendLifetime(ms)` moves the delete time of a sandbox created with `timeout` to `ms` from now (at most 90 days ahead), never earlier. A sandbox created without `timeout` has no delete time, so `instances.lifetime` declares no limit (`unbounded: true`).
 - **Templates**: `template.list()` returns the templates your organization can start, with their size and regions
 
 ## Limitations

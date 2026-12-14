@@ -32,6 +32,7 @@ function nativeSandbox() {
     }),
     exposePort: vi.fn().mockResolvedValue({ url: 'https://example.test/?lizard_token=test-token' }),
     snapshot: vi.fn(), kill: vi.fn().mockResolvedValue(true),
+    setTimeout: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -235,5 +236,23 @@ describe('Lizard provider', () => {
     native.fs.stat.mockRejectedValueOnce(new NotFoundError('gone'));
     native.getInfo.mockRejectedValueOnce(new NotFoundError('sandbox expired'));
     await expect(instance.filesystem.exists('/tmp/x')).rejects.toThrow('sandbox expired');
+  });
+
+  it('declares its lifetime and resets the deadline from now in milliseconds', async () => {
+    expect(lizard(config).instances.lifetime).toEqual({ defaultMs: 300000, extendable: true });
+    const instance = await lizard(config).instances.create();
+    await instance.extendLifetime!(600000);
+    expect(native.setTimeout).toHaveBeenLastCalledWith(600000);
+    await instance.extendLifetime!(1.5);
+    expect(native.setTimeout).toHaveBeenLastCalledWith(1000);
+    await instance.extendLifetime!(1e12);
+    expect(native.setTimeout).toHaveBeenLastCalledWith(2147483647);
+  });
+
+  it('leaves a sandbox without a deadline alone', async () => {
+    const instance = await lizard(config).instances.create({ timeout: 0 });
+    native.getInfo.mockResolvedValue({ sandboxId: 'sb-test', status: 'running', template: 'interpreter', startedAt: '2026-10-14T00:00:00Z', endAt: '' });
+    await instance.extendLifetime!(600000);
+    expect(native.setTimeout).not.toHaveBeenCalled();
   });
 });

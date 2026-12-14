@@ -240,6 +240,13 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
       pauseCapabilities: { memory: true },
 
+      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS },
+      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not bead's.
+      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(ms);
+      },
+
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },
 

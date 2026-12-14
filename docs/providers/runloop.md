@@ -85,6 +85,10 @@ interface RunloopConfig {
 }
 ```
 
+## Lifetime
+
+Create `timeout` becomes the devbox's `keep_alive_time_seconds`, after which Runloop shuts it down: 30 minutes when unset, 48 hours at most. It cannot be lengthened later, so `extendLifetime` is not available.
+
 ## Standard sizes
 
 `instances.create({ sizeClass: 'md' })` sets CPU, memory, and disk using Runloop's `CUSTOM_SIZE` launch parameters. The same fields are sent when creating a Devbox from a blueprint or disk snapshot.

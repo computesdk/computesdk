@@ -426,6 +426,11 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       pauseCapabilities: { memory: true },
 
       lifetime: { defaultMs: DEFAULT_LIFETIME_S * 1000, maxMs: MAX_LIFETIME_S * 1000 },
+      // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).
+      extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
+        const timeoutSeconds = Math.min(Math.max(Math.ceil(ms / 1000), 1), MAX_LIFETIME_S);
+        await sandbox.updateLifecyclePolicy({ timeoutSeconds });
+      },
     },
 
     // v2 snapshots capture memory and disk of a running sandbox.

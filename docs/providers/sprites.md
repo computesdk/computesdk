@@ -120,6 +120,10 @@ interface SpritesConfig {
 | `pause` / `resume` | ✅ S2 only | Suspend and start. Memory and running processes are kept. |
 | `snapshot` | ✅ S2 only | A checkpoint forked into a stopped holder sprite, so a snapshot outlives its source. `create({ snapshotId })` forks from it. Restores keep the source's size. |
 
+### Lifetime
+
+No limit: a sprite runs until it is destroyed. When idle it suspends rather than ends.
+
 ### Notes
 
 - **Long silent commands.** On S2, commands run over WebSocket exec and can stay silent for as long as they need. On v1 they run over HTTP exec, and Node's `fetch` gives up on a response that sends nothing for 300 s, so a v1 command that prints nothing for over 5 minutes fails with `terminated`. Print progress, or run it with `background: true` and poll.

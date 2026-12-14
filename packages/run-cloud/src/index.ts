@@ -24,6 +24,10 @@ import type {
 
 const DEFAULT_IMAGE = 'runcloud/agent-base';
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
+/** Run Cloud's lifetime when `timeoutSeconds` is unset (`CreateSandboxOptions.timeoutSeconds`: "Defaults to 300"). */
+const DEFAULT_LIFETIME_MS = 300_000;
+/** Ceiling of one `timeoutSeconds` value ("ceiling 24h"); `setTimeout` can restart it again later. */
+const MAX_TIMEOUT_SECONDS = 86_400;
 const DEFAULT_TUNNEL_TTL_SECONDS = 3_600;
 /**
  * create() can return a sandbox still in `building_image`; every other
@@ -689,6 +693,19 @@ const _provider = defineProvider<
 
       // Pause halts the microVM with memory intact: /tmp and processes survive.
       pauseCapabilities: { memory: true },
+
+      // No maxMs: each window is at most 24h, but setTimeout restarts it from
+      // now and 0 removes the timer, so nothing caps the total.
+      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      extendLifetime: async (handle, ms): Promise<void> => {
+        handle.sandbox = await handle.client.sandboxes.get(handle.sandbox.id);
+        // timeoutSeconds 0: no timer, so there is nothing to extend.
+        if (handle.sandbox.timeoutSeconds === 0) return;
+        handle.sandbox = await handle.client.sandboxes.setTimeout(
+          handle.sandbox.id,
+          Math.min(Math.max(1, Math.ceil(ms / 1_000)), MAX_TIMEOUT_SECONDS),
+        );
+      },
 
       filesystem: {
         readFile: async (handle, path): Promise<string> => {

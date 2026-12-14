@@ -37,6 +37,8 @@ Streaming `runCommand({ onStdout, onStderr })` and interactive background proces
 
 Templates (`compute.template.create`, `list`, `delete`) map to Codewire organization presets and can be booted via `create({ templateId })`.
 
+**Lifetime:** sandboxes get a one-hour TTL unless you set `timeout` (or `defaultTtlSeconds`). There is no fixed maximum. `extendLifetime(ms)` adds just enough TTL (in whole seconds, at least 60, at most 24 hours per call) to reach `ms` from now, and adds nothing when the sandbox already lives longer.
+
 ## Standard sizes
 
 `create({ sizeClass })` maps ComputeSDK size classes to Codewire VM shapes (`120 GiB` disk across all standard sizes):

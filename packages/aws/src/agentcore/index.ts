@@ -27,7 +27,7 @@ import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-
 import { randomUUID } from 'node:crypto';
 import { defineProvider } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
-import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, clampSessionTimeout } from './internal.js';
+import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, clampSessionTimeout, MAX_SESSION_TIMEOUT_SECONDS } from './internal.js';
 
 /** The built-in managed code interpreter. */
 const DEFAULT_CODE_INTERPRETER = 'aws.codeinterpreter.v1';
@@ -175,6 +175,10 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
   name: 'agentcore',
   methods: {
     instances: {
+      // StartCodeInterpreterSession's sessionTimeoutSeconds ends the session
+      // regardless of activity: 900 s by default, 28,800 s (8 h) at most.
+      // AgentCore has no call to lengthen a running session.
+      lifetime: { defaultMs: DEFAULT_SESSION_TIMEOUT_SECONDS * 1000, maxMs: MAX_SESSION_TIMEOUT_SECONDS * 1000 },
       create: async (config: AgentCoreConfig, options?: CreateInstanceOptions) => {
         const client = createClient(config);
         const codeInterpreterIdentifier = config.codeInterpreterIdentifier || DEFAULT_CODE_INTERPRETER;

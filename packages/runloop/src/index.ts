@@ -527,6 +527,11 @@ export const runloop = defineProvider<
   },
   methods: {
     instances: {
+      // keep_alive_time_seconds shuts the devbox down for good: this adapter sends
+      // 1800 s unless told otherwise, and Runloop allows at most 48 hours
+      // (LaunchParameters in @runloop/api-client resources/shared.d.ts).
+      // `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
+      lifetime: { defaultMs: 1_800_000, maxMs: 172_800_000 },
       create: async (config: RunloopConfig, options?: CreateInstanceOptions) => {
         const timeout = config.timeout;
 

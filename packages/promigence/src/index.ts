@@ -282,6 +282,45 @@ function createdAtOf(rec: SandboxRecord): Date {
   return new Date(0);
 }
 
+/** The least Promigence lowers a timeout to: what the sandbox has run plus this (`Sandbox.setTimeout`). */
+const MIN_TIMEOUT_HEADROOM_MS = 60_000;
+
+/**
+ * Keeps a sandbox `ms` more from now. Its timeout is a total of running time (paused time does
+ * not count), so it becomes what the sandbox has run plus `ms`, clamped to the account's session
+ * limit (`me().limits.max_session_s`) when it names one. Without the running time, the sandbox's
+ * age stands in: it is never less, so the sandbox lives at least `ms` more.
+ */
+async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<void> {
+  let rec: SandboxRecord;
+  try {
+    rec = await inst.sandbox.getInfo();
+  } catch (e) {
+    rethrow(e, 'sandbox info');
+  }
+  let ran: number;
+  if (typeof rec.elapsed_ms === 'number') {
+    ran = rec.elapsed_ms;
+  } else {
+    const created = createdAtOf(rec).getTime();
+    if (created === 0) {
+      throw invalidArgument(
+        `Promigence: sandbox ${inst.sandbox.sandboxId} reports neither its running time nor its start, so its lifetime cannot be extended`,
+        'Set the total running time with sandbox.getInstance().sandbox.setTimeout(ms).'
+      );
+    }
+    ran = Math.max(Date.now() - created, 0);
+  }
+  let timeoutMs = Math.ceil(ran + Math.max(ms, MIN_TIMEOUT_HEADROOM_MS));
+  try {
+    const maxSessionS = (await inst.client.me()).limits?.max_session_s;
+    if (typeof maxSessionS === 'number' && maxSessionS > 0) timeoutMs = Math.min(timeoutMs, maxSessionS * 1000);
+    await inst.sandbox.setTimeout(timeoutMs);
+  } catch (e) {
+    rethrow(e, 'lifetime extension');
+  }
+}
+
 /** Runs a filesystem command; a non-zero exit is an error that names the operation. */
 async function execOrThrow(inst: PromigenceInstance, command: string, what: string): Promise<void> {
   let r: PromigenceCommandResult;
@@ -736,6 +775,11 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
       },
 
       pauseCapabilities: { memory: true },
+
+      // Neither a default nor a cap to declare: both are account limits (`me().limits`
+      // default_timeout_s and max_session_s), not fixed by Promigence.
+      lifetime: {},
+      extendLifetime,
 
       filesystem: {
         readFile: (inst: PromigenceInstance, path: string): Promise<string> =>

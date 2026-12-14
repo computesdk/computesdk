@@ -6,7 +6,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings } from '@blaxel/core';
+import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
 import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
 
@@ -408,12 +408,45 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 					provider: 'blaxel',
 					status: convertSandboxStatus(sandbox.status),
 					createdAt: sandbox.metadata?.createdAt ? new Date(sandbox.metadata.createdAt) : new Date(),
-					timeout: parseTTLToMilliseconds(sandbox.spec?.runtime?.ttl),
+					timeout: sandboxTimeoutMs(sandbox.spec?.runtime, sandbox.metadata?.createdAt),
 					metadata: {
 						runtime,
 						...sandbox.metadata?.labels
 					}
 				};
+			},
+
+			// A sandbox without a ttl or expires date has no deadline: Blaxel's
+			// `updateTtl` docs say `null` removes the TTL, and `expiresIn` is
+			// "undefined when none is configured" (types/sandbox/sandbox.d.ts).
+			lifetime: { unbounded: true },
+			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
+				const name = sandbox.metadata?.name;
+				if (!name) throw new Error('Cannot extend a Blaxel sandbox that has no name');
+				await withBlaxelInstance(sandbox, async () => {
+					const { data, error } = await getSandbox({ path: { sandboxName: name } });
+					if (error !== undefined || !data) throw new Error(`Failed to read Blaxel sandbox ${name}: ${describeError(error)}`);
+					const runtime = data.spec?.runtime ?? {};
+					if (!runtime.ttl && !runtime.expires) return; // never expires
+					const target = Date.now() + Math.max(0, ms);
+					const next = { ...runtime };
+					// `expires` is an absolute date: move it to now + ms.
+					if (runtime.expires) next.expires = new Date(target).toISOString();
+					if (runtime.ttl) {
+						// `ttl` is a max age counted from creation (types.gen.d.ts
+						// SandboxRuntime.ttl), so it becomes the age plus ms, 5m minimum.
+						// Without a creation time, add ms to the ttl: that never shortens it.
+						const created = parseTime(data.metadata?.createdAt);
+						const totalMs = created === undefined ? parseTTLToMilliseconds(runtime.ttl) + Math.max(0, ms) : target - created;
+						next.ttl = `${Math.max(BLAXEL_MIN_TTL_SECONDS, Math.ceil(totalMs / 1000))}s`;
+					}
+					// The same read-and-write-back SandboxInstance.updateTtl does.
+					const { error: updateError } = await updateSandbox({
+						path: { sandboxName: name },
+						body: { ...data, spec: { ...data.spec, runtime: next } },
+					});
+					if (updateError !== undefined) throw new Error(`Failed to extend Blaxel sandbox ${name}: ${describeError(updateError)}`);
+				});
 			},
 
 			getUrl: async (sandbox: SandboxInstance, options: {
@@ -1010,12 +1043,24 @@ async function listAllSandboxes(): Promise<SandboxInstance[]> {
 }
 
 /**
+ * The lifetime getInfo reports: the ttl (a max age from creation), or the time
+ * from creation to the `expires` date, or 0 when the sandbox never expires.
+ */
+function sandboxTimeoutMs(runtime: { ttl?: string; expires?: string } | undefined, createdAt: string | undefined): number {
+	if (runtime?.ttl) return parseTTLToMilliseconds(runtime.ttl);
+	const expires = parseTime(runtime?.expires);
+	const created = parseTime(createdAt);
+	if (expires !== undefined && created !== undefined) return Math.max(0, expires - created);
+	return 0;
+}
+
+/**
  * Parse TTL value from Blaxel's format to milliseconds
  */
 function parseTTLToMilliseconds(ttl: string | number | undefined): number {
 	if (!ttl) return 300000;
 	if (typeof ttl === 'number') return ttl * 1000;
-	const match = ttl.match(/^(\d+)([smhd])?$/);
+	const match = ttl.match(/^(\d+)([smhdw])?$/);
 	if (!match) return 300000;
 	const value = parseInt(match[1], 10);
 	const unit = match[2] || 's';
@@ -1024,6 +1069,7 @@ function parseTTLToMilliseconds(ttl: string | number | undefined): number {
 		case 'm': return value * 60 * 1000;
 		case 'h': return value * 60 * 60 * 1000;
 		case 'd': return value * 24 * 60 * 60 * 1000;
+		case 'w': return value * 7 * 24 * 60 * 60 * 1000;
 		default: return 300000;
 	}
 }

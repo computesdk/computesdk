@@ -89,6 +89,10 @@ interface LumiCageConfig {
 
 A LumiCage template fixes CPU and memory. `sizeClass` boots the template set for that size in `sizeTemplates`; a size without one is `unconfigured`, `sizeClass` with `templateId` or `snapshotId` is `unsupported`, and with native `cpuCount` or `memoryMB` a `conflict`. Build templates from a Dockerfile with the E2B SDK's `Template.build()` or the E2B CLI (`E2B_DOMAIN=lumicage.dev`). The CPU and memory allowed per sandbox depend on the account's plan.
 
+## Lifetime
+
+A sandbox lives 300,000 ms by default (`timeout`). `instance.extendLifetime(ms)` sets it to expire `ms` from now. No maximum lifetime is declared.
+
 ## Limitations
 
 - No volumes yet.

@@ -48,6 +48,8 @@ To call Luxor directly from your own code with your own credentials, use the ada
 
 `pause()`/`resume()` preserve memory and processes. Snapshot methods `create`/`list`/`delete` are exposed directly. Snapshots preserve rootfs and memory and keep the source; the adapter notes that Luxor empties `/tmp` on the source during capture. Keep durable state outside `/tmp` (the declared path is `/home/tenki`). Restore with `snapshotId`.
 
+Lifetime: a session times out 30 minutes after creation unless you pass `timeout` (`defaultMs: 1800000`); Luxor caps no total, so no `maxMs`. At timeout a used session is paused rather than deleted. `extendLifetime(ms)` re-reads the deadline and adds only what reaches now + `ms`, in steps of at most 24 hours; a `sticky` session has no deadline and is left alone.
+
 ## Installation & Setup
 
 ```bash

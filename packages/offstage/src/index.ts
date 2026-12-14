@@ -21,7 +21,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 import { DeferredCreate, placeholderId } from './lazy-create';
-import { LazyHandles } from './lazy-handles';
+import { LazyHandles, SANDBOX_LIFETIME_MS } from './lazy-handles';
 import { preconnect, send } from './transport';
 
 import type { HttpAnswer } from './transport';
@@ -357,6 +357,9 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
   sizes: () => ({ status: 'unsupported', reason: FIXED_SHAPE_REASON }),
   methods: {
     instances: {
+      // Offstage ends every sandbox within 24 hours of its create and refuses a
+      // timeout past that; the API has no call to lengthen a sandbox's life.
+      lifetime: { maxMs: SANDBOX_LIFETIME_MS },
       // One request. The sandbox comes back `pending`; its first op waits for the slot.
       // With lazyCreate, none: the first op creates it.
       create: async (config: OffstageConfig, options?: CreateInstanceOptions) => {

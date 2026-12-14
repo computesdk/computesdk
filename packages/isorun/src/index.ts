@@ -339,6 +339,13 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
       },
       pauseCapabilities: { memory: true },
 
+      // `timeoutSec` defaults to 300 s here; Isorun states no maximum.
+      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS },
+      // `setTimeout` resets the auto-destroy timer from now. 0 would disable it, so send at least 1 s.
+      extendLifetime: async (sandbox: Sandbox, ms: number) => {
+        await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+      },
+
       filesystem: {
         readFile: async (sandbox: Sandbox, path: string): Promise<string> => {
           // Isorun's download endpoint truncates multi-MiB bodies and leaves the

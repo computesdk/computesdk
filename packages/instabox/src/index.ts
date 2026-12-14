@@ -153,6 +153,9 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
   },
   methods: {
     instances: {
+      // No lifetime timeout since SDK 0.6.0: a sandbox only pauses when idle
+      // (or archives, if asked) and is deleted only by kill().
+      lifetime: { unbounded: true },
       // `templateId` is a template (default `agent-browser`); `snapshotId` is a snapshot ID (`sn_...`) or name.
       create: async (config: InstaboxConfig, options?: CreateInstanceOptions) => {
         const conn = connection(config);

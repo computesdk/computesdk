@@ -807,6 +807,8 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
   name: PROVIDER,
   methods: {
     instances: {
+      // EC2 sets no deadline on an instance: it runs until it is terminated.
+      lifetime: { unbounded: true },
       create: createSandbox,
 
       getById: async (config, instanceId) => {

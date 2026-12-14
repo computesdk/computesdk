@@ -134,6 +134,9 @@ type ConfigWithContext = CodewireConfig & {
 const DEFAULT_API_URL = 'https://codewire.sh';
 const DEFAULT_TTL_SECONDS = 3600;
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
+// `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
+const MIN_TTL_EXTENSION_SECONDS = 60;
+const MAX_TTL_EXTENSION_SECONDS = 86_400;
 const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 15_000;
 const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
 const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
@@ -747,6 +750,26 @@ export const codewire = defineProvider<
         options: StartProcessOptions
       ): Promise<ProcessHandle> =>
         startCodewireProcess(await ensureSandbox(handle), command, options),
+
+      // Codewire has no total cap in its SDK, and each TTL extension may be
+      // repeated, so no maxMs is declared. The adapter sends a one-hour TTL
+      // unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+      lifetime: { defaultMs: DEFAULT_TTL_SECONDS * 1000 },
+      extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
+        // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
+        // add what it takes to reach now + ms from the current deadline.
+        const env = await handle.client.environments.get(handle.id);
+        if (env.ttl_seconds === undefined && !env.shutdown_at) return; // no TTL: nothing ends it
+        const target = Date.now() + Math.max(0, ms);
+        const deadline = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
+        // Unknown deadline: add the whole `ms`, which never shortens its life.
+        let remaining = Math.ceil((Number.isNaN(deadline) ? ms : target - deadline) / 1000);
+        while (remaining > 0) {
+          const seconds = Math.min(Math.max(remaining, MIN_TTL_EXTENSION_SECONDS), MAX_TTL_EXTENSION_SECONDS);
+          await env.extendTtl(seconds);
+          remaining -= seconds;
+        }
+      },
 
       getInfo: async (handle: CodewireSandboxHandle): Promise<InstanceInfo> => ({
         id: handle.id,

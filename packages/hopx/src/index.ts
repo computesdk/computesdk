@@ -408,6 +408,14 @@ export const hopx = defineProvider<HopxSandbox, HopxConfig>({
       getInstance: (sandbox: HopxSandbox): HopxSandbox => {
         return sandbox;
       },
+
+      // `timeoutSeconds` on create: "Auto-kill sandbox after specified seconds (default: no timeout)".
+      lifetime: { unbounded: true },
+      // `setTimeout(seconds)` ends the sandbox that many seconds from now (must be > 0).
+      extendLifetime: async (sandbox: HopxSandbox, ms: number): Promise<void> => {
+        if ((await sandbox.getTimeToExpiry()) === null) return;
+        await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)));
+      },
     }
   }
 });

@@ -662,3 +662,77 @@ describe('codewire context cache and snapshot delete retries', () => {
     }
   });
 });
+
+describe('codewire lifetime', () => {
+  const NOW = Date.parse('2026-06-01T12:00:00.000Z');
+
+  async function setup(envData: Record<string, unknown>) {
+    const probe = new Codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
+    const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
+    probe.close();
+
+    const fakeEnv = { id: 'env-1', isolation_tier: 'standard', state: 'running', created_at: '2026-06-01T11:00:00.000Z' };
+    const fakeSandbox = { id: 'env-1', state: 'running', environment: fakeEnv, waitReady: vi.fn(async () => {}) } as unknown as Sandbox;
+    const extendTtl = vi.fn(async (_s: number) => {});
+    const spies = [
+      vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox),
+      vi.spyOn(environmentsProto, 'get').mockImplementation(async () => ({ ...fakeEnv, ...envData, extendTtl }) as never),
+    ];
+    const provider = codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
+    const instance = await provider.instances.create({});
+    return { provider, instance, extendTtl, restore: () => spies.forEach((s) => s.mockRestore()) };
+  }
+
+  it('declares a one-hour default, no fixed max, and is extendable', () => {
+    expect(codewire({}).instances.lifetime).toEqual({ defaultMs: 3_600_000, extendable: true });
+  });
+
+  it('adds only what reaches now + ms, in whole seconds of at least 60', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW + 600_000).toISOString() });
+    try {
+      await instance.extendLifetime!(1_800_500);
+      expect(extendTtl).toHaveBeenLastCalledWith(1201);
+      await instance.extendLifetime!(610_000);
+      expect(extendTtl).toHaveBeenLastCalledWith(60);
+      extendTtl.mockClear();
+      await instance.extendLifetime!(300_000);
+      expect(extendTtl).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('splits an addition over 24 hours into calls of at most 86400 seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW).toISOString() });
+    try {
+      await instance.extendLifetime!(2 * 86_400_000 + 30_000);
+      expect(extendTtl.mock.calls).toEqual([[86_400], [86_400], [60]]);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('adds the whole ms when the deadline is unknown, and nothing when there is no TTL', async () => {
+    const unknown = await setup({ ttl_seconds: 3600 });
+    try {
+      await unknown.instance.extendLifetime!(600_000);
+      expect(unknown.extendTtl).toHaveBeenLastCalledWith(600);
+    } finally {
+      unknown.restore();
+    }
+    const none = await setup({});
+    try {
+      await none.instance.extendLifetime!(600_000);
+      expect(none.extendTtl).not.toHaveBeenCalled();
+    } finally {
+      none.restore();
+    }
+  });
+});
