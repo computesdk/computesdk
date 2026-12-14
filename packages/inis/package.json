@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/inis",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "inis.run provider for ComputeSDK. Isolated Linux VMs in the EU, with a median start under a second.",
   "author": "inis.run",
   "license": "MIT",
