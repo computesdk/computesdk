@@ -1,5 +1,57 @@
 # @computesdk/workbench
 
+## 34.0.3
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+  - @computesdk/beam@0.3.45
+  - @computesdk/blaxel@1.6.62
+  - @computesdk/boat@1.0.25
+  - @computesdk/daytona@1.7.80
+  - @computesdk/e2b@1.7.93
+  - @computesdk/freestyle@0.2.40
+  - @computesdk/hopx@0.2.65
+  - @computesdk/isorun@0.1.41
+  - @computesdk/k8s@0.2.42
+  - @computesdk/lelantos@0.2.41
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+  - @computesdk/novita@0.0.36
+  - @computesdk/runloop@1.3.93
+  - @computesdk/sprites@0.2.2
+  - @computesdk/tenki@0.1.45
+  - @computesdk/upstash@0.3.52
+  - @computesdk/vercel@1.7.73
+  - @computesdk/agentuity@0.0.49
+  - @computesdk/cloudflare@2.1.33
+  - @computesdk/codesandbox@1.5.90
+  - @computesdk/collimate@0.1.38
+  - @computesdk/gcp@0.1.31
+  - @computesdk/just-bash@0.4.52
+  - @computesdk/microsandbox@0.1.47
+  - @computesdk/modal@1.9.50
+  - @computesdk/namespace@1.6.61
+  - @computesdk/northflank@1.1.41
+  - @computesdk/secure-exec@0.1.48
+  - @computesdk/cloud-run@0.1.47
+
 ## 34.0.2
 
 ### Patch Changes

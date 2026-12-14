@@ -1,5 +1,14 @@
 # @computesdk/promigence
 
+## 1.0.32
+
+### Patch Changes
+
+- 6bbe60d: Add `extendLifetime(ms)`: it sets a sandbox's total running time to what it has run plus `ms`, clamped to the account's session limit.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.31
 
 ### Patch Changes

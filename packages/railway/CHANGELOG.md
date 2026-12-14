@@ -1,5 +1,13 @@
 # @computesdk/railway
 
+## 2.0.41
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 2.0.40
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @computesdk/buildpulse
 
+## 0.1.4
+
+### Patch Changes
+
+- 6bbe60d: Declare the sandbox lifetime: at most 24 hours from create, not extendable.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.1.3
 
 ### Patch Changes

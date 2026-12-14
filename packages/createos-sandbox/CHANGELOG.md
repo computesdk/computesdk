@@ -1,5 +1,12 @@
 # @computesdk/createos-sandbox
 
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - @computesdk/provider@2.1.41
+
 ## 0.1.46
 
 ### Patch Changes

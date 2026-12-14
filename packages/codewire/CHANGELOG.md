@@ -1,5 +1,14 @@
 # @computesdk/codewire
 
+## 0.1.6
+
+### Patch Changes
+
+- 6bbe60d: Declare the Codewire lifetime (one hour by default) and support `extendLifetime`, which adds only the TTL needed to keep the sandbox alive for the given time from now.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.1.5
 
 ### Patch Changes

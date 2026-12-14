@@ -1,5 +1,14 @@
 # @computesdk/blaxel
 
+## 1.6.62
+
+### Patch Changes
+
+- 6bbe60d: Declare that Blaxel sandboxes without a timeout never expire and support `extendLifetime`, which moves the ttl (counted from creation) or `expires` date to the given time from now. `getInfo().timeout` now reports `0` for a sandbox with no ttl instead of 5 minutes.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.6.61
 
 ### Patch Changes

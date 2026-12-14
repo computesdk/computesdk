@@ -1,5 +1,14 @@
 # @computesdk/render
 
+## 1.0.19
+
+### Patch Changes
+
+- 6bbe60d: Declare the sandbox lifetime: 24 hours by default, 30 days at most, not extendable.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.18
 
 ### Patch Changes

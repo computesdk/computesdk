@@ -1,5 +1,14 @@
 # @computesdk/gravixlayer
 
+## 1.0.39
+
+### Patch Changes
+
+- 6bbe60d: Add `extendLifetime`, which sets a new timeout on a runtime that has one. The provider now declares that runtimes run until destroyed unless created with a `timeout`.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.38
 
 ### Patch Changes

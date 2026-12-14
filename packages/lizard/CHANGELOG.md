@@ -1,5 +1,14 @@
 # @computesdk/lizard
 
+## 1.0.28
+
+### Patch Changes
+
+- 6bbe60d: Declare the Lizard lifetime (5 minutes by default) and support `extendLifetime`, which sets the deadline to the given time from now.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 1.0.27
 
 ### Patch Changes

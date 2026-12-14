@@ -1,5 +1,14 @@
 # @computesdk/tenki
 
+## 0.1.45
+
+### Patch Changes
+
+- 6bbe60d: Luxor (Tenki) instances declare their 30-minute default lifetime and support `extendLifetime(ms)` through `session.extend`, adding only the time needed to reach now + ms in steps of at most 24 hours.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.1.44
 
 ### Patch Changes

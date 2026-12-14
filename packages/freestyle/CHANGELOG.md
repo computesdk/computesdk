@@ -1,5 +1,14 @@
 # @computesdk/freestyle
 
+## 0.2.40
+
+### Patch Changes
+
+- 6bbe60d: Support `extendLifetime` on Freestyle VMs that have a `ttlSeconds` deadline, setting it (counted from creation) to the VM's age plus the time asked for. VMs without a deadline are left as they are.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.2.39
 
 ### Patch Changes

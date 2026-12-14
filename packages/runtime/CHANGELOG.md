@@ -1,5 +1,14 @@
 # @computesdk/runtime
 
+## 0.1.38
+
+### Patch Changes
+
+- 6bbe60d: Declare the Runtime sandbox lifetime (30 minutes by default, no total cap) and support `extendLifetime`, which moves the sandbox's end to the given time from now.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
 ## 0.1.37
 
 ### Patch Changes
