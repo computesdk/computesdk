@@ -2682,8 +2682,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       modal:
-        specifier: 0.11.2
-        version: 0.11.2
+        specifier: 0.12.0
+        version: 0.12.0
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -9894,6 +9894,9 @@ packages:
 
   modal@0.11.2:
     resolution: {integrity: sha512-niCPjxpacby5aWDKE5uq0hvYGZJ1md0vRhSxIZYsozSi2Y6ddEdoaXYFjh/zI6cczhIW5uL3m+juhsxaO8yd0Q==}
+
+  modal@0.12.0:
+    resolution: {integrity: sha512-J+7bhCqsBlLEpvTv6HRDTIqLjaRoErLIgjHLMpRyQeXSlqrSYBiCEoKk/KXzl2s7W9bxAI07QXQkYXL4PsQ6OQ==}
 
   modern-tar@0.7.5:
     resolution: {integrity: sha512-YTefgdpKKFgoTDbEUqXqgUJct2OG6/4hs4XWLsxcHkDLj/x/V8WmKIRppPnXP5feQ7d1vuYWSp3qKkxfwaFaxA==}
@@ -18574,6 +18577,17 @@ snapshots:
       ufo: 1.6.4
 
   modal@0.11.2:
+    dependencies:
+      '@grpc/grpc-js': 1.14.7
+      cbor-x: 1.6.0
+      long: 5.3.2
+      nice-grpc: 2.1.12
+      protobufjs: 7.6.4
+      smol-toml: 1.9.1
+      uuid: 11.1.1
+    optional: true
+
+  modal@0.12.0:
     dependencies:
       '@grpc/grpc-js': 1.14.7
       cbor-x: 1.6.0
