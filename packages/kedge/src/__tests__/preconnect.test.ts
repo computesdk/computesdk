@@ -1,0 +1,242 @@
+import { EventEmitter } from 'node:events'
+import { afterEach, expect, it, vi } from 'vitest'
+
+class Session extends EventEmitter {
+  alpnProtocol = 'h2'
+  ref = vi.fn()
+  unref = vi.fn()
+  destroy = vi.fn()
+  request = vi.fn((_headers?: Record<string, unknown>, options?: { endStream?: boolean }) => {
+    const stream = new EventEmitter()
+    const respond = () => {
+      queueMicrotask(() => {
+        stream.emit('response', { ':status': 201 })
+        stream.emit('data', JSON.stringify({ id: 'created', runtime: 'node20' }))
+        stream.emit('end')
+      })
+    }
+    if (options?.endStream) respond()
+    return Object.assign(stream, {
+      end() {
+        respond()
+      },
+    })
+  })
+}
+
+async function load(
+  env: Record<string, string | undefined> = {},
+  config: Record<string, unknown> = { preconnect: true }
+) {
+  vi.resetModules()
+  const connect = vi.fn((_origin: string, _options: Record<string, unknown>) => new Session())
+  const mockH2 = { connect, constants: { NGHTTP2_REFUSED_STREAM: 7 } }
+  const workers: Worker[] = []
+  class Worker extends EventEmitter {
+    constructor() { super(); workers.push(this) }
+    ref = vi.fn()
+    unref = vi.fn()
+    postMessage = vi.fn()
+    terminate = vi.fn()
+  }
+  const origBuiltin = process.getBuiltinModule
+  const getBuiltinModule = (id: string) =>
+    id === 'node:http2'
+      ? mockH2
+      : id === 'node:worker_threads'
+        ? { isMainThread: true, Worker }
+        : origBuiltin?.(id)
+  vi.stubGlobal('process', Object.create(process, { getBuiltinModule: { value: getBuiltinModule } }))
+  const defaults = {
+    KEDGE_IO_THREADS: '',
+    KEDGE_API_URL: 'https://example.invalid/api',
+    KEDGE_API_KEY: 'key',
+    KEDGE_TOKEN: '',
+    KEDGE_DISABLE_H2: '',
+    KEDGE_PRECONNECT: '',
+  }
+  for (const [key, value] of Object.entries({ ...defaults, ...env })) vi.stubEnv(key, value)
+  const { kedge } = await import('../index')
+  return { connect, workers, kedge, provider: kedge(config) }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
+
+it('does not open any network connections on bare import or default construction', async () => {
+  const { connect, workers } = await load({}, {})
+  expect(connect).not.toHaveBeenCalled()
+  expect(workers).toHaveLength(0)
+})
+
+it('opens idle sessions when preconnect is enabled and skips pending handshakes', async () => {
+  const { connect, provider } = await load({}, { preconnect: true })
+  expect(connect).toHaveBeenCalledTimes(2)
+  expect(connect).toHaveBeenCalledWith('https://example.invalid', expect.any(Object))
+  const sessions = connect.mock.results.map(r => r.value as Session)
+  const [first, second] = sessions
+  for (const session of sessions) {
+    expect(session.unref).toHaveBeenCalled()
+    expect(session.request).not.toHaveBeenCalled()
+  }
+  second.emit('remoteSettings', { maxConcurrentStreams: 10 })
+  await provider.instances.create()
+  expect(first.request).not.toHaveBeenCalled()
+  expect(second.request).toHaveBeenCalledTimes(1)
+  first.emit('remoteSettings', {})
+  await Promise.all([provider.instances.create(), provider.instances.create()])
+  expect(first.request).toHaveBeenCalledTimes(1)
+  expect(second.request).toHaveBeenCalledTimes(2)
+  expect(connect).toHaveBeenCalledTimes(2)
+})
+
+it.each([undefined, 1])('only retries a cancelled create before stream assignment (id=%s)', async id => {
+  const { connect, provider } = await load()
+  const [first, second] = connect.mock.results.map(r => r.value as Session)
+  first.request.mockImplementationOnce(() => {
+    const stream = new EventEmitter()
+    return Object.assign(stream, {
+      id,
+      end() {
+        stream.emit('error', Object.assign(new Error('cancelled'), { code: 'ERR_HTTP2_STREAM_CANCEL' }))
+      },
+    })
+  })
+  if (id === undefined) {
+    expect((await provider.instances.create()).instanceId).toBe('created')
+    expect(second.request).toHaveBeenCalledOnce()
+  } else {
+    await expect(provider.instances.create()).rejects.toThrow(/cancelled/)
+    expect(second.request).not.toHaveBeenCalled()
+  }
+  expect(first.request).toHaveBeenCalledOnce()
+})
+
+it('supports opt-in import-time preconnect via KEDGE_PRECONNECT=1', async () => {
+  const { connect } = await load({ KEDGE_PRECONNECT: '1' }, {})
+  expect(connect).toHaveBeenCalledTimes(2)
+})
+
+it('shares workers only with opted-in clients and releases them when idle', async () => {
+  vi.useFakeTimers()
+  const { connect, workers, kedge, provider } = await load(
+    { KEDGE_API_URL: 'https://127.0.0.1/api' }, { ioThreads: 2 }
+  )
+  kedge({ ioThreads: 2 })
+  expect(workers).toHaveLength(2)
+  const worker = workers[0]
+  worker.emit('message', null)
+  const create = provider.instances.create()
+  await kedge({}).instances.create()
+  expect(connect).toHaveBeenCalledOnce()
+
+  vi.advanceTimersByTime(30_000)
+  expect(worker.terminate).not.toHaveBeenCalled()
+  worker.emit('message', [1, 201, '{"id":"worker-vm"}'])
+  expect((await create).instanceId).toBe('worker-vm')
+  vi.advanceTimersByTime(30_000)
+  for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
+})
+
+it('rejects pending creates on worker failure without replaying them', async () => {
+  const { connect, workers, provider } = await load(
+    { KEDGE_API_URL: 'https://127.0.0.1/api' }, { ioThreads: 2 }
+  )
+  workers[0].emit('message', null)
+  const create = provider.instances.create()
+  workers[0].emit('error', new Error('worker disconnected'))
+  await expect(create).rejects.toThrow('worker disconnected')
+  expect(connect).not.toHaveBeenCalled()
+})
+
+it('honors http2: false by skipping preconnect and falling back to fetch', async () => {
+  const fetchSpy = vi.fn(async () => ({
+    ok: true,
+    status: 201,
+    statusText: 'Created',
+    text: async () => JSON.stringify({ id: 'via-fetch', runtime: 'node20', status: 'running', created_at: '2026-01-01T00:00:00Z', expires_at: '2026-01-01T00:05:00Z' }),
+  }))
+  const { connect, kedge } = await load({}, { http2: false, preconnect: true })
+  expect(connect).not.toHaveBeenCalled()
+  vi.stubGlobal('fetch', fetchSpy)
+  const sb = await kedge({ http2: false }).instances.create()
+  expect(sb.instanceId).toBe('via-fetch')
+  expect(fetchSpy).toHaveBeenCalledOnce()
+  expect(connect).not.toHaveBeenCalled()
+})
+
+it('skips import-time preconnect without credentials', async () => {
+  const { connect } = await load({ KEDGE_PRECONNECT: '1', KEDGE_API_KEY: '' }, {})
+  expect(connect).not.toHaveBeenCalled()
+})
+
+it('replaces failed preconnections and only expires idle sessions', async () => {
+  vi.useFakeTimers()
+  const { connect, provider } = await load()
+  for (const { value } of connect.mock.results) value.emit('error', new Error('offline'))
+  const create = provider.instances.create()
+  expect(connect).toHaveBeenCalledTimes(3)
+  const session = connect.mock.results[2].value as Session
+  vi.advanceTimersByTime(30_000)
+  expect(session.destroy).not.toHaveBeenCalled()
+  await create
+  expect(session.request).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(29_999)
+  expect(session.destroy).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  expect(session.destroy).toHaveBeenCalledOnce()
+})
+
+it('does not replay a failed create when a different handshake falls back to HTTP/1', async () => {
+  const { connect, provider } = await load()
+  const [first, second] = connect.mock.results.map(r => r.value as Session)
+  first.emit('remoteSettings', {})
+  const create = provider.instances.create()
+  const stream = first.request.mock.results[0].value
+  second.alpnProtocol = 'http/1.1'
+  second.emit('connect')
+  expect(second.destroy).toHaveBeenCalledOnce()
+  stream.emit('error', new Error('lost reply'))
+  await expect(create).rejects.toThrow('lost reply')
+  expect(first.request).toHaveBeenCalledOnce()
+})
+
+it('does not replay a create after an ambiguous session cancellation', async () => {
+  const { connect, provider } = await load()
+  const [first, second] = connect.mock.results.map(r => r.value as Session)
+  first.emit('remoteSettings', {})
+  second.emit('remoteSettings', {})
+  const create = provider.instances.create()
+  const error = Object.assign(new Error('lost reply'), { code: 'ERR_HTTP2_SESSION_CANCEL' })
+  first.request.mock.results[0].value.emit('error', error)
+  await expect(create).rejects.toThrow('lost reply')
+  expect(second.request).not.toHaveBeenCalled()
+})
+
+it('retries an explicit stream refusal on another session', async () => {
+  const { connect, provider } = await load()
+  const [first, second] = connect.mock.results.map(r => r.value as Session)
+  first.emit('remoteSettings', {})
+  second.emit('remoteSettings', {})
+  const create = provider.instances.create()
+  const stream = first.request.mock.results[0].value
+  stream.rstCode = 7
+  stream.emit('error', new Error('refused'))
+  await create
+  expect(first.request).toHaveBeenCalledOnce()
+  expect(second.request).toHaveBeenCalledOnce()
+})
+
+it('rejects partial responses after stream cancellation', async () => {
+  const { connect, provider } = await load()
+  const first = connect.mock.results[0].value as Session
+  first.emit('remoteSettings', {})
+  const create = provider.instances.create()
+  first.request.mock.results[0].value.rstCode = 8
+  await expect(create).rejects.toThrow('interrupted')
+  expect(first.request).toHaveBeenCalledOnce()
+})
