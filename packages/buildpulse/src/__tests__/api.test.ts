@@ -3,7 +3,8 @@ import { buildpulse } from '../index';
 
 type Call = { method: string; url: string; body?: unknown; headers: Record<string, string> };
 
-const SBX = { id: '11111111-2222-3333-4444-555555555555', size: 'x64-2x', state: 'starting', createdAt: '2026-12-07T18:00:00Z' };
+// What a create that waited answers: the sandbox ready.
+const SBX = { id: '11111111-2222-3333-4444-555555555555', size: 'x64-2x', state: 'ready', createdAt: '2026-12-07T18:00:00Z' };
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -44,7 +45,73 @@ describe('buildpulse api mapping', () => {
     expect(calls[0].url).toBe('https://api.example/api/v1/sandboxes');
     expect(calls[0].headers.Authorization).toBe('Bearer bp_test');
     expect(calls[0].headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
-    expect(calls[0].body).toEqual({ size: 'x64-2x', name: 'bench', timeoutSeconds: 90, metadata: { run: '7' } });
+    expect(calls[0].body).toEqual({ size: 'x64-2x', name: 'bench', timeoutSeconds: 90, metadata: { run: '7' }, waitSeconds: 45 });
+  });
+
+  it('waits for a sandbox still starting after the create wait', async () => {
+    const calls = mockFetch([() => json(201, { ...SBX, state: 'starting' }), () => json(200, { ...SBX, state: 'starting' }), () => json(200, SBX)]);
+    const sbx = await provider().instances.create();
+    expect(sbx.instanceId).toBe(SBX.id);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
+    expect(calls[1].url).toBe(`https://api.example/api/v1/sandboxes/${SBX.id}?waitFor=ready&timeout=45`);
+  });
+
+  it('deletes a sandbox that fails while create waits for it', async () => {
+    const calls = mockFetch([
+      () => json(201, { ...SBX, state: 'starting' }),
+      () => json(200, { ...SBX, state: 'failed', failure: 'host lost' }),
+      () => json(200, { ...SBX, state: 'deleting' }),
+    ]);
+    await expect(provider().instances.create()).rejects.toThrow(/host lost/);
+    expect(calls[2].method).toBe('DELETE');
+  });
+
+  it('answers at once with waitForReady false', async () => {
+    const calls = mockFetch([() => json(201, { ...SBX, state: 'starting' })]);
+    const sbx = await buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', waitForReady: false }).instances.create();
+    expect(sbx.instanceId).toBe(SBX.id);
+    expect(calls[0].body).toEqual({ size: 'x64-2x' });
+  });
+
+  it('places by region: create option, then config, then BUILDPULSE_SANDBOX_REGION', async () => {
+    const calls = mockFetch([() => json(201, SBX), () => json(201, SBX), () => json(201, SBX), () => json(201, SBX)]);
+    await provider().instances.create({ region: 'eu-central-1' } as never);
+    await buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', region: 'us-east-1' }).instances.create();
+    vi.stubEnv('BUILDPULSE_SANDBOX_REGION', 'us-east-1');
+    await provider().instances.create();
+    vi.unstubAllEnvs();
+    await provider().instances.create();
+    expect(calls.map((c) => (c.body as { region?: string }).region)).toEqual(['eu-central-1', 'us-east-1', 'us-east-1', undefined]);
+  });
+
+  it('declares its regions and maps regionClass to a region', async () => {
+    const p = provider();
+    expect(p.regions.support()).toMatchObject({ placement: 'selectable', regions: { 'us-west': ['us-west-2'], 'us-east': ['us-east-1'], 'eu-central': ['eu-central-1'] } });
+    expect(p.regions.resolve('us-east')).toMatchObject({ status: 'supported', region: 'us-east-1', nativeOptions: { region: 'us-east-1' } });
+    expect(p.regions.resolve('ap').status).toBe('unsupported');
+    expect(p.regions.support({ snapshotId: 'snap-1' }).placement).toBe('unknown');
+  });
+
+  it('pauses until paused and resumes until ready', async () => {
+    const calls = mockFetch([
+      () => json(201, SBX),
+      () => json(202, { ...SBX, state: 'pausing' }),
+      () => json(200, { ...SBX, state: 'pausing' }),
+      () => json(200, { ...SBX, state: 'paused' }),
+      () => json(202, { ...SBX, state: 'resuming' }),
+      () => json(200, SBX),
+    ]);
+    const sbx = await provider().instances.create();
+    await sbx.pause!();
+    await sbx.resume!();
+    expect(calls.slice(1).map((c) => `${c.method} ${c.url.replace('https://api.example/api/v1', '')}`)).toEqual([
+      `POST /sandboxes/${SBX.id}/pause`,
+      `GET /sandboxes/${SBX.id}`,
+      `GET /sandboxes/${SBX.id}`,
+      `POST /sandboxes/${SBX.id}/resume`,
+      `GET /sandboxes/${SBX.id}?waitFor=ready&timeout=45`,
+    ]);
+    expect(provider().sandbox.pause).toEqual({ memory: true });
   });
 
   it('retries a 503 create with the same idempotency key', async () => {
@@ -55,9 +122,25 @@ describe('buildpulse api mapping', () => {
     expect(calls[1].headers['Idempotency-Key']).toBe(calls[0].headers['Idempotency-Key']);
   });
 
-  it('does not retry a 429', async () => {
-    mockFetch([() => json(429, { error: 'limit', reason: 'create_rate_limited' }, { 'Retry-After': '5' })]);
-    await expect(provider().instances.create()).rejects.toThrow(/429/);
+  it('retries a 429 create after Retry-After with the same idempotency key', async () => {
+    const calls = mockFetch([() => json(429, { error: 'limit', reason: 'create_rate_limited' }, { 'Retry-After': '1' }), () => json(201, SBX)]);
+    const start = Date.now();
+    const sbx = await provider().instances.create();
+    expect(sbx.instanceId).toBe(SBX.id);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(1000);
+    expect(calls[1].headers['Idempotency-Key']).toBe(calls[0].headers['Idempotency-Key']);
+  });
+
+  it('retries a 429 on other calls too', async () => {
+    const calls = mockFetch([() => json(201, SBX), () => json(429, { error: 'slow down' }, { 'Retry-After': '1' }), () => json(200, { id: 1, state: 'done', exitCode: 0, stdout: 'ok' })]);
+    const sbx = await provider().instances.create();
+    expect((await sbx.runCommand('true')).stdout).toBe('ok');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'POST']);
+  });
+
+  it('does not retry other client errors', async () => {
+    mockFetch([() => json(400, { error: 'bad', reason: 'bad_size' })]);
+    await expect(provider().instances.create({ size: 'x64-3x' } as never)).rejects.toThrow(/400/);
   });
 
   it('runs a command, polling a 202 until it is done', async () => {
@@ -204,7 +287,7 @@ describe('buildpulse api mapping', () => {
   it('creates from a snapshot without a template or default size', async () => {
     const calls = mockFetch([() => json(201, SBX)]);
     await provider().instances.create({ snapshotId: 'snap-1', templateId: 'default', name: 'from-snap' });
-    expect(calls[0].body).toEqual({ snapshotId: 'snap-1', name: 'from-snap' });
+    expect(calls[0].body).toEqual({ snapshotId: 'snap-1', name: 'from-snap', waitSeconds: 45 });
   });
 
   it('retries a create from a snapshot that is not ready, with a new idempotency key', async () => {
@@ -278,9 +361,19 @@ describe('buildpulse api mapping', () => {
     await expect(provider().snapshot!.waitUntilReady!('snap-1')).rejects.toThrow(/failed: boom/);
   });
 
-  it('maps md to x64-2x and rules out other sizes', () => {
+  it('maps every size class to an x64 size', () => {
     const p = provider();
-    expect(p.sizes.resolve('md')).toMatchObject({ status: 'supported', nativeOptions: { size: 'x64-2x' } });
-    expect(p.sizes.resolve('lg').status).toBe('unsupported');
+    const sizes = Object.fromEntries(
+      ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'].map((c) => [c, (p.sizes.resolve(c as never) as { nativeOptions?: { size: string } }).nativeOptions?.size]),
+    );
+    expect(sizes).toEqual({ xs: 'x64-1x', sm: 'x64-1x', md: 'x64-2x', lg: 'x64-4x', xl: 'x64-8x', '2xl': 'x64-16x', '3xl': 'x64-32x' });
+    expect(p.sizes.resolve('xs')).toMatchObject({ status: 'supported', resolved: { vcpus: 1, memoryMiB: 2048 } });
+    expect(p.sizes.resolve('md', { snapshotId: 'snap-1' }).status).toBe('unsupported');
+  });
+
+  it('creates the size a sizeClass names, and the region a regionClass names', async () => {
+    const calls = mockFetch([() => json(201, { ...SBX, size: 'x64-8x' })]);
+    await provider().instances.create({ sizeClass: 'xl', regionClass: 'us-east' });
+    expect(calls[0].body).toMatchObject({ size: 'x64-8x', region: 'us-east-1' });
   });
 });

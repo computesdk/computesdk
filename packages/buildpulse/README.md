@@ -27,9 +27,9 @@ compute.setConfig({
   provider: buildpulse({ apiKey: process.env.BUILDPULSE_API_KEY }),
 });
 
+// create() returns once the sandbox is ready.
 const sandbox = await compute.instances.create();
 
-// No need to wait for ready: the first command waits for the sandbox.
 const result = await sandbox.runCommand('node -v && python3 --version');
 console.log(result.stdout);
 
@@ -47,6 +47,10 @@ interface BuildPulseConfig {
   apiKey?: string;
   /** API base URL. Falls back to BUILDPULSE_API_URL, then https://platform.buildpulse.io. */
   baseUrl?: string;
+  /** Region for new sandboxes. Falls back to BUILDPULSE_SANDBOX_REGION, then the organization's default, then us-west-2. */
+  region?: string;
+  /** create() waits until the sandbox is ready (default true). false: it answers at once with the sandbox `starting`. */
+  waitForReady?: boolean;
 }
 ```
 
@@ -59,22 +63,48 @@ Create options:
 | `timeout` (ms) | `timeoutSeconds`: the sandbox is deleted this long after create (at most 24 hours) |
 | `metadata` | `metadata` (16 string values) |
 | `envs` | applied to every command (the API takes environment per command) |
-| `sizeClass: 'md'` | `size: 'x64-2x'` |
+| `sizeClass` | `size` (see Sizes) |
+| `size` | `size` directly: `x64-1x` to `x64-32x` |
+| `regionClass` / `region` | `region` (see Regions) |
 | `snapshotId` | `snapshotId`: start from a snapshot (it sets the template and size) |
 
 ## Lifetime
 
-A sandbox is deleted `timeout` after create, 24 hours at most. BuildPulse cannot lengthen it, so `extendLifetime` is not available.
+A sandbox is deleted `timeout` after create, 24 hours at most. The API has no call to lengthen a running sandbox's lifetime, so `extendLifetime` is not available. Pausing stops billing and a paused sandbox is kept (see Pause and resume).
 
 ## Sizes
 
-One size: `x64-2x`, 2 vCPU / 4 GiB memory / 20 GiB disk, which is the standard `md`. Other size classes are `unsupported`.
+`x64-Nx` is N vCPUs with 2 GiB memory each. The default is `x64-2x` (2 vCPU / 4 GiB).
+
+| `sizeClass` | BuildPulse size |
+| --- | --- |
+| `xs` (1 vCPU / 1 GiB) | `x64-1x` (1 vCPU / 2 GiB) |
+| `sm` | `x64-1x` |
+| `md` | `x64-2x` |
+| `lg` | `x64-4x` |
+| `xl` | `x64-8x` |
+| `2xl` | `x64-16x` |
+| `3xl` | `x64-32x` |
+
+`x64-2x` starts from warm capacity. Larger sizes start a host of their type on demand, so the first one can take longer. A snapshot fixes its size, so `sizeClass` with `snapshotId` is `unsupported`.
+
+## Regions
+
+`us-west-2` (the default), `us-east-1` and `eu-central-1`. Set `region` on create or in the config, or `BUILDPULSE_SANDBOX_REGION`; `regionClass` maps `us-west`, `us-east` and `eu-central` to them. A sandbox started from a snapshot runs in the snapshot's region.
+
+## Pause and resume
+
+```typescript
+await sandbox.pause();   // memory and disk kept, billing stops; returns once paused (about 30 s)
+await sandbox.resume();  // returns once it is running again, processes and all
+```
 
 ## Behaviour
 
-- `create()` answers at once with the sandbox `starting`. It is usually ready in under a second. When every host is busy a host has to start, and `create()` retries a `503` (no capacity yet) for up to 3 minutes with the same `Idempotency-Key`, so a retry never makes a second sandbox.
+- `create()` returns once the sandbox is ready: usually under a second, longer when a host has to start (the wait then counts against `create()`, not your first command). A sandbox that fails while starting is deleted and `create()` throws. `waitForReady: false` returns at once with the sandbox `starting`.
+- `create()` retries a `503` (no free capacity yet) and a `429` (over the organization's create rate) for up to 3 minutes, waiting for `Retry-After` plus jitter, with the same `Idempotency-Key`, so a retry never makes a second sandbox. Any other call answered `429` is retried the same way for up to a minute.
 - `runCommand()` runs with `bash -lc` as root. The API holds a command sent to a starting sandbox until it is ready. A command still running after 45 seconds is polled until it finishes, up to its `timeout` (default 300 s, at most 600 s). stdout and stderr are each capped at 128 KB.
-- `readFile` / `writeFile` go through the API's files endpoint (up to 100 MB). `mkdir`, `readdir`, `exists` and `remove` run commands.
+- `readFile` / `writeFile` go through the API's files endpoint, up to 100 MB a file (the API's limit; larger files are refused). `mkdir`, `readdir`, `exists` and `remove` run commands.
 
 ## Port URLs
 
@@ -117,4 +147,5 @@ const fork = await provider.instances.create({ snapshotId: snapshot.id });
 ## Limitations
 
 - No streaming output: `runCommand` returns when the command finishes.
-- Beta limits per organization: 10 sandboxes running at once and 30 creates a minute.
+- Default limits per organization: 10 sandboxes running at once and 30 creates a minute. Ask BuildPulse for more.
+- Files over 100 MB cannot go through `readFile` / `writeFile`; fetch them from inside the sandbox instead.
