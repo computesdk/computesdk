@@ -77,6 +77,7 @@
   * [Groundbox](providers/groundbox.md)
   * [Heaven](providers/heaven.md)
   * [HopX](providers/hopx.md)
+  * [inis.run](providers/inis.md)
   * [InstaBox](providers/instabox.md)
   * [Isorun](providers/isorun.md)
   * [Just Bash](providers/just-bash.md)
