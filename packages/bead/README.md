@@ -51,7 +51,7 @@ interface BeadConfig {
   domain?: string;
   /** Machine lifetime in milliseconds (default 300000) */
   timeout?: number;
-  /** Guest user for commands and processes. Defaults to the sandbox user. */
+  /** Guest user for commands, processes and filesystem operations. Defaults to the sandbox user. */
   user?: 'root' | 'user';
 }
 ```

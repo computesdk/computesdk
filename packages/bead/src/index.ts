@@ -23,7 +23,7 @@ export interface BeadConfig {
   domain?: string;
   /** Machine lifetime in milliseconds (default 300000) */
   timeout?: number;
-  /** Guest user for commands and processes. Defaults to the sandbox user. */
+  /** Guest user for commands, processes and filesystem operations. Defaults to the sandbox user. */
   user?: 'root' | 'user';
 }
 
@@ -93,6 +93,7 @@ interface BeadSnapshot {
 
 /** The config each machine was opened with, for the preview call in getUrl. */
 const configOf = new WeakMap<E2BSandbox, BeadConfig>();
+const fsOptions = (sandbox: E2BSandbox) => ({ user: configOf.get(sandbox)?.user });
 const opened = (sandbox: E2BSandbox, config: BeadConfig) => {
   configOf.set(sandbox, config);
   return { instance: sandbox, instanceId: sandbox.sandboxId };
@@ -208,13 +209,13 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       filesystem: {
         readFile: async (sandbox: E2BSandbox, path: string): Promise<string> => {
           // Bound idle time on the wire instead of timing out a progressing download.
-          const stream = await sandbox.files.read(path, { format: 'stream' });
+          const stream = await sandbox.files.read(path, { ...fsOptions(sandbox), format: 'stream' });
           return new Response(stream).text();
         },
-        writeFile: async (sandbox: E2BSandbox, path: string, content: string): Promise<void> => { await sandbox.files.write(path, content); },
-        mkdir: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.makeDir(path); },
+        writeFile: async (sandbox: E2BSandbox, path: string, content: string): Promise<void> => { await sandbox.files.write(path, content, fsOptions(sandbox)); },
+        mkdir: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.makeDir(path, fsOptions(sandbox)); },
         readdir: async (sandbox: E2BSandbox, path: string): Promise<FileEntry[]> => {
-          const entries = await sandbox.files.list(path);
+          const entries = await sandbox.files.list(path, fsOptions(sandbox));
           return entries.map((entry) => ({
             name: entry.name,
             type: entry.type === 'dir' ? 'directory' as const : 'file' as const,
@@ -222,8 +223,8 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
             modified: entry.modifiedTime ?? new Date(),
           }));
         },
-        exists: async (sandbox: E2BSandbox, path: string): Promise<boolean> => sandbox.files.exists(path),
-        remove: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.remove(path); },
+        exists: async (sandbox: E2BSandbox, path: string): Promise<boolean> => sandbox.files.exists(path, fsOptions(sandbox)),
+        remove: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.remove(path, fsOptions(sandbox)); },
       },
 
       // Pause keeps memory and the filesystem; connect() resumes it.
