@@ -8,7 +8,7 @@
  * `/snapshots` API, and `templateId` / `snapshotId` take a bead snapshot ID or name.
  */
 
-import { Sandbox as E2BSandbox } from 'e2b';
+import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
 
@@ -120,14 +120,17 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
     instances: {
       create: async (config: BeadConfig, options?: CreateInstanceOptions) => {
         const {
-          timeout, envs, name: _name, metadata, templateId, snapshotId,
-          sandboxId: _sandboxId, namespace: _namespace, directory: _directory, ...providerOptions
+          timeout, envs, metadata, templateId, snapshotId, template, cpuCount,
+          allowInternetAccess, network, iam, mcp, volumeMounts, lifecycle,
+          idempotencyKey, requestTimeoutMs, retries, signal,
         } = options || {};
-        // Per-call provider options (e.g. cpuCount) first, so they cannot replace the connection options or the fields below.
-        const createOpts: Record<string, any> = {
-          ...providerOptions,
-          ...connectionOptions(config),
+        // Forward only sandbox settings and request controls. Connection identity
+        // and transport come from the provider, never from the create options.
+        const createOpts: SandboxOpts = {
+          template, cpuCount, allowInternetAccess, network, iam, mcp, volumeMounts, lifecycle,
+          idempotencyKey, requestTimeoutMs, retries, signal,
           timeoutMs: timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS, envs, metadata,
+          ...connectionOptions(config),
         };
         try {
           const templateOrSnapshot = templateId || snapshotId;
@@ -230,8 +233,9 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       // Pause keeps memory and the filesystem; connect() resumes it.
       pause: async (sandbox: E2BSandbox): Promise<void> => { await sandbox.pause(); },
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => {
-        const resumed = await sandbox.connect();
-        configOf.set(resumed, configOf.get(sandbox) ?? {});
+        const config = configOf.get(sandbox) ?? {};
+        const resumed = await sandbox.connect(connectionOptions(config));
+        configOf.set(resumed, config);
         return resumed;
       },
       pauseCapabilities: { memory: true },
