@@ -43,16 +43,17 @@ placement.
 ```bash
 compute sandboxes create [--order blaxel,vercel] [--size small|medium|large|xlarge]
     [--label <l>] [--image <img>] [--snapshot-id <id>] [--cpus <n>] [--memory-mb <n>]
-    [--disk-mb <n>] [--timeout-ms <ms>] [--secret <vaultName>...]
+    [--disk-mb <n>] [--timeout-ms <ms>] [--min-lifetime 72h] [--secret <vaultName>...]
     [--region us-west,us-east] [--region-prefer]
     # compact one-liner by default; -q prints only the ID, --verbose the details
     # --dry-run: run every create check, print the plan (walk verdicts, hold vs balance); creates nothing, exit 1 if it can't place
 compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region <regions>] [--region-prefer]
-    [--timeout-ms <ms>]
+    [--timeout-ms <ms>] [--min-lifetime 72h]
     # dry-run of a create: provider/box, rate, est. cost, balance, ok or a reason code
 compute sandboxes list [--status creating|running|destroyed] [--limit n] [--cursor c]
 compute sandboxes get <id>          # provider, placement, cost
 compute sandboxes destroy [id]      # ALWAYS destroy when done — sandboxes bill while running
+compute sandboxes extend [id] --for 2h | --to 6h   # keep it running 2h more from now | 6h total since creation
 
 compute sandboxes use <id> | use --clear   # mark/clear this directory's current instance
 compute sandboxes run [create flags] [--keep] [-d|--detach] [--yes] -- <cmd...>
@@ -84,6 +85,7 @@ compute sandboxes url [id] --port <n> [--protocol <p>]      # public preview URL
 compute sandboxes settings                                # org routing policy (admin: PATCH via `settings set`)
 compute sandboxes settings set [--routing auto|cheapest|custom|daytona,e2b] [--weights daytona=70,e2b=30|none] [--fallback-strategy none|auto|cheapest]
 compute sandboxes settings set [--[no-]byok-only] [--byok-provider e2b=first|fallback|only ...]   # org-wide BYOK routing
+compute sandboxes settings set --min-lifetime 24h|none    # routing rule: only providers that keep a sandbox running that long
 compute sandboxes snapshots <id>                            # list
 compute sandboxes snapshot <id> [--label <l>]               # snapshot a running box
 compute sandboxes snapshot-delete <id> <snapshotId>

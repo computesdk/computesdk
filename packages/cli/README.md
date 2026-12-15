@@ -414,6 +414,30 @@ pool, CI sync, snapshot builds); sandboxes running an Actions job stay.
 ends with `nextCursor`; pass it to `--cursor` with the same `--sort` and
 `--direction` (the server refuses a cursor from another sort).
 
+## Sandbox lifetimes
+
+Providers differ in how long they keep a sandbox running. `--min-lifetime`
+places a sandbox only on providers that declare they keep one running at least
+that long (or have no limit). A provider that doesn't declare its limit is
+skipped. Without `--timeout-ms`, it also becomes the sandbox's timeout.
+Durations need a unit: `ms`, `s`, `m`, `h` or `d`.
+
+```bash
+compute instances route --min-lifetime 72h     # where a 72-hour sandbox would land
+compute instances create --min-lifetime 72h    # also on run and new
+compute instances extend --for 2h              # keep the selected instance alive 2 more hours from now
+compute instances extend <id> --to 6h          # total lifetime of 6 hours since it was created
+```
+
+`extend` (`POST /api/v1/sandboxes/{id}/extend`) takes exactly one of `--for` or
+`--to`. `--to` sets the total lifetime since creation, so repeating it never adds
+time twice, and a value at or below the current lifetime changes nothing.
+`--for` reads the instance's creation time and asks for the elapsed time plus
+the duration. A managed-account instance reserves credit for the added time; the
+output shows how much. The platform refuses an extend the provider can't do
+(`extend_unsupported`) or one past the provider's maximum
+(`extend_exceeds_provider_limit`).
+
 ## compute instances costs and settings
 
 `compute instances` (aliases `sandboxes`, `sbx`) also reads and sets the org's
@@ -434,7 +458,14 @@ compute instances settings set --routing daytona,e2b:us-east --weights daytona=7
 compute instances settings set --routing cheapest              # the custom order and split stay saved
 compute instances settings set --byok-only                     # org-wide: never use managed accounts
 compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
+compute instances settings set --min-lifetime 24h              # only providers that keep a sandbox running 24h+
+compute instances settings set --min-lifetime none             # clear it
 ```
+
+`--min-lifetime` is a routing rule (`rules.minLifetimeMs`) for every create on
+that lane, including Actions jobs on `compute actions settings set`. A request's
+own `--min-lifetime` can raise it but not lower it. It doesn't change the default
+timeout. `settings` shows it as `Min lifetime`.
 
 `--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
 provider order, which saves it and switches to custom. `--weights` is the
