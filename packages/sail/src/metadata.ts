@@ -1,0 +1,95 @@
+/**
+ * What Sail declares — sizes, regions, lifetime — without `@sailresearch/sdk`.
+ * `index.ts` passes these to `defineProvider`; `sailMetadata` is published as
+ * `@computesdk/sail/metadata` for callers that only need to price, size or
+ * route (the SDK carries a 24 MiB native binding). Keep SDK imports out of
+ * this file.
+ */
+
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+
+/** Subset of `SailConfig` without `@sailresearch/sdk` types. */
+export interface SailMetadataConfig {
+  /** Sail API key. Falls back to `SAIL_API_KEY`. */
+  apiKey?: string;
+  /** App that owns created Sailboxes. Falls back to `SAIL_APP`, then `computesdk`. */
+  app?: string;
+  /** Image used by created Sailboxes. Defaults to Sail's AMD64 Devbox builtin. */
+  image?: unknown;
+  /** Sail region for created Sailboxes, such as `us-east`. Defaults to Sail's default region, `us-west`. */
+  region?: 'us-west' | 'us-east' | (string & {});
+}
+
+export const PROVIDER = 'sail';
+
+/**
+ * Per-create Sailbox limits for each standard size. Sail rounds `vcpuCount`
+ * (1-64) and the memory limit (16-256 GiB) up to powers of two and raises any
+ * memory limit below 16 GiB to 16 GiB, so every shape holds at least 16 GiB.
+ * vCPU picks the class, so `xs` and `sm` both take 1 vCPU / 16 GiB (extra RAM).
+ */
+export const SAIL_SIZE_SHAPES: Readonly<Partial<Record<InstanceSizeClass, {
+  readonly vcpuCount: number;
+  readonly memoryGib: number;
+}>>> = Object.freeze({
+  xs: { vcpuCount: 1, memoryGib: 16 },
+  sm: { vcpuCount: 1, memoryGib: 16 },
+  md: { vcpuCount: 2, memoryGib: 16 },
+  lg: { vcpuCount: 4, memoryGib: 16 },
+  xl: { vcpuCount: 8, memoryGib: 16 },
+  '2xl': { vcpuCount: 16, memoryGib: 32 },
+  '3xl': { vcpuCount: 32, memoryGib: 64 },
+});
+
+export const sailRegions: RegionResolver<SailMetadataConfig> = {
+  support: (_config, options) => options?.snapshotId
+    ? { placement: 'unknown', regions: {}, reason: 'A Sail checkpoint restore does not accept a region.' }
+    : { placement: 'selectable', regions: { 'us-west': ['us-west'], 'us-east': ['us-east'] } },
+  nativeOptions: region => ({ region }),
+};
+
+export const sailSizes: InstanceSizeResolver<SailMetadataConfig> = (_config, profile, options) => {
+  const field = ['vcpuCount', 'memoryGib', 'memoryLimitGib'].find((key) => options?.[key] !== undefined);
+  if (field) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${field}`);
+  if (options?.snapshotId !== undefined) {
+    return {
+      status: 'unsupported',
+      reason: 'A Sail checkpoint restore keeps the checkpoint\'s vCPU and memory limits; drop snapshotId to boot a standard size.',
+    };
+  }
+  const shape = SAIL_SIZE_SHAPES[profile.sizeClass];
+  if (!shape) {
+    return {
+      status: 'unsupported',
+      reason: `Sail has no ${profile.sizeClass} shape.`,
+    };
+  }
+  return {
+    status: 'supported',
+    nativeOptions: { vcpuCount: shape.vcpuCount, memoryGib: shape.memoryGib },
+    resolved: { vcpus: shape.vcpuCount, memoryMiB: shape.memoryGib * 1024 },
+  };
+};
+
+/** maxLifetimeSeconds is sent only for a create `timeout`; omitted, Sail's lifetime is unlimited. */
+export const sailLifetime = { unbounded: true } as const;
+
+/**
+ * The provider's declarations for a config, matching `sail(config)`: `sizes`,
+ * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * them, without the SDK.
+ */
+export function sailMetadata(config: SailMetadataConfig = {}): {
+  readonly name: string;
+  readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+} {
+  return {
+    name: PROVIDER,
+    sizes: createInstanceSizeManager(config, sailSizes),
+    regions: createRegionManager(config, sailRegions),
+    sandbox: { lifetime: { ...sailLifetime, extendable: false } },
+  };
+}

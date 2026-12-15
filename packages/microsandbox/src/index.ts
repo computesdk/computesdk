@@ -5,7 +5,6 @@ import {
   resolveVolumeRef,
   isUnifiedVolumeMounts,
   withVolumeSettle,
-  InstanceSizeError,
 } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
@@ -34,6 +33,11 @@ import {
   startMicrosandboxProcess,
   streamMicrosandboxCommand,
 } from './process';
+import { microsandboxSizes } from './metadata';
+import type { MicrosandboxPort } from './metadata';
+
+export { microsandboxMetadata } from './metadata';
+export type { MicrosandboxPort } from './metadata';
 
 const PROVIDER = 'microsandbox' as const;
 const LABEL_MARKER = 'computesdk.sandbox';
@@ -59,15 +63,6 @@ const RUNTIME_IMAGES: Record<string, string> = {
 type MicrosandboxModule = typeof import('microsandbox');
 
 export type { Sandbox as MicrosandboxSandbox } from 'microsandbox';
-
-export interface MicrosandboxPort {
-  /** Host TCP port. Local backend only. */
-  host: number;
-  /** Guest TCP port. */
-  guest: number;
-  /** Optional local bind address. */
-  bind?: string;
-}
 
 export interface MicrosandboxConfig {
   /**
@@ -576,25 +571,7 @@ const CLOUD_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
 function makeProvider(backend: 'local' | 'cloud') {
   return defineProvider<Sandbox, MicrosandboxInternalConfig, never, MicrosandboxSnapshot>({
     name: PROVIDER,
-    sizes: (_config, profile, options) => {
-      if ((options as { memoryMib?: unknown } | undefined)?.memoryMib !== undefined) {
-        throw new InstanceSizeError(
-          'conflict',
-          'cannot combine sizeClass with native microsandbox memoryMib',
-        );
-      }
-      if (options?.snapshotId !== undefined) {
-        return {
-          status: 'unsupported',
-          reason:
-            'A microsandbox snapshot restore keeps its captured shape; drop snapshotId to create a standard size.',
-        };
-      }
-      return {
-        status: 'supported',
-        nativeOptions: { cpus: profile.vcpus, memoryMiB: profile.memoryMiB },
-      };
-    },
+    sizes: microsandboxSizes,
     methods: {
       instances: {
         create: async (config, options) => {
