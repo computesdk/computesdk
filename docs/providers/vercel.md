@@ -52,7 +52,7 @@ Lifetime: a session runs 300,000 ms (5 min) unless you pass `timeout`, and at mo
 
 ## Standard sizes
 
-`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB, or 32 GiB on a deprecated `runtime`; `sizing.resolved.diskMiB` reports it.
+`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB; `sizing.resolved.diskMiB` reports it.
 
 | `sizeClass` | Vercel `resources.vcpus` | Shape (vCPU / MiB) |
 | --- | ---: | --- |
@@ -123,6 +123,8 @@ interface VercelConfig {
   ports?: number[];
   /** Optional-daemond SSE port (defaults to 38989); false disables port exposure, not runtime selection */
   daemonSsePort?: number | false;
+  /** Default CPU architecture for created sandboxes ('amd64' or 'arm64') */
+  architecture?: 'amd64' | 'arm64';
 }
 ```
 

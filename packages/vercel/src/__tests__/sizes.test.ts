@@ -3,7 +3,7 @@
  *
  * Vercel sizes a sandbox by `resources.vcpus` only (1 or an even number 2-32,
  * 2048 MB RAM per vCPU; Enterprise max 32 vCPU / 64 GB) with a fixed 64 GB
- * disk (32 GB for deprecated `runtime` sandboxes).
+ * disk (`@vercel/sandbox` v5 removed legacy 32 GB `runtime` sandboxes).
  *
  * Ways the mapping could fail, each covered below:
  * - Wrong shape: a class maps to the wrong vCPU count (memory follows vCPUs,
@@ -11,7 +11,7 @@
  *   the class and the extra RAM is recorded in resolved.
  * - Dropped field: `resources.vcpus` is lost on the plain, snapshot, template
  *   or `source` create branches, or sizeClass leaks to the vendor call.
- * - Wrong disk: resolved.diskMiB not 64 GiB, or not 32 GiB for `runtime`.
+ * - Wrong disk: resolved.diskMiB not 64 GiB.
  * - Conflict accepted: native `resources` (or `vcpus`/`memory`) combined
  *   with sizeClass boots instead of throwing InstanceSizeError('conflict').
  */
@@ -59,10 +59,30 @@ describe('Vercel standard sizes (mock-only)', () => {
     expect(sandbox.sizing).toMatchObject({ requested: { sizeClass }, resolved: { vcpus, memoryMiB, diskMiB: 65536 } });
   });
 
-  it('reports the 32 GiB runtime disk when a deprecated runtime is selected', async () => {
+  it('maps generic runtime options onto Vercel managed images with 64 GiB disk', async () => {
     const sandbox = await vercel(config).instances.create({ sizeClass: 'md', runtime: 'node' } as any);
-    expect(create.mock.calls[0]![0]).toMatchObject({ resources: { vcpus: 2 }, runtime: 'node24' });
-    expect(sandbox.sizing?.resolved).toEqual({ vcpus: 2, memoryMiB: 4096, diskMiB: 32768 });
+    const params = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(params).toMatchObject({ resources: { vcpus: 2 }, image: 'vercel/sandbox/node:24' });
+    expect(params).not.toHaveProperty('runtime');
+    expect(sandbox.sizing?.resolved).toEqual({ vcpus: 2, memoryMiB: 4096, diskMiB: 65536 });
+  });
+
+  it('forwards architecture from config or create options, and strips it on snapshot restore', async () => {
+    await vercel({ ...config, architecture: 'arm64' }).instances.create();
+    expect(create.mock.calls[0]![0]).toMatchObject({ architecture: 'arm64' });
+
+    await vercel({ ...config, architecture: 'arm64' }).instances.create({ architecture: 'amd64' } as any);
+    expect(create.mock.calls[1]![0]).toMatchObject({ architecture: 'amd64' });
+
+    await vercel({ ...config, architecture: 'arm64' }).instances.create({
+      snapshotId: 'snap-arm',
+      architecture: 'arm64',
+      image: 'vercel/sandbox/universal',
+    } as any);
+    const snapshotParams = create.mock.calls[2]![0] as Record<string, unknown>;
+    expect(snapshotParams.source).toEqual({ type: 'snapshot', snapshotId: 'snap-arm' });
+    expect(snapshotParams).not.toHaveProperty('architecture');
+    expect(snapshotParams).not.toHaveProperty('image');
   });
 
   it.each([

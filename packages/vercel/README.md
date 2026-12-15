@@ -85,6 +85,8 @@ interface VercelConfig {
   timeout?: number;
   /** Ports to expose */
   ports?: number[];
+  /** Default CPU architecture for created sandboxes ('amd64' or 'arm64') */
+  architecture?: 'amd64' | 'arm64';
 }
 ```
 

@@ -3,11 +3,12 @@
  */
 
 import { Sandbox as VercelSandbox, Snapshot as VercelSnapshot, Drive as VercelDrive } from '@vercel/sandbox';
+import type { SandboxArchitecture } from '@vercel/sandbox';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
 import type { InstanceSizeResolver } from '@computesdk/provider';
 import { Writable } from 'node:stream';
 
-export type { VercelSandbox, VercelSnapshot };
+export type { VercelSandbox, VercelSnapshot, SandboxArchitecture };
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
@@ -18,6 +19,7 @@ export interface VercelConfig {
   timeout?: number;
   ports?: number[];
   daemonSsePort?: number | false;
+  architecture?: SandboxArchitecture;
 }
 
 const DEFAULT_DAEMON_SSE_PORT = 38989;
@@ -137,11 +139,42 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
 // Vercel Sandbox sizing (vercel.com/docs/sandbox/pricing#resource-limits):
 // `resources.vcpus` is 1 or an even number from 2 to 32 (Enterprise max),
 // with 2048 MB RAM per vCPU, so every shape is N vCPU / N*2048 MiB. Disk is a
-// fixed 64 GB, or 32 GB for sandboxes on a (deprecated) `runtime`.
+// fixed 64 GB (`@vercel/sandbox` v5 removed legacy 32 GB `runtime` sandboxes).
 const VERCEL_MAX_VCPUS = 32;
 const VERCEL_MEMORY_MIB_PER_VCPU = 2048;
 const VERCEL_DISK_MIB = 64 * 1024;
-const VERCEL_RUNTIME_DISK_MIB = 32 * 1024;
+
+// `@vercel/sandbox` v5 removed the `runtime` option in favor of managed images.
+// Translate ComputeSDK's generic `runtime` option to the corresponding Ubuntu
+// managed image (which supports both amd64 and arm64).
+const RUNTIME_IMAGES: Record<string, string> = {
+  node: 'vercel/sandbox/node:24',
+  node22: 'vercel/sandbox/node:22',
+  node24: 'vercel/sandbox/node:24',
+  node26: 'vercel/sandbox/node:26',
+  python: 'vercel/sandbox/python:3.14',
+  'python3.13': 'vercel/sandbox/python:3.14',
+  'python3.14': 'vercel/sandbox/python:3.14',
+};
+
+const VERCEL_REGIONS = {
+  'us-east': ['iad1', 'cle1'],
+  'us-west': ['sfo1', 'pdx1'],
+  'ca-central': ['yul1'],
+  'eu-west': ['dub1', 'lhr1', 'cdg1'],
+  'eu-central': ['fra1'],
+  'eu-north': ['arn1'],
+  'ap-south': ['bom1'],
+  'ap-east': ['hkg1'],
+  'ap-northeast': ['hnd1', 'icn1', 'kix1'],
+  'ap-southeast': ['sin1', 'syd1'],
+  'sa-east': ['gru1'],
+  'af-south': ['cpt1'],
+} as const;
+
+const VERCEL_ARM64_REGIONS = {
+  'us-east': ['iad1'],
+} as const;
 
 const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
@@ -156,8 +189,7 @@ const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile,
     const max = VERCEL_MAX_VCPUS * VERCEL_MEMORY_MIB_PER_VCPU;
     return { status: 'unsupported', reason: `Vercel Sandbox takes 1 or an even 2-${VERCEL_MAX_VCPUS} vCPU at 2048 MiB per vCPU (max ${VERCEL_MAX_VCPUS} vCPU / ${max} MiB); it has no ${profile.sizeClass} shape (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).` };
   }
-  const diskMiB = native?.runtime !== undefined ? VERCEL_RUNTIME_DISK_MIB : VERCEL_DISK_MIB;
-  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB } };
+  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB: VERCEL_DISK_MIB } };
 };
 
 const hasFailover = (value: unknown): boolean =>
@@ -166,27 +198,20 @@ const hasFailover = (value: unknown): boolean =>
 export const vercel = defineProvider<VercelSandbox, VercelConfig>({
   name: 'vercel',
   sizes: resolveVercelSize,
-  // https://vercel.com/docs/regions; iad1 is the SDK's DEFAULT_SANDBOX_REGION.
+  // https://vercel.com/docs/regions; iad1 is the SDK's DEFAULT_SANDBOX_REGION
+  // and the only region currently serving arm64 sandboxes.
   regions: {
-    support: (_config, options) => hasFailover((options as { failoverRegions?: unknown } | undefined)?.failoverRegions)
-      ? { placement: 'unknown', regions: {}, reason: 'Vercel failoverRegions can move the sandbox outside the requested area; drop failoverRegions to place by regionClass.' }
-      : {
-          placement: 'selectable',
-          regions: {
-            'us-east': ['iad1', 'cle1'],
-            'us-west': ['sfo1', 'pdx1'],
-            'ca-central': ['yul1'],
-            'eu-west': ['dub1', 'lhr1', 'cdg1'],
-            'eu-central': ['fra1'],
-            'eu-north': ['arn1'],
-            'ap-south': ['bom1'],
-            'ap-east': ['hkg1'],
-            'ap-northeast': ['hnd1', 'icn1', 'kix1'],
-            'ap-southeast': ['sin1', 'syd1'],
-            'sa-east': ['gru1'],
-            'af-south': ['cpt1'],
-          },
-        },
+    support: (config, options) => {
+      if (hasFailover((options as { failoverRegions?: unknown } | undefined)?.failoverRegions)) {
+        return { placement: 'unknown', regions: {}, reason: 'Vercel failoverRegions can move the sandbox outside the requested area; drop failoverRegions to place by regionClass.' };
+      }
+      const architecture = (options as { architecture?: SandboxArchitecture } | undefined)?.architecture ?? config.architecture;
+      if (architecture === 'arm64') {
+        return { placement: 'selectable', regions: VERCEL_ARM64_REGIONS };
+      }
+      return { placement: 'selectable', regions: VERCEL_REGIONS };
+    },
+    catalog: () => ({ placement: 'selectable', regions: VERCEL_REGIONS }),
     nativeOptions: region => ({ region }),
   },
   methods: {
@@ -200,7 +225,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
             timeout: _timeout, envs, name, metadata: _metadata,
             templateId, snapshotId: optSnapshotId, sandboxId: _sandboxId,
             namespace: _namespace, directory: _directory,
-            volumes,
+            volumes, runtime: optRuntime,
             ...providerOptions
           } = options || {};
           // `volumes` only counts as unified VolumeMount[] when every entry
@@ -208,7 +233,6 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           // providerOptions and reaches the wire untouched.
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
-          const optRuntime = (options as any)?.runtime;
           const optPorts = (options as any)?.ports;
           const optSource = (options as any)?.source;
 
@@ -224,19 +248,25 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) params.ports = ports;
 
-          if (optRuntime) {
-            params.runtime =
-              optRuntime === 'node' ? 'node24' :
-              optRuntime === 'python' ? 'python3.13' :
-              optRuntime;
-          }
-
           const snapshotId = optSnapshotId || templateId ||
             (optSource?.type === 'snapshot' && optSource?.snapshotId);
           if (snapshotId) {
             params.source = { type: 'snapshot', snapshotId };
-          } else if (optSource) {
-            params.source = optSource;
+            // A snapshot defines its own base image and CPU architecture;
+            // @vercel/sandbox v5 forbids passing `image` or `architecture`
+            // alongside a snapshot source.
+            delete params.image;
+            delete params.architecture;
+          } else {
+            if (optSource) {
+              params.source = optSource;
+            }
+            if (optRuntime && !params.image) {
+              const mappedImage = RUNTIME_IMAGES[optRuntime];
+              if (mappedImage) params.image = mappedImage;
+            }
+            const architecture = (providerOptions as { architecture?: SandboxArchitecture }).architecture ?? config.architecture;
+            if (architecture) params.architecture = architecture;
           }
 
           // Unified mounts → vercel's {path: {drive, mode}} wire shape.
@@ -380,7 +410,11 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
             : 'running',
           createdAt: sandbox.createdAt,
           timeout: sandbox.timeout ?? DEFAULT_TIMEOUT_MS,
-          metadata: { vercelSandboxName: sandbox.name, vercelStatus: status },
+          metadata: {
+            vercelSandboxName: sandbox.name,
+            vercelStatus: status,
+            ...(sandbox.architecture ? { architecture: sandbox.architecture } : {}),
+          },
         };
       },
 

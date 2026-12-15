@@ -21,4 +21,14 @@ describe('vercel regionClass declaration', () => {
     expect(regions.resolve('ap-northeast')).toMatchObject({ status: 'supported', region: 'hnd1' });
     expect(regions.resolve('us')).toMatchObject({ status: 'supported', region: 'iad1' });
   });
+
+  it('scopes arm64 placement to iad1 while preserving the full provider catalog', () => {
+    expect(regions.resolve('us-east', { architecture: 'arm64' } as never)).toMatchObject({ status: 'supported', region: 'iad1' });
+    expect(regions.resolve('eu-central', { architecture: 'arm64' } as never)).toMatchObject({ status: 'unsupported' });
+
+    const armProvider = vercel({ architecture: 'arm64' }) as unknown as { regions: RegionManager };
+    expect(armProvider.regions.support()).toEqual({ placement: 'selectable', regions: { 'us-east': ['iad1'] } });
+    expect(armProvider.regions.resolve('us-west')).toMatchObject({ status: 'unsupported' });
+    expect(armProvider.regions.catalog!().regions['eu-central']).toEqual(['fra1']);
+  });
 });
