@@ -94,4 +94,14 @@ describe('Sprites provider option "user"', () => {
     await expect(sandbox.runCommand('id -u')).rejects.toThrow(/needs a Sprites 2 sprite/);
     expect(execs).toHaveLength(0);
   });
+
+  it('rejects a non-string user before sending any request', async () => {
+    const { sandbox } = sprites({ apiKey: 'test', user: 0 as unknown as string });
+
+    await expect(sandbox.create({ name: 's2' })).rejects.toThrow(/"user" must be a string/);
+    await expect(sandbox.create({ name: 's2', snapshotId: 'snap' })).rejects.toThrow(/"user" must be a string/);
+    await expect(sandbox.getById('s2')).rejects.toThrow(/"user" must be a string/);
+    await expect(sandbox.list()).rejects.toThrow(/"user" must be a string/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
