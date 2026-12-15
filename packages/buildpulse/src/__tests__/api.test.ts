@@ -408,7 +408,7 @@ describe('buildpulse volumes', () => {
     lastCheckpointAt: null,
     lastDetach: 'clean',
   };
-  const IN_USE = { error: "volume cache is still in use: its last sandbox's data is being saved; retry in a few seconds", reason: 'volume_in_use' };
+  const IN_USE = { error: "volume cache is still in use: its last sandbox's data is being saved; retry in a few seconds", reason: 'volume_detaching' };
 
   it('creates a volume by name and returns its handle', async () => {
     const calls = mockFetch([() => json(201, VOL)]);
@@ -472,6 +472,18 @@ describe('buildpulse volumes', () => {
     // A region on the create itself is always sent.
     await p.instances.create({ region: 'us-east-1', volumes: [{ volume: VOL_ID, mountPath: '/data' }] });
     expect(calls.map((c) => (c.body as { region?: string }).region)).toEqual([undefined, undefined, 'us-west-2', 'us-east-1']);
+  });
+
+  it('fails at once, marked volumeHeld, when another sandbox has the volume', async () => {
+    const calls = mockFetch([
+      () => json(409, { error: 'volume cache is in use by sandbox s1; a volume mounts in one sandbox at a time', reason: 'volume_in_use' }),
+    ]);
+    const p = buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example' });
+    await expect(p.instances.create({ volumes: [{ volume: 'cache', mountPath: '/data' }] })).rejects.toMatchObject({
+      reason: 'volume_in_use',
+      volumeHeld: true,
+    });
+    expect(calls).toHaveLength(1);
   });
 
   it('refuses a readOnly mount, a relative mountPath and more than four volumes before calling the API', async () => {

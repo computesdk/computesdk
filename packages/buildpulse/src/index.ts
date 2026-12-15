@@ -183,7 +183,7 @@ const SIZE_BY_CLASS: Record<string, { size: string; vcpus: number; memoryMiB: nu
 const SNAPSHOT_READY_MS = 5 * 60 * 1000;
 // getUrl hands out a signed URL it made before while at least this much of its life is left.
 const PREVIEW_REUSE_MS = 60 * 60 * 1000;
-// A volume delete right after its sandbox's delete is refused (409 volume_in_use) while the sandbox's
+// A volume delete right after its sandbox's delete is refused (409 volume_detaching) while the sandbox's
 // data is still being saved. It is retried this long, 500 ms to 2 s apart.
 const VOLUME_DELETE_RETRY_MS = 60 * 1000;
 // A sandbox mounts at most this many volumes.
@@ -566,6 +566,11 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
             if (!data) throw new Error('BuildPulse API returned no sandbox on create');
           } catch (error) {
             if (!(error instanceof BuildPulseApiError) || Date.now() > deadline) throw error;
+            if (error.status === 409 && error.reason === 'volume_in_use') {
+              // Another sandbox has the volume mounted (one sandbox at a time). Waiting does not
+              // help, so the SDK's volume retry is told not to try again.
+              throw Object.assign(error, { volumeHeld: true });
+            }
             if (error.status === 409 && error.reason === 'snapshot_not_ready') {
               // The snapshot is still being made. Nothing was created, and the API keeps this answer
               // under the key, so the retry takes a new one.
@@ -827,8 +832,9 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
       },
 
       // A volume that is already gone (404) counts as deleted. A sandbox delete returns before its volume
-      // is free, so a delete sent right after one can be refused (409 volume_in_use) while the sandbox's
-      // data is saved: that is retried for up to a minute. A volume a running sandbox holds stays refused.
+      // is free, so a delete sent right after one can be refused (409 volume_detaching) while the sandbox's
+      // data is saved: that is retried for up to a minute. A volume a sandbox still holds (409
+      // volume_in_use) stays refused.
       delete: async (config: BuildPulseConfig, volumeIdOrName: string): Promise<void> => {
         const auth = resolveConfig(config);
         const deadline = Date.now() + VOLUME_DELETE_RETRY_MS;
@@ -837,7 +843,7 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
             await request(auth, 'DELETE', `/volumes/${encodeURIComponent(volumeIdOrName)}`);
             return;
           } catch (error) {
-            if (!(error instanceof BuildPulseApiError) || error.status !== 409 || error.reason !== 'volume_in_use' || Date.now() >= deadline) throw error;
+            if (!(error instanceof BuildPulseApiError) || error.status !== 409 || error.reason !== 'volume_detaching' || Date.now() >= deadline) throw error;
             await sleep(Math.max(0, Math.min(2_000, 500 * 2 ** attempt, deadline - Date.now())));
           }
         }
