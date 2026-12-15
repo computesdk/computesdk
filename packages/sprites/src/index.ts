@@ -516,23 +516,83 @@ async function runForeground(sandbox: SpritesSandbox, command: string, options?:
 }
 
 /**
+ * Exec failures after which an idempotent call is safe to repeat: the output
+ * stream was lost (`exec_stream_lost`, after which the command may or may not
+ * have finished), the edge answered 502/503, or the connection dropped
+ * mid-response.
+ */
+const RETRYABLE_EXEC = /exec_stream_lost|\((?:502|503)\)|ended mid-frame|terminated|ECONNRESET/;
+const IDEMPOTENT_EXEC_ATTEMPTS = 4;
+
+/** Runs an idempotent exec-backed call, repeating it after a RETRYABLE_EXEC failure; rethrows anything else. */
+async function retryIdempotent<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (attempt >= IDEMPOTENT_EXEC_ATTEMPTS || !RETRYABLE_EXEC.test(msg)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+    }
+  }
+}
+
+/**
  * S2 file writes go over exec stdin rather than the file API:
  * S2's `fs/write` writes files and parent directories as root (the exec user
  * can't modify them) at ~4 MB/s, while exec stdin runs as the sprite's user
- * at ~30 MB/s. Exec bodies are capped at 10 MiB, so writes go in 8 MiB chunks.
+ * at ~30 MB/s. Exec bodies are capped at 10 MiB, so writes go in 8 MiB chunks,
+ * and reads use the same size.
  */
-const S2_WRITE_CHUNK_BYTES = 8 * 1024 * 1024;
+const S2_CHUNK_BYTES = 8 * 1024 * 1024;
 
+/** Chunks of one S2 file transfer in flight at once. */
+const S2_TRANSFER_CONCURRENCY = 4;
+
+/** Runs `fn(index)` for each index in [from, to), at most `limit` at a time; after a failure it starts no more and rethrows the first error. */
+async function forEachLimited(from: number, to: number, limit: number, fn: (index: number) => Promise<void>): Promise<void> {
+  let next = from;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < to) {
+      const index = next++;
+      try {
+        await fn(index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(0, Math.min(limit, to - from)) }, worker));
+}
+
+/**
+ * The script that writes chunk `index` of a file at its own offset. Every
+ * chunk makes the parent directory, since chunks run in parallel; chunk 0
+ * also sets the file's final length, cutting off whatever a longer old file
+ * had past it. Writing by offset rather than appending makes every chunk
+ * safe to retry: a repeat, or a lost attempt still running, writes the same
+ * bytes to the same place. `obs` collects the pipe's small reads into one
+ * 8 MiB write (and `seek` counts in obs blocks): with `bs` alone dd passes
+ * each small read straight through, which measured 2.7x slower than `cat`.
+ */
+function s2WriteChunkScript(quotedPath: string, index: number, totalBytes: number): string {
+  const write = `mkdir -p -- "$(dirname -- ${quotedPath})" && dd of=${quotedPath} ibs=65536 obs=${S2_CHUNK_BYTES} seek=${index} conv=notrunc`;
+  return index === 0 ? `${write} && dd if=/dev/null of=${quotedPath} bs=1 seek=${totalBytes} 2>/dev/null` : write;
+}
+
+/** Writes `content` to `filePath` in 8 MiB offset-addressed chunks, several at once, retrying a chunk whose exec stream is lost. */
 async function s2WriteFile(sandbox: SpritesSandbox, filePath: string, content: string): Promise<void> {
   // Single-quoted: these scripts run under `bash -c`, so the path must not be shell-parsed.
   const p = shQuote(filePath);
   const bytes = Buffer.from(content, 'utf8');
-  for (let offset = 0, first = true; first || offset < bytes.length; offset += S2_WRITE_CHUNK_BYTES, first = false) {
-    const chunk = bytes.subarray(offset, offset + S2_WRITE_CHUNK_BYTES);
-    const script = first ? `mkdir -p -- "$(dirname -- ${p})" && cat > ${p}` : `cat >> ${p}`;
-    const result = await execFrames(sandbox, chunk, undefined, {}, ['bash', '-c', script]);
+  const chunks = Math.max(1, Math.ceil(bytes.length / S2_CHUNK_BYTES));
+  await forEachLimited(0, chunks, S2_TRANSFER_CONCURRENCY, (index) => retryIdempotent(async () => {
+    const chunk = bytes.subarray(index * S2_CHUNK_BYTES, (index + 1) * S2_CHUNK_BYTES);
+    const result = await execFrames(sandbox, chunk, undefined, {}, ['bash', '-c', s2WriteChunkScript(p, index, bytes.length)]);
     if (result.exitCode !== 0) throw new Error(`Failed to write file ${filePath} (exit ${result.exitCode}): ${result.stderr.trim()}`);
-  }
+  }));
 }
 
 /**
@@ -590,6 +650,17 @@ async function s2ExecRaw(sandbox: SpritesSandbox, argv: string[]): Promise<{ std
   return { stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8'), exitCode };
 }
 
+/** The script that prints chunk `index` of a file: up to 8 MiB from its offset. */
+function s2ReadChunkScript(quotedPath: string, index: number): string {
+  const head = `head -c ${S2_CHUNK_BYTES}`;
+  return index === 0 ? `exec ${head} -- ${quotedPath}` : `tail -c +${index * S2_CHUNK_BYTES + 1} -- ${quotedPath} | ${head}`;
+}
+
+/**
+ * Reads `filePath` as UTF-8 in 8 MiB chunks: the first call reports the size
+ * and returns chunk 0, then the rest come several at once. A chunk whose exec
+ * stream is lost is read again; a missing file throws ENOENT without a retry.
+ */
 async function s2ReadFile(sandbox: SpritesSandbox, filePath: string): Promise<string> {
   const p = shQuote(filePath);
   const check = `[ -f ${p} ] || { echo ENOENT >&2; exit 2; }; `;
@@ -598,18 +669,52 @@ async function s2ReadFile(sandbox: SpritesSandbox, filePath: string): Promise<st
     throw new Error(`Failed to read file ${filePath} (exit ${exitCode}): ${stderr.trim()}`);
   };
   // Raw bytes over length-framed binary exec: 25% fewer bytes than base64 and no JSON decoding.
-  const raw = await s2ExecRaw(sandbox, ['bash', '-c', `${check}exec cat -- ${p}`]);
-  if (raw) {
-    if (raw.exitCode !== 0) fail(raw.exitCode, raw.stderr);
-    return raw.stdout.toString('utf8');
+  const first = await retryIdempotent(async () => {
+    const raw = await s2ExecRaw(sandbox, ['bash', '-c', `${check}wc -c < ${p} >&2 && ${s2ReadChunkScript(p, 0)}`]);
+    if (raw && raw.exitCode !== 0) fail(raw.exitCode, raw.stderr);
+    return raw;
+  });
+  if (!first) {
+    // Older server: JSON exec with base64, since unframed binary output can splice frame bytes into data.
+    const result = await retryIdempotent(async () => {
+      const json = await s2Exec(sandbox, `${check}base64 -w0 -- ${p}`, undefined);
+      if (json.exitCode !== 0) fail(json.exitCode, json.stderr);
+      return json;
+    });
+    return Buffer.from(result.stdout, 'base64').toString('utf8');
   }
-  // Older server: JSON exec with base64, since unframed binary output can splice frame bytes into data.
-  const result = await s2Exec(sandbox, `${check}base64 -w0 -- ${p}`, undefined);
-  if (result.exitCode !== 0) fail(result.exitCode, result.stderr);
-  return Buffer.from(result.stdout, 'base64').toString('utf8');
+  // The size is the last stderr line, after anything the shell itself warned about.
+  const size = Number(first.stderr.trim().split('\n').pop());
+  /** Checks that chunk `index` has the length the size promised; anything else means the file changed during the read. */
+  const checked = (index: number, chunk: Buffer): Buffer => {
+    if (chunk.length !== Math.max(0, Math.min(S2_CHUNK_BYTES, size - index * S2_CHUNK_BYTES))) {
+      throw new Error(`Failed to read file ${filePath}: it changed while it was being read`);
+    }
+    return chunk;
+  };
+  const chunks = [checked(0, first.stdout)];
+  await forEachLimited(1, Math.ceil(size / S2_CHUNK_BYTES), S2_TRANSFER_CONCURRENCY, async (index) => {
+    chunks[index] = await retryIdempotent(async () => {
+      const raw = await s2ExecRaw(sandbox, ['bash', '-c', s2ReadChunkScript(p, index)]);
+      if (!raw) throw new Error(`Failed to read file ${filePath}: the server stopped framing exec output`);
+      if (raw.exitCode !== 0) fail(raw.exitCode, raw.stderr);
+      return checked(index, raw.stdout);
+    });
+  });
+  // Joined before decoding, since a chunk boundary can split a UTF-8 character.
+  return Buffer.concat(chunks).toString('utf8');
 }
 
-const shellFs = (sandbox: SpritesSandbox) => new ShellFileSystem((command, options) => runForeground(sandbox, command, options, 'http'));
+/**
+ * S2 file listings, checks, mkdirs and removes as shell commands
+ * (`mkdir -p`, `rm -rf`, `[ -e ]`, a listing). Each is idempotent, so a
+ * command whose exec stream is lost runs again.
+ */
+const shellFs = (sandbox: SpritesSandbox) => new ShellFileSystem((command, options) => retryIdempotent(async () => {
+  const result = await runForeground(sandbox, command, options, 'http');
+  if (result.exitCode !== 0 && RETRYABLE_EXEC.test(result.stderr)) throw new Error(result.stderr);
+  return result;
+}));
 
 // ---------------------------------------------------------------------------
 // S2 snapshots. A checkpoint belongs to its sprite and can't be forked once
