@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/railway",
-  "version": "2.0.43",
+  "version": "2.0.44",
   "description": "Railway sandbox adapter for ComputeSDK. Run commands in ephemeral Railway Sandboxes.",
   "author": "ComputeSDK",
   "license": "MIT",

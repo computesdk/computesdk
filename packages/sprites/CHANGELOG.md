@@ -1,5 +1,14 @@
 # @computesdk/sprites
 
+## 0.2.5
+
+### Patch Changes
+
+- f13124e: On S2, snapshots name their checkpoints instead of listing checkpoints afterwards to find the new one. Snapshot creation makes one request fewer, and a checkpoint taken at the same moment can no longer be mistaken for the snapshot's.
+- 858d91b: On S2, file operations retry when Sprites loses an exec stream (`exec_stream_lost`). Writes now put each 8 MiB chunk at its own offset, so a repeated chunk can't duplicate bytes.
+- 3ac0665: Add a `user` option for Sprites 2: every command and file call runs as that account, such as `root`, instead of the image's default user. A Sprites 1 sprite fails the call rather than ignore the option.
+- 858d91b: On S2, `readFile` and `writeFile` move files over 8 MiB in 8 MiB chunks, four at a time, roughly halving the time for large files.
+
 ## 0.2.4
 
 ### Patch Changes
