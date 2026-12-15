@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compute } from 'computesdk';
-import { AuthError, EnvFailedError, PromigenceError } from '@promigence/sdk';
+import { AuthError, EnvFailedError, PreviewsUnavailableError, PromigenceError } from '@promigence/sdk';
 import { promigence } from '../index';
 import type { PromigenceConfig, PromigenceInstance } from '../index';
 import { FakeClient } from './fake-client';
@@ -160,17 +160,50 @@ describe('promigence provider (unit, fake client)', () => {
     await expect(sandbox.filesystem.mkdir('/root/x')).rejects.toThrow('Promigence mkdir of /root/x failed (exit 1): mkdir: Permission denied');
   });
 
-  it('getUrl: throws a clear error and sends nothing', async () => {
+  it('getUrl: mints a preview URL once per port and reuses it', async () => {
     const { client, c } = setup();
     const sandbox = await c.instances.create();
-    const before = client.calls.length;
+    const url = await sandbox.getUrl({ port: 3000 });
+    expect(url).toMatch(/^https:\/\/tok\d+\.preview\.test\/$/);
+    expect(client.last('ports.expose').slice(1, 2)).toEqual([3000]);
+    expect(await sandbox.getUrl({ port: 3000 })).toBe(url);
+    expect(client.names().filter((n) => n === 'ports.expose')).toHaveLength(1);
+    // A different port gets its own URL.
+    expect(await sandbox.getUrl({ port: 8080 })).not.toBe(url);
+    expect(client.names().filter((n) => n === 'ports.expose')).toHaveLength(2);
+  });
+
+  it('getUrl: protocol replaces the scheme', async () => {
+    const { c } = setup();
+    const sandbox = await c.instances.create();
+    expect(await sandbox.getUrl({ port: 8080, protocol: 'wss' })).toMatch(/^wss:\/\/tok\d+\.preview\.test\/$/);
+  });
+
+  it('getUrl: an expired URL for the port is not reused', async () => {
+    const { client, c } = setup();
+    const sandbox = await c.instances.create();
+    client.portsStore.set(sandbox.instanceId, [
+      { sandbox_id: sandbox.instanceId, port: 3000, token: 'old', url: 'https://old.preview.test/', expires_unix_ns: 1 },
+    ]);
+    const url = await sandbox.getUrl({ port: 3000 });
+    expect(url).not.toContain('old');
+    expect(client.names()).toContain('ports.expose');
+  });
+
+  it('getUrl: previews switched off for the account is a clear UnsupportedError', async () => {
+    const { c } = setup({ fail: { ports: new PreviewsUnavailableError() } });
+    const sandbox = await c.instances.create();
     await expect(sandbox.getUrl({ port: 3000 })).rejects.toMatchObject({
       name: 'UnsupportedError',
       code: 'unsupported',
-      message: expect.stringContaining('Promigence does not offer preview URLs yet'),
+      message: expect.stringContaining('Preview URLs are switched off for this Promigence account'),
     });
-    await expect(sandbox.getUrl({ port: 8080, protocol: 'wss' })).rejects.toThrow(/port 8080/);
-    expect(client.calls.length).toBe(before);
+  });
+
+  it('getUrl: another Promigence error names the operation', async () => {
+    const { c } = setup({ fail: { ports: new AuthError('bad key', 'Check PROMIGENCE_API_KEY.') } });
+    const sandbox = await c.instances.create();
+    await expect(sandbox.getUrl({ port: 3000 })).rejects.toThrow(/Promigence preview URL for port 3000 failed/);
   });
 
   it("getInfo: the sandbox's state folds into running | stopped", async () => {

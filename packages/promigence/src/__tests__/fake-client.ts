@@ -14,7 +14,7 @@ export interface FakeOptions {
   /** Sandboxes start queued and become ready on `waitReady`. */
   readyLater?: boolean;
   /** An error to throw from one kind of call. */
-  fail?: Partial<Record<'create' | 'exec' | 'get' | 'kill' | 'files', Error>>;
+  fail?: Partial<Record<'create' | 'exec' | 'get' | 'kill' | 'files' | 'ports', Error>>;
   /** How long each line of the streaming loop takes, in ms (default 40). */
   tickMs?: number;
   snapshots?: Array<Record<string, unknown>>;
@@ -75,6 +75,8 @@ export class FakeClient {
   readonly store = new Map<string, SandboxRow>();
   readonly execs = new Map<string, Exec>();
   readonly fs = new Map<string, FileNode>();
+  /** Preview URLs by sandbox; a test may add or age one. */
+  readonly portsStore = new Map<string, Array<{ sandbox_id: string; port: number; token: string; url: string; expires_unix_ns?: number | null }>>();
   readonly snapshotsStore: Array<Record<string, unknown>>;
   apiKey: string;
   readonly credentialsProblem = undefined;
@@ -290,6 +292,23 @@ export class FakeClient {
         return { ok: true, exec_id: execId, signal: 9, delivered: true };
       },
       list: async (sandboxId: string) => [...this.execs.values()].map((e) => this.recordOf(sandboxId, e)),
+    },
+    ports: {
+      list: async (sandboxId: string) => {
+        this.record('ports.list', sandboxId);
+        this.fail('ports');
+        this.need(sandboxId);
+        return (this.portsStore.get(sandboxId) ?? []).map((p) => ({ ...p }));
+      },
+      expose: async (sandboxId: string, port: number, opts?: unknown) => {
+        this.record('ports.expose', sandboxId, port, opts);
+        this.fail('ports');
+        this.need(sandboxId);
+        const token = `tok${this.nextId++}`;
+        const rec = { sandbox_id: sandboxId, port, token, url: `https://${token}.preview.test/`, expires_unix_ns: null };
+        this.portsStore.set(sandboxId, [...(this.portsStore.get(sandboxId) ?? []), rec]);
+        return { ...rec };
+      },
     },
     get: async (sandboxId: string) => {
       this.record('sandboxes.get', sandboxId);
