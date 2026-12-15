@@ -67,11 +67,13 @@ Pass provider defaults to `kedge()`. Explicit credentials and API URLs override 
 | `baseUrl` | `KEDGE_API_URL`, then `https://api.kedge.dev/api` | API endpoint |
 | `runtime` | `node20` (Node.js 22) | Default [runtime](https://kedge.dev/docs/sandboxes#runtimes) |
 | `network` | Server policy | Set `false` to disable outbound traffic |
-| `http2` | On for supported HTTPS endpoints | Set `false` or `KEDGE_DISABLE_H2=1` to use `fetch` |
+| `http2` | On for direct HTTPS connections | Set `false` to use `fetch` with a custom Undici dispatcher |
 | `preconnect` | Off | Open HTTP/2 connections when creating the provider |
 | `ioThreads` | `KEDGE_IO_THREADS`, otherwise off | Use 2–8 Node.js workers for concurrent HTTP/2 requests |
 
 The provider connects on first use by default. For import-time connections, set the token and either `KEDGE_PRECONNECT=1` or `KEDGE_IO_THREADS=4` in the environment.
+
+When `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set (uppercase or lowercase), the provider uses `fetch`. Your runtime handles proxy support and `NO_PROXY`. Set `KEDGE_DISABLE_H2=1` before import to disable all direct HTTP/2 connections.
 
 Downloads always use `fetch`, as do writes of 1 MiB or more. Smaller writes and deletes can reuse HTTP/2 connections. The provider handles compression automatically.
 

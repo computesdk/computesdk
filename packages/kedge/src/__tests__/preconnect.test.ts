@@ -47,6 +47,10 @@ async function load(
         ? { isMainThread: true, Worker }
         : origBuiltin?.(id)
   vi.stubGlobal('process', Object.create(process, { getBuiltinModule: { value: getBuiltinModule } }))
+  for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']) {
+    vi.stubEnv(key, '')
+    vi.stubEnv(key.toLowerCase(), '')
+  }
   const defaults = {
     KEDGE_IO_THREADS: '',
     KEDGE_API_URL: 'https://example.invalid/api',
@@ -153,20 +157,23 @@ it('rejects pending creates on worker failure without replaying them', async () 
   expect(connect).not.toHaveBeenCalled()
 })
 
-it('honors http2: false by skipping preconnect and falling back to fetch', async () => {
+it.each([
+  { env: {}, config: { http2: false, preconnect: true } },
+  { env: { HTTPS_PROXY: 'http://proxy.invalid', KEDGE_PRECONNECT: '1' }, config: { ioThreads: 2 } },
+])('uses fetch without direct connections for %j', async ({ env, config }) => {
   const fetchSpy = vi.fn(async () => ({
     ok: true,
     status: 201,
     statusText: 'Created',
     text: async () => JSON.stringify({ id: 'via-fetch', runtime: 'node20', status: 'running', created_at: '2026-01-01T00:00:00Z', expires_at: '2026-01-01T00:05:00Z' }),
   }))
-  const { connect, kedge } = await load({}, { http2: false, preconnect: true })
-  expect(connect).not.toHaveBeenCalled()
   vi.stubGlobal('fetch', fetchSpy)
-  const sb = await kedge({ http2: false }).instances.create()
+  const { connect, workers, provider } = await load(env, config)
+  const sb = await provider.instances.create()
   expect(sb.instanceId).toBe('via-fetch')
   expect(fetchSpy).toHaveBeenCalledOnce()
   expect(connect).not.toHaveBeenCalled()
+  expect(workers).toHaveLength(0)
 })
 
 it('skips import-time preconnect without credentials', async () => {

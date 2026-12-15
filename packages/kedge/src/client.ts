@@ -11,12 +11,11 @@ const h2 = typeof process !== 'undefined' && process.versions?.node
   : undefined
 
 function shouldUseHttp2(url: string): boolean {
-  return (
-    Boolean(h2) &&
-    url.startsWith('https://') &&
-    process.env?.KEDGE_DISABLE_H2 !== '1' &&
-    globalThis.fetch === NATIVE_FETCH
-  )
+  if (!h2 || !url.startsWith('https://') || globalThis.fetch !== NATIVE_FETCH) return false
+  const env = process.env
+  // Leave proxy routing, including NO_PROXY, to fetch.
+  return env.KEDGE_DISABLE_H2 !== '1' &&
+    !(env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY)
 }
 
 function parseIoThreads(value: unknown): number | undefined {
@@ -65,7 +64,7 @@ export interface KedgeConfig {
   runtime?: string
   /** Allow network egress from the sandbox. Defaults to the server's policy. */
   network?: boolean
-  /** Use HTTP/2 for supported HTTPS endpoints. Defaults to true. */
+  /** Use HTTP/2 for direct HTTPS connections. Set false for custom fetch dispatchers. */
   http2?: boolean
   /** Open HTTP/2 sessions when kedge() is constructed instead of on first use (default false). */
   preconnect?: boolean

@@ -370,6 +370,14 @@ describe('kedge wire mapping', () => {
     expect(calls[3].url).toContain(`/sandboxes/${SANDBOX_RECORD.id}`)
   })
 
+  it('identifies the sandbox when scratch mode cleanup fails', async () => {
+    mockKedgeApi(({ method }) => method === 'DELETE' ? { status: 503 } : { body: SANDBOX_RECORD })
+    await expect(kedge(CONFIG).instances.create({ scratchMode: 'recoverable' })).rejects.toMatchObject({
+      message: expect.stringMatching(/scratchMode=recoverable.*sbx_test.*may still be running/),
+      cause: { status: 503 },
+    })
+  })
+
   it('maps image, snapshotId, hardDeadline, volumes, and sizeClass on create', async () => {
     const calls = mockKedgeApi(() => ({ status: 201, body: SANDBOX_RECORD }))
     const provider = kedge(CONFIG)
@@ -621,6 +629,10 @@ describe('kedge wire mapping', () => {
         const { port } = server.address() as { port: number }
         // Isolate the local certificate from sessions used by the live test suite.
         vi.resetModules()
+        for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']) {
+          vi.stubEnv(key, '')
+          vi.stubEnv(key.toLowerCase(), '')
+        }
         vi.stubEnv('KEDGE_DISABLE_H2', '')
         vi.stubEnv('KEDGE_IO_THREADS', '')
         vi.stubEnv('KEDGE_PRECONNECT', '')

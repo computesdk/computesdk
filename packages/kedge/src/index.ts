@@ -308,8 +308,16 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
         if (!record?.id) throw new Error('Kedge create returned a sandbox without an ID')
         // Older servers silently ignore unknown create options.
         if (options?.scratchMode !== undefined && record.scratch_mode !== options.scratchMode) {
-          await request<void>(resolved, 'DELETE', `/sandboxes/${encodeURIComponent(record.id)}`)
-          throw new Error(`Kedge did not confirm scratchMode=${options.scratchMode}.`)
+          const message = `Kedge did not confirm scratchMode=${options.scratchMode} for sandbox ${record.id}.`
+          try {
+            await request<void>(resolved, 'DELETE', `/sandboxes/${encodeURIComponent(record.id)}`)
+          } catch (cause) {
+            if (!(cause instanceof ApiError && cause.status === 404)) {
+              const error = new Error(`${message} Cleanup failed. The sandbox may still be running.`)
+              throw Object.assign(error, { cause })
+            }
+          }
+          throw new Error(message)
         }
         return toResult(record, resolved)
       },
