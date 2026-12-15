@@ -381,11 +381,11 @@ export const tensorlake = defineProvider<
               `Get your API key from https://app.tensorlake.ai`,
           );
         }
-        throw new Error(
+        throw Object.assign(new Error(
           `Failed to create Tensorlake sandbox: ${
             error instanceof Error ? error.message : String(error)
           }`,
-        );
+        ), { cause: error });
       },
 
       getById: async (config: TensorlakeConfig, sandboxId: string) => {

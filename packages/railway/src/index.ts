@@ -426,9 +426,9 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
 
           return { instance: sandbox, instanceId: sandbox.id };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Railway sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 

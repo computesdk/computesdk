@@ -861,9 +861,9 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
 
           return { instance: sandbox, instanceId: instanceId };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Namespace instance: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 

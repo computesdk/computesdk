@@ -259,15 +259,24 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const sandbox = track(await VercelSandbox.create(params), creds);
           return { instance: sandbox, instanceId: sandbox.name };
         } catch (error) {
+          // The SDK's APIError for a 429 has an empty message: its HTTP status (and
+          // Retry-After) live only on `response`, so name the status in the message
+          // and keep the SDK error as `cause`.
+          const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
+          const statusText = typeof status === 'number' ? `status ${status}` : '';
+          if (status === 429) {
+            throw Object.assign(new Error(`Vercel rate limited the create (${statusText})${error instanceof Error && error.message ? `: ${error.message}` : ''}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('token')) {
-              throw new Error(`Vercel authentication failed. Please check your VERCEL_TOKEN environment variable.`);
+              throw Object.assign(new Error(`Vercel authentication failed. Please check your VERCEL_TOKEN environment variable.`), { cause: error });
             }
             if (error.message.includes('team') || error.message.includes('project')) {
-              throw new Error(`Vercel team/project configuration failed. Check VERCEL_TEAM_ID and VERCEL_PROJECT_ID.`);
+              throw Object.assign(new Error(`Vercel team/project configuration failed. Check VERCEL_TEAM_ID and VERCEL_PROJECT_ID.`), { cause: error });
             }
           }
-          throw new Error(`Failed to create Vercel sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          const message = error instanceof Error ? error.message : String(error);
+          throw Object.assign(new Error(`Failed to create Vercel sandbox: ${[statusText, message].filter(Boolean).join(': ')}`), { cause: error });
         }
       },
 

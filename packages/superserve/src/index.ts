@@ -265,21 +265,26 @@ async function resolveSandboxPath(
 
 function rethrowFriendly(error: unknown, fallbackPrefix: string): never {
   if (error instanceof AuthenticationError) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Superserve authentication failed. Please check your SUPERSERVE_API_KEY environment variable.`,
-    );
+    ), { cause: error });
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
   if (lower.includes('unauthorized') || lower.includes('401') || lower.includes('api key')) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Superserve authentication failed. Please check your SUPERSERVE_API_KEY environment variable.`,
-    );
+    ), { cause: error });
   }
-  if (lower.includes('quota') || lower.includes('limit') || lower.includes('429')) {
-    throw new Error(`Superserve quota or rate limit reached: ${message}`);
+  // A rate limit (retry later) and a quota (won't clear by retrying) read apart,
+  // and the original error rides along as `cause` for its status and retry hint.
+  if (lower.includes('429') || /rate.?limit|too many requests/.test(lower)) {
+    throw Object.assign(new Error(`Superserve rate limit reached: ${message}`), { cause: error });
   }
-  throw new Error(`${fallbackPrefix}: ${message}`);
+  if (lower.includes('quota') || lower.includes('limit')) {
+    throw Object.assign(new Error(`Superserve quota or limit reached: ${message}`), { cause: error });
+  }
+  throw Object.assign(new Error(`${fallbackPrefix}: ${message}`), { cause: error });
 }
 
 // Also serves as `streamCommand`: the SDK streams output over its own exec API

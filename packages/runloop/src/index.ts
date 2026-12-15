@@ -594,9 +594,9 @@ export const runloop = defineProvider<
           return { instance: runloopSandbox, instanceId: dbx.id,
           };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Runloop devbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 
@@ -666,9 +666,9 @@ export const runloop = defineProvider<
           const tunnel = await client.api.devboxes.enableTunnel(devbox.id);
           return `https://${options.port}-${tunnel.tunnel_key}.tunnel.runloop.ai`;
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to get Runloop URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 

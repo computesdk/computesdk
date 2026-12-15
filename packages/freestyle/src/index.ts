@@ -416,13 +416,13 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             error instanceof FreestyleApiError &&
             (error.code === 'UNAUTHORIZED' || (error as { status?: number }).status === 401)
           ) {
-            throw new Error(
+            throw Object.assign(new Error(
               'Freestyle authentication failed. Check your FREESTYLE_API_KEY. Get a key at https://www.freestyle.sh',
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Freestyle sandbox: ${error instanceof Error ? error.message : String(error)}`,
-          );
+          ), { cause: error });
         }
 
         async function boot(snapshot: string) {
