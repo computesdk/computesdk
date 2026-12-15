@@ -185,7 +185,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
         }
         gate.accepted();
         try {
-          await running(config, created.name, timeoutMs);
+          await running(config, created.name, timeoutMs, created.operation.id);
         } catch (error) {
           // A Computer that never ran is not left behind for the caller to find.
           await change(config, '/v1/computer/delete', { computers: [created.name] }).catch(() => {});
