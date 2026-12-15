@@ -639,7 +639,7 @@ describe('minimum lifetime rule', () => {
   it('settings shows it on newer servers with per-provider BYOK too', async () => {
     mockGets(SANDBOX_SETTINGS, { ...ROUTING, order: ['e2b'], byok: { only: false, providers: {}, mode: 'first' }, rules: { minLifetimeMs: 5_400_000 } });
     const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
-    expect(out).toMatch(/Min lifetime\s+90m/);
+    expect(out).toMatch(/Min lifetime\s+1h 30m/);
   });
 
   it('an older server without rules prints no lifetime line', async () => {

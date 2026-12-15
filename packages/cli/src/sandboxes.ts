@@ -324,7 +324,7 @@ interface ExtendResponse {
 }
 
 /** When the instance now ends, and the credit a managed one reserved for it. */
-function printExtend({ sandbox, hold }: ExtendResponse): void {
+function printExtend({ sandbox, hold }: ExtendResponse, requestedMs?: number): void {
   const timeoutMs = sandbox.timeoutMs;
   if (timeoutMs === null) {
     console.log(`${pc.cyan(sandbox.id)}  extended`);
@@ -332,6 +332,10 @@ function printExtend({ sandbox, hold }: ExtendResponse): void {
   }
   const ends = new Date(Date.parse(sandbox.createdAt) + timeoutMs).toISOString();
   console.log(`${pc.cyan(sandbox.id)}  runs until ${formatLocalTime(ends)}  ${pc.dim(`(lifetime ${formatDuration(timeoutMs)} since creation)`)}`);
+  if (requestedMs !== undefined && timeoutMs > requestedMs) {
+    console.log(`  unchanged: it already runs longer than ${formatDuration(requestedMs)} since creation`);
+    return;
+  }
   if (hold) {
     console.log(`  held ${formatUsd(hold.addedUsd)} more from your credit (${formatUsd(hold.heldUsd)} held in total)`);
   }
@@ -1302,7 +1306,7 @@ function registerSandboxOperations(cmd: Command): void {
         }
         const res = await c.post<ExtendResponse>(`/api/v1/sandboxes/${resolved.id}/extend`, { timeoutMs })
           .catch((e) => { resolved.clearStale(e); throw e; });
-        output(opts, res, printExtend);
+        output(opts, res, (r) => printExtend(r, timeoutMs));
       } catch (e) {
         fail(e, opts);
       }

@@ -32,10 +32,15 @@ export function checkLifetime(ms: number, flag: string): void {
   }
 }
 
-/** `1h` / `30m` / `90s` / `1500ms`: the largest unit that divides evenly. */
+/** `72h`, `30m`, `90s`, `10m 9s`, `1500ms`: hours down to seconds, sub-second as ms. */
 export function formatDuration(ms: number): string {
-  if (ms % 3_600_000 === 0) return `${ms / 3_600_000}h`;
-  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
-  if (ms % 1_000 === 0) return `${ms / 1_000}s`;
-  return `${ms}ms`;
+  if (ms % 1_000 !== 0) return `${ms}ms`;
+  const parts: string[] = [];
+  let rest = ms / 1_000;
+  for (const [unit, size] of [['h', 3_600], ['m', 60], ['s', 1]] as const) {
+    const n = Math.floor(rest / size);
+    rest -= n * size;
+    if (n > 0) parts.push(`${n}${unit}`);
+  }
+  return parts.length > 0 ? parts.join(' ') : '0s';
 }

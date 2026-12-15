@@ -183,3 +183,29 @@ describe('timeout text', () => {
     expect(out).toContain('held for 72h');
   });
 });
+
+describe('extend output', () => {
+  it('spells an uneven lifetime in hours, minutes and seconds', async () => {
+    post.mockResolvedValueOnce({ sandbox: sandbox(609_000), hold: null });
+    const { out } = await run(['extend', ID, '--to', '609s']);
+    expect(out).toContain('lifetime 10m 9s');
+  });
+
+  it('says when nothing changed because it already runs longer', async () => {
+    post.mockResolvedValueOnce({ sandbox: sandbox(20 * 60_000), hold: { addedUsd: 0, heldUsd: 0.05 } });
+    const { out } = await run(['extend', ID, '--to', '1m']);
+    expect(out).toContain('unchanged: it already runs longer than 1m since creation');
+    expect(out).not.toContain('held');
+  });
+});
+
+describe('formatDuration', () => {
+  it('uses whole units, and composes uneven ones', async () => {
+    const { formatDuration } = await import('../lifetime.js');
+    expect(formatDuration(72 * HOUR)).toBe('72h');
+    expect(formatDuration(30 * 60_000)).toBe('30m');
+    expect(formatDuration(90_000)).toBe('1m 30s');
+    expect(formatDuration(5_400_000)).toBe('1h 30m');
+    expect(formatDuration(1500)).toBe('1500ms');
+  });
+});
