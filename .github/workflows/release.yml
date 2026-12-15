@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
@@ -16,6 +17,7 @@ permissions:
 jobs:
   release:
     name: Release
+    if: github.ref == 'refs/heads/main'
     # Must use a GitHub-hosted runner — npm OIDC trusted publishing does not
     # support self-hosted runners (including Namespace) at this time.
     # https://docs.npmjs.com/trusted-publishers/
@@ -49,21 +51,39 @@ jobs:
       - name: Build packages
         run: pnpm build
 
-      - name: Create Release Pull Request or Publish to npm
-        id: changesets
+      - name: Separate queued changesets from versions ready to publish
+        id: core
+        run: node scripts/release-core.mjs prepare
+
+      - name: Publish core packages to npm
         uses: changesets/action@v1
         with:
-          # Publishing uses npm Trusted Publisher OIDC where configured.
-          # Packages without a trusted publisher on npmjs.com fall back to the
-          # long-lived NPM_TOKEN. --provenance signs the attestation.
-          # TODO: once every package has a trusted publisher configured, remove
-          # NPM_TOKEN entirely.
-          # Regenerates packages/cli/cli-manifest.json after the version bump
-          # so the release PR passes the CLI's manifest test.
-          version: pnpm run version-packages
-          publish: pnpm changeset publish --provenance
-          title: "Version Packages"
-          commit: "Version Packages"
+          publish: node scripts/release-core.mjs publish
         env:
           GITHUB_TOKEN: ${{ secrets.CHANGESET_TOKEN || secrets.GITHUB_TOKEN }}
+          # Same trusted-publisher workflow and token fallback for both flows.
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: 'true'
+
+      - name: Restore queued changesets
+        id: restore
+        if: always() && steps.core.outcome == 'success'
+        env:
+          CHANGESET_STASH: ${{ steps.core.outputs.stash }}
+        run: node scripts/release-core.mjs restore "$CHANGESET_STASH"
+
+      - name: Publish changed providers to npm
+        run: node scripts/release-providers.mjs
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Create or update the Version Packages PR
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.core.outputs.has_core == 'true' }}
+        uses: changesets/action@v1
+        with:
+          version: pnpm run version-packages
+          publish: node scripts/release-core.mjs publish
+          title: Version Packages
+          commit: Version Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.CHANGESET_TOKEN || secrets.GITHUB_TOKEN }}
