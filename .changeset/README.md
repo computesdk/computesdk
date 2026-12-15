@@ -18,7 +18,8 @@ provider in the same PR. A patch changeset is optional and can supply release
 notes. The first publication of a new adapter uses its package manifest version.
 After a shared dependency publishes, affected adapters get a patch with the
 updated dependency pin. While core changes are queued, providers build against
-the core version already on npm.
+the core version already on npm. The next Version Packages PR removes provider
+changesets confirmed in published releases.
 
 The main SDK, the CLI, and the other non-provider packages continue to use the
 Version Packages PR. The registry is the source for provider release versions.

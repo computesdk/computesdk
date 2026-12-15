@@ -5,7 +5,8 @@ import { join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import semver from 'semver';
 import {
-  dependencyPin, parseChangeset, publishedManifest, readChangesets, releasePackages, workspaceDependencies,
+  dependencyPin, hasReleaseNote, publishedManifest, readAt, readChangesets, releasePackages,
+  workspaceDependencies,
 } from './release-packages.mjs';
 
 // Fallback for packages whose legacy release predates source metadata and tags.
@@ -21,11 +22,6 @@ function git(args) {
 function gitObject(revision) {
   const result = spawnSync('git', ['rev-parse', '--verify', '--quiet', revision], { encoding: 'utf8' });
   return result.status === 0 ? result.stdout.trim() : undefined;
-}
-
-function readAt(revision, path) {
-  const result = spawnSync('git', ['show', `${revision}:${path}`], { encoding: 'utf8' });
-  return result.status === 0 ? result.stdout : undefined;
 }
 
 function isAncestor(base, head) {
@@ -58,20 +54,12 @@ function changesSince(base, dir) {
   });
 }
 
-function notesSince(name, base, legacy) {
-  return changesets.filter(change => {
-    const current = change.releases.find(release => release.name === name);
-    if (!current) return false;
-    if (legacy || !base) return true;
-    const previous = readAt(base, change.path);
-    if (!previous) return true;
-    const parsed = parseChangeset(previous);
-    return current.type !== parsed.releases.find(release => release.name === name)?.type
-      || change.summary !== parsed.summary;
-  }).map(change => ({
-    type: change.releases.find(release => release.name === name).type,
-    summary: change.summary,
-  }));
+function notesSince(name, publishedSource) {
+  return changesets.flatMap(change => {
+    const release = change.releases.find(entry => entry.name === name);
+    if (!release || hasReleaseNote(publishedSource, change, release)) return [];
+    return [{ type: release.type, summary: change.summary }];
+  });
 }
 
 const pendingCore = new Set(changesets.flatMap(change => change.releases)
@@ -96,10 +84,11 @@ async function planProvider(name, ancestors = []) {
   const result = (async () => {
     const { dir, packageJson } = packages.get(name);
     const published = await publishedManifest(name);
-    const legacy = published && !published.gitHead;
-    const base = published && ((published.gitHead && gitObject(`${published.gitHead}^{commit}`))
+    const publishedSource = published && (
+      (/^[0-9a-f]{40}$/.test(published.gitHead ?? '') && gitObject(`${published.gitHead}^{commit}`))
       || gitObject(`refs/tags/${name}@${published.version}^{commit}`)
-      || rolloutBase);
+    );
+    const base = published && (publishedSource || rolloutBase);
     if (base && !isAncestor(base, head)) {
       if (!isAncestor(head, base)) throw new Error(`${name}@${published.version} was released from unrelated commit ${base}`);
       return { version: published.version };
@@ -128,16 +117,16 @@ async function planProvider(name, ancestors = []) {
     }
 
     const changed = changesSince(base, relative(process.cwd(), dir));
-    if (published && !pinChanges.length && !changed) {
+    const notes = notesSince(name, publishedSource);
+    if (published && !pinChanges.length && !changed && !notes.length) {
       return { version: published.version };
     }
-    const notes = notesSince(name, base, legacy);
     const bump = ['major', 'minor'].find(type => notes.some(note => note.type === type)) ?? 'patch';
     const version = published ? semver.inc(published.version, bump) : packageJson.version;
     if (!version || !semver.valid(version)) throw new Error(`Invalid release version for ${name}`);
     const core = coreDependencies(name);
     const plan = {
-      version, release: true, prerequisites, dir, pinChanges, notes,
+      version, release: true, prerequisites, dir, pinChanges, notes, published,
       buildAgainstPublished: core.some(dependency => pendingCore.has(dependency)) ? core : [],
       packageJson: { ...deps, version, gitHead: head },
     };
@@ -182,7 +171,7 @@ async function withPublishedCore(dependencies, publishProviders) {
 
 function publish(plan) {
   const temp = mkdtempSync(join(tmpdir(), 'provider-release-'));
-  const { dir, packageJson, version, notes, pinChanges } = plan;
+  const { dir, packageJson, version, notes, pinChanges, published } = plan;
   const path = join(dir, 'package.json');
   const original = readFileSync(path);
   const changelogPath = join(dir, 'CHANGELOG.md');
@@ -192,8 +181,21 @@ function publish(plan) {
     const packedManifest = packageJson.files
       ? { ...packageJson, files: [...new Set([...packageJson.files, 'CHANGELOG.md'])] }
       : packageJson;
+    // Each automated release carries the full history in its npm tarball.
+    let previous = changelog?.toString() ?? '';
+    if (published?.files?.includes('CHANGELOG.md')) {
+      const archive = pack([
+        'npm', 'pack', `${packageJson.name}@${published.version}`,
+        '--ignore-scripts', '--pack-destination', temp,
+      ], temp);
+      previous = execFileSync('tar', ['-xOzf', join(temp, archive), 'package/CHANGELOG.md'], {
+        encoding: 'utf8',
+      });
+    }
+    const history = previous.replace(/^# [^\r\n]*\r?\n(?:\r?\n)*/, '');
+    const entry = details.map(line => `- ${line}`).join('\n') || '- Update provider.';
     writeFileSync(path, JSON.stringify(packedManifest, null, 2) + '\n');
-    writeFileSync(changelogPath, `# ${packageJson.name}\n\n## ${version}\n\n${details.map(line => `- ${line}`).join('\n') || '- Update provider.'}\n\n${changelog ?? ''}`);
+    writeFileSync(changelogPath, `# ${packageJson.name}\n\n## ${version}\n\n${entry}\n\n${history}`);
     // pnpm converts workspace dev dependencies without mutating the lockfile.
     const archive = pack(['pnpm', 'pack', '--pack-destination', temp], dir);
     execFileSync('npm', ['publish', archive, '--access', 'public', '--provenance'], { stdio: 'inherit' });

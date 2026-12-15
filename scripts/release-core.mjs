@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import applyReleasePlan from '@changesets/apply-release-plan';
 import assembleReleasePlan from '@changesets/assemble-release-plan';
 import { read as readConfig } from '@changesets/config';
 import { readPreState } from '@changesets/pre';
 import {
-  dependencyPin, publishedManifest, readChangesets, releasePackages, workspaceDependencies,
+  dependencyPin, hasReleaseNote, publishedManifest, readChangesets, releasePackages, workspaceDependencies,
 } from './release-packages.mjs';
 
 const { workspace, packages, providers } = releasePackages();
@@ -70,13 +70,21 @@ if (command === 'prepare') {
   });
   const plan = assembleReleasePlan(coreChangesets, workspace, config, preState);
   await applyReleasePlan(plan, workspace, config);
-  // Keep the adapter portion of a mixed changeset available for delayed or
-  // retried adapter releases. Provider-only changesets were never applied here.
+  // Retire provider notes through the next Version Packages PR only when
+  // npm confirms that the published source contains the same note.
   for (const change of changesets) {
     const adapterNotes = change.releases.filter(({ name }) => providers.has(name));
-    if (!adapterNotes.length || adapterNotes.length === change.releases.length) continue;
-    const header = adapterNotes.map(({ name, type }) => `${JSON.stringify(name)}: ${type}`).join('\n');
-    writeFileSync(change.path, `---\n${header}\n---\n\n${change.summary}\n`);
+    if (!adapterNotes.length) continue;
+    const published = await Promise.all(adapterNotes.map(({ name }) => publishedManifest(name)));
+    const pending = adapterNotes.filter((release, index) =>
+      !hasReleaseNote(published[index]?.gitHead, change, release),
+    );
+    if (!pending.length) {
+      rmSync(change.path, { force: true });
+    } else if (pending.length !== change.releases.length) {
+      const header = pending.map(({ name, type }) => `${JSON.stringify(name)}: ${type}`).join('\n');
+      writeFileSync(change.path, `---\n${header}\n---\n\n${change.summary}\n`);
+    }
   }
   runPnpm(['--filter', '@computesdk/cli', 'run', 'manifest']);
 } else {

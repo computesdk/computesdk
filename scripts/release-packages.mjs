@@ -1,9 +1,9 @@
 // Shared package and changeset classification for the two npm release flows.
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { getPackagesSync } from '@manypkg/get-packages';
 import parseChangeset from '@changesets/parse';
 
-export { parseChangeset };
 export const dependencyFields = ['dependencies', 'optionalDependencies', 'peerDependencies'];
 
 export function workspaceDependencies(manifest) {
@@ -39,6 +39,21 @@ export function readChangesets() {
       const parsed = parseChangeset(readFileSync(path, 'utf8'));
       return { id: file.slice(0, -3), path, ...parsed };
     });
+}
+
+export function readAt(commit, path) {
+  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) return undefined;
+  const result = spawnSync('git', ['show', `${commit}:${path}`], { encoding: 'utf8' });
+  return result.status === 0 ? result.stdout : undefined;
+}
+
+export function hasReleaseNote(commit, change, release) {
+  const contents = readAt(commit, change.path);
+  if (!contents) return false;
+  const { releases, summary } = parseChangeset(contents);
+  return summary === change.summary && releases.some(({ name, type }) =>
+    name === release.name && type === release.type,
+  );
 }
 
 const registry = new Map();
