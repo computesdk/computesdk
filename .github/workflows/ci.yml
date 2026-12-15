@@ -177,6 +177,9 @@ jobs:
       env:
         DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
         COMPUTESDK_API_KEY: ${{ secrets.COMPUTESDK_API_KEY }}
+        # Pause and snapshot coverage is exercised by the manual Provider Test
+        # workflow; Daytona's snapshot readiness can take 5-20 minutes.
+        COMPUTESDK_SKIP_SLOW_LIFECYCLE: "1"
       run: |
          if [ -n "$DAYTONA_API_KEY" ]; then
            echo "Running Daytona integration tests with real API..."
