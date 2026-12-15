@@ -1,5 +1,12 @@
 # @computesdk/tilion
 
+## 0.1.39
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.1.38
 
 ### Patch Changes

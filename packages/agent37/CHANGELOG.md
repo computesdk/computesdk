@@ -1,5 +1,12 @@
 # @computesdk/agent37
 
+## 0.1.29
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.1.28
 
 ### Patch Changes

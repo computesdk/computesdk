@@ -1,5 +1,12 @@
 # @computesdk/secure-exec
 
+## 0.1.50
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.1.49
 
 ### Patch Changes

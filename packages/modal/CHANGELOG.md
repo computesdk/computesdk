@@ -1,5 +1,12 @@
 # @computesdk/modal
 
+## 1.9.53
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.9.52
 
 ### Patch Changes

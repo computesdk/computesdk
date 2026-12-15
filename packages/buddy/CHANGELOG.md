@@ -1,5 +1,12 @@
 # @computesdk/buddy
 
+## 1.0.43
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.0.42
 
 ### Patch Changes

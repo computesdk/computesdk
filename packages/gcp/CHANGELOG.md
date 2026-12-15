@@ -1,5 +1,12 @@
 # @computesdk/gcp
 
+## 0.1.33
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.1.32
 
 ### Patch Changes

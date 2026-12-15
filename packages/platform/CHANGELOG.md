@@ -1,5 +1,11 @@
 # @computesdk/platform
 
+## 0.2.25
+
+### Patch Changes
+
+- computesdk@4.1.37
+
 ## 0.2.24
 
 ### Patch Changes

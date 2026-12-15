@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/codewire-browser",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Codewire browser provider for ComputeSDK - isolated Cloud Hypervisor Chromium sessions over CDP",
   "author": "Codewire",
   "license": "MIT",

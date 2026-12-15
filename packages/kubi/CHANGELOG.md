@@ -1,5 +1,12 @@
 # @computesdk/kubi
 
+## 1.0.14
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.0.13
 
 ### Patch Changes

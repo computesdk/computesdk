@@ -1,5 +1,12 @@
 # @computesdk/styne
 
+## 1.0.16
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.0.15
 
 ### Patch Changes

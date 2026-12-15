@@ -1,5 +1,12 @@
 # @computesdk/cli
 
+## 2.7.16
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/platform@0.2.25
+
 ## 2.7.15
 
 ### Patch Changes
