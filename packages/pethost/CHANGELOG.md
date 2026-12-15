@@ -1,5 +1,13 @@
 # @computesdk/pethost
 
+## 1.1.4
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 1.1.3
 
 ### Patch Changes

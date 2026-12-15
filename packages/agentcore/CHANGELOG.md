@@ -1,5 +1,12 @@
 # @computesdk/agentcore
 
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - @computesdk/aws@1.0.36
+
 ## 0.1.46
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @computesdk/example-claude-code-headless
 
+## 0.0.8
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+
 ## 0.0.7
 
 ### Patch Changes

@@ -1,5 +1,22 @@
 # @computesdk/example-basic
 
+## 0.4.164
+
+### Patch Changes
+
+- Updated dependencies [dc98d11]
+- Updated dependencies [9ba7047]
+  - @computesdk/e2b@1.7.94
+  - @computesdk/modal@1.9.52
+  - @computesdk/vercel@1.7.74
+  - @computesdk/daytona@1.7.81
+  - @computesdk/runloop@1.3.94
+  - @computesdk/codesandbox@1.5.91
+  - @computesdk/superserve@0.3.3
+  - computesdk@4.1.36
+  - @computesdk/blaxel@1.6.63
+  - @computesdk/docker@1.2.88
+
 ## 0.4.163
 
 ### Patch Changes

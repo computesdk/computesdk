@@ -1,5 +1,12 @@
 # @computesdk/mastra
 
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+
 ## 0.0.9
 
 ### Patch Changes
