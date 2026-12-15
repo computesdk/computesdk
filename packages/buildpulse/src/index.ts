@@ -10,10 +10,14 @@
  * against the first command. `waitForReady: false` answers at once with the
  * sandbox `starting`; the first command then waits for it (the API holds an
  * exec on a starting sandbox). Commands run as root with `bash -lc`.
+ *
+ * Volumes (`provider.volume`) are disks that outlive a sandbox. One is mounted
+ * when a sandbox is created (`volumes: [{ volume, mountPath }]`), on one
+ * sandbox at a time; there is no attach to a running sandbox.
  */
 
 import { randomUUID } from 'node:crypto';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -24,7 +28,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
-import type { Snapshot } from 'computesdk';
+import type { CreateVolumeOptions, ListVolumesOptions, Snapshot, Volume } from 'computesdk';
 
 export interface BuildPulseConfig {
   /** BuildPulse API token (bp_..., with the sandbox:write scope) - falls back to BUILDPULSE_API_KEY */
@@ -101,6 +105,38 @@ export interface BuildPulseSnapshotData {
   [key: string]: unknown;
 }
 
+/** A volume as the BuildPulse API returns it. */
+export interface BuildPulseVolumeData {
+  id: string;
+  region?: string;
+  name: string;
+  sizeGb: number;
+  state: 'available' | 'attached' | 'detaching' | 'deleted' | string;
+  /** The sandbox that has it mounted, when one does. */
+  attachedTo?: string | null;
+  mountPath?: string | null;
+  storedBytes?: number;
+  usedBytes?: number;
+  createdAt: string;
+  lastAttachedAt?: string | null;
+  lastCheckpointAt?: string | null;
+  lastDetach?: string | null;
+  [key: string]: unknown;
+}
+
+/** A BuildPulse volume, as `provider.volume` returns it. */
+export interface BuildPulseVolume extends Volume {
+  id: string;
+  name: string;
+  sizeGb: number;
+  sizeBytes: number;
+  region?: string;
+  state: BuildPulseVolumeData['state'];
+  /** The sandbox that has it mounted, when one does. */
+  attachedTo?: string;
+  native: BuildPulseVolumeData;
+}
+
 /** A preview URL as the BuildPulse API returns it. */
 interface PreviewUrlView {
   id: string;
@@ -147,6 +183,13 @@ const SIZE_BY_CLASS: Record<string, { size: string; vcpus: number; memoryMiB: nu
 const SNAPSHOT_READY_MS = 5 * 60 * 1000;
 // getUrl hands out a signed URL it made before while at least this much of its life is left.
 const PREVIEW_REUSE_MS = 60 * 60 * 1000;
+// A volume delete right after its sandbox's delete is refused (409 volume_in_use) while the sandbox's
+// data is still being saved. It is retried this long, 500 ms to 2 s apart.
+const VOLUME_DELETE_RETRY_MS = 60 * 1000;
+// A sandbox mounts at most this many volumes.
+const MAX_VOLUMES_PER_SANDBOX = 4;
+// A volume id (a UUID) names its region; a volume name does not. The API refuses a name that reads as a UUID.
+const VOLUME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NATIVE_SIZE_FIELDS = ['cpu', 'vcpus', 'cpus', 'memory', 'memoryMiB', 'memoryMb', 'memMiB', 'size'] as const;
 
 function resolveConfig(config: BuildPulseConfig): Resolved {
@@ -260,10 +303,40 @@ function labels(metadata: Record<string, unknown>): Record<string, string> {
 /** The longest `timeoutSeconds` the API takes: a sandbox is deleted at most 24 hours after create. */
 const MAX_TIMEOUT_SECONDS = 86_400;
 
+/**
+ * Maps `volumes: [{ volume, mountPath }]` onto the API's `[{ volumeId, mountPath }]`. `volume` is a
+ * handle from `provider.volume`, or a volume id or name. A list in the API's own shape passes through.
+ */
+function volumeMounts(volumes: unknown): { mounts: unknown; byId: boolean } {
+  if (!isUnifiedVolumeMounts(volumes)) {
+    const native = Array.isArray(volumes) ? (volumes as Array<{ volumeId?: unknown } | null>) : [];
+    return { mounts: volumes, byId: native.some((m) => typeof m?.volumeId === 'string' && VOLUME_ID.test(m.volumeId)) };
+  }
+  if (volumes.length > MAX_VOLUMES_PER_SANDBOX) {
+    throw new Error(`A BuildPulse sandbox mounts at most ${MAX_VOLUMES_PER_SANDBOX} volumes (got ${volumes.length})`);
+  }
+  let byId = false;
+  const mounts = volumes.map((mount) => {
+    if (mount.readOnly) {
+      throw new Error('BuildPulse volumes mount read-write only: readOnly is not supported. Drop readOnly from the volume mount.');
+    }
+    const ref = resolveVolumeRef(mount.volume);
+    const volumeId = ref.id ?? ref.name;
+    if (!volumeId) throw new Error('A BuildPulse volume mount needs the volume id or name');
+    if (typeof mount.mountPath !== 'string' || !mount.mountPath.startsWith('/')) {
+      throw new Error(`A BuildPulse volume mount needs an absolute mountPath (got ${JSON.stringify(mount.mountPath)})`);
+    }
+    if (VOLUME_ID.test(volumeId)) byId = true;
+    return { volumeId, mountPath: mount.mountPath };
+  });
+  return { mounts, byId };
+}
+
 /** Maps ComputeSDK's create options onto the body of POST /api/v1/sandboxes. */
 function createBody(options: CreateInstanceOptions = {}, defaultRegion?: string): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   const { size, region } = options as { size?: unknown; region?: unknown };
+  const volumes = options.volumes === undefined ? undefined : volumeMounts(options.volumes);
   if (options.snapshotId) {
     // The snapshot sets the template and size (and the region its id names); naming others is a 400.
     body.snapshotId = options.snapshotId;
@@ -272,9 +345,12 @@ function createBody(options: CreateInstanceOptions = {}, defaultRegion?: string)
   } else {
     body.size = typeof size === 'string' ? size : DEFAULT_SIZE;
     if (options.templateId) body.template = options.templateId;
-    const where = typeof region === 'string' ? region : defaultRegion;
+    // A volume id names its region and the sandbox runs there, so the default region is not sent with
+    // one. A volume given by name is looked up in the region the sandbox is created in.
+    const where = typeof region === 'string' ? region : volumes?.byId ? undefined : defaultRegion;
     if (where) body.region = where;
   }
+  if (volumes) body.volumes = volumes.mounts;
   if (options.name) body.name = options.name.slice(0, 64);
   if (typeof options.timeout === 'number' && options.timeout > 0) {
     body.timeoutSeconds = Math.min(MAX_TIMEOUT_SECONDS, Math.ceil(options.timeout / 1000));
@@ -302,6 +378,19 @@ function toSnapshot(data: BuildPulseSnapshotData): Snapshot {
       labels: data.metadata,
       failure: data.failure,
     },
+  };
+}
+
+function toVolume(data: BuildPulseVolumeData): BuildPulseVolume {
+  return {
+    id: data.id,
+    name: data.name,
+    sizeGb: data.sizeGb,
+    sizeBytes: data.sizeGb * 2 ** 30,
+    ...(data.region ? { region: data.region } : {}),
+    state: data.state,
+    ...(data.attachedTo ? { attachedTo: data.attachedTo } : {}),
+    native: data,
   };
 }
 
@@ -432,7 +521,7 @@ async function exec(sandbox: BuildPulseSandbox, command: string, options?: RunCo
   return current;
 }
 
-export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
+export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, any, any, BuildPulseVolume>({
   name: 'buildpulse',
   // Sizes x64-1x to x64-32x: N vCPUs, 2 GiB a vCPU (https://buildpulse.io/docs/sandboxes).
   sizes: (_config, profile, options) => {
@@ -700,6 +789,58 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
 
       waitUntilReady: async (config: BuildPulseConfig, snapshotId: string, options?: { timeoutMs?: number }): Promise<void> => {
         await waitForSnapshot(resolveConfig(config), snapshotId, options?.timeoutMs);
+      },
+    },
+
+    // A volume is a disk (ext4) that outlives its sandbox. It is mounted when a sandbox is created
+    // (`volumes: [{ volume, mountPath }]`), read-write, on one sandbox at a time, in the volume's region.
+    volume: {
+      // `sizeBytes` is rounded up to whole GiB (`sizeGb` is taken as is); with neither the API's default
+      // (10 GiB) applies. The volume is kept in `region`, else where this config creates its sandboxes.
+      create: async (config: BuildPulseConfig, options: CreateVolumeOptions): Promise<BuildPulseVolume> => {
+        const { region: defaultRegion, ...auth } = resolveConfig(config);
+        const body: Record<string, unknown> = { name: options.name };
+        const sizeGb = options.sizeGb ?? (options.sizeBytes === undefined ? undefined : Math.max(1, Math.ceil(options.sizeBytes / 2 ** 30)));
+        if (sizeGb !== undefined) {
+          if (typeof sizeGb !== 'number' || !Number.isFinite(sizeGb) || sizeGb <= 0) {
+            throw new Error('A BuildPulse volume size is a positive number: pass sizeBytes (rounded up to whole GiB) or sizeGb');
+          }
+          body.sizeGb = Math.ceil(sizeGb);
+        }
+        const region = typeof options.region === 'string' && options.region ? options.region : defaultRegion;
+        if (region) body.region = region;
+        const { data } = await request<BuildPulseVolumeData>(auth, 'POST', '/volumes', body);
+        if (!data) throw new Error('BuildPulse API returned no volume on create');
+        return toVolume(data);
+      },
+
+      // By id or name. null for a volume that does not exist or is deleted.
+      get: async (config: BuildPulseConfig, volumeIdOrName: string): Promise<BuildPulseVolume | null> => {
+        const { data } = await request<BuildPulseVolumeData>(resolveConfig(config), 'GET', `/volumes/${encodeURIComponent(volumeIdOrName)}`);
+        return data && data.state !== 'deleted' ? toVolume(data) : null;
+      },
+
+      list: async (config: BuildPulseConfig, options?: ListVolumesOptions): Promise<BuildPulseVolume[]> => {
+        const { data } = await request<{ volumes: BuildPulseVolumeData[] }>(resolveConfig(config), 'GET', '/volumes');
+        const rows = (data?.volumes ?? []).filter((row) => row.state !== 'deleted');
+        return rows.slice(0, options?.limit ?? rows.length).map(toVolume);
+      },
+
+      // A volume that is already gone (404) counts as deleted. A sandbox delete returns before its volume
+      // is free, so a delete sent right after one can be refused (409 volume_in_use) while the sandbox's
+      // data is saved: that is retried for up to a minute. A volume a running sandbox holds stays refused.
+      delete: async (config: BuildPulseConfig, volumeIdOrName: string): Promise<void> => {
+        const auth = resolveConfig(config);
+        const deadline = Date.now() + VOLUME_DELETE_RETRY_MS;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await request(auth, 'DELETE', `/volumes/${encodeURIComponent(volumeIdOrName)}`);
+            return;
+          } catch (error) {
+            if (!(error instanceof BuildPulseApiError) || error.status !== 409 || error.reason !== 'volume_in_use' || Date.now() >= deadline) throw error;
+            await sleep(Math.max(0, Math.min(2_000, 500 * 2 ** attempt, deadline - Date.now())));
+          }
+        }
       },
     },
   },

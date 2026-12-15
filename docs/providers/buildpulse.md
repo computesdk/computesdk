@@ -98,6 +98,19 @@ const fork = await compute.instances.create({ snapshotId: snapshot.id });
 
 A snapshot keeps the root disk and memory, so sandboxes started from it resume its running processes; the source pauses about 30 seconds and carries on. `scope: 'disk'` keeps the disk alone: sandboxes boot fresh from it in 1 to 2 seconds and the source pauses about 1 second. One snapshot can start many sandboxes. `create()` waits up to 45 seconds; call `waitUntilReady()` for a snapshot still `creating`. Snapshot storage is free during the beta (10 snapshots, 20 GiB in all, 8 GiB each, kept 30 days).
 
+## Volumes
+
+Beta: ask BuildPulse to turn volumes on for your organization.
+
+```typescript
+const volume = await compute.volume.create({ name: 'deps-cache' }); // 10 GiB
+const sandbox = await compute.instances.create({ volumes: [{ volume, mountPath: '/data' }] });
+// ... later, with the sandbox destroyed
+await compute.volume.delete(volume.id);
+```
+
+A volume is a disk (ext4) that outlives its sandbox: what a sandbox writes under the mount path is there for the next sandbox that mounts the same volume. `volume.create({ name, sizeBytes })` makes one, sized in whole GiB (1 to 20, 10 by default); `volume.get`, `volume.list` and `volume.delete` manage it. Mount up to four when you create a sandbox with `volumes: [{ volume, mountPath }]`, where `volume` is a handle, an id or a name. A volume is mounted read-write (`readOnly` is not supported), on one sandbox at a time, at create only: there is no attach to a running sandbox. It lives in one region, and a sandbox created with a volume handle or id runs there. Right after a sandbox is deleted its volume's data is still being saved for a few seconds; `volume.delete` and a `create()` that mounts the volume wait for that.
+
 ## Limitations
 
 - Command output is returned when the command finishes; there is no streaming.
