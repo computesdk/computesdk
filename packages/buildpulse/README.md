@@ -149,8 +149,6 @@ const fork = await provider.instances.create({ snapshotId: snapshot.id });
 
 ## Volumes
 
-Volumes are turned on per organization: ask BuildPulse to turn them on for yours.
-
 A volume is a disk that outlives its sandbox. Mount it when you create a sandbox, and what the sandbox writes under the mount path is there for the next sandbox that mounts the same volume.
 
 ```typescript

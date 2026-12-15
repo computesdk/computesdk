@@ -100,8 +100,6 @@ A snapshot keeps the root disk and memory, so sandboxes started from it resume i
 
 ## Volumes
 
-Volumes are turned on per organization: ask BuildPulse to turn them on for yours.
-
 ```typescript
 const volume = await compute.volume.create({ name: 'deps-cache' }); // 10 GiB
 const sandbox = await compute.instances.create({ volumes: [{ volume, mountPath: '/data' }] });

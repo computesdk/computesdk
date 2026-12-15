@@ -526,7 +526,7 @@ describe('buildpulse volumes', () => {
   });
 
   it('counts a volume that is already gone as deleted, and surfaces any other refusal', async () => {
-    const calls = mockFetch([() => json(404, { error: 'not found', reason: 'volume_not_found' }), () => json(403, { error: 'volumes are not turned on', reason: 'volumes_disabled' })]);
+    const calls = mockFetch([() => json(404, { error: 'not found', reason: 'volume_not_found' }), () => json(403, { error: 'volumes are disabled', reason: 'volumes_disabled' })]);
     const p = provider();
     await expect(p.volume!.delete('cache')).resolves.toBeUndefined();
     await expect(p.volume!.delete('cache')).rejects.toThrow(/volumes_disabled/);
