@@ -91,10 +91,7 @@ describe('Sprites provider option "user"', () => {
     backend = 'sprites_1';
     const sandbox = await sprites({ apiKey: 'test', user: 'root' }).sandbox.create({ name: 's2' });
 
-    const result = await sandbox.runCommand('id -u');
-
-    expect(result.exitCode).not.toBe(0);
-    expect(result.stderr).toMatch(/needs a Sprites 2 sprite/);
+    await expect(sandbox.runCommand('id -u')).rejects.toThrow(/needs a Sprites 2 sprite/);
     expect(execs).toHaveLength(0);
   });
 });
