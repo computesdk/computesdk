@@ -1,5 +1,11 @@
 # create-compute
 
+## 0.2.48
+
+### Patch Changes
+
+- computesdk@4.1.37
+
 ## 0.2.47
 
 ### Patch Changes

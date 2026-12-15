@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.92
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.5.91
 
 ### Patch Changes

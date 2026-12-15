@@ -1,5 +1,12 @@
 # @computesdk/boxlite
 
+## 1.0.8
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.0.7
 
 ### Patch Changes

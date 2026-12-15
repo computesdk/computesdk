@@ -1,5 +1,15 @@
 # @computesdk/tangle
 
+## 1.1.20
+
+### Patch Changes
+
+- ab4d5fd: Reuse the native Tangle client for concurrent creates on one provider so it can distribute overlapping requests across runners.
+- 1ca6490: Select a durable Tangle workspace on create or through an inline agent profile. Require confirmation before returning the sandbox and protect replayed allocations on failure.
+- 970f130: A Tangle sandbox created with a timeout now lives to it: the adapter sends `idleTimeoutSeconds` equal to `maxLifetimeSeconds`, so the platform's idle suspend no longer stops the box, and any process left running in it, before the timeout.
+  - computesdk@4.1.37
+  - @computesdk/provider@2.1.43
+
 ## 1.1.19
 
 ### Patch Changes

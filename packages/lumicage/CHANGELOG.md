@@ -1,5 +1,12 @@
 # @computesdk/lumicage
 
+## 0.1.6
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.1.5
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @computesdk/miosa
 
+## 1.2.33
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.2.32
 
 ### Patch Changes

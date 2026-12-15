@@ -1,5 +1,12 @@
 # @computesdk/digitalocean
 
+## 1.0.6
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.0.5
 
 ### Patch Changes

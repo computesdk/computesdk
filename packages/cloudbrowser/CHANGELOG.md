@@ -1,5 +1,12 @@
 # @computesdk/cloudbrowser
 
+## 0.1.9
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.1.8
 
 ### Patch Changes

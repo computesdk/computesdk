@@ -1,5 +1,12 @@
 # @computesdk/daytona
 
+## 1.7.82
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.7.81
 
 ### Patch Changes

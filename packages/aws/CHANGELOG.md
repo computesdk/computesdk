@@ -1,5 +1,12 @@
 # @computesdk/aws
 
+## 1.0.37
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.0.36
 
 ### Patch Changes

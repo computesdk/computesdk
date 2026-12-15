@@ -1,5 +1,12 @@
 # @computesdk/vercel
 
+## 1.7.75
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 1.7.74
 
 ### Patch Changes

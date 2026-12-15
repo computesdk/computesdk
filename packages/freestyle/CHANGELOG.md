@@ -1,5 +1,12 @@
 # @computesdk/freestyle
 
+## 0.2.42
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.2.41
 
 ### Patch Changes

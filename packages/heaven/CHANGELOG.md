@@ -1,5 +1,13 @@
 # @computesdk/heaven
 
+## 1.0.12
+
+### Patch Changes
+
+- 87eaa66: Return a Computer as soon as Heaven confirms it is running during a grouped create. Keep checking the list if the connection drops or the server returns ordinary JSON.
+  - computesdk@4.1.37
+  - @computesdk/provider@2.1.43
+
 ## 1.0.11
 
 ### Patch Changes

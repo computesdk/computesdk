@@ -1,5 +1,13 @@
 # computesdk
 
+## 4.1.37
+
+### Patch Changes
+
+- Updated dependencies [4d95bcb]
+  - @computesdk/cmd@0.4.3
+  - daemond@0.1.12
+
 ## 4.1.36
 
 ### Patch Changes

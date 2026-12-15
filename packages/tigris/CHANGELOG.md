@@ -1,5 +1,11 @@
 # @computesdk/tigris
 
+## 1.1.51
+
+### Patch Changes
+
+- @computesdk/provider@2.1.43
+
 ## 1.1.50
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @computesdk/k8s
 
+## 0.2.44
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
 ## 0.2.43
 
 ### Patch Changes

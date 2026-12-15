@@ -1,5 +1,11 @@
 # @computesdk/s3
 
+## 1.2.46
+
+### Patch Changes
+
+- @computesdk/provider@2.1.43
+
 ## 1.2.45
 
 ### Patch Changes
