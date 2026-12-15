@@ -39,6 +39,11 @@ export interface BuildPulseConfig {
   region?: string;
   /** create() waits until the sandbox is ready (default true). false: answer at once with it `starting`. */
   waitForReady?: boolean;
+  /**
+   * How long create() waits for ready before it deletes the sandbox and throws (default 110 s, under
+   * ComputeSDK's usual 120 s create timeout, so a caller that gives up never leaves a sandbox running).
+   */
+  readyTimeoutMs?: number;
 }
 
 /** A sandbox as the BuildPulse API returns it. */
@@ -106,7 +111,7 @@ interface PreviewUrlView {
 }
 
 type Auth = { apiKey: string; baseUrl: string };
-type Resolved = Auth & { region?: string; waitForReady: boolean };
+type Resolved = Auth & { region?: string; waitForReady: boolean; readyTimeoutMs: number };
 type FsRunCommand = (sandbox: BuildPulseSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
 // The API's limits: one command runs at most 600 s; one call waits at most 45 s.
@@ -116,8 +121,10 @@ const MAX_WAIT_SECONDS = 45;
 // and one over the organization's create rate answers 429 with Retry-After. Both are retried
 // (same Idempotency-Key) until this deadline.
 const CREATE_RETRY_MS = 3 * 60 * 1000;
-// How long create() waits for a sandbox to be ready, and a 409 retry for a starting sandbox.
+// How long a 409 retry waits for a starting sandbox, and pause/resume for their state.
 const READY_WAIT_MS = 5 * 60 * 1000;
+// How long create() waits for ready by default, counted from the first create call.
+const CREATE_READY_MS = 110 * 1000;
 // Any other call answered 429 (the per-token request rate) is retried this long.
 const RATE_LIMIT_RETRY_MS = 60 * 1000;
 // The default size: 2 vCPU / 4 GiB / 20 GiB disk.
@@ -153,7 +160,8 @@ function resolveConfig(config: BuildPulseConfig): Resolved {
   }
   const baseUrl = (config.baseUrl || env?.BUILDPULSE_API_URL || 'https://platform.buildpulse.io').replace(/\/+$/, '');
   const region = config.region || env?.BUILDPULSE_SANDBOX_REGION || undefined;
-  return { apiKey, baseUrl, region, waitForReady: config.waitForReady !== false };
+  const readyTimeoutMs = config.readyTimeoutMs && config.readyTimeoutMs > 0 ? config.readyTimeoutMs : CREATE_READY_MS;
+  return { apiKey, baseUrl, region, waitForReady: config.waitForReady !== false, readyTimeoutMs };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -454,7 +462,8 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
       lifetime: { maxMs: MAX_TIMEOUT_SECONDS * 1000 },
       create: async (config: BuildPulseConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
-        const { region: _region, waitForReady: _wait, ...auth } = resolved;
+        const { region: _region, waitForReady: _wait, readyTimeoutMs: _ready, ...auth } = resolved;
+        const started = Date.now();
         const body = createBody(options, resolved.region);
         // The API holds the create until the sandbox is ready, up to 45 s; past that the poll below waits.
         if (resolved.waitForReady) body.waitSeconds = MAX_WAIT_SECONDS;
@@ -483,7 +492,7 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
         }
         if (resolved.waitForReady && data.state !== 'ready') {
           try {
-            data = await waitForSandbox(auth, data.id);
+            data = await waitForSandbox(auth, data.id, Math.max(1_000, resolved.readyTimeoutMs - (Date.now() - started)));
           } catch (error) {
             // The caller never gets this sandbox, so do not leave it running.
             await request(auth, 'DELETE', `/sandboxes/${encodeURIComponent(data.id)}`).catch(() => {});

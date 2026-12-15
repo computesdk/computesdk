@@ -11,7 +11,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 }
 
 /** Answers each request with the next response from `answers` and records it. */
-function mockFetch(answers: Array<(c: Call) => Response>) {
+function mockFetch(answers: Array<(c: Call) => Response | Promise<Response>>) {
   const calls: Call[] = [];
   vi.stubGlobal(
     'fetch',
@@ -64,6 +64,19 @@ describe('buildpulse api mapping', () => {
     ]);
     await expect(provider().instances.create()).rejects.toThrow(/host lost/);
     expect(calls[2].method).toBe('DELETE');
+  });
+
+  it('deletes the sandbox and throws when it is not ready within readyTimeoutMs', async () => {
+    const calls = mockFetch([
+      () => json(201, { ...SBX, state: 'starting' }),
+      // The API holds each wait; here the first one outlasts the 1 s floor.
+      async () => (await new Promise((r) => setTimeout(r, 1_100)), json(200, { ...SBX, state: 'starting' })),
+      () => json(200, { ...SBX, state: 'deleting' }),
+    ]);
+    const p = buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', readyTimeoutMs: 1 });
+    await expect(p.instances.create()).rejects.toThrow(/not ready/);
+    expect(calls[1].url).toContain('?waitFor=ready&timeout=1');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
   });
 
   it('answers at once with waitForReady false', async () => {

@@ -51,6 +51,8 @@ interface BuildPulseConfig {
   region?: string;
   /** create() waits until the sandbox is ready (default true). false: it answers at once with the sandbox `starting`. */
   waitForReady?: boolean;
+  /** How long create() waits for ready before it deletes the sandbox and throws. Default 110 s. */
+  readyTimeoutMs?: number;
 }
 ```
 
@@ -101,7 +103,7 @@ await sandbox.resume();  // returns once it is running again, processes and all
 
 ## Behaviour
 
-- `create()` returns once the sandbox is ready: usually under a second, longer when a host has to start (the wait then counts against `create()`, not your first command). A sandbox that fails while starting is deleted and `create()` throws. `waitForReady: false` returns at once with the sandbox `starting`.
+- `create()` returns once the sandbox is ready: usually under a second, longer when a host has to start (the wait then counts against `create()`, not your first command). A sandbox that fails while starting, or is not ready within `readyTimeoutMs` (110 s by default, under ComputeSDK's usual 120 s create timeout), is deleted and `create()` throws, so a caller that gives up never leaves one running. `waitForReady: false` returns at once with the sandbox `starting`.
 - `create()` retries a `503` (no free capacity yet) and a `429` (over the organization's create rate) for up to 3 minutes, waiting for `Retry-After` plus jitter, with the same `Idempotency-Key`, so a retry never makes a second sandbox. Any other call answered `429` is retried the same way for up to a minute.
 - `runCommand()` runs with `bash -lc` as root. The API holds a command sent to a starting sandbox until it is ready. A command still running after 45 seconds is polled until it finishes, up to its `timeout` (default 300 s, at most 600 s). stdout and stderr are each capped at 128 KB.
 - `readFile` / `writeFile` go through the API's files endpoint, up to 100 MB a file (the API's limit; larger files are refused). `mkdir`, `readdir`, `exists` and `remove` run commands.
