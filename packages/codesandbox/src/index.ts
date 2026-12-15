@@ -393,8 +393,11 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
             return await run();
           }
         } catch (error) {
-          const exitCode = typeof (error as any)?.exitCode === 'number' ? (error as any).exitCode : 127;
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode, durationMs: Date.now() - startTime };
+          // An SDK error carrying the command's exit code is that command's outcome.
+          if (typeof (error as any)?.exitCode === 'number') {
+            return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: (error as any).exitCode, durationMs: Date.now() - startTime };
+          }
+          throw Object.assign(new Error(`CodeSandbox runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

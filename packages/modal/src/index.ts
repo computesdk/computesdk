@@ -6,7 +6,7 @@ import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
-import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError } from 'modal';
+import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
 
@@ -378,7 +378,11 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           ]);
           return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          // The command outlived its timeout: a command outcome, reported as a shell's `timeout` would.
+          if (options?.timeout !== undefined && error instanceof ModalTimeoutError) {
+            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: 124, durationMs: Date.now() - startTime };
+          }
+          throw Object.assign(new Error(`Modal runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

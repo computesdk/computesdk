@@ -143,7 +143,7 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
           const result = await sandbox.process.execute(execParams);
           return { stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          throw Object.assign(new Error(`Leap0 runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

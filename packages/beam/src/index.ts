@@ -513,7 +513,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             : stderrStr || '';
           return { stdout: stdoutStr || '', stderr, exitCode: timedOut ? 124 : (proc.exitCode || 0), durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          throw Object.assign(new Error(`Beam runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
         }),
 

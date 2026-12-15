@@ -349,12 +349,8 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
             };
           }
 
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          // No command result: the API call itself failed.
+          throw Object.assign(new Error(`Upstash runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

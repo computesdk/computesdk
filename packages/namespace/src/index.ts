@@ -7,7 +7,7 @@
 
 import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, TIMEOUT_EXIT_CODE, START_FAILURE_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
 
 /**
@@ -546,9 +546,9 @@ async function* connectFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<
 }
 
 /**
- * Streams `command` over CommandService.RunCommand. Exit codes follow the
- * other native streamers: timeout 124, failure before any output 127, stream
- * lost before its exit status -1 (RunCommand has no way to recover it).
+ * Streams `command` over CommandService.RunCommand. A timeout returns exit
+ * 124. A call or stream that fails before an exit status throws (docs/sdk/errors.md)
+ * with the output seen so far on the error, since RunCommand can't recover it.
  */
 async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCommand, options: RunCommandOptions): Promise<CommandResult> {
   const startTime = Date.now();
@@ -624,10 +624,9 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
     if (controller.signal.aborted || (timeoutMs !== undefined && reason.includes('deadline_exceeded'))) {
       exitCode = TIMEOUT_EXIT_CODE;
     } else if (exitCode === undefined) {
-      exitCode = stdout || stderr ? -1 : START_FAILURE_EXIT_CODE;
-      const text = `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${reason}`;
-      stderr += text;
-      options.onStderr?.(text);
+      // No exit status: the API call or its stream failed, which throws
+      // (docs/sdk/errors.md); the output seen so far rides on the error.
+      throw Object.assign(new Error(`Namespace runCommand failed: ${reason}`), { cause: error, stdout, stderr });
     }
   } finally {
     clearTimeout(timer);

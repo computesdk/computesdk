@@ -23,7 +23,11 @@ const EXIT_POLL_INTERVAL_MS = 200;
 
 /** Exit code reported when the command was killed for exceeding its timeout. */
 export const TIMEOUT_EXIT_CODE = 124;
-/** Exit code reported when the process could not be started at all. */
+/**
+ * Exit code once reported when the process could not be started at all.
+ * @deprecated A start or stream failure is an API failure and now throws
+ * (docs/sdk/errors.md); kept for adapters that still import it.
+ */
 export const START_FAILURE_EXIT_CODE = 127;
 
 /** A process the provider has started, in the terms this helper needs. */
@@ -90,8 +94,10 @@ function backfill(
 /**
  * Runs a provider's process to completion, streaming its output through
  * `onStdout`/`onStderr` and resolving with the same shape as a non-streaming
- * run. `start` is the only provider-specific part; a failure to start is
- * reported as exit 127 rather than thrown, matching the non-streaming paths.
+ * run. `start` is the only provider-specific part. A failure to start, or an
+ * unexpected error while streaming, is an API failure and throws with the
+ * provider's error on `cause` (docs/sdk/errors.md); a stream lost mid-command
+ * is recovered from the process status and its buffered output.
  */
 export async function streamCommandViaProcess(
   start: () => Promise<StreamedProcess>,
@@ -104,12 +110,8 @@ export async function streamCommandViaProcess(
   try {
     process = await start();
   } catch (error) {
-    return {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: START_FAILURE_EXIT_CODE,
-      durationMs: durationMs()
-    };
+    // The provider couldn't start it: an API failure, which throws (docs/sdk/errors.md).
+    throw Object.assign(new Error(`Could not start the command: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 
   let stdout = '';
@@ -196,12 +198,12 @@ export async function streamCommandViaProcess(
     return { stdout, stderr, exitCode, durationMs: durationMs() };
   } catch (error) {
     controller.abort();
-    return {
-      stdout,
-      stderr: stderr + (error instanceof Error ? error.message : String(error)),
-      exitCode: START_FAILURE_EXIT_CODE,
-      durationMs: durationMs()
-    };
+    // The stream to the provider broke before an exit status: an API failure.
+    // The output seen so far rides on the error.
+    throw Object.assign(
+      new Error(`Command output stream failed: ${error instanceof Error ? error.message : String(error)}`),
+      { cause: error, stdout, stderr, durationMs: durationMs() }
+    );
   } finally {
     disarm();
   }
