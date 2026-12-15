@@ -144,7 +144,7 @@ const fork = await provider.instances.create({ snapshotId: snapshot.id });
 - One snapshot can start many sandboxes. Deleting the source sandbox keeps its snapshots, and deleting a snapshot leaves sandboxes started from it running.
 - `create()` waits up to 45 seconds for the snapshot to be ready; `metadata.state` says `creating` if it is not, and `waitUntilReady()` waits for the rest. A create from a snapshot that is still being made is retried until it is ready.
 - `list({ instanceId })` lists one source sandbox's snapshots. A snapshot is deleted 30 days after it is made unless you delete it first.
-- Snapshot storage is free during the beta. Limits per organization: 10 snapshots, 20 GiB in all, 8 GiB each.
+- Limits per organization: 10 snapshots, 20 GiB in all, 8 GiB each.
 
 ## Limitations
 
