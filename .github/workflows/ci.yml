@@ -23,7 +23,7 @@ jobs:
 
     - uses: actions/setup-node@v4
       with:
-        node-version: '22'
+        node-version: '24'
 
     - name: Decide which jobs this PR needs
       id: plan
@@ -71,7 +71,7 @@ jobs:
       if: steps.skip_check.outputs.skip != 'true'
       uses: actions/setup-node@v4
       with:
-        node-version: '22'
+        node-version: '24'
         cache: 'pnpm'
 
     - name: Check generated sandbox skills
@@ -135,7 +135,7 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '22'
+        node-version: '24'
         cache: 'pnpm'
     
     - name: Install dependencies
@@ -248,7 +248,7 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '22'
+        node-version: '24'
         cache: 'pnpm'
     
     - name: Install dependencies
@@ -347,7 +347,7 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
-        node-version: '22'
+        node-version: '24'
         cache: 'pnpm'
 
     - name: Install dependencies
