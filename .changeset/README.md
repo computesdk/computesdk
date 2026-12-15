@@ -6,3 +6,19 @@ find the full documentation for it [in our repository](https://github.com/change
 
 We have a quick list of common questions to get you started engaging with this project in
 [our documentation](https://github.com/changesets/changesets/blob/main/docs/common-questions.md)
+
+## Provider releases
+
+Changes to a published sandbox, browser, or storage adapter publish to npm
+when they merge to `main`. Code and dependency changes default to a patch.
+Documentation and test changes alone do not publish.
+
+To request a minor or major provider release, include a changeset naming that
+provider in the same PR. A patch changeset is optional and can supply release
+notes. The first publication of a new adapter uses its package manifest version.
+After a shared dependency publishes, affected adapters get a patch with the
+updated dependency pin. While core changes are queued, providers build against
+the core version already on npm.
+
+The main SDK, the CLI, and the other non-provider packages continue to use the
+Version Packages PR. The registry is the source for provider release versions.
