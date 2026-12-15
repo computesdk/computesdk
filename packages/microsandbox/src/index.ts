@@ -261,6 +261,12 @@ function isUnsupported(error: unknown): boolean {
   );
 }
 
+function isRunningSourceRejected(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code === 'snapshotSandboxRunning' || code === 'snapshotSourceRunning') return true;
+  return /snapshot_source_running|stop the sandbox before snapshotting/i.test(errorMessage(error));
+}
+
 function timeoutFor(config: MicrosandboxConfig, options?: CreateInstanceOptions): number {
   return options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
 }
@@ -562,6 +568,7 @@ const CLOUD_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
   destroysSource: false,
   source: 'kept',
   excludes: ['/tmp'],
+  fork: true,
   readiness: 'immediate',
   createOptions: { ephemeral: false },
 };
@@ -820,10 +827,9 @@ function makeProvider(backend: 'local' | 'cloud') {
       },
 
       snapshot: {
-        // Local supports live full-scope (memory + rootfs) checkpoints with CoW
-        // multi-restore (`fork: true`) while keeping the source running. Cloud
-        // captures disk-only snapshots by stopping and restarting a persistent
-        // source (`ephemeral: false`).
+        // Local supports live full-memory fork snapshots; cloud supports live
+        // disk-only snapshots on persistent (`ephemeral: false`) sandboxes,
+        // falling back to stop-capture-restart only on older cloud backends.
         capabilities:
           backend === 'local' ? LOCAL_SNAPSHOT_CAPABILITIES : CLOUD_SNAPSHOT_CAPABILITIES,
 
@@ -854,6 +860,24 @@ function makeProvider(backend: 'local' | 'cloud') {
                 `Microsandbox cloud does not support live full-memory snapshots. Use scope: 'disk' or backend: 'local'.`,
               );
             }
+            const cfg = await sandbox.config();
+            if (extractLifecycle(cfg).ephemeral) {
+              throw new Error(
+                `Microsandbox cloud snapshots require a persistent sandbox. Create ${instanceId} with ephemeral: false to snapshot it.`,
+              );
+            }
+            if (wasRunning) {
+              try {
+                const checkpoint = await buildCheckpoint(false);
+                return toSnapshotInfo(
+                  checkpoint,
+                  instanceId,
+                  Object.fromEntries(await checkpoint.labels()),
+                );
+              } catch (liveError) {
+                if (!isRunningSourceRejected(liveError)) throw liveError;
+              }
+            }
           } else if (wasRunning && options?.scope !== 'disk') {
             try {
               const checkpoint = await buildCheckpoint(true);
@@ -865,7 +889,7 @@ function makeProvider(backend: 'local' | 'cloud') {
             }
           }
 
-          // Disk-only capture requires a stopped sandbox; stopping an ephemeral one removes it.
+          // Stopped disk-only fallback; stopping an ephemeral sandbox removes it.
           const cfg = await sandbox.config();
           if (wasRunning && extractLifecycle(cfg).ephemeral) {
             throw new Error(
