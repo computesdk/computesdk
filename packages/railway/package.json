@@ -33,7 +33,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "railway": "^3.22.1"
+    "railway": "^3.23.1"
   },
   "keywords": [
     "computesdk",
