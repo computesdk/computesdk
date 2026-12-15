@@ -1,5 +1,39 @@
 # @computesdk/provider
 
+## 2.1.43
+
+### Patch Changes
+
+- Updated dependencies [4d95bcb]
+  - @computesdk/cmd@0.4.3
+  - computesdk@4.1.37
+  - daemond@0.1.12
+
+## 2.1.42
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - daemond@0.1.12
+
+## 2.1.41
+
+### Patch Changes
+
+- 6bbe60d: `LifetimeCapabilities` gains `unbounded: true` for a provider that never ends an instance on its own. A missing `maxMs` alone now means the limit is unknown, not unlimited. `maxMs` is the longest an instance can stay running, extensions included; an idle timer or an expiry that pauses the instance doesn't count. A provider that declares both `maxMs` and `unbounded` fails when it is defined. The `extendLifetime` docs now say that the deadline becomes `ms` from now, and that a vendor that can only add time adds what that takes.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - daemond@0.1.12
+
+## 2.1.40
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - daemond@0.1.12
+
 ## 2.1.39
 
 ### Patch Changes

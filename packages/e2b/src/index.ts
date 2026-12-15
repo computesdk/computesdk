@@ -50,6 +50,14 @@ export interface E2BConfig {
   diskMiB?: number;
 }
 
+/** Sandbox lifetime when neither the create options nor the config set `timeout`. */
+const E2B_DEFAULT_TIMEOUT_MS = 300_000;
+/**
+ * Longest an E2B sandbox can be kept alive. The e2b SDK's `Sandbox.setTimeout` doc states 24 hours on
+ * the Pro plan (1 hour on Hobby); this is the Pro plan limit.
+ */
+const E2B_MAX_LIFETIME_MS = 86_400_000;
+
 /** The disk every E2B team gets at least (Hobby's 10 GiB), declared when `diskMiB` isn't set. */
 export const E2B_DEFAULT_DISK_MIB = 10240;
 
@@ -137,6 +145,13 @@ function missingSizeTemplate(config: E2BConfig, templateId: unknown, error: unkn
   return `E2B size template '${templateId}' (sizeClass ${sizeClass}) is not built on this E2B team; run \`node scripts/provider-setup.mjs e2b\` (provider-setup.yml)`;
 }
 
+/** The SDK's `RateLimitError` (HTTP 429), or an error that says it was rate limited. */
+function isRateLimited(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const status = (error as { statusCode?: unknown; status?: unknown }).statusCode ?? (error as { status?: unknown }).status;
+  return error.name === 'RateLimitError' || status === 429 || /rate.?limit|too many requests|\b429\b/i.test(error.message);
+}
+
 export const e2b = defineProvider<E2BSandbox, E2BConfig>({
   name: 'e2b',
   // Each E2B region is its own deployment with its own key, picked by the domain (E2B_DOMAIN or a native `domain`).
@@ -190,7 +205,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        const timeout = options?.timeout ?? config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
 
         try {
           let sandbox: E2BSandbox;
@@ -233,15 +248,20 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         } catch (error) {
           const notBuilt = missingSizeTemplate(config, options?.templateId, error);
           if (notBuilt) throw new Error(notBuilt);
+          // A rate limit is a retry-later answer, not a quota: keep it recognisable
+          // (message and the SDK error as `cause`) rather than reporting "quota exceeded".
+          if (isRateLimited(error)) {
+            throw Object.assign(new Error(`E2B rate limited the create: ${(error as Error).message}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('API key')) {
-              throw new Error(`E2B authentication failed. Please check your E2B_API_KEY environment variable.`);
+              throw Object.assign(new Error(`E2B authentication failed. Please check your E2B_API_KEY environment variable.`), { cause: error });
             }
             if (error.message.includes('quota') || error.message.includes('limit')) {
-              throw new Error(`E2B quota exceeded. Please check your usage at https://e2b.dev/`);
+              throw Object.assign(new Error(`E2B quota exceeded. Please check your usage at https://e2b.dev/`), { cause: error });
             }
           }
-          throw new Error(`Failed to create E2B sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to create E2B sandbox: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -306,7 +326,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           const protocol = options.protocol || 'https';
           return `${protocol}://${host}`;
         } catch (error) {
-          throw new Error(`Failed to get E2B host for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to get E2B host for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -333,6 +353,12 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       pause: async (sandbox: E2BSandbox): Promise<void> => { await sandbox.pause(); },
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: { memory: true },
+
+      lifetime: { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS },
+      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(Math.min(ms, E2B_MAX_LIFETIME_MS));
+      },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

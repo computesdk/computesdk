@@ -90,6 +90,10 @@ interface RenderConfig {
 | `idleTimeoutSeconds` | `idleTimeoutSeconds` | Idle seconds before Render suspends the sandbox. |
 | `networkPolicy` | `networkPolicy` | Passed through to Render. |
 
+## Lifetime
+
+A sandbox ends after `timeoutSeconds` of running: 24 hours by default, 30 days at most. Render cannot lengthen it, so `extendLifetime` is not available.
+
 ## Features
 
 - **Command execution** with live `stdout`/`stderr` streaming, `cwd`, `env`, `timeout` and background commands

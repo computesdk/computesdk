@@ -1,5 +1,45 @@
 # @computesdk/tenki
 
+## 0.1.47
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.45
+
+### Patch Changes
+
+- 6bbe60d: Luxor (Tenki) instances declare their 30-minute default lifetime and support `extendLifetime(ms)` through `session.extend`, adding only the time needed to reach now + ms in steps of at most 24 hours.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.44
+
+### Patch Changes
+
+- 2244a31: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/freestyle: `freestyle` ^0.2.25 -> ^0.2.26
+  - @computesdk/railway: `railway` ^3.22.0 -> ^3.22.1
+  - @computesdk/runtime: `withruntime` ^1.17.0 -> ^1.19.1
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.1043 -> 1.0.1064
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.12.0 -> ^1.12.1
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 0.1.43
 
 ### Patch Changes

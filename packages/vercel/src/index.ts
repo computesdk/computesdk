@@ -22,6 +22,15 @@ export interface VercelConfig {
 
 const DEFAULT_DAEMON_SSE_PORT = 38989;
 
+/** Session timeout when the caller sets none (the adapter sends this). */
+const DEFAULT_TIMEOUT_MS = 300_000;
+/**
+ * Longest a session may run, extensions included. The @vercel/sandbox README
+ * states "a maximum duration of 24 hours for Pro/Enterprise and 45 minutes
+ * for Hobby"; this is the highest plan cap, the API enforces the lower one.
+ */
+const MAX_LIFETIME_MS = 24 * 3_600_000;
+
 function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePort?: number | false): number[] {
   const daemonPort = daemonSsePort === false ? undefined : (daemonSsePort ?? DEFAULT_DAEMON_SSE_PORT);
   const merged = [...(primary ?? fallback ?? [])];
@@ -121,7 +130,7 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
       if (timer) clearTimeout(timer);
     }
   } catch (error) {
-    return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+    throw Object.assign(new Error(`Vercel runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -185,7 +194,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
       create: async (config: VercelConfig, options?: CreateInstanceOptions) => {
         const creds = resolveCredentials(config);
         validateCredentials(creds);
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        const timeout = options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
         try {
           const {
             timeout: _timeout, envs, name, metadata: _metadata,
@@ -250,15 +259,24 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const sandbox = track(await VercelSandbox.create(params), creds);
           return { instance: sandbox, instanceId: sandbox.name };
         } catch (error) {
+          // The SDK's APIError for a 429 has an empty message: its HTTP status (and
+          // Retry-After) live only on `response`, so name the status in the message
+          // and keep the SDK error as `cause`.
+          const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
+          const statusText = typeof status === 'number' ? `status ${status}` : '';
+          if (status === 429) {
+            throw Object.assign(new Error(`Vercel rate limited the create (${statusText})${error instanceof Error && error.message ? `: ${error.message}` : ''}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('token')) {
-              throw new Error(`Vercel authentication failed. Please check your VERCEL_TOKEN environment variable.`);
+              throw Object.assign(new Error(`Vercel authentication failed. Please check your VERCEL_TOKEN environment variable.`), { cause: error });
             }
             if (error.message.includes('team') || error.message.includes('project')) {
-              throw new Error(`Vercel team/project configuration failed. Check VERCEL_TEAM_ID and VERCEL_PROJECT_ID.`);
+              throw Object.assign(new Error(`Vercel team/project configuration failed. Check VERCEL_TEAM_ID and VERCEL_PROJECT_ID.`), { cause: error });
             }
           }
-          throw new Error(`Failed to create Vercel sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          const message = error instanceof Error ? error.message : String(error);
+          throw Object.assign(new Error(`Failed to create Vercel sandbox: ${[statusText, message].filter(Boolean).join(': ')}`), { cause: error });
         }
       },
 
@@ -330,6 +348,24 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
 
       pauseCapabilities: { memory: false, createOptions: { persistent: true } },
 
+      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS },
+      // extendTimeout ADDS to the running session's timeout (which counts from
+      // the session start), so add only what reaches now + ms, capped at the
+      // session start + 24h. Without a running session there is nothing to
+      // keep alive, and extendTimeout would resume a stopped sandbox.
+      extendLifetime: async (sandbox: VercelSandbox, ms: number) => {
+        let session: ReturnType<VercelSandbox['currentSession']>;
+        try {
+          if (sandbox.status !== 'running') return;
+          session = sandbox.currentSession();
+        } catch { return; /* no session */ }
+        const start = (session.startedAt ?? session.createdAt).getTime();
+        const deadline = start + session.timeout;
+        const target = Math.min(Date.now() + ms, start + MAX_LIFETIME_MS);
+        const add = Math.ceil(target - deadline);
+        if (add > 0) await sandbox.extendTimeout(add);
+      },
+
       runCommand: (sandbox: VercelSandbox, command: string, options?: RunCommandOptions) => execCommand(sandbox, command, options),
 
       streamCommand: (sandbox: VercelSandbox, command: string, options: RunCommandOptions) => execCommand(sandbox, command, options),
@@ -343,7 +379,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
             : status === 'stopping' || status === 'stopped' ? 'stopped'
             : 'running',
           createdAt: sandbox.createdAt,
-          timeout: sandbox.timeout ?? 300000,
+          timeout: sandbox.timeout ?? DEFAULT_TIMEOUT_MS,
           metadata: { vercelSandboxName: sandbox.name, vercelStatus: status },
         };
       },

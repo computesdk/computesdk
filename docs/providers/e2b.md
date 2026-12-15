@@ -50,6 +50,8 @@ Every size reports the team's disk as `diskMiB`. E2B sets disk by plan, not by t
 
 `pause()`/`resume()` preserve memory and processes. Snapshots preserve memory and the rootfs; capture briefly pauses the source, then keeps it running. Restore with `instances.create({ snapshotId })`. Create-time `timeout` defaults to 300,000 ms (config or per-create options can override it); command timeouts are separate.
 
+**Lifetime:** 300,000 ms by default, at most 24 hours (`maxMs: 86_400_000`, E2B's Pro plan limit as the e2b SDK documents it; Hobby is 1 hour). `instance.extendLifetime(ms)` sets the sandbox to expire `ms` from now, capped at 24 hours.
+
 ## Installation & Setup
 
 ```bash

@@ -266,14 +266,18 @@ describe('streamTensorlakeCommand', () => {
     expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE);
   });
 
-  it('reports a process that could not be started', async () => {
+  it('throws, keeping the provider error, when the process could not be started', async () => {
+    const startError = new Error('sandbox is not running');
     const fake = fakeSandbox({
       startProcess: vi.fn(async () => {
-        throw new Error('sandbox is not running');
+        throw startError;
       }),
     });
 
-    const result = await streamTensorlakeCommand(fake.sandbox, 'echo hi', { onStdout: () => {} });
-    expect(result).toMatchObject({ exitCode: 127, stderr: 'sandbox is not running', stdout: '' });
+    const run = streamTensorlakeCommand(fake.sandbox, 'echo hi', { onStdout: () => {} });
+    await expect(run).rejects.toMatchObject({
+      message: 'Could not start the command: sandbox is not running',
+      cause: startError,
+    });
   });
 });

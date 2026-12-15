@@ -6,7 +6,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings } from '@blaxel/core';
+import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
 import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
 
@@ -408,12 +408,45 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 					provider: 'blaxel',
 					status: convertSandboxStatus(sandbox.status),
 					createdAt: sandbox.metadata?.createdAt ? new Date(sandbox.metadata.createdAt) : new Date(),
-					timeout: parseTTLToMilliseconds(sandbox.spec?.runtime?.ttl),
+					timeout: sandboxTimeoutMs(sandbox.spec?.runtime, sandbox.metadata?.createdAt),
 					metadata: {
 						runtime,
 						...sandbox.metadata?.labels
 					}
 				};
+			},
+
+			// A sandbox without a ttl or expires date has no deadline: Blaxel's
+			// `updateTtl` docs say `null` removes the TTL, and `expiresIn` is
+			// "undefined when none is configured" (types/sandbox/sandbox.d.ts).
+			lifetime: { unbounded: true },
+			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
+				const name = sandbox.metadata?.name;
+				if (!name) throw new Error('Cannot extend a Blaxel sandbox that has no name');
+				await withBlaxelInstance(sandbox, async () => {
+					const { data, error } = await getSandbox({ path: { sandboxName: name } });
+					if (error !== undefined || !data) throw new Error(`Failed to read Blaxel sandbox ${name}: ${describeError(error)}`);
+					const runtime = data.spec?.runtime ?? {};
+					if (!runtime.ttl && !runtime.expires) return; // never expires
+					const target = Date.now() + Math.max(0, ms);
+					const next = { ...runtime };
+					// `expires` is an absolute date: move it to now + ms.
+					if (runtime.expires) next.expires = new Date(target).toISOString();
+					if (runtime.ttl) {
+						// `ttl` is a max age counted from creation (types.gen.d.ts
+						// SandboxRuntime.ttl), so it becomes the age plus ms, 5m minimum.
+						// Without a creation time, add ms to the ttl: that never shortens it.
+						const created = parseTime(data.metadata?.createdAt);
+						const totalMs = created === undefined ? parseTTLToMilliseconds(runtime.ttl) + Math.max(0, ms) : target - created;
+						next.ttl = `${Math.max(BLAXEL_MIN_TTL_SECONDS, Math.ceil(totalMs / 1000))}s`;
+					}
+					// The same read-and-write-back SandboxInstance.updateTtl does.
+					const { error: updateError } = await updateSandbox({
+						path: { sandboxName: name },
+						body: { ...data, spec: { ...data.spec, runtime: next } },
+					});
+					if (updateError !== undefined) throw new Error(`Failed to extend Blaxel sandbox ${name}: ${describeError(updateError)}`);
+				});
 			},
 
 			getUrl: async (sandbox: SandboxInstance, options: {
@@ -1010,12 +1043,24 @@ async function listAllSandboxes(): Promise<SandboxInstance[]> {
 }
 
 /**
+ * The lifetime getInfo reports: the ttl (a max age from creation), or the time
+ * from creation to the `expires` date, or 0 when the sandbox never expires.
+ */
+function sandboxTimeoutMs(runtime: { ttl?: string; expires?: string } | undefined, createdAt: string | undefined): number {
+	if (runtime?.ttl) return parseTTLToMilliseconds(runtime.ttl);
+	const expires = parseTime(runtime?.expires);
+	const created = parseTime(createdAt);
+	if (expires !== undefined && created !== undefined) return Math.max(0, expires - created);
+	return 0;
+}
+
+/**
  * Parse TTL value from Blaxel's format to milliseconds
  */
 function parseTTLToMilliseconds(ttl: string | number | undefined): number {
 	if (!ttl) return 300000;
 	if (typeof ttl === 'number') return ttl * 1000;
-	const match = ttl.match(/^(\d+)([smhd])?$/);
+	const match = ttl.match(/^(\d+)([smhdw])?$/);
 	if (!match) return 300000;
 	const value = parseInt(match[1], 10);
 	const unit = match[2] || 's';
@@ -1024,6 +1069,7 @@ function parseTTLToMilliseconds(ttl: string | number | undefined): number {
 		case 'm': return value * 60 * 1000;
 		case 'h': return value * 60 * 60 * 1000;
 		case 'd': return value * 24 * 60 * 60 * 1000;
+		case 'w': return value * 7 * 24 * 60 * 60 * 1000;
 		default: return 300000;
 	}
 }
@@ -1074,14 +1120,22 @@ async function runBlaxelCommand(
 			const { stdout, stderr, exitCode } = await executeWithStreaming(sandbox, command, options);
 			return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
 		} catch (error) {
-			return {
-				stdout: '',
-				stderr: error instanceof Error ? error.message : String(error),
-				exitCode: 127,
-				durationMs: Date.now() - startTime,
-			};
+			if (error instanceof CommandDeadlineError) {
+				return { stdout: '', stderr: error.message, exitCode: 124, durationMs: Date.now() - startTime };
+			}
+			throw Object.assign(new Error(`Blaxel runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
 		}
 	});
+}
+
+/** The command outlived its deadline and was killed: a command outcome (exit 124), not an API failure. */
+class CommandDeadlineError extends Error {
+	override name = 'CommandDeadlineError';
+}
+
+/** @blaxel/core's wait() gave up after maxWait while the process was still running. */
+function isWaitDeadline(error: unknown): boolean {
+	return error instanceof Error && /did not finish in time/i.test(error.message);
 }
 
 /**
@@ -1096,7 +1150,7 @@ async function raceProcessDeadline<T>(
 ): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const deadline = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`Command timed out after ${timeoutMs}ms`)), timeoutMs);
+		timer = setTimeout(() => reject(new CommandDeadlineError(`Command timed out after ${timeoutMs}ms`)), timeoutMs);
 	});
 	try {
 		return await Promise.race([execPromise, deadline]);
@@ -1217,6 +1271,7 @@ async function executeWithStreaming(
 			} catch {
 				// Process may have already exited
 			}
+			if (isWaitDeadline(error)) throw new CommandDeadlineError((error as Error).message);
 			throw error instanceof Error ? error : new Error(String(error));
 		} finally {
 			// The status poll and the log stream are separate requests — a

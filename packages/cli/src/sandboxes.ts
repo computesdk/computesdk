@@ -45,6 +45,7 @@ import { syncOnce, sourceFilter, type SyncPlan } from './sync.js';
 import { localTree } from './sync-fs.js';
 import { creationClient } from './onboarding.js';
 import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
+import { checkLifetime, formatDuration, parseDuration } from './lifetime.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -235,7 +236,7 @@ function printQuote(q: SandboxQuoteWire, timeoutMs?: string): void {
     if (p.source === 'own-key') {
       row('Billing', `billed by ${provider} to your account`);
     } else if (q.requiredHoldUsd !== undefined) {
-      const timeout = timeoutMs !== undefined ? ` for ${timeoutMs}ms` : ' for the timeout';
+      const timeout = timeoutMs !== undefined ? ` for ${formatDuration(Number(timeoutMs))}` : ' for the timeout';
       row('Billing', `from your ComputeSDK credit: ${usdAmount(q.requiredHoldUsd)} held${timeout}, settled at actual runtime (balance ${usdAmount(q.creditBalanceUsd)})`);
     } else {
       // No hold quoted: the estimate is just that.
@@ -272,7 +273,7 @@ function printPlan(plan: SandboxPlan, timeoutMs?: string): void {
     if (p.source === 'own-key') {
       row('Billing', `billed by ${provider} to your account`);
     } else if (plan.requiredHoldUsd !== undefined) {
-      const timeout = timeoutMs !== undefined ? ` for ${timeoutMs}ms` : ' for the timeout';
+      const timeout = timeoutMs !== undefined ? ` for ${formatDuration(Number(timeoutMs))}` : ' for the timeout';
       row('Billing', `from your ComputeSDK credit: ${usdAmount(plan.requiredHoldUsd)} held${timeout} of your ${usdAmount(plan.creditBalanceUsd)} balance`);
     } else {
       row('Billing', `from your ComputeSDK credit (balance ${usdAmount(plan.creditBalanceUsd)})`);
@@ -314,6 +315,32 @@ function printSnapshot(s: SandboxSnapshot): void {
   console.log(
     `  provider: ${s.provider}${s.region ? ` (${s.region})` : ''}   label: ${s.label ?? '—'}   created: ${s.createdAt}${s.expiresAt ? `   expires: ${s.expiresAt}` : ''}`,
   );
+}
+
+/** `POST /api/v1/sandboxes/{id}/extend`. */
+interface ExtendResponse {
+  sandbox: SandboxDetail;
+  hold: { addedUsd: number; heldUsd: number } | null;
+}
+
+/** When the instance now ends, and the credit a managed one reserved for it. */
+function printExtend({ sandbox, hold }: ExtendResponse, requestedMs?: number): void {
+  const timeoutMs = sandbox.timeoutMs;
+  if (timeoutMs === null) {
+    console.log(`${pc.cyan(sandbox.id)}  extended`);
+    return;
+  }
+  const ends = new Date(Date.parse(sandbox.createdAt) + timeoutMs).toISOString();
+  console.log(`${pc.cyan(sandbox.id)}  runs until ${formatLocalTime(ends)}  ${pc.dim(`(lifetime ${formatDuration(timeoutMs)} since creation)`)}`);
+  // A paid extend always reserves something, so addedUsd 0 is the no-op
+  // (including a retry of the same --to); own-key (hold null) can't tell.
+  if (requestedMs !== undefined && (timeoutMs > requestedMs || hold?.addedUsd === 0)) {
+    console.log(`  unchanged: it already runs at least ${formatDuration(requestedMs)} since creation`);
+    return;
+  }
+  if (hold) {
+    console.log(`  held ${formatUsd(hold.addedUsd)} more from your credit (${formatUsd(hold.heldUsd)} held in total)`);
+  }
 }
 
 // ─── Commands ────────────────────────────────────────────────────────────────
@@ -557,16 +584,19 @@ function addCreateFlags(c: Command): Command {
     .addOption(new Option('--market').hideHelp())
     .addOption(new Option('--order-type <type>').hideHelp())
     .option('--timeout-ms <ms>', 'sandbox timeout in ms (provider minimums apply, e.g. blaxel ≥5m)')
+    .option('--min-lifetime <duration>', MIN_LIFETIME_HELP)
     .option('--secret <name>', 'vault secret name to inject (repeatable)', (v, a: string[]) => a.concat(v), [] as string[]);
 }
 
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; label?: string; image?: string; snapshotId?: string;
-  size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string;
+  size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string;
   region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   secret?: string[];
 }
+
+const MIN_LIFETIME_HELP = 'place only on providers that keep a sandbox running at least this long, e.g. 72h (also the timeout when --timeout-ms is omitted)';
 
 const REGION_HELP = 'standard areas to place in, in order: us, us-east, us-central, us-south, us-west (e.g. us-west,us-east); fails if none fits unless --region-prefer; with one --provider, also its own region id (e.g. sfo1); default: your router\'s region rules';
 const REGION_PREFER_HELP = 'try the --region areas first, then place anywhere if none fits';
@@ -669,6 +699,19 @@ function accountMode(opts: { byok?: boolean; managed?: boolean }): 'only' | 'off
   return opts.byok ? 'only' : opts.managed ? 'off' : undefined;
 }
 
+/** `--min-lifetime 72h` as the quote's `minLifetimeMs` query param. */
+function minLifetimeParam(value: string | undefined): string | undefined {
+  return value === undefined ? undefined : String(parseDuration(value, '--min-lifetime'));
+}
+
+/**
+ * The timeout the platform will give the sandbox, as `--timeout-ms` text:
+ * the flag, else `--min-lifetime` (an omitted timeout is set to it).
+ */
+function requestedTimeoutMs(opts: { timeoutMs?: string; minLifetime?: string }): string | undefined {
+  return opts.timeoutMs ?? minLifetimeParam(opts.minLifetime);
+}
+
 /** The POST /api/v1/sandboxes body `create` and `run` share. */
 function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   const resources: Record<string, number> = {};
@@ -696,6 +739,7 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   if (opts.image) body.image = opts.image;
   if (opts.snapshotId) body.snapshotId = opts.snapshotId;
   if (opts.timeoutMs) body.timeoutMs = Number(opts.timeoutMs);
+  if (opts.minLifetime !== undefined) body.minLifetimeMs = parseDuration(opts.minLifetime, '--min-lifetime');
   if (opts.secret && opts.secret.length > 0) body.secrets = opts.secret;
   if (Object.keys(resources).length > 0) body.resources = resources;
   const maxPrice = parseMaxPrice(opts.maxPrice, opts.maxPricePer);
@@ -706,14 +750,6 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   if (opts.orderType) body.orderType = opts.orderType;
   if (opts.market) body.orderType = 'market';
   return body;
-}
-
-/** `1h` / `30m` / `90s` — compact timeout text for the detach summary. */
-function fmtTimeout(ms: number): string {
-  if (ms % 3_600_000 === 0) return `${ms / 3_600_000}h`;
-  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
-  if (ms % 1_000 === 0) return `${ms / 1_000}s`;
-  return `${ms}ms`;
 }
 
 /** Mirrors DEFAULT_SANDBOX_TIMEOUT_MS in benchmarks-platform lib/sandboxes/acquire.ts. */
@@ -876,7 +912,7 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
             await c.post<unknown>('/api/v1/sandboxes', { ...body, dryRun: true }),
             (id) => c.del(`/api/v1/sandboxes/${id}`),
           );
-          output(opts, plan, (p) => printPlan(p, opts.timeoutMs));
+          output(opts, plan, (p) => printPlan(p, requestedTimeoutMs(opts)));
           if (!plan.ok) process.exitCode = 1;
           return;
         }
@@ -932,6 +968,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
     memoryMb: opts.memoryMb,
     ephemeralDiskMb: opts.diskMb,
     timeoutMs: opts.timeoutMs,
+    minLifetimeMs: minLifetimeParam(opts.minLifetime),
     ...regionParams(opts),
     ...overrideParams(opts),
   };
@@ -1073,6 +1110,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--region-prefer', REGION_PREFER_HELP)
       .addOption(new Option('--region-only').hideHelp())
       .option('--timeout-ms <ms>', 'sandbox timeout in ms; a managed account holds credit for it')
+      .option('--min-lifetime <duration>', MIN_LIFETIME_HELP)
       .addOption(new Option('--order-type <type>').hideHelp())
       .addOption(new Option('--market').hideHelp())
       .addOption(new Option('--max-price <usd/unit>').hideHelp())
@@ -1082,7 +1120,7 @@ function registerSandboxOperations(cmd: Command): void {
     command.action(async (opts: CommonOpts & {
       size?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
       region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
-      maxPrice?: string; maxPricePer?: string;
+      maxPrice?: string; maxPricePer?: string; minLifetime?: string;
     }) => {
       try {
         const c = await client(opts);
@@ -1094,6 +1132,7 @@ function registerSandboxOperations(cmd: Command): void {
           ephemeralDiskMb: opts.diskMb,
           ...regionParams(opts),
           timeoutMs: opts.timeoutMs,
+          minLifetimeMs: minLifetimeParam(opts.minLifetime),
           orderType: opts.market ? 'market' : opts.orderType,
         };
         if (opts.orderType && opts.market) {
@@ -1108,7 +1147,7 @@ function registerSandboxOperations(cmd: Command): void {
           '/api/v1/sandboxes/quote',
           params,
         );
-        output(opts, res.quote, (quote) => printQuote(quote, opts.timeoutMs));
+        output(opts, res.quote, (quote) => printQuote(quote, requestedTimeoutMs(opts)));
       } catch (e) {
         fail(e, opts);
       }
@@ -1238,6 +1277,38 @@ function registerSandboxOperations(cmd: Command): void {
           }
         }
         output(opts, res.sandbox, printSandbox);
+      } catch (e) {
+        fail(e, opts);
+      }
+    });
+
+  cmd
+    .command('extend [sandboxId]')
+    .description('Keep a running instance alive longer: --for adds time from now, --to sets its total lifetime since creation')
+    .option('--for <duration>', 'keep it running at least this long from now, e.g. 2h')
+    .option('--to <duration>', 'its total lifetime since it was created, e.g. 6h (at or below the current one, nothing changes)')
+    .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
+    .option('--json', 'print the raw response')
+    .action(async (argId: string | undefined, opts: QuietOpts & { for?: string; to?: string }) => {
+      try {
+        if ((opts.for === undefined) === (opts.to === undefined)) {
+          throw new Error('Pass exactly one of --for or --to: --for 2h keeps it running 2 more hours from now; --to 6h sets its lifetime since creation.');
+        }
+        const forMs = opts.for === undefined ? undefined : parseDuration(opts.for, '--for');
+        const toMs = opts.to === undefined ? undefined : parseDuration(opts.to, '--to');
+        const resolved = requireUuidOrImplicit(argId, opts);
+        const c = await client(opts);
+        let timeoutMs = toMs;
+        if (forMs !== undefined) {
+          // The API takes the total from creation, so a retry never adds twice.
+          const { sandbox } = await c.get<{ sandbox: SandboxDetail }>(`/api/v1/sandboxes/${resolved.id}`)
+            .catch((e) => { resolved.clearStale(e); throw e; });
+          timeoutMs = Math.ceil(Math.max(0, Date.now() - Date.parse(sandbox.createdAt)) / 1_000) * 1_000 + forMs;
+          checkLifetime(timeoutMs, '--for');
+        }
+        const res = await c.post<ExtendResponse>(`/api/v1/sandboxes/${resolved.id}/extend`, { timeoutMs })
+          .catch((e) => { resolved.clearStale(e); throw e; });
+        output(opts, res, (r) => printExtend(r, timeoutMs));
       } catch (e) {
         fail(e, opts);
       }
@@ -1874,10 +1945,11 @@ function printDetachSummary(sandboxId: string, jobId: string, timeoutText: strin
 }
 
 /** The timeout text for the detach summary: requested, else the platform default. */
-function runTimeoutText(opts: { timeoutMs?: string }): string {
-  return opts.timeoutMs
-    ? `instance timeout: ${fmtTimeout(Number(opts.timeoutMs))}`
-    : `instance timeout: ${fmtTimeout(PLATFORM_DEFAULT_TIMEOUT_MS)} (platform default)`;
+function runTimeoutText(opts: { timeoutMs?: string; minLifetime?: string }): string {
+  const timeoutMs = requestedTimeoutMs(opts);
+  return timeoutMs
+    ? `instance timeout: ${formatDuration(Number(timeoutMs))}`
+    : `instance timeout: ${formatDuration(PLATFORM_DEFAULT_TIMEOUT_MS)} (platform default)`;
 }
 
 function confirmedDestroyedSandbox(result: { sandbox: SandboxSummary }, id: string): SandboxSummary {
@@ -2118,7 +2190,7 @@ async function serveInstanceCommand(
     }
   } else {
     if (!opts.json) printServeJobFooter(id, jobId);
-    fail(new Error(`Port ${port} never listened within ${fmtTimeout(waitMs)}.`), opts);
+    fail(new Error(`Port ${port} never listened within ${formatDuration(waitMs)}.`), opts);
     return;
   }
 

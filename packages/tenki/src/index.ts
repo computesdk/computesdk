@@ -66,6 +66,11 @@ export type TenkiConfig = LuxorConfig;
  * transport, so we memoize rather than reconnecting on every collection-level
  * call (create/getById/list/destroy).
  */
+/** Session lifetime without maxDurationMs (@luxorai/sandbox README). */
+const DEFAULT_SESSION_LIFETIME_MS = 30 * 60_000;
+/** One session.extend() adds at most 24h (@luxorai/sandbox README). */
+const MAX_EXTEND_PER_CALL_MS = 24 * 3_600_000;
+
 const clients = new Map<string, LuxorSandbox>();
 
 function firstEnv(...names: string[]): string | undefined {
@@ -524,6 +529,26 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
         if (sandbox.state !== "RUNNING") await sandbox.waitResumed();
       },
       pauseCapabilities: { memory: true },
+
+      // README of @luxorai/sandbox: "Without maxDurationMs, a session times
+      // out 30 minutes after creation"; extend() "can be called repeatedly;
+      // total lifetime is not capped", so there is no maxMs.
+      lifetime: { defaultMs: DEFAULT_SESSION_LIFETIME_MS },
+      // extend() ADDS to timeoutAt, so re-read it and add only what reaches
+      // now + ms, in calls of at most 24h (a longer one is truncated). A
+      // sticky session runs until closed: nothing to extend.
+      extendLifetime: async (sandbox, ms) => {
+        await sandbox.refresh();
+        if (sandbox.sticky) return;
+        // The SDK reads a missing timeoutAt as the epoch; then add the full ms.
+        const deadline = sandbox.timeoutAt.getTime();
+        let add = Math.ceil(deadline > 0 ? Date.now() + ms - deadline : ms);
+        while (add > 0) {
+          const step = Math.min(add, MAX_EXTEND_PER_CALL_MS);
+          await sandbox.extend(step);
+          add -= step;
+        }
+      },
 
       attachVolume: async (sandbox, volume, mountPath) => {
         const ref = resolveVolumeRef(volume);

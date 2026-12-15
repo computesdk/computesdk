@@ -440,11 +440,16 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
       pauseCapabilities: { memory: false },
 
       // A disposable screen ends at its end time, set from `timeout` at create; it can be moved later.
-      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS },
+      // Kubi takes at most 30 days at create. Whether that also caps the total
+      // after extends isn't stated, so 30 days is the max we promise.
+      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_S * 1000 },
       extendLifetime: async (sandbox: KubiSandbox, ms: number): Promise<void> => {
         const current = await call<KubiScreen>(sandbox, 'GET', `/screens/${sandbox.screen.id}`);
-        const from = Math.max(Date.now(), current.ends_at ? Date.parse(current.ends_at) : Date.now());
-        const endsAt = new Date(from + ms);
+        sandbox.screen = current;
+        // `ms` more from now, within 30 days; a deadline already that late stays.
+        const target = Date.now() + Math.min(ms, MAX_LIFETIME_S * 1000);
+        if (current.ends_at && Date.parse(current.ends_at) >= target) return;
+        const endsAt = new Date(target);
         sandbox.screen = await call<KubiScreen>(sandbox, 'PATCH', `/screens/${sandbox.screen.id}`, {
           key: `computesdk-extend-${crypto.randomUUID()}`,
           body: { ends_at: endsAt.toISOString() },

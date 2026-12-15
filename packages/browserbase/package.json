@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/browserbase",
-  "version": "0.3.47",
+  "version": "0.3.51",
   "description": "Browserbase adapter for ComputeSDK. Create cloud browser sessions and connect over CDP.",
   "author": "Garrison",
   "license": "MIT",

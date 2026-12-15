@@ -60,6 +60,47 @@ describe('kubi provider', () => {
     expect(run(exec, "export A='create'\nexport B='create'\n")).toBe('call create 7\n');
   });
 
+  describe('lifetime', () => {
+    const screen = (endsAt: string | null) => ({ id: 'scr_1', name: 's', kind: 'disposable', state: 'running', labels: {}, ends_at: endsAt, created_at: '2026-01-01T00:00:00Z' });
+    /** A fetch that answers GET with the screen and PATCH with its new ends_at, recording each PATCH body. */
+    function fake(endsAt: string | null) {
+      const patches: Array<{ ends_at: string }> = [];
+      let current = screen(endsAt);
+      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        if (init?.method === 'PATCH') {
+          const body = JSON.parse(String(init.body));
+          patches.push(body);
+          current = { ...current, ends_at: body.ends_at };
+        }
+        return new Response(JSON.stringify(current), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+      return { patches, spy };
+    }
+
+    it('declares a 30-day max', () => {
+      expect(kubi({ apiKey: 'test' }).instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 2_592_000_000, extendable: true });
+    });
+
+    it('extends to now + ms, not the old deadline + ms, never earlier, and within 30 days', async () => {
+      const now = Date.now();
+      const { patches, spy } = fake(new Date(now + 600_000).toISOString());
+      try {
+        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
+        await sandbox.extendLifetime!(3_600_000);
+        const first = Date.parse(patches[0].ends_at) - now;
+        expect(first).toBeGreaterThanOrEqual(3_600_000);
+        expect(first).toBeLessThan(3_600_000 + 5_000);
+        // A deadline already later than now + ms is left where it is.
+        await sandbox.extendLifetime!(60_000);
+        expect(patches).toHaveLength(1);
+        await sandbox.extendLifetime!(90 * 86_400_000);
+        expect(Date.parse(patches[1].ends_at) - now).toBeLessThan(2_592_000_000 + 5_000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
   it('runs a call without envs inline', () => {
     expect(execCommand('true')).toEqual({ command: `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; true`, toFile: false });
   });

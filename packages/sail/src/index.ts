@@ -464,6 +464,10 @@ export const sail = defineProvider<Sailbox, SailConfig>({
   },
   methods: {
     instances: {
+      // maxLifetimeSeconds is sent only for a create `timeout`; omitted, Sail's
+      // lifetime is unlimited (SailboxCreateOptions in @sailresearch/sdk). Sail
+      // has no call to change it on a running Sailbox.
+      lifetime: { unbounded: true },
       create: async (config, options?: CreateInstanceOptions) => {
         validateCreateOptions(options);
         if (options?.signal?.aborted) throw abortError(options.signal);

@@ -275,14 +275,14 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           return { instance: session, instanceId: session.id };
         } catch (error) {
           if (error instanceof AuthenticationError) {
-            throw new Error(`Daytona authentication failed. Please check your DAYTONA_API_KEY environment variable (${error.message})`);
+            throw Object.assign(new Error(`Daytona authentication failed. Please check your DAYTONA_API_KEY environment variable (${error.message})`), { cause: error });
           }
           if (error instanceof LimitExceededError) {
             const { limit, current, max } = error as LimitExceededError & { limit?: string; current?: number; max?: number };
             const detail = limit ? ` (${limit}: ${current ?? '?'} of ${max ?? '?'})` : '';
-            throw new Error(`Daytona organization limit reached${detail}: ${error.message}`);
+            throw Object.assign(new Error(`Daytona organization limit reached${detail}: ${error.message}`), { cause: error });
           }
-          throw new Error(`Failed to create Daytona sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to create Daytona sandbox: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -426,6 +426,11 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       pauseCapabilities: { memory: true },
 
       lifetime: { defaultMs: DEFAULT_LIFETIME_S * 1000, maxMs: MAX_LIFETIME_S * 1000 },
+      // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).
+      extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
+        const timeoutSeconds = Math.min(Math.max(Math.ceil(ms / 1000), 1), MAX_LIFETIME_S);
+        await sandbox.updateLifecyclePolicy({ timeoutSeconds });
+      },
     },
 
     // v2 snapshots capture memory and disk of a running sandbox.

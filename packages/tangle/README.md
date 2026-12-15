@@ -47,6 +47,14 @@ try {
 }
 ```
 
+### Named workspaces
+
+Pass `{ workspace: { name: 'alice' }, cwd: 'checkout' }` to `compute.instances.create()` to start in a subdirectory of a durable workspace. An inline `backend.profile.workspace` selects the same workspace. When both names are supplied they must agree. Omit both to keep the default. A name selects storage within the sandbox and grants no access to another user.
+
+A named workspace requires durable storage and server confirmation. You can also set `backend`, `cwd` and `ownerContext` independently. Use the Tangle provider directly or pin it in a multi-provider client so another provider cannot receive the profile first.
+
+For a named launch the adapter cleans up only when a receipt confirms a new allocation. If the request specifies `signal` or `egress`, ComputeSDK can delete a returned sandbox during setup. A replay or unconfirmed allocation then returns an error with `resourceId` so the owner can reattach with `instances.getById(resourceId)`.
+
 ## Supported operations
 
 - `instances.create`, `getById`, `list` (deleted sandboxes omitted), `destroy`

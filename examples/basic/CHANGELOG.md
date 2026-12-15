@@ -1,5 +1,82 @@
 # @computesdk/example-basic
 
+## 0.4.165
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/blaxel@1.6.64
+- @computesdk/codesandbox@1.5.92
+- @computesdk/daytona@1.7.82
+- @computesdk/docker@1.2.89
+- @computesdk/e2b@1.7.95
+- @computesdk/modal@1.9.53
+- @computesdk/runloop@1.3.95
+- @computesdk/superserve@0.3.4
+- @computesdk/vercel@1.7.75
+
+## 0.4.164
+
+### Patch Changes
+
+- Updated dependencies [dc98d11]
+- Updated dependencies [9ba7047]
+  - @computesdk/e2b@1.7.94
+  - @computesdk/modal@1.9.52
+  - @computesdk/vercel@1.7.74
+  - @computesdk/daytona@1.7.81
+  - @computesdk/runloop@1.3.94
+  - @computesdk/codesandbox@1.5.91
+  - @computesdk/superserve@0.3.3
+  - computesdk@4.1.36
+  - @computesdk/blaxel@1.6.63
+  - @computesdk/docker@1.2.88
+
+## 0.4.163
+
+### Patch Changes
+
+- Updated dependencies [3fb6f88]
+  - @computesdk/modal@1.9.51
+
+## 0.4.162
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+  - @computesdk/blaxel@1.6.62
+  - @computesdk/daytona@1.7.80
+  - @computesdk/docker@1.2.87
+  - @computesdk/e2b@1.7.93
+  - computesdk@4.1.35
+  - @computesdk/runloop@1.3.93
+  - @computesdk/vercel@1.7.73
+  - @computesdk/codesandbox@1.5.90
+  - @computesdk/modal@1.9.50
+  - @computesdk/superserve@0.3.2
+
+## 0.4.161
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/blaxel@1.6.61
+  - @computesdk/codesandbox@1.5.89
+  - @computesdk/daytona@1.7.79
+  - @computesdk/docker@1.2.86
+  - @computesdk/e2b@1.7.92
+  - @computesdk/modal@1.9.49
+  - @computesdk/runloop@1.3.92
+  - @computesdk/superserve@0.3.1
+  - @computesdk/vercel@1.7.72
+
 ## 0.4.160
 
 ### Patch Changes

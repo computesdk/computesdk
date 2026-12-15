@@ -2187,12 +2187,7 @@ async function execInSandbox(
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    return {
-      stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`MIOSA runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 

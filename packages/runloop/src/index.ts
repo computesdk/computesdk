@@ -527,6 +527,11 @@ export const runloop = defineProvider<
   },
   methods: {
     instances: {
+      // keep_alive_time_seconds shuts the devbox down for good: this adapter sends
+      // 1800 s unless told otherwise, and Runloop allows at most 48 hours
+      // (LaunchParameters in @runloop/api-client resources/shared.d.ts).
+      // `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
+      lifetime: { defaultMs: 1_800_000, maxMs: 172_800_000 },
       create: async (config: RunloopConfig, options?: CreateInstanceOptions) => {
         const timeout = config.timeout;
 
@@ -589,9 +594,9 @@ export const runloop = defineProvider<
           return { instance: runloopSandbox, instanceId: dbx.id,
           };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Runloop devbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 
@@ -661,9 +666,9 @@ export const runloop = defineProvider<
           const tunnel = await client.api.devboxes.enableTunnel(devbox.id);
           return `https://${options.port}-${tunnel.tunnel_key}.tunnel.runloop.ai`;
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to get Runloop URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 

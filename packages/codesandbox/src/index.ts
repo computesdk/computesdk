@@ -311,10 +311,10 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (/unauthori[sz]ed|API key/i.test(message)) {
-            throw new Error(`CodeSandbox authentication failed. Please check your CSB_API_KEY environment variable. (${message})`);
+            throw Object.assign(new Error(`CodeSandbox authentication failed. Please check your CSB_API_KEY environment variable. (${message})`), { cause: error });
           }
           const hint = options?.snapshotId ? undefined : missingSizeTemplateHint(config, options?.templateId, message);
-          throw new Error(`Failed to create CodeSandbox sandbox: ${message}${hint ? `. ${hint}` : ''}`);
+          throw Object.assign(new Error(`Failed to create CodeSandbox sandbox: ${message}${hint ? `. ${hint}` : ''}`), { cause: error });
         }
       },
 
@@ -393,8 +393,11 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
             return await run();
           }
         } catch (error) {
-          const exitCode = typeof (error as any)?.exitCode === 'number' ? (error as any).exitCode : 127;
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode, durationMs: Date.now() - startTime };
+          // An SDK error carrying the command's exit code is that command's outcome.
+          if (typeof (error as any)?.exitCode === 'number') {
+            return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: (error as any).exitCode, durationMs: Date.now() - startTime };
+          }
+          throw Object.assign(new Error(`CodeSandbox runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

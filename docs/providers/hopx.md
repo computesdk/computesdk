@@ -74,3 +74,7 @@ interface HopxConfig {
   baseURL?: string;
 }
 ```
+
+### Lifetime
+
+A sandbox runs until destroyed unless created with `timeout`, which HopX turns into an auto-kill in whole seconds. `instance.extendLifetime(ms)` resets that timeout to `ms` from now (rounded up to whole seconds) and leaves a sandbox without a timeout alone.

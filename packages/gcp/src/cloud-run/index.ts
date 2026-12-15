@@ -168,6 +168,12 @@ async function gatewayFetch(config: CloudRunConfig, path: string, body: Record<s
   return response
 }
 
+/** A failed gateway call, carrying its HTTP status and any Retry-After so a caller can tell a rate limit apart. */
+function gatewayError(response: Response, message: string): Error {
+  const retryAfter = response.headers?.get?.('retry-after') ?? undefined
+  return Object.assign(new Error(message), { status: response.status, ...(retryAfter ? { retryAfter } : {}) })
+}
+
 async function gatewayRequest(config: CloudRunConfig, path: string, body: Record<string, unknown> = {}, session?: GatewaySession): Promise<any> {
   const response = await gatewayFetch(config, path, body, session)
 
@@ -176,10 +182,10 @@ async function gatewayRequest(config: CloudRunConfig, path: string, body: Record
     data = await response.json()
   } catch {
     const text = await response.text().catch(() => '(unreadable)')
-    throw new Error(`Cloud Run gateway request failed: ${response.status} - ${text.slice(0, 200)}`)
+    throw gatewayError(response, `Cloud Run gateway request failed: ${response.status} - ${text.slice(0, 200)}`)
   }
 
-  if (!response.ok) throw new Error(data.error || `Cloud Run gateway request failed: ${response.status}`)
+  if (!response.ok) throw gatewayError(response, data.error || `Cloud Run gateway request failed: ${response.status}`)
   return data
 }
 
@@ -418,7 +424,7 @@ async function execInSandbox(sandbox: CloudRunSandbox, command: string, options?
         durationMs: Math.round(performance.now() - start),
       }
     } catch (error) {
-      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Math.round(performance.now() - start) }
+      throw Object.assign(new Error(`Cloud Run runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error })
     }
   }
 
@@ -468,7 +474,12 @@ async function streamInSandbox(sandbox: CloudRunSandbox, command: string, option
     }), sandbox, controller.signal)
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({})) as { error?: string }
-      throw new Error(data.error || `Cloud Run gateway request failed: ${response.status}`)
+      // Keep the status and Retry-After so a gateway 429 reads as a rate limit.
+      const retryAfter = response.headers.get('retry-after')
+      throw Object.assign(new Error(data.error || `Cloud Run gateway request failed: ${response.status}`), {
+        status: response.status,
+        ...(retryAfter ? { retryAfter } : {}),
+      })
     }
     const decoder = new TextDecoder()
     let buffered = ''
@@ -491,8 +502,11 @@ async function streamInSandbox(sandbox: CloudRunSandbox, command: string, option
     if (exitCode === undefined) throw new Error('Cloud Run gateway stream ended without an exit status')
     return { stdout, stderr, exitCode, durationMs: Math.round(performance.now() - start) }
   } catch (error) {
-    const message = controller.signal.aborted ? `Command timed out after ${options.timeout ?? DEFAULT_TIMEOUT_MS}ms` : error instanceof Error ? error.message : String(error)
-    return { stdout, stderr: stderr || message, exitCode: controller.signal.aborted ? 124 : 127, durationMs: Math.round(performance.now() - start) }
+    if (controller.signal.aborted) {
+      return { stdout, stderr: stderr || `Command timed out after ${options.timeout ?? DEFAULT_TIMEOUT_MS}ms`, exitCode: 124, durationMs: Math.round(performance.now() - start) }
+    }
+    // An API or stream failure throws (docs/sdk/errors.md); the output seen so far rides on the error.
+    throw Object.assign(new Error(`Cloud Run runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error, stdout, stderr })
   } finally {
     clearTimeout(timer)
   }

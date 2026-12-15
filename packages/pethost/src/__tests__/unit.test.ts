@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Sandboxes } from 'pethost/sandboxes';
-import type { Command, CreateSandboxRequest, RunCommandRequest, Sandbox } from 'pethost/sandboxes';
+import { Sandboxes, SandboxesError } from 'pethost/sandboxes';
+import type { Command, CreateSandboxRequest, RunCommandRequest, Sandbox, UpdateSandboxRequest } from 'pethost/sandboxes';
 import { pethost } from '../index';
 import type { PethostConfig, PethostRunCommandOptions } from '../index';
 import { commandText, exitCode, joinOutput } from '../commands';
@@ -148,6 +148,64 @@ describe('pethost lifetime and idle timeout', () => {
     for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 0x1_0000_0000]) {
       await expect(lifecycleOf({ deleteAfterSeconds: bad })).rejects.toThrow(/Pethost deleteAfterSeconds/);
     }
+  });
+});
+
+describe('pethost extendLifetime', () => {
+  const created = new Date('2026-01-01T00:00:00.000Z');
+  const lifecycle = { pauseAfterIdleSeconds: 300, stopAfterIdleSeconds: 1800, deleteAfterIdleSeconds: 600, wakeWhenStopped: false };
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  /** A sandbox made 1000.5 s ago, whose records answer `deleteAfterSeconds` (absent when undefined). */
+  async function setup(deleteAfterSeconds: number | undefined, updates: unknown[] = []) {
+    vi.useFakeTimers({ toFake: ['Date'], now: created.getTime() + 1_000_500 });
+    mockClient();
+    const record = {
+      sandboxId: 'sbx-1', state: 'RUNNING', revision: 7n, createTime: created,
+      settings: { lifecycle: { ...lifecycle, ...(deleteAfterSeconds === undefined ? {} : { deleteAfterSeconds }) } },
+    } as unknown as Sandbox;
+    vi.spyOn(Sandboxes.prototype, 'getSandbox').mockResolvedValue(record);
+    const update = vi.spyOn(Sandboxes.prototype, 'updateSandbox').mockImplementation(async () => {
+      const next = updates.shift();
+      if (next instanceof Error) throw next;
+      return record;
+    });
+    const provider = pethost({ token: 't' });
+    const instance = await provider.instances.create();
+    return { provider, instance, sent: () => update.mock.calls.map(([request]) => request as UpdateSandboxRequest) };
+  }
+
+  it('declares no default or cap, and extends', async () => {
+    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ extendable: true });
+  });
+
+  it('sets deleteAfterSeconds to the age plus ms, in whole seconds, keeping the other timers', async () => {
+    const { instance, sent } = await setup(3600);
+    await instance.extendLifetime!(600_000);
+    expect(sent()).toEqual([{ sandboxId: 'sbx-1', ifRevision: 7n, settings: { lifecycle: { ...lifecycle, deleteAfterSeconds: 1601 } } }]);
+  });
+
+  it('clamps to the largest deleteAfterSeconds Pethost takes', async () => {
+    const { instance, sent } = await setup(3600);
+    await instance.extendLifetime!(1e13);
+    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBe(0xffffffff);
+  });
+
+  it('changes nothing for a sandbox without a lifetime', async () => {
+    for (const none of [undefined, 0]) {
+      const { instance, sent } = await setup(none);
+      await instance.extendLifetime!(600_000);
+      expect(sent()).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reads the sandbox again when its settings changed in between', async () => {
+    const { instance, sent } = await setup(3600, [new SandboxesError('ABORTED', 'revision changed')]);
+    await instance.extendLifetime!(60_000);
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1].settings?.lifecycle?.deleteAfterSeconds).toBe(1061);
   });
 });
 

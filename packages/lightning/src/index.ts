@@ -89,6 +89,10 @@ interface LightningNativeSandbox {
   readonly runtime: string;
   readonly timeout: number;
   readonly createdAt: Date;
+  /** Add time (ms) to the sandbox's maximum lifetime. */
+  extendTimeout(timeout: number): Promise<void>;
+  /** Re-read remote state into this object. */
+  refresh(): Promise<void>;
   /** Return the public URL for one of the sandbox's exposed ports; throws if the port was not declared at create time. */
   getPortUrl(port: number | string): string;
   /** Capture a filesystem snapshot of this sandbox (waits for `ready` by default). */
@@ -392,14 +396,25 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
             durationMs: Date.now() - startTime,
           };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Lightning runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
+
+      // No `lifetime`: the adapter sends no timeout unless asked and the SDK
+      // states no default or total cap.
+      // extendTimeout ADDS ms to the sandbox's timeout, which runs from
+      // createdAt, so add only what reaches now + ms. A timeout of 0 means
+      // none was set and nothing ends the sandbox, so it is left alone: adding
+      // to it would give it a limit. When only createdAt is missing, add the
+      // full ms: the sandbox then lives at least that long.
+      extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
+        await sandbox.refresh();
+        if (!sandbox.timeout) return;
+        const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
+        const deadline = created + (sandbox.timeout || NaN);
+        const add = Math.ceil(Number.isFinite(deadline) ? Date.now() + ms - deadline : ms);
+        if (add > 0) await sandbox.extendTimeout(add);
+      }),
 
       getInfo: async (sandbox: LightningNativeSandbox): Promise<InstanceInfo> => ({
         id: sandbox.sandboxId,

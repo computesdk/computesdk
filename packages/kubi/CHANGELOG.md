@@ -1,5 +1,37 @@
 # @computesdk/kubi
 
+## 1.0.14
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 1.0.13
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 1.0.12
+
+### Patch Changes
+
+- 6bbe60d: `extendLifetime(ms)` now moves a screen's end time to `ms` from now, as the SDK contract says, instead of adding `ms` to the old end time. It never moves the end time earlier and stays within 30 days. `instances.lifetime` now declares the 30-day max.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 1.0.11
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 1.0.10
 
 ### Patch Changes

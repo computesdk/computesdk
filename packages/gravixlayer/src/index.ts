@@ -746,6 +746,39 @@ const createGravixLayerProvider = defineProvider<
       // Pause freezes memory: files and running processes survive resume.
       pauseCapabilities: { memory: true },
 
+      // A runtime "runs until you stop it, or until a timeout you set expires"
+      // (gravixlayer README, Runtimes); the adapter sets none unless asked.
+      lifetime: { unbounded: true },
+      // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);
+      // the SDK takes a positive whole number of seconds and returns the new `timeoutAt`.
+      // It doesn't say whether the seconds count from now or from the start, so the
+      // deadline is read back, and a deadline short of now + ms is fixed once by
+      // sending the time since the start plus ms.
+      extendLifetime: async (sandbox: Runtime, ms: number): Promise<void> => {
+        await sandbox.refresh()
+        if (!sandbox.timeoutAt) return
+        // The SDK doesn't say whether setTimeout counts from now or from the
+        // runtime's start. First send elapsed + ms: counted from the start it
+        // lands on `target`, counted from now it lands later. Either way the
+        // deadline is never short of `target`, so it never falls in the past.
+        // Then read it back; if it landed well past `target`, it counts from
+        // now, so bring it down to ms.
+        const target = Date.now() + ms
+        const startedAt = sandbox.startedAt ? Date.parse(sandbox.startedAt) : NaN
+        if (!Number.isFinite(startedAt)) {
+          await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+        } else {
+          await sandbox.setTimeout(Math.max(1, Math.ceil((target - startedAt) / 1000)))
+          await sandbox.refresh()
+          const deadline = sandbox.timeoutAt ? Date.parse(sandbox.timeoutAt) : NaN
+          if (Number.isFinite(deadline) && deadline > target + 5_000) {
+            await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+          }
+        }
+        // getInfo reads the lease from startedAt/timeoutAt from now on.
+        createTimeoutMs.delete(sandbox)
+      },
+
       filesystem: {
         readFile: async (sandbox: Runtime, path: string): Promise<string> => {
           return sandbox.file.downloadText(path)

@@ -1,5 +1,37 @@
 # @computesdk/novita
 
+## 0.0.38
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.0.37
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.0.36
+
+### Patch Changes
+
+- 6bbe60d: Novita instances declare their default lifetime (300,000 ms) and support `extendLifetime(ms)`, which sets the sandbox to expire `ms` from now.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.0.35
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 0.0.34
 
 ### Patch Changes

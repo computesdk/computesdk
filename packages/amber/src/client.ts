@@ -1,4 +1,7 @@
+import { setMaxListeners } from 'node:events';
+import * as http2 from 'node:http2';
 import * as https from 'node:https';
+import { isIP } from 'node:net';
 import * as tls from 'node:tls';
 import {
   X509Certificate,
@@ -20,6 +23,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import * as zlib from 'node:zlib';
 
 const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
 const DEFAULT_AGENT_HOME = '/home/agent';
@@ -36,10 +40,39 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_WAIT_PAUSED_TIMEOUT_MS = 15_000;
 const DEFAULT_WAIT_PAUSED_POLL_MS = 100;
 const DEFAULT_TTL_SECONDS = 3_600;
-const DEFAULT_PREWARM_SESSIONS = 3;
+const DEFAULT_PREWARM_SESSIONS = 1;
+const MAX_ADAPTIVE_PREWARM_BOXES = 32;
+const MAX_DOOR_TLS_TICKETS = 256;
+const doorTlsTickets = new Map<string, { session: Buffer; certificate: Buffer }>();
 const MAX_PREWARM_SESSIONS = 8;
 const PREWARM_CONCURRENCY = 4;
+/** How long the site keeps a session pass good (MAX_PASS_LIFE_SECS in its pass.ts), and the margin kept for clock skew. */
+const SESSION_PASS_LIFE_SECS = 300;
+const SESSION_PASS_SKEW_SECS = 60;
+/** The fewest and the most session passes that one shared `GET /api/v1/sandboxes/{id}?sessions=N` asks for. */
+const MIN_SESSIONS_ASKED = 4;
+const MAX_SESSIONS_ASKED = 16;
+/**
+ * How long after an upload that switched to frames another one counts as a repeat upload: its prewarm asks the site
+ * for MIN_SESSIONS_ASKED passes, so the uploads after it find a pass held.
+ */
+const REPEAT_UPLOAD_MS = 60_000;
+/** The most unspent session passes the client holds for one sandbox. */
+const MAX_HELD_SEEDS = 16;
+/**
+ * The most short operations of one sandbox that bind sessions of their own at one time. A short operation that finds
+ * both lanes busy waits for one to hand its connection over, which keeps the sessions a host registers low.
+ */
+const MAX_REUSABLE_LANES_PER_BOX = 2;
+/** How long a short operation waits for a busy lane before it binds a session of its own, so a slow one never holds it. */
+const LANE_WAIT_MS = 250;
 const INPUT_END = Buffer.from([3, 0, 0, 0, 0]);
+/** The content type of a stream whose frames go in a request body, and come back in the answer's body (PLC-22). */
+const FRAMES_TYPE = 'application/x-amber-frames';
+/** The largest request body that the Door takes, so the largest stream that can go with its frames in a body. */
+const DOOR_BODY_BYTES = 64 * 1024;
+/** How long a stream in a body waits for the last chunk of its answer after its End frame, to keep the connection. */
+const ANSWER_END_WAIT_MS = 1_000;
 /** A stream with no bytes for this long is dropped. The host sends a keepalive frame every 30 s, even to a paused box. */
 const STALL_TIMEOUT_MS = 90_000;
 /** Streams a download may use in all: the first, and up to three that resume or start again. */
@@ -241,12 +274,49 @@ export interface AmberConfig {
   ttlSeconds?: number | null;
   /** Control-plane, Door, and command timeout in milliseconds. */
   timeout?: number;
-  /** Number of ready Door sessions to pre-bind in the background per active sandbox (default 3; 0 disables). */
+  /** Background Door sessions per sandbox. Defaults to 1, or 0 when tracking more than 32 sandboxes. */
   prewarmSessions?: number;
+  /**
+   * Whether a new client dials its site at once, so the TCP and TLS handshake can overlap the work before its first
+   * call. Defaults to true for the production site only: a lookup of any other name could hold Node open while it waits.
+   */
+  prewarmSite?: boolean;
+  /**
+   * Default provisioned Linux username, with home /home/<user>. `root` provisions no user of its own: it runs every
+   * command that is not in the background as root (CRW-54), in the box's home directory unless the command names one.
+   */
+  user?: string;
   /** Default non-root user and home directory created inside new microVMs (`null` keeps `agent`). */
   person?: AmberPerson | null;
   /** Test and staging override for the pinned placement signing keys. */
   passPubkeys?: string;
+}
+
+/** A volume: a disk of the account that outlives its sandboxes, mounted in one at a time to write (VOL-4). */
+export interface AmberVolumeData {
+  id: string;
+  name: string | null;
+  labels?: Record<string, string>;
+  size_gib: number;
+  state: string;
+  attached: Array<{ sandbox: string; mode: 'rw' | 'ro'; mount_path: string }>;
+  stored_bytes: number | null;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+export interface AmberCreateVolumeOptions {
+  /** Whole GiB, from 1 through 64. */
+  sizeGib: number;
+  name?: string;
+  labels?: Record<string, string>;
+}
+
+/** A volume to mount in a new sandbox. One at most in v1. `rw` by default: one sandbox writes, or many read. */
+export interface AmberVolumeMount {
+  id: string;
+  mountPath: string;
+  mode?: 'rw' | 'ro';
 }
 
 export interface AmberBoxData {
@@ -273,13 +343,25 @@ export interface AmberCreateOptions {
   ttlSeconds?: number | null;
   readyTimeoutMs?: number;
   template?: string;
+  /** A Linux username to provision, or `root` to run the sandbox's commands as root. */
+  user?: string;
   person?: AmberPerson | null;
+  volumes?: AmberVolumeMount[];
 }
 
-/** A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. */
-export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person'> & {
+/**
+ * A fork boots from its parent's disk and keeps its parent's network mode and user, so it takes none of those. It
+ * runs its commands as root if its parent does, or if it asks with `user: 'root'`.
+ */
+export type AmberForkOptions = Omit<AmberCreateOptions, 'network' | 'template' | 'person' | 'user' | 'volumes'> & {
   /** Whether to pre-bind background Door sessions on the forked sandbox. Defaults to `ttlSeconds !== null`. */
   prewarm?: boolean;
+  user?: 'root';
+  /**
+   * A fork never takes its parent's volume, and the host refuses to fork a parent that holds one, unless this is
+   * true: then the fork starts with no volume (VOL-5).
+   */
+  detachVolumes?: boolean;
 };
 
 export interface AmberCopyInOptions {
@@ -299,6 +381,8 @@ export interface AmberExecOptions {
   env?: Record<string, string>;
   timeoutMs?: number;
   background?: boolean;
+  /** Runs this command as root, or not, in place of the sandbox's own setting (`user: 'root'`). */
+  asRoot?: boolean;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 }
@@ -333,11 +417,20 @@ interface ResolvedConfig {
   network: 'none' | 'default' | 'public';
   size?: 'mu' | 's' | 'm' | 'l';
   prewarmSessions: number;
+  prewarmSessionsExplicit: boolean;
+  prewarmSite: boolean;
+  user?: string;
   person?: AmberPerson | null;
   passPubkeys: string;
 }
 
+interface BoxCommand {
+  root: boolean;
+  home?: string;
+}
+
 interface HttpReply {
+  httpVersion: '1.0' | '1.1';
   status: number;
   headers: Record<string, string[]>;
   body: Buffer;
@@ -348,6 +441,52 @@ interface SessionSeed {
   placement: PlacementAnswer;
   pass: string;
   used: boolean;
+  /** When the pass stops being good to spend, in ms: its expiry less a margin for clock skew (seedExpiry). */
+  expiresAtMs: number;
+}
+
+/** What the client holds for one sandbox's sessions: its latest placement, and passes not yet spent, oldest first. */
+interface BoxSessions {
+  placement: PlacementAnswer;
+  seeds: SessionSeed[];
+  /** When an upload on this placement last switched to frames, by `performance.now()`. */
+  lastUploadSwitchAt?: number;
+}
+
+/** A caller that waits for a session pass from a site request that it shares with others (AmberClient.acquireSeed). */
+interface SeedWaiter {
+  background: boolean;
+  /** A prewarm after an upload that came soon after another: its request asks for MIN_SESSIONS_ASKED passes. */
+  repeatUpload?: boolean;
+  /** When the caller stops waiting, in ms. */
+  deadlineMs: number;
+  /** The request it waits for now. */
+  refill?: SeedRefill;
+  /** Gives the caller its pass. A background caller gets null for a sandbox that is cold or moved. */
+  give: (seed: SessionSeed | null) => void;
+  fail: (error: unknown) => void;
+}
+
+/** One `GET /api/v1/sandboxes/{id}` that the callers of one sandbox share for their passes. */
+interface SeedRefill {
+  epoch: number;
+  waiters: SeedWaiter[];
+  /** Set when the request goes out. It is aborted once no caller waits for it. */
+  controller?: AbortController;
+}
+
+interface BoundSession {
+  socket: tls.TLSSocket;
+  placement: PlacementAnswer;
+  fromCache: boolean;
+}
+
+/** The short operations of one sandbox that hold or bind a session now, and those that wait for one to end. */
+interface BoxLanes {
+  epoch: number;
+  active: number;
+  /** First come, first served. A waiter gets a live session, or null when it must bind one of its own. */
+  waiting: Array<(bound: BoundSession | null) => void>;
 }
 
 interface ParkedSession {
@@ -359,6 +498,7 @@ interface ParkedSession {
 
 interface PrewarmJob {
   epoch: number;
+  repeatUpload: boolean;
   controller: AbortController;
   started: boolean;
   claimed: boolean;
@@ -376,6 +516,8 @@ export interface AmberClientDependencies {
   stallTimeoutMs?: number;
   /** Waits before each download retry. Defaults to 250, 500 and 1000 ms. */
   copyRetryDelaysMs?: readonly number[];
+  /** zstd for copies to a Door that takes it. Defaults to the one in `node:zlib`, when it has one; null turns it off. */
+  zstd?: ZstdCodec | null;
 }
 
 interface DoorTrustStat {
@@ -574,6 +716,18 @@ export function validateAmberTemplate(value: unknown): string {
   return value;
 }
 
+export function normalizeAmberUser(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw safeError('Amber user must be a Linux username');
+  const user = value.trim();
+  if (!user) return undefined;
+  if (user === 'root') return user;
+  if (!PERSON_NAME_PATTERN.test(user) || RESERVED_PERSON_NAMES.has(user)) {
+    throw safeError('Amber user must match /^[a-z_][a-z0-9_-]{0,31}$/ and must not be "agent" or "owner"');
+  }
+  return user;
+}
+
 function resolveOptionalPerson(value: unknown): AmberPerson | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -657,16 +811,24 @@ function resolveAmberConfigWithDoor(
   if (!Number.isInteger(prewarmSessions) || prewarmSessions < 0 || prewarmSessions > MAX_PREWARM_SESSIONS) {
     throw safeError(`Amber prewarmSessions must be an integer from 0 through ${MAX_PREWARM_SESSIONS}`);
   }
+  if (config.prewarmSite !== undefined && typeof config.prewarmSite !== 'boolean') {
+    throw safeError('Amber prewarmSite must be true or false');
+  }
   const person = resolveOptionalPerson(config.person);
+  const user = normalizeAmberUser(config.user);
+  const resolvedSite = parsed.toString().replace(/\/$/, '');
 
   return {
     apiKey,
-    siteUrl: parsed.toString().replace(/\/$/, ''),
+    siteUrl: resolvedSite,
     timeoutMs,
     ttlSeconds,
     network: config.network ?? 'default',
     size: config.size,
     prewarmSessions,
+    prewarmSessionsExplicit: config.prewarmSessions !== undefined,
+    prewarmSite: config.prewarmSite ?? resolvedSite === DEFAULT_SITE_URL,
+    user,
     person,
     passPubkeys: config.passPubkeys ?? PROD_PASS_PUBKEYS,
   };
@@ -986,6 +1148,18 @@ export function connectPinnedDoor(
   }
   return new Promise((resolve, reject) => {
     let settled = false;
+    const ticketKey = `${placement.host}|${placement.port}|${placement.sname}`;
+    let ticket = doorTlsTickets.get(ticketKey);
+    if (ticket) {
+      doorTlsTickets.delete(ticketKey);
+      try {
+        verifyDoorCertificate(ticket.certificate, placement.pin, placement.nextPin);
+        doorTlsTickets.set(ticketKey, ticket);
+      } catch {
+        ticket = undefined;
+      }
+    }
+    let verifiedCertificate: Buffer | undefined;
     const socket = tls.connect({
       host: placement.host,
       port: placement.port,
@@ -994,6 +1168,16 @@ export function connectPinnedDoor(
       maxVersion: 'TLSv1.3',
       ALPNProtocols: ['http/1.1'],
       rejectUnauthorized: false,
+      session: ticket?.session,
+    });
+    socket.on('session', (session: Buffer) => {
+      if (!verifiedCertificate) return;
+      doorTlsTickets.delete(ticketKey);
+      doorTlsTickets.set(ticketKey, { session, certificate: verifiedCertificate });
+      if (doorTlsTickets.size > MAX_DOOR_TLS_TICKETS) {
+        const oldest = doorTlsTickets.keys().next().value;
+        if (oldest !== undefined) doorTlsTickets.delete(oldest);
+      }
     });
     if (unrefSocket) socket.unref?.();
     // Disable Nagle so small HTTP requests and frames flush immediately without delayed-ACK stalls.
@@ -1011,11 +1195,14 @@ export function connectPinnedDoor(
       if (settled) return;
       settled = true;
       cleanupAbort();
+      doorTlsTickets.delete(ticketKey);
       socket.destroy();
       reject(safeError('Amber Door TLS handshake timed out, so no request was sent'));
     }, timeoutMs);
     timer.unref?.();
     const fail = () => {
+      doorTlsTickets.delete(ticketKey);
+      verifiedCertificate = undefined;
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1028,15 +1215,19 @@ export function connectPinnedDoor(
     socket.once('secureConnect', () => {
       if (settled) return;
       try {
-        const cert = socket.getPeerCertificate(true);
-        if (!cert.raw) throw safeError('Amber Door presented no certificate, so no request was sent');
-        verifyDoorCertificate(cert.raw, placement.pin, placement.nextPin);
         if (socket.getProtocol() !== 'TLSv1.3') throw safeError('Amber Door did not negotiate TLS 1.3, so no request was sent');
+        // A resumed TLS 1.3 handshake authenticates with the original session's secret and may omit the certificate.
+        const certificate = socket.getPeerCertificate(true)?.raw
+          ?? (socket.isSessionReused() ? ticket?.certificate : undefined);
+        if (!certificate) throw safeError('Amber Door presented no certificate, so no request was sent');
+        verifyDoorCertificate(certificate, placement.pin, placement.nextPin);
+        verifiedCertificate = certificate;
       } catch (error) {
         settled = true;
         clearTimeout(timer);
         cleanupAbort();
         socket.removeListener('error', fail);
+        doorTlsTickets.delete(ticketKey);
         socket.destroy();
         reject(error);
         return;
@@ -1044,7 +1235,6 @@ export function connectPinnedDoor(
       settled = true;
       clearTimeout(timer);
       cleanupAbort();
-      socket.removeListener('error', fail);
       // A peer that vanished without a FIN is found by TCP keepalive, not by a read that never ends.
       socket.setKeepAlive(true, DOOR_KEEPALIVE_MS);
       resolve(socket);
@@ -1065,6 +1255,7 @@ function buildRawRequest(options: {
   idempotencyKey?: string;
   sessionPass?: string;
   upgrade?: boolean;
+  contentType?: string;
 }): Buffer {
   const body = options.body ?? Buffer.alloc(0);
   if (
@@ -1085,7 +1276,9 @@ function buildRawRequest(options: {
     'Accept-Encoding: identity',
     `Content-Length: ${body.length}`,
   ];
-  if (body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) lines.push('Content-Type: application/json');
+  if (body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) {
+    lines.push(`Content-Type: ${options.contentType ?? 'application/json'}`);
+  }
   if (options.upgrade) {
     lines.push('Connection: Upgrade', 'Upgrade: amber-frames');
   } else {
@@ -1097,9 +1290,9 @@ function buildRawRequest(options: {
   return Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'ascii'), body]);
 }
 
-function parseResponseHead(raw: Buffer): { status: number; headers: Record<string, string[]> } {
+function parseResponseHead(raw: Buffer): Pick<HttpReply, 'httpVersion' | 'status' | 'headers'> {
   const lines = raw.toString('latin1').split('\r\n');
-  const match = /^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(lines.shift() ?? '');
+  const match = /^HTTP\/(1\.[01]) (\d{3})(?: |$)/.exec(lines.shift() ?? '');
   if (!match) throw safeError('Amber Door returned a malformed HTTP response');
   const headers: Record<string, string[]> = {};
   for (const line of lines) {
@@ -1109,7 +1302,7 @@ function parseResponseHead(raw: Buffer): { status: number; headers: Record<strin
     if (!/^[a-z0-9-]+$/.test(name)) throw safeError('Amber Door returned a malformed HTTP response');
     (headers[name] ??= []).push(line.slice(at + 1).trim());
   }
-  return { status: Number(match[1]), headers };
+  return { httpVersion: match[1] === '1.1' ? '1.1' : '1.0', status: Number(match[2]), headers };
 }
 
 function decodeChunked(data: Buffer): { body: Buffer; consumed: number } | undefined {
@@ -1147,6 +1340,7 @@ function rawExchange(
   request: Buffer,
   timeoutMs: number,
   signal?: AbortSignal,
+  framesAnswer = false,
 ): Promise<HttpReply> {
   if (signal?.aborted) {
     socket.destroy();
@@ -1179,6 +1373,7 @@ function rawExchange(
     const finish = (error?: Error, reply?: HttpReply) => {
       if (settled) return;
       settled = true;
+      if (reply) socket.pause();
       cleanup();
       if (error) reject(error);
       else resolve(reply!);
@@ -1200,12 +1395,16 @@ function rawExchange(
           finish(safeError('Amber Door switched to an unexpected protocol'));
           return;
         }
-        socket.pause();
         finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
         return;
       }
       if ((parsed!.status >= 100 && parsed!.status < 200) || parsed!.status === 204 || parsed!.status === 304) {
-        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.alloc(0) });
+        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
+        return;
+      }
+      // A stream's frames come in the answer's body as they are made, so the head is the whole reply here.
+      if (framesAnswer && parsed!.status === 200 && hasFramesType(parsed!.headers)) {
+        finish(undefined, { ...parsed!, body: Buffer.alloc(0), earlyBytes: Buffer.from(rest) });
         return;
       }
       const transfer = parsed!.headers['transfer-encoding'];
@@ -1237,7 +1436,13 @@ function rawExchange(
     const onData = (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       if (buffer.length > MAX_RESPONSE_BYTES + 16 * 1024) finish(safeError('Amber Door response is too large'));
-      else tryFinish();
+      else {
+        try {
+          tryFinish();
+        } catch (error) {
+          finish(error as Error);
+        }
+      }
     };
     // `no_reply`: the connection ended before any byte of a reply, so a pooled socket that went stale can be redialled.
     const unanswered = () => (buffer.length === 0 ? 'no_reply' : undefined);
@@ -1257,6 +1462,7 @@ function rawExchange(
     socket.write(request, (error) => {
       if (error) finish(safeError('Amber Door connection failed', undefined, unanswered()));
     });
+    if (!settled) socket.resume();
   });
 }
 
@@ -1286,9 +1492,354 @@ function isMoved(reply: HttpReply): boolean {
   return reply.status === 409 && responseCode(reply) === 'moved';
 }
 
+function canKeepHttpReply(reply: HttpReply): boolean {
+  return reply.httpVersion === '1.1'
+    && reply.status >= 200
+    && reply.status < 300
+    && reply.earlyBytes.length === 0
+    && !reply.headers.connection?.some((value) => value.split(',').some((word) => word.trim().toLowerCase() === 'close'));
+}
+
 function doorReplyError(reply: HttpReply): Error & { status?: number; code?: string } {
   const code = responseCode(reply);
   return safeError(`Amber Door request failed (${reply.status}, ${code})`, reply.status, code);
+}
+
+function hasFramesType(headers: Record<string, string[]>): boolean {
+  return headers['content-type']?.some((value) => value.split(';', 1)[0].trim().toLowerCase() === FRAMES_TYPE) ?? false;
+}
+
+function isChunked(headers: Record<string, string[]>): boolean {
+  return headers['transfer-encoding']?.some((value) => value.toLowerCase().split(',').map((item) => item.trim()).includes('chunked')) ?? false;
+}
+
+/** Whether the Door keeps the connection after this reply, apart from what its body leaves on the socket. */
+function keepsConnection(reply: HttpReply): boolean {
+  return reply.httpVersion === '1.1'
+    && !reply.headers.connection?.some((value) => value.split(',').some((word) => word.trim().toLowerCase() === 'close'));
+}
+
+/** The size of a stream's frames in one request body, or `undefined` when they do not fit in the Door's body limit. */
+function framedSize(start: Buffer, input?: Buffer): number | undefined {
+  const length = input?.length ?? 0;
+  const size = 5 + start.length + length + 5 * Math.ceil(length / MAX_FRAME_BYTES) + INPUT_END.length;
+  return start.length > MAX_FRAME_BYTES || size > DOOR_BODY_BYTES ? undefined : size;
+}
+
+/**
+ * A stream's frames as one request body (PLC-22): the start, the input, and the end of the input. `undefined` when
+ * they do not fit in the Door's body limit, so the stream switches to frames as before.
+ */
+function framesInBody(start: Buffer, input?: Buffer): Buffer | undefined {
+  const data = input ?? Buffer.alloc(0);
+  const size = framedSize(start, data);
+  if (size === undefined) return undefined;
+  const out = Buffer.allocUnsafe(size);
+  out[0] = 1;
+  out.writeUInt32BE(start.length, 1);
+  start.copy(out, 5);
+  let at = 5 + start.length;
+  for (let from = 0; from < data.length; from += MAX_FRAME_BYTES) {
+    const piece = data.subarray(from, from + MAX_FRAME_BYTES);
+    out[at] = 2;
+    out.writeUInt32BE(piece.length, at + 1);
+    piece.copy(out, at + 5);
+    at += 5 + piece.length;
+  }
+  INPUT_END.copy(out, at);
+  return out;
+}
+
+/**
+ * The most bytes that one frame of a copy packed with zstd carries once unpacked: one less than a frame, so that the same
+ * bytes sent as they are still fit behind their mode byte (copy_zstd).
+ */
+const MAX_ZSTD_PLAIN = MAX_FRAME_BYTES - 1;
+/** The mode byte before each non-empty frame of a packed copy: the bytes as they are, or one zstd frame of them. */
+const ZSTD_RAW = 0x00;
+const ZSTD_PACKED = 0x01;
+/** The largest zstd window that a packed frame may ask for: 64 KiB, so windowLog 16. */
+const ZSTD_MAX_WINDOW = 64 * 1024;
+const ZSTD_MAGIC = 0xfd2fb528;
+
+type ZstdCall = (data: Buffer, options: { params: Record<number, number>; maxOutputLength?: number }) => Buffer;
+
+/** A copy's frames packed with zstd, as the host's relay packs and unpacks them (copy_zstd). */
+export interface ZstdCodec {
+  /** 1 to 65,535 bytes as the payload of one frame: one zstd frame behind 0x01 when that is smaller, else 0x00 and the bytes. */
+  pack(plain: Buffer): Buffer;
+  /** The bytes that a packed payload carries, or `undefined` when the payload breaks the rules. */
+  unpack(payload: Buffer): Buffer | undefined;
+}
+
+/**
+ * zstd from `node:zlib`, found at run time: Node 22.15 and later has it, and the types this package builds with do not
+ * name it. `undefined` when the Node that runs lacks any part of it: copies then go as they are.
+ */
+export function zstdCodec(lib: object): ZstdCodec | undefined {
+  const compress: unknown = 'zstdCompressSync' in lib ? lib.zstdCompressSync : undefined;
+  const decompress: unknown = 'zstdDecompressSync' in lib ? lib.zstdDecompressSync : undefined;
+  const constants: unknown = 'constants' in lib ? lib.constants : undefined;
+  if (typeof compress !== 'function' || typeof decompress !== 'function' || !constants || typeof constants !== 'object') {
+    return undefined;
+  }
+  const named = (name: string): number | undefined => {
+    const value = name in constants ? (constants as Record<string, unknown>)[name] : undefined;
+    return typeof value === 'number' ? value : undefined;
+  };
+  const level = named('ZSTD_c_compressionLevel');
+  const windowLog = named('ZSTD_c_windowLog');
+  const windowLogMax = named('ZSTD_d_windowLogMax');
+  if (level === undefined || windowLog === undefined || windowLogMax === undefined) return undefined;
+  const squeeze = compress as ZstdCall;
+  const unsqueeze = decompress as ZstdCall;
+  const packParams = { [level]: 1, [windowLog]: 16 };
+  const unpackParams = { [windowLogMax]: 16 };
+  return {
+    pack(plain) {
+      // The output may take one byte less than the bytes as they are would: a slice that packs no smaller fails fast.
+      if (plain.length >= 3) {
+        try {
+          const squeezed = squeeze(plain, { params: packParams, maxOutputLength: plain.length - 2 });
+          if (1 + squeezed.length < plain.length) return Buffer.concat([Buffer.from([ZSTD_PACKED]), squeezed]);
+        } catch {
+          // It packs no smaller: it goes as it is.
+        }
+      }
+      return Buffer.concat([Buffer.from([ZSTD_RAW]), plain]);
+    },
+    unpack(payload) {
+      const rest = payload.subarray(1);
+      if (rest.length === 0) return undefined;
+      if (payload[0] === ZSTD_RAW) return rest.length <= MAX_ZSTD_PLAIN ? rest : undefined;
+      // One zstd frame and nothing after it: a decoder would also read a second frame, or stop at bytes that follow.
+      if (payload[0] !== ZSTD_PACKED || zstdFrameSize(rest) !== rest.length) return undefined;
+      let plain: Buffer;
+      try {
+        plain = unsqueeze(rest, { params: unpackParams, maxOutputLength: MAX_ZSTD_PLAIN });
+      } catch {
+        return undefined;
+      }
+      return plain.length >= 1 && plain.length <= MAX_ZSTD_PLAIN ? plain : undefined;
+    },
+  };
+}
+
+/**
+ * The size of the zstd frame at the start of `bytes`, read from its header and its blocks, when it asks for a window of
+ * at most 64 KiB and needs no dictionary. A frame in one segment has no window of its own: its content is its window,
+ * and the decoder's output limit holds that to 65,535 bytes.
+ */
+function zstdFrameSize(bytes: Buffer): number | undefined {
+  if (bytes.length < 6 || bytes.readUInt32LE(0) !== ZSTD_MAGIC) return undefined;
+  const descriptor = bytes[4];
+  if ((descriptor & 0x0b) !== 0) return undefined;
+  const single = (descriptor & 0x20) !== 0;
+  let at = 5;
+  if (!single) {
+    const window = bytes[at];
+    const base = 2 ** (10 + (window >> 3));
+    if (base + (base / 8) * (window & 7) > ZSTD_MAX_WINDOW) return undefined;
+    at += 1;
+  }
+  at += [single ? 1 : 0, 2, 4, 8][descriptor >> 6];
+  for (;;) {
+    if (at + 3 > bytes.length) return undefined;
+    const block = bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16);
+    const type = (block >> 1) & 3;
+    if (type === 3) return undefined;
+    at += 3 + (type === 1 ? 1 : block >>> 3);
+    if (block & 1) break;
+  }
+  if (descriptor & 0x04) at += 4;
+  return at <= bytes.length ? at : undefined;
+}
+
+/** The zstd of the Node that runs, when it has one. */
+const NODE_ZSTD = zstdCodec(zlib);
+
+/**
+ * A copy's input packed for a Door that takes zstd (copy_zstd), in slices of 65,535 bytes. The first slices are packed
+ * as it is made, up to the Door's body limit: an input that packs that small goes in one request body (PLC-22). The rest
+ * are packed as they are sent, so that packing runs while the network carries what went before.
+ */
+class PackedInput {
+  readonly data: Buffer;
+  readonly start: Buffer;
+  readonly slices: number;
+  /** The size of the stream's frames in one request body, or `undefined` when they do not fit in the Door's body limit. */
+  readonly bodySize: number | undefined;
+  readonly #codec: ZstdCodec;
+  readonly #early: Buffer[] = [];
+  readonly #hash = createHash('sha256');
+  #last: { index: number; payload: Buffer } | undefined;
+  #sent = 0;
+
+  constructor(data: Buffer, codec: ZstdCodec, start: Buffer) {
+    this.data = data;
+    this.start = start;
+    this.#codec = codec;
+    this.slices = Math.ceil(data.length / MAX_ZSTD_PLAIN);
+    let size = 5 + start.length + INPUT_END.length;
+    while (this.#early.length < this.slices && size <= DOOR_BODY_BYTES) {
+      const payload = this.pack(this.#early.length);
+      this.#early.push(payload);
+      size += 5 + payload.length;
+    }
+    this.bodySize = this.#early.length === this.slices && size <= DOOR_BODY_BYTES && start.length <= MAX_FRAME_BYTES
+      ? size
+      : undefined;
+  }
+
+  private pack(index: number): Buffer {
+    // Take one snapshot for both the digest and the payload. Only the payload has to survive this call.
+    const plain = Buffer.from(this.data.subarray(index * MAX_ZSTD_PLAIN, (index + 1) * MAX_ZSTD_PLAIN));
+    const payload = this.#codec.pack(plain);
+    this.#hash.update(plain);
+    return payload;
+  }
+
+  /** The payload of slice `index`: packed already, or packed now. */
+  payload(index: number): Buffer {
+    const early = this.#early[index];
+    if (early) return early;
+    if (this.#last?.index !== index) this.#last = { index, payload: this.pack(index) };
+    return this.#last.payload;
+  }
+
+  /** The stream's frames as one request body: the start, the packed input, and the end of the input. */
+  body(): Buffer | undefined {
+    if (this.bodySize === undefined) return undefined;
+    const out = Buffer.allocUnsafe(this.bodySize);
+    out[0] = 1;
+    out.writeUInt32BE(this.start.length, 1);
+    this.start.copy(out, 5);
+    let at = 5 + this.start.length;
+    for (const payload of this.#early) {
+      out[at] = 2;
+      out.writeUInt32BE(payload.length, at + 1);
+      payload.copy(out, at + 5);
+      at += 5 + payload.length;
+    }
+    INPUT_END.copy(out, at);
+    return out;
+  }
+
+  markSent(slices: number): void {
+    this.#sent = slices;
+  }
+
+  /** A packed slice can be staged ahead of a write. Expose the digest only once every slice was sent. */
+  sentSha256(): string | undefined {
+    return this.#sent === this.slices ? this.#hash.digest('hex') : undefined;
+  }
+}
+
+/**
+ * Whether a Door refused a copy's `compression`: a host from before copy_zstd, as after a rollback. It refuses before the
+ * copy starts, so the copy can go again as it is.
+ */
+function refusesCompression(reply: HttpReply): boolean {
+  if (reply.status !== 400 || responseCode(reply) !== 'usage') return false;
+  const error = jsonObject(reply.body, 'Amber Door').error as Record<string, unknown>;
+  return typeof error.message === 'string' && error.message.includes('does not take "compression"');
+}
+
+/** The `data` of a Door's JSON answer, or `undefined` when it has none. */
+function answerData(reply: HttpReply): unknown {
+  try {
+    return jsonObject(reply.body, 'Amber Door').data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * When a session pass stops being good to spend, in ms: the site's `session_pass_expires_at` when it gives one, else
+ * the pass's life from now, less a margin for clock skew, and never past the placement's own expiry.
+ */
+function seedExpiry(placement: PlacementAnswer, expiresAt: unknown): number {
+  const own = typeof expiresAt === 'number' && Number.isFinite(expiresAt)
+    ? (expiresAt - SESSION_PASS_SKEW_SECS) * 1_000
+    : Date.now() + (SESSION_PASS_LIFE_SECS - SESSION_PASS_SKEW_SECS) * 1_000;
+  return Math.min(own, placement.exp * 1_000);
+}
+
+/**
+ * Hands `sent` each input frame's payload in `framed`, from the frame at `at` up to the first frame that is not input,
+ * with where the payload starts in the input.
+ */
+function eachInputPiece(framed: Buffer, at: number, from: number, sent: (piece: Buffer, from: number) => void): void {
+  while (at + 5 <= framed.length && framed[at] === 2) {
+    const length = framed.readUInt32BE(at + 1);
+    sent(framed.subarray(at + 5, at + 5 + length), from);
+    from += length;
+    at += 5 + length;
+  }
+}
+
+/**
+ * Whether the reply comes from a Door older than PLC-22. Such a Door passes frames in a body on as a plain request, and
+ * the service answers that the operation streams frames, before it does anything.
+ */
+function asksForSwitch(reply: HttpReply): boolean {
+  if (reply.status !== 400 || responseCode(reply) !== 'usage') return false;
+  const error = jsonObject(reply.body, 'Amber Door').error as Record<string, unknown>;
+  return typeof error.message === 'string' && error.message.includes('streams frames');
+}
+
+/** Takes a chunked body as it arrives and gives back its bytes. `done` once the last chunk and its trailers came. */
+class ChunkedReader {
+  #pending = Buffer.alloc(0);
+  #state: 'size' | 'data' | 'crlf' | 'trailer' | 'done' = 'size';
+  #left = 0;
+
+  get done(): boolean {
+    return this.#state === 'done';
+  }
+
+  /** Bytes that came after the last chunk. A connection with any is not used again. */
+  get extra(): number {
+    return this.#state === 'done' ? this.#pending.length : 0;
+  }
+
+  push(chunk: Buffer): Buffer[] {
+    const data = this.#pending.length ? Buffer.concat([this.#pending, chunk]) : chunk;
+    const out: Buffer[] = [];
+    let at = 0;
+    while (at < data.length && this.#state !== 'done') {
+      if (this.#state === 'data') {
+        const take = Math.min(this.#left, data.length - at);
+        out.push(data.subarray(at, at + take));
+        at += take;
+        this.#left -= take;
+        if (this.#left === 0) this.#state = 'crlf';
+      } else if (this.#state === 'crlf') {
+        if (data.length - at < 2) break;
+        if (data[at] !== 13 || data[at + 1] !== 10) throw safeError('Amber Door returned malformed chunked data');
+        at += 2;
+        this.#state = 'size';
+      } else {
+        const end = data.indexOf('\r\n', at, 'ascii');
+        if (end < 0) {
+          if (data.length - at > 4_096) throw safeError('Amber Door returned malformed chunked data');
+          break;
+        }
+        const line = data.toString('ascii', at, end);
+        at = end + 2;
+        if (this.#state === 'trailer') {
+          if (!line) this.#state = 'done';
+          continue;
+        }
+        const size = line.split(';', 1)[0].trim();
+        if (!/^[0-9a-fA-F]{1,8}$/.test(size)) throw safeError('Amber Door returned malformed chunked data');
+        this.#left = Number.parseInt(size, 16);
+        this.#state = this.#left === 0 ? 'trailer' : 'data';
+      }
+    }
+    this.#pending = at < data.length ? Buffer.from(data.subarray(at)) : Buffer.alloc(0);
+    return out;
+  }
 }
 
 class FrameDecoder {
@@ -1413,21 +1964,46 @@ interface FrameStreamOptions {
   keepEndError?: boolean;
   /** Hands stdout only to onStdout, so a large download is not held twice. */
   discardStdout?: boolean;
+  /**
+   * Called with each piece of the input, after the piece went to the socket in the bytes that carried it, so that a
+   * caller can hash what went to the Door. `from` is where the piece starts in the input. A piece at 0 starts the input
+   * again, as on a second attempt after a session was refreshed.
+   */
+  onInputSent?: (piece: Buffer, from: number) => void;
+  /** Unpacks each non-empty stdout frame of a copy out that asked for zstd. `undefined` ends the stream as a fault. */
+  unpackStdout?: (payload: Buffer) => Buffer | undefined;
 }
 
+interface FrameStreamResult {
+  end: Record<string, unknown>;
+  stdout: Buffer;
+  stderr: Buffer;
+  /** The local digest of the file bytes sent in packed frames. */
+  inputSha256?: string;
+  /** The stream came in an answer's body that ended whole, so its connection can serve the next request (PLC-22). */
+  reusable: boolean;
+}
+
+/**
+ * Reads a stream's frames from `socket`. With `answer`, they come in the chunked body of a `200` (PLC-22), the input
+ * already went in the request, and the stream ends with its End frame and the answer's last chunk.
+ */
 function runFrameStream(
   socket: tls.TLSSocket,
   earlyBytes: Buffer,
-  input: Buffer | undefined,
+  input: Buffer | PackedInput | undefined,
   timeoutMs: number | null,
   callbacks: FrameStreamOptions = {},
-): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
+  answer?: { keep: boolean },
+): Promise<FrameStreamResult> {
   return new Promise((resolve, reject) => {
     const decoder = new FrameDecoder();
-    decoder.push(earlyBytes);
+    const chunked = answer ? new ChunkedReader() : undefined;
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
+    let ended: Record<string, unknown> | undefined;
+    let endWait: ReturnType<typeof setTimeout> | undefined;
     let onDrain: (() => void) | undefined;
     const timer = timeoutMs === null
       ? undefined
@@ -1444,6 +2020,7 @@ function runFrameStream(
     const cleanup = () => {
       clearTimeout(timer);
       clearTimeout(stallTimer);
+      clearTimeout(endWait);
       socket.removeListener('data', onData);
       socket.removeListener('error', onError);
       socket.removeListener('close', onClose);
@@ -1459,8 +2036,38 @@ function runFrameStream(
       if (settled) return;
       settled = true;
       cleanup();
+      const reusable = answer?.keep === true && chunked!.done && chunked!.extra === 0;
       if (error) reject(error);
-      else resolve({ end: end!, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+      else resolve({
+        end: end!,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+        inputSha256: input instanceof PackedInput ? input.sentSha256() : undefined,
+        reusable,
+      });
+    };
+    const endWith = (end: Record<string, unknown>) => finish(callbacks.keepEndError ? undefined : endFrameError(end), end);
+    // In an answer's body, the End frame comes before the last chunk: wait a moment for it, to keep the connection.
+    const endStream = (end: Record<string, unknown>) => {
+      if (chunked && !chunked.done) {
+        ended = end;
+        endWait ??= setTimeout(() => endWith(end), ANSWER_END_WAIT_MS);
+        return;
+      }
+      endWith(end);
+    };
+    const take = (bytes: Buffer): boolean => {
+      if (!chunked) {
+        decoder.push(bytes);
+        return true;
+      }
+      try {
+        for (const piece of chunked.push(bytes)) decoder.push(piece);
+      } catch (error) {
+        finish(error as Error);
+        return false;
+      }
+      return true;
     };
     // A caller's output callback that throws ends the stream with its error, never as an uncaught exception.
     const deliver = (callback: ((chunk: Buffer) => void) | undefined, payload: Buffer): boolean => {
@@ -1491,8 +2098,14 @@ function runFrameStream(
         const { kind, payload } = parsed;
         if (kind === 4) {
           if (payload.length) {
-            if (!callbacks.discardStdout) stdout.push(payload);
-            if (!deliver(callbacks.onStdout, payload)) return;
+            // A packed frame that breaks the rules is never taken as the file's bytes.
+            const plain = callbacks.unpackStdout ? callbacks.unpackStdout(payload) : payload;
+            if (!plain) {
+              finish(safeError('Amber copy-out sent a packed frame that breaks the rules', undefined, 'protocol'));
+              return;
+            }
+            if (!callbacks.discardStdout) stdout.push(plain);
+            if (!deliver(callbacks.onStdout, plain)) return;
           }
         } else if (kind === 5) {
           if (payload.length) {
@@ -1507,7 +2120,7 @@ function runFrameStream(
             finish(error as Error);
             return;
           }
-          finish(callbacks.keepEndError ? undefined : endFrameError(end), end);
+          endStream(end);
           return;
         } else {
           finish(safeError('Amber frame stream sent an unexpected frame kind'));
@@ -1540,8 +2153,11 @@ function runFrameStream(
             pos += 5 + frameLen;
           }
           if (isFinal) INPUT_END.copy(out, pos);
+          const batchStart = offset;
           offset = batchEnd;
           const ok = socket.write(out);
+          // The pieces are read from `out`, which nothing changes after the write: so they are the bytes that went.
+          if (callbacks.onInputSent) eachInputPiece(out, 0, batchStart, callbacks.onInputSent);
           if (!ok && !isFinal) {
             onDrain = pump;
             socket.once('drain', pump);
@@ -1551,26 +2167,294 @@ function runFrameStream(
       };
       pump();
     };
+    // As writeBatchedInput, for input packed with zstd: each slice is packed as its batch is made, after the batch
+    // before it went to the socket, so packing runs while the network carries it.
+    const writePackedInput = (packed: PackedInput) => {
+      let index = 0;
+      const pump = () => {
+        onDrain = undefined;
+        while (!settled && !socket.destroyed && index < packed.slices) {
+          const batch: Buffer[] = [];
+          let batchBytes = 0;
+          while (index < packed.slices) {
+            const payload = packed.payload(index);
+            if (batch.length && batchBytes + 5 + payload.length > WRITE_BATCH_BYTES) break;
+            batch.push(payload);
+            batchBytes += 5 + payload.length;
+            index += 1;
+          }
+          const isFinal = index >= packed.slices;
+          const out = Buffer.allocUnsafe(batchBytes + (isFinal ? INPUT_END.length : 0));
+          let pos = 0;
+          for (const payload of batch) {
+            out[pos] = 2;
+            out.writeUInt32BE(payload.length, pos + 1);
+            payload.copy(out, pos + 5);
+            pos += 5 + payload.length;
+          }
+          if (isFinal) INPUT_END.copy(out, pos);
+          const ok = socket.write(out);
+          packed.markSent(index);
+          if (!ok && !isFinal) {
+            onDrain = pump;
+            socket.once('drain', pump);
+            return;
+          }
+        }
+      };
+      pump();
+    };
+    const afterEnd = () => {
+      if (!chunked?.done || settled) return;
+      if (ended) endWith(ended);
+      // The answer ended whole with no End frame: no more frames can come on this connection.
+      else finish(safeError('Amber frame stream closed before its End frame', undefined, 'stream_dropped'));
+    };
     const onData = (chunk: Buffer) => {
       heard();
-      decoder.push(chunk);
-      drain();
+      if (!take(chunk)) return;
+      if (!ended) drain();
+      afterEnd();
     };
-    const onError = () => finish(safeError('Amber frame stream connection failed', undefined, 'stream_dropped'));
-    const onClose = () => finish(safeError('Amber frame stream closed before its End frame', undefined, 'stream_dropped'));
+    const lost = (message: string) => {
+      // After the End frame, only the answer's last chunk was missing: the stream is whole, its connection is not.
+      if (ended) endWith(ended);
+      else finish(safeError(message, undefined, 'stream_dropped'));
+    };
+    const onError = () => lost('Amber frame stream connection failed');
+    const onClose = () => lost('Amber frame stream closed before its End frame');
     socket.on('data', onData);
     socket.once('error', onError);
     socket.once('close', onClose);
     heard();
+    if (!take(earlyBytes)) return;
     drain();
+    afterEnd();
     if (settled) return;
     socket.resume();
-    if (input && input.length) writeBatchedInput(input);
+    if (answer) return;
+    if (input instanceof PackedInput && input.slices) writePackedInput(input);
+    else if (Buffer.isBuffer(input) && input.length) writeBatchedInput(input);
     else if (!socket.destroyed) socket.write(INPUT_END);
   });
 }
 
 class RefreshSessionError extends Error {}
+/** A Door that said copy_zstd refused `compression` and its connection went with it: the copy goes again, as it is. */
+class RetryPlainCopy extends Error {}
+
+const VOLUME_ID = /^vol_[a-z2-7]{16}$/;
+/** Waits between creates that a host refused because it still held the volume: about 2.3 s over 6 tries. */
+const VOLUME_IN_USE_RETRY_MS = [75, 150, 300, 600, 1_200];
+/**
+ * Waits between creates whose volume the site placed on a host that cannot take it yet (`moved`, VOL-39). This happens
+ * after a first attach that failed, until the volume's home host reports it, within 60 s. The last wait repeats.
+ */
+const VOLUME_MOVED_RETRY_MS = [1_000, 2_000, 5_000];
+/** Door refusals of a create with a volume, after the site placed it: only these are tried again. */
+const HOST_VOLUME_REFUSALS = new WeakMap<object, 'volume_in_use' | 'moved'>();
+
+/** The most forks that one `fork-batch` call takes: the host's cap (MAX_FORK_BATCH in amber-orchestrator). */
+const MAX_FORK_BATCH = 32;
+/** How many label sweeps (reconcileAllocation) of one client ask the site at one time. */
+const MAX_LABEL_SWEEPS = 8;
+/** How long a sweep that found nothing after a failure with no answer waits before it looks once more. */
+const SWEEP_AGAIN_MS = 150;
+/** Errors of a create or fork that the client never sent to the site. */
+const UNSENT = new WeakSet<object>();
+
+/** An error for a create or fork that the client never sent to the site, so that no sweep looks for it. */
+function unsentError(message: string): Error {
+  const error = safeError(message);
+  UNSENT.add(error);
+  return error;
+}
+
+/**
+ * Whether a failed create or fork placed nothing on the site, so that no sweep of its label is needed: the client did
+ * not send it, or the site refused it before any placement.
+ */
+function placedNothing(error: unknown): boolean {
+  if (error && typeof error === 'object' && UNSENT.has(error)) return true;
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  return status === 400 || status === 401 || status === 403 || status === 404 || status === 405 || status === 413
+    || status === 415 || status === 422 || (status === 429 && code === 'limit_reached') || (status === 503 && code === 'no_room');
+}
+
+/** Whether a failure came with no answer from the site: no HTTP status, as a lost connection or a cut answer. */
+function noAnswer(error: unknown): boolean {
+  return typeof ((error ?? {}) as { status?: unknown }).status !== 'number';
+}
+
+/** What an operation fails with when it needs a session pass after its client closed. */
+const CLIENT_CLOSED = 'Amber client is closed';
+
+/** What a fork that never reached the site fails with when its client closes. */
+const FORK_CLOSED = 'Amber client closed before the fork reached the site';
+
+/** A fork that waits for one counted site call with the identical forks of its turn (AmberClient.reserveFork). */
+interface ForkReserve {
+  /** The body that this fork sends to the site alone, with its own request label. */
+  body: Record<string, unknown>;
+  requestLabel: string;
+  done: (placed: Record<string, unknown>) => void;
+  failed: (error: unknown) => void;
+  /** Takes the fork out of its parent's host wave, so that the others need not wait while it cleans up. */
+  leave: () => void;
+}
+
+/**
+ * Whether the site refused a counted fork call before it placed any fork, so that each fork can ask alone: a counted
+ * call is all or none, so 429 `limit_reached` and 503 `no_room` can refuse it where some forks alone still fit. A
+ * 400 or 422 is also a site that does not take `count`.
+ */
+function countRefusedBeforePlacing(error: unknown): boolean {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  return status === 400 || status === 422 || (status === 429 && code === 'limit_reached') || (status === 503 && code === 'no_room');
+}
+
+/**
+ * How long the forks of one parent that are ready for the host wait for the forks of the same wave whose site answer
+ * is still on its way. The wait starts when the first fork is ready, so a slow site answer never holds up the others
+ * for longer.
+ */
+const FORK_WAVE_WAIT_MS = 15;
+/** The longest `ready_timeout_ms` that a host takes for a fork in a batch. A fork that asks for more goes alone. */
+const MAX_BATCH_READY_TIMEOUT_MS = 60_000;
+/** The longest `ready_timeout_ms` that a host takes for any create or fork (MAX_READY_TIMEOUT_MS in amber-orchestrator). */
+const MAX_READY_TIMEOUT_MS = 300_000;
+
+type HostPassReply = { reply: HttpReply; sessionParked: boolean };
+
+/** A fork that the site placed, waiting for its call to the host. */
+interface ForkJob {
+  id: string;
+  placement: PlacementAnswer;
+  forkPass: string;
+  /** What the fork's entry in a batch carries: `labels` and `ready_timeout_ms`, as the single call sends them. */
+  options: Record<string, unknown>;
+  /** The fork's own call to the host, with its session bound to the socket, as a fork that goes alone makes it. */
+  alone: () => Promise<HostPassReply>;
+  done: (reply: HostPassReply) => void;
+  failed: (error: unknown) => void;
+}
+
+/** The forks of one parent that started together: how many wait for the site, and those that are ready. */
+interface ForkWave {
+  atSite: number;
+  ready: ForkJob[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+function forkBatchEntry(job: ForkJob): { fork_pass: string; options: Record<string, unknown> } {
+  return { fork_pass: job.forkPass, options: job.options };
+}
+
+/**
+ * The calls of ready forks: one `fork-batch` for each Door, of at most MAX_FORK_BATCH forks and DOOR_BODY_BYTES of
+ * body. A Door is its machine, address and pins. The box name that a placement also names is each child's own, so it
+ * is not part of the key: the batch goes with the first child's placement, as a single fork goes with its child's.
+ */
+function forkBatchChunks(jobs: ForkJob[]): ForkJob[][] {
+  const doors = new Map<string, ForkJob[]>();
+  for (const job of jobs) {
+    const { mid, host, port, pin, nextPin } = job.placement;
+    const key = [mid, host, port, pin.toString('hex'), nextPin?.toString('hex') ?? ''].join('|');
+    doors.set(key, [...(doors.get(key) ?? []), job]);
+  }
+  const chunks: ForkJob[][] = [];
+  // `{"forks":[` and `]}`, and a comma between two entries.
+  const frame = Buffer.byteLength('{"forks":[]}');
+  for (const group of doors.values()) {
+    let chunk: ForkJob[] = [];
+    let bytes = frame;
+    for (const job of group) {
+      const entry = Buffer.byteLength(JSON.stringify(forkBatchEntry(job)));
+      if (chunk.length && (chunk.length >= MAX_FORK_BATCH || bytes + 1 + entry > DOOR_BODY_BYTES)) {
+        chunks.push(chunk);
+        chunk = [];
+        bytes = frame;
+      }
+      bytes += (chunk.length ? 1 : 0) + entry;
+      chunk.push(job);
+    }
+    if (chunk.length) chunks.push(chunk);
+  }
+  return chunks;
+}
+
+/**
+ * Whether a host refused a whole `fork-batch` before it spent any pass, so that each fork can go alone: 413 from the
+ * Door's body limit, 400 `usage` (more forks than the host takes at once), or 503 that says `started: false`. A 404
+ * or 405 is not one: a host from before `fork-batch` spends the first pass on an unknown path before it answers 404.
+ */
+function forkBatchRefusedBeforeSpend(reply: HttpReply): boolean {
+  if (reply.status === 413) return true;
+  if (reply.status === 400) return responseCode(reply) === 'usage';
+  if (reply.status !== 503) return false;
+  try {
+    const error = jsonObject(reply.body, 'Amber Door').error as { data?: { started?: unknown } } | undefined;
+    return error?.data?.started === false;
+  } catch {
+    return false;
+  }
+}
+
+function volumeId(value: unknown): string {
+  if (typeof value !== 'string' || !VOLUME_ID.test(value)) throw safeError('Amber volume ID must match /^vol_[a-z2-7]{16}$/');
+  return value;
+}
+
+function volumeData(value: unknown): AmberVolumeData {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw safeError('Amber returned invalid volume data');
+  const copy = { ...(value as Record<string, unknown>) } as AmberVolumeData;
+  copy.id = volumeId(copy.id);
+  if (!Array.isArray(copy.attached)) copy.attached = [];
+  return copy;
+}
+
+/** The volume mounts of a create, as the site takes them. One at most in v1. */
+function siteVolumes(volumes: AmberVolumeMount[]): Array<Record<string, unknown>> {
+  if (!Array.isArray(volumes) || volumes.length > 1) throw safeError('Amber mounts one volume at most in a sandbox');
+  return volumes.map((mount) => {
+    if (!mount || typeof mount.mountPath !== 'string' || !mount.mountPath.startsWith('/')) {
+      throw safeError('Amber volume mountPath must be an absolute path');
+    }
+    if (mount.mode !== undefined && mount.mode !== 'rw' && mount.mode !== 'ro') throw safeError('Amber volume mode must be rw or ro');
+    return { id: volumeId(mount.id), mount_path: mount.mountPath, mode: mount.mode ?? 'rw' };
+  });
+}
+
+/**
+ * The site's binds for the volumes of a create, as the Door takes them. The create pass binds them (VOL-39), so they
+ * go to the Door field for field, and a site that bound none for a create that asked for one is refused.
+ */
+function hostVolumes(value: unknown, asked: number): Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || value.length !== asked) throw safeError('Amber site did not bind the sandbox\'s volume');
+  return value.map((bind) => {
+    const item = bind && typeof bind === 'object' ? bind as Record<string, unknown> : {};
+    const size = item.size_gib;
+    if (
+      typeof item.mount_path !== 'string'
+      || (item.mode !== 'rw' && item.mode !== 'ro')
+      || typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > 64
+      || typeof item.expect_new !== 'boolean'
+    ) {
+      throw safeError('Amber site returned an invalid volume bind');
+    }
+    return { id: volumeId(item.id), mount_path: item.mount_path, mode: item.mode, size_gib: size, expect_new: item.expect_new };
+  });
+}
+
+/** Whether box data says the box holds a volume. */
+function dataHoldsVolume(data: AmberBoxData): boolean {
+  return Array.isArray(data.volumes) && data.volumes.length > 0;
+}
+
+/** Whether the site's view of a sandbox, in a reply that may lack one, says the sandbox holds a volume. */
+function siteHoldsVolume(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && dataHoldsVolume(value as AmberBoxData));
+}
 
 function boxId(value: unknown): string {
   if (typeof value !== 'string' || !/^box_[a-z2-7]{16}$/.test(value)) throw safeError('Amber returned an invalid sandbox ID');
@@ -1619,25 +2503,624 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * HTTP/2 site connections, by origin, shared by every client in the process like SITE_AGENT. One TLS connection
+ * carries up to `maxStreams` site calls at once, so 100 creates at once pay one TCP and TLS handshake, not 100. An
+ * idle connection holds no ref, so it never keeps Node open. It closes after `idleMs`, longer than the 60 s that a
+ * caller can wait between a create and its delete. At `maxConnections` full connections, a call waits for a free
+ * stream. When every one of them allows no stream at all, it waits `zeroLimitWaitMs` for the site to raise its limit,
+ * then closes the oldest of them and dials. `prewarm` lets a client dial its site when it is made. A site that does not
+ * choose h2 by ALPN gets its calls through SITE_AGENT.
+ */
+const SITE_H2 = { maxStreams: 100, maxConnections: 8, idleMs: 90_000, zeroLimitWaitMs: 50, prewarm: true };
+/** The most site origins the pool keeps: the one used least recently closes when another one opens. */
+const MAX_SITE_ORIGINS = 64;
+/**
+ * The receive windows of a site connection: 1 MiB for each stream and 4 MiB for the connection, so 100 answers at once
+ * never wait on Node's 64 KiB default. Each answer stays capped at MAX_RESPONSE_BYTES.
+ */
+const SITE_STREAM_WINDOW = 1024 * 1024;
+const SITE_CONNECTION_WINDOW = 4 * 1024 * 1024;
+/** Hosts that a new client does not dial ahead: a site on this machine costs no handshake worth saving. */
+const LOOPBACK_SITE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+interface SiteSession {
+  session: http2.ClientHttp2Session;
+  socket: tls.TLSSocket;
+  /** Calls that hold a stream of this connection, or are about to open one. */
+  active: number;
+  /** True once the connection said GOAWAY, failed or closed: it takes no new call. */
+  done: boolean;
+  /**
+   * True once the site said GOAWAY. Node then gives each open stream the GOAWAY's code as its rstCode, so only a
+   * stream above goawayLast proves that the site never read it, whatever its rstCode says.
+   */
+  goawaySeen: boolean;
+  /** The lowest last stream of the site's GOAWAYs: a stream above it went unread. */
+  goawayLast?: number;
+  idle?: ReturnType<typeof setTimeout>;
+}
+
+interface SiteDial {
+  /** The new connection, or undefined when the site chose HTTP/1.1. */
+  promise: Promise<SiteSession | undefined>;
+  socket: tls.TLSSocket;
+}
+
+interface SiteOrigin {
+  /** The site chose HTTP/1.1 by ALPN, so its calls go through SITE_AGENT. */
+  http1: boolean;
+  sessions: SiteSession[];
+  /** The one dial that every call to this origin waits for while no connection has a free stream. */
+  dial?: SiteDial;
+  /** The CA and lookup of SITE_AGENT that verified this origin's connections: another pair never reuses them. */
+  ca: unknown;
+  lookup: unknown;
+  /** Resolved when a stream of this origin closes or a connection leaves, for calls that wait at maxConnections. */
+  freed?: { promise: Promise<void>; resolve: () => void };
+}
+
+const SITE_ORIGINS = new Map<string, SiteOrigin>();
+/** Errors of a site call that the site never read: no stream opened, REFUSED_STREAM, or a stream above a GOAWAY. */
+const SITE_PRESEND = new WeakSet<object>();
+
+function presendError(message: string): Error {
+  const error = safeError(message);
+  SITE_PRESEND.add(error);
+  return error;
+}
+
+function siteOrigin(url: URL): SiteOrigin {
+  const { ca, lookup } = SITE_AGENT.options;
+  let origin = SITE_ORIGINS.get(url.origin);
+  if (origin && (origin.ca !== ca || origin.lookup !== lookup)) {
+    // A connection verified under another CA or lookup is never reused.
+    endSiteOrigin(origin);
+    SITE_ORIGINS.delete(url.origin);
+    origin = undefined;
+  }
+  if (origin) {
+    // The origin used last goes to the end, so that the cap ends the one used least recently.
+    SITE_ORIGINS.delete(url.origin);
+    SITE_ORIGINS.set(url.origin, origin);
+  } else {
+    const oldest = SITE_ORIGINS.size >= MAX_SITE_ORIGINS ? SITE_ORIGINS.keys().next().value : undefined;
+    if (oldest !== undefined) {
+      endSiteOrigin(SITE_ORIGINS.get(oldest)!);
+      SITE_ORIGINS.delete(oldest);
+    }
+    origin = { http1: false, sessions: [], ca, lookup };
+    SITE_ORIGINS.set(url.origin, origin);
+  }
+  return origin;
+}
+
+/** Ends an origin that leaves the pool: its dial stops, and each connection closes once its streams end. */
+function endSiteOrigin(origin: SiteOrigin): void {
+  origin.dial?.socket.destroy();
+  for (const entry of origin.sessions.splice(0)) {
+    entry.done = true;
+    if (entry.idle) clearTimeout(entry.idle);
+    entry.idle = undefined;
+    entry.session.close();
+  }
+  wakeSiteWaiters(origin);
+}
+
+/** A promise that the next stream to close, or connection to leave, of this origin resolves. */
+function siteFreed(origin: SiteOrigin): Promise<void> {
+  if (!origin.freed) {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    origin.freed = { promise, resolve };
+  }
+  return origin.freed.promise;
+}
+
+function wakeSiteWaiters(origin: SiteOrigin): void {
+  const freed = origin.freed;
+  origin.freed = undefined;
+  freed?.resolve();
+}
+
+/** A connection of the origin with a free stream, claimed for one call: it holds a ref until its calls end. */
+function claimSiteSession(origin: SiteOrigin): SiteSession | undefined {
+  for (const entry of origin.sessions) {
+    if (entry.done || entry.session.closed || entry.session.destroyed) continue;
+    // A site that allows 0 streams gets none: its limit is 0, not the default.
+    const remote = entry.session.remoteSettings?.maxConcurrentStreams;
+    const limit = typeof remote === 'number' ? Math.min(remote, SITE_H2.maxStreams) : SITE_H2.maxStreams;
+    if (entry.active >= limit) continue;
+    entry.active += 1;
+    if (entry.active === 1) {
+      if (entry.idle) clearTimeout(entry.idle);
+      entry.idle = undefined;
+      entry.session.ref();
+      entry.socket.ref();
+    }
+    return entry;
+  }
+  return undefined;
+}
+
+function releaseSiteSession(origin: SiteOrigin, entry: SiteSession): void {
+  entry.active -= 1;
+  if (entry.active === 0) idleSiteSession(origin, entry);
+  wakeSiteWaiters(origin);
+}
+
+/** An idle connection gives up its ref, and closes after `idleMs`, or at once when it takes no new call. */
+function idleSiteSession(origin: SiteOrigin, entry: SiteSession): void {
+  entry.session.unref();
+  entry.socket.unref();
+  if (entry.done) {
+    entry.session.close();
+    return;
+  }
+  if (entry.idle) clearTimeout(entry.idle);
+  entry.idle = setTimeout(() => {
+    dropSiteSession(origin, entry);
+    entry.session.close();
+  }, SITE_H2.idleMs);
+  entry.idle.unref();
+}
+
+function dropSiteSession(origin: SiteOrigin, entry: SiteSession): void {
+  entry.done = true;
+  if (entry.idle) clearTimeout(entry.idle);
+  entry.idle = undefined;
+  const at = origin.sessions.indexOf(entry);
+  if (at >= 0) origin.sessions.splice(at, 1);
+  // An idle connection that leaves has no stream to wait for, and no idle timer any more: it closes now.
+  if (entry.active === 0 && !entry.session.closed && !entry.session.destroyed) entry.session.close();
+  wakeSiteWaiters(origin);
+}
+
+function openSiteSession(url: URL, origin: SiteOrigin, socket: tls.TLSSocket): SiteSession {
+  const session = http2.connect(url.origin, {
+    createConnection: () => socket,
+    settings: { initialWindowSize: SITE_STREAM_WINDOW },
+  });
+  const entry: SiteSession = { session, socket, active: 0, done: false, goawaySeen: false };
+  const end = () => dropSiteSession(origin, entry);
+  session.once('connect', () => {
+    try {
+      session.setLocalWindowSize(SITE_CONNECTION_WINDOW);
+    } catch {
+      // A connection that closed before this keeps the default window, and takes no call.
+    }
+  });
+  // An idle connection that fails or hears GOAWAY leaves the pool, and never throws: its calls fail on their own.
+  session.on('error', end);
+  session.on('goaway', (_code: number, lastStreamID: number) => {
+    entry.goawaySeen = true;
+    if (Number.isInteger(lastStreamID) && lastStreamID >= 0) {
+      entry.goawayLast = Math.min(entry.goawayLast ?? lastStreamID, lastStreamID);
+    }
+    end();
+  });
+  session.on('close', end);
+  session.on('frameError', () => undefined);
+  // A site that raises its stream limit frees streams as a closed stream does.
+  session.on('remoteSettings', () => wakeSiteWaiters(origin));
+  origin.sessions.push(entry);
+  idleSiteSession(origin, entry);
+  return entry;
+}
+
+/**
+ * The one TCP and TLS dial of an origin that every waiting call shares. Its socket holds no ref: a call that waits
+ * holds its own timer. It offers h2 and HTTP/1.1 by ALPN and verifies the site's certificate as SITE_AGENT does,
+ * with the CA and lookup that a test sets on SITE_AGENT. Its own timer is at least DEFAULT_TIMEOUT_MS, so a call with
+ * a short timeout that started it never ends it for the calls that wait longer.
+ */
+function dialSite(url: URL, origin: SiteOrigin, timeoutMs: number): SiteDial {
+  if (origin.dial) return origin.dial;
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1');
+  const agent = SITE_AGENT.options;
+  const socket = tls.connect({
+    host,
+    port: Number(url.port) || 443,
+    ...(isIP(host) ? {} : { servername: host }),
+    ALPNProtocols: ['h2', 'http/1.1'],
+    rejectUnauthorized: true,
+    minVersion: 'TLSv1.2',
+    ca: agent.ca,
+    lookup: agent.lookup,
+  });
+  socket.unref();
+  const promise = new Promise<SiteSession | undefined>((resolve, reject) => {
+    const timer = setTimeout(
+      () => socket.destroy(safeError('Amber site request timed out')),
+      Math.max(timeoutMs, DEFAULT_TIMEOUT_MS),
+    );
+    timer.unref();
+    const failed = (error: Error) => {
+      clearTimeout(timer);
+      socket.destroy();
+      reject(error.name === 'AmberError' ? error : safeError('Amber site could not be reached'));
+    };
+    // A site that closes the TCP connection during the handshake fails the dial at once.
+    const closed = () => failed(safeError('Amber site could not be reached'));
+    socket.once('error', failed);
+    socket.once('close', closed);
+    socket.once('secureConnect', () => {
+      clearTimeout(timer);
+      socket.off('error', failed);
+      socket.off('close', closed);
+      socket.on('error', () => undefined);
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 15_000);
+      if (socket.alpnProtocol !== 'h2') {
+        origin.http1 = true;
+        socket.destroy();
+        resolve(undefined);
+        return;
+      }
+      resolve(openSiteSession(url, origin, socket));
+    });
+  });
+  const dial: SiteDial = { promise, socket };
+  const settled = () => {
+    if (origin.dial === dial) origin.dial = undefined;
+  };
+  promise.then(settled, settled);
+  origin.dial = dial;
+  return dial;
+}
+
+/** Dials the site of a new client in the background, so its first call finds a connection: errors are dropped. */
+function warmSiteOrigin(siteUrl: string, timeoutMs: number): void {
+  try {
+    const url = new URL(siteUrl);
+    if (!SITE_H2.prewarm || url.protocol !== 'https:' || LOOPBACK_SITE_HOSTS.has(url.hostname)) return;
+    const origin = siteOrigin(url);
+    if (origin.http1 || origin.dial || origin.sessions.some((entry) => !entry.done)) return;
+    dialSite(url, origin, timeoutMs).promise.catch(() => undefined);
+  } catch {
+    // A client made offline, or with a site that cannot be dialed, still works: its first call fails on its own.
+  }
+}
+
+/**
+ * Waits for a shared dial or a free stream, but no longer than this call's own timeout or signal. Its timer keeps
+ * Node open. A call that gives up here opened no stream, so its error is marked as never sent.
+ */
+function siteWait<T>(promise: Promise<T>, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      finish();
+      reject(unsentError('Amber site request aborted'));
+    };
+    const timer = setTimeout(() => {
+      finish();
+      reject(unsentError('Amber site request timed out'));
+    }, Math.max(1, timeoutMs));
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then((value) => {
+      finish();
+      resolve(value);
+    }, (error: unknown) => {
+      finish();
+      reject(error);
+    });
+  });
+}
+
+/** The JSON answer of a site call, or the error for its status: one rule for HTTP/1.1 and HTTP/2. */
+function siteAnswer(status: number, raw: Buffer): { error: unknown } | { value: Record<string, unknown> } {
+  const failed = status < 200 || status >= 300;
+  let parsed: Record<string, unknown> = {};
+  let plain = false;
+  if (raw.length) {
+    try {
+      parsed = jsonObject(raw, 'Amber site');
+    } catch (error) {
+      // A refusal keeps its status when its body is not JSON, as from a proxy or an older route.
+      if (!failed) return { error };
+      plain = true;
+    }
+  }
+  if (failed) return { error: siteRefusal(status, parsed, plain) };
+  return { value: parsed };
+}
+
+/** The error of a site refusal: its status, and the code of its JSON body, or `unknown` for a body that is not JSON. */
+function siteRefusal(status: number, parsed: Record<string, unknown>, plain: boolean): Error {
+  const nested = parsed.error;
+  const code = plain ? 'unknown' : normalizeErrorCode(nested && typeof nested === 'object'
+    ? (nested as Record<string, unknown>).code
+    : undefined);
+  return safeError(`Amber site request failed (${status}, ${code})`, status, code);
+}
+
+/** The path of a batch of creates on the site, `{ creates: [body, ...] }` answered `{ results: [{ status, body }] }`. */
+const CREATE_BATCH_PATH = '/api/v1/sandboxes/batch';
+/**
+ * The most creates in one batch call. The site takes up to 128; 50 keeps each answer small, so the creates of one
+ * turn go as parallel calls of about equal size: 100 creates as two calls of 50.
+ */
+const CREATE_BATCH_MOST = 50;
+/** Batch refusals that come before the site read any create of it: its creates go alone. */
+const BATCH_REFUSED_UNREAD = new Set([400, 404, 405, 413, 415, 422]);
+
+interface CreateItem {
+  body: Record<string, unknown>;
+  done: (placed: Record<string, unknown>) => void;
+  failed: (error: unknown) => void;
+}
+
+/** One create's answer in a batch, as `POST /api/v1/sandboxes` would give it alone. */
+function batchResult(result: unknown): { error: unknown } | { value: Record<string, unknown> } {
+  const { status, body } = (result && typeof result === 'object' ? result : {}) as { status?: unknown; body?: unknown };
+  if (typeof status !== 'number' || !Number.isInteger(status)) {
+    return { error: safeError('Amber site did not answer each create of its batch once') };
+  }
+  const parsed = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : undefined;
+  if (status >= 200 && status < 300) return parsed ? { value: parsed } : { error: safeError('Amber site returned invalid JSON') };
+  return { error: siteRefusal(status, parsed ?? {}, parsed === undefined) };
+}
+
+/** The form of a sandbox ID, as a create alone checks it. */
+const BOX_ID = /^box_[a-z2-7]{16}$/;
+
+/**
+ * Each create's answer in a batch, or undefined when the batch as a whole cannot be trusted: a status outside 100 to
+ * 599, a placed create whose body has no valid sandbox id, two placed creates with one id, or a placed create whose
+ * sandbox does not carry that create's own request label. Then no create takes any answer, and each looks for its own sandbox
+ * by its own label, so that no create can delete a sandbox that another one placed.
+ */
+function batchOutcomes(
+  chunk: CreateItem[],
+  results: unknown[],
+): Array<{ error: unknown } | { value: Record<string, unknown> }> | undefined {
+  const ids = new Set<string>();
+  const outcomes: Array<{ error: unknown } | { value: Record<string, unknown> }> = [];
+  for (const [index, item] of chunk.entries()) {
+    const result = results[index];
+    const { status, body } = (result && typeof result === 'object' ? result : {}) as { status?: unknown; body?: unknown };
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return undefined;
+    if (status >= 200 && status < 300) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+      const sandbox = (body as { sandbox?: unknown }).sandbox as { id?: unknown; labels?: unknown } | undefined;
+      const id = sandbox && typeof sandbox === 'object' ? sandbox.id : undefined;
+      const labels = sandbox?.labels && typeof sandbox.labels === 'object' ? sandbox.labels as Record<string, unknown> : {};
+      const own = (item.body.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY];
+      if (
+        typeof id !== 'string' || !BOX_ID.test(id) || ids.has(id) || typeof own !== 'string'
+        || labels[REQUEST_LABEL_KEY] !== own
+      ) {
+        return undefined;
+      }
+      ids.add(id);
+    }
+    outcomes.push(batchResult(result));
+  }
+  return outcomes;
+}
+
+/** Errors of a batch call that found the site speaking HTTP/1.1: its creates were not sent, and go alone. */
+const SITE_NEEDS_H2 = new WeakSet<object>();
+
+/** A copy of a batch's error for each of its creates, so that no create's handling changes another's error. */
+function copySiteError(error: unknown): unknown {
+  if (!error || typeof error !== 'object') return error;
+  const { message, status, code } = error as { message?: unknown; status?: number; code?: string };
+  const copy = safeError(typeof message === 'string' ? message : 'Amber site could not be reached', status, code);
+  if (UNSENT.has(error)) UNSENT.add(copy);
+  return copy;
+}
+
+/**
+ * One site call as a stream of a claimed connection, which it gives back when the stream closes. A failure is marked
+ * as never read (RFC 9113, 8.7) only when no stream opened, the site refused the stream with REFUSED_STREAM before
+ * any GOAWAY, or a GOAWAY named a last stream below this one, each before any answer. A stream that the site may have
+ * read, as one cut by a reset, a CANCEL, a timeout or a closed connection, is never sent again. Its timer is a wall
+ * clock to the call's deadline, not an idle timer.
+ */
+function siteStream(
+  origin: SiteOrigin,
+  entry: SiteSession,
+  url: URL,
+  method: string,
+  encoded: Buffer,
+  headers: http2.OutgoingHttpHeaders,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    // A call whose time ran out opens no stream, and sends nothing.
+    if (!(timeoutMs > 0)) {
+      releaseSiteSession(origin, entry);
+      reject(unsentError('Amber site request timed out'));
+      return;
+    }
+    let stream: http2.ClientHttp2Stream;
+    try {
+      stream = entry.session.request(
+        { ':method': method, ':path': `${url.pathname}${url.search}`, ...headers },
+        { endStream: encoded.length === 0 },
+      );
+    } catch {
+      // A connection that cannot open a stream takes no more calls. Nothing went out, so the call may go again.
+      dropSiteSession(origin, entry);
+      releaseSiteSession(origin, entry);
+      reject(presendError('Amber site could not be reached'));
+      return;
+    }
+    let answered = false;
+    let status = 0;
+    /** The answer's content-length, when it gave one: a body short of it is a cut answer. */
+    let declared: number | undefined;
+    let length = 0;
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const done = (error: unknown, value?: Record<string, unknown>, cancel = true) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (error === undefined) {
+        resolve(value!);
+        return;
+      }
+      if (cancel && !stream.closed) stream.close(http2.constants.NGHTTP2_CANCEL);
+      reject(error);
+    };
+    const onAbort = () => done(safeError('Amber site request aborted'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    // The claimed connection holds a ref while this stream is open, so this timer need not.
+    const timer = setTimeout(() => done(safeError('Amber site request timed out')), Math.max(1, timeoutMs));
+    timer.unref();
+    stream.on('response', (head) => {
+      const code = Number(head[':status']);
+      if (!Number.isInteger(code) || code < 100 || code > 599) return;
+      answered = true;
+      status = code;
+      const size = head['content-length'];
+      if (typeof size === 'string' && /^\d+$/.test(size)) declared = Number(size);
+    });
+    stream.on('data', (chunk: Buffer) => {
+      length += chunk.length;
+      if (length > MAX_RESPONSE_BYTES) {
+        done(safeError('Amber site response is too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    // 'end' comes with END_STREAM, and also with a clean RST_STREAM(NO_ERROR), which Node ends the same way. So an end
+    // with no answer is left to 'close', below, and an answer short of its content-length is a cut answer.
+    stream.on('end', () => {
+      if (!answered) return;
+      const reset = stream.rstCode !== undefined && stream.rstCode !== http2.constants.NGHTTP2_NO_ERROR;
+      if (stream.aborted || reset || (declared !== undefined && length !== declared)) {
+        done(safeError('Amber site response ended before it was complete'), undefined, false);
+        return;
+      }
+      const answer = siteAnswer(status, Buffer.concat(chunks));
+      if ('error' in answer) done(answer.error, undefined, false);
+      else done(undefined, answer.value);
+    });
+    // The close below decides what a failed stream means.
+    stream.on('error', () => undefined);
+    stream.on('close', () => {
+      releaseSiteSession(origin, entry);
+      if (settled) return;
+      const above = entry.goawaySeen && stream.id !== undefined && entry.goawayLast !== undefined
+        && stream.id > entry.goawayLast;
+      const refused = !entry.goawaySeen && stream.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM;
+      if (!answered && (refused || above)) {
+        done(presendError('Amber site could not be reached'), undefined, false);
+      } else if (answered) {
+        // An answer cut after its head fails with no status, so no create or fork is sent again.
+        done(safeError('Amber site response ended before it was complete'), undefined, false);
+      } else {
+        done(safeError('Amber site could not be reached'), undefined, false);
+      }
+    });
+    if (encoded.length) stream.end(encoded);
+  });
+}
+
 export class AmberClient {
   readonly #config: ResolvedConfig;
   readonly #dependencies: AmberClientDependencies;
-  readonly #sessions = new Map<string, SessionSeed>();
+  readonly #sessions = new Map<string, BoxSessions>();
+  /** The shared request for session passes that each sandbox's callers join now, before it goes out (acquireSeed). */
+  readonly #seedRefills = new Map<string, SeedRefill>();
+  /** The shared requests for passes that went out and wait for the site, so close() can end them. */
+  readonly #refillsOut = new Set<SeedRefill>();
+  /** Whether the site gives several session passes for `?sessions=N`: unknown until a shared request is answered. */
+  #siteGivesSessions: boolean | undefined;
+  /** The short operations of each sandbox that hold or wait for a session (laneSession). */
+  readonly #lanes = new Map<string, BoxLanes>();
+  /** The bounded home cache for sandboxes created by another client. */
   readonly #boxHomes = new Map<string, string>();
+  /** Command identity for sandboxes created or forked here, retained until deletion or close. */
+  readonly #boxCommand = new Map<string, BoxCommand>();
+  readonly #defaultCommand: BoxCommand;
+  /** Sandboxes this client knows to hold a volume: their delete waits for the Door, so the volume is free after it. */
+  readonly #boxVolumes = new Set<string>();
+  /** Snapshots that this client made or listed and has not destroyed, oldest first (rememberKnownSnapshot). */
+  readonly #knownSnapshots = new Set<string>();
+  /** Doors, by machine, that answered frames in a body by asking for a switch: they are older than PLC-22. */
+  readonly #switchOnlyDoors = new Set<string>();
+  /**
+   * Doors, by machine, whose last answer to a create, a fork or a session said `copy_zstd: true`: their copies go packed
+   * with zstd. A Door that never said it, as a host from before it, is never sent `compression`.
+   */
+  readonly #copyZstdDoors = new Set<string>();
   readonly #idleDoors = new Map<string, IdleDoor[]>();
   readonly #readySessions = new Map<string, ParkedSession[]>();
   readonly #prewarmJobs = new Map<string, Set<PrewarmJob>>();
   readonly #prewarmControllers = new Map<string, Set<AbortController>>();
   readonly #deleteControllers = new Set<AbortController>();
+  /** Forks of each parent that started together, so that their calls to the host go as one `fork-batch`. */
+  readonly #forkWaves = new Map<string, ForkWave>();
+  /**
+   * The machine of each sandbox whose host said, in the answer to its create or fork, that it takes `fork-batch`
+   * (`fork_batch: true`). Only forks of these parents, placed on that machine, go in a batch: a host from before
+   * `fork-batch` would spend the first fork's pass before it refused the path.
+   */
+  readonly #boxForkBatch = new Map<string, string>();
+  /** The identical forks of this turn that wait for one counted site call, by parent and options (reserveFork). */
+  readonly #forkReserves = new Map<string, ForkReserve[]>();
+  /** False once the site answered a counted fork call with one fork: a site from before `count` (reserveForkChunk). */
+  #siteTakesForkCount = true;
+  /** The creates of this turn that wait for one microtask, to go to the site together (placeCreate). */
+  #createTurn: CreateItem[] | undefined;
+  /** False once the site answered a batch of creates as a path it does not have: a site from before the batch route. */
+  #siteTakesCreateBatch = true;
+  /** Label sweeps that ask the site now, and those that wait for one of them to end (sweepLabel). */
+  #labelSweeps = 0;
+  readonly #sweepsWaiting: Array<() => void> = [];
+  /** Waits that close() ends at once (pauseUnlessClosed). */
+  readonly #closeWaits = new Set<() => void>();
   readonly #boxEpochs = new Map<string, number>();
   readonly #activeBoxOps = new Map<string, number>();
   readonly #prewarmSlots = new Slots(PREWARM_CONCURRENCY);
   #nextEpoch = 0;
   #closed = false;
+  /** Aborted by close(): creates that wait for a connection give up, as never sent. */
+  readonly #closeController = new AbortController();
 
   constructor(config: AmberConfig = {}, dependencies: AmberClientDependencies = {}) {
     this.#config = resolveAmberConfig(config);
     this.#dependencies = dependencies;
+    // Every create that waits for a connection listens to the close signal: there is no limit to how many do.
+    setMaxListeners(0, this.#closeController.signal);
+    if (!dependencies.siteRequest && this.#config.prewarmSite) warmSiteOrigin(this.#config.siteUrl, this.#config.timeoutMs);
+    const { user, person } = this.#config;
+    const root = user === 'root';
+    const home = user && !root ? `/home/${user}` : person?.home ?? DEFAULT_AGENT_HOME;
+    this.#defaultCommand = { root, home };
+  }
+
+  /** The zstd that copies use, when there is one. */
+  private get zstd(): ZstdCodec | undefined {
+    const chosen = this.#dependencies.zstd;
+    return chosen === undefined ? NODE_ZSTD : chosen ?? undefined;
+  }
+
+  /** Notes whether a Door takes zstd on copies, from its answer to a create, a fork or a session (copy_zstd). */
+  private noteCopyZstd(placement: PlacementAnswer, data: unknown): void {
+    // An answer that comes after close() notes nothing.
+    if (this.#closed) return;
+    if (data && typeof data === 'object' && (data as { copy_zstd?: unknown }).copy_zstd === true) {
+      this.#copyZstdDoors.add(placement.mid);
+    } else {
+      this.#copyZstdDoors.delete(placement.mid);
+    }
   }
 
   [REMEMBER_BOX_HOME](id: string, homeDir: string): void {
@@ -1650,8 +3133,10 @@ export class AmberClient {
     boxHomes: number;
     activeBoxOps: number;
     epoch: number | undefined;
+    copyZstdDoors: number;
   } {
     return {
+      copyZstdDoors: this.#copyZstdDoors.size,
       boxEpochs: this.#boxEpochs.size,
       sessionSeeds: this.#sessions.size,
       boxHomes: this.#boxHomes.size,
@@ -1663,13 +3148,39 @@ export class AmberClient {
   /** Closes all idle Door sockets and prewarmed sessions owned by this client. */
   close(): void {
     this.#closed = true;
+    this.#closeController.abort();
+    // Creates that wait for this turn's microtask were not sent: they fail now, and look for nothing.
+    const turn = this.#createTurn;
+    this.#createTurn = undefined;
+    for (const item of turn?.splice(0) ?? []) item.failed(unsentError(CLIENT_CLOSED));
     for (const controller of this.#deleteControllers) controller.abort();
     this.#deleteControllers.clear();
     for (const controllers of this.#prewarmControllers.values()) {
       for (const controller of controllers) controller.abort();
     }
     this.#prewarmControllers.clear();
+    for (const wave of this.#forkWaves.values()) this.failForkWave(wave);
+    this.#forkWaves.clear();
+    this.#boxForkBatch.clear();
+    for (const group of this.#forkReserves.values()) {
+      for (const item of group.splice(0)) item.failed(unsentError(FORK_CLOSED));
+    }
+    this.#forkReserves.clear();
+    for (const lanes of this.#lanes.values()) {
+      for (const wake of lanes.waiting.splice(0)) wake(null);
+    }
+    this.#lanes.clear();
+    // No request for passes goes out after this, and none that is out hands a pass to anyone.
+    for (const refill of [...this.#seedRefills.values(), ...this.#refillsOut]) this.endRefill(refill);
+    this.#seedRefills.clear();
+    this.#refillsOut.clear();
+    this.#knownSnapshots.clear();
+    for (const end of [...this.#closeWaits]) end();
     this.#boxHomes.clear();
+    this.#boxCommand.clear();
+    this.#boxVolumes.clear();
+    this.#switchOnlyDoors.clear();
+    this.#copyZstdDoors.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
     }
@@ -1682,31 +3193,183 @@ export class AmberClient {
     }
   }
 
+  /**
+   * One site call with one deadline, `timeoutMs` from now, across its wait for a connection, its stream, its one
+   * resend, and its HTTP/1.1 fallback. `h2Only` fails the call, unsent, when the site speaks HTTP/1.1. A create sets
+   * `sendsNothingOnceClosed`: once the client closes, it goes out no more, and one that waits for a connection gives
+   * up. A call that went out before is not touched, and its own handling after it goes on.
+   */
   private async requestSite(
     method: string,
     target: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
     timeoutMs = this.#config.timeoutMs,
+    h2Only = false,
+    sendsNothingOnceClosed = false,
   ): Promise<Record<string, unknown>> {
-    if (signal?.aborted) throw safeError('Amber site request aborted');
+    if (signal?.aborted) throw unsentError('Amber site request aborted');
     if (this.#dependencies.siteRequest) return this.#dependencies.siteRequest(method, target, body);
+    const closed = () => sendsNothingOnceClosed && this.#closed;
+    if (closed()) throw unsentError(CLIENT_CLOSED);
+    if (!(timeoutMs > 0)) throw unsentError('Amber site request timed out');
+    // The call's one deadline, from before any work of its own: its encoding comes out of its time too.
+    const deadline = Date.now() + timeoutMs;
     const url = new URL(target, `${this.#config.siteUrl}/`);
-    const encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    let encoded: Buffer;
+    try {
+      encoded = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+    } catch (error) {
+      if (error && typeof error === 'object') UNSENT.add(error);
+      throw error;
+    }
+    if (deadline - Date.now() <= 0) throw unsentError('Amber site request timed out');
+    // A create's wait for a connection, and for a socket on HTTP/1.1, also ends when its client closes.
+    const close = sendsNothingOnceClosed ? this.#closeController.signal : undefined;
+    if (url.protocol === 'https:') {
+      const origin = siteOrigin(url);
+      const headers: http2.OutgoingHttpHeaders = {
+        // Node would send `host:443`; HTTP/1.1 sends `url.host` in Host, so this does too.
+        ':authority': url.host,
+        accept: 'application/json',
+        'accept-encoding': 'identity',
+        authorization: `Bearer ${this.#config.apiKey}`,
+        'content-length': String(encoded.length),
+        ...(encoded.length ? { 'content-type': 'application/json' } : {}),
+        'user-agent': 'computesdk-amber',
+      };
+      // A call that the site never read goes once more, within its time; one that the site may have read never does.
+      // The stream itself listens to `signal` only, so a create that went out is never cut by its client's close.
+      const waits = close ? signal ? AbortSignal.any([signal, close]) : close : signal;
+      for (let attempt = 0; ; attempt += 1) {
+        if (closed()) throw unsentError(CLIENT_CLOSED);
+        if (signal?.aborted) throw unsentError('Amber site request aborted');
+        const left = deadline - Date.now();
+        if (left <= 0) throw unsentError('Amber site request timed out');
+        let entry: SiteSession | undefined;
+        try {
+          entry = await this.siteSession(url, origin, waits, left);
+        } catch (error) {
+          if (closed()) throw unsentError(CLIENT_CLOSED);
+          // No stream opened, so nothing of this call went out.
+          if (error && typeof error === 'object') UNSENT.add(error);
+          throw error;
+        }
+        // Nothing goes out after the call's time, its abort, or its client's close: each fails it as never sent. The
+        // time left is read once, and is the time the stream or the HTTP/1.1 call gets.
+        const afterWait = deadline - Date.now();
+        const fail = closed() ? CLIENT_CLOSED
+          : signal?.aborted ? 'Amber site request aborted'
+          : afterWait <= 0 ? 'Amber site request timed out'
+          : undefined;
+        if (fail) {
+          if (entry) releaseSiteSession(origin, entry);
+          throw unsentError(fail);
+        }
+        if (!entry) {
+          if (!h2Only) return this.requestSiteHttp1(url, method, encoded, signal, afterWait, close);
+          const error = unsentError('Amber site speaks HTTP/1.1');
+          SITE_NEEDS_H2.add(error);
+          throw error;
+        }
+        try {
+          return await siteStream(origin, entry, url, method, encoded, headers, signal, afterWait);
+        } catch (error) {
+          const unsent = error !== null && typeof error === 'object' && SITE_PRESEND.has(error);
+          if (!unsent || attempt > 0) {
+            if (unsent) UNSENT.add(error);
+            throw error;
+          }
+        }
+      }
+    }
+    return this.requestSiteHttp1(url, method, encoded, signal, deadline - Date.now(), close);
+  }
+
+  /**
+   * A connection of the site's origin with a free stream, claimed for one call, or undefined when the site speaks
+   * HTTP/1.1. While no connection has a free stream, every call waits for the origin's one dial. At maxConnections
+   * full connections, a call waits for a stream to close instead, within its own time.
+   */
+  private async siteSession(
+    url: URL,
+    origin: SiteOrigin,
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+  ): Promise<SiteSession | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    for (let stale = 0; ;) {
+      if (origin.http1) return undefined;
+      const entry = claimSiteSession(origin);
+      if (entry) return entry;
+      const left = deadline - Date.now();
+      if (left <= 0) throw unsentError('Amber site request timed out');
+      if (!origin.dial && origin.sessions.length >= SITE_H2.maxConnections) {
+        if (!origin.sessions.every((entry) => entry.active === 0)) {
+          await siteWait(siteFreed(origin), signal, left);
+          continue;
+        }
+        // No stream of these connections can close: each allows none. A site that raises its limit soon wakes this
+        // wait at once. Else the oldest such connection goes, and a new one is dialed, at most twice for the call.
+        try {
+          await siteWait(siteFreed(origin), signal, Math.min(SITE_H2.zeroLimitWaitMs, left));
+          continue;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+        }
+        // A call whose own time ran out drops no connection, as a call with more time may still wait on it.
+        if (deadline - Date.now() <= 0) throw unsentError('Amber site request timed out');
+        const claimed = claimSiteSession(origin);
+        if (claimed) return claimed;
+        const shut = origin.sessions.find((entry) => entry.active === 0
+          && entry.session.remoteSettings?.maxConcurrentStreams === 0);
+        if (shut) {
+          if (stale >= 2) throw unsentError('Amber site could not be reached');
+          stale += 1;
+          dropSiteSession(origin, shut);
+        }
+        continue;
+      }
+      const opened = await siteWait(dialSite(url, origin, left).promise, signal, left);
+      // A new connection that closed before any call took it counts against the call: the second one fails it.
+      if (opened?.done && (stale += 1) > 1) throw unsentError('Amber site could not be reached');
+    }
+  }
+
+  /**
+   * One site call over HTTP/1.1, through SITE_AGENT, within `timeoutMs` of wall-clock time. `closeSignal` is a create's
+   * client's close: while the request still waits for a socket it sent nothing, and the close ends it, as never sent.
+   */
+  private requestSiteHttp1(
+    url: URL,
+    method: string,
+    encoded: Buffer,
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+    closeSignal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    if (closeSignal?.aborted) return Promise.reject(unsentError(CLIENT_CLOSED));
+    if (signal?.aborted) return Promise.reject(unsentError('Amber site request aborted'));
+    if (!(timeoutMs > 0)) return Promise.reject(unsentError('Amber site request timed out'));
     return new Promise((resolve, reject) => {
       let settled = false;
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        request.destroy(safeError('Amber site request aborted'));
-        reject(safeError('Amber site request aborted'));
-      };
       const done = (error?: unknown, value?: Record<string, unknown>) => {
         if (settled) return;
         settled = true;
+        clearTimeout(clock);
         signal?.removeEventListener('abort', onAbort);
+        closeSignal?.removeEventListener('abort', onClose);
         if (error !== undefined) reject(error);
         else resolve(value!);
+      };
+      /** Ends the call with `error`, then the request: the request's own events come later, and find it settled. */
+      const end = (error: Error) => {
+        done(error);
+        request.destroy(error);
+      };
+      const onAbort = () => end(safeError('Amber site request aborted'));
+      const onClose = () => {
+        if (!request.socket) end(unsentError(CLIENT_CLOSED));
       };
       const request = https.request(url, {
         method,
@@ -1723,6 +3386,16 @@ export class AmberClient {
       }, (response) => {
         const chunks: Buffer[] = [];
         let length = 0;
+        // An answer cut after its head ends with no 'end': it fails with no status, so no create or fork is sent again.
+        const interrupted = () => {
+          request.destroy();
+          done(safeError('Amber site response ended before it was complete'));
+        };
+        response.once('error', interrupted);
+        response.once('aborted', interrupted);
+        response.once('close', () => {
+          if (!response.complete) interrupted();
+        });
         response.on('data', (chunk: Buffer) => {
           length += chunk.length;
           if (length > MAX_RESPONSE_BYTES) {
@@ -1733,29 +3406,22 @@ export class AmberClient {
           chunks.push(chunk);
         });
         response.on('end', () => {
-          const raw = Buffer.concat(chunks);
-          let parsed: Record<string, unknown> = {};
-          if (raw.length) {
-            try {
-              parsed = jsonObject(raw, 'Amber site');
-            } catch (error) {
-              done(error);
-              return;
-            }
-          }
-          const status = response.statusCode ?? 500;
-          if (status < 200 || status >= 300) {
-            const nested = parsed.error;
-            const code = normalizeErrorCode(nested && typeof nested === 'object'
-              ? (nested as Record<string, unknown>).code
-              : undefined);
-            done(safeError(`Amber site request failed (${status}, ${code})`, status, code));
-            return;
-          }
-          done(undefined, parsed);
+          const answer = siteAnswer(response.statusCode ?? 500, Buffer.concat(chunks));
+          if ('error' in answer) done(answer.error);
+          else done(undefined, answer.value);
         });
       });
+      // A wall clock to the call's deadline, over its wait for a socket and an answer that trickles in. `timeout`
+      // above ends only a socket that goes quiet. A call still waiting for a socket sent nothing.
+      const clock = setTimeout(() => {
+        end(request.socket ? safeError('Amber site request timed out') : unsentError('Amber site request timed out'));
+      }, timeoutMs);
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (closeSignal) {
+        closeSignal.addEventListener('abort', onClose, { once: true });
+        // Once the request has its socket, it may go out: a close then leaves it alone.
+        request.once('socket', () => closeSignal.removeEventListener('abort', onClose));
+      }
       request.once('timeout', () => request.destroy(safeError('Amber site request timed out')));
       request.once('error', (error) => {
         if ((error as Error).name === 'AmberError') done(error);
@@ -1766,17 +3432,24 @@ export class AmberClient {
     });
   }
 
-  private seedFromSite(value: Record<string, unknown>, id: string): SessionSeed {
+  /** The session passes of a site answer for a sandbox: `session_passes` when it gives them, else `session_pass`. */
+  private seedsFromSite(value: Record<string, unknown>, id: string): { placement: PlacementAnswer; seeds: SessionSeed[] } {
     const token = value.placement_token;
     const pass = value.session_pass;
     if (typeof token !== 'string' || typeof pass !== 'string' || !pass) {
       throw safeError('Amber site returned incomplete session credentials');
     }
-    return {
-      placement: verifyPlacementToken(token, id, this.#config.passPubkeys),
-      pass,
-      used: false,
-    };
+    const placement = verifyPlacementToken(token, id, this.#config.passPubkeys);
+    // The Door's view of a box leaves its volumes out, and the site's has them: so a sandbox this client did not make
+    // is known to hold a volume from its first request.
+    if (siteHoldsVolume(value.sandbox)) this.rememberBoxVolume(id);
+    const given = value.session_passes;
+    const passes = Array.isArray(given) && given.length > 0 && given.length <= MAX_SESSIONS_ASKED
+      && given.every((each) => typeof each === 'string' && each.length > 0)
+      ? given as string[]
+      : [pass];
+    const expiresAtMs = seedExpiry(placement, value.session_pass_expires_at);
+    return { placement, seeds: passes.map((each) => ({ placement, pass: each, used: false, expiresAtMs })) };
   }
 
   private cacheCreateSession(value: Record<string, unknown>, id: string): {
@@ -1789,13 +3462,74 @@ export class AmberClient {
     const pass = value.session_pass;
     let seed: SessionSeed | undefined;
     if (typeof pass === 'string' && pass) {
-      seed = { placement, pass, used: false };
-      this.rememberSession(id, seed);
+      seed = { placement, pass, used: false, expiresAtMs: seedExpiry(placement, value.session_pass_expires_at) };
+      this.rememberSession(id, placement, [seed]);
     }
     return { placement, seed };
   }
 
+  private rememberBoxVolume(id: string): void {
+    this.#boxVolumes.delete(id);
+    this.#boxVolumes.add(id);
+    while (this.#boxVolumes.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#boxVolumes.values().next().value;
+      if (oldest === undefined) break;
+      this.#boxVolumes.delete(oldest);
+    }
+  }
+
+  /** Whether this client knows the sandbox to hold a volume. */
+  holdsVolume(id: string): boolean {
+    return this.#boxVolumes.has(id);
+  }
+
+  /**
+   * Notes a sandbox that this client made as a snapshot, or saw as one in a list. A snapshot's labels are set when it
+   * is made and never change, so it stays one until it is destroyed.
+   */
+  rememberKnownSnapshot(id: string): void {
+    this.#knownSnapshots.delete(id);
+    this.#knownSnapshots.add(id);
+    while (this.#knownSnapshots.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#knownSnapshots.values().next().value;
+      if (oldest === undefined) break;
+      this.#knownSnapshots.delete(oldest);
+    }
+  }
+
+  /** Whether this client made or listed the sandbox as a snapshot, and has not destroyed it since. */
+  isKnownSnapshot(id: string): boolean {
+    return this.#knownSnapshots.has(id);
+  }
+
+  /** Notes whether the host of a sandbox takes `fork-batch`, as its create or fork answer said, and on which machine. */
+  private rememberForkBatch(id: string, data: Record<string, unknown>, placement: PlacementAnswer): void {
+    this.#boxForkBatch.delete(id);
+    if (data.fork_batch !== true) return;
+    this.#boxForkBatch.set(id, placement.mid);
+    while (this.#boxForkBatch.size > MAX_TRACKED_BOXES) {
+      const oldest = this.#boxForkBatch.keys().next().value;
+      if (oldest === undefined) break;
+      this.#boxForkBatch.delete(oldest);
+    }
+  }
+
+  private knownHome(id: string): string | undefined {
+    return this.#boxCommand.get(id)?.home ?? this.#boxHomes.get(id);
+  }
+
+  private rememberBoxCommand(id: string, root: boolean, home: string | undefined): void {
+    this.#boxHomes.delete(id);
+    const defaults = this.#defaultCommand;
+    this.#boxCommand.set(id, root === defaults.root && home === defaults.home ? defaults : { root, home });
+  }
+
   private rememberBoxHome(id: string, homeDir: string): void {
+    const command = this.#boxCommand.get(id);
+    if (command) {
+      if (command.home !== homeDir) this.rememberBoxCommand(id, command.root, homeDir);
+      return;
+    }
     this.#boxHomes.delete(id);
     this.#boxHomes.set(id, homeDir);
     while (this.#boxHomes.size > MAX_TRACKED_BOXES) {
@@ -1805,13 +3539,24 @@ export class AmberClient {
     }
   }
 
-  private rememberSession(id: string, seed: SessionSeed): void {
-    const now = Math.floor(Date.now() / 1_000);
+  /** Notes a sandbox's latest placement, and adds `seeds` to its unspent passes: those of another placement go. */
+  private rememberSession(id: string, placement: PlacementAnswer, seeds: SessionSeed[] = []): void {
+    const nowMs = Date.now();
+    const now = Math.floor(nowMs / 1_000);
     for (const [knownId, known] of this.#sessions) {
       if (known.placement.exp <= now) this.#sessions.delete(knownId);
     }
+    const known = this.#sessions.get(id);
+    const same = known !== undefined && this.samePlacement(known.placement, placement);
+    const kept = same ? known.seeds.filter((seed) => !seed.used && seed.expiresAtMs > nowMs) : [];
+    // When the last upload switched counts only on the same machine.
+    const lastUploadSwitchAt = same && known.placement.mid === placement.mid ? known.lastUploadSwitchAt : undefined;
     this.#sessions.delete(id);
-    this.#sessions.set(id, seed);
+    this.#sessions.set(id, {
+      placement,
+      seeds: [...kept, ...seeds].slice(-MAX_HELD_SEEDS),
+      ...(lastUploadSwitchAt === undefined ? {} : { lastUploadSwitchAt }),
+    });
     while (this.#sessions.size > MAX_TRACKED_BOXES) {
       const oldest = this.#sessions.keys().next().value;
       if (oldest === undefined) break;
@@ -1878,6 +3623,7 @@ export class AmberClient {
     socket.once('end', drop);
     socket.once('close', drop);
     socket.once('error', drop);
+    socket.resume();
     socket.unref();
     idle.push(entry);
     const parked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
@@ -2036,12 +3782,8 @@ export class AmberClient {
       && boundValues[0] === '1',
     );
     if (sessionBound && seed) seed.used = true;
-    const closes = reply.headers.connection?.some((value) => value.toLowerCase().includes('close')) ?? false;
     const reusable = keepIdle
-      && reply.status >= 200
-      && reply.status < 300
-      && !closes
-      && !reply.earlyBytes.length
+      && canKeepHttpReply(reply)
       && !socket.destroyed
       && socket.writable
       && socket.readableLength === 0;
@@ -2115,6 +3857,10 @@ export class AmberClient {
     const known = this.#sessions.get(id)?.placement;
     if (known) placements.push(known);
     this.#sessions.delete(id);
+    // Short operations that wait for a lane bind sessions of their own, as the sandbox's state starts again.
+    const lanes = this.#lanes.get(id);
+    this.#lanes.delete(id);
+    for (const wake of lanes?.waiting.splice(0) ?? []) wake(null);
     const ready = this.#readySessions.get(id);
     this.#readySessions.delete(id);
     for (const parked of ready ?? []) {
@@ -2134,14 +3880,16 @@ export class AmberClient {
     allowWhenPrewarmDisabled = false,
   ): void {
     const maxReady = allowWhenPrewarmDisabled
-      ? Math.max(1, this.#config.prewarmSessions)
+      ? Math.max(MAX_REUSABLE_LANES_PER_BOX, this.#config.prewarmSessions)
       : this.#config.prewarmSessions;
     if (
       this.#closed
       || this.epochOf(id) !== epoch
       || maxReady <= 0
+      || placement.exp < Math.floor(Date.now() / 1000) + 5
       || socket.destroyed
       || !socket.writable
+      || socket.readableEnded
       || socket.readableLength > 0
     ) {
       socket.destroy();
@@ -2180,6 +3928,7 @@ export class AmberClient {
     socket.once('end', drop);
     socket.once('close', drop);
     socket.once('error', drop);
+    socket.resume();
     socket.unref();
     list.push(parked);
     const hostParked = idleOnDoorHost.get(doorHost) ?? new Set<IdleDoor>();
@@ -2223,21 +3972,17 @@ export class AmberClient {
     return undefined;
   }
 
-  private async sessionSeedForPrewarm(id: string, epoch: number, signal: AbortSignal): Promise<SessionSeed | null> {
+  private async sessionSeedForPrewarm(
+    id: string,
+    epoch: number,
+    signal: AbortSignal,
+    repeatUpload = false,
+  ): Promise<SessionSeed | null> {
     if (this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
-    const cached = this.#sessions.get(id);
-    if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000) + 5) {
-      cached.used = true;
-      return cached;
-    }
-    const siteReply = await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`, undefined, signal);
-    if (this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
-    // Never wake sleeping/cold sandboxes during background prewarm.
-    if (this.hasColdWakeHint(siteReply)) return null;
-    const fresh = this.seedFromSite(siteReply, id);
-    fresh.used = true;
-    this.rememberSession(id, fresh);
-    return fresh;
+    // A background caller never wakes a sleeping or cold sandbox: it gets no pass for one.
+    const got = await this.acquireSeed(id, this.#config.timeoutMs, true, signal, repeatUpload);
+    if (!got || this.#closed || signal.aborted || this.epochOf(id) !== epoch) return null;
+    return got.seed;
   }
 
   private async prewarmOne(
@@ -2248,10 +3993,12 @@ export class AmberClient {
     let releaseSlot: (() => void) | undefined;
     try {
       releaseSlot = await this.#prewarmSlots.acquire(undefined, job.controller.signal);
-      if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
+      if (this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch || this.prewarmTarget() === 0) return null;
       job.started = true;
-      const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal);
-      if (!seed || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch) return null;
+      const seed = await this.sessionSeedForPrewarm(id, job.epoch, job.controller.signal, job.repeatUpload);
+      if (
+        !seed || this.#closed || job.controller.signal.aborted || this.epochOf(id) !== job.epoch || this.prewarmTarget() === 0
+      ) return null;
       const { reply, socket } = await this.doorRequest(seed.placement, buildRawRequest({
         method: 'POST',
         target: '/v1/sessions',
@@ -2262,6 +4009,7 @@ export class AmberClient {
         socket.destroy();
         return null;
       }
+      this.noteCopyZstd(seed.placement, answerData(reply));
       if (job.claimed) return { socket, placement: seed.placement };
       this.parkReadySession(id, job.epoch, seed.placement, socket);
       return null;
@@ -2283,8 +4031,19 @@ export class AmberClient {
     }
   }
 
-  private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions): void {
-    const target = Math.min(requestedTarget, this.#config.prewarmSessions);
+  private prewarmTarget(): number {
+    const { prewarmSessions, prewarmSessionsExplicit } = this.#config;
+    if (prewarmSessionsExplicit) return prewarmSessions;
+    let tracked = this.#boxCommand.size + this.#boxHomes.size;
+    if (tracked > MAX_ADAPTIVE_PREWARM_BOXES || this.#sessions.size > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
+    for (const id of this.#sessions.keys()) {
+      if (!this.#boxCommand.has(id) && !this.#boxHomes.has(id) && ++tracked > MAX_ADAPTIVE_PREWARM_BOXES) return 0;
+    }
+    return prewarmSessions;
+  }
+
+  private schedulePrewarm(id: string, requestedTarget = this.#config.prewarmSessions, repeatUpload = false): void {
+    const target = Math.min(requestedTarget, this.prewarmTarget());
     if (this.#closed || target <= 0) return;
     const ready = this.#readySessions.get(id)?.length ?? 0;
     const inflight = this.#prewarmJobs.get(id)?.size ?? 0;
@@ -2304,28 +4063,211 @@ export class AmberClient {
     for (let i = 0; i < needed; i += 1) {
       const controller = new AbortController();
       controllers.add(controller);
-      const job: PrewarmJob = { epoch, controller, started: false, claimed: false, promise: Promise.resolve(null) };
+      const job: PrewarmJob = { epoch, repeatUpload, controller, started: false, claimed: false, promise: Promise.resolve(null) };
       jobs.add(job);
       job.promise = this.prewarmOne(id, job);
     }
   }
 
   private async sessionSeed(id: string, timeoutMs = this.#config.timeoutMs): Promise<{ seed: SessionSeed; fromCache: boolean }> {
-    const cached = this.#sessions.get(id);
-    if (cached && !cached.used && cached.placement.exp >= Math.floor(Date.now() / 1000)) {
-      cached.used = true;
-      return { seed: cached, fromCache: true };
-    }
-    const fresh = this.seedFromSite(
-      await this.requestSite('GET', `/api/v1/sandboxes/${encodeURIComponent(id)}`, undefined, undefined, timeoutMs),
-      id,
-    );
-    fresh.used = true;
-    this.rememberSession(id, fresh);
-    return { seed: fresh, fromCache: false };
+    // Only a background caller gets null.
+    return (await this.acquireSeed(id, timeoutMs))!;
   }
 
-  private async boundSession(id: string): Promise<{ socket: tls.TLSSocket; placement: PlacementAnswer; fromCache: boolean }> {
+  /** Takes one unspent session pass that the client holds for a sandbox, and marks it spent. */
+  private takeSeed(id: string): SessionSeed | undefined {
+    const seeds = this.#sessions.get(id)?.seeds;
+    const nowMs = Date.now();
+    while (seeds?.length) {
+      const seed = seeds.shift()!;
+      if (!seed.used && seed.expiresAtMs > nowMs) {
+        seed.used = true;
+        return seed;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * One session pass for a sandbox, spent by this caller alone. A pass the client holds goes first. Otherwise the
+   * callers that find none in one turn share one `GET /api/v1/sandboxes/{id}`. It asks for a pass for each of them, and
+   * at least MIN_SESSIONS_ASKED, with `?sessions=N`, when more than one waits. The passes beyond them are held for the
+   * next callers. A caller that leaves, by its timeout or its signal, leaves the request to the others. A site that
+   * gives one pass for `?sessions=N` is from before it: then each caller asks alone, as before. A closed client asks for
+   * none: a background caller gets null, and any other fails.
+   */
+  private acquireSeed(
+    id: string,
+    timeoutMs: number,
+    background = false,
+    signal?: AbortSignal,
+    repeatUpload = false,
+  ): Promise<{ seed: SessionSeed; fromCache: boolean } | null> {
+    if (this.#closed) return background ? Promise.resolve(null) : Promise.reject(safeError(CLIENT_CLOSED));
+    const held = this.takeSeed(id);
+    if (held) return Promise.resolve({ seed: held, fromCache: true });
+    if (signal?.aborted) return Promise.reject(safeError('Amber site request aborted'));
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const end = () => {
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        this.leaveRefill(waiter);
+      };
+      const waiter: SeedWaiter = {
+        background,
+        repeatUpload,
+        deadlineMs: Date.now() + timeoutMs,
+        give: (seed) => {
+          if (done) return;
+          end();
+          resolve(seed && { seed, fromCache: false });
+        },
+        fail: (error) => {
+          if (done) return;
+          end();
+          reject(error);
+        },
+      };
+      const onAbort = () => waiter.fail(safeError('Amber site request aborted'));
+      const timer = setTimeout(() => waiter.fail(safeError('Amber site request timed out')), timeoutMs);
+      timer.unref?.();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.joinRefill(id, waiter);
+    });
+  }
+
+  /** Puts a waiter on the sandbox's shared request for passes: the one of its epoch, or a new one sent in a microtask. */
+  private joinRefill(id: string, waiter: SeedWaiter): void {
+    if (this.#closed) {
+      if (waiter.background) waiter.give(null);
+      else waiter.fail(safeError(CLIENT_CLOSED));
+      return;
+    }
+    const epoch = this.epochOf(id);
+    if (this.#siteGivesSessions === false) {
+      const alone: SeedRefill = { epoch, waiters: [waiter] };
+      waiter.refill = alone;
+      void this.sendRefill(id, alone);
+      return;
+    }
+    let refill = this.#seedRefills.get(id);
+    if (!refill || refill.epoch !== epoch) {
+      const fresh: SeedRefill = { epoch, waiters: [] };
+      this.#seedRefills.set(id, fresh);
+      queueMicrotask(() => void this.sendRefill(id, fresh));
+      refill = fresh;
+    }
+    waiter.refill = refill;
+    refill.waiters.push(waiter);
+  }
+
+  /** Ends a request for passes as its client closes: it is aborted, and its waiters get no pass. */
+  private endRefill(refill: SeedRefill): void {
+    refill.controller?.abort();
+    for (const waiter of refill.waiters.splice(0)) {
+      waiter.refill = undefined;
+      if (waiter.background) waiter.give(null);
+      else waiter.fail(safeError(CLIENT_CLOSED));
+    }
+  }
+
+  /** Takes a waiter off its request, and aborts the request once no one waits for it. */
+  private leaveRefill(waiter: SeedWaiter): void {
+    const refill = waiter.refill;
+    waiter.refill = undefined;
+    if (!refill) return;
+    const at = refill.waiters.indexOf(waiter);
+    if (at >= 0) refill.waiters.splice(at, 1);
+    if (!refill.waiters.length) refill.controller?.abort();
+  }
+
+  /**
+   * Sends a shared request for passes, and hands one to each of its waiters: callers in the foreground first, then
+   * prewarms, each in the order they came. The request leaves the sandbox's slot as it goes out, so a caller that comes
+   * later starts the next one, with its own timeout, rather than wait behind this one.
+   */
+  private async sendRefill(id: string, refill: SeedRefill): Promise<void> {
+    if (this.#seedRefills.get(id) === refill) this.#seedRefills.delete(id);
+    if (!refill.waiters.length || this.#closed) {
+      this.endRefill(refill);
+      return;
+    }
+    const count = refill.waiters.length;
+    // The prewarm after a repeat upload asks for MIN_SESSIONS_ASKED as well, so the next uploads find passes held. A
+    // prewarm after a lone upload asks for one.
+    const many = this.#siteGivesSessions !== false
+      && (count > 1 || refill.waiters.some((waiter) => waiter.background && Boolean(waiter.repeatUpload)));
+    const asked = many ? Math.min(MAX_SESSIONS_ASKED, Math.max(count, MIN_SESSIONS_ASKED)) : 1;
+    const controller = new AbortController();
+    refill.controller = controller;
+    this.#refillsOut.add(refill);
+    const timeoutMs = Math.max(1, Math.max(...refill.waiters.map((waiter) => waiter.deadlineMs)) - Date.now());
+    const target = `/api/v1/sandboxes/${encodeURIComponent(id)}${asked > 1 ? `?sessions=${asked}` : ''}`;
+    let reply: Record<string, unknown> | undefined;
+    let failure: unknown;
+    try {
+      reply = await this.requestSite('GET', target, undefined, controller.signal, timeoutMs);
+    } catch (error) {
+      failure = error;
+    }
+    this.#refillsOut.delete(refill);
+    const waiters = refill.waiters.splice(0);
+    for (const waiter of waiters) waiter.refill = undefined;
+    // close() already ended this request's waiters. A request whose last waiter left holds none of the passes it got.
+    if (this.#closed || !waiters.length || controller.signal.aborted) return;
+    let answer: ReturnType<AmberClient['seedsFromSite']> | undefined;
+    if (reply) {
+      try {
+        answer = this.seedsFromSite(reply, id);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!reply || !answer) {
+      for (const waiter of waiters) waiter.fail(failure);
+      return;
+    }
+    const cold = this.hasColdWakeHint(reply);
+    const given = reply.session_passes;
+    if (asked > 1 && !cold) this.#siteGivesSessions = Array.isArray(given) && given.length > 1;
+    const moved = this.epochOf(id) !== refill.epoch;
+    const { placement, seeds } = answer;
+    const leftover: SeedWaiter[] = [];
+    for (const waiter of [...waiters.filter((each) => !each.background), ...waiters.filter((each) => each.background)]) {
+      if (waiter.background && (cold || moved)) {
+        waiter.give(null);
+        continue;
+      }
+      const seed = seeds.shift();
+      if (!seed) {
+        leftover.push(waiter);
+        continue;
+      }
+      seed.used = true;
+      waiter.give(seed);
+    }
+    // A pass of a cold sandbox is never held: a later prewarm would spend it and wake the sandbox.
+    if (!moved && !cold) this.rememberSession(id, placement, seeds);
+    // Waiters that found no pass left, as when the site gave one, ask again together.
+    for (const waiter of leftover) this.joinRefill(id, waiter);
+  }
+
+  /** Aborts the prewarms of a sandbox, at its epoch, that wait for a slot and have not started. */
+  private dropUnstartedPrewarms(id: string): void {
+    const jobs = this.#prewarmJobs.get(id);
+    if (!jobs) return;
+    const epoch = this.epochOf(id);
+    for (const job of jobs) {
+      if (job.started || job.claimed || job.epoch !== epoch) continue;
+      jobs.delete(job);
+      job.controller.abort();
+    }
+    if (!jobs.size) this.#prewarmJobs.delete(id);
+  }
+
+  private async boundSession(id: string): Promise<BoundSession> {
     const deadlineMs = Date.now() + this.#config.timeoutMs;
     const ready = this.takeReadySession(id);
     if (ready) {
@@ -2394,6 +4336,8 @@ export class AmberClient {
     }
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) throw safeError('Amber Door request timed out');
+    // This caller binds a session of its own: a prewarm of the sandbox that has not started would only fetch one more.
+    this.dropUnstartedPrewarms(id);
     const { seed, fromCache } = await this.sessionSeed(id, remainingMs);
     const dialTimeoutMs = deadlineMs - Date.now();
     if (dialTimeoutMs <= 0) throw safeError('Amber Door request timed out');
@@ -2409,6 +4353,7 @@ export class AmberClient {
         if (isMoved(reply) || ((fromCache || retriedFromPool) && reply.status === 401)) throw new RefreshSessionError();
         throw doorReplyError(reply);
       }
+      this.noteCopyZstd(seed.placement, answerData(reply));
       return { socket, placement: seed.placement, fromCache };
     } catch (error) {
       socket.destroy();
@@ -2416,29 +4361,135 @@ export class AmberClient {
     }
   }
 
+  /** Whether the sandbox's Door is known to be older than PLC-22: its streams switch, so none is short. */
+  private switchesOnly(id: string): boolean {
+    const placement = this.#sessions.get(id)?.placement;
+    return placement !== undefined && this.#switchOnlyDoors.has(placement.mid);
+  }
+
+  /** The lanes of a sandbox at its epoch, made when there are none. */
+  private lanesOf(id: string, epoch: number): BoxLanes {
+    let lanes = this.#lanes.get(id);
+    if (!lanes || lanes.epoch !== epoch) {
+      lanes = { epoch, active: 0, waiting: [] };
+      this.#lanes.set(id, lanes);
+    }
+    return lanes;
+  }
+
+  /**
+   * A session for a short operation: a ready one, else one bound while fewer than MAX_REUSABLE_LANES_PER_BOX short
+   * operations of the sandbox hold or bind one. Past that, the operation waits for one of them to hand its connection
+   * over, for at most LANE_WAIT_MS, and then binds a session of its own. It counts in `lanes.active` from here on.
+   */
+  private async laneSession(id: string, lanes: BoxLanes): Promise<BoundSession> {
+    const ready = this.takeReadySession(id);
+    if (ready) {
+      lanes.active += 1;
+      return { socket: ready.socket, placement: ready.placement, fromCache: true };
+    }
+    if (lanes.active >= MAX_REUSABLE_LANES_PER_BOX && !this.#closed && this.#lanes.get(id) === lanes) {
+      const handed = await new Promise<BoundSession | null>((resolve) => {
+        const wake = (bound: BoundSession | null) => {
+          clearTimeout(timer);
+          resolve(bound);
+        };
+        const timer = setTimeout(() => {
+          const at = lanes.waiting.indexOf(wake);
+          if (at >= 0) lanes.waiting.splice(at, 1);
+          resolve(null);
+        }, LANE_WAIT_MS);
+        timer.unref?.();
+        lanes.waiting.push(wake);
+      });
+      // A handed session keeps the count of the operation that handed it over.
+      if (handed) return handed;
+    }
+    lanes.active += 1;
+    try {
+      return await this.boundSession(id);
+    } catch (error) {
+      this.leaveLane(id, lanes);
+      throw error;
+    }
+  }
+
+  /** Ends a short operation's hold on a lane: the first waiter, if any, binds a session of its own. */
+  private leaveLane(id: string, lanes: BoxLanes): void {
+    lanes.active -= 1;
+    if (lanes.active < MAX_REUSABLE_LANES_PER_BOX) lanes.waiting.shift()?.(null);
+    if (lanes.active <= 0 && !lanes.waiting.length && this.#lanes.get(id) === lanes) this.#lanes.delete(id);
+  }
+
+  /** Hands a kept session to the first short operation that waits for one at the same epoch. */
+  private handOff(id: string, lanes: BoxLanes, bound: BoundSession): boolean {
+    if (this.#closed || this.epochOf(id) !== lanes.epoch || !lanes.waiting.length) return false;
+    // The same health that a parked session needs (parkReadySession).
+    const { socket, placement } = bound;
+    if (
+      placement.exp < Math.floor(Date.now() / 1000) + 5
+      || socket.destroyed
+      || !socket.writable
+      || socket.readableEnded
+      || socket.readableLength > 0
+    ) return false;
+    const wake = lanes.waiting.shift();
+    if (!wake) return false;
+    wake({ socket: bound.socket, placement: bound.placement, fromCache: true });
+    return true;
+  }
+
+  /**
+   * Runs `operation` on a session of the sandbox, and binds the session again once if the first one turned out stale.
+   * With `short`, the operation shares the sandbox's lanes (laneSession): it must be short and leave its connection
+   * reusable, as a request or a stream in one body does.
+   */
   private async withSession<T>(
     id: string,
     operation: (socket: tls.TLSSocket, placement: PlacementAnswer, fromCache: boolean) => Promise<T>,
+    reusable?: (result: T) => boolean,
+    short = false,
   ): Promise<T> {
     boxId(id);
     const endBoxOp = this.beginBoxOp(id);
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const epoch = this.epochOf(id);
-        let bound: Awaited<ReturnType<AmberClient['boundSession']>> | undefined;
+        const lanes = short ? this.lanesOf(id, epoch) : undefined;
+        let bound: BoundSession | undefined;
+        let inLane = false;
         try {
-          bound = await this.boundSession(id);
+          if (lanes) {
+            bound = await this.laneSession(id, lanes);
+            inLane = true;
+          } else {
+            bound = await this.boundSession(id);
+          }
           const result = await operation(bound.socket, bound.placement, bound.fromCache);
-          if (this.epochOf(id) === epoch) this.schedulePrewarm(id);
+          const current = this.#sessions.get(id)?.placement;
+          let handed = false;
+          if (reusable?.(result) && (!current || this.samePlacement(current, bound.placement))) {
+            if (lanes && this.handOff(id, lanes, bound)) {
+              inLane = false;
+              handed = true;
+            } else {
+              this.parkReadySession(id, epoch, bound.placement, bound.socket, true);
+            }
+            bound = undefined;
+          }
+          // A session handed to the next operation stays in use: the sandbox needs no prewarm for it.
+          if (!handed && this.epochOf(id) === epoch) this.schedulePrewarm(id);
           return result;
         } catch (error) {
-          if (attempt === 0 && error instanceof RefreshSessionError) {
+          // A second stale session ends the loop, with an error that says so.
+          if (error instanceof RefreshSessionError) {
             this.evictSandbox(id);
             continue;
           }
           throw error;
         } finally {
           bound?.socket.destroy();
+          if (lanes && inLane) this.leaveLane(id, lanes);
         }
       }
       throw safeError('Amber sandbox moved while refreshing its session');
@@ -2462,7 +4513,7 @@ export class AmberClient {
       );
       if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
       return reply;
-    });
+    }, canKeepHttpReply, true);
   }
 
   private async sessionFrames(
@@ -2470,68 +4521,217 @@ export class AmberClient {
     target: string,
     body: Record<string, unknown>,
     input?: Buffer,
-    options: FrameStreamOptions & { timeoutMs?: number | null } = {},
-  ): Promise<{ end: Record<string, unknown>; stdout: Buffer; stderr: Buffer }> {
+    options: FrameStreamOptions & { timeoutMs?: number | null; copyZstd?: 'in' | 'out' } = {},
+  ): Promise<FrameStreamResult> {
+    const timeoutMs = options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs;
+    // A copy goes packed with zstd to a Door that said it takes it (copy_zstd), and as it is to any other.
+    const codec = options.copyZstd ? this.zstd : undefined;
+    const plainStart = Buffer.from(JSON.stringify(body));
+    const zstdStart = codec ? Buffer.from(JSON.stringify({ ...body, compression: 'zstd' })) : plainStart;
+    let packedOnce: PackedInput | undefined;
+    const packed = () => (codec && input ? (packedOnce ??= new PackedInput(input, codec, zstdStart)) : undefined);
+    const packs = (placement: PlacementAnswer | undefined) => codec !== undefined && placement !== undefined
+      && this.#copyZstdDoors.has(placement.mid);
+    // On a Door known to take zstd, an input is short when it packs into one request body.
+    const known = packs(this.#sessions.get(id)?.placement) ? packed() : undefined;
+    const short = (known ? known.bodySize !== undefined : framedSize(plainStart, input) !== undefined)
+      && !this.switchesOnly(id);
     return this.withSession(id, async (socket, placement, fromCache) => {
-      const reply = await rawExchange(socket, buildRawRequest({
-        method: 'POST',
-        target,
-        host: placement.sname,
-        body: Buffer.from(JSON.stringify(body)),
-        upgrade: true,
-      }), this.#config.timeoutMs);
-      if (reply.status !== 101) {
-        if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
-        throw doorReplyError(reply);
+      let zstd = packs(placement);
+      for (;;) {
+        const start = zstd ? zstdStart : plainStart;
+        const packedInput = zstd ? packed() : undefined;
+        const streamOptions = zstd && codec && options.copyZstd === 'out' ? { ...options, unpackStdout: codec.unpack } : options;
+        // A stream that fits in one request body goes in it, so the connection and its session serve the next request.
+        const framed = this.#switchOnlyDoors.has(placement.mid)
+          ? undefined
+          : packedInput ? packedInput.body() : framesInBody(start, input);
+        if (framed) {
+          const reply = await rawExchange(socket, buildRawRequest({
+            method: 'POST',
+            target,
+            host: placement.sname,
+            body: framed,
+            contentType: FRAMES_TYPE,
+          }), this.#config.timeoutMs, undefined, true);
+          if (reply.status === 200 && hasFramesType(reply.headers)) {
+            if (!isChunked(reply.headers)) throw safeError('Amber Door answered a stream without chunked encoding');
+            // The Door took the body: its input is the bytes in `framed`, after the start frame.
+            if (packedInput) packedInput.markSent(packedInput.slices);
+            else if (options.onInputSent) eachInputPiece(framed, 5 + start.length, 0, options.onInputSent);
+            return runFrameStream(socket, reply.earlyBytes, packedInput, timeoutMs, streamOptions, { keep: keepsConnection(reply) });
+          }
+          if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+          if (zstd && refusesCompression(reply)) {
+            // A Door that went back to before copy_zstd: the copy goes again as it is, as do the next ones to it.
+            this.#copyZstdDoors.delete(placement.mid);
+            zstd = false;
+            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RetryPlainCopy();
+            continue;
+          }
+          if (!asksForSwitch(reply)) throw doorReplyError(reply);
+          // A Door older than PLC-22: this stream and the next ones to it switch to frames.
+          this.#switchOnlyDoors.add(placement.mid);
+          if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+        }
+        const reply = await rawExchange(socket, buildRawRequest({
+          method: 'POST',
+          target,
+          host: placement.sname,
+          body: start,
+          upgrade: true,
+        }), this.#config.timeoutMs);
+        if (reply.status !== 101) {
+          if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+          if (zstd && refusesCompression(reply)) {
+            this.#copyZstdDoors.delete(placement.mid);
+            zstd = false;
+            if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RetryPlainCopy();
+            continue;
+          }
+          throw doorReplyError(reply);
+        }
+        // The switch uses this connection up. During a large upload, get the next session ready in the background. An
+        // upload that comes soon after another on this placement is a repeat upload (REPEAT_UPLOAD_MS).
+        if (input?.length) {
+          const known = this.#sessions.get(id);
+          const same = known !== undefined && known.placement.mid === placement.mid && this.samePlacement(known.placement, placement);
+          const now = performance.now();
+          const repeatUpload = same && known.lastUploadSwitchAt !== undefined && now - known.lastUploadSwitchAt <= REPEAT_UPLOAD_MS;
+          if (same) known.lastUploadSwitchAt = now;
+          this.schedulePrewarm(id, this.#config.prewarmSessions, repeatUpload);
+        }
+        return runFrameStream(socket, reply.earlyBytes, packedInput ?? input, timeoutMs, streamOptions);
       }
-      return runFrameStream(
-        socket,
-        reply.earlyBytes,
-        input,
-        options.timeoutMs === undefined ? this.#config.timeoutMs : options.timeoutMs,
-        options,
-      );
+      // A stream that fits in one body is short; a larger upload binds a session of its own, so uploads run in parallel.
+    }, (result) => result.reusable, short).catch((error: unknown) => {
+      // The refused copy goes again once, as it is, on a session of its own: it never asks for zstd again.
+      if (error instanceof RetryPlainCopy && options.copyZstd) {
+        return this.sessionFrames(id, target, body, input, { ...options, copyZstd: undefined });
+      }
+      throw error;
     });
   }
 
-  private async reconcileAllocation(label: string): Promise<void> {
+  /**
+   * Deletes, best effort, what the site placed under a request label after a create or fork failed with `after`. A
+   * failure that placed nothing (placedNothing) needs no sweep. After a failure with no answer, the site can commit
+   * just after the connection broke: so a sweep that found nothing looks once more, SWEEP_AGAIN_MS later.
+   */
+  private async reconcileAllocation(label: string, after?: unknown): Promise<void> {
+    if (after !== undefined && placedNothing(after)) return;
+    if (await this.sweepLabel(label) > 0 || this.#closed || after === undefined || !noAnswer(after)) return;
+    await this.pauseUnlessClosed(SWEEP_AGAIN_MS);
+    if (!this.#closed) await this.sweepLabel(label);
+  }
+
+  /** One sweep of a label: at most MAX_LABEL_SWEEPS of a client at a time. Answers how many sandboxes it found. */
+  private async sweepLabel(label: string): Promise<number> {
+    if (this.#labelSweeps >= MAX_LABEL_SWEEPS) await new Promise<void>((go) => this.#sweepsWaiting.push(go));
+    else this.#labelSweeps += 1;
     try {
       const found = await this.requestSite('GET', `/api/v1/sandboxes?label=${REQUEST_LABEL_KEY}=${label}`);
       const sandboxes = Array.isArray(found.sandboxes) ? found.sandboxes : [];
+      let count = 0;
       for (const item of sandboxes) {
         if (!item || typeof item !== 'object') continue;
         const labels = (item as Record<string, unknown>).labels;
         if (!labels || typeof labels !== 'object' || (labels as Record<string, unknown>)[REQUEST_LABEL_KEY] !== label) continue;
         const id = (item as Record<string, unknown>).id;
         if (typeof id === 'string' && /^box_[a-z2-7]{16}$/.test(id)) {
+          count += 1;
           await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
         }
       }
+      return count;
     } catch {
       // The original allocation error remains the useful failure. The sweep is best effort.
+      return 0;
+    } finally {
+      const next = this.#sweepsWaiting.shift();
+      if (next) next();
+      else this.#labelSweeps -= 1;
     }
+  }
+
+  /** Waits `ms`, or less if the client closes. */
+  private pauseUnlessClosed(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.#closeWaits.delete(end);
+        resolve();
+      };
+      const timer = setTimeout(end, ms);
+      this.#closeWaits.add(end);
+    });
   }
 
   async create(
     options: AmberCreateOptions = {},
     defaultEnvs?: Record<string, string>,
   ): Promise<AmberSandbox> {
+    // A host can hold a volume for a moment after its last box was deleted on the site by another caller, and the
+    // site can place a volume on a host that cannot take it yet. The Door then refuses the create with
+    // `volume_in_use` or `moved`, and the create pass is spent: so each try asks the site again, within the timeout.
+    const deadline = Date.now() + (options.readyTimeoutMs ?? this.#config.timeoutMs);
+    let inUse = 0;
+    let moved = 0;
+    for (;;) {
+      try {
+        return await this.createOnce(options, defaultEnvs);
+      } catch (error) {
+        const refusal = error && typeof error === 'object' ? HOST_VOLUME_REFUSALS.get(error) : undefined;
+        const delayMs = refusal === 'volume_in_use'
+          ? VOLUME_IN_USE_RETRY_MS[inUse++]
+          : refusal === 'moved'
+            ? VOLUME_MOVED_RETRY_MS[Math.min(moved++, VOLUME_MOVED_RETRY_MS.length - 1)]
+            : undefined;
+        // `!(... < deadline)` also stops at once when the timeout is not a number.
+        if (delayMs === undefined || !(Date.now() + delayMs < deadline)) throw error;
+        await sleep(delayMs);
+      }
+    }
+  }
+
+  private async createOnce(
+    options: AmberCreateOptions,
+    defaultEnvs: Record<string, string> | undefined,
+  ): Promise<AmberSandbox> {
     const size = options.size ?? this.#config.size ?? 'mu';
     if (!['mu', 's', 'm', 'l'].includes(size)) throw safeError('Amber size must be mu, s, m, or l');
     const template = options.template === undefined ? undefined : validateAmberTemplate(options.template);
-    const rawPerson = options.person !== undefined ? options.person : this.#config.person;
+    const requested = normalizeAmberUser(options.user);
+    // Root provisions no user of its own: the box gets its person as it would otherwise, and its commands run as root.
+    const runAsRoot = requested === 'root' || (requested === undefined && this.#defaultCommand.root);
+    const user = runAsRoot
+      ? undefined
+      : requested ?? (options.person === undefined ? this.#config.user : undefined);
+    const rawPerson = user
+      ? { name: user, home: `/home/${user}` }
+      : options.person !== undefined ? options.person : this.#config.person;
     const person = resolveOptionalPerson(rawPerson);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const name = options.name ?? `csdk-${requestLabel.slice(0, 16)}`;
     const ttlSeconds = options.ttlSeconds === undefined ? this.#config.ttlSeconds : options.ttlSeconds;
+    if (ttlSeconds !== null && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 604_800)) {
+      throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
+    }
     const siteBody: Record<string, unknown> = { size, name, labels, ttl_seconds: ttlSeconds };
+    const volumes = options.volumes === undefined || options.volumes.length === 0 ? undefined : siteVolumes(options.volumes);
+    if (volumes) siteBody.volumes = volumes;
     if (template !== undefined) siteBody.template = template;
     let placed: Record<string, unknown>;
     try {
-      placed = await this.requestSite('POST', '/api/v1/sandboxes', siteBody);
+      placed = await this.placeCreate(siteBody);
     } catch (error) {
-      await this.reconcileAllocation(requestLabel);
+      // The site refuses a volume that a live sandbox holds, and waiting does not free it (VOL-15): so the
+      // provider's settle loop stops at once.
+      if (error && typeof error === 'object' && (error as { code?: string }).code === 'volume_in_use') {
+        (error as { volumeHeld?: boolean }).volumeHeld = true;
+      }
+      await this.reconcileAllocation(requestLabel, error);
       throw error;
     }
     let id: string | undefined;
@@ -2552,7 +4752,9 @@ export class AmberClient {
       const network = options.network ?? this.#config.network;
       if (network === 'public' || network === 'none') hostBody.network = network;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      if (ttlSeconds !== null) hostBody.ttl_seconds = ttlSeconds;
       if (person) hostBody.person = { name: person.name, home: person.home };
+      if (volumes) hostBody.volumes = hostVolumes(placed.volume_binds, volumes.length);
       const { reply, sessionParked } = await this.hostPassRequest(
         placement,
         createPass,
@@ -2574,19 +4776,177 @@ export class AmberClient {
       const homeDir = person
         ? (extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? person.home)
         : DEFAULT_AGENT_HOME;
-      this.rememberBoxHome(id, homeDir);
+      this.rememberBoxCommand(id, runAsRoot, homeDir);
+      this.rememberForkBatch(id, data, placement);
+      this.noteCopyZstd(placement, data);
+      if (volumes || dataHoldsVolume(data)) this.rememberBoxVolume(id);
       if (!sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, homeDir);
     } catch (error) {
       if (id) {
+        const code = error && typeof error === 'object' ? (error as { code?: string }).code : undefined;
+        if (volumes && (code === 'volume_in_use' || code === 'moved')) HOST_VOLUME_REFUSALS.set(error as object, code);
         this.#boxHomes.delete(id);
+        this.#boxCommand.delete(id);
+        this.#boxVolumes.delete(id);
+        this.#boxForkBatch.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
-        await this.reconcileAllocation(requestLabel);
+        await this.reconcileAllocation(requestLabel, error);
       }
       throw error;
     }
+  }
+
+  /**
+   * The site's placement of one create, as `POST /api/v1/sandboxes`. A body that cannot be sent fails here, marked as
+   * never sent, so that no sweep looks for its label. The creates that start in one turn go from a microtask, with no
+   * timer: one alone as before, and two or more as `POST /api/v1/sandboxes/batch` calls (flushCreateTurn).
+   */
+  private placeCreate(siteBody: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.#closed) return Promise.reject(unsentError(CLIENT_CLOSED));
+    try {
+      JSON.stringify(siteBody);
+    } catch (error) {
+      if (error && typeof error === 'object') UNSENT.add(error);
+      return Promise.reject(error);
+    }
+    if (this.#dependencies.siteRequest || !this.#siteTakesCreateBatch) {
+      return this.requestSite('POST', '/api/v1/sandboxes', siteBody, undefined, this.#config.timeoutMs, false, true);
+    }
+    return new Promise((done, failed) => {
+      let turn = this.#createTurn;
+      if (!turn) {
+        const started: CreateItem[] = [];
+        this.#createTurn = turn = started;
+        queueMicrotask(() => this.flushCreateTurn(started));
+      }
+      turn.push({ body: siteBody, done, failed });
+    });
+  }
+
+  /**
+   * Sends the creates of a turn in calls of about equal size, at most CREATE_BATCH_MOST each, all within one deadline
+   * from the flush. A create alone goes alone, and so does each create to a site that speaks HTTP/1.1, as before: only
+   * an h2 site gets batches. A dial that fails fails each create, as never sent, with no second dial for each.
+   */
+  private flushCreateTurn(turn: CreateItem[]): void {
+    if (this.#createTurn === turn) this.#createTurn = undefined;
+    if (!turn.length) return;
+    if (this.#closed) {
+      for (const item of turn) item.failed(unsentError(CLIENT_CLOSED));
+      return;
+    }
+    if (turn.length === 1) {
+      this.placeCreateAlone(turn[0]!);
+      return;
+    }
+    const deadline = Date.now() + this.#config.timeoutMs;
+    void this.siteSpeaksH2(deadline).then((h2) => {
+      if (this.#closed) {
+        for (const item of turn) item.failed(unsentError(CLIENT_CLOSED));
+        return;
+      }
+      if (typeof h2 !== 'boolean') {
+        for (const item of turn) item.failed(copySiteError(h2.error));
+        return;
+      }
+      if (!h2) {
+        for (const item of turn) this.placeCreateAlone(item, deadline);
+        return;
+      }
+      const calls = Math.ceil(turn.length / CREATE_BATCH_MOST);
+      for (let call = 0, at = 0; call < calls; call += 1) {
+        const chunk = turn.slice(at, at += Math.ceil((turn.length - at) / (calls - call)));
+        if (chunk.length === 1) this.placeCreateAlone(chunk[0]!, deadline);
+        else void this.placeCreateBatch(chunk, deadline);
+      }
+    });
+  }
+
+  /**
+   * Whether the site speaks h2: known from a connection it holds, or from the origin's one dial, which the calls would
+   * wait for anyway. A dial that fails gives its error, marked as never sent.
+   */
+  private async siteSpeaksH2(deadline: number): Promise<boolean | { error: unknown }> {
+    try {
+      const url = new URL(this.#config.siteUrl);
+      const origin = siteOrigin(url);
+      if (origin.http1) return false;
+      if (origin.sessions.some((entry) => !entry.done)) return true;
+      const left = deadline - Date.now();
+      await siteWait(dialSite(url, origin, left).promise, this.#closeController.signal, left);
+      return !origin.http1;
+    } catch (error) {
+      if (error && typeof error === 'object') UNSENT.add(error);
+      return { error };
+    }
+  }
+
+  private placeCreateAlone(item: CreateItem, deadline?: number): void {
+    if (this.#closed) {
+      item.failed(unsentError(CLIENT_CLOSED));
+      return;
+    }
+    const timeoutMs = deadline === undefined ? this.#config.timeoutMs : deadline - Date.now();
+    this.requestSite('POST', '/api/v1/sandboxes', item.body, undefined, timeoutMs, false, true)
+      .then(item.done, item.failed);
+  }
+
+  /**
+   * One batch call for the creates of `chunk`. Each create gets its own result, as a create alone would, and fails or
+   * goes on alone: its label is its own, so a failure looks only for its own sandbox. A batch that the site refused
+   * unread sends its creates alone, and a site without the route gets each later create alone. Any other failure of
+   * the call, with or without a status, fails each create with it, as it would have failed alone. A batch goes only
+   * on an h2 connection: a site found speaking HTTP/1.1 gets its creates alone.
+   */
+  private async placeCreateBatch(chunk: CreateItem[], deadline: number): Promise<void> {
+    if (this.#closed) {
+      for (const item of chunk) item.failed(unsentError(CLIENT_CLOSED));
+      return;
+    }
+    let answer: Record<string, unknown>;
+    try {
+      answer = await this.requestSite(
+        'POST',
+        CREATE_BATCH_PATH,
+        { creates: chunk.map((item) => item.body) },
+        undefined,
+        deadline - Date.now(),
+        true,
+        true,
+      );
+    } catch (error) {
+      const status = (error as { status?: unknown } | null)?.status;
+      if (status === 404 || status === 405) this.#siteTakesCreateBatch = false;
+      const unread = (typeof status === 'number' && BATCH_REFUSED_UNREAD.has(status))
+        || (error !== null && typeof error === 'object' && SITE_NEEDS_H2.has(error));
+      if (unread && this.#closed) {
+        for (const item of chunk) item.failed(unsentError(CLIENT_CLOSED));
+      } else if (unread) {
+        for (const item of chunk) this.placeCreateAlone(item, deadline);
+      } else {
+        for (const item of chunk) item.failed(copySiteError(error));
+      }
+      return;
+    }
+    const results = answer.results;
+    if (!Array.isArray(results) || results.length !== chunk.length) {
+      // The site may have placed some of them: each create looks for its own sandbox.
+      for (const item of chunk) item.failed(safeError('Amber site did not answer each create of its batch once'));
+      return;
+    }
+    const outcomes = batchOutcomes(chunk, results);
+    if (!outcomes) {
+      for (const item of chunk) item.failed(safeError('Amber site returned an inconsistent create batch'));
+      return;
+    }
+    chunk.forEach((item, index) => {
+      const result = outcomes[index]!;
+      if ('error' in result) item.failed(result.error);
+      else item.done(result.value);
+    });
   }
 
   async fork(
@@ -2604,6 +4964,29 @@ export class AmberClient {
     if ((options as { template?: unknown }).template !== undefined) {
       throw safeError('Amber forks keep their parent\'s disk image, so fork() does not take a template option');
     }
+    const user = (options as { user?: unknown }).user;
+    if (user !== undefined && user !== 'root') {
+      throw safeError('Amber forks keep their parent\'s user, so fork() takes only user "root", to run commands as root');
+    }
+    const readyTimeoutMs = options.readyTimeoutMs as unknown;
+    if (
+      readyTimeoutMs !== undefined
+      && !(Number.isInteger(readyTimeoutMs) && (readyTimeoutMs as number) >= 1 && (readyTimeoutMs as number) <= MAX_READY_TIMEOUT_MS)
+    ) {
+      throw safeError(`Amber readyTimeoutMs must be an integer from 1 through ${MAX_READY_TIMEOUT_MS}`);
+    }
+    // Checked before the fork joins its parent's wave, which a throw after that would leave waiting for it.
+    const ttlSeconds = options.ttlSeconds as unknown;
+    if (ttlSeconds !== undefined && ttlSeconds !== null
+      && (!Number.isInteger(ttlSeconds) || (ttlSeconds as number) < 1 || (ttlSeconds as number) > 604_800)) {
+      throw safeError('Amber ttlSeconds must be null or an integer from 1 through 604800');
+    }
+    const forkLabels = options.labels as unknown;
+    if (forkLabels !== undefined && (!forkLabels || typeof forkLabels !== 'object' || Array.isArray(forkLabels))) {
+      throw safeError('Amber labels must be an object');
+    }
+    const runAsRoot = user === 'root' || (this.#boxCommand.get(parentId)?.root ?? this.#defaultCommand.root);
+    const parentHome = this.knownHome(parentId);
     const requestLabel = randomBytes(12).toString('hex');
     const labels = { ...options.labels, [REQUEST_LABEL_KEY]: requestLabel };
     const siteBody: Record<string, unknown> = {};
@@ -2611,11 +4994,35 @@ export class AmberClient {
     if (options.name) siteBody.name = options.name;
     siteBody.labels = labels;
     if (options.ttlSeconds !== undefined) siteBody.ttl_seconds = options.ttlSeconds;
+    // Sent only when asked: a host from before volumes refuses a field it does not know.
+    if (options.detachVolumes === true) siteBody.detach_volumes = true;
+    // Forks of one parent that start together go to its host in one call, which pauses the parent once for all of
+    // them. A batch takes only labels and a ready timeout of 60 s at most, so a fork with more goes alone. So does a
+    // fork of a parent whose host this client has not seen say that it takes batches.
+    const batchable = options.name === undefined
+      && options.detachVolumes !== true
+      && (options.readyTimeoutMs === undefined || options.readyTimeoutMs <= MAX_BATCH_READY_TIMEOUT_MS)
+      && this.#boxForkBatch.has(parentId);
+    const wave = batchable ? this.joinForkWave(parentId) : undefined;
+    let inWave = wave !== undefined;
+    const leaveWave = () => {
+      if (!inWave) return;
+      inWave = false;
+      wave!.atSite -= 1;
+      this.flushForkWave(parentId, wave!, false);
+    };
+    // Batchable forks with no labels of their caller, such as restores of a snapshot, that start in one turn with the
+    // same options ask the site in one counted call, so that their passes come back together.
+    const counted = batchable && this.#siteTakesForkCount && (options.labels === undefined || Object.keys(options.labels).length === 0);
     let placed: Record<string, unknown>;
     try {
-      placed = await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
+      placed = counted
+        ? await this.reserveFork(parentId, siteBody, requestLabel, user === 'root', leaveWave)
+        : await this.requestSite('POST', `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`, siteBody);
     } catch (error) {
-      await this.reconcileAllocation(requestLabel);
+      leaveWave();
+      // A counted fork's call already looked for what the site placed under the label that it sent.
+      if (!counted) await this.reconcileAllocation(requestLabel, error);
       throw error;
     }
     let id: string | undefined;
@@ -2630,8 +5037,12 @@ export class AmberClient {
       if (options.name) hostBody.name = options.name;
       if (siteBox.labels) hostBody.labels = siteBox.labels;
       if (options.readyTimeoutMs !== undefined) hostBody.ready_timeout_ms = options.readyTimeoutMs;
+      if (options.detachVolumes === true) hostBody.detach_volumes = true;
       const shouldPrewarm = options.prewarm ?? (options.ttlSeconds !== null);
-      const { reply, sessionParked } = await this.hostPassRequest(
+      const childId = id;
+      // The parent moved to a machine whose host has not said that it takes batches: this fork goes alone.
+      if (placement.mid !== this.#boxForkBatch.get(parentId)) leaveWave();
+      const alone = () => this.hostPassRequest(
         placement,
         forkPass,
         'POST',
@@ -2639,38 +5050,379 @@ export class AmberClient {
         hostBody,
         requestLabel,
         shouldPrewarm,
-        shouldPrewarm ? { bindSession: { id, epoch, seed } } : {},
+        shouldPrewarm ? { bindSession: { id: childId, epoch, seed } } : {},
       );
+      const { reply, sessionParked } = inWave
+        ? await new Promise<HostPassReply>((done, failed) => {
+          inWave = false;
+          const batchOptions: Record<string, unknown> = {};
+          if (siteBox.labels) batchOptions.labels = siteBox.labels;
+          if (options.readyTimeoutMs !== undefined) batchOptions.ready_timeout_ms = options.readyTimeoutMs;
+          wave!.ready.push({ id: childId, placement, forkPass, options: batchOptions, alone, done, failed });
+          wave!.atSite -= 1;
+          this.flushForkWave(parentId, wave!, false);
+        })
+        : await alone();
       const data = hostData(reply, id);
       if (siteBox.name !== undefined || options.name !== undefined) {
         data.name ??= siteBox.name ?? options.name;
       }
       data.expires_at ??= siteBox.expires_at;
-      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.#boxHomes.get(parentId);
-      if (inheritedHome !== undefined) this.rememberBoxHome(id, inheritedHome);
+      const inheritedHome = extractBoxPersonHome(data) ?? extractBoxPersonHome(siteBox) ?? this.knownHome(parentId) ?? parentHome;
+      this.rememberBoxCommand(id, runAsRoot, inheritedHome);
+      this.rememberForkBatch(id, data, placement);
+      this.noteCopyZstd(placement, data);
       if (shouldPrewarm && !sessionParked) this.schedulePrewarm(id, 1);
       return new AmberSandbox(this, data, defaultEnvs, inheritedHome ?? null);
     } catch (error) {
+      leaveWave();
       if (id) {
         this.#boxHomes.delete(id);
+        this.#boxCommand.delete(id);
+        this.#boxForkBatch.delete(id);
         this.evictSandbox(id);
         await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`).catch(() => undefined);
       } else {
-        await this.reconcileAllocation(requestLabel);
+        await this.reconcileAllocation(requestLabel, error);
       }
       throw error;
     }
   }
 
-  async list(): Promise<AmberSandbox[]> {
-    const reply = await this.requestSite('GET', '/api/v1/sandboxes');
+  /**
+   * The site's placement of a fork that can share a counted call: the forks of one parent that start in one turn with
+   * the same size, lease and user go to the site as one `POST /api/v1/sandboxes/{parent}/fork` with `count`, sent from
+   * a microtask, with no timer. A fork alone goes with its own body, as before.
+   */
+  private reserveFork(
+    parentId: string,
+    body: Record<string, unknown>,
+    requestLabel: string,
+    root: boolean,
+    leave: () => void,
+  ): Promise<Record<string, unknown>> {
+    const key = JSON.stringify([parentId, body.size ?? null, body.ttl_seconds === undefined ? 'inherit' : body.ttl_seconds, root]);
+    return new Promise((done, failed) => {
+      let group = this.#forkReserves.get(key);
+      if (!group) {
+        const started: ForkReserve[] = [];
+        this.#forkReserves.set(key, group = started);
+        queueMicrotask(() => this.flushForkReserves(parentId, key, started));
+      }
+      group.push({ body, requestLabel, done, failed, leave });
+    });
+  }
+
+  /** Sends the counted calls of a turn, of at most MAX_FORK_BATCH forks each. Each fork's promise settles. */
+  private flushForkReserves(parentId: string, key: string, group: ForkReserve[]): void {
+    if (this.#forkReserves.get(key) === group) this.#forkReserves.delete(key);
+    const items = group.splice(0);
+    for (let i = 0; i < items.length; i += MAX_FORK_BATCH) {
+      const chunk = items.slice(i, i + MAX_FORK_BATCH);
+      void this.reserveForkChunk(parentId, chunk).catch((error: unknown) => {
+        for (const item of chunk) item.failed(error);
+      });
+    }
+  }
+
+  /**
+   * One counted site call for the forks of `chunk`, under one request label of its own. The site places all of them
+   * or none, and answers `{ forks }`, each entry as a fork alone gets it. Each fork then goes on as a fork alone, from
+   * its own entry: it calls the host, and on a failure deletes its own sandbox and no other.
+   *
+   * When the site refused the call before it placed any fork (`countRefusedBeforePlacing`), each fork asks alone, so
+   * that the forks that fit are still made. Any other failure, or no answer, can come after the site placed them, so
+   * none is sent again: the client looks once for what the site placed under the call's label, deletes it, and each
+   * fork fails. So does an answer that does not list each fork once, with its pass and the call's label. A site from
+   * before `count` answers with one whole fork (verifiedSingleFork): the first fork takes it, and the others ask alone,
+   * then and from then on.
+   */
+  private async reserveForkChunk(parentId: string, chunk: ForkReserve[]): Promise<void> {
+    const target = `/api/v1/sandboxes/${encodeURIComponent(parentId)}/fork`;
+    const alone = async (item: ForkReserve) => {
+      try {
+        item.done(await this.requestSite('POST', target, item.body));
+      } catch (error) {
+        item.leave();
+        await this.reconcileAllocation(item.requestLabel, error);
+        item.failed(error);
+      }
+    };
+    if (this.#closed) {
+      for (const item of chunk) item.failed(unsentError(FORK_CLOSED));
+      return;
+    }
+    if (chunk.length === 1 || !this.#siteTakesForkCount) {
+      await Promise.all(chunk.map(alone));
+      return;
+    }
+    const groupLabel = randomBytes(12).toString('hex');
+    // The forks of a chunk share their body but for their own labels, which hold only their request label.
+    const body = { ...chunk[0].body, labels: { [REQUEST_LABEL_KEY]: groupLabel }, count: chunk.length };
+    let placed: Record<string, unknown>;
+    try {
+      placed = await this.requestSite('POST', target, body);
+    } catch (error) {
+      if (!countRefusedBeforePlacing(error)) {
+        for (const item of chunk) item.leave();
+        await this.reconcileAllocation(groupLabel, error);
+        for (const item of chunk) item.failed(error);
+      } else if (this.#closed) {
+        for (const item of chunk) item.failed(unsentError(FORK_CLOSED));
+      } else {
+        await Promise.all(chunk.map(alone));
+      }
+      return;
+    }
+    const forks = placed.forks;
+    const single = forks === undefined ? this.verifiedSingleFork(parentId, placed, groupLabel) : undefined;
+    if (single !== undefined) {
+      // A site from before `count` made one fork and passed over the count. The first fork takes it, and the others
+      // ask alone, then and from then on.
+      this.#siteTakesForkCount = false;
+      if (this.#closed) {
+        await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(single)}`).catch(() => undefined);
+        for (const item of chunk) item.failed(unsentError(FORK_CLOSED));
+        return;
+      }
+      chunk[0]!.done(placed);
+      await Promise.all(chunk.slice(1).map(alone));
+      return;
+    }
+    const ids = new Set<string>();
+    // Each entry names its sandbox as fork() reads it (boxData), so a fork that fails after this deletes its own.
+    const whole = Array.isArray(forks) && forks.length === chunk.length && forks.every((entry) => {
+      const fork = entry as { sandbox?: unknown; fork_pass?: unknown; placement_token?: unknown } | null;
+      let box: AmberBoxData;
+      try {
+        box = boxData(fork?.sandbox);
+      } catch {
+        return false;
+      }
+      // An answer that names the parent must never lead a failed fork to delete the parent.
+      if (box.id === parentId || ids.has(box.id)) return false;
+      ids.add(box.id);
+      return (box.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY] === groupLabel
+        && typeof fork!.fork_pass === 'string' && fork!.fork_pass !== ''
+        && typeof fork!.placement_token === 'string';
+    });
+    if (!whole) {
+      for (const item of chunk) item.leave();
+      await this.reconcileAllocation(groupLabel);
+      const error = safeError('Amber site did not answer each fork of its counted call once', 502, 'bad_reply');
+      for (const item of chunk) item.failed(error);
+      return;
+    }
+    chunk.forEach((item, i) => item.done((forks as Array<Record<string, unknown>>)[i]!));
+  }
+
+  /**
+   * The sandbox ID of an answer to a counted call that is one whole fork of `parentId` under `groupLabel`, with its
+   * pass and a placement token that verifies: the answer of a site from before `count`. Else undefined.
+   */
+  private verifiedSingleFork(parentId: string, placed: Record<string, unknown>, groupLabel: string): string | undefined {
+    try {
+      const box = boxData(placed.sandbox);
+      if (box.id === parentId || (box.labels as Record<string, unknown> | undefined)?.[REQUEST_LABEL_KEY] !== groupLabel) return undefined;
+      if (typeof placed.fork_pass !== 'string' || !placed.fork_pass || typeof placed.placement_token !== 'string') return undefined;
+      verifyPlacementToken(placed.placement_token, box.id, this.#config.passPubkeys);
+      return box.id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private joinForkWave(parentId: string): ForkWave {
+    let wave = this.#forkWaves.get(parentId);
+    if (!wave) this.#forkWaves.set(parentId, wave = { atSite: 0, ready: [] });
+    wave.atSite += 1;
+    return wave;
+  }
+
+  /**
+   * Sends the ready forks of a wave to the host once no fork of the wave waits for the site, once they fill a batch,
+   * or once the first of them waited FORK_WAVE_WAIT_MS. Otherwise it starts that wait.
+   */
+  private flushForkWave(parentId: string, wave: ForkWave, waited: boolean): void {
+    if (!wave.atSite && this.#forkWaves.get(parentId) === wave) this.#forkWaves.delete(parentId);
+    if (!wave.ready.length) return;
+    if (this.#closed) {
+      this.failForkWave(wave);
+      return;
+    }
+    if (waited || !wave.atSite || wave.ready.length >= MAX_FORK_BATCH) {
+      clearTimeout(wave.timer);
+      wave.timer = undefined;
+      void this.forkOnHost(parentId, wave.ready.splice(0));
+      return;
+    }
+    wave.timer ??= setTimeout(() => this.flushForkWave(parentId, wave, true), FORK_WAVE_WAIT_MS);
+  }
+
+  /** Stops a wave's wait, and fails its ready forks: their callers delete them on the site. */
+  private failForkWave(wave: ForkWave): void {
+    clearTimeout(wave.timer);
+    wave.timer = undefined;
+    for (const job of wave.ready.splice(0)) job.failed(safeError('Amber client closed before the fork reached its host'));
+  }
+
+  /**
+   * Sends ready forks to the host (`forkBatchChunks`). Each fork's promise settles whatever is thrown: a throw before
+   * any call fails every fork, and a throw in one call fails the forks of that call that are not settled yet.
+   */
+  private async forkOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
+    let chunks: ForkJob[][];
+    try {
+      chunks = forkBatchChunks(jobs);
+    } catch (error) {
+      for (const job of jobs) job.failed(error);
+      return;
+    }
+    await Promise.all(chunks.map((chunk) => this.forkBatchOnHost(parentId, chunk).catch((error: unknown) => {
+      for (const job of chunk) job.failed(error);
+    })));
+  }
+
+  /**
+   * One `POST /v1/boxes/{parent}/fork-batch`, authorized by the first fork's pass, with each fork's pass in the body.
+   * The host spends the passes together, pauses the parent once, and answers `{ data: { forks } }`, one entry for each
+   * fork, by its ID. A fork that the host refused fails alone, and its caller deletes it on the site. An answer that
+   * does not name a fork exactly once, with that fork's own box, fails that fork.
+   *
+   * Each fork goes alone with its own pass only when the whole call was refused before any pass was spent
+   * (`forkBatchRefusedBeforeSpend`), and the client is still open. Any other refusal, a 503 without `started: false`
+   * included, or no answer, can come after the passes were spent: sending them again would only be refused. So each
+   * fork fails, and its caller deletes it on the site. A 404 or 405 also says that the host does not take batches,
+   * so the next forks of the parent go alone.
+   */
+  private async forkBatchOnHost(parentId: string, jobs: ForkJob[]): Promise<void> {
+    const alone = (job: ForkJob) => job.alone().then(job.done, job.failed);
+    if (jobs.length === 1) return alone(jobs[0]);
+    let reply: HttpReply;
+    try {
+      ({ reply } = await this.hostPassRequest(
+        jobs[0].placement,
+        jobs[0].forkPass,
+        'POST',
+        `/v1/boxes/${encodeURIComponent(parentId)}/fork-batch`,
+        { forks: jobs.map(forkBatchEntry) },
+      ));
+    } catch (error) {
+      for (const job of jobs) job.failed(error);
+      return;
+    }
+    if (reply.status !== 200) {
+      if (reply.status === 404 || reply.status === 405) this.#boxForkBatch.delete(parentId);
+      if (!forkBatchRefusedBeforeSpend(reply)) {
+        for (const job of jobs) job.failed(doorReplyError(reply));
+      } else if (this.#closed) {
+        for (const job of jobs) job.failed(safeError('Amber client closed before the fork reached its host'));
+      } else {
+        await Promise.all(jobs.map(alone));
+      }
+      return;
+    }
+    let forks: unknown[];
+    try {
+      const data = jsonObject(reply.body, 'Amber Door').data as Record<string, unknown> | null | undefined;
+      const listed = data && typeof data === 'object' && !Array.isArray(data) ? data.forks : undefined;
+      if (!Array.isArray(listed)) throw safeError('Amber Door returned no forks for a fork batch', 502, 'bad_reply');
+      forks = listed;
+    } catch (error) {
+      for (const job of jobs) job.failed(error);
+      return;
+    }
+    for (const job of jobs) {
+      const named = forks.filter((child) => (child as { id?: unknown } | null)?.id === job.id);
+      const child = named.length === 1 ? named[0] as Record<string, unknown> : undefined;
+      const status = typeof child?.status === 'number' ? child.status : 0;
+      const data = child?.data;
+      const childReply = (code: number, body: unknown): HttpReply => ({
+        httpVersion: reply.httpVersion,
+        status: code,
+        headers: {},
+        body: Buffer.from(JSON.stringify(body)),
+        earlyBytes: Buffer.alloc(0),
+      });
+      if (!child || status < 200) {
+        job.failed(safeError('Amber Door did not answer this fork exactly once in its fork batch', 502, 'bad_reply'));
+      } else if (status < 300) {
+        if (data && typeof data === 'object' && !Array.isArray(data) && (data as { id?: unknown }).id === job.id) {
+          job.done({ reply: childReply(status, { data }), sessionParked: false });
+        } else {
+          job.failed(safeError('Amber Door answered a fork in its fork batch with another box', 502, 'bad_reply'));
+        }
+      } else {
+        job.failed(doorReplyError(childReply(Math.max(status, 400), { error: child.error ?? { code: 'internal' } })));
+      }
+    }
+  }
+
+  /** Makes a volume. No machine is involved: the volume is made where a sandbox first mounts it (VOL-2). */
+  async createVolume(options: AmberCreateVolumeOptions): Promise<AmberVolumeData> {
+    const size = options.sizeGib;
+    if (!Number.isInteger(size) || size < 1 || size > 64) throw safeError('Amber volume sizeGib must be an integer from 1 through 64');
+    const body: Record<string, unknown> = { size_gib: size };
+    if (options.name !== undefined) body.name = options.name;
+    if (options.labels !== undefined) body.labels = options.labels;
+    return volumeData(await this.requestSite('POST', '/api/v1/volumes', body));
+  }
+
+  /** The volume, or `null` when the account has no such volume. */
+  async getVolume(id: string): Promise<AmberVolumeData | null> {
+    try {
+      return volumeData(await this.requestSite('GET', `/api/v1/volumes/${encodeURIComponent(volumeId(id))}`));
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    }
+  }
+
+  async listVolumes(labels: Record<string, string> = {}): Promise<AmberVolumeData[]> {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(labels)) query.append('label', `${key}=${value}`);
+    const reply = await this.requestSite('GET', query.size ? `/api/v1/volumes?${query}` : '/api/v1/volumes');
+    const items = Array.isArray(reply.volumes) ? reply.volumes : [];
+    return items.flatMap((item) => {
+      try {
+        return [volumeData(item)];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Deletes a volume that no sandbox holds. One that a sandbox holds is refused with `volume_in_use`, and one that a
+   * machine is still making or giving back with `busy`.
+   */
+  async deleteVolume(id: string): Promise<AmberVolumeData> {
+    const target = `/api/v1/volumes/${encodeURIComponent(volumeId(id))}`;
+    try {
+      return volumeData(await this.requestSite('DELETE', target));
+    } catch (error) {
+      // A sandbox holds the volume, and waiting does not free it: the provider's settle loop stops at once. `busy` is
+      // left as it is, because a host gives the volume back within moments.
+      if (error && typeof error === 'object' && (error as { code?: string }).code === 'volume_in_use') {
+        (error as { volumeHeld?: boolean }).volumeHeld = true;
+      }
+      throw error;
+    }
+  }
+
+  async list(labels: Record<string, string> = {}): Promise<AmberSandbox[]> {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(labels)) query.append('label', `${key}=${value}`);
+    const target = query.size ? `/api/v1/sandboxes?${query}` : '/api/v1/sandboxes';
+    const reply = await this.requestSite('GET', target);
     const items = Array.isArray(reply.sandboxes) ? reply.sandboxes : [];
     return items.flatMap((item) => {
       try {
         const data = boxData(item);
-        const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
-        const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
+        const parentHome = typeof data.fork_of === 'string' ? this.knownHome(data.fork_of) : undefined;
+        const knownHome = extractBoxPersonHome(data) ?? this.knownHome(data.id) ?? parentHome;
         if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
+        if (dataHoldsVolume(data)) this.rememberBoxVolume(data.id);
         return [new AmberSandbox(this, data, {}, knownHome ?? null)];
       } catch {
         return [];
@@ -2681,9 +5433,10 @@ export class AmberClient {
   async get(id: string): Promise<AmberSandbox | null> {
     try {
       const data = await this.boxInfo(id);
-      const parentHome = typeof data.fork_of === 'string' ? this.#boxHomes.get(data.fork_of) : undefined;
-      const knownHome = extractBoxPersonHome(data) ?? this.#boxHomes.get(data.id) ?? parentHome;
+      const parentHome = typeof data.fork_of === 'string' ? this.knownHome(data.fork_of) : undefined;
+      const knownHome = extractBoxPersonHome(data) ?? this.knownHome(data.id) ?? parentHome;
       if (knownHome !== undefined) this.rememberBoxHome(data.id, knownHome);
+      if (dataHoldsVolume(data)) this.rememberBoxVolume(data.id);
       return new AmberSandbox(this, data, {}, knownHome ?? null);
     } catch (error) {
       if ((error as { status?: number }).status === 404) return null;
@@ -2710,18 +5463,25 @@ export class AmberClient {
 
   async destroy(id: string): Promise<void> {
     boxId(id);
-    this.#boxHomes.delete(id);
-    this.evictSandbox(id);
-    let deleted: Record<string, unknown>;
+    // A box that holds a volume gives it back as its VM ends (VOL-22). The site delete is final, and destroy then waits
+    // for the host to give the volume back, within min(timeoutMs, 5 s). A host that is slower can still hold it when
+    // destroy returns: create and the provider's volume.delete retry that brief lag. The mark stays until the site
+    // deletes the box, so a destroy that is tried again after a failed site request still waits.
+    const knewVolume = this.#boxVolumes.has(id);
+    let deleted: Record<string, unknown> | undefined;
     try {
       deleted = await this.requestSite('DELETE', `/api/v1/sandboxes/${encodeURIComponent(id)}`);
     } catch (error) {
-      if ((error as { status?: number }).status === 404) return;
-      throw error;
-    } finally {
-      this.#boxHomes.delete(id);
-      this.evictSandbox(id);
+      if ((error as { status?: number }).status !== 404) throw error;
     }
+    this.#knownSnapshots.delete(id);
+    this.#boxHomes.delete(id);
+    this.#boxCommand.delete(id);
+    this.#boxForkBatch.delete(id);
+    this.#boxVolumes.delete(id);
+    this.evictSandbox(id);
+    if (!deleted) return;
+    const hadVolume = knewVolume || siteHoldsVolume(deleted.sandbox);
     const token = deleted.placement_token;
     const pass = deleted.delete_pass;
     if (typeof token !== 'string' || typeof pass !== 'string' || !pass || this.#closed) return;
@@ -2738,7 +5498,8 @@ export class AmberClient {
     this.#deleteControllers.add(controller);
     // Fleet-manager deletion is authoritative; Door teardown runs asynchronously behind a 2-slot per-Door
     // cap so foreground creates/execs are never starved of unproven Door slots, and never keeps Node alive.
-    void (async () => {
+    // A box that held a volume waits for it, within the same bound.
+    const doorDelete = (async () => {
       const releaseBgSlot = await doorBgDeleteSlots(placement).acquire(cleanupTimeoutMs, controller.signal);
       try {
         const remMs = deadlineMs - Date.now();
@@ -2754,7 +5515,8 @@ export class AmberClient {
           {
             timeoutMs: remMs,
             signal: controller.signal,
-            unrefSocket: true,
+            // A delete that destroy waits for keeps Node running until it ends.
+            unrefSocket: !hadVolume,
           },
         );
       } finally {
@@ -2766,6 +5528,14 @@ export class AmberClient {
         this.#deleteControllers.delete(controller);
         this.dropIdleDoors(placement);
       });
+    if (!hadVolume) return;
+    // The wait for a Door slot has an unref'd timer: this one keeps Node running for the same bound.
+    const hold = setTimeout(() => undefined, cleanupTimeoutMs);
+    try {
+      await doorDelete;
+    } finally {
+      clearTimeout(hold);
+    }
   }
 
   async extendLease(id: string, ttlSeconds: number | null): Promise<void> {
@@ -2787,6 +5557,14 @@ export class AmberClient {
       : undefined;
     if (commandTimeoutMs !== undefined) body.timeout_ms = commandTimeoutMs;
     if (options.background) body.detach = true;
+    if (options.asRoot ?? this.#boxCommand.get(id)?.root ?? this.#defaultCommand.root) {
+      // The host runs only a command that is not detached as root (CRW-54).
+      if (options.background) throw safeError('Amber runs a command as root only when it is not in the background');
+      body.user = 'root';
+      // Root's own home is /root. The copies and relative paths use the box's home, so its commands start there too.
+      const home = this.knownHome(id);
+      if (options.cwd === undefined && home !== undefined) body.cwd = home;
+    }
     const started = Date.now();
     const outDecoder = options.onStdout ? new StringDecoder('utf8') : undefined;
     const errDecoder = options.onStderr ? new StringDecoder('utf8') : undefined;
@@ -2833,7 +5611,18 @@ export class AmberClient {
     data: Buffer,
     options?: AmberCopyInOptions,
   ): Promise<void> {
-    const digest = createHash('sha256').update(data).digest('hex');
+    // Plain input is hashed from the bytes handed to the socket. The packed input hashes each slice as it is packed.
+    let hash = createHash('sha256');
+    let hashed = 0;
+    const sent = (piece: Buffer, from: number) => {
+      // A piece at byte 0 starts the input again, on a new attempt: so the digest starts again with it.
+      if (from === 0) {
+        hash = createHash('sha256');
+        hashed = 0;
+      }
+      hash.update(piece);
+      hashed += piece.length;
+    };
     const body: Record<string, unknown> = options?.createParents === true
       ? { path: remotePath, create_parents: true }
       : { path: remotePath };
@@ -2842,9 +5631,15 @@ export class AmberClient {
       `/v1/boxes/${encodeURIComponent(id)}/copy-in`,
       body,
       data,
-      { timeoutMs: null, stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS },
+      {
+        timeoutMs: null,
+        stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS,
+        onInputSent: sent,
+        copyZstd: 'in',
+      },
     );
-    if (stream.end.size !== data.length || stream.end.sha256 !== digest) {
+    const digest = stream.inputSha256 ?? (hashed === data.length ? hash.digest('hex') : undefined);
+    if (digest === undefined || stream.end.size !== data.length || stream.end.sha256 !== digest) {
       throw safeError('Amber copy-in integrity check failed');
     }
   }
@@ -2885,6 +5680,7 @@ export class AmberClient {
           stallTimeoutMs: this.#dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS,
           keepEndError: true,
           discardStdout: true,
+          copyZstd: 'out',
           onStdout: (chunk) => {
             chunks.push(chunk);
             whole.update(chunk);
@@ -2993,7 +5789,8 @@ export class AmberSandbox {
     if (this.#homeDirKnown) return Promise.resolve(this.#homeDir);
     this.#homeDirProbe ??= (async () => {
       try {
-        const result = await this.exec('pwd');
+        // The copies run as the box's own user, so its home comes from that user, never from root's /root.
+        const result = await this.exec('pwd', { asRoot: false });
         if (result.exitCode !== 0) {
           throw safeError('Amber could not resolve sandbox home directory');
         }
@@ -3107,6 +5904,25 @@ export class AmberSandbox {
 
 export const amberTestHooks = {
   cborEncode: encodeCbor,
+  /** The agent of every site request: a test points it at a local site. */
+  siteAgent: SITE_AGENT,
+  /** The HTTP/2 site pool: its settings, its connections by origin, and a reset that closes them all. */
+  sitePool: {
+    settings: SITE_H2,
+    state: () => [...SITE_ORIGINS].map(([origin, entry]) => ({
+      origin,
+      http1: entry.http1,
+      dialing: entry.dial !== undefined,
+      streams: entry.sessions.map((session) => session.active),
+    })),
+    reset: () => {
+      for (const entry of SITE_ORIGINS.values()) {
+        entry.dial?.socket.destroy();
+        for (const session of entry.sessions.splice(0)) session.session.destroy();
+      }
+      SITE_ORIGINS.clear();
+    },
+  },
   connectPinnedDoor,
   doorSettings,
   normalizeErrorCode,

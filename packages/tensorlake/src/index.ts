@@ -157,12 +157,7 @@ async function runSh(
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    return {
-      stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`Tensorlake runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -386,11 +381,11 @@ export const tensorlake = defineProvider<
               `Get your API key from https://app.tensorlake.ai`,
           );
         }
-        throw new Error(
+        throw Object.assign(new Error(
           `Failed to create Tensorlake sandbox: ${
             error instanceof Error ? error.message : String(error)
           }`,
-        );
+        ), { cause: error });
       },
 
       getById: async (config: TensorlakeConfig, sandboxId: string) => {
@@ -485,12 +480,7 @@ export const tensorlake = defineProvider<
               workingDir,
             });
           } catch (error) {
-            return {
-              stdout: "",
-              stderr: error instanceof Error ? error.message : String(error),
-              exitCode: 127,
-              durationMs: Date.now() - startTime,
-            };
+            throw Object.assign(new Error(`Tensorlake runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
           }
           return {
             stdout: "",

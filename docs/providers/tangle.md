@@ -104,6 +104,21 @@ interface TangleConfig {
 
 Per-create `image`, `templateId` (a saved Tangle template), `cpu`, `memory`, `disk`, `timeout`, `name`, `envs`, `metadata`, `ephemeral` and `idempotencyKey` override the defaults. `ephemeral: true` gives the sandbox a scratch home directory whose contents are lost when it restarts.
 
+### Durable workspace selection
+
+Use the direct Tangle provider to select a workspace on a managed, durable sandbox. Omit the selector to keep the default.
+
+```typescript
+const project = await compute.instances.create({ workspace: { name: 'alice' }, cwd: 'checkout' });
+try {
+  console.log((await project.runCommand('pwd')).stdout);
+} finally {
+  await project.destroy();
+}
+```
+
+An inline `backend.profile.workspace` can also supply the name. Both names must agree if present. Selecting a workspace grants no access to other users. A replay with `signal` or `egress` returns its `resourceId` in an error so the owner can reattach safely using `instances.getById`.
+
 ## Supported Operations
 
 | Operation | Support |
@@ -112,7 +127,7 @@ Per-create `image`, `templateId` (a saved Tangle template), `cpu`, `memory`, `di
 | `runCommand` with `cwd`, `env`, `timeout`, `background` | Yes; a foreground `timeout` defaults to 600000 ms (10 minutes), the runtime's maximum, and must be a whole number of ms from 100 to 600000; a background command has no limit unless `timeout` is set |
 | `filesystem` (read, write, mkdir, readdir, exists, remove) | Yes |
 | `getUrl` | Yes, through the SDK's port exposure |
-| Snapshot restore (`snapshotId`) | Not supported; throws |
+| Snapshot restore (`snapshotId`) | Yes. Pass the handle returned by `snapshot.create` after `snapshot.waitUntilReady` succeeds. |
 | `runtime` names | Not supported; throws. Use an image such as `python:3.12-slim` |
 
 `instance.getInstance()` returns the native `SandboxInstance` for SDK features beyond this mapping.

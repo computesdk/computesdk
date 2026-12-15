@@ -416,13 +416,13 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             error instanceof FreestyleApiError &&
             (error.code === 'UNAUTHORIZED' || (error as { status?: number }).status === 401)
           ) {
-            throw new Error(
+            throw Object.assign(new Error(
               'Freestyle authentication failed. Check your FREESTYLE_API_KEY. Get a key at https://www.freestyle.sh',
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Freestyle sandbox: ${error instanceof Error ? error.message : String(error)}`,
-          );
+          ), { cause: error });
         }
 
         async function boot(snapshot: string) {
@@ -508,12 +508,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             durationMs: Date.now() - startTime,
           };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Freestyle runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -533,6 +528,23 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
           timeout: (data.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS) * 1000,
           metadata: { freestyleVmId: sandbox.id, state: data.state, ...(data.metadata ?? {}) },
         };
+      },
+
+      // No `lifetime` values: the adapter sets no `ttlSeconds`, so a running
+      // VM has no deadline, but Freestyle still pauses it when idle and
+      // deletes it after `autoDeleteSeconds` stopped, so it isn't unbounded.
+      extendLifetime: async (sandbox: Vm, ms: number) => {
+        const data = await sandbox.data();
+        const ttl = data.ttlSeconds;
+        if (ttl === undefined || ttl === null || ttl < 0) return; // no deadline
+        // `ttlSeconds` counts from creation, not from now (vms/types.d.ts
+        // UpdateVmOptions.ttlSeconds). Without a creation time, add ms to the
+        // ttl, which never shortens it.
+        const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
+        const totalMs = Number.isNaN(created)
+          ? ttl * 1000 + Math.max(0, ms)
+          : Date.now() + Math.max(0, ms) - created;
+        await sandbox.update({ ttlSeconds: Math.ceil(totalMs / 1000) });
       },
 
       getUrl: async (_sandbox: Vm, options: { port: number; protocol?: string }): Promise<string> => {

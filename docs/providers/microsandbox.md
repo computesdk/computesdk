@@ -108,7 +108,7 @@ const result = await sandbox.runCommand('node app.js', {
 - **Published ports:** Local-only via `ports` declared before sandbox creation.
 - **Snapshots:**
   - `local`: live full-memory + rootfs snapshots (`memory: true, fork: true`) that keep the source running and fork via copy-on-write memory.
-  - `cloud`: disk-only snapshots (`memory: false, createOptions: { ephemeral: false }`) that stop a persistent source, capture its root disk, and restart it.
+  - `cloud`: live disk-only snapshots (`memory: false, fork: true, createOptions: { ephemeral: false }`) that capture a running persistent sandbox's root disk without stopping it.
 - **Volumes:** Supported on both backends with labels, list limits, and read-only mounts. Local supports directory and `kind: 'disk'` volumes; cloud supports directory volumes with GiB-rounded storage quotas.
 
 ```typescript

@@ -86,6 +86,10 @@ The machine keeps running. The snapshot is ready later; use `snapshot.waitUntilR
 `template.list()` lists InstaBox's templates. Accounts can't build or delete them, so `template.create()` and
 `template.delete()` throw; use snapshots instead.
 
+## Lifetime
+
+No limit: a sandbox has no lifetime timeout (since SDK 0.6.0). An idle one pauses; it is deleted only by `destroy()`.
+
 ## Sizes
 
 | `sizeClass` | vCPU / RAM |

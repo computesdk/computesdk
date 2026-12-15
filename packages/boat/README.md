@@ -49,6 +49,8 @@ try {
 | `preview` | Default preview settings: `public`, `localhost`, and `title` |
 | `createOptions` | Native Boat creation defaults, such as `type`, `environment`, `noEnv`, `from`, `org`, and `ttlSeconds` |
 
+`sandbox.extendLifetime(ms)` moves Boat's auto-stop to `ms` from now (whole seconds). It never moves it earlier and does nothing when auto-stop is disabled.
+
 ## Features
 
 - Sandbox create, get, list, and permanent destroy

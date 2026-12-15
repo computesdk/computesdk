@@ -87,6 +87,11 @@ const TIMEOUT_EXIT_CODE = 124
  * crashed process never destroys does not stay behind, paused and billed.
  */
 const DEFAULT_LIFETIME_MS = 1_800_000
+/**
+ * The most one lifetime update may set, in seconds (ten years). It counts
+ * from now and can be sent again, so it is no cap on the whole lifetime.
+ */
+const MAX_DELETE_AFTER_SECONDS = 315_360_000
 /** The longest a command may run through Runtime's exec: 24 hours. */
 const MAX_COMMAND_TIMEOUT_MS = 86_400_000
 const MIB_PER_GB = 1024
@@ -408,6 +413,23 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
             expiresAt: info.deleteAt,
           },
         }
+      },
+
+      // With no timeout Runtime keeps a sandbox until deleted; this adapter
+      // gives it 30 minutes. Renewals have no total cap.
+      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      // `deleteAfterSeconds` on update counts from now and renews the end.
+      extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {
+        const seconds = Math.min(
+          Math.ceil(positiveMs(ms, 'lifetime extension') / 1000),
+          MAX_DELETE_AFTER_SECONDS,
+        )
+        // No deleteAt: kept until deleted, so there is no end to move.
+        if (!sandbox.info.deleteAt) return
+        await sandbox.update({ deleteAfterSeconds: seconds })
+        // getInfo now reads the lifetime from the new deleteAt.
+        const state = sandboxState.get(sandbox)
+        if (state) state.timeoutMs = undefined
       },
 
       getUrl: async (sandbox: RuntimeSandbox, options: { port: number; protocol?: string }) => {

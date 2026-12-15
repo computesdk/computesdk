@@ -6,7 +6,7 @@ import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
-import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError } from 'modal';
+import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
 
@@ -188,6 +188,12 @@ async function resolveSandboxPath(
   return `/${segments.join('/')}`;
 }
 
+/** gRPC RESOURCE_EXHAUSTED (Modal's rate limit), or an error that says it was rate limited. */
+function isRateLimited(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /RESOURCE_EXHAUSTED|rate.?limit|too many requests|\b429\b/i.test(error.message);
+}
+
 const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   name: 'modal',
   // https://modal.com/docs/guide/region-selection: Modal's own names are the standard areas.
@@ -321,15 +327,20 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
 
           return { instance: { instance: sandbox, instanceId: sandboxId }, instanceId: sandboxId };
         } catch (error) {
+          // gRPC RESOURCE_EXHAUSTED is Modal's rate limit: a retry-later answer, not a
+          // quota. Keep it recognisable (message and the SDK error as `cause`).
+          if (isRateLimited(error)) {
+            throw Object.assign(new Error(`Modal rate limited the create: ${(error as Error).message}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('credentials')) {
-              throw new Error(`Modal authentication failed. Please provide tokenId and tokenSecret via config or set the MODAL_TOKEN_ID and MODAL_TOKEN_SECRET environment variables.`);
+              throw Object.assign(new Error(`Modal authentication failed. Please provide tokenId and tokenSecret via config or set the MODAL_TOKEN_ID and MODAL_TOKEN_SECRET environment variables.`), { cause: error });
             }
             if (error.message.includes('quota') || error.message.includes('limit')) {
-              throw new Error(`Modal quota exceeded. Please check your usage at https://modal.com/`);
+              throw Object.assign(new Error(`Modal quota exceeded. Please check your usage at https://modal.com/`), { cause: error });
             }
           }
-          throw new Error(`Failed to create Modal sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to create Modal sandbox: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -378,7 +389,11 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           ]);
           return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          // The command outlived its timeout: a command outcome, reported as a shell's `timeout` would.
+          if (options?.timeout !== undefined && error instanceof ModalTimeoutError) {
+            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: 124, durationMs: Date.now() - startTime };
+          }
+          throw Object.assign(new Error(`Modal runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -408,7 +423,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           if (options.protocol) { const urlObj = new URL(url); urlObj.protocol = options.protocol + ':'; url = urlObj.toString(); }
           return url;
         } catch (error) {
-          throw new Error(`Failed to get Modal tunnel URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to get Modal tunnel URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

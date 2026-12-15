@@ -231,6 +231,8 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
   },
   methods: {
     instances: {
+      // Agent37 instances have no lifetime limit: one runs until it is deleted.
+      lifetime: { unbounded: true },
       create: async (config: Agent37Config, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const { data } = await request<Agent37InstanceData>(auth, 'POST', '/v1/instances', createBody(options));

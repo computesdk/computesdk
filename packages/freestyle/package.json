@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/freestyle",
-  "version": "0.2.38",
+  "version": "0.2.42",
   "description": "Freestyle sandbox adapter for ComputeSDK. Run long-lived agent tasks in Linux VMs with snapshots.",
   "author": "Garrison",
   "license": "MIT",
@@ -28,7 +28,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "freestyle": "^0.2.25",
+    "freestyle": "^0.2.26",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

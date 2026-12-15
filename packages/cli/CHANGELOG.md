@@ -1,5 +1,48 @@
 # @computesdk/cli
 
+## 2.7.16
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/platform@0.2.25
+
+## 2.7.15
+
+### Patch Changes
+
+- 530537c: Add sandbox lifetimes to the CLI. `compute instances extend [id] --for 2h | --to 6h` keeps a running instance alive longer. `--min-lifetime <duration>` on `new`, `create`, `run` and `route` places only on providers that keep a sandbox running that long. `compute {instances,actions} settings set --min-lifetime <duration|none>` sets the org's routing rule, and `settings` shows it. `settings` also labels the promo pool's `free` strategy, and `route` prints the hold's duration as `72h` instead of raw ms.
+
+## 2.7.14
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/platform@0.2.24
+
+## 2.7.13
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/platform@0.2.23
+
+## 2.7.12
+
+### Patch Changes
+
+- 23afe8c: Add `compute byok concurrency set|clear` to set the most sandboxes an org runs on its own provider key at once, and show the limit and live count in `compute byok show`. A full key routes creates to the next provider instead of failing.
+
+## 2.7.11
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/platform@0.2.22
+
 ## 2.7.10
 
 ### Patch Changes

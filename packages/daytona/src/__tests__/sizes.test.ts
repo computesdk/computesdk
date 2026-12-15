@@ -341,4 +341,18 @@ describe('daytona v2 sandbox calls', () => {
       '/home/daytona/notes/a.txt', '/etc/hostname', '/home/daytona/.env', '/home/daytona/b.txt', '/home/shared/c.txt',
     ]);
   });
+
+  it('declares its lifetime and re-arms it from now in whole seconds, at most a day', async () => {
+    const updateLifecyclePolicy = vi.fn().mockResolvedValue({});
+    mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started', updateLifecyclePolicy });
+    const p = provider();
+    expect(p.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+    const sandbox: any = await p.instances.create({} as any);
+    await sandbox.extendLifetime(90_500);
+    expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 91 });
+    await sandbox.extendLifetime(2 * 86_400_000);
+    expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 86_400 });
+    await sandbox.extendLifetime(1);
+    expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 1 });
+  });
 });

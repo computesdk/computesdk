@@ -426,9 +426,9 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
 
           return { instance: sandbox, instanceId: sandbox.id };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Railway sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 
@@ -480,16 +480,10 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
         command: string,
         options?: RunCommandOptions
       ): Promise<CommandResult> => {
-        const startTime = Date.now();
         try {
           return await execCommand(sandbox, composeCommand(command, options), options);
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Railway runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

@@ -195,6 +195,9 @@ function labels(metadata: Record<string, unknown>): Record<string, string> {
   return out;
 }
 
+/** The longest `timeoutSeconds` the API takes: a sandbox is deleted at most 24 hours after create. */
+const MAX_TIMEOUT_SECONDS = 86_400;
+
 /** Maps ComputeSDK's create options onto the body of POST /api/v1/sandboxes. */
 function createBody(options: CreateInstanceOptions = {}): Record<string, unknown> {
   const body: Record<string, unknown> = {};
@@ -209,7 +212,7 @@ function createBody(options: CreateInstanceOptions = {}): Record<string, unknown
   }
   if (options.name) body.name = options.name.slice(0, 64);
   if (typeof options.timeout === 'number' && options.timeout > 0) {
-    body.timeoutSeconds = Math.min(86400, Math.ceil(options.timeout / 1000));
+    body.timeoutSeconds = Math.min(MAX_TIMEOUT_SECONDS, Math.ceil(options.timeout / 1000));
   }
   if (options.metadata) body.metadata = labels(options.metadata);
   return body;
@@ -350,6 +353,9 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
   },
   methods: {
     instances: {
+      // `timeoutSeconds` deletes the sandbox that long after create, at most
+      // 24 hours. The API has no call to lengthen it.
+      lifetime: { maxMs: MAX_TIMEOUT_SECONDS * 1000 },
       create: async (config: BuildPulseConfig, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const body = createBody(options);

@@ -77,6 +77,19 @@ const beamGate = createConfigGate();
 /** Stamps created/connected instances so their instance ops re-enter the gate under their own config. */
 const beamStamp = createConfigStamp<BeamConfig>();
 
+/** The keep-warm this adapter sends when create sets no timeout, in seconds. */
+const DEFAULT_KEEP_WARM_SECONDS = 300;
+
+/**
+ * Sandboxes this process created with `keepWarmSeconds: -1`, which Beam never
+ * times out. Beam's SDK can't read the keep-warm back: `Sandbox.connect`
+ * returns only the container and stub ids. A sandbox reached through
+ * `getById` (or after a restart) isn't in this set, so `extendLifetime` gives
+ * it a keep-warm even if it was created to never time out. The adapter itself
+ * never sends -1; only the native `keepWarmSeconds: -1` option does.
+ */
+const neverTimesOut = new WeakSet<SandboxInstance>();
+
 function beamKey(config: BeamConfig): string {
   return JSON.stringify(resolveBeamOpts(config));
 }
@@ -374,7 +387,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           const sandboxConfig: any = {
             name: sandboxName,
-            keepWarmSeconds: 300,
+            keepWarmSeconds: DEFAULT_KEEP_WARM_SECONDS,
             ...providerOptions,
           };
 
@@ -421,17 +434,18 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           cacheKey = sandboxCacheKey(sandboxConfig);
           const sandbox = getCachedSandbox(cacheKey, sandboxConfig);
           const instance = await sandbox.create({ waitForReady: false });
+          if (sandboxConfig.keepWarmSeconds === -1) neverTimesOut.add(instance);
           return { instance: beamStamp.stamp(instance, config), instanceId: instance.containerId };
         } catch (error) {
           if (cacheKey) sandboxCache.delete(cacheKey);
           if (error instanceof Error && (error.message.includes('unauthorized') || error.message.includes('401'))) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Beam authentication failed. Please check your BEAM_TOKEN environment variable. Get your token from https://app.beam.cloud`
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Beam sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
         }),
 
@@ -499,7 +513,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             : stderrStr || '';
           return { stdout: stdoutStr || '', stderr, exitCode: timedOut ? 124 : (proc.exitCode || 0), durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          throw Object.assign(new Error(`Beam runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
         }),
 
@@ -527,6 +541,17 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           timeout: 300000,
           metadata: { containerId: sandbox.containerId, runtime },
         };
+      },
+
+      // Beam ends a sandbox when its keep-warm runs out; no total cap is published.
+      lifetime: { defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 },
+      // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).
+      extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
+        if (!Number.isFinite(ms) || ms <= 0) throw new Error('Beam lifetime extension must be a positive number of milliseconds');
+        // One this process created to never time out has no deadline to move.
+        // A reattached one can't be told apart (see `neverTimesOut`).
+        if (neverTimesOut.has(sandbox)) return;
+        await withBeamInstance(sandbox, () => sandbox.updateTtl(Math.ceil(ms / 1000)));
       },
 
       getUrl: async (sandbox: SandboxInstance, options: { port: number; protocol?: string }): Promise<string> =>

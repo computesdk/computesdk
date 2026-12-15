@@ -233,12 +233,22 @@ export interface SnapshotCapabilities {
 
 /**
  * How long an instance may live, and whether that can be extended.
+ *
+ * A provider's limit is known only when it says so: `maxMs` is the limit,
+ * `unbounded: true` says there is none, and neither means unknown. Never read
+ * a missing `maxMs` alone as "no limit".
  */
 export interface LifetimeCapabilities {
   /** Lifetime when the caller sets no timeout, in ms. */
   defaultMs?: number;
-  /** Longest lifetime the provider allows, in ms; absent means unbounded. */
+  /**
+   * Longest an instance can stay running, in ms, extensions included. An
+   * idle timer, or an expiry that pauses or stops the instance instead of
+   * deleting it, doesn't extend this: a paused instance isn't running.
+   */
   maxMs?: number;
+  /** The provider never ends an instance on its own (it runs until deleted). Never with `maxMs`. */
+  unbounded?: true;
   /** Whether `instance.extendLifetime()` is available. */
   extendable: boolean;
 }

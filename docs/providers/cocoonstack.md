@@ -111,6 +111,10 @@ interface CocoonstackConfig {
 
 A claim is served from the node's warm pool for `(template, net, size)`; a request outside the configured pools cold-boots the template. `timeout` on create becomes the claim lease in seconds, capped at 24 hours.
 
+## Lifetime
+
+The node reaps a sandbox when its claim lease runs out: 5 minutes by default (`ttlSeconds`), 24 hours at most. A lease cannot be lengthened, so `extendLifetime` is not available.
+
 ## Limitations
 
 - sandboxd scopes a sandbox to the token minted at claim time, so `getById` and `list` return only the sandboxes this process claimed; `destroy` by id also works with a node token.

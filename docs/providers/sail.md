@@ -46,7 +46,7 @@ To call Sail directly from your own code with your own credentials, use the adap
 
 `pause()`/`resume()` preserve memory and processes. `snapshot.create()` uses a checkpoint, preserves rootfs (including `/tmp`) and memory, and leaves the source running. `instances.create({ snapshotId })` starts a new Sailbox from that checkpoint.
 
-Create-time `timeout` is rejected: Sail does not expose a hard sandbox lifetime through this adapter. Bound commands with `runCommand(..., { timeout })` and destroy the sandbox when finished. A checkpoint restore retains the source's resources, so do not combine `snapshotId` with `size` or `memoryGib`.
+Create-time `timeout` becomes Sail's `maxLifetimeSeconds` (rounded up to whole seconds, counted from create, including sleep and pause). Without it a Sailbox has no lifetime limit, so destroy it when finished. Sail cannot change the limit later, so `extendLifetime` is not available. A checkpoint restore retains the source's resources, so do not combine `snapshotId` with `size` or `memoryGib`.
 
 ## Installation & Setup
 

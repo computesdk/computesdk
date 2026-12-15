@@ -48,6 +48,8 @@ Create with `{ persistent: true }` to use `pause()`/`resume()`. Pause stops the 
 
 Snapshots capture the rootfs without memory. `snapshot.capabilities` has `destroysSource: true` and `source: 'stopped'`: the source still exists and needs explicit destruction. `destroy()` deletes the sandbox and its automatic snapshots rather than merely stopping it.
 
+Lifetime: a session runs 300,000 ms (5 min) unless you pass `timeout`, and at most 24 hours (45 minutes on Hobby, per the `@vercel/sandbox` README), so `provider.instances.lifetime` is `{ defaultMs: 300000, maxMs: 86400000 }`. `extendLifetime(ms)` keeps the running session alive until now + `ms` (capped at 24 h from the session start) by adding only the missing time with `extendTimeout`; it does nothing when the session already lasts that long or is not running.
+
 ## Standard sizes
 
 `create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB, or 32 GiB on a deprecated `runtime`; `sizing.resolved.diskMiB` reports it.

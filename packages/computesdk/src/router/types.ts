@@ -52,6 +52,11 @@ export interface SandboxSummary {
 export interface SandboxDetail extends SandboxSummary {
   /** BYOK direct-attach descriptor — null on managed accounts and ambient providers. */
   attach: { provider: string; providerSandboxId: string; region: string | null } | null;
+  /**
+   * Whether the create asked for the SDK's egress router. `null` or absent:
+   * unknown (an older sandbox or platform), so `getById` still probes.
+   */
+  egress?: boolean | null;
 }
 
 export interface SandboxProcess {
