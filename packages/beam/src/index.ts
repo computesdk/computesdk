@@ -439,13 +439,13 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
         } catch (error) {
           if (cacheKey) sandboxCache.delete(cacheKey);
           if (error instanceof Error && (error.message.includes('unauthorized') || error.message.includes('401'))) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Beam authentication failed. Please check your BEAM_TOKEN environment variable. Get your token from https://app.beam.cloud`
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Beam sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
         }),
 

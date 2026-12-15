@@ -802,11 +802,11 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             sandboxId,
           };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Cloudflare sandbox: ${
               error instanceof Error ? error.message : String(error)
             }`
-          );
+          ), { cause: error });
         }
       },
 

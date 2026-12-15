@@ -311,10 +311,10 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (/unauthori[sz]ed|API key/i.test(message)) {
-            throw new Error(`CodeSandbox authentication failed. Please check your CSB_API_KEY environment variable. (${message})`);
+            throw Object.assign(new Error(`CodeSandbox authentication failed. Please check your CSB_API_KEY environment variable. (${message})`), { cause: error });
           }
           const hint = options?.snapshotId ? undefined : missingSizeTemplateHint(config, options?.templateId, message);
-          throw new Error(`Failed to create CodeSandbox sandbox: ${message}${hint ? `. ${hint}` : ''}`);
+          throw Object.assign(new Error(`Failed to create CodeSandbox sandbox: ${message}${hint ? `. ${hint}` : ''}`), { cause: error });
         }
       },
 

@@ -168,6 +168,12 @@ async function gatewayFetch(config: CloudRunConfig, path: string, body: Record<s
   return response
 }
 
+/** A failed gateway call, carrying its HTTP status and any Retry-After so a caller can tell a rate limit apart. */
+function gatewayError(response: Response, message: string): Error {
+  const retryAfter = response.headers?.get?.('retry-after') ?? undefined
+  return Object.assign(new Error(message), { status: response.status, ...(retryAfter ? { retryAfter } : {}) })
+}
+
 async function gatewayRequest(config: CloudRunConfig, path: string, body: Record<string, unknown> = {}, session?: GatewaySession): Promise<any> {
   const response = await gatewayFetch(config, path, body, session)
 
@@ -176,10 +182,10 @@ async function gatewayRequest(config: CloudRunConfig, path: string, body: Record
     data = await response.json()
   } catch {
     const text = await response.text().catch(() => '(unreadable)')
-    throw new Error(`Cloud Run gateway request failed: ${response.status} - ${text.slice(0, 200)}`)
+    throw gatewayError(response, `Cloud Run gateway request failed: ${response.status} - ${text.slice(0, 200)}`)
   }
 
-  if (!response.ok) throw new Error(data.error || `Cloud Run gateway request failed: ${response.status}`)
+  if (!response.ok) throw gatewayError(response, data.error || `Cloud Run gateway request failed: ${response.status}`)
   return data
 }
 
