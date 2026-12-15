@@ -148,6 +148,15 @@ Pass CLI options (`--json`, `--timeout`/`--timeout-ms`, `--stream`, `--detach`, 
 `--org`) before the command; a bare `--` before the command is optional but
 supported.
 
+### Lifetimes
+
+`--min-lifetime 72h` on `new`, `create`, `run` and `route` places a sandbox only
+on providers that keep one running at least that long. `compute instances extend
+[id] --for 2h` keeps a running sandbox alive 2 more hours, and `--to 6h` sets its
+total lifetime since creation. `compute instances settings set --min-lifetime
+24h|none` sets the org's routing rule, and `compute actions settings set` does the
+same for Actions. See the [CLI README](../../packages/cli/README.md#sandbox-lifetimes).
+
 ### Executing commands
 
 See [command execution](../cli/execution.md) for argv handling, timeouts, streaming and detached jobs.

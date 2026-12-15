@@ -1510,6 +1510,7 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
         "--api-key",
         "--base-url",
         "--org",
@@ -1872,6 +1873,7 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -1942,6 +1944,7 @@
         "--region",
         "--region-prefer",
         "--timeout-ms",
+        "--min-lifetime",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -2075,6 +2078,36 @@
     {
       "path": [
         "instances",
+        "extend"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "extend"
+        ],
+        [
+          "sbx",
+          "extend"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--for",
+        "--to",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total lifetime since creation"
+    },
+    {
+      "path": [
+        "instances",
         "run"
       ],
       "aliases": [
@@ -2106,6 +2139,7 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
         "--secret",
         "--no-browser",
         "--keep",
@@ -2750,6 +2784,7 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
         "--api-key",
         "--base-url",
         "--org",
@@ -2811,6 +2846,7 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -2932,6 +2968,7 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
         "--secret",
         "--no-browser",
         "--keep",
