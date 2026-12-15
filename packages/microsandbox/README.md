@@ -107,7 +107,7 @@ Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`,
 | `pause` / `resume` | Yes (memory preserved) | Not available |
 | `filesystem` | Yes | Yes |
 | `volume` | Yes (directory or `kind: 'disk'`) | Yes (directory volumes, GiB quotas) |
-| `snapshot` | Yes (live full memory + fork) | Yes (disk-only, `ephemeral: false`) |
+| `snapshot` | Yes (live full memory + fork) | Yes (live disk + fork, `ephemeral: false`) |
 | `getInfo` | Yes | Yes |
 | `getUrl` | Yes (pre-declared ports) | Not available |
 
