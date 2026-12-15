@@ -337,6 +337,11 @@ function createBody(options: CreateInstanceOptions = {}, defaultRegion?: string)
   const body: Record<string, unknown> = {};
   const { size, region } = options as { size?: unknown; region?: unknown };
   const volumes = options.volumes === undefined ? undefined : volumeMounts(options.volumes);
+  const { image } = options as { image?: unknown };
+  if (image !== undefined && (typeof image !== 'string' || !image)) {
+    throw new Error('A BuildPulse image is a public image reference such as "ubuntu:24.04", or a sandbox image id');
+  }
+  if (image && options.snapshotId) throw new Error('BuildPulse create takes image or snapshotId, not both');
   if (options.snapshotId) {
     // The snapshot sets the template and size (and the region its id names); naming others is a 400.
     body.snapshotId = options.snapshotId;
@@ -344,7 +349,10 @@ function createBody(options: CreateInstanceOptions = {}, defaultRegion?: string)
     if (typeof region === 'string') body.region = region;
   } else {
     body.size = typeof size === 'string' ? size : DEFAULT_SIZE;
-    if (options.templateId) body.template = options.templateId;
+    // An image brings its own disk, so the template is not named with one. A reference is built into
+    // an image of the organization the first time it is used, then reused.
+    if (image) body.image = image;
+    else if (options.templateId) body.template = options.templateId;
     // A volume id names its region and the sandbox runs there, so the default region is not sent with
     // one. A volume given by name is looked up in the region the sandbox is created in.
     const where = typeof region === 'string' ? region : volumes?.byId ? undefined : defaultRegion;
@@ -571,9 +579,10 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
               // help, so the SDK's volume retry is told not to try again.
               throw Object.assign(error, { volumeHeld: true });
             }
-            if (error.status === 409 && error.reason === 'snapshot_not_ready') {
-              // The snapshot is still being made. Nothing was created, and the API keeps this answer
-              // under the key, so the retry takes a new one.
+            if (error.status === 409 && (error.reason === 'snapshot_not_ready' || error.reason === 'image_not_ready')) {
+              // The snapshot is still being made, or the image is still being built from its
+              // reference. Nothing was created, and the API keeps this answer under the key, so the
+              // retry takes a new one.
               headers['Idempotency-Key'] = randomUUID();
             } else if (!(error.status === 503 || error.status === 429 || (error.status === 409 && error.reason === 'idempotency_in_progress'))) {
               // 503: no free capacity yet (a host is starting). 429: over the organization's create

@@ -303,6 +303,21 @@ describe('buildpulse api mapping', () => {
     expect(calls[0].body).toEqual({ snapshotId: 'snap-1', name: 'from-snap', waitSeconds: 45 });
   });
 
+  it('creates from an image reference, without a template, and waits out its first build', async () => {
+    const calls = mockFetch([
+      () => json(409, { error: 'not ready', reason: 'image_not_ready' }, { 'Retry-After': '1' }),
+      () => json(201, SBX),
+    ]);
+    const sbx = await provider().instances.create({ image: 'ubuntu:24.04', templateId: 'default' } as never);
+    expect(sbx.instanceId).toBe(SBX.id);
+    expect(calls[1].body).toEqual({ image: 'ubuntu:24.04', size: 'x64-2x', waitSeconds: 45 });
+    expect(calls[1].headers['Idempotency-Key']).not.toBe(calls[0].headers['Idempotency-Key']);
+    await expect(provider().instances.create({ image: 'ubuntu:24.04', snapshotId: 'snap-1' } as never)).rejects.toThrow(
+      /image or snapshotId/,
+    );
+    await expect(provider().instances.create({ image: 42 } as never)).rejects.toThrow(/image reference/);
+  });
+
   it('retries a create from a snapshot that is not ready, with a new idempotency key', async () => {
     const calls = mockFetch([
       () => json(409, { error: 'not ready', reason: 'snapshot_not_ready' }, { 'Retry-After': '1' }),
