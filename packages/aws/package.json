@@ -10,10 +10,20 @@
       "import": "./dist/agentcore/index.mjs",
       "require": "./dist/agentcore/index.js"
     },
+    "./agentcore/metadata": {
+      "types": "./dist/agentcore/metadata.d.ts",
+      "import": "./dist/agentcore/metadata.mjs",
+      "require": "./dist/agentcore/metadata.js"
+    },
     "./ec2": {
       "types": "./dist/ec2/index.d.ts",
       "import": "./dist/ec2/index.mjs",
       "require": "./dist/ec2/index.js"
+    },
+    "./ec2/metadata": {
+      "types": "./dist/ec2/metadata.d.ts",
+      "import": "./dist/ec2/metadata.mjs",
+      "require": "./dist/ec2/metadata.js"
     },
     "./package.json": "./package.json"
   },
@@ -22,8 +32,14 @@
       "agentcore": [
         "./dist/agentcore/index.d.ts"
       ],
+      "agentcore/metadata": [
+        "./dist/agentcore/metadata.d.ts"
+      ],
       "ec2": [
         "./dist/ec2/index.d.ts"
+      ],
+      "ec2/metadata": [
+        "./dist/ec2/metadata.d.ts"
       ]
     }
   },

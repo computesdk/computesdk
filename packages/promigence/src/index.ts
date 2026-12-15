@@ -5,7 +5,7 @@
  * operation goes through the Promigence SDK (`@promigence/sdk`).
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -13,10 +13,22 @@ import type {
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
-  InstanceSizeResources,
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
+import {
+  PROVIDER,
+  PROMIGENCE_SIZE_TIERS,
+  PROMIGENCE_SIZE_SNAPSHOTS,
+  sizeSnapshotOf,
+  promigenceRegions,
+  promigenceSizes,
+  promigenceLifetime,
+  show,
+} from './metadata';
+
+export { PROMIGENCE_SIZE_TIERS, PROMIGENCE_SIZE_SNAPSHOTS, promigenceMetadata } from './metadata';
+export type { PromigenceMetadataConfig, PromigenceSizeTier } from './metadata';
 import {
   CommandExitError,
   CommandTimeoutError,
@@ -87,8 +99,6 @@ interface PromigenceCreateOptions {
   registrySecret?: string;
 }
 
-const PROVIDER = 'promigence';
-
 /** Every state a sandbox reports before it has ended. */
 const LIVE_STATES = ['queued', 'ready', 'running', 'paused'];
 
@@ -100,10 +110,6 @@ function fromEnv(name: string): string | undefined {
   const value = typeof process === 'undefined' ? undefined : process.env?.[name];
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
-}
-
-function show(value: unknown): string {
-  return typeof value === 'string' ? JSON.stringify(value) : String(value);
 }
 
 function promigenceError(
@@ -441,40 +447,7 @@ function toSnapshotInfo(s: SnapshotRecord) {
   };
 }
 
-/**
- * The Promigence tier each standard size boots (www.promigence.ai/pricing lists eight shapes, and
- * www.promigence.ai/templates.json each tier's disk): the smallest tier that is that size. sm (1 vCPU / 2 GiB) has none, since the only 1-vCPU tier has 1 GiB.
- * `small-6` (2 vCPU / 6 GiB) and `large` (8 vCPU / 32 GiB) are larger shapes of md and xl, reachable
- * with the native `tier` option.
- */
-export const PROMIGENCE_SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: Tier; shape: InstanceSizeResources }>>> =
-  Object.freeze({
-    xs: Object.freeze({ tier: 'xsmall', shape: Object.freeze({ vcpus: 1, memoryMiB: 1024, diskMiB: 10240 }) }),
-    md: Object.freeze({ tier: 'small', shape: Object.freeze({ vcpus: 2, memoryMiB: 4096, diskMiB: 10240 }) }),
-    lg: Object.freeze({ tier: 'medium', shape: Object.freeze({ vcpus: 4, memoryMiB: 16384, diskMiB: 20480 }) }),
-    xl: Object.freeze({ tier: 'large-16', shape: Object.freeze({ vcpus: 8, memoryMiB: 16384, diskMiB: 40960 }) }),
-    '2xl': Object.freeze({ tier: 'xlarge', shape: Object.freeze({ vcpus: 16, memoryMiB: 32768, diskMiB: 81920 }) }),
-    '3xl': Object.freeze({ tier: '2xlarge', shape: Object.freeze({ vcpus: 32, memoryMiB: 65536, diskMiB: 163840 }) }),
-  });
 
-/**
- * The snapshot alias each standard size boots when `create()` names no image or snapshot. A snapshot
- * is an organization's own, so `scripts/provider-setup.mjs promigence` builds these (node:22, same
- * names as the other template-sized providers) in each account. md boots the built-in base, which is
- * small (2 vCPU / 4 GiB) in every account.
- */
-export const PROMIGENCE_SIZE_SNAPSHOTS: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  xs: 'csdk-node22-1cpu-1gb',
-  lg: 'csdk-node22-4cpu-16gb',
-  xl: 'csdk-node22-8cpu-16gb',
-  '2xl': 'csdk-node22-16cpu-32gb',
-  '3xl': 'csdk-node22-32cpu-64gb',
-});
-
-function sizeSnapshotOf(config: PromigenceConfig, sizeClass: InstanceSizeClass): string | undefined {
-  const name = config.sizeSnapshots?.[sizeClass] ?? PROMIGENCE_SIZE_SNAPSHOTS[sizeClass];
-  return typeof name === 'string' && name.trim() ? name : undefined;
-}
 
 /** A create that failed because a standard-size snapshot was never built in this account. */
 function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unknown): string | undefined {
@@ -485,60 +458,11 @@ function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unk
     `Build it with scripts/provider-setup.mjs promigence, or pass image to build at tier ${PROMIGENCE_SIZE_TIERS[sizeClass]!.tier}.`;
 }
 
-/** The tier of the built-in `base` snapshot a create with no image and no snapshot starts from. */
-const BASE_TIER: Tier = 'small';
-
 /** The ComputeSDK provider: `promigence({ apiKey })`, or `promigence({})` to read the environment. */
 export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
   name: PROVIDER,
-  regions: {
-    support: () => ({ placement: 'provider-placed', regions: {} }),
-  },
-  // A tier is chosen only when a sandbox is created from an image; a snapshot keeps the tier it
-  // was built at, and the built-in base is small.
-  sizes: (config, profile, options) => {
-    const o = (options ?? {}) as CreateInstanceOptions & PromigenceCreateOptions;
-    if (o.tier !== undefined) throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the Promigence tier option');
-    const entry = PROMIGENCE_SIZE_TIERS[profile.sizeClass];
-    if (!entry) {
-      return {
-        status: 'unsupported',
-        reason: `Promigence has no ${profile.sizeClass} tier (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ` +
-          'its only 1-vCPU tier is xsmall (1 vCPU, 1 GiB), which is xs.',
-      };
-    }
-    const resolved = entry.shape;
-    if (o.image !== undefined) {
-      return { status: 'supported', nativeOptions: { tier: entry.tier }, resolved };
-    }
-    const snapshot = o.templateId ?? o.snapshotId ?? config.snapshot;
-    if (snapshot !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: `A Promigence snapshot (${show(snapshot)}) keeps the tier it was built at, which is not known here. ` +
-          `Pass image to build at tier ${entry.tier}, or create from the snapshot without sizeClass.`,
-      };
-    }
-    if (config.tier !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: `The configured Promigence tier (${show(config.tier)}) applies only to image builds, and a snapshot keeps its own tier. ` +
-          `Pass image to build at tier ${entry.tier}, or remove tier from the config.`,
-      };
-    }
-    const sizeSnapshot = sizeSnapshotOf(config, profile.sizeClass);
-    if (sizeSnapshot !== undefined) {
-      return { status: 'supported', nativeOptions: { snapshotId: sizeSnapshot }, resolved };
-    }
-    if (entry.tier === BASE_TIER) {
-      return { status: 'supported', nativeOptions: {} as Record<string, string>, resolved };
-    }
-    return {
-      status: 'requires-build',
-      reason: `The built-in Promigence base snapshot is small (2 vCPU, 4 GiB). Pass image to build at tier ${entry.tier}, ` +
-        `or build a snapshot with promigence snapshot create --tier ${entry.tier} and name it in sizeSnapshots.`,
-    };
-  },
+  regions: promigenceRegions,
+  sizes: promigenceSizes,
   methods: {
     instances: {
       create: async (config: PromigenceConfig, options?: CreateInstanceOptions) => {
@@ -800,7 +724,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
 
       // Neither a default nor a cap to declare: both are account limits (`me().limits`
       // default_timeout_s and max_session_s), not fixed by Promigence.
-      lifetime: {},
+      lifetime: promigenceLifetime,
       extendLifetime,
 
       filesystem: {

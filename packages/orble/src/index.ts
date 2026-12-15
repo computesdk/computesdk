@@ -8,7 +8,12 @@
  * endpoint; mkdir, readdir, exists and remove run as shell commands.
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { orbleSizes } from './metadata';
+import type { OrbleConfig, OrbleUser } from './metadata';
+
+export { ORBLE_SIZES, orbleMetadata } from './metadata';
+export type { OrbleConfig, OrbleUser } from './metadata';
 
 import type {
   CommandResult,
@@ -21,21 +26,6 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 import type { Snapshot } from 'computesdk';
-
-export interface OrbleConfig {
-  /** Orble API key - if not provided, will fallback to ORBLE_API_KEY environment variable */
-  apiKey?: string;
-  /** API base URL - if not provided, will fallback to ORBLE_API_URL, then https://orble.tech */
-  baseUrl?: string;
-  /**
-   * Who commands and file operations run as: `root` (the default, as on Daytona and Modal; relative paths start at
-   * /root) or `agent`, the box's own user (relative paths start at /home/agent, where SSH logins and agents work).
-   * Falls back to ORBLE_USER. A command's own `user` option overrides it.
-   */
-  user?: OrbleUser;
-}
-
-export type OrbleUser = 'agent' | 'root';
 
 /** A box as Orble's API returns it. */
 export interface OrbleBoxData {
@@ -81,17 +71,6 @@ interface ExecResponse {
 
 type FsRunCommand = (sandbox: OrbleSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
-// Orble's box sizes (vCPU / MiB): micro 1/2048, s 2/4096, m 4/8192, l 8/16384, each with a 64 GiB disk.
-// https://orble.tech/pricing
-const ORBLE_DISK_MIB = 65536;
-
-export const ORBLE_SIZES: Readonly<Record<string, { size: 'micro' | 's' | 'm' | 'l'; vcpus: number; memoryMiB: number }>> = Object.freeze({
-  xs: { size: 'micro', vcpus: 1, memoryMiB: 2048 }, // memory is a floor, so the 1 vCPU / 2 GiB shape is also an xs
-  sm: { size: 'micro', vcpus: 1, memoryMiB: 2048 },
-  md: { size: 's', vcpus: 2, memoryMiB: 4096 },
-  lg: { size: 'm', vcpus: 4, memoryMiB: 8192 },
-  xl: { size: 'l', vcpus: 8, memoryMiB: 16384 },
-});
 
 // Orble stops a command after at most 600 s. Exec answers within about 50 s; a command still running then comes back
 // as a job, which exec() polls until it ends.
@@ -273,14 +252,7 @@ async function mustSucceed(run: FsRunCommand, sandbox: OrbleSandbox, command: st
 
 export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
   name: 'orble',
-  sizes: (_config, profile, options) => {
-    if (options?.size !== undefined) throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the native Orble size field');
-    const shape = ORBLE_SIZES[profile.sizeClass];
-    if (!shape) {
-      return { status: 'unsupported', reason: `Orble has no ${profile.sizeClass} shape; it offers 1/2, 2/4, 4/8 and 8/16 (vCPU / GiB).` };
-    }
-    return { status: 'supported', nativeOptions: { size: shape.size }, resolved: { vcpus: shape.vcpus, memoryMiB: shape.memoryMiB, diskMiB: ORBLE_DISK_MIB } };
-  },
+  sizes: orbleSizes,
   methods: {
     instances: {
       create: async (config: OrbleConfig, options?: CreateInstanceOptions) => {
