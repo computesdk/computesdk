@@ -177,6 +177,7 @@ describe('promigence provider (unit, fake client)', () => {
     const { c } = setup();
     const sandbox = await c.instances.create();
     expect(await sandbox.getUrl({ port: 8080, protocol: 'wss' })).toMatch(/^wss:\/\/tok\d+\.preview\.test\/$/);
+    expect(await sandbox.getUrl({ port: 8080, protocol: 'wss:' })).toMatch(/^wss:\/\/tok\d+\.preview\.test\/$/);
   });
 
   it('getUrl: an expired URL for the port is not reused', async () => {

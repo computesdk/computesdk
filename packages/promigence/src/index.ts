@@ -771,7 +771,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
           }
           rethrow(e, `preview URL for port ${port}`);
         }
-        return options.protocol ? url.replace(/^[a-z][a-z0-9+.-]*:/i, `${options.protocol}:`) : url;
+        return options.protocol ? url.replace(/^[a-z][a-z0-9+.-]*:/i, `${options.protocol.replace(/:$/, '')}:`) : url;
       },
 
       getInstance: (inst: PromigenceInstance): PromigenceInstance => inst,
