@@ -153,11 +153,15 @@ async function getSprite(token: string, baseUrl: string, name: string): Promise<
   return data;
 }
 
-/** Records the configured `user` on a sprite object, so its exec calls carry it; returns the sprite. */
-function withUser(sandbox: SpritesSandbox, config: SpritesConfig): SpritesSandbox {
-  if (config.user === undefined || config.user === null) return sandbox;
+/** The configured `user`, trimmed; undefined when unset or blank. Throws on a non-string, so call it before sending any request. */
+function configuredUser(config: SpritesConfig): string | undefined {
+  if (config.user === undefined || config.user === null) return undefined;
   if (typeof config.user !== 'string') throw new TypeError(`Sprites provider option "user" must be a string, got ${typeof config.user}`);
-  const user = config.user.trim();
+  return config.user.trim() || undefined;
+}
+
+/** Records the configured `user` on a sprite object, so its exec calls carry it; returns the sprite. */
+function withUser(sandbox: SpritesSandbox, user: string | undefined): SpritesSandbox {
   if (user) sandbox._user = user;
   return sandbox;
 }
@@ -869,6 +873,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
       create: async (config: SpritesConfig, options?: CreateInstanceOptions) => {
         const { token, baseUrl } = credentials(config);
         requireToken(token);
+        const user = configuredUser(config);
 
         try {
           const {
@@ -885,7 +890,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           if (snapshotId) {
             const data = await restoreSnapshot(token, baseUrl, snapshotId, spriteName);
             if (envs && Object.keys(envs).length > 0) data._envs = envs;
-            return { instance: withUser(data, config), instanceId: data.name };
+            return { instance: withUser(data, user), instanceId: data.name };
           }
 
           const body: Record<string, any> = {
@@ -925,7 +930,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           data._baseUrl = baseUrl;
           if (envs && Object.keys(envs).length > 0) data._envs = envs;
 
-          return { instance: withUser(data, config), instanceId: data.name };
+          return { instance: withUser(data, user), instanceId: data.name };
         } catch (error) {
           if (error instanceof Error && error.message.includes('Sprites API error')) throw error;
           throw new Error(`Failed to create Sprites sandbox: ${error instanceof Error ? error.message : String(error)}`);
@@ -934,14 +939,16 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
 
       getById: async (config: SpritesConfig, sandboxId: string) => {
         const { token, baseUrl } = credentials(config);
+        const user = configuredUser(config);
         try {
           const data = await getSprite(token, baseUrl, sandboxId);
-          return data ? { instance: withUser(data, config), instanceId: data.name } : null;
+          return data ? { instance: withUser(data, user), instanceId: data.name } : null;
         } catch { return null; }
       },
 
       list: async (config: SpritesConfig) => {
         const { token, baseUrl } = credentials(config);
+        const user = configuredUser(config);
         try {
           const all: SpritesSandbox[] = [];
           let continuation: string | undefined;
@@ -958,7 +965,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           } while (continuation);
           return all
             .filter((sprite) => !String(sprite.name ?? '').startsWith(SNAPSHOT_PREFIX))
-            .map((sprite: SpritesSandbox) => { sprite._token = token; sprite._baseUrl = baseUrl; return { instance: withUser(sprite, config), instanceId: sprite.name }; });
+            .map((sprite: SpritesSandbox) => { sprite._token = token; sprite._baseUrl = baseUrl; return { instance: withUser(sprite, user), instanceId: sprite.name }; });
         } catch { return []; }
       },
 
