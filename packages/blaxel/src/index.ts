@@ -1120,14 +1120,22 @@ async function runBlaxelCommand(
 			const { stdout, stderr, exitCode } = await executeWithStreaming(sandbox, command, options);
 			return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
 		} catch (error) {
-			return {
-				stdout: '',
-				stderr: error instanceof Error ? error.message : String(error),
-				exitCode: 127,
-				durationMs: Date.now() - startTime,
-			};
+			if (error instanceof CommandDeadlineError) {
+				return { stdout: '', stderr: error.message, exitCode: 124, durationMs: Date.now() - startTime };
+			}
+			throw Object.assign(new Error(`Blaxel runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
 		}
 	});
+}
+
+/** The command outlived its deadline and was killed: a command outcome (exit 124), not an API failure. */
+class CommandDeadlineError extends Error {
+	override name = 'CommandDeadlineError';
+}
+
+/** @blaxel/core's wait() gave up after maxWait while the process was still running. */
+function isWaitDeadline(error: unknown): boolean {
+	return error instanceof Error && /did not finish in time/i.test(error.message);
 }
 
 /**
@@ -1142,7 +1150,7 @@ async function raceProcessDeadline<T>(
 ): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const deadline = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`Command timed out after ${timeoutMs}ms`)), timeoutMs);
+		timer = setTimeout(() => reject(new CommandDeadlineError(`Command timed out after ${timeoutMs}ms`)), timeoutMs);
 	});
 	try {
 		return await Promise.race([execPromise, deadline]);
@@ -1263,6 +1271,7 @@ async function executeWithStreaming(
 			} catch {
 				// Process may have already exited
 			}
+			if (isWaitDeadline(error)) throw new CommandDeadlineError((error as Error).message);
 			throw error instanceof Error ? error : new Error(String(error));
 		} finally {
 			// The status poll and the log stream are separate requests — a

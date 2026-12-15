@@ -508,12 +508,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             durationMs: Date.now() - startTime,
           };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Freestyle runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

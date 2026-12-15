@@ -273,7 +273,7 @@ try {
 }
 ```
 
-- `runCommand` returns `exitCode: 127` with the error on `stderr` if the invocation itself fails (e.g. the session expired) — it does not throw.
+- `runCommand` throws if the invocation itself fails (e.g. the session expired); the AWS SDK error is on the thrown error's `cause`. A command that runs and exits nonzero is returned in `exitCode`, not thrown.
 - Filesystem operations throw on failure (e.g. reading a missing file).
 
 ### Examples

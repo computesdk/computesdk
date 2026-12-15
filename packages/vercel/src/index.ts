@@ -130,7 +130,7 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
       if (timer) clearTimeout(timer);
     }
   } catch (error) {
-    return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+    throw Object.assign(new Error(`Vercel runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 

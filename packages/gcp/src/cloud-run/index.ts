@@ -418,7 +418,7 @@ async function execInSandbox(sandbox: CloudRunSandbox, command: string, options?
         durationMs: Math.round(performance.now() - start),
       }
     } catch (error) {
-      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Math.round(performance.now() - start) }
+      throw Object.assign(new Error(`Cloud Run runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error })
     }
   }
 

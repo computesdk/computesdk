@@ -7,7 +7,7 @@
 
 import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, TIMEOUT_EXIT_CODE, START_FAILURE_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
 
 /**
@@ -624,10 +624,9 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
     if (controller.signal.aborted || (timeoutMs !== undefined && reason.includes('deadline_exceeded'))) {
       exitCode = TIMEOUT_EXIT_CODE;
     } else if (exitCode === undefined) {
-      exitCode = stdout || stderr ? -1 : START_FAILURE_EXIT_CODE;
-      const text = `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${reason}`;
-      stderr += text;
-      options.onStderr?.(text);
+      // No exit status: the API call or its stream failed, which throws
+      // (docs/sdk/errors.md); the output seen so far rides on the error.
+      throw Object.assign(new Error(`Namespace runCommand failed: ${reason}`), { cause: error, stdout, stderr });
     }
   } finally {
     clearTimeout(timer);

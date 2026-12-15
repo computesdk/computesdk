@@ -275,13 +275,8 @@ export const hopx = defineProvider<HopxSandbox, HopxConfig>({
             };
           }
           
-          // Fallback for other errors (command not found, etc.)
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime
-          };
+          // No command result: the API call itself failed.
+          throw Object.assign(new Error(`HopX runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

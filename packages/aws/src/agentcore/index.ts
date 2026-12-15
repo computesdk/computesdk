@@ -297,12 +297,8 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
           const parsed = await execCaptured(sandbox, buildCommand(command, options));
           return { ...parsed, durationMs: Date.now() - startTime };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          // A failed invocation (session expired, API error) throws; a command's own exit is a result.
+          throw Object.assign(new Error(`AgentCore runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

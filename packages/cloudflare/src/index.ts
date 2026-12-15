@@ -887,16 +887,10 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
         command: string,
         options?: RunCommandOptions
       ): Promise<CommandResult> => {
-        const startTime = Date.now();
         try {
           return await exec(cfSandbox, command, options);
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Cloudflare runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
