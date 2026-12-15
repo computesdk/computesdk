@@ -753,10 +753,14 @@ async function newestCheckpointId(token: string, baseUrl: string, name: string):
   return sorted[0].id;
 }
 
+/**
+ * Checkpoints `name` under an id chosen here, and returns that id. Naming it
+ * up front saves listing checkpoints afterwards, and a checkpoint taken at the
+ * same time (an automatic one, say) can't be mistaken for this one.
+ */
 async function checkpoint(token: string, baseUrl: string, name: string, comment: string): Promise<string> {
-  await postNdjson(token, spriteUrl(baseUrl, name, '/checkpoint'), { comment }, 'checkpoint');
-  const id = await newestCheckpointId(token, baseUrl, name);
-  if (!id) throw new Error(`Sprites checkpoint of ${name} reported success but none is listed`);
+  const id = `computesdk-${randomUUID()}`;
+  await postNdjson(token, spriteUrl(baseUrl, name, '/checkpoint'), { id, comment }, 'checkpoint');
   return id;
 }
 
