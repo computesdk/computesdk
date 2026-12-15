@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/bead",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "bead sandbox adapter for ComputeSDK. E2B-compatible Firecracker microVMs with standard sizes, streaming commands, pause/resume, snapshots and per-port preview URLs.",
   "author": "bead",
   "license": "MIT",

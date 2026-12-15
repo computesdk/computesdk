@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/orble",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "description": "Orble provider for ComputeSDK - Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs",
   "author": "Orble",
   "license": "MIT",

@@ -1,5 +1,13 @@
 # @computesdk/heaven
 
+## 1.0.11
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 1.0.10
 
 ### Patch Changes

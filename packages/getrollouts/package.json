@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/getrollouts",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "getrollouts.dev provider for ComputeSDK - E2B-compatible Firecracker sandboxes hosted in Switzerland, driven over one shared HTTP/2 connection",
   "author": "getrollouts <admin@getrollouts.dev>",
   "license": "MIT",

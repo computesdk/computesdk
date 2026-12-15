@@ -1,5 +1,13 @@
 # @computesdk/isorun
 
+## 0.1.42
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 0.1.41
 
 ### Patch Changes

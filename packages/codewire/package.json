@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/codewire",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Codewire provider for ComputeSDK - isolated Cloud Hypervisor VM and gVisor sandboxes",
   "author": "Codewire",
   "license": "MIT",

@@ -1,5 +1,13 @@
 # @computesdk/sail
 
+## 1.0.43
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 1.0.42
 
 ### Patch Changes
