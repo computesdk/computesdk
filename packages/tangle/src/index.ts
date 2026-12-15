@@ -141,7 +141,12 @@ function createOptions(config: TangleConfig, options: CreateInstanceOptions): Cr
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
     ...(cpuCores !== undefined || memoryMB !== undefined || diskGB !== undefined
       ? { resources: { cpuCores, memoryMB, diskGB } } : {}),
-    ...(timeout !== undefined ? { maxLifetimeSeconds: Math.ceil(timeout / 1000) } : {}),
+    // A timeout is how long the box lives, as on E2B, Modal and Vercel. Tangle suspends an idle box
+    // (no API calls) after its idle window, which also stops a detached process left running in it,
+    // so the idle window is set to the timeout too.
+    ...(timeout !== undefined
+      ? { maxLifetimeSeconds: Math.ceil(timeout / 1000), idleTimeoutSeconds: Math.ceil(timeout / 1000) }
+      : {}),
     ...(options.ephemeral !== undefined ? { ephemeral: options.ephemeral } : {}),
     ...(options.envs ? { env: options.envs } : {}),
     ...(options.metadata ? { metadata: options.metadata } : {}),

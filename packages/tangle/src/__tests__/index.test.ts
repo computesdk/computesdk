@@ -52,3 +52,42 @@ it('sends explicit agent and runtime choices on create and preserves the server 
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+it('sends a timeout as both the lifetime and the idle window, so an idle box lives to its timeout', async () => {
+  const requests: Record<string, unknown>[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/sandboxes') {
+      res.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 'VALIDATION_ERROR', message: 'Test receiver recorded the create request.' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const refusal = { status: 400, code: 'VALIDATION_ERROR' };
+    const provider = tangle({ apiKey: 'test-only', baseUrl });
+    const configured = tangle({ apiKey: 'test-only', baseUrl, timeout: 600_000 });
+    await expect(provider.instances.create({ timeout: 86_400_000 })).rejects.toMatchObject(refusal);
+    await expect(provider.instances.create({ timeout: 1_500 })).rejects.toMatchObject(refusal);
+    await expect(configured.instances.create({})).rejects.toMatchObject(refusal);
+    await expect(provider.instances.create({})).rejects.toMatchObject(refusal);
+    expect(requests).toHaveLength(4);
+    expect(requests.slice(0, 3).map(request => [request.maxLifetimeSeconds, request.idleTimeoutSeconds])).toEqual([
+      [86_400, 86_400],
+      [2, 2],
+      [600, 600],
+    ]);
+    // With no timeout the platform keeps its own lifetime and idle defaults.
+    expect(requests[3]).not.toHaveProperty('maxLifetimeSeconds');
+    expect(requests[3]).not.toHaveProperty('idleTimeoutSeconds');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
