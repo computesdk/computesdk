@@ -39,3 +39,4 @@ ComputeSDK places cloud sandboxes through the ComputeSDK gateway. All usage bill
 - `sandboxes_get_costs` — the org's running and settled spend, by provider. Open to any member.
 - `sandboxes_get_settings` — placement settings (provider order, sizes, warm pool). Owners/admins only.
 - `sandboxes_update_settings` — changes those settings (owners/admins). It overwrites the stored values: it first describes the change, and applies it only with `confirm: true` after the user agrees.
+- `sandboxes_get_routing` / `sandboxes_update_routing` — the org's router and routing rules: strategy, BYOK modes, allowed sizes and providers, the managed-account price cap (`rules.maxPrice`) and the override lock (owners/admins). The update works like `sandboxes_update_settings`: it describes the change, then applies it only with `confirm: true` after the user agrees. Per-request `strategy`, `only`, `ignore`, `byok` on `create_sandbox` are refused while the lock is on.
