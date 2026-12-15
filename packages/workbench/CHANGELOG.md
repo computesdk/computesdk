@@ -1,5 +1,17 @@
 # @computesdk/workbench
 
+## 34.0.7
+
+### Patch Changes
+
+- Updated dependencies [96b37b4]
+- Updated dependencies [f13124e]
+- Updated dependencies [858d91b]
+- Updated dependencies [3ac0665]
+- Updated dependencies [858d91b]
+  - @computesdk/tenki@0.1.48
+  - @computesdk/sprites@0.2.5
+
 ## 34.0.6
 
 ### Patch Changes
