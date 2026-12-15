@@ -332,8 +332,10 @@ function printExtend({ sandbox, hold }: ExtendResponse, requestedMs?: number): v
   }
   const ends = new Date(Date.parse(sandbox.createdAt) + timeoutMs).toISOString();
   console.log(`${pc.cyan(sandbox.id)}  runs until ${formatLocalTime(ends)}  ${pc.dim(`(lifetime ${formatDuration(timeoutMs)} since creation)`)}`);
-  if (requestedMs !== undefined && timeoutMs > requestedMs) {
-    console.log(`  unchanged: it already runs longer than ${formatDuration(requestedMs)} since creation`);
+  // A paid extend always reserves something, so addedUsd 0 is the no-op
+  // (including a retry of the same --to); own-key (hold null) can't tell.
+  if (requestedMs !== undefined && (timeoutMs > requestedMs || hold?.addedUsd === 0)) {
+    console.log(`  unchanged: it already runs at least ${formatDuration(requestedMs)} since creation`);
     return;
   }
   if (hold) {

@@ -194,8 +194,24 @@ describe('extend output', () => {
   it('says when nothing changed because it already runs longer', async () => {
     post.mockResolvedValueOnce({ sandbox: sandbox(20 * 60_000), hold: { addedUsd: 0, heldUsd: 0.05 } });
     const { out } = await run(['extend', ID, '--to', '1m']);
-    expect(out).toContain('unchanged: it already runs longer than 1m since creation');
+    expect(out).toContain('unchanged: it already runs at least 1m since creation');
     expect(out).not.toContain('held');
+  });
+});
+
+describe('extend retry output', () => {
+  it('a repeated --to on a managed instance (same total, nothing added) says unchanged', async () => {
+    post.mockResolvedValueOnce({ sandbox: sandbox(6 * HOUR), hold: { addedUsd: 0, heldUsd: 0.72 } });
+    const { out } = await run(['extend', ID, '--to', '6h']);
+    expect(out).toContain('unchanged: it already runs at least 6h since creation');
+    expect(out).not.toContain('held');
+  });
+
+  it('a first managed extend to the same total reports the credit, not unchanged', async () => {
+    post.mockResolvedValueOnce({ sandbox: sandbox(6 * HOUR), hold: { addedUsd: 0.5, heldUsd: 0.72 } });
+    const { out } = await run(['extend', ID, '--to', '6h']);
+    expect(out).toContain('held $0.5 more');
+    expect(out).not.toContain('unchanged');
   });
 });
 
