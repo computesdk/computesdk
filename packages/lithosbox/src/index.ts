@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -24,23 +24,11 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
+import { lithosboxMetadata, lithosboxSizes } from './metadata'
+import type { LithosBoxConfig } from './metadata'
 
-export interface LithosBoxConfig {
-  /** API key. Falls back to `LITHOSBOX_API_KEY`, then `LITHOSBOX_TOKEN`. */
-  apiKey?: string
-  /** API base URL. Falls back to `LITHOSBOX_API_URL`, then the public API. */
-  apiUrl?: string
-  /** Default image for creates that name none. Omit to use the default sandbox. */
-  image?: string
-  /**
-   * Default sandbox lifetime in milliseconds: the platform deletes the sandbox
-   * once this long has passed since creation, even if `destroy()` never runs.
-   * A create's own `timeout` wins. 0 = no lifetime.
-   */
-  timeout?: number
-  /** How long a create waits for a first-time image build, in milliseconds (default 15 minutes). */
-  templateWaitMs?: number
-}
+export { lithosboxMetadata }
+export type { LithosBoxConfig }
 
 /** The sandbox object this provider hands back. */
 export interface LithosBoxSandbox {
@@ -488,23 +476,7 @@ function toVolume(v: VolumeDocument) {
 
 export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, LithosBoxSnapshot>({
   name: 'lithosbox',
-  sizes: (_config, profile, options) => {
-    const native = options as Record<string, unknown> | undefined
-    if (native?.cpus !== undefined || native?.memoryMb !== undefined || native?.memory_mb !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native LithosBox cpus/memoryMb')
-    }
-    if (options?.snapshotId !== undefined || options?.templateId !== undefined) {
-      return { status: 'unsupported', reason: 'A LithosBox snapshot or template restore keeps its own shape; drop snapshotId/templateId to boot a standard size.' }
-    }
-    // LithosBox takes any vCPU count and memory size, so every standard size is
-    // its exact shape. The account's plan may cap the largest shape; the API
-    // refuses a shape above that cap with a message naming the maximum.
-    return {
-      status: 'supported',
-      nativeOptions: { cpus: profile.vcpus, memoryMb: profile.memoryMiB },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
-    }
-  },
+  sizes: lithosboxSizes,
   methods: {
     instances: {
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {

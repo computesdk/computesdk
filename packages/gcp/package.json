@@ -13,6 +13,11 @@
       "import": "./dist/cloud-run/index.mjs",
       "require": "./dist/cloud-run/index.js"
     },
+    "./cloud-run/metadata": {
+      "types": "./dist/cloud-run/metadata.d.ts",
+      "import": "./dist/cloud-run/metadata.mjs",
+      "require": "./dist/cloud-run/metadata.js"
+    },
     "./cloud-run/setup": "./dist/cloud-run/setup.mjs",
     "./package.json": "./package.json"
   },
@@ -20,6 +25,9 @@
     "*": {
       "cloud-run": [
         "./dist/cloud-run/index.d.ts"
+      ],
+      "cloud-run/metadata": [
+        "./dist/cloud-run/metadata.d.ts"
       ]
     }
   },

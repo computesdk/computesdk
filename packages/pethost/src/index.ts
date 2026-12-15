@@ -13,14 +13,10 @@ import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
 import { snapshotMethods, templateMethods } from './templates';
 import type { PethostCreateTemplateOptions, PethostSnapshot, PethostTemplate } from './templates';
+import { pethostLifetime, pethostRegions, pethostSizes } from './metadata';
 
-/** Each size as Pethost runs it (SMALL to XLARGE), by the standard size it serves. */
-const SIZES: Partial<Record<string, { size: Size; vcpus: number; memoryMiB: number; diskMiB: number }>> = {
-  md: { size: 'SMALL', vcpus: 2, memoryMiB: 4096, diskMiB: 10240 },
-  lg: { size: 'DEFAULT', vcpus: 4, memoryMiB: 8192, diskMiB: 20480 },
-  xl: { size: 'LARGE', vcpus: 8, memoryMiB: 16384, diskMiB: 40960 },
-  '2xl': { size: 'XLARGE', vcpus: 16, memoryMiB: 32768, diskMiB: 81920 },
-};
+export { pethostMetadata } from './metadata';
+export type { PethostMetadataConfig } from './metadata';
 
 /** Create options of other providers that would otherwise be ignored without a word. */
 const UNSUPPORTED_OPTIONS = ['cpu', 'cpuLimit', 'cpus', 'vcpus', 'memory', 'memoryMiB', 'memMiB', 'memoryMb', 'diskMiB', 'diskMb',
@@ -181,21 +177,8 @@ export interface PethostProvider extends Provider<PethostSandbox, PethostTemplat
 
 const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, PethostTemplate, PethostSnapshot>({
   name: 'pethost',
-  // https://pethost.dev/sandboxes/ (FAQ, "Where do sandboxes run?"): one region, in the EU.
-  regions: {
-    support: () => ({ placement: 'fixed', regions: { eu: ['eu'] } }),
-  },
-  sizes: (_config, profile) => {
-    const size = SIZES[profile.sizeClass];
-    if (!size) {
-      return { status: 'unsupported', reason: `Pethost sizes are SMALL (2 vCPU / 4 GiB), DEFAULT (4/8), LARGE (8/16) and XLARGE (16/32); ${profile.sizeClass} matches none.` };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { size: size.size },
-      resolved: { vcpus: size.vcpus, memoryMiB: size.memoryMiB, diskMiB: size.diskMiB },
-    };
-  },
+  regions: pethostRegions,
+  sizes: pethostSizes,
   methods: {
     instances: {
       create: async (config, options) => {
@@ -266,7 +249,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       pauseCapabilities: { memory: true },
       // No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
       // the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
-      lifetime: {},
+      lifetime: pethostLifetime,
       extendLifetime,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: sandbox => sandbox,

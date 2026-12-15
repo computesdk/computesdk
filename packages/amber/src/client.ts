@@ -251,46 +251,8 @@ function capIdleDoorsOnHost(doorHost: string): void {
 const REQUEST_LABEL_KEY = 'computesdk_req';
 const SAFE_ERROR_CODE = /^[a-z0-9_.-]{1,64}$/;
 
-export interface AmberPerson {
-  name: string;
-  home: string;
-}
-
-export interface AmberConfig {
-  /** API key. Falls back to AMBER_API_KEY, then ~/.amber/key. */
-  apiKey?: string;
-  /** Amber site URL. Falls back to AMBER_SITE_URL, ~/.amber/door, then production. */
-  siteUrl?: string;
-  /** Alias for siteUrl. */
-  baseUrl?: string;
-  /**
-   * Default network posture. Omit for Amber's private model-gateway-only network. `none` gives the
-   * sandbox no network at all, and `public` gives it the public internet.
-   */
-  network?: 'none' | 'default' | 'public';
-  /** Default sandbox size. ComputeSDK create calls can override it. */
-  size?: 'mu' | 's' | 'm' | 'l';
-  /** Default sandbox lease in seconds. Null creates a persistent sandbox. */
-  ttlSeconds?: number | null;
-  /** Control-plane, Door, and command timeout in milliseconds. */
-  timeout?: number;
-  /** Background Door sessions per sandbox. Defaults to 1, or 0 when tracking more than 32 sandboxes. */
-  prewarmSessions?: number;
-  /**
-   * Whether a new client dials its site at once, so the TCP and TLS handshake can overlap the work before its first
-   * call. Defaults to true for the production site only: a lookup of any other name could hold Node open while it waits.
-   */
-  prewarmSite?: boolean;
-  /**
-   * Default provisioned Linux username, with home /home/<user>. `root` provisions no user of its own: it runs every
-   * command that is not in the background as root (CRW-54), in the box's home directory unless the command names one.
-   */
-  user?: string;
-  /** Default non-root user and home directory created inside new microVMs (`null` keeps `agent`). */
-  person?: AmberPerson | null;
-  /** Test and staging override for the pinned placement signing keys. */
-  passPubkeys?: string;
-}
+import type { AmberConfig, AmberPerson } from './metadata.js';
+export type { AmberConfig, AmberPerson } from './metadata.js';
 
 /** A volume: a disk of the account that outlives its sandboxes, mounted in one at a time to write (VOL-4). */
 export interface AmberVolumeData {

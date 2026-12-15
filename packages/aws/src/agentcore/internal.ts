@@ -8,9 +8,11 @@
 
 import type { RunCommandOptions } from 'computesdk';
 
+import { MAX_SESSION_TIMEOUT_SECONDS } from './metadata.js';
+export { MAX_SESSION_TIMEOUT_SECONDS };
+
 /** AgentCore session timeout bounds (seconds), per the StartCodeInterpreterSession API. */
 export const MIN_SESSION_TIMEOUT_SECONDS = 1;
-export const MAX_SESSION_TIMEOUT_SECONDS = 28800; // 8 hours
 
 /**
  * POSIX single-quote a string for safe shell interpolation. Single quotes

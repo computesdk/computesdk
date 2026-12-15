@@ -1,0 +1,62 @@
+/**
+ * What Kubi declares — sizes, regions, lifetime — without the provider runtime.
+ * `index.ts` passes these to `defineProvider`; `kubiMetadata` is published as
+ * `@computesdk/kubi/metadata` for callers that only need to price, size or
+ * route. Keep SDK and runtime imports out of this file.
+ */
+
+import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
+import type {
+  InstanceSizeManager,
+  InstanceSizeResolver,
+  LifetimeCapabilities,
+  RegionManager,
+  RegionResolver,
+} from '@computesdk/provider';
+
+export interface KubiConfig {
+  /** Kubi API key - if not provided, will fallback to KUBI_API_KEY environment variable */
+  apiKey?: string;
+  /** API base URL - defaults to KUBI_API_URL or https://api.trykubi.com */
+  baseUrl?: string;
+  /** Sandbox lifetime in milliseconds: the screen is deleted this long after it is created. Default 5 minutes. */
+  timeout?: number;
+}
+
+export const DEFAULT_TIMEOUT_MS = 300_000;
+export const MAX_LIFETIME_S = 2_592_000;
+
+// Screens run in the EU only (France).
+export const kubiRegions: RegionResolver<KubiConfig> = {
+  support: () => ({ placement: 'fixed', regions: { 'eu-west': ['fr'] } }),
+};
+
+// One size: 4 vCPU, 8 GiB, a 50 GB disk.
+export const kubiSizes: InstanceSizeResolver<KubiConfig> = (_config, profile) =>
+  profile.vcpus === 4 && profile.memoryMiB === 8192
+    ? { status: 'supported', nativeOptions: {}, resolved: { vcpus: 4, memoryMiB: 8192, diskMiB: 47_683 } }
+    : { status: 'unsupported', reason: 'Kubi has one size: 4 vCPU, 8 GiB, a 50 GB disk.' };
+
+// A disposable screen ends at its end time, set from `timeout` at create; it can be moved later.
+// Kubi takes at most 30 days at create. Whether that also caps the total
+// after extends isn't stated, so 30 days is the max we promise.
+export const kubiLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_S * 1000 } as const;
+
+/**
+ * The provider's declarations for a config, matching `kubi(config)`: `sizes`,
+ * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * them, without loading the full adapter.
+ */
+export function kubiMetadata(config: KubiConfig = {}): {
+  readonly name: string;
+  readonly sizes: InstanceSizeManager;
+  readonly regions: RegionManager;
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+} {
+  return {
+    name: 'kubi',
+    sizes: createInstanceSizeManager(config, kubiSizes),
+    regions: createRegionManager(config, kubiRegions),
+    sandbox: { lifetime: { ...kubiLifetime, extendable: true } },
+  };
+}

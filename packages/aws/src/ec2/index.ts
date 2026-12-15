@@ -34,8 +34,11 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
+import { ec2Lifetime, PROVIDER } from './metadata.js';
+import type { Ec2SpotOptions } from './metadata.js';
 
-const PROVIDER = 'aws-ec2';
+export { ec2Metadata } from './metadata.js';
+export type { Ec2MetadataConfig, Ec2SpotOptions } from './metadata.js';
 
 export const MANAGED_TAG_KEY = 'computesdk:managed';
 export const SANDBOX_NAME_TAG_KEY = 'computesdk:sandbox-name';
@@ -79,11 +82,6 @@ export const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   'VcpuLimitExceeded',
   'UnfulfillableCapacity',
 ]);
-
-export interface Ec2SpotOptions {
-  /** Max total Spot price per hour, e.g. "0.05". */
-  maxPricePerHour?: string;
-}
 
 export interface Ec2Config {
   /** Launch template name or id (`lt-...`). It owns AMI, IMDS, root volume, security group, networking, and instance profile. */
@@ -808,7 +806,7 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
   methods: {
     instances: {
       // EC2 sets no deadline on an instance: it runs until it is terminated.
-      lifetime: { unbounded: true },
+      lifetime: ec2Lifetime,
       create: createSandbox,
 
       getById: async (config, instanceId) => {

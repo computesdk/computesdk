@@ -10,6 +10,11 @@ import { randomUUID } from 'node:crypto';
 import { APIError, Client } from 'sandbox0';
 import type { Sandbox as Sandbox0Sandbox } from 'sandbox0';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { sandbox0Sizes } from './metadata';
+import type { Sandbox0Config } from './metadata';
+
+export { sandbox0Metadata } from './metadata';
+export type { Sandbox0Config } from './metadata';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -18,26 +23,6 @@ import type {
   InstanceInfo,
 } from '@computesdk/provider';
 
-export interface Sandbox0Config {
-  /** Team API key, or an access token when teamId is set. */
-  token?: string;
-  /** Team ID for access-token authentication. Falls back to SANDBOX0_TEAM_ID. */
-  teamId?: string;
-  /** API endpoint. Falls back to SANDBOX0_BASE_URL, then the SDK default. */
-  baseUrl?: string;
-  /** Default template for new sandboxes. Falls back to SANDBOX0_TEMPLATE, then `coding-agent`. */
-  templateId?: string;
-  /** Default soft runtime TTL in seconds. */
-  ttl?: number;
-  /** Default hard sandbox TTL in seconds. */
-  hardTtl?: number;
-  /** Default memory limit as MiB or a Kubernetes quantity such as `1Gi`. */
-  memory?: number | string;
-  /** Default environment variables for new sandboxes. */
-  envs?: Record<string, string>;
-  /** Default command timeout in milliseconds. */
-  commandTimeout?: number;
-}
 
 interface SandboxObservation {
   status: string;
@@ -413,24 +398,7 @@ async function createSandbox(config: Sandbox0Config, options?: CreateInstanceOpt
 
 const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
   name: 'sandbox0',
-  sizes: (_config, profile) => {
-    // Cloud pricing shows 2 vCPU / 4 GiB. Claims set memory only; Sandbox0
-    // derives CPU from its memory-per-CPU policy.
-    if (profile.memoryMiB > 16 * 1024) {
-      return {
-        status: 'unsupported',
-        reason: 'Sandbox0 documents a 16 GiB platform memory limit and lists no larger public shape.',
-      };
-    }
-    // CPU follows memory at 2 GiB per vCPU (1 GiB gets 0.5 vCPU), so xs claims
-    // 2 GiB for a whole vCPU; vCPU picks the class and the extra RAM is recorded.
-    const memoryMiB = Math.max(profile.memoryMiB, profile.vcpus * 2048);
-    return {
-      status: 'supported',
-      nativeOptions: { memory: memoryMiB },
-      ...(memoryMiB === profile.memoryMiB ? {} : { resolved: { vcpus: profile.vcpus, memoryMiB } }),
-    };
-  },
+  sizes: sandbox0Sizes,
   methods: {
     instances: {
       create: createSandbox,
