@@ -137,11 +137,20 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
 // Vercel Sandbox sizing (vercel.com/docs/sandbox/pricing#resource-limits):
 // `resources.vcpus` is 1 or an even number from 2 to 32 (Enterprise max),
 // with 2048 MB RAM per vCPU, so every shape is N vCPU / N*2048 MiB. Disk is a
-// fixed 64 GB, or 32 GB for sandboxes on a (deprecated) `runtime`.
+// fixed 64 GB.
 const VERCEL_MAX_VCPUS = 32;
 const VERCEL_MEMORY_MIB_PER_VCPU = 2048;
 const VERCEL_DISK_MIB = 64 * 1024;
-const VERCEL_RUNTIME_DISK_MIB = 32 * 1024;
+
+const RUNTIME_IMAGES: Record<string, string> = {
+  node: 'vercel/sandbox/node:24',
+  node22: 'vercel/sandbox/node:22',
+  node24: 'vercel/sandbox/node:24',
+  node26: 'vercel/sandbox/node:26',
+  python: 'vercel/sandbox/python:3.14',
+  'python3.13': 'vercel/sandbox/python:3.14',
+  'python3.14': 'vercel/sandbox/python:3.14',
+};
 
 const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
@@ -156,8 +165,7 @@ const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile,
     const max = VERCEL_MAX_VCPUS * VERCEL_MEMORY_MIB_PER_VCPU;
     return { status: 'unsupported', reason: `Vercel Sandbox takes 1 or an even 2-${VERCEL_MAX_VCPUS} vCPU at 2048 MiB per vCPU (max ${VERCEL_MAX_VCPUS} vCPU / ${max} MiB); it has no ${profile.sizeClass} shape (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).` };
   }
-  const diskMiB = native?.runtime !== undefined ? VERCEL_RUNTIME_DISK_MIB : VERCEL_DISK_MIB;
-  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB } };
+  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB: VERCEL_DISK_MIB } };
 };
 
 const hasFailover = (value: unknown): boolean =>
@@ -200,7 +208,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
             timeout: _timeout, envs, name, metadata: _metadata,
             templateId, snapshotId: optSnapshotId, sandboxId: _sandboxId,
             namespace: _namespace, directory: _directory,
-            volumes,
+            volumes, runtime: optRuntime,
             ...providerOptions
           } = options || {};
           // `volumes` only counts as unified VolumeMount[] when every entry
@@ -208,7 +216,6 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           // providerOptions and reaches the wire untouched.
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
-          const optRuntime = (options as any)?.runtime;
           const optPorts = (options as any)?.ports;
           const optSource = (options as any)?.source;
 
@@ -224,19 +231,20 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) params.ports = ports;
 
-          if (optRuntime) {
-            params.runtime =
-              optRuntime === 'node' ? 'node24' :
-              optRuntime === 'python' ? 'python3.13' :
-              optRuntime;
-          }
-
           const snapshotId = optSnapshotId || templateId ||
             (optSource?.type === 'snapshot' && optSource?.snapshotId);
           if (snapshotId) {
             params.source = { type: 'snapshot', snapshotId };
           } else if (optSource) {
             params.source = optSource;
+          }
+
+          if (optRuntime && !params.image && !snapshotId) {
+            const image = RUNTIME_IMAGES[optRuntime];
+            if (!image) {
+              throw new Error(`Unsupported Vercel runtime "${optRuntime}". Pass a container image via \`image\` instead.`);
+            }
+            params.image = image;
           }
 
           // Unified mounts → vercel's {path: {drive, mode}} wire shape.
