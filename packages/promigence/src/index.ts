@@ -23,6 +23,7 @@ import {
   NotFoundError,
   PromigenceClient,
   PromigenceError,
+  PreviewsUnavailableError,
   Sandbox,
 } from '@promigence/sdk';
 import type {
@@ -745,11 +746,32 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         };
       },
 
-      getUrl: async (_inst: PromigenceInstance, options: { port: number; protocol?: string }): Promise<string> => {
-        throw unsupported(
-          `Promigence does not offer preview URLs yet, so getUrl() has no URL for port ${options.port}.`,
-          `To reach a server in the sandbox, call it from a command in the same sandbox, for example with curl on port ${options.port}.`
-        );
+      /**
+       * The port's preview URL: an unexpired one already minted for the port is reused, else one is
+       * minted with `ports.expose` (its length is the one the sandbox's project or organization
+       * chose). Anyone holding the URL reaches the port until it is revoked or the sandbox ends.
+       * `protocol` replaces the URL's scheme (`wss` for a WebSocket client).
+       */
+      getUrl: async (inst: PromigenceInstance, options: { port: number; protocol?: string }): Promise<string> => {
+        const { port } = options;
+        let url: string;
+        try {
+          // A URL with under a minute left would die in the caller's hands; mint a fresh one instead.
+          const nowNs = (Date.now() + 60_000) * 1_000_000;
+          const existing = (await inst.sandbox.ports.list()).find(
+            (p) => p.port === port && (p.expires_unix_ns == null || p.expires_unix_ns > nowNs)
+          );
+          url = (existing ?? (await inst.sandbox.ports.expose(port))).url;
+        } catch (e) {
+          if (e instanceof PreviewsUnavailableError) {
+            throw unsupported(
+              `Preview URLs are switched off for this Promigence account, so getUrl() has no URL for port ${port}.`,
+              `Ask Promigence to turn previews on for the account, or reach the server from a command in the same sandbox, for example with curl on port ${port}.`
+            );
+          }
+          rethrow(e, `preview URL for port ${port}`);
+        }
+        return options.protocol ? url.replace(/^[a-z][a-z0-9+.-]*:/i, `${options.protocol.replace(/:$/, '')}:`) : url;
       },
 
       getInstance: (inst: PromigenceInstance): PromigenceInstance => inst,
