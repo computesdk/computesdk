@@ -19,7 +19,6 @@ import type {
 
 /** Exit code reported for a command killed by its timeout. */
 const TIMEOUT_EXIT_CODE = 124;
-/** Exit code reported when the command could not be started at all. */
 /** How long a kill request may take before it is abandoned. */
 const KILL_REQUEST_TIMEOUT_MS = 10_000;
 

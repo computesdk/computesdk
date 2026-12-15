@@ -546,9 +546,9 @@ async function* connectFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<
 }
 
 /**
- * Streams `command` over CommandService.RunCommand. Exit codes follow the
- * other native streamers: timeout 124, failure before any output 127, stream
- * lost before its exit status -1 (RunCommand has no way to recover it).
+ * Streams `command` over CommandService.RunCommand. A timeout returns exit
+ * 124. A call or stream that fails before an exit status throws (docs/sdk/errors.md)
+ * with the output seen so far on the error, since RunCommand can't recover it.
  */
 async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCommand, options: RunCommandOptions): Promise<CommandResult> {
   const startTime = Date.now();

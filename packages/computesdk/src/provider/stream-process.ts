@@ -94,8 +94,10 @@ function backfill(
 /**
  * Runs a provider's process to completion, streaming its output through
  * `onStdout`/`onStderr` and resolving with the same shape as a non-streaming
- * run. `start` is the only provider-specific part; a failure to start is
- * reported as exit 127 rather than thrown, matching the non-streaming paths.
+ * run. `start` is the only provider-specific part. A failure to start, or an
+ * unexpected error while streaming, is an API failure and throws with the
+ * provider's error on `cause` (docs/sdk/errors.md); a stream lost mid-command
+ * is recovered from the process status and its buffered output.
  */
 export async function streamCommandViaProcess(
   start: () => Promise<StreamedProcess>,
