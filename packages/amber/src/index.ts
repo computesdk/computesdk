@@ -56,13 +56,8 @@ export {
   type PlacementAnswer,
 } from './client.js';
 
-const UNSUPPORTED_LARGE_SIZE = 'Amber Level 0 max discrete microVM size is l (8 vCPUs / 16 GiB).';
-const SHAPES = {
-  mu: { vcpus: 1, memoryMiB: 2_048 },
-  s: { vcpus: 2, memoryMiB: 4_096 },
-  m: { vcpus: 4, memoryMiB: 8_192 },
-  l: { vcpus: 8, memoryMiB: 16_384 },
-} as const;
+import { amberLifetime, amberSizes } from './metadata.js';
+export { amberMetadata } from './metadata.js';
 
 /** Labels that mark a snapshot: a persistent fork that holds the source's memory and disk. */
 const SNAPSHOT_LABEL = 'computesdk.snapshot';
@@ -508,19 +503,7 @@ const makeProviderDefinition = (
   providerClientFor: (config: AmberConfig) => AmberClient,
 ): ProviderConfig<AmberSandbox, AmberConfig> => ({
   name: 'amber',
-  sizes: (_config, profile) => {
-    const native = profile.sizeClass === 'xs' || profile.sizeClass === 'sm'
-      ? 'mu'
-      : profile.sizeClass === 'md'
-        ? 's'
-        : profile.sizeClass === 'lg'
-          ? 'm'
-          : profile.sizeClass === 'xl'
-            ? 'l'
-            : undefined;
-    if (!native) return { status: 'unsupported', reason: UNSUPPORTED_LARGE_SIZE };
-    return { status: 'supported', nativeOptions: { size: native }, resolved: SHAPES[native] };
-  },
+  sizes: amberSizes,
   methods: {
     instances: {
       create: async (config, options) => createAmberInstance(config, options, providerClientFor(config)),
@@ -593,7 +576,7 @@ const makeProviderDefinition = (
         throw new Error(`Amber Level 0 does not expose preview URLs through this provider (port ${options.port} requested).`);
       },
 
-      lifetime: { defaultMs: 3_600_000, maxMs: 604_800_000 },
+      lifetime: amberLifetime,
       extendLifetime: async (sandbox, ms) => {
         await sandbox.extendLease(Math.max(1, Math.ceil(ms / 1_000)));
       },

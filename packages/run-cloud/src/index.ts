@@ -12,6 +12,11 @@ import type {
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { runCloudLifetime } from './metadata';
+import type { RunCloudConfig } from './metadata';
+
+export { runCloudMetadata } from './metadata';
+export type { RunCloudConfig } from './metadata';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -24,8 +29,7 @@ import type {
 
 const DEFAULT_IMAGE = 'runcloud/agent-base';
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
-/** Run Cloud's lifetime when `timeoutSeconds` is unset (`CreateSandboxOptions.timeoutSeconds`: "Defaults to 300"). */
-const DEFAULT_LIFETIME_MS = 300_000;
+
 /** Ceiling of one `timeoutSeconds` value ("ceiling 24h"); `setTimeout` can restart it again later. */
 const MAX_TIMEOUT_SECONDS = 86_400;
 const DEFAULT_TUNNEL_TTL_SECONDS = 3_600;
@@ -49,36 +53,6 @@ const TUNNEL_REFRESH_MARGIN_MS = 30_000;
  */
 const MAX_INLINE_COMMAND_BYTES = 96 * 1024;
 
-export interface RunCloudConfig {
-  /** API key. Falls back to RUN_CLOUD_API_KEY, then RUN_CLOUD_API_TOKEN. */
-  apiKey?: string;
-  /** API origin. Falls back to RUN_CLOUD_API_URL, then https://api.run.cloud. */
-  apiUrl?: string;
-  /** Custom fetch implementation, useful in proxies and tests. */
-  fetch?: typeof fetch;
-  /** Default OCI image registered with Run Cloud. */
-  image?: string;
-  /** Default vCPU allocation. Fractional values are supported. */
-  cpu?: number;
-  /** Default memory allocation in MiB. */
-  memory?: number;
-  /** Default writable disk quota in GiB. */
-  disk?: number;
-  /** Default automatic idle-pause delay in seconds. Set 0 to disable. */
-  idlePauseSeconds?: number;
-  /** Default sandbox lifetime in milliseconds. Set 0 to disable. */
-  timeout?: number;
-  /** Destroy at the lifetime deadline instead of keeping a resumable sandbox. */
-  onTimeout?: 'destroy';
-  /** Default region. */
-  region?: string;
-  /** Default organization ID. */
-  orgId?: string;
-  /** Default command timeout in milliseconds. */
-  commandTimeout?: number;
-  /** Lifetime of public port URLs in seconds. Defaults to one hour. */
-  tunnelTtlSeconds?: number;
-}
 
 /**
  * Native Run Cloud handle returned by `sandbox.getInstance()`.
@@ -696,7 +670,7 @@ const _provider = defineProvider<
 
       // No maxMs: each window is at most 24h, but setTimeout restarts it from
       // now and 0 removes the timer, so nothing caps the total.
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      lifetime: runCloudLifetime,
       extendLifetime: async (handle, ms): Promise<void> => {
         handle.sandbox = await handle.client.sandboxes.get(handle.sandbox.id);
         // timeoutSeconds 0: no timer, so there is nothing to extend.

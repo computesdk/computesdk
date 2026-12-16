@@ -24,27 +24,16 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
+import { spritesLifetime, spritesSizes } from './metadata';
+import type { SpritesConfig } from './metadata';
+
+export { spritesMetadata } from './metadata';
+export type { SpritesConfig } from './metadata';
 
 export interface SpritesSandbox {
   id: string;
   status: string;
   [key: string]: any;
-}
-
-export interface SpritesConfig {
-  /** Sprites API token - if not provided, will fallback to SPRITES_TOKEN environment variable */
-  apiKey?: string;
-  /** Base URL for the Sprites API */
-  baseUrl?: string;
-  /** Execution timeout in milliseconds */
-  timeout?: number;
-  /**
-   * Sprites 2 only: the account every command and file call runs as, such as
-   * `root`, a uid, or `user:group`. Unset or empty keeps the image's default
-   * user (`sprite` in the base image). A Sprites 1 sprite rejects the call
-   * rather than ignore the option.
-   */
-  user?: string;
 }
 
 /** A restore point: a stopped "holder" sprite forked from the source's checkpoint, so it outlives the source. */
@@ -847,29 +836,12 @@ async function restoreSnapshot(token: string, baseUrl: string, holder: string, n
   return sprite;
 }
 
-/** S2 accepts 1-16 vCPUs and up to 32 GiB. */
-const S2_MAX_CPUS = 16;
-const S2_MAX_RAM_GB = 32;
-
 export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, SpritesSnapshot>({
   name: 'sprites',
-  // S2 sizes per create with `config.max_cpus` / `config.max_ram_gb`. (v1 orgs
-  // ignore these fields and run their fixed 8 vCPU / 16 GB shape.)
-  sizes: (_config, profile, options) => {
-    if (options?.snapshotId) {
-      return { status: 'unknown', reason: 'A Sprites restore forks its snapshot and keeps the source sprite\'s size.' };
-    }
-    const { vcpus, memoryMiB } = profile;
-    const ramGb = memoryMiB / 1024;
-    if (vcpus > S2_MAX_CPUS || ramGb > S2_MAX_RAM_GB) {
-      return { status: 'unsupported', reason: `Sprites size at most ${S2_MAX_CPUS} vCPUs / ${S2_MAX_RAM_GB} GiB, not ${vcpus} vCPU / ${ramGb} GiB.` };
-    }
-    return { status: 'supported', nativeOptions: { config: { max_cpus: vcpus, max_ram_gb: ramGb } } };
-  },
+  sizes: spritesSizes,
   methods: {
     instances: {
-      // A sprite persists until it is deleted; idle only suspends it.
-      lifetime: { unbounded: true },
+      lifetime: spritesLifetime,
       create: async (config: SpritesConfig, options?: CreateInstanceOptions) => {
         const { token, baseUrl } = credentials(config);
         requireToken(token);

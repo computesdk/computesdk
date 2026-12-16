@@ -16,7 +16,6 @@
 import { defineProvider } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
-  InstanceSizeClass,
   ListSnapshotsOptions,
   ListTemplatesOptions,
   InstanceInfo,
@@ -27,10 +26,16 @@ import type { BuddyApiClient } from '@buddy-works/sandbox-sdk';
 import { whenBooted } from './boot.js';
 import { buildShellCommand, runCommand, type BuddyRunCommandOptions } from './commands.js';
 import * as fs from './filesystem.js';
+import {
+  BUDDY_DISK_MIB,
+  BUDDY_SIZE_PRESETS,
+  buddyMetadata,
+  buddyRegions,
+  buddySizes,
+} from './metadata.js';
 import { createSnapshot, deleteSnapshot, listSnapshots } from './snapshots.js';
 import {
   PROVIDER,
-  apiUrlForRegion,
   applyProtocol,
   endpointMatchesPort,
   endpointPublicUrl,
@@ -52,10 +57,11 @@ import {
   type BuddyConfig,
   type BuddyEndpoint,
   type BuddyPortInput,
-  type BuddyResources,
   type BuddySandboxHandle,
   type ResolvedBuddyConfig,
 } from './utils.js';
+
+export { BUDDY_DISK_MIB, BUDDY_SIZE_PRESETS, buddyMetadata };
 
 /** Deleting a just-created sandbox occasionally answers 5xx while succeeding. */
 const DESTROY_ATTEMPTS = 3;
@@ -84,51 +90,13 @@ export async function deleteSandbox(client: BuddyApiClient, sandboxId: string): 
   }
 }
 
-/** Buddy gives every sandbox a 50 GB disk; it is not configurable. */
-export const BUDDY_DISK_MIB = 50 * 1024;
-
-/**
- * Smallest `resources` preset (`{vCPU}x{RAM GB}`, 1x2 through 12x24) whose vCPU
- * puts it in each standard size. `xs` takes 1x2 (extra RAM); 12x24 has too few
- * vCPU for `2xl`.
- */
-export const BUDDY_SIZE_PRESETS: Readonly<Partial<Record<InstanceSizeClass, BuddyResources>>> = Object.freeze({
-  xs: '1x2',
-  sm: '1x2',
-  md: '2x4',
-  lg: '4x8',
-  xl: '8x16',
-});
-
 export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapshot>({
   name: PROVIDER,
-  regions: {
-    support: config => {
-      const apiUrl = config.apiUrl?.replace(/\/+$/, '') ?? apiUrlForRegion(config.region ?? 'US');
-      if (apiUrl === apiUrlForRegion('US')) return { placement: 'per-account', regions: { us: ['US'] } };
-      if (apiUrl === apiUrlForRegion('EU')) return { placement: 'per-account', regions: { eu: ['EU'] } };
-      return { placement: 'per-account', regions: {} };
-    },
-    catalog: () => ({ placement: 'per-account', regions: { us: ['US'], eu: ['EU'] } }),
-  },
+  regions: buddyRegions,
 
   // The framework rejects `sizeClass` combined with `resources`, `cpu`, `cpus`,
   // `vcpus`, `memory`, `memoryMb`, `memoryMiB` or `memMiB` before this runs.
-  sizes: (_config, profile) => {
-    const preset = BUDDY_SIZE_PRESETS[profile.sizeClass];
-    if (!preset) {
-      return {
-        status: 'unsupported',
-        reason: `Buddy's largest preset is 12x24 (12 vCPU / 24 GB RAM), below ${profile.sizeClass} (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).`,
-      };
-    }
-    const [vcpus, memoryGb] = preset.split('x').map(Number);
-    return {
-      status: 'supported',
-      nativeOptions: { resources: preset },
-      resolved: { vcpus, memoryMiB: memoryGb * 1024, diskMiB: BUDDY_DISK_MIB },
-    };
-  },
+  sizes: buddySizes,
 
   methods: {
     instances: {

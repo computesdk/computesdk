@@ -8,9 +8,14 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
-import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { blaxelLifetime, blaxelRegions, blaxelSizes } from './metadata';
+import type { BlaxelConfig } from './metadata';
 
-import type { CommandResult, InstanceInfo, CreateInstanceOptions, InstanceSizeClass, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, CreateTemplateOptions, ListTemplatesOptions } from '@computesdk/provider';
+export { BLAXEL_SIZE_MEMORY, blaxelMetadata } from './metadata';
+export type { BlaxelConfig } from './metadata';
+
+import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, CreateTemplateOptions, ListTemplatesOptions } from '@computesdk/provider';
 
 /**
  * Blaxel rejects sandboxes with a ttl under 5 minutes
@@ -87,24 +92,6 @@ function parseBlaxelTtl(ttl: unknown): number | undefined {
 }
 
 /**
- * Blaxel-specific configuration options
- */
-export interface BlaxelConfig {
-	/** Blaxel workspace ID - if not provided, will fallback to BL_WORKSPACE environment variable */
-	workspace?: string;
-	/** Blaxel API key - if not provided, will fallback to BL_API_KEY environment variable */
-	apiKey?: string;
-	/** Default image for sandboxes */
-	image?: string;
-	/** Default region for sandbox deployment */
-	region?: string;
-	/** Default memory allocation in MB */
-	memory?: number | 4096;
-	/** Default ports for sandbox */
-	ports?: number[] | [3000];
-}
-
-/**
  * Options for `template.create`: build a sandbox image from an OCI image.
  */
 export interface BlaxelCreateTemplateOptions extends CreateTemplateOptions {
@@ -164,49 +151,12 @@ function withBlaxelInstance<T>(sandbox: SandboxInstance, fn: () => Promise<T>): 
 }
 
 /**
- * Standard sizes as Blaxel `memory` (MB). Blaxel takes no CPU field: the API
- * reference allocates cores = memory / 2048. vCPU picks the class, so xs takes
- * the first 1-core shape (2048 MB, extra RAM); 1024 MB would be only 0.5 core.
- */
-export const BLAXEL_SIZE_MEMORY: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
-	xs: 2048,
-	sm: 2048,
-	md: 4096,
-	lg: 8192,
-});
-
-const BLAXEL_UNMAPPED_SIZES: Readonly<Partial<Record<InstanceSizeClass, { status: 'unsupported' | 'unknown'; reason: string }>>> = Object.freeze({
-	...Object.fromEntries((['xl', '2xl', '3xl'] as const).map(sizeClass => [sizeClass, {
-		status: 'unknown' as const,
-		reason: 'Blaxel documents conflicting CPU for 16 GB and up (API reference: memory / 2048 cores; Sandboxes overview: 16 GB = 6 cores), so this size is not verified.',
-	}])),
-});
-
-/**
  * Create a Blaxel provider instance using the factory pattern
  */
 export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 	name: 'blaxel',
-	// https://docs.blaxel.ai/Infrastructure/Regions
-	regions: {
-		support: (_config, options) => options?.sandboxId !== undefined || options?.snapshotId !== undefined
-			? { placement: 'unknown', regions: {}, reason: 'An existing Blaxel sandbox or snapshot fork keeps its own region; drop sandboxId/snapshotId to place by regionClass.' }
-			: { placement: 'selectable', regions: { 'us-east': ['us-was-1'], 'us-west': ['us-pdx-1'], 'eu-west': ['eu-lon-1'], 'eu-central': ['eu-fra-1'] } },
-		nativeOptions: region => ({ region }),
-	},
-	sizes: (_config, profile, options) => {
-		if ((options as { memory?: unknown } | undefined)?.memory !== undefined) {
-			throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Blaxel memory');
-		}
-		if (options?.snapshotId !== undefined || options?.sandboxId !== undefined) {
-			return { status: 'unsupported', reason: 'A Blaxel snapshot fork or existing sandbox keeps its own memory; drop snapshotId/sandboxId to create a sized sandbox.' };
-		}
-		const memory = BLAXEL_SIZE_MEMORY[profile.sizeClass];
-		if (memory === undefined) {
-			return BLAXEL_UNMAPPED_SIZES[profile.sizeClass] ?? { status: 'unknown', reason: 'No verified Blaxel memory for this standard size.' };
-		}
-		return { status: 'supported', nativeOptions: { memory }, resolved: { vcpus: memory / 2048, memoryMiB: memory } };
-	},
+	regions: blaxelRegions,
+	sizes: blaxelSizes,
 	methods: {
 		instances: {
 			// Collection operations (map to compute.sandbox.*)
@@ -419,7 +369,7 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 			// A sandbox without a ttl or expires date has no deadline: Blaxel's
 			// `updateTtl` docs say `null` removes the TTL, and `expiresIn` is
 			// "undefined when none is configured" (types/sandbox/sandbox.d.ts).
-			lifetime: { unbounded: true },
+			lifetime: blaxelLifetime,
 			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
 				const name = sandbox.metadata?.name;
 				if (!name) throw new Error('Cannot extend a Blaxel sandbox that has no name');

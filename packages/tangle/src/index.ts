@@ -390,3 +390,5 @@ type Instances = Omit<Provider['instances'], 'create'> & {
 };
 type TangleProvider = Omit<Provider, 'instances' | 'sandbox'> & { readonly instances: Instances; readonly sandbox: Instances };
 export const tangle: (config: Parameters<typeof provider>[0]) => TangleProvider = provider;
+export { tangleMetadata } from './metadata';
+export type { TangleMetadataConfig } from './metadata';

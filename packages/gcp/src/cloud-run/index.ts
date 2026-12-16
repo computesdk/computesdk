@@ -19,78 +19,31 @@ import type {
   InstanceInfo,
 } from '@computesdk/provider'
 
-const PROVIDER = 'cloud-run' as const
+import {
+  CLOUD_RUN_SIZES,
+  PROVIDER,
+  cloudRunSizes,
+  sizeEnvSuffix,
+  sizeGateway,
+  unconfiguredSizeReason,
+  type CloudRunConfig,
+  type CloudRunExecutionMode,
+  type CloudRunMount,
+  type CloudRunSize,
+  type CloudRunSizeGateway,
+} from './metadata'
+
+export {
+  cloudRunMetadata,
+  type CloudRunConfig,
+  type CloudRunExecutionMode,
+  type CloudRunMount,
+  type CloudRunSize,
+  type CloudRunSizeGateway,
+} from './metadata'
+
 const DEFAULT_SANDBOX_BINARY = '/usr/local/gcp/bin/sandbox'
 const DEFAULT_TIMEOUT_MS = 300_000
-
-export interface CloudRunMount {
-  type?: 'bind'
-  src: string
-  dst: string
-}
-
-export type CloudRunExecutionMode = 'ephemeral' | 'stateful'
-
-/**
- * Standard sizes a Cloud Run gateway service can be deployed at. Sandboxes have
- * no CPU/memory controls of their own: they share their gateway instance's
- * `--cpu`/`--memory`, so each size is a separate gateway service
- * (`CLOUD_RUN_SIZE=<size> npx -p @computesdk/gcp computesdk-cloud-run`).
- * Cloud Run instances top out at 8 vCPU, so there is no 2xl.
- */
-export type CloudRunSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
-const CLOUD_RUN_SIZES: readonly CloudRunSize[] = ['xs', 'sm', 'md', 'lg', 'xl']
-
-/** A gateway service deployed at one size; secret and auth token default to the provider's. */
-export interface CloudRunSizeGateway {
-  sandboxUrl: string
-  sandboxSecret?: string
-  gatewayAuthToken?: string
-}
-
-export interface CloudRunConfig {
-  /** URL of the deployed Cloud Run gateway service for remote mode. */
-  sandboxUrl?: string
-  /** Shared bearer token for the deployed Cloud Run gateway service. */
-  sandboxSecret?: string
-  /** Optional Google-signed identity token for Cloud Run services that require IAM auth. */
-  gatewayAuthToken?: string
-  /**
-   * Gateway service per size, used for `sizeClass` or `vcpus`/`memoryMiB` creates.
-   * Defaults to CLOUD_RUN_SANDBOX_URL_<SIZE> (and CLOUD_RUN_SANDBOX_SECRET_<SIZE>, else sandboxSecret).
-   */
-  sizeGateways?: Partial<Record<CloudRunSize, string | CloudRunSizeGateway>>
-  /** Execution mode. Ephemeral uses `sandbox do`; stateful uses `sandbox run`, `exec`, and `delete`. Defaults to ephemeral. */
-  executionMode?: CloudRunExecutionMode
-  /** Path to the Cloud Run sandbox binary. Defaults to CLOUD_RUN_SANDBOX_BINARY or /usr/local/gcp/bin/sandbox. */
-  sandboxBinary?: string
-  /** Sandbox CLI mode. Cloud Run's CLI defaults this to local. */
-  mode?: 'local' | 'container'
-  /** Allow network egress from sandboxed commands. GCP service account access remains blocked by Cloud Run. */
-  allowEgress?: boolean
-  /** Root filesystem to expose to sandboxes. Defaults to /. */
-  rootfs?: string
-  /** Working directory for sandboxed commands or newly-created stateful sessions. */
-  workdir?: string
-  /** Container template name for Cloud Run multi-container services. */
-  template?: string
-  /** Writable persistent host path shared across executions. */
-  persistDir?: string
-  /** Writable overlay directory. Caller is responsible for cleanup. */
-  overlayDir?: string
-  /** Allow mounted filesystems to be writable. */
-  write?: boolean
-  /** Bind mounts to attach to the sandbox. */
-  mounts?: CloudRunMount[]
-  /** Environment variables applied to sandboxed commands or newly-created stateful sessions. */
-  env?: Record<string, string>
-  /** Extra args passed before the sandbox subcommand, e.g. global debug flags. */
-  globalArgs?: string[]
-  /** Extra args passed to `sandbox do` and `sandbox run`. */
-  runArgs?: string[]
-  /** Extra args passed to `sandbox exec` in stateful mode. */
-  execArgs?: string[]
-}
 
 export interface CloudRunSandbox {
   id: string
@@ -216,26 +169,6 @@ function gatewayHealth(config: CloudRunConfig): Promise<GatewayHealth> {
 
 async function gatewayFeatures(config: CloudRunConfig): Promise<string[]> {
   return (await gatewayHealth(config)).features
-}
-
-function sizeEnvSuffix(size: CloudRunSize): string {
-  return size.toUpperCase()
-}
-
-/** The gateway configured for `size`, with the provider's secret and auth token as defaults. */
-function sizeGateway(config: CloudRunConfig, size: CloudRunSize): CloudRunSizeGateway | undefined {
-  const entry = config.sizeGateways?.[size] ?? process.env[`CLOUD_RUN_SANDBOX_URL_${sizeEnvSuffix(size)}`]
-  if (!entry) return undefined
-  const gateway = typeof entry === 'string' ? { sandboxUrl: entry } : entry
-  return {
-    ...gateway,
-    sandboxSecret: gateway.sandboxSecret ?? process.env[`CLOUD_RUN_SANDBOX_SECRET_${sizeEnvSuffix(size)}`] ?? config.sandboxSecret,
-    gatewayAuthToken: gateway.gatewayAuthToken ?? config.gatewayAuthToken,
-  }
-}
-
-function unconfiguredSizeReason(size: CloudRunSize): string {
-  return `no Cloud Run gateway is configured at size ${size}. Deploy one with \`CLOUD_RUN_SIZE=${size} npx -p @computesdk/gcp computesdk-cloud-run\` and set CLOUD_RUN_SANDBOX_URL_${sizeEnvSuffix(size)} (or sizeGateways.${size}).`
 }
 
 const SHAPES = CLOUD_RUN_SIZES.map(size => `${size} ${INSTANCE_SIZE_PROFILES[size].vcpus} vCPU/${INSTANCE_SIZE_PROFILES[size].memoryMiB} MiB`).join(', ')
@@ -523,17 +456,7 @@ type FsRunCommand = (sandbox: CloudRunSandbox, command: string, options?: RunCom
 
 export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, CloudRunSnapshot>({
   name: PROVIDER,
-  sizes: (config, profile, options) => {
-    const create = options as CloudRunCreateOptions | undefined
-    if (create?.vcpus !== undefined || create?.memoryMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with vcpus/memoryMiB')
-    }
-    if (profile.sizeClass === '2xl' || profile.sizeClass === '3xl') {
-      return { status: 'unsupported', reason: 'Cloud Run instances top out at 8 vCPU, and sandboxes share their gateway instance\'s CPU and memory.' }
-    }
-    if (!sizeGateway(config, profile.sizeClass)) return { status: 'unconfigured', reason: unconfiguredSizeReason(profile.sizeClass) }
-    return { status: 'supported', nativeOptions: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB } }
-  },
+  sizes: cloudRunSizes,
   methods: {
     instances: {
       create: async (config: CloudRunConfig = {}, options?: CloudRunCreateOptions) => {
