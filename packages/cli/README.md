@@ -430,13 +430,41 @@ compute instances extend <id> --to 6h          # total lifetime of 6 hours since
 ```
 
 `extend` (`POST /api/v1/sandboxes/{id}/extend`) takes exactly one of `--for` or
-`--to`. `--to` sets the total lifetime since creation, so repeating it never adds
-time twice, and a value at or below the current lifetime changes nothing.
-`--for` reads the instance's creation time and asks for the elapsed time plus
-the duration. A managed-account instance reserves credit for the added time; the
+`--to`. `--to` sets the total running time, so repeating it never adds time
+twice, and a value at or below the current lifetime changes nothing. Paused
+time never counts toward it (see [Pause and resume](#pause-and-resume)).
+`--for` reads the instance and asks for the time it has run plus the
+duration. A managed-account instance reserves credit for the added time; the
 output shows how much. The platform refuses an extend the provider can't do
 (`extend_unsupported`) or one past the provider's maximum
 (`extend_exceeds_provider_limit`).
+
+## Pause and resume
+
+A provider with native pause can stop a sandbox and bring it back later. While
+it is paused no compute is billed and its timeout stops, so it resumes with the
+running time it had left. A managed-account sandbox pays for its disk while
+paused ($0.0002 per GiB-hour unless the provider's managed rate says
+otherwise); own-key sandboxes are billed by their provider. A sandbox paused for
+7 days is destroyed.
+
+```bash
+compute instances route --pause memory        # where a pausable sandbox would land
+compute instances create --pause memory       # only providers whose pause keeps running processes (also run, new)
+compute instances create --pause files        # any native pause: the filesystem survives
+compute instances pause [id]                  # POST /api/v1/sandboxes/{id}/pause
+compute instances resume [id]                 # POST /api/v1/sandboxes/{id}/resume
+compute instances list --status paused
+```
+
+`pause` reserves credit for the 7-day keep window on a managed account (402
+when the balance is short) and prints the reserve; `resume` charges the time
+actually paused and prints it. Both are idempotent. A paused instance refuses
+commands, files and ports (`sandbox_paused`) until it is resumed; destroy still
+works. The platform refuses a pause the provider can't do (`pause_unsupported`),
+and a resume when the account is at its concurrency limit
+(`concurrency_limit_reached`). `get` shows `paused since` and the time and
+storage of earlier pauses.
 
 ## compute instances costs and settings
 
@@ -460,12 +488,16 @@ compute instances settings set --byok-only                     # org-wide: never
 compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
 compute instances settings set --min-lifetime 24h              # only providers that keep a sandbox running 24h+
 compute instances settings set --min-lifetime none             # clear it
+compute instances settings set --pause memory                  # only providers that can pause and keep processes
+compute instances settings set --pause none                    # clear it
 ```
 
 `--min-lifetime` is a routing rule (`rules.minLifetimeMs`) for every create on
 that lane, including Actions jobs on `compute actions settings set`. A request's
 own `--min-lifetime` can raise it but not lower it. It doesn't change the default
-timeout. `settings` shows it as `Min lifetime`.
+timeout. `settings` shows it as `Min lifetime`. `--pause files|memory|none` is
+the same kind of rule (`rules.requirePause`): a request's `--pause memory` can
+raise `files`, not lower it, and `settings` shows it as `Pause`.
 
 `--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
 provider order, which saves it and switches to custom. `--weights` is the

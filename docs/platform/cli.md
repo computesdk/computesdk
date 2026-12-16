@@ -156,6 +156,18 @@ on providers that keep one running at least that long. `compute instances extend
 total lifetime since creation. `compute instances settings set --min-lifetime
 24h|none` sets the org's routing rule, and `compute actions settings set` does the
 same for Actions. See the [CLI README](../../packages/cli/README.md#sandbox-lifetimes).
+`extend` counts running time: paused time never counts toward a timeout.
+
+### Pause and resume
+
+`--pause files|memory` on `new`, `create`, `run` and `route` places a sandbox
+only on providers that can pause it (`memory`: running processes survive too).
+`compute instances pause [id]` stops a running sandbox: no compute is billed
+and its timeout stops; a managed-account sandbox reserves credit for 7 days of
+disk storage. `compute instances resume [id]` brings it back with the running
+time it had left and prints the storage charged. A sandbox paused for 7 days is
+destroyed. `compute {instances,actions} settings set --pause files|memory|none`
+sets the org's routing rule. See the [CLI README](../../packages/cli/README.md#pause-and-resume).
 
 ### Executing commands
 

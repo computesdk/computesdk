@@ -1511,6 +1511,7 @@
         "--byok",
         "--byok-order",
         "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -1874,6 +1875,7 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -1945,6 +1947,7 @@
         "--region-prefer",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -2103,7 +2106,63 @@
         "--org",
         "--help"
       ],
-      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total lifetime since creation"
+      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total running time (paused time never counts)"
+    },
+    {
+      "path": [
+        "instances",
+        "pause"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "pause"
+        ],
+        [
+          "sbx",
+          "pause"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Pause a running instance: no compute is billed and its timeout stops; destroyed after 7 days paused"
+    },
+    {
+      "path": [
+        "instances",
+        "resume"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resume"
+        ],
+        [
+          "sbx",
+          "resume"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resume a paused instance with the running time it had left"
     },
     {
       "path": [
@@ -2140,6 +2199,7 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",
@@ -2785,6 +2845,7 @@
         "--byok",
         "--byok-order",
         "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -2847,6 +2908,7 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -2969,6 +3031,7 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",

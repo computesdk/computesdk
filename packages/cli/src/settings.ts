@@ -19,6 +19,7 @@ import pc from 'picocolors';
 import { ActionsApiError, ActionsCliError, type ActionsClient } from './actions-client.js';
 
 import { formatDuration, parseDuration } from './lifetime.js';
+import { parsePauseMode, type PauseMode } from './pause.js';
 import { safeTerm } from './term.js';
 import type { CommonOpts } from './actions.js';
 
@@ -217,7 +218,7 @@ export interface LaneRouting {
     inherits?: boolean;
   };
   /** The routing rules; only the fields the CLI reads. Absent from older servers. */
-  rules?: { minLifetimeMs?: number | null };
+  rules?: { minLifetimeMs?: number | null; requirePause?: PauseMode | null };
 }
 
 const PROVIDER_MODE_HELP: Record<ProviderByokMode, string> = {
@@ -233,6 +234,7 @@ export function printLaneRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'):
   if (r.byok.providers !== undefined) printProviderRouting(r, r.byok.providers);
   else printModeRouting(r, lane);
   printMinLifetime(r);
+  printPauseRule(r);
 }
 
 /** The minimum lifetime rule, when the server reports its rules. */
@@ -242,6 +244,16 @@ function printMinLifetime(r: LaneRouting): void {
   console.log(
     `${'Min lifetime'.padEnd(12)} ${min === null ? `none  ${pc.dim('(any provider, whatever its lifetime limit)')}` : `${formatDuration(min)}  ${pc.dim('(only providers that keep a sandbox running at least this long)')}`}`,
   );
+}
+
+/** The pause rule, when the server reports it. */
+function printPauseRule(r: LaneRouting): void {
+  const pause = r.rules?.requirePause;
+  if (pause === undefined) return;
+  const what = pause === null
+    ? `none  ${pc.dim('(any provider, whether or not it can pause)')}`
+    : `${pause}  ${pc.dim(pause === 'memory' ? '(only providers whose pause keeps running processes and memory)' : '(only providers that can pause; the filesystem survives)')}`;
+  console.log(`${'Pause'.padEnd(12)} ${what}`);
 }
 
 /** Older servers: one BYOK mode and the BYOK order. */
@@ -469,6 +481,10 @@ export function registerSettingsCommands(
         '--min-lifetime <duration|none>',
         'only place on providers that keep a sandbox running at least this long, e.g. 24h; requests can ask for more, not less; none clears it',
       )
+      .option(
+        '--pause <files|memory|none>',
+        'only place on providers that can pause a sandbox: files (the filesystem survives) or memory (running processes survive too); requests can raise it, not lower it; none clears it',
+      )
       // Pre-router spelling of --byok-order, kept for existing scripts.
       .addOption(new Option('--order <providers>').hideHelp()),
   );
@@ -504,6 +520,7 @@ export function registerSettingsCommands(
     byokOrder?: string;
     order?: string;
     minLifetime?: string;
+    pause?: string;
     cap: string[];
     generalCap?: string;
     orderType?: string;
@@ -547,11 +564,15 @@ export function registerSettingsCommands(
             ? []
             : providerList(flag, byokOrder);
       }
+      // The server merges the rules it's sent; the others keep their saved values.
+      const rules: Record<string, unknown> = {};
       if (opts.minLifetime !== undefined) {
-        routing.rules = {
-          minLifetimeMs: opts.minLifetime.trim() === 'none' ? null : parseDuration(opts.minLifetime, '--min-lifetime'),
-        };
+        rules.minLifetimeMs = opts.minLifetime.trim() === 'none' ? null : parseDuration(opts.minLifetime, '--min-lifetime');
       }
+      if (opts.pause !== undefined) {
+        rules.requirePause = opts.pause.trim() === 'none' ? null : parsePauseMode(opts.pause, '--pause');
+      }
+      if (Object.keys(rules).length > 0) routing.rules = rules;
 
       const settingsBody: Record<string, unknown> = {};
       if (opts.cap.length > 0) {
@@ -584,14 +605,14 @@ export function registerSettingsCommands(
       // half-applies, so it changes one or the other.
       if (Object.keys(routing).length > 0 && Object.keys(settingsBody).length > 0) {
         throw new Error(
-          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order, --min-lifetime) and pools in separate commands.',
+          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order, --min-lifetime, --pause) and pools in separate commands.',
         );
       }
       if (Object.keys(routing).length === 0 && Object.keys(settingsBody).length === 0) {
         throw new Error(
           lane === 'sandboxes'
-            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, or --warm-pool.'
-            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --warm-pool, or --snapshot-pool.',
+            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, or --warm-pool.'
+            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, --warm-pool, or --snapshot-pool.',
         );
       }
       const c = await deps.client(opts);
