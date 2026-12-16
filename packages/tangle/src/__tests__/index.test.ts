@@ -91,3 +91,88 @@ it('sends a timeout as both the lifetime and the idle window, so an idle box liv
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+it('creates, reads, lists and deletes volumes, and waits out a volume its last sandbox still holds', async () => {
+  const requests: string[] = [];
+  const bodies: unknown[] = [];
+  const row = { id: 'vol_0123456789abcdef01234567', name: 'bench', sizeBytes: 10 * 1024 ** 3, storedBytes: 0, attachedSandboxId: null, createdAt: '2026-12-16T00:00:00.000Z' };
+  let deletes = 0;
+  const server = createServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (chunks.length) bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === 'POST' && req.url === '/v1/volumes') return json(201, { volume: row });
+    if (req.method === 'GET' && req.url === `/v1/volumes/${row.id}`) return json(200, { volume: row });
+    if (req.method === 'GET' && req.url === '/v1/volumes/missing') return json(404, { code: 'VOLUME_NOT_FOUND' });
+    if (req.method === 'GET' && req.url === '/v1/volumes') return json(200, { volumes: [row] });
+    // The first delete finds the volume still attached while its sandbox's delete saves the bytes.
+    if (req.method === 'DELETE' && req.url === `/v1/volumes/${row.id}`) {
+      deletes += 1;
+      return deletes === 1 ? json(409, { code: 'VOLUME_ATTACHED' }) : json(200, { success: true });
+    }
+    json(404, { code: 'NOT_FOUND' });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const volume = tangle({ apiKey: 'test-only', baseUrl }).volume;
+    if (!volume) throw new Error('the tangle provider declares volume methods');
+    const created = await volume.create({ name: 'bench' });
+    expect(created).toMatchObject({ id: row.id, name: 'bench', sizeBytes: row.sizeBytes, storedBytes: 0, attachedSandboxId: null });
+    await volume.create({ name: 'sized', sizeBytes: 1024 ** 3 });
+    expect(bodies).toEqual([{ name: 'bench' }, { name: 'sized', sizeBytes: 1024 ** 3 }]);
+    expect((await volume.get(row.id))?.id).toBe(row.id);
+    expect(await volume.get('missing')).toBeNull();
+    expect((await volume.list()).map(v => v.id)).toEqual([row.id]);
+    await volume.delete(row.id);
+    expect(deletes).toBe(2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+it('mounts each volume at create by its id or name, and refuses a read-only mount before any request', async () => {
+  const requests: Record<string, unknown>[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/sandboxes') {
+      res.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 'VALIDATION_ERROR', message: 'Test receiver recorded the create request.' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const provider = tangle({ apiKey: 'test-only', baseUrl });
+    await expect(provider.instances.create({
+      volumes: [
+        { volume: { id: 'vol_0123456789abcdef01234567', name: 'bench' }, mountPath: '/mnt/bench-volume' },
+        { volume: 'cache', mountPath: '/data/cache' },
+      ],
+    })).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].volumes).toEqual([
+      { volumeId: 'vol_0123456789abcdef01234567', mountPath: '/mnt/bench-volume' },
+      { volumeId: 'cache', mountPath: '/data/cache' },
+    ]);
+    await expect(provider.instances.create({
+      volumes: [{ volume: 'cache', mountPath: '/data/cache', readOnly: true }],
+    })).rejects.toThrow('Tangle volumes mount read-write only.');
+    expect(requests).toHaveLength(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
