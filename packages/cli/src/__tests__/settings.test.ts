@@ -462,7 +462,7 @@ describe('compute actions settings set --warm-pool / --snapshot-pool', () => {
   });
 
   it('names every actions flag when nothing is passed', async () => {
-    expect(await rejects([])).toMatch(/--byok-order, --min-lifetime, --warm-pool, or --snapshot-pool/);
+    expect(await rejects([])).toMatch(/--byok-order, --min-lifetime, --pause, --warm-pool, or --snapshot-pool/);
   });
 
   it('prints the snapshot pool and summary', async () => {
@@ -645,6 +645,35 @@ describe('minimum lifetime rule', () => {
   it('an older server without rules prints no lifetime line', async () => {
     const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
     expect(out).not.toContain('Min lifetime');
+    expect(out).not.toMatch(/^Pause/m);
+  });
+
+  it('--pause sets the rule on the router; none clears it', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--pause', 'memory'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { requirePause: 'memory' } });
+    patch.mockClear();
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--pause', 'none'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { requirePause: null } });
+  });
+
+  it('--pause and --min-lifetime go in one rules patch; the Actions lane sets its own', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--min-lifetime', '2h', '--pause', 'files'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { minLifetimeMs: 7_200_000, requirePause: 'files' } });
+    await buildActions().parseAsync(['actions', 'settings', 'set', '--pause', 'files'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/actions/routing', { rules: { requirePause: 'files' } });
+  });
+
+  it('refuses an unknown --pause mode before any request', async () => {
+    expect(await failsWith(['--pause', 'disk'])).toMatch(/--pause must be files or memory/);
+  });
+
+  it('settings shows the pause rule, or none', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null, requirePause: 'memory' } });
+    let out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Pause\s+memory/);
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null, requirePause: null } });
+    out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Pause\s+none/);
   });
 });
 

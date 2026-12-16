@@ -46,6 +46,7 @@ import { localTree } from './sync-fs.js';
 import { creationClient } from './onboarding.js';
 import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, formatDuration, parseDuration } from './lifetime.js';
+import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runningMs, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -104,7 +105,7 @@ function billedBy(source: string | undefined, provider: string): string {
 /** `2026-10-27 14:02` — a timestamp in the viewer's local time. */
 function formatLocalTime(iso: string): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+  if (Number.isNaN(d.getTime())) return safeTerm(iso);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
@@ -124,6 +125,7 @@ function printSandbox(s: SandboxSummary, verbose = false): void {
     console.log(`  label: ${s.label}   created: ${formatLocalTime(s.createdAt)}`);
   }
   if (s.destroyError) console.log(`  destroyError: ${pc.red(s.destroyError)}`);
+  for (const line of pauseLines(s, formatLocalTime)) console.log(line);
   if (!verbose) return;
   console.log(`  providerSandboxId: ${s.providerSandboxId ?? '—'}   commands: ${s.commandCount}`);
   if (s.image !== undefined) {
@@ -330,12 +332,14 @@ function printExtend({ sandbox, hold }: ExtendResponse, requestedMs?: number): v
     console.log(`${pc.cyan(sandbox.id)}  extended`);
     return;
   }
-  const ends = new Date(Date.parse(sandbox.createdAt) + timeoutMs).toISOString();
-  console.log(`${pc.cyan(sandbox.id)}  runs until ${formatLocalTime(ends)}  ${pc.dim(`(lifetime ${formatDuration(timeoutMs)} since creation)`)}`);
+  // Paused time doesn't count toward the timeout, so the deadline moves by it.
+  const ends = runsUntil(sandbox);
+  const lifetime = pc.dim(`(${formatDuration(timeoutMs)} of running time)`);
+  console.log(`${pc.cyan(sandbox.id)}  ${ends ? `runs until ${formatLocalTime(ends)}` : 'extended'}  ${lifetime}`);
   // A paid extend always reserves something, so addedUsd 0 is the no-op
   // (including a retry of the same --to); own-key (hold null) can't tell.
   if (requestedMs !== undefined && (timeoutMs > requestedMs || hold?.addedUsd === 0)) {
-    console.log(`  unchanged: it already runs at least ${formatDuration(requestedMs)} since creation`);
+    console.log(`  unchanged: it already runs at least ${formatDuration(requestedMs)} in total`);
     return;
   }
   if (hold) {
@@ -585,12 +589,13 @@ function addCreateFlags(c: Command): Command {
     .addOption(new Option('--order-type <type>').hideHelp())
     .option('--timeout-ms <ms>', 'sandbox timeout in ms (provider minimums apply, e.g. blaxel ≥5m)')
     .option('--min-lifetime <duration>', MIN_LIFETIME_HELP)
+    .option('--pause <files|memory>', PAUSE_HELP)
     .option('--secret <name>', 'vault secret name to inject (repeatable)', (v, a: string[]) => a.concat(v), [] as string[]);
 }
 
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; label?: string; image?: string; snapshotId?: string;
-  size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string;
+  size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
   region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   secret?: string[];
@@ -699,6 +704,11 @@ function accountMode(opts: { byok?: boolean; managed?: boolean }): 'only' | 'off
   return opts.byok ? 'only' : opts.managed ? 'off' : undefined;
 }
 
+/** `--pause memory` as the quote's `requirePause` query param. */
+function pauseParam(value: string | undefined): string | undefined {
+  return value === undefined ? undefined : parsePauseMode(value, '--pause');
+}
+
 /** `--min-lifetime 72h` as the quote's `minLifetimeMs` query param. */
 function minLifetimeParam(value: string | undefined): string | undefined {
   return value === undefined ? undefined : String(parseDuration(value, '--min-lifetime'));
@@ -740,6 +750,7 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   if (opts.snapshotId) body.snapshotId = opts.snapshotId;
   if (opts.timeoutMs) body.timeoutMs = Number(opts.timeoutMs);
   if (opts.minLifetime !== undefined) body.minLifetimeMs = parseDuration(opts.minLifetime, '--min-lifetime');
+  if (opts.pause !== undefined) body.requirePause = parsePauseMode(opts.pause, '--pause');
   if (opts.secret && opts.secret.length > 0) body.secrets = opts.secret;
   if (Object.keys(resources).length > 0) body.resources = resources;
   const maxPrice = parseMaxPrice(opts.maxPrice, opts.maxPricePer);
@@ -969,6 +980,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
     ephemeralDiskMb: opts.diskMb,
     timeoutMs: opts.timeoutMs,
     minLifetimeMs: minLifetimeParam(opts.minLifetime),
+    requirePause: pauseParam(opts.pause),
     ...regionParams(opts),
     ...overrideParams(opts),
   };
@@ -1111,6 +1123,7 @@ function registerSandboxOperations(cmd: Command): void {
       .addOption(new Option('--region-only').hideHelp())
       .option('--timeout-ms <ms>', 'sandbox timeout in ms; a managed account holds credit for it')
       .option('--min-lifetime <duration>', MIN_LIFETIME_HELP)
+      .option('--pause <files|memory>', PAUSE_HELP)
       .addOption(new Option('--order-type <type>').hideHelp())
       .addOption(new Option('--market').hideHelp())
       .addOption(new Option('--max-price <usd/unit>').hideHelp())
@@ -1120,7 +1133,7 @@ function registerSandboxOperations(cmd: Command): void {
     command.action(async (opts: CommonOpts & {
       size?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
       region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
-      maxPrice?: string; maxPricePer?: string; minLifetime?: string;
+      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string;
     }) => {
       try {
         const c = await client(opts);
@@ -1133,6 +1146,7 @@ function registerSandboxOperations(cmd: Command): void {
           ...regionParams(opts),
           timeoutMs: opts.timeoutMs,
           minLifetimeMs: minLifetimeParam(opts.minLifetime),
+          requirePause: pauseParam(opts.pause),
           orderType: opts.market ? 'market' : opts.orderType,
         };
         if (opts.orderType && opts.market) {
@@ -1157,7 +1171,7 @@ function registerSandboxOperations(cmd: Command): void {
   cmd
     .command('list')
     .description('List sandboxes')
-    .option('--status <status>', 'active (not destroyed) | creating | running | destroyed')
+    .option('--status <status>', 'active (not destroyed) | creating | running | paused | destroyed')
     .option('--customer-only', 'exclude idle platform sandboxes (warm pool, CI sync, snapshot builds); Actions job sandboxes stay')
     .option('--search <text>', 'match label, id, provider, provider sandbox id or product (Sandboxes, Actions)')
     .option('--sort <column>', 'created (default, newest first) | name | cost | runtime')
@@ -1284,15 +1298,15 @@ function registerSandboxOperations(cmd: Command): void {
 
   cmd
     .command('extend [sandboxId]')
-    .description('Keep a running instance alive longer: --for adds time from now, --to sets its total lifetime since creation')
+    .description('Keep a running instance alive longer: --for adds time from now, --to sets its total running time (paused time never counts)')
     .option('--for <duration>', 'keep it running at least this long from now, e.g. 2h')
-    .option('--to <duration>', 'its total lifetime since it was created, e.g. 6h (at or below the current one, nothing changes)')
+    .option('--to <duration>', 'its total running time, e.g. 6h; paused time never counts (at or below the current one, nothing changes)')
     .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
     .option('--json', 'print the raw response')
     .action(async (argId: string | undefined, opts: QuietOpts & { for?: string; to?: string }) => {
       try {
         if ((opts.for === undefined) === (opts.to === undefined)) {
-          throw new Error('Pass exactly one of --for or --to: --for 2h keeps it running 2 more hours from now; --to 6h sets its lifetime since creation.');
+          throw new Error('Pass exactly one of --for or --to: --for 2h keeps it running 2 more hours from now; --to 6h sets its total running time.');
         }
         const forMs = opts.for === undefined ? undefined : parseDuration(opts.for, '--for');
         const toMs = opts.to === undefined ? undefined : parseDuration(opts.to, '--to');
@@ -1300,15 +1314,50 @@ function registerSandboxOperations(cmd: Command): void {
         const c = await client(opts);
         let timeoutMs = toMs;
         if (forMs !== undefined) {
-          // The API takes the total from creation, so a retry never adds twice.
+          // The API takes the total running time, so a retry never adds twice;
+          // a sandbox that was paused has run less than its age.
           const { sandbox } = await c.get<{ sandbox: SandboxDetail }>(`/api/v1/sandboxes/${resolved.id}`)
             .catch((e) => { resolved.clearStale(e); throw e; });
-          timeoutMs = Math.ceil(Math.max(0, Date.now() - Date.parse(sandbox.createdAt)) / 1_000) * 1_000 + forMs;
+          timeoutMs = Math.ceil(runningMs(sandbox) / 1_000) * 1_000 + forMs;
           checkLifetime(timeoutMs, '--for');
         }
         const res = await c.post<ExtendResponse>(`/api/v1/sandboxes/${resolved.id}/extend`, { timeoutMs })
           .catch((e) => { resolved.clearStale(e); throw e; });
         output(opts, res, (r) => printExtend(r, timeoutMs));
+      } catch (e) {
+        fail(e, opts);
+      }
+    });
+
+  cmd
+    .command('pause [sandboxId]')
+    .description('Pause a running instance: no compute is billed and its timeout stops; destroyed after 7 days paused')
+    .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
+    .option('--json', 'print the raw response')
+    .action(async (argId: string | undefined, opts: QuietOpts) => {
+      try {
+        const resolved = requireUuidOrImplicit(argId, opts);
+        const c = await client(opts);
+        const res = await c.post<PauseResponse>(`/api/v1/sandboxes/${resolved.id}/pause`, {})
+          .catch((e) => { resolved.clearStale(e); throw e; });
+        output(opts, res, (r) => printPause(r, formatLocalTime));
+      } catch (e) {
+        fail(e, opts);
+      }
+    });
+
+  cmd
+    .command('resume [sandboxId]')
+    .description('Resume a paused instance with the running time it had left')
+    .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
+    .option('--json', 'print the raw response')
+    .action(async (argId: string | undefined, opts: QuietOpts) => {
+      try {
+        const resolved = requireUuidOrImplicit(argId, opts);
+        const c = await client(opts);
+        const res = await c.post<ResumeResponse>(`/api/v1/sandboxes/${resolved.id}/resume`, {})
+          .catch((e) => { resolved.clearStale(e); throw e; });
+        output(opts, res, (r) => printResume(r, formatLocalTime));
       } catch (e) {
         fail(e, opts);
       }
