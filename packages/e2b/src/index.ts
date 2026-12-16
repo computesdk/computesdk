@@ -18,6 +18,7 @@ import {
   e2bSizes,
   sizeTemplateOf,
   type E2BConfig,
+  e2bPauseCapabilities,
 } from './metadata';
 import { runE2BCommand, startE2BProcess } from './process';
 
@@ -273,7 +274,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       // Pause snapshots memory and the filesystem; connect() resumes it.
       pause: async (sandbox: E2BSandbox): Promise<void> => { await sandbox.pause(); },
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: e2bPauseCapabilities,
 
       lifetime: e2bLifetime,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).

@@ -15,7 +15,7 @@
  */
 
 import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
-import { luxorLifetime, luxorSizes } from "./metadata";
+import { luxorLifetime, luxorSizes, luxorPauseCapabilities } from "./metadata";
 import type { LuxorConfig } from "./metadata";
 
 export { luxorMetadata, tenkiMetadata } from "./metadata";
@@ -461,7 +461,7 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
         await sandbox.resume();
         if (sandbox.state !== "RUNNING") await sandbox.waitResumed();
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: luxorPauseCapabilities,
 
       // README of @luxorai/sandbox: "Without maxDurationMs, a session times
       // out 30 minutes after creation"; extend() "can be called repeatedly;

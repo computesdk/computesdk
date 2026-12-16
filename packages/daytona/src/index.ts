@@ -22,6 +22,7 @@ import {
   daytonaRegions,
   daytonaSizes,
   daytonaV0Metadata,
+  daytonaPauseCapabilities,
 } from './metadata';
 import type { DaytonaConfig } from './metadata';
 
@@ -375,7 +376,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       resume: async (sandbox: DaytonaSandbox): Promise<void> => {
         await sandbox.resume({ timeoutSeconds: LIFECYCLE_TIMEOUT_S });
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: daytonaPauseCapabilities,
 
       lifetime: daytonaLifetime,
       // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).

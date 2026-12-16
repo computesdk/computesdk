@@ -51,6 +51,7 @@ import {
   PROVIDER_NAME,
   createosSandboxMetadata,
   createosSandboxSizes,
+  createosSandboxPauseCapabilities,
 } from "./metadata";
 import type { CreateosConfig, CreateosCreateOptions } from "./metadata";
 
@@ -592,7 +593,7 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
           await sandbox.waitUntilRunning();
         }
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: createosSandboxPauseCapabilities,
 
       attachVolume: async (sandbox: Sandbox, volume, mountPath) => {
         const ref = resolveVolumeRef(volume);

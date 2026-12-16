@@ -31,6 +31,7 @@ import {
   sizeTemplateOf,
   superserveRegions,
   superserveSizes,
+  superservePauseCapabilities,
 } from './metadata';
 import type { SuperserveConfig } from './metadata';
 
@@ -571,7 +572,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         }
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: superservePauseCapabilities,
     },
 
     snapshot: {

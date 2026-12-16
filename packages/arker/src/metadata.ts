@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /**
  * Catalog bounds of public ArkerHQ goldens (https://arker.ai/docs/vms). A fork
@@ -90,21 +90,24 @@ export const arkerSizes: InstanceSizeResolver<ArkerConfig> = (config, profile, o
 
 export const arkerLifetime = { unbounded: true } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const arkerPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `arker(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `@arker-ai/sdk`.
  */
 export function arkerMetadata(config: ArkerConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'arker',
     sizes: createInstanceSizeManager(config, arkerSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...arkerLifetime, extendable: true } },
+    sandbox: { lifetime: { ...arkerLifetime, extendable: true }, pause: arkerPauseCapabilities },
   };
 }

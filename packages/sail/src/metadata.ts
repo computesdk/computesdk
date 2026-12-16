@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /** Subset of `SailConfig` without `@sailresearch/sdk` types. */
 export interface SailMetadataConfig {
@@ -75,21 +75,24 @@ export const sailSizes: InstanceSizeResolver<SailMetadataConfig> = (_config, pro
 /** maxLifetimeSeconds is sent only for a create `timeout`; omitted, Sail's lifetime is unlimited. */
 export const sailLifetime = { unbounded: true } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const sailPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `sail(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function sailMetadata(config: SailMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, sailSizes),
     regions: createRegionManager(config, sailRegions),
-    sandbox: { lifetime: { ...sailLifetime, extendable: false } },
+    sandbox: { lifetime: { ...sailLifetime, extendable: false }, pause: sailPauseCapabilities },
   };
 }

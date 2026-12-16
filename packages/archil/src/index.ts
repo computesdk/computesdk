@@ -19,6 +19,7 @@ import {
   archilSizes,
   regionToBaseUrl,
   resolveExecution,
+  archilPauseCapabilities,
 } from './metadata';
 import type { ArchilConfig, ArchilExecutionMode } from './metadata';
 
@@ -1120,7 +1121,7 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
         await requireVm(sandbox, 'resume').resume();
       },
 
-      pauseCapabilities: { memory: true, createOptions: { ephemeral: false } },
+      pauseCapabilities: archilPauseCapabilities,
 
       getInstance: (sandbox: ArchilSandbox): ArchilSandbox => sandbox,
     },

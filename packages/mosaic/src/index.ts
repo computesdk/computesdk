@@ -23,6 +23,7 @@ import {
   mosaicMetadata,
   mosaicSizes,
   PROVIDER,
+  mosaicPauseCapabilities,
 } from './metadata';
 import type { MosaicConfig } from './metadata';
 
@@ -1181,7 +1182,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       resume: async (sandbox) => {
         await sandbox.resume();
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: mosaicPauseCapabilities,
     },
 
     snapshot: {

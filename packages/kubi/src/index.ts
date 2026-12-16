@@ -23,6 +23,7 @@ import {
   kubiMetadata,
   kubiRegions,
   kubiSizes,
+  kubiPauseCapabilities,
 } from './metadata';
 import type { KubiConfig } from './metadata';
 
@@ -432,7 +433,7 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
         await waitOperation(sandbox, op.id, 'start the screen');
         sandbox.screen = await waitRunning(sandbox, sandbox.screen.id);
       },
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: kubiPauseCapabilities,
 
       lifetime: kubiLifetime,
       extendLifetime: async (sandbox: KubiSandbox, ms: number): Promise<void> => {

@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider'
 
 export interface UnoClientOptions {
@@ -96,21 +97,24 @@ export const unoSizes: InstanceSizeResolver<UnoConfig> = (config, profile, optio
   return { status: 'supported', nativeOptions: { ...shape, diskMiB }, resolved: { ...shape, diskMiB } }
 }
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const unoPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `uno(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them.
  */
 export function unoMetadata(config: UnoConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
 } {
   return {
     name: 'uno',
     sizes: createInstanceSizeManager(config, unoSizes),
     regions: createRegionManager(config, unoRegions),
-    sandbox: {},
+    sandbox: { pause: unoPauseCapabilities },
   }
 }

@@ -11,6 +11,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface SpritesConfig {
@@ -50,21 +51,24 @@ export const spritesSizes: InstanceSizeResolver<SpritesConfig> = (_config, profi
 // A sprite persists until it is deleted; idle only suspends it.
 export const spritesLifetime = { unbounded: true } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const spritesPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `sprites(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them.
  */
 export function spritesMetadata(config: SpritesConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'sprites',
     sizes: createInstanceSizeManager(config, spritesSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...spritesLifetime, extendable: false } },
+    sandbox: { lifetime: { ...spritesLifetime, extendable: false }, pause: spritesPauseCapabilities },
   };
 }

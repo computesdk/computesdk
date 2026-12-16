@@ -20,7 +20,7 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-import { boxliteMetadata, boxliteSizes } from './metadata';
+import { boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
 import type { BoxLiteConfig } from './metadata';
 export { boxliteMetadata };
 export type { BoxLiteConfig };
@@ -504,7 +504,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/start'));
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
       },
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: boxlitePauseCapabilities,
 
       getInstance: (sandbox: BoxLiteSandbox): BoxLiteSandbox => sandbox,
 

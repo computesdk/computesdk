@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider'
 
 export interface IsorunConfig {
@@ -79,21 +80,24 @@ export const isorunSizes: InstanceSizeResolver<IsorunConfig> = (_config, profile
 /** `timeoutSec` defaults to 300 s here; Isorun states no maximum. */
 export const isorunLifetime = { defaultMs: DEFAULT_TIMEOUT_MS } as const
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const isorunPauseCapabilities: PauseCapabilities = { memory: true }
+
 /**
  * The provider's declarations for a config, matching `isorun(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function isorunMetadata(config: IsorunConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
 } {
   return {
     name: 'isorun',
     sizes: createInstanceSizeManager(config, isorunSizes),
     regions: createRegionManager(config, isorunRegions),
-    sandbox: { lifetime: { ...isorunLifetime, extendable: true } },
+    sandbox: { lifetime: { ...isorunLifetime, extendable: true }, pause: isorunPauseCapabilities },
   }
 }

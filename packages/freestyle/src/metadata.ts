@@ -12,6 +12,7 @@ import type {
   InstanceSizeSupport,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `FreestyleConfig` without `freestyle` SDK types. */
@@ -85,21 +86,24 @@ export const freestyleSizes: InstanceSizeResolver<FreestyleMetadataConfig> = (co
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const freestylePauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `freestyle(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function freestyleMetadata(config: FreestyleMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'freestyle',
     sizes: createInstanceSizeManager(config, freestyleSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { extendable: true } },
+    sandbox: { lifetime: { extendable: true }, pause: freestylePauseCapabilities },
   };
 }

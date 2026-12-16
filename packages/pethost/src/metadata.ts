@@ -12,6 +12,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `PethostConfig` without `pethost` SDK types. */
@@ -65,21 +66,24 @@ export const pethostSizes: InstanceSizeResolver<PethostMetadataConfig> = (_confi
 // the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
 export const pethostLifetime = {} as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const pethostPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `pethost(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function pethostMetadata(config: PethostMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'pethost',
     sizes: createInstanceSizeManager(config, pethostSizes),
     regions: createRegionManager(config, pethostRegions),
-    sandbox: { lifetime: { ...pethostLifetime, extendable: true } },
+    sandbox: { lifetime: { ...pethostLifetime, extendable: true }, pause: pethostPauseCapabilities },
   };
 }

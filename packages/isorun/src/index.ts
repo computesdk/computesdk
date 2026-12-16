@@ -25,6 +25,7 @@ import {
   isorunRegions,
   isorunSizes,
   type IsorunConfig,
+  isorunPauseCapabilities,
 } from './metadata'
 
 export { ISORUN_SIZE_SHAPES, isorunMetadata, type IsorunConfig } from './metadata'
@@ -288,7 +289,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
       resume: async (sandbox: Sandbox) => {
         await sandbox.resume()
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: isorunPauseCapabilities,
 
       lifetime: isorunLifetime,
       // `setTimeout` resets the auto-destroy timer from now. 0 would disable it, so send at least 1 s.

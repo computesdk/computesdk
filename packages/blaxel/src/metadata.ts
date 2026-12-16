@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 /**
  * Blaxel-specific configuration options
@@ -69,21 +69,24 @@ export const blaxelSizes: InstanceSizeResolver<BlaxelConfig> = (_config, profile
 
 export const blaxelLifetime = { unbounded: true } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `blaxel(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `@blaxel/core`.
  */
 export function blaxelMetadata(config: BlaxelConfig = {}): {
 	readonly name: string;
 	readonly sizes: InstanceSizeManager;
 	readonly regions: RegionManager;
-	readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
 	return {
 		name: 'blaxel',
 		sizes: createInstanceSizeManager(config, blaxelSizes),
 		regions: createRegionManager(config, blaxelRegions),
-		sandbox: { lifetime: { ...blaxelLifetime, extendable: true } },
+		sandbox: { lifetime: { ...blaxelLifetime, extendable: true }, pause: blaxelPauseCapabilities },
 	};
 }
