@@ -211,7 +211,7 @@ importers:
     dependencies:
       '@openai/agents':
         specifier: ^0.23.0
-        version: 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(undici@8.14.1)(utf-8-validate@6.0.6)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+        version: 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(undici@8.14.1)(utf-8-validate@6.0.6)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       computesdk:
         specifier: workspace:*
         version: link:../../packages/computesdk
@@ -358,7 +358,7 @@ importers:
     devDependencies:
       '@ai-sdk/harness':
         specifier: 1.0.199
-        version: 1.0.199(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+        version: 1.0.199(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@ai-sdk/provider-utils':
         specifier: 5.0.87
         version: 5.0.87(zod@4.6.7)
@@ -499,7 +499,7 @@ importers:
     dependencies:
       '@arker-ai/sdk':
         specifier: ^1.3.0
-        version: 1.3.0(@computesdk/daytona@1.7.81(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.94)(@computesdk/modal@1.9.52)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
+        version: 1.3.0(@computesdk/daytona@1.7.82(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.95)(@computesdk/modal@1.9.53)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -535,17 +535,17 @@ importers:
   packages/aws:
     dependencies:
       '@aws-sdk/client-bedrock-agentcore':
-        specifier: 3.1190.0
-        version: 3.1190.0
+        specifier: 3.1191.0
+        version: 3.1191.0
       '@aws-sdk/client-ec2':
-        specifier: 3.1190.0
-        version: 3.1190.0
+        specifier: 3.1191.0
+        version: 3.1191.0
       '@aws-sdk/client-s3':
-        specifier: 3.1190.0
-        version: 3.1190.0
+        specifier: 3.1191.0
+        version: 3.1191.0
       '@aws-sdk/client-ssm':
-        specifier: 3.1190.0
-        version: 3.1190.0
+        specifier: 3.1191.0
+        version: 3.1191.0
       '@aws-sdk/types':
         specifier: 3.975.2
         version: 3.975.2
@@ -661,8 +661,8 @@ importers:
   packages/blaxel:
     dependencies:
       '@blaxel/core':
-        specifier: ^0.3.42
-        version: 0.3.42(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^0.3.47
+        version: 0.3.47(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -1550,8 +1550,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@daytona/sdk':
-        specifier: ^2.12.0
-        version: 2.12.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^2.15.0
+        version: 2.15.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -1935,8 +1935,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@groundbox/sdk':
-        specifier: ^0.6.33
-        version: 0.6.33
+        specifier: ^0.6.44
+        version: 0.6.44
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -2092,8 +2092,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       ws:
-        specifier: ^8.23.2
-        version: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^8.23.3
+        version: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -2456,8 +2456,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@lightningai/sdk':
-        specifier: ^2026.12.14
-        version: 2026.12.14
+        specifier: ^2026.12.16
+        version: 2026.12.16
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -2849,7 +2849,7 @@ importers:
         version: link:../provider
       '@neevcloud/sdk':
         specifier: ^0.8.2
-        version: 0.8.2(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))
+        version: 0.8.2(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -3215,8 +3215,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@platinum-dev/sdk':
-        specifier: ^0.13.2
-        version: 0.13.2
+        specifier: ^0.13.7
+        version: 0.13.7
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -3582,8 +3582,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       withruntime:
-        specifier: ^1.21.1
-        version: 1.21.1
+        specifier: ^1.22.5
+        version: 1.22.5
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -3986,8 +3986,8 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@tangle-network/sandbox':
-        specifier: 1.0.1102
-        version: 1.0.1102(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))
+        specifier: 1.0.1131
+        version: 1.0.1131
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -4566,96 +4566,56 @@ packages:
     resolution: {integrity: sha512-AIjpFxaRHjfiRFWpGUWiz6sssKaP0FR0Ehfkldf0xFaETvuhW/9cGN2x10wJfgiABLu8Evt9w8v/xMZe1uYLtQ==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/checksums@3.1002.9':
-    resolution: {integrity: sha512-p6uSD4qGEqcHhe9nt9Q7j3cLD7WogBXgIN5q8y5puREscQbC182X9ls0BpHlQD0ww1K7M7lOa1N2uXqCJXrQ6A==}
+  '@aws-sdk/client-bedrock-agentcore@3.1191.0':
+    resolution: {integrity: sha512-3QWPyfJgTMpBkwXy41hzcAxzTiOwBw7UnZdXGqDAPtrfLHv7FDROyCi3QwWUTlOm0o13awop67s96G5iHr1i4g==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-bedrock-agentcore@3.1190.0':
-    resolution: {integrity: sha512-MX3mGjPkLi/2IImVpYqrPOSYuKBqpBtdf2Ree9TZBBbDPD3VLDT0CsqwrgMv9cwYTMeBxqL1akcMsZR4dCMDog==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/client-ec2@3.1190.0':
-    resolution: {integrity: sha512-wq6a+/wdIOPQagGr3tpGbLMvu2/jc8/97RiNZgEj11NacCqeU0HDjOX9CG1tdckHRpOVD1Erg+qdjwNLygbf8g==}
+  '@aws-sdk/client-ec2@3.1191.0':
+    resolution: {integrity: sha512-rJrzKM77JKPp8M00sUMFh2HxTT7zH60Thwu0dCSDZ+5/nINt0BZY+bFkEvY3miA0L1OLdTBX9FL/YXH79N8ing==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-s3@3.1176.0':
     resolution: {integrity: sha512-ZD0T/34Rx8cyCF7KjT9DpKbeeUjPvdDTgcOzdn/NOHQIQ3GdMc7NIdfea3GUBI+rFaxvlLsQ4auV1eNR8pvkAQ==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-s3@3.1190.0':
-    resolution: {integrity: sha512-CwgTzWC+HDZ02EoHZlad2caiRhXHbcrjrOKq9EeXYAXMqPrmUepiX5d7S+2LxEbYOeb2GPPK/Xo31GzPl7T6aQ==}
+  '@aws-sdk/client-s3@3.1191.0':
+    resolution: {integrity: sha512-P8vbRsMynHwmgSWOb2KyeMafPQojhhmHoZw03LfOJCOT5yz/Zt2Zh3oei7aOsSAiS4mfoF2uP+2Uz1Y4oVYOLA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-ssm@3.1190.0':
-    resolution: {integrity: sha512-dveNYpnM9G4g6Ei48n8ArKpNv37ZgEs9W2P48D1Zr3dhSCvBW4cmj7zXCHqfbhkUzSQwR+2igegcXF7p8U/JjQ==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/core@3.981.4':
-    resolution: {integrity: sha512-lnG/BdYHz6/+tlkBsAAt7+TUiw5AtMc5MpUJovh6jIaoDmv1WYtvTM3WD5kUSAVatlYYw/q1Mj2Lp7l7noEZIQ==}
+  '@aws-sdk/client-ssm@3.1191.0':
+    resolution: {integrity: sha512-8Q3BNXvFLMRGqHdrDFr0hlCEKHbq3cPgDOPhgrctMNhTh28dHlVwMu3wq3FmTM5Ch6QQ3ueVpxjuFKtnW3q76A==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/core@3.982.0':
     resolution: {integrity: sha512-Y6n7BaJCmWFsu/4iREXFi4mfoBWzSB2l0+pmRprY2zAaVggTFkBK8xAby96QEEetl8CKG5EJH0MaDd6Q8h+jAA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-env@3.972.88':
-    resolution: {integrity: sha512-KlW36Bk6Tr/coAk9gPcuIo53k+QpHpNLKww/yVhZ9u0h3c4z9hjKpkjAJWFoyHM4VEhhAjFFXCsuMWwUCLRsWw==}
-    engines: {node: '>=20.0.0'}
-
   '@aws-sdk/credential-provider-env@3.972.89':
     resolution: {integrity: sha512-SuZMDlhj+DXnDDPQ2L0O7AB9nI27jN1/Fc3kidX9M73Zkusddmxh9GB/PwFwWlpKtqUBaK5vxPBZPIrIen8oZQ==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/credential-provider-http@3.972.91':
-    resolution: {integrity: sha512-aX4yPNSZxcf1l96hf/1Js498Ed9v6oHf7S5iJz4yciNgEenocOgAxltt8msJgVQcvw+lG0TXTZWEK4lqKNoOQQ==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/credential-provider-http@3.973.0':
     resolution: {integrity: sha512-tniFEaTxv+o2jUyh4D0EVm+wV9XhuRS/v0HFHQNZ7PQqBTyH0kIXuArOnCaBXHRcUdHfAMvjKtHy2v3Z3hdQKA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-ini@3.973.35':
-    resolution: {integrity: sha512-ihIi50kFDNVH+7JeI43jn7HYGFehs5flWbrotWfF2RdIyPXbcOkj2xak8xGT7gs9ncyQo/my3739ZyBmTS0Jdg==}
-    engines: {node: '>=20.0.0'}
-
   '@aws-sdk/credential-provider-ini@3.974.0':
     resolution: {integrity: sha512-4P4jBYD2eAhcmfA2Bv0JBxIvYb/EKas2GmSKtli5M7+a7AapJ0mDzJEYJjXYiEqRoc57yDPD2xXrHEMcpLWa5w==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/credential-provider-login@3.972.96':
-    resolution: {integrity: sha512-eh6FwSXyGOT9mA2M8XMnAmKXzYtFtqtjJ2d9mHm3lJe/6lKUphV2eYUCRDUm1uMPiuNJYGo++1E7zaJBbo3k9Q==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/credential-provider-login@3.973.0':
     resolution: {integrity: sha512-yl0ydE4Sl2cyTLbqoCUatnzGVroymbRvhKuDQI+tbsM071uOtb9HoDF/eabC3RDHjuYWU82PiwVl51G6ZCXx8g==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-node@3.972.102':
-    resolution: {integrity: sha512-3DjaZ556SIprdaZKxXgTZVjaBOZluAxdr8/IF4fq18U7bhsdKTYtKJ4hMDNljteX2LFOChcOvbU4BZSqWZYr1A==}
-    engines: {node: '>=20.0.0'}
-
   '@aws-sdk/credential-provider-node@3.973.0':
     resolution: {integrity: sha512-r9ndvHeKt0HnRgEyJgYC0zm4d0jbLepCra6hn7mkqTzgTrOUJdNWa84KQwn9F0/Yy+COIkpZYoJo/ZTZ5QiVdQ==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/credential-provider-process@3.972.88':
-    resolution: {integrity: sha512-A9gvYy2EppJSYfS1TPSEgc4pwBSBdXB3XSUTLu0MW4zKj7A2J7MLyNyuM/Bao8Cv3dPdlbp1H7vKaXrMSw3OXg==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/credential-provider-process@3.972.89':
     resolution: {integrity: sha512-bes7KBsWIsCe16nWCgPQpUkdAVQQZDtAFoL0egWt7i+Ofw2N6p6hRByk18ILyi1UiBxWRz8J3RxHbwLrKDRY5g==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-sso@3.973.32':
-    resolution: {integrity: sha512-8smreX/ttW+Cs7ie7hHCGShq0rKQMgTLxQmdTHYJD3bZ4YrvE7NPZIdGHuL2UyCe9LW6ES87dBS2rlSU252GoA==}
-    engines: {node: '>=20.0.0'}
-
   '@aws-sdk/credential-provider-sso@3.974.0':
     resolution: {integrity: sha512-qqLRmxmDs8mpF+wuQc3vTsoFNib5hZVBOf7u6qwm/3jT+VovOeC6wNF/+x+HhwN3azGwNqjwsQEvyIi8Xp+XDg==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/credential-provider-web-identity@3.972.94':
-    resolution: {integrity: sha512-iuwN8CQOZ5NwhcY+/1kiYQc62yo6ROgLnYQIh9/fn221mXionBzDnAT67AK2F3kG4tFLxL7cvhS1OoLKUUP/8A==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/credential-provider-web-identity@3.973.0':
@@ -4672,16 +4632,8 @@ packages:
     resolution: {integrity: sha512-szjvsa177begVakFMaUfyTnJRmLL1d3HdJx6jqOeKeOe0Cxen2jgLAV2SsHb/5iNg7YocDx0KIUq72wuRbsTNg==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/middleware-sdk-s3@3.972.95':
-    resolution: {integrity: sha512-i4UnQrMlqcYDgor/Rl0g795ONG2IbPRjH2b1g0Rr7p5WBQJ9n2tbcCRGNRk9fNqVmjk8t0uA+qW5drOP+WpNJA==}
-    engines: {node: '>=20.0.0'}
-
   '@aws-sdk/middleware-sdk-s3@3.972.96':
     resolution: {integrity: sha512-I9pJing7wUZxB/5eZfLaQPbRFC2sdVOh1bT7WnNTT+myP/i5/LVViRu6gqIxwQ/YQJhOvk7AVfTgtNWHxh1B5w==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/nested-clients@3.998.7':
-    resolution: {integrity: sha512-1YANVxJzu2OZaHNf5T/BtR0daiaGpoJTmA2d0dUs6U8deiDQytUC/IlZNT8uzby9PZ4QeSY7Bnv7k8WoO8bU+g==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/nested-clients@3.998.8':
@@ -4698,10 +4650,6 @@ packages:
 
   '@aws-sdk/signature-v4-multi-region@3.996.53':
     resolution: {integrity: sha512-Qsy2NibCVCoacZk3thQzWJ9OIsec64cCRhH+6vO/ugqty71Km/w+vnqX4dcJzj6ExaTmE4C1t6qei8Xg6I0W7w==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/token-providers@3.1188.0':
-    resolution: {integrity: sha512-7E9voWpeCvUhMQpXWaaiLcBBosZQ70RTfktefD0gWE1RvP7qtAMTz7oN23BMI73T7uy8n7CI61X97PNgGdlRtQ==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/token-providers@3.1190.0':
@@ -4806,8 +4754,8 @@ packages:
     resolution: {integrity: sha512-QJ36YkXwVdKWtQdaz7p6dKT+8tEcLYYuKPsNycxzdJJPi9YAZf2quXeG2eDYhrfVhJIlGxU6L+01oPxpTezxCQ==}
     engines: {node: '>=18.0.0'}
 
-  '@blaxel/core@0.3.42':
-    resolution: {integrity: sha512-6CvENf326+FY3F/lEoHzxVpKEUIaz+GG8bbiILTZUDUlhHZGAiNQCAifnKfO0aSas0JgpuEicNwx7yea4na5Bg==}
+  '@blaxel/core@0.3.47':
+    resolution: {integrity: sha512-2dYUymphm9nOtAEupvTECJhWuQ1joCxYhOK6VwIT98gmr0PrxxKQPmq1wTulZPHsP+jIRYVEU5iVzAGt50Andg==}
     engines: {node: '>=18'}
 
   '@boatdev/sdk@1.17.0':
@@ -5001,20 +4949,20 @@ packages:
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
     engines: {node: '>=0.1.90'}
 
-  '@computesdk/cmd@0.4.2':
-    resolution: {integrity: sha512-T2gT9D8OXQWU4kRQ7G8W4UEbJuMaAVV4Vg6IZZtW1u8SjdjP/O6o5gyk50uYpQo1eeDGEnvlB7p50i5bBp+nDA==}
+  '@computesdk/cmd@0.4.3':
+    resolution: {integrity: sha512-zmZL/rS3897aPnoBRWO/CB1eQLicV+1toqkp4+fgyzhg7cZSCALSgd/nfzG1dUlf8zKr3WcSdq8TxnSckNoyzg==}
 
-  '@computesdk/daytona@1.7.81':
-    resolution: {integrity: sha512-v8NWF67FzBuBvn3wLTh30S97mmuPIlEVQUXy+DsnzPQLB3ZiQUjFQwU1/Wi2vKkynmniTpxXsdN5WHH8QzklbA==}
+  '@computesdk/daytona@1.7.82':
+    resolution: {integrity: sha512-2tXVSTRVcBavTMjZ5o5xyHSWZaDu8//AgyjzYE2WOoJDWOi+Auc0yNvpKbaTLydai0zG7DGwttbJcq02R9/eWw==}
 
-  '@computesdk/e2b@1.7.94':
-    resolution: {integrity: sha512-3EQLjZtWjPtvhJpEvpGcOnWrPtMd6lRCy2xub38ymRmjf0HMbnD7a2flp3PiHNbN/EBKbgccRdXmH1SVyl8x9w==}
+  '@computesdk/e2b@1.7.95':
+    resolution: {integrity: sha512-/GP33prtoCIGpPgkeR9ZIaDz5ry4+wXPOqwsve5cjnlgq2dWRDyNstXeRz6pntBr6aH6m1lQoyap88h8zzAwxQ==}
 
-  '@computesdk/modal@1.9.52':
-    resolution: {integrity: sha512-8Yqud3efwsO8YqK+CjOzEk/ue0B03ASOrB0U2fkA6PSQCigtlbgyK0TovLyLBPRFil6Oa5JKWKboxPZ/pix5tA==}
+  '@computesdk/modal@1.9.53':
+    resolution: {integrity: sha512-3O1eZ/eeOldAoLSVYeb1f+UooFlAcjZMXIpHRAvPL1xDzXP9PDR6wmWs3wOkG3IQm1ISqSc/Z4v6TocgvKpa5A==}
 
-  '@computesdk/provider@2.1.42':
-    resolution: {integrity: sha512-5nYLzX6PM1KM+KbBGHQ3v+4jshaKV7bOIdqzz0kATkJ1uE3DILT+XGraoZLap2LHUuVtR8KXf5riNEIk664Zyw==}
+  '@computesdk/provider@2.1.43':
+    resolution: {integrity: sha512-84CjMy3qWLQqlWvhbJTPI10WNeiXh6rBCAkqXJMXJgxQzKRM3QPDLG/lextm0wQhXbb5NvaviqjaUOA42e9eOg==}
 
   '@connectrpc/connect-node@2.1.2':
     resolution: {integrity: sha512-+i/aAOpsI8sIx1mbYp6d99zvxaUSF6t/jP9Ux9maAmjsZPgmIQ3JuIeYi0zJIP9zlCnBlJjkpPosshCgdRuThQ==}
@@ -5099,14 +5047,14 @@ packages:
     resolution: {integrity: sha512-Vd/9EVDiu6PPJt9yAh6roZP6El1xHrdvIVGjyBsHR0RYwNHgL7FJPyIIW4fANJNG6FtyZfvlRPpFI4ZM/lubvw==}
     engines: {node: '>=18'}
 
-  '@daytona/analytics-api-client@0.240.0':
-    resolution: {integrity: sha512-lezG7g2iGMVkPDJcyHT8gjDsnbAfe8Zksb20IZ4hM0ZMFWmErkbYxrgwtKfVgWxsqAnHpysUEUE2uKdRzHsj8w==}
+  '@daytona/analytics-api-client@0.241.0':
+    resolution: {integrity: sha512-EL0aueEMjBqOWZdpNlFSd3Hp6xVlbicXQfy93ypCLlibOYmUMzhwo+/3RnWHzUhzs+awD9RTorZ91KhonYsKhg==}
 
-  '@daytona/api-client@0.240.0':
-    resolution: {integrity: sha512-rugrW7pCCZLMThIQ2v2FKtNNrINi/sKhnyNLUv2baHc7bf85YmbK71wXdb1WrYRJeiQaI8Ll7Q24cXzMOwz3Sg==}
+  '@daytona/api-client@0.241.0':
+    resolution: {integrity: sha512-u8cFsfEaRIeJTKYurd0UPPaQqfJX7oMjmoGF0jjDtsX7v9lrMHDmp0ln5piNoC/Ug+3Gy16S3xSEoDOStI/rnw==}
 
-  '@daytona/sdk@2.12.0':
-    resolution: {integrity: sha512-xG+PIegb0Ek7tDXblkRZ5AgFbG2bkNNa0B+UqLz5zM20RKG7NRep9tcUsfj9DBcCmuUPZ0TtecObbiKdLZEykQ==}
+  '@daytona/sdk@2.15.0':
+    resolution: {integrity: sha512-D/mf/dQx2//s0JFviwoL0j6VQPP924unVmvjulSPjSMA/JF75IFqhm5ufGaNDQLOz7nHeRh0bq00rh8V6Tu+6g==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
@@ -5114,8 +5062,8 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@daytona/toolbox-api-client@0.240.0':
-    resolution: {integrity: sha512-iHq1QlLZ3dtG0Je5dUfxdfF8/ytIsjm/VphNoY/4DnrivvZt2uAhnOoVrWkyEH5M+sFwQoUyn6EjJ7eMLECTfg==}
+  '@daytona/toolbox-api-client@0.241.0':
+    resolution: {integrity: sha512-iDX+zFWhRatHg+7cgdvSRSOtIoWmoi8WC5Oe8bmTnp7+d6DfHDVa36ggnYb1TkbsrD/EIySL8FiBr/9pgikpZA==}
 
   '@digitalocean/dots@https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e':
     resolution: {tarball: https://codeload.github.com/digitalocean/dots/tar.gz/01123c2b4eb132cb2ac545b2c4e167021e6e981e}
@@ -5762,8 +5710,8 @@ packages:
     peerDependencies:
       graphql: ^0.8.0 || ^0.9.0 || ^0.10.0 || ^0.11.0 || ^0.12.0 || ^0.13.0 || ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0
 
-  '@groundbox/sdk@0.6.33':
-    resolution: {integrity: sha512-3IQ98z8iX7yNbPtJIXu+H+nMgNdpDrDAHyaRfJAlhs0sYX9ahs37OvWHg7zFIWuYC8/ckDdQ4hYRGJOYGyYOIQ==}
+  '@groundbox/sdk@0.6.44':
+    resolution: {integrity: sha512-4uNlwDsnTiad8BNBp/HlpedEsSfqJ/MW6rziWiXY8K4mv7R5T0hc/bd2y4yVrmkEIzCiG+vc33qVPi5E0CURCA==}
     engines: {node: '>=20'}
 
   '@grpc/grpc-js@1.13.4':
@@ -6114,8 +6062,8 @@ packages:
   '@kubernetes/client-node@1.4.0':
     resolution: {integrity: sha512-Zge3YvF7DJi264dU1b3wb/GmzR99JhUpqTvp+VGHfwZT+g7EOOYNScDJNZwXy9cszyIGPIs0VHr+kk8e95qqrA==}
 
-  '@lightningai/sdk@2026.12.14':
-    resolution: {integrity: sha512-mC1QfRKnh35sKYtmHs49knmwzADBxq7F/IwO6Mt1FwPP6ZkzSe5QCWTqgn45MMNrscGVYlwd0KcsQ+hd53zOZQ==}
+  '@lightningai/sdk@2026.12.16':
+    resolution: {integrity: sha512-LtM9RoF15Y7gDrEv+D+OxJ6lWGx9maEFnpHj552F3w7R1pD2oCzDpKEgmWBHDyIZkBrrc2iAZJNkWkgHWXQj3w==}
     engines: {node: '>=22.0.0'}
 
   '@lizard-build/sdk@0.1.60':
@@ -6782,8 +6730,8 @@ packages:
     resolution: {integrity: sha512-+1VkjdD0QBLPodGrJUeqarH8VAIvQODIbwh9XpP5Syisf7YoQgsJKPNFoqqLQlu+VQ/tVSshMR6loPMn8U+dPg==}
     engines: {node: '>=14'}
 
-  '@platinum-dev/sdk@0.13.2':
-    resolution: {integrity: sha512-/BUvcU6tWvgIJvRrRCyOB6vox+luzolpB31HJSsZ+9cUXP5+ZdGglIvca8l01/199x2XoLKnSr2T06pCRTU1iA==}
+  '@platinum-dev/sdk@0.13.7':
+    resolution: {integrity: sha512-Uw3ywZqsS28p2PaHuOn+dMTETRA8u5rhXHsAfkiFfCepBqCA+CViukgoWDh01iLrnhn7tUkqRmGDbyUBjZa1pw==}
     engines: {node: '>=18'}
 
   '@poppinss/colors@4.1.6':
@@ -7312,23 +7260,20 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@tangle-network/agent-interface@5.10.51':
-    resolution: {integrity: sha512-48iIxG5vJhKJx1tSgao14QlL9OTK7P8vUsiZLzdvVwIu1Qau/AMupqO3/0scqzApLlMaxShaWPBJiCFwMRG/rQ==}
-
   '@tangle-network/agent-interface@5.10.53':
     resolution: {integrity: sha512-2kVYj7H2oM9fvfwk6/wX6TVN6hP+Q4CIx92uh/tnZyQNqJlk3DJp39ZpU++I89qHw5CorLLRt6lIQcnAuIa3fg==}
 
   '@tangle-network/agent-trace-contract@2.2.2':
     resolution: {integrity: sha512-46CGFTHw1E+Fvykjdf3tS0ysQugv+DdM9TptHjALVeFzO+Z4Baiw6XWJLYiP3fx/UEk3QCIiITD1qoPi8XfgkA==}
 
-  '@tangle-network/sandbox@1.0.1102':
-    resolution: {integrity: sha512-huk1UcKivb5Q4ELAqv5tPliV3+N62m/LOVjHCVlDu0UqcePnwc3uN+cfqppnHjs5M34PAPwscAfOqzQwTONIsQ==}
+  '@tangle-network/sandbox@1.0.1131':
+    resolution: {integrity: sha512-Bk/Gd6ecMA4rxHfCalULG5FlvUydFpMkWG+AKg/zrrCQ91+OOI4DTrQEUKjuzSZ78FS6LEXViX3II3lVl7iNZA==}
     peerDependencies:
-      '@mastra/core': ^1.36.0
-      '@modelcontextprotocol/sdk': ^1.30.0
-      ai: ^6.0.175 || ^7.0.107
-      openai: ^6.36.0
-      viem: ^2.0.0
+      '@mastra/core': '*'
+      '@modelcontextprotocol/sdk': '*'
+      ai: '*'
+      openai: '*'
+      viem: '*'
     peerDependenciesMeta:
       '@mastra/core':
         optional: true
@@ -8267,8 +8212,8 @@ packages:
     resolution: {integrity: sha512-jpKJjBTretQACTGLNuvnozP1JdP2ZLrjdGdBgk/tz1VfXlUcBhhSZW6vEsuThmeot/yjvSrPQKEgfF3X2Lpi8Q==}
     hasBin: true
 
-  computesdk@4.1.36:
-    resolution: {integrity: sha512-HPqG1Ld4T+LaCW6auUDDv0itkm+AUf8+70TV9LHq45vPJyz8tufZWdIZLdKQUycmmatKFZEPhmDHK3ncipgYgg==}
+  computesdk@4.1.37:
+    resolution: {integrity: sha512-tS0G+A1tK0MDttsRa5eDLK+riN8VtiAEJMtbkMbkdO66i5wKfW0sk8HuS4MOXvEmWwuPLDz8qmwBPeqFHqEqwQ==}
 
   concat-map@0.0.1:
     resolution: {integrity: sha512-/Srv4dswyQNBfohGpz9o6Yb3Gz3SrUDqBH5rTuhGR7ahtlbYKnVxw2bCFMRljaA7EXHaXZ8wsHdodFvbkhKmqg==}
@@ -8735,10 +8680,6 @@ packages:
     resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
     engines: {node: '>=0.8.x'}
 
-  eventsource-parser@3.0.6:
-    resolution: {integrity: sha512-Vo1ab+QXPzZ4tCa8SwIHJFaSzy4R6SHf7BY79rFBDf0idraZWAkYrDjDj8uWaSm3S2TK+hJ7/t1CEmZ7jXw+pg==}
-    engines: {node: '>=18.0.0'}
-
   eventsource-parser@3.1.1:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
     engines: {node: '>=18.0.0'}
@@ -9168,10 +9109,6 @@ packages:
     resolution: {integrity: sha512-KeJlG8IcpLk0jDFFbHUBrTs4v4fom1dCYpD5O3gPwJ1Sga63e6NOtT5Gmm0oVfNOLtwwHXcHBpk91MksLm0qZw==}
     peerDependencies:
       hono: ^4.11.2
-
-  hono@4.12.27:
-    resolution: {integrity: sha512-1yrb/+w6HWQJrUCLkJ2IF5jNIPvvFkblV5RNOYl6bV+OA6p9GLcMpHFFGTosSvHvcAUibuUukRqhlYI4z32C7Q==}
-    engines: {node: '>=16.9.0'}
 
   hono@4.13.23:
     resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
@@ -11778,8 +11715,8 @@ packages:
     resolution: {integrity: sha512-c9bZp7b5YtRj2wOe6dlj32MK+Bx/M/d+9VB2SHM1OtsUHR0aV0tdP6DWh/iMt0kWi1t5g1Iudu6hQRNd1A4PVA==}
     engines: {node: '>=18'}
 
-  withruntime@1.21.1:
-    resolution: {integrity: sha512-ue/BQgs+DTSZFFyKKjD4DFE2Eai3MJJxPCxs0I4dSgunc6ObQofoE5NaZ+hVPQL0x72nPSIhOW6xvZvFfU4+cA==}
+  withruntime@1.22.5:
+    resolution: {integrity: sha512-YQaBn/QIzQOU/lIqUS3GAqf025QWqCCYPDhFV5yZ8/6zbJq0tdR7unM8voEbD/qUCZ1kjkzD/wrHLbj5pbJnaw==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -11907,6 +11844,18 @@ packages:
 
   ws@8.23.2:
     resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
+  ws@8.23.3:
+    resolution: {integrity: sha512-ezVYJPCegmCKBHT601xMRCmEkPIfkpOPwDjbAtrqG2JTYl5BlJgC5EUDoHRCq81oSMoqA0Tr0S4pns1xtL+PSg==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -12084,14 +12033,14 @@ snapshots:
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
-  '@ai-sdk/harness@1.0.199(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
+  '@ai-sdk/harness@1.0.199(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.40
       '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
       ai: 7.0.187(zod@4.6.7)
       zod: 4.6.7
     optionalDependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
   '@ai-sdk/provider-utils@4.0.66(zod@4.6.7)':
     dependencies:
@@ -12161,15 +12110,15 @@ snapshots:
 
   '@archildata/api-types@0.0.24': {}
 
-  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.81(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.94)(@computesdk/modal@1.9.52)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
+  '@arker-ai/sdk@1.3.0(@computesdk/daytona@1.7.82(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6))(@computesdk/e2b@1.7.95)(@computesdk/modal@1.9.53)(bufferutil@4.1.0)(computesdk@packages+computesdk)(utf-8-validate@6.0.6)':
     dependencies:
       dockerfile-ast: 0.7.1
       tar: 7.5.23
       ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
-      '@computesdk/daytona': 1.7.81(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      '@computesdk/e2b': 1.7.94
-      '@computesdk/modal': 1.9.52
+      '@computesdk/daytona': 1.7.82(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      '@computesdk/e2b': 1.7.95
+      '@computesdk/modal': 1.9.53
       computesdk: link:packages/computesdk
     transitivePeerDependencies:
       - bufferutil
@@ -12211,15 +12160,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/checksums@3.1002.9':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/client-bedrock-agentcore@3.1190.0':
+  '@aws-sdk/client-bedrock-agentcore@3.1191.0':
     dependencies:
       '@aws-sdk/core': 3.982.0
       '@aws-sdk/credential-provider-node': 3.973.0
@@ -12230,7 +12171,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-ec2@3.1190.0':
+  '@aws-sdk/client-ec2@3.1191.0':
     dependencies:
       '@aws-sdk/core': 3.982.0
       '@aws-sdk/credential-provider-node': 3.973.0
@@ -12244,10 +12185,10 @@ snapshots:
 
   '@aws-sdk/client-s3@3.1176.0':
     dependencies:
-      '@aws-sdk/checksums': 3.1002.9
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/credential-provider-node': 3.972.102
-      '@aws-sdk/middleware-sdk-s3': 3.972.95
+      '@aws-sdk/checksums': 3.1002.10
+      '@aws-sdk/core': 3.982.0
+      '@aws-sdk/credential-provider-node': 3.973.0
+      '@aws-sdk/middleware-sdk-s3': 3.972.96
       '@aws-sdk/signature-v4-multi-region': 3.996.53
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
@@ -12256,7 +12197,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-s3@3.1190.0':
+  '@aws-sdk/client-s3@3.1191.0':
     dependencies:
       '@aws-sdk/checksums': 3.1002.10
       '@aws-sdk/core': 3.982.0
@@ -12270,7 +12211,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-ssm@3.1190.0':
+  '@aws-sdk/client-ssm@3.1191.0':
     dependencies:
       '@aws-sdk/core': 3.982.0
       '@aws-sdk/credential-provider-node': 3.973.0
@@ -12279,17 +12220,6 @@ snapshots:
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
       '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/core@3.981.4':
-    dependencies:
-      '@aws-sdk/types': 3.975.2
-      '@aws-sdk/xml-builder': 3.972.45
-      '@aws/lambda-invoke-store': 0.3.0
-      '@smithy/core': 3.42.0
-      '@smithy/signature-v4': 5.7.6
-      '@smithy/types': 4.21.0
-      bowser: 2.15.0
       tslib: 2.9.1
 
   '@aws-sdk/core@3.982.0':
@@ -12303,29 +12233,11 @@ snapshots:
       bowser: 2.15.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-env@3.972.88':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
   '@aws-sdk/credential-provider-env@3.972.89':
     dependencies:
       '@aws-sdk/core': 3.982.0
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/credential-provider-http@3.972.91':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/fetch-http-handler': 5.8.1
-      '@smithy/node-http-handler': 4.14.2
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
@@ -12336,22 +12248,6 @@ snapshots:
       '@smithy/core': 3.42.0
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/credential-provider-ini@3.973.35':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/credential-provider-env': 3.972.88
-      '@aws-sdk/credential-provider-http': 3.972.91
-      '@aws-sdk/credential-provider-login': 3.972.96
-      '@aws-sdk/credential-provider-process': 3.972.88
-      '@aws-sdk/credential-provider-sso': 3.973.32
-      '@aws-sdk/credential-provider-web-identity': 3.972.94
-      '@aws-sdk/nested-clients': 3.998.7
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/credential-provider-imds': 4.6.0
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
@@ -12371,35 +12267,12 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-login@3.972.96':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/nested-clients': 3.998.7
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
   '@aws-sdk/credential-provider-login@3.973.0':
     dependencies:
       '@aws-sdk/core': 3.982.0
       '@aws-sdk/nested-clients': 3.998.8
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/credential-provider-node@3.972.102':
-    dependencies:
-      '@aws-sdk/credential-provider-env': 3.972.88
-      '@aws-sdk/credential-provider-http': 3.972.91
-      '@aws-sdk/credential-provider-ini': 3.973.35
-      '@aws-sdk/credential-provider-process': 3.972.88
-      '@aws-sdk/credential-provider-sso': 3.973.32
-      '@aws-sdk/credential-provider-web-identity': 3.972.94
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/credential-provider-imds': 4.6.0
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
@@ -12418,27 +12291,9 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-process@3.972.88':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
   '@aws-sdk/credential-provider-process@3.972.89':
     dependencies:
       '@aws-sdk/core': 3.982.0
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/credential-provider-sso@3.973.32':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/nested-clients': 3.998.7
-      '@aws-sdk/token-providers': 3.1188.0
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
       '@smithy/types': 4.21.0
@@ -12454,15 +12309,6 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-web-identity@3.972.94':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/nested-clients': 3.998.7
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
   '@aws-sdk/credential-provider-web-identity@3.973.0':
     dependencies:
       '@aws-sdk/core': 3.982.0
@@ -12472,9 +12318,9 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/lib-storage@3.1177.0(@aws-sdk/client-s3@3.1190.0)':
+  '@aws-sdk/lib-storage@3.1177.0(@aws-sdk/client-s3@3.1191.0)':
     dependencies:
-      '@aws-sdk/client-s3': 3.1190.0
+      '@aws-sdk/client-s3': 3.1191.0
       '@smithy/core': 3.42.0
       '@smithy/types': 4.21.0
       buffer: 5.6.0
@@ -12491,32 +12337,12 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/middleware-sdk-s3@3.972.95':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/signature-v4-multi-region': 3.996.53
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
   '@aws-sdk/middleware-sdk-s3@3.972.96':
     dependencies:
       '@aws-sdk/core': 3.982.0
       '@aws-sdk/signature-v4-multi-region': 3.996.53
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/nested-clients@3.998.7':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/signature-v4-multi-region': 3.996.53
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
-      '@smithy/fetch-http-handler': 5.8.1
-      '@smithy/node-http-handler': 4.14.2
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
@@ -12534,7 +12360,7 @@ snapshots:
   '@aws-sdk/s3-presigned-post@3.1176.0':
     dependencies:
       '@aws-sdk/client-s3': 3.1176.0
-      '@aws-sdk/core': 3.981.4
+      '@aws-sdk/core': 3.982.0
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
       '@smithy/signature-v4': 5.7.6
@@ -12556,15 +12382,6 @@ snapshots:
     dependencies:
       '@aws-sdk/types': 3.975.2
       '@smithy/signature-v4': 5.7.6
-      '@smithy/types': 4.21.0
-      tslib: 2.9.1
-
-  '@aws-sdk/token-providers@3.1188.0':
-    dependencies:
-      '@aws-sdk/core': 3.981.4
-      '@aws-sdk/nested-clients': 3.998.7
-      '@aws-sdk/types': 3.975.2
-      '@smithy/core': 3.42.0
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
@@ -12707,7 +12524,7 @@ snapshots:
     dependencies:
       '@benchsdk/api': 0.11.3
 
-  '@blaxel/core@0.3.42(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@blaxel/core@0.3.47(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
       '@hey-api/client-fetch': 0.10.2(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))
       '@modelcontextprotocol/sdk': 1.26.0(zod@4.6.7)
@@ -12719,7 +12536,7 @@ snapshots:
       jwt-decode: 4.0.0
       smol-toml: 1.9.1
       uuid: 11.1.1
-      ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       yaml: 2.9.1
       zod: 4.6.7
     transitivePeerDependencies:
@@ -13018,14 +12835,14 @@ snapshots:
   '@colors/colors@1.5.0':
     optional: true
 
-  '@computesdk/cmd@0.4.2':
+  '@computesdk/cmd@0.4.3':
     optional: true
 
-  '@computesdk/daytona@1.7.81(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@computesdk/daytona@1.7.82(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      '@computesdk/provider': 2.1.42
-      '@daytona/sdk': 2.12.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-      computesdk: 4.1.36
+      '@computesdk/provider': 2.1.43
+      '@daytona/sdk': 2.15.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      computesdk: 4.1.37
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - bufferutil
@@ -13034,24 +12851,24 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@computesdk/e2b@1.7.94':
+  '@computesdk/e2b@1.7.95':
     dependencies:
-      '@computesdk/provider': 2.1.42
-      computesdk: 4.1.36
+      '@computesdk/provider': 2.1.43
+      computesdk: 4.1.37
       e2b: 2.68.0
     optional: true
 
-  '@computesdk/modal@1.9.52':
+  '@computesdk/modal@1.9.53':
     dependencies:
-      '@computesdk/provider': 2.1.42
-      computesdk: 4.1.36
+      '@computesdk/provider': 2.1.43
+      computesdk: 4.1.37
       modal: 0.12.0
     optional: true
 
-  '@computesdk/provider@2.1.42':
+  '@computesdk/provider@2.1.43':
     dependencies:
-      '@computesdk/cmd': 0.4.2
-      computesdk: 4.1.36
+      '@computesdk/cmd': 0.4.3
+      computesdk: 4.1.37
       daemond: 0.1.12
     optional: true
 
@@ -13134,27 +12951,27 @@ snapshots:
   '@csstools/css-tokenizer@3.0.4':
     optional: true
 
-  '@daytona/analytics-api-client@0.240.0':
+  '@daytona/analytics-api-client@0.241.0':
     dependencies:
       axios: 1.21.1
     transitivePeerDependencies:
       - debug
       - supports-color
 
-  '@daytona/api-client@0.240.0':
+  '@daytona/api-client@0.241.0':
     dependencies:
       axios: 1.21.1
     transitivePeerDependencies:
       - debug
       - supports-color
 
-  '@daytona/sdk@2.12.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@daytona/sdk@2.15.0(@opentelemetry/api@1.10.0)(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      '@aws-sdk/client-s3': 3.1190.0
-      '@aws-sdk/lib-storage': 3.1177.0(@aws-sdk/client-s3@3.1190.0)
-      '@daytona/analytics-api-client': 0.240.0
-      '@daytona/api-client': 0.240.0
-      '@daytona/toolbox-api-client': 0.240.0
+      '@aws-sdk/client-s3': 3.1191.0
+      '@aws-sdk/lib-storage': 3.1177.0(@aws-sdk/client-s3@3.1191.0)
+      '@daytona/analytics-api-client': 0.241.0
+      '@daytona/api-client': 0.241.0
+      '@daytona/toolbox-api-client': 0.241.0
       '@iarna/toml': 2.2.5
       '@opentelemetry/exporter-trace-otlp-http': 0.301.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/instrumentation-http': 0.301.2(@opentelemetry/api@1.10.0)
@@ -13168,14 +12985,14 @@ snapshots:
       busboy: 1.6.0
       expand-tilde: 2.0.2
       form-data: 4.0.6
-      isomorphic-ws: 5.0.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))
+      isomorphic-ws: 5.0.0(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))
       pathe: 2.0.3
       shell-quote: 1.12.0
       socket.io-client: 4.8.4(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       tar: 7.5.23
       tinyglobby: 0.2.17
       tslib: 2.9.1
-      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
     transitivePeerDependencies:
@@ -13184,7 +13001,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@daytona/toolbox-api-client@0.240.0':
+  '@daytona/toolbox-api-client@0.241.0':
     dependencies:
       axios: 1.21.1
     transitivePeerDependencies:
@@ -13547,7 +13364,7 @@ snapshots:
     dependencies:
       graphql: 16.14.2
 
-  '@groundbox/sdk@0.6.33':
+  '@groundbox/sdk@0.6.44':
     dependencies:
       yaml: 2.9.1
       zod: 4.6.7
@@ -13610,9 +13427,9 @@ snapshots:
     transitivePeerDependencies:
       - magicast
 
-  '@hono/node-server@1.19.9(hono@4.12.27)':
+  '@hono/node-server@1.19.9(hono@4.13.23)':
     dependencies:
-      hono: 4.12.27
+      hono: 4.13.23
 
   '@hono/standard-validator@0.4.1(@standard-schema/spec@1.1.0)(hono@4.13.23)':
     dependencies:
@@ -13767,7 +13584,7 @@ snapshots:
 
   '@inis-run/sdk@0.8.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -13879,7 +13696,7 @@ snapshots:
       '@types/stream-buffers': 3.0.8
       form-data: 4.0.5
       hpagent: 1.2.0
-      isomorphic-ws: 5.0.0(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))
+      isomorphic-ws: 5.0.0(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))
       js-yaml: 4.1.0
       jsonpath-plus: 10.4.0
       node-fetch: 2.7.0
@@ -13888,7 +13705,7 @@ snapshots:
       socks-proxy-agent: 8.0.5
       stream-buffers: 3.0.3
       tar-fs: 3.1.2
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
@@ -13898,7 +13715,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@lightningai/sdk@2026.12.14':
+  '@lightningai/sdk@2026.12.16':
     dependencies:
       yaml: 2.9.1
 
@@ -13965,7 +13782,7 @@ snapshots:
       picomatch: 4.0.7
       posthog-node: 5.74.0(@opentelemetry/api@1.10.0)
       re2js: 2.10.0
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       xxhash-wasm: 1.1.0
       yaml: 2.9.1
       zod: 4.6.7
@@ -14057,7 +13874,7 @@ snapshots:
     optionalDependencies:
       '@anthropic-ai/sdk': 1.17.0(zod@4.6.7)
       undici: 6.29.1
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -14082,17 +13899,17 @@ snapshots:
 
   '@modelcontextprotocol/sdk@1.26.0(zod@4.6.7)':
     dependencies:
-      '@hono/node-server': 1.19.9(hono@4.12.27)
+      '@hono/node-server': 1.19.9(hono@4.13.23)
       ajv: 8.18.0
       ajv-formats: 3.0.1(ajv@8.18.0)
       content-type: 1.0.5
       cors: 2.8.5
       cross-spawn: 7.0.6
       eventsource: 3.0.7
-      eventsource-parser: 3.0.6
+      eventsource-parser: 3.1.1
       express: 5.2.1
       express-rate-limit: 8.2.1(express@5.2.1)
-      hono: 4.12.27
+      hono: 4.13.23
       jose: 6.2.3
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.0
@@ -14108,11 +13925,11 @@ snapshots:
       prebuild-install: 7.1.3
     optional: true
 
-  '@neevcloud/sdk@0.8.2(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))':
+  '@neevcloud/sdk@0.8.2(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))':
     dependencies:
       openapi-fetch: 0.17.0
     optionalDependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
   '@noble/ciphers@2.4.0': {}
 
@@ -14163,17 +13980,17 @@ snapshots:
       tar: 7.5.22
       utf-8-validate: 6.0.6
       whatwg-url: 14.2.0
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - encoding
 
   '@onkernel/sdk@0.49.0': {}
 
-  '@openai/agents-core@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
+  '@openai/agents-core@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       debug: 4.4.3
-      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       tar: 7.5.22
     optionalDependencies:
       '@modelcontextprotocol/client': 2.4.0
@@ -14187,10 +14004,10 @@ snapshots:
       - undici
       - ws
 
-  '@openai/agents-openai@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
+  '@openai/agents-openai@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
     dependencies:
-      '@openai/agents-core': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
-      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      '@openai/agents-core': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -14203,10 +14020,10 @@ snapshots:
 
   '@openai/agents-realtime@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(undici@8.14.1)(utf-8-validate@6.0.6)(zod@4.6.7)':
     dependencies:
-      '@openai/agents-core': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      '@openai/agents-core': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@types/ws': 8.18.2
-      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -14218,12 +14035,12 @@ snapshots:
       - undici
       - utf-8-validate
 
-  '@openai/agents@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(undici@8.14.1)(utf-8-validate@6.0.6)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
+  '@openai/agents@0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(undici@8.14.1)(utf-8-validate@6.0.6)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
     dependencies:
-      '@openai/agents-core': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
-      '@openai/agents-openai': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      '@openai/agents-core': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      '@openai/agents-openai': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@openai/agents-realtime': 0.23.1(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(undici@8.14.1)(utf-8-validate@6.0.6)(zod@4.6.7)
-      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      openai: 7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -14843,7 +14660,7 @@ snapshots:
   '@pkgjs/parseargs@0.11.0':
     optional: true
 
-  '@platinum-dev/sdk@0.13.2': {}
+  '@platinum-dev/sdk@0.13.7': {}
 
   '@poppinss/colors@4.1.6':
     dependencies:
@@ -15003,7 +14820,7 @@ snapshots:
       '@types/ws': 8.18.2
       ignore: 7.0.5
       tar: 7.5.23
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -15118,7 +14935,7 @@ snapshots:
   '@sentry/core@9.46.0':
     optional: true
 
-  '@sentry/node-core@9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.57.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.41.1)':
+  '@sentry/node-core@9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.57.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/context-async-hooks': 1.30.1(@opentelemetry/api@1.10.0)
@@ -15126,9 +14943,9 @@ snapshots:
       '@opentelemetry/instrumentation': 0.57.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/resources': 1.30.1(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-base': 1.30.1(@opentelemetry/api@1.10.0)
-      '@opentelemetry/semantic-conventions': 1.41.1
+      '@opentelemetry/semantic-conventions': 1.45.0
       '@sentry/core': 9.46.0
-      '@sentry/opentelemetry': 9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.41.1)
+      '@sentry/opentelemetry': 9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)
       import-in-the-middle: 1.14.2
     optional: true
 
@@ -15162,24 +14979,24 @@ snapshots:
       '@opentelemetry/instrumentation-undici': 0.10.1(@opentelemetry/api@1.10.0)
       '@opentelemetry/resources': 1.30.1(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-base': 1.30.1(@opentelemetry/api@1.10.0)
-      '@opentelemetry/semantic-conventions': 1.41.1
+      '@opentelemetry/semantic-conventions': 1.45.0
       '@prisma/instrumentation': 6.11.1(@opentelemetry/api@1.10.0)
       '@sentry/core': 9.46.0
-      '@sentry/node-core': 9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.57.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.41.1)
-      '@sentry/opentelemetry': 9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.41.1)
+      '@sentry/node-core': 9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.57.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)
+      '@sentry/opentelemetry': 9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)
       import-in-the-middle: 1.14.2
       minimatch: 9.0.5
     transitivePeerDependencies:
       - supports-color
     optional: true
 
-  '@sentry/opentelemetry@9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.41.1)':
+  '@sentry/opentelemetry@9.46.0(@opentelemetry/api@1.10.0)(@opentelemetry/context-async-hooks@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@1.30.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/context-async-hooks': 1.30.1(@opentelemetry/api@1.10.0)
       '@opentelemetry/core': 1.30.1(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-base': 1.30.1(@opentelemetry/api@1.10.0)
-      '@opentelemetry/semantic-conventions': 1.41.1
+      '@opentelemetry/semantic-conventions': 1.45.0
       '@sentry/core': 9.46.0
     optional: true
 
@@ -15324,12 +15141,6 @@ snapshots:
       '@tangle-network/agent-trace-contract': 2.2.2
       zod: 4.6.7
 
-  '@tangle-network/agent-interface@5.10.51':
-    dependencies:
-      '@noble/hashes': 2.4.0
-      spdx-expression-parse: 5.0.0
-      zod: 4.6.7
-
   '@tangle-network/agent-interface@5.10.53':
     dependencies:
       '@noble/hashes': 2.4.0
@@ -15338,21 +15149,14 @@ snapshots:
 
   '@tangle-network/agent-trace-contract@2.2.2': {}
 
-  '@tangle-network/sandbox@1.0.1102(@mastra/core@1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(ai@7.0.187(zod@4.6.7))':
+  '@tangle-network/sandbox@1.0.1131':
     dependencies:
       '@tangle-network/agent-core': 1.0.6
-      '@tangle-network/agent-interface': 5.10.51
+      '@tangle-network/agent-interface': 5.10.53
       '@tangle-network/agent-trace-contract': 2.2.2
-      tar-stream: 3.2.2
       zod: 4.6.7
     optionalDependencies:
-      '@mastra/core': 1.86.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.187(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(utf-8-validate@6.0.6)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7)
-      ai: 7.0.187(zod@4.6.7)
       undici: 8.14.0
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - bare-buffer
-      - react-native-b4a
 
   '@tensorlakeai/native-darwin-arm64@0.5.165':
     optional: true
@@ -15380,7 +15184,7 @@ snapshots:
       fflate: 0.8.2
       google-proto-files: 5.0.3
       nanoid: 3.3.19
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
       '@tensorlakeai/native-darwin-arm64': 0.5.165
       '@tensorlakeai/native-linux-arm64-gnu': 0.5.165
@@ -15395,8 +15199,8 @@ snapshots:
   '@tigrisdata/storage@3.27.0':
     dependencies:
       '@aws-crypto/sha256-js': 5.2.0
-      '@aws-sdk/client-s3': 3.1190.0
-      '@aws-sdk/lib-storage': 3.1177.0(@aws-sdk/client-s3@3.1190.0)
+      '@aws-sdk/client-s3': 3.1191.0
+      '@aws-sdk/lib-storage': 3.1177.0(@aws-sdk/client-s3@3.1191.0)
       '@aws-sdk/s3-presigned-post': 3.1176.0
       '@aws-sdk/s3-request-presigner': 3.1045.0
       '@aws-sdk/types': 3.975.2
@@ -15712,7 +15516,7 @@ snapshots:
 
   '@upstash/box@0.8.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.6.7)':
     dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
       zod-to-json-schema: 3.25.1(zod@4.6.7)
     transitivePeerDependencies:
@@ -15746,7 +15550,7 @@ snapshots:
       async-retry: 1.3.3
       ms: 2.1.3
       picocolors: 1.1.1
-      undici: 8.14.0
+      undici: 8.14.1
       zod: 4.6.7
 
   '@vercel/oidc@3.2.0': {}
@@ -16059,7 +15863,7 @@ snapshots:
   axios@1.11.0:
     dependencies:
       follow-redirects: 1.15.11
-      form-data: 4.0.5
+      form-data: 4.0.6
       proxy-from-env: 1.1.0
     transitivePeerDependencies:
       - debug
@@ -16529,10 +16333,10 @@ snapshots:
       amdefine: 1.0.1
       commander: 2.8.1
 
-  computesdk@4.1.36:
+  computesdk@4.1.37:
     dependencies:
       '@benchsdk/cli': 0.9.5
-      '@computesdk/cmd': 0.4.2
+      '@computesdk/cmd': 0.4.3
       daemond: 0.1.12
       undici: 7.30.5
     optional: true
@@ -17156,8 +16960,6 @@ snapshots:
 
   events@3.3.0: {}
 
-  eventsource-parser@3.0.6: {}
-
   eventsource-parser@3.1.1: {}
 
   eventsource@3.0.7:
@@ -17703,8 +17505,6 @@ snapshots:
       - zod-openapi
       - zod-to-json-schema
 
-  hono@4.12.27: {}
-
   hono@4.13.23: {}
 
   hpagent@1.2.0: {}
@@ -17845,7 +17645,7 @@ snapshots:
       type-fest: 4.41.0
       widest-line: 5.0.0
       wrap-ansi: 9.0.2
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       yoga-layout: 3.2.1
     transitivePeerDependencies:
       - bufferutil
@@ -17964,13 +17764,9 @@ snapshots:
 
   isomorphic-timers-promises@1.0.1: {}
 
-  isomorphic-ws@5.0.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)):
+  isomorphic-ws@5.0.0(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)):
     dependencies:
-      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
-
-  isomorphic-ws@5.0.0(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)):
-    dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
   isorun@1.0.3(@modelcontextprotocol/sdk@1.26.0(zod@4.6.7))(zod@4.6.7):
     dependencies:
@@ -18063,7 +17859,7 @@ snapshots:
       whatwg-encoding: 3.1.1
       whatwg-mimetype: 4.0.0
       whatwg-url: 14.2.0
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -18858,7 +18654,7 @@ snapshots:
 
   notte-sdk@0.0.3(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
@@ -18950,12 +18746,12 @@ snapshots:
       is-inside-container: 1.0.0
       is-wsl: 3.1.1
 
-  openai@7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7):
+  openai@7.69.0(@aws-sdk/credential-provider-node@3.973.0)(@smithy/signature-v4@5.7.6)(undici@8.14.1)(ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.973.0
       '@smithy/signature-v4': 5.7.6
       undici: 8.14.1
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
 
   openapi-fetch@0.13.8:
@@ -19352,14 +19148,14 @@ snapshots:
 
   pyodide@0.27.7(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
   pyodide@0.28.3(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -19647,7 +19443,7 @@ snapshots:
   sandbox0@0.9.5(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     dependencies:
       shlex: 3.0.0
-      ws: 8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -20447,7 +20243,8 @@ snapshots:
 
   undici@8.12.4: {}
 
-  undici@8.14.0: {}
+  undici@8.14.0:
+    optional: true
 
   undici@8.14.1: {}
 
@@ -20875,7 +20672,7 @@ snapshots:
     dependencies:
       string-width: 7.2.0
 
-  withruntime@1.21.1: {}
+  withruntime@1.22.5: {}
 
   word-wrap@1.2.5: {}
 
@@ -20965,6 +20762,11 @@ snapshots:
       utf-8-validate: 6.0.6
 
   ws@8.23.2(bufferutil@4.1.0)(utf-8-validate@6.0.6):
+    optionalDependencies:
+      bufferutil: 4.1.0
+      utf-8-validate: 6.0.6
+
+  ws@8.23.3(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     optionalDependencies:
       bufferutil: 4.1.0
       utf-8-validate: 6.0.6
