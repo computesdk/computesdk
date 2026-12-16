@@ -5,7 +5,7 @@ runProviderTestSuite({
   name: 'promigence',
   provider: promigence({}), // PROMIGENCE_API_KEY (and PROMIGENCE_SPEND_CAP) from the environment
   supportsFilesystem: true,
-  supportsGetUrl: false, // preview URLs are not offered yet: getUrl() throws
+  ports: [3000, 8080], // getUrl() mints a preview URL with ports.expose
   supportsStreaming: true, // onStdout / onStderr are served by the provider itself
   supportsPauseResume: true,
   supportsSnapshots: true,

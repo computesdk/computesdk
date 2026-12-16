@@ -1,5 +1,31 @@
 # @computesdk/example-cloudflare-bridge
 
+## 0.0.45
+
+### Patch Changes
+
+- @computesdk/cloudflare@2.1.35
+
+## 0.0.44
+
+### Patch Changes
+
+- Updated dependencies [dc98d11]
+- Updated dependencies [9ba7047]
+  - @computesdk/cloudflare@2.1.34
+
+## 0.0.43
+
+### Patch Changes
+
+- @computesdk/cloudflare@2.1.33
+
+## 0.0.42
+
+### Patch Changes
+
+- @computesdk/cloudflare@2.1.32
+
 ## 0.0.41
 
 ### Patch Changes

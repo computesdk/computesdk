@@ -29,6 +29,10 @@ describe('Offstage provider (local API)', () => {
     api = await startApi();
   });
 
+  it('declares the 24 hour lifetime cap, not extendable', () => {
+    expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+  });
+
   afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();

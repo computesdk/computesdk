@@ -3,13 +3,26 @@
  */
 
 import { Sandbox as E2BSandbox, Template as E2BTemplate, Volume as E2BVolume } from 'e2b';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, type RegionClass } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
   ListTemplatesOptions, RunCommandOptions, StartProcessOptions,
 } from '@computesdk/provider';
+import {
+  E2B_DEFAULT_TIMEOUT_MS,
+  E2B_MAX_LIFETIME_MS,
+  E2B_SIZE_TEMPLATES,
+  e2bLifetime,
+  e2bRegions,
+  e2bSizes,
+  sizeTemplateOf,
+  type E2BConfig,
+  e2bPauseCapabilities,
+} from './metadata';
 import { runE2BCommand, startE2BProcess } from './process';
+
+export { E2B_DEFAULT_DISK_MIB, E2B_SIZE_TEMPLATES, e2bMetadata, type E2BConfig } from './metadata';
 
 type E2BFileEntry = {
   name: string;
@@ -30,45 +43,7 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
   return items;
 }
 
-export interface E2BConfig {
-  /** E2B API key - if not provided, will fallback to E2B_API_KEY environment variable */
-  apiKey?: string;
-  /** Deployment domain used for both create and subsequent operations. */
-  domain?: string;
-  /** Explicit control-plane URL; takes precedence over the URL derived from domain. */
-  apiUrl?: string;
-  /** Execution timeout in milliseconds */
-  timeout?: number;
-  /** Team template to boot per standard `sizeClass`; defaults to {@link E2B_SIZE_TEMPLATES}. */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
-  /**
-   * Disk (MiB) every sandbox on this team gets, reported for every size. E2B sets
-   * disk by plan, not by template CPU/RAM: 10 GiB free on Hobby, 20 GiB on Pro
-   * and Enterprise (https://docs.e2b.dev/template/quickstart). Defaults to
-   * {@link E2B_DEFAULT_DISK_MIB}, the Hobby amount every team gets at least.
-   */
-  diskMiB?: number;
-}
 
-/** The disk every E2B team gets at least (Hobby's 10 GiB), declared when `diskMiB` isn't set. */
-export const E2B_DEFAULT_DISK_MIB = 10240;
-
-/**
- * E2B fixes CPU and memory when a template is built, so each standard size
- * boots its own team template. `scripts/provider-setup.mjs e2b` builds these
- * (node:22, same names as the other template-sized providers).
- */
-/** E2B deployments by E2B_DOMAIN. Only the default (us-west-1) is listed; other regions need E2B to enable them. */
-const E2B_DOMAIN_REGIONS: Readonly<Record<string, { id: string; area: RegionClass }>> = {
-  'e2b.app': { id: 'us-west-1', area: 'us-west' },
-};
-
-export const E2B_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  sm: 'csdk-node22-1cpu-2gb',
-  md: 'csdk-node22-2cpu-4gb',
-  lg: 'csdk-node22-4cpu-8gb',
-  xl: 'csdk-node22-8cpu-16gb',
-});
 
 export interface E2BCreateTemplateOptions extends CreateTemplateOptions {
   /** Base image; defaults to E2B's base image. */
@@ -124,11 +99,6 @@ const connectionOptions = (provider: E2BConfig, native: NativeConnectionOptions 
 const apiUrl = (config: E2BConfig) => (connectionOptions(config).apiUrl
   || process.env.E2B_API_URL || `https://api.${process.env.E2B_DOMAIN || 'e2b.app'}`).replace(/\/+$/, '');
 
-function sizeTemplateOf(config: E2BConfig, sizeClass: InstanceSizeClass): string | undefined {
-  const name = config.sizeTemplates?.[sizeClass] ?? E2B_SIZE_TEMPLATES[sizeClass];
-  return typeof name === 'string' && name.trim() ? name : undefined;
-}
-
 /** A create that failed because a standard-size template was never built on this team. */
 function missingSizeTemplate(config: E2BConfig, templateId: unknown, error: unknown): string | undefined {
   if (typeof templateId !== 'string' || !/\b404\b|not found/i.test(error instanceof Error ? error.message : String(error))) return undefined;
@@ -137,50 +107,17 @@ function missingSizeTemplate(config: E2BConfig, templateId: unknown, error: unkn
   return `E2B size template '${templateId}' (sizeClass ${sizeClass}) is not built on this E2B team; run \`node scripts/provider-setup.mjs e2b\` (provider-setup.yml)`;
 }
 
+/** The SDK's `RateLimitError` (HTTP 429), or an error that says it was rate limited. */
+function isRateLimited(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const status = (error as { statusCode?: unknown; status?: unknown }).statusCode ?? (error as { status?: unknown }).status;
+  return error.name === 'RateLimitError' || status === 429 || /rate.?limit|too many requests|\b429\b/i.test(error.message);
+}
+
 export const e2b = defineProvider<E2BSandbox, E2BConfig>({
   name: 'e2b',
-  // Each E2B region is its own deployment with its own key, picked by the domain (E2B_DOMAIN or a native `domain`).
-  regions: {
-    support: (config, options) => {
-      const native = options as { domain?: unknown; apiUrl?: unknown } | undefined;
-      if (native?.apiUrl || config.apiUrl || (!config.domain && !native?.domain && process.env.E2B_API_URL)) {
-        return { placement: 'unknown', regions: {}, reason: 'An E2B apiUrl override does not say which region it serves.' };
-      }
-      const domain = (typeof native?.domain === 'string' && native.domain) || config.domain || process.env.E2B_DOMAIN || 'e2b.app';
-      const region = E2B_DOMAIN_REGIONS[domain];
-      return region
-        ? { placement: 'per-account', regions: { [region.area]: [region.id] } }
-        : { placement: 'unknown', regions: {}, reason: `E2B domain ${domain} is not a known region.` };
-    },
-    catalog: () => {
-      const regions: Partial<Record<RegionClass, string[]>> = {};
-      for (const { id, area } of Object.values(E2B_DOMAIN_REGIONS)) {
-        regions[area] = [...(regions[area] ?? []), id];
-      }
-      return { placement: 'per-account', regions };
-    },
-  },
-  sizes: (config, profile, options) => {
-    if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native E2B cpuCount/memoryMB');
-    }
-    if (options?.templateId !== undefined || options?.snapshotId !== undefined || options?.sandboxId !== undefined) {
-      return { status: 'unsupported', reason: 'An E2B template or snapshot fixes CPU and memory; drop templateId/snapshotId to boot the standard size template.' };
-    }
-    const templateId = sizeTemplateOf(config, profile.sizeClass);
-    if (!templateId) {
-      return { status: 'unknown', reason: 'No E2B size template is set up for this standard shape.' };
-    }
-    const diskMiB = config.diskMiB ?? E2B_DEFAULT_DISK_MIB;
-    if (!Number.isSafeInteger(diskMiB) || diskMiB <= 0) {
-      throw new InstanceSizeError('invalid', `E2B diskMiB must be a positive whole number of MiB (got ${String(config.diskMiB)})`);
-    }
-    return {
-      status: 'supported',
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB },
-      nativeOptions: { templateId },
-    };
-  },
+  regions: e2bRegions,
+  sizes: e2bSizes,
   methods: {
     instances: {
       create: async (config: E2BConfig, options?: CreateInstanceOptions) => {
@@ -190,7 +127,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        const timeout = options?.timeout ?? config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
 
         try {
           let sandbox: E2BSandbox;
@@ -233,15 +170,20 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
         } catch (error) {
           const notBuilt = missingSizeTemplate(config, options?.templateId, error);
           if (notBuilt) throw new Error(notBuilt);
+          // A rate limit is a retry-later answer, not a quota: keep it recognisable
+          // (message and the SDK error as `cause`) rather than reporting "quota exceeded".
+          if (isRateLimited(error)) {
+            throw Object.assign(new Error(`E2B rate limited the create: ${(error as Error).message}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('API key')) {
-              throw new Error(`E2B authentication failed. Please check your E2B_API_KEY environment variable.`);
+              throw Object.assign(new Error(`E2B authentication failed. Please check your E2B_API_KEY environment variable.`), { cause: error });
             }
             if (error.message.includes('quota') || error.message.includes('limit')) {
-              throw new Error(`E2B quota exceeded. Please check your usage at https://e2b.dev/`);
+              throw Object.assign(new Error(`E2B quota exceeded. Please check your usage at https://e2b.dev/`), { cause: error });
             }
           }
-          throw new Error(`Failed to create E2B sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to create E2B sandbox: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -306,7 +248,7 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           const protocol = options.protocol || 'https';
           return `${protocol}://${host}`;
         } catch (error) {
-          throw new Error(`Failed to get E2B host for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to get E2B host for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -332,7 +274,13 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       // Pause snapshots memory and the filesystem; connect() resumes it.
       pause: async (sandbox: E2BSandbox): Promise<void> => { await sandbox.pause(); },
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: e2bPauseCapabilities,
+
+      lifetime: e2bLifetime,
+      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(Math.min(ms, E2B_MAX_LIFETIME_MS));
+      },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

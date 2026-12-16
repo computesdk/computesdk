@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/novita",
-  "version": "0.0.34",
+  "version": "0.0.38",
   "description": "Novita sandbox adapter for ComputeSDK. Stream commands, work with files, and manage snapshots.",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

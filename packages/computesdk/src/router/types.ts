@@ -17,7 +17,7 @@ export interface SandboxSummary {
   label: string | null;
   provider: string | null;
   providerSandboxId: string | null;
-  status: 'creating' | 'running' | 'destroyed' | string;
+  status: 'creating' | 'running' | 'paused' | 'destroyed' | string;
   placementAttempts: unknown[];
   commandCount: number;
   secrets: string[];
@@ -30,6 +30,13 @@ export interface SandboxSummary {
   destroyError: string | null;
   /** The sandbox's configured timeout, when one was set at create. */
   timeoutMs: number | null;
+  /** When the current pause began; null unless paused. Absent from older servers. */
+  pausedAt?: string | null;
+  /** Time spent in completed pauses, in ms. Paused time is billed as storage,
+   * not compute, and doesn't count toward `timeoutMs`. */
+  pausedMs?: number;
+  /** Disk storage charged for completed pauses (managed-account sandboxes only). */
+  pausedStorageUsd?: number;
   /** How the sandbox was placed — source (`house`: a ComputeSDK managed
    * account, billed from credit; `own-key`: the org's BYOK key), the
    * requested platform `size`, and the rate. */
@@ -52,6 +59,11 @@ export interface SandboxSummary {
 export interface SandboxDetail extends SandboxSummary {
   /** BYOK direct-attach descriptor — null on managed accounts and ambient providers. */
   attach: { provider: string; providerSandboxId: string; region: string | null } | null;
+  /**
+   * Whether the create asked for the SDK's egress router. `null` or absent:
+   * unknown (an older sandbox or platform), so `getById` still probes.
+   */
+  egress?: boolean | null;
 }
 
 export interface SandboxProcess {

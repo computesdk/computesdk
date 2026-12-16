@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.7.10",
+  "version": "2.7.17",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1510,6 +1510,8 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -1535,7 +1537,7 @@
         "--json",
         "--help"
       ],
-      "summary": "The org's BYOK providers: their keys and custom rates, shared by Actions and sandboxes"
+      "summary": "The org's BYOK providers: their keys, custom rates and concurrency limits, shared by Actions and sandboxes"
     },
     {
       "path": [
@@ -1576,7 +1578,7 @@
         "--json",
         "--help"
       ],
-      "summary": "One provider's key state, platform rate and custom rate"
+      "summary": "One provider's key state, platform rate, custom rate and concurrency limit"
     },
     {
       "path": [
@@ -1700,6 +1702,59 @@
     },
     {
       "path": [
+        "byok",
+        "concurrency"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--help"
+      ],
+      "summary": "Concurrency limits: the most sandboxes your key runs at once. A full key routes creates to the next provider"
+    },
+    {
+      "path": [
+        "byok",
+        "concurrency",
+        "set"
+      ],
+      "aliases": [],
+      "args": [
+        "<provider>",
+        "<max>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Run at most <max> sandboxes at once on your key for a provider (owner/admin). Past it, creates place on the next provider"
+    },
+    {
+      "path": [
+        "byok",
+        "concurrency",
+        "clear"
+      ],
+      "aliases": [],
+      "args": [
+        "<provider>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Remove the concurrency limit on your key for a provider (owner/admin)"
+    },
+    {
+      "path": [
         "credits"
       ],
       "aliases": [],
@@ -1819,6 +1874,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -1889,6 +1946,8 @@
         "--region",
         "--region-prefer",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -2022,6 +2081,92 @@
     {
       "path": [
         "instances",
+        "extend"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "extend"
+        ],
+        [
+          "sbx",
+          "extend"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--for",
+        "--to",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total running time (paused time never counts)"
+    },
+    {
+      "path": [
+        "instances",
+        "pause"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "pause"
+        ],
+        [
+          "sbx",
+          "pause"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Pause a running instance: no compute is billed and its timeout stops; destroyed after 7 days paused"
+    },
+    {
+      "path": [
+        "instances",
+        "resume"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resume"
+        ],
+        [
+          "sbx",
+          "resume"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resume a paused instance with the running time it had left"
+    },
+    {
+      "path": [
+        "instances",
         "run"
       ],
       "aliases": [
@@ -2053,6 +2198,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",
@@ -2697,6 +2844,8 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -2758,6 +2907,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -2879,6 +3030,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",

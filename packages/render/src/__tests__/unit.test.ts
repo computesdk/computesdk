@@ -101,6 +101,10 @@ describe('render provider', () => {
     files.clear();
   });
 
+  it("declares Render's 24 hour default and 30 day cap, not extendable", () => {
+    expect(render(config).sandbox.lifetime).toEqual({ defaultMs: 86_400_000, maxMs: 2_592_000_000, extendable: false });
+  });
+
   it('requires an API key and workspace ID', async () => {
     const env = { key: process.env.RENDER_API_KEY, ws: process.env.RENDER_WORKSPACE_ID };
     delete process.env.RENDER_API_KEY;

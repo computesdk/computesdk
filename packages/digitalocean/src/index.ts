@@ -333,12 +333,7 @@ async function runExec(
     });
     return toCommandResult(result, startedAt);
   } catch (error) {
-    return {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startedAt,
-    };
+    throw Object.assign(new Error(`DigitalOcean runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -373,6 +368,8 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
 
   methods: {
     instances: {
+      // Sandbox.create takes no lifetime: a sandbox runs (and bills) until it is killed.
+      lifetime: { unbounded: true },
       create: async (config, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const client = getClient(resolved);

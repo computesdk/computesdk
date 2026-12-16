@@ -20,21 +20,10 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-/** BoxLite-specific configuration options. */
-export interface BoxLiteConfig {
-  /** BoxLite API key - if not provided, will fallback to BOXLITE_API_KEY environment variable */
-  apiKey?: string;
-  /** API base URL - if not provided, will fallback to BOXLITE_API_URL, then https://api.boxlite.ai */
-  baseUrl?: string;
-  /** Default vCPUs for created boxes (default 1; BoxLite accepts 0.125-16) */
-  cpus?: number;
-  /** Default memory in MiB for created boxes (default 512; BoxLite minimum is 128) */
-  memoryMib?: number;
-  /** Default image to boot (default 'node:22-alpine'; the image must contain a shell, and node for the TTI probe) */
-  image?: string;
-  /** Default command timeout in milliseconds (default 30000; sync exec accepts 0.1-300 s) */
-  timeout?: number;
-}
+import { boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
+import type { BoxLiteConfig } from './metadata';
+export { boxliteMetadata };
+export type { BoxLiteConfig };
 
 /** A box as the BoxLite API returns it. */
 export interface BoxLiteBox {
@@ -423,16 +412,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
   // BoxLite sizes boxes freely (0.125-16 vCPUs, >=128 MiB), so every standard
   // size class maps directly onto the create body. 3xl needs 32 vCPUs, above
   // the API's 16-vCPU cap.
-  sizes: (_config, profile) => {
-    if (profile.sizeClass === '3xl') {
-      return { status: 'unsupported', reason: 'BoxLite caps boxes at 16 vCPUs; there is no 3xl (32 vCPU / 64 GiB) shape.' };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { cpus: profile.vcpus, memory_mib: profile.memoryMiB },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
-    };
-  },
+  sizes: boxliteSizes,
   methods: {
     instances: {
       create: async (config: BoxLiteConfig, options?: CreateInstanceOptions) => {
@@ -524,7 +504,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/start'));
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
       },
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: boxlitePauseCapabilities,
 
       getInstance: (sandbox: BoxLiteSandbox): BoxLiteSandbox => sandbox,
 

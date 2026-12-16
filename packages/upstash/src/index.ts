@@ -6,12 +6,16 @@
  */
 
 import { Box, EphemeralBox } from '@upstash/box';
-import type { BoxSize } from '@upstash/box';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, InstanceSizeResources, RunCommandOptions,
+  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
 } from '@computesdk/provider';
+import { upstashSizes, upstashPauseCapabilities } from './metadata';
+import type { UpstashConfig } from './metadata';
+
+export { UPSTASH_BOX_SIZES, upstashMetadata } from './metadata';
+export type { UpstashBoxSize, UpstashConfig } from './metadata';
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -30,16 +34,15 @@ export function isUpstashBoxInstance(sandbox: UpstashSandboxInstance): sandbox i
   return !isEphemeralSandboxInstance(sandbox);
 }
 
-/**
- * Upstash-specific configuration options
- */
-export interface UpstashConfig {
-  /** Upstash Box API key - if not provided, will fallback to UPSTASH_BOX_API_KEY environment variable */
-  apiKey?: string;
-  /** Default runtime environment (e.g. 'node', 'python') */
-  runtime?: string;
-  /** Execution timeout in milliseconds (default: 600000) */
-  timeout?: number;
+
+
+/** Longest ephemeral box `ttl` Upstash takes, in seconds (EphemeralBoxConfig). */
+const MAX_EPHEMERAL_TTL_SECONDS = 259_200;
+
+/** A create `timeout` (ms) as an ephemeral box `ttl`: whole seconds, rounded up, at most 3 days. */
+function ephemeralTtlSeconds(timeoutMs: number | undefined): number | undefined {
+  if (timeoutMs === undefined || !(timeoutMs > 0)) return undefined;
+  return Math.min(MAX_EPHEMERAL_TTL_SECONDS, Math.ceil(timeoutMs / 1000));
 }
 
 /**
@@ -131,34 +134,11 @@ async function readFileNative(sandbox: UpstashSandboxInstance, path: string): Pr
 }
 
 /**
- * Upstash Box `size` per standard size class, with the tier's listed shape
- * (https://upstash.com/pricing/box): small 2 vCPU / 4 GB / 10 GB disk,
- * medium 4 / 8 / 20, large 8 / 16 / 30.
- */
-export const UPSTASH_BOX_SIZES: Readonly<Partial<Record<InstanceSizeClass, { size: BoxSize; resolved: InstanceSizeResources }>>> = {
-  md: { size: 'small', resolved: { vcpus: 2, memoryMiB: 4096, diskMiB: 10240 } },
-  lg: { size: 'medium', resolved: { vcpus: 4, memoryMiB: 8192, diskMiB: 20480 } },
-  xl: { size: 'large', resolved: { vcpus: 8, memoryMiB: 16384, diskMiB: 30720 } },
-};
-
-/**
  * Create an Upstash Box provider instance using the factory pattern
  */
 export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
   name: 'upstash',
-  sizes: (_config, profile) => {
-    const tier = UPSTASH_BOX_SIZES[profile.sizeClass];
-    if (!tier) {
-      const why = profile.vcpus < 2
-        ? 'its smallest size is small (2 vCPU / 4 GB)'
-        : 'its largest size is large (8 vCPU / 16 GB)';
-      return {
-        status: 'unsupported',
-        reason: `Upstash Box has no ${profile.sizeClass} size (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ${why}. Use md, lg or xl.`,
-      };
-    }
-    return { status: 'supported', nativeOptions: { size: tier.size }, resolved: tier.resolved };
-  },
+  sizes: upstashSizes,
   methods: {
     instances: {
       // Collection operations (map to compute.sandbox.*)
@@ -171,10 +151,14 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
           );
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 600000;
+        // The SDK's `timeout` is its HTTP request deadline, not a lifetime, so
+        // only the configured one goes there; the SDK defaults it to 600000.
+        const timeout = config.timeout;
         const optRuntime = (options as any)?.runtime as string | undefined;
         const ephemeral = options?.ephemeral;
-        const ttl = (options as any)?.ttl as number | undefined;
+        // Only an ephemeral box has a lifetime: `ttl` seconds, at most 3 days.
+        // A full box has none, so a create `timeout` doesn't reach it.
+        const ttl = ((options as any)?.ttl as number | undefined) ?? ephemeralTtlSeconds(options?.timeout);
 
         try {
           let box: UpstashSandboxInstance;
@@ -336,12 +320,8 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
             };
           }
 
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          // No command result: the API call itself failed.
+          throw Object.assign(new Error(`Upstash runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -443,7 +423,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
       },
 
       // Files survive except on tmpfs mounts (/var/tmp, /var/cache, /var/log, /root, /run, /dev/shm); running processes do not.
-      pauseCapabilities: { memory: false, createOptions: { ephemeral: false } },
+      pauseCapabilities: upstashPauseCapabilities,
 
       // Provider-specific typed getInstance method
       getInstance: (sandbox: UpstashSandboxInstance): UpstashSandboxInstance => {

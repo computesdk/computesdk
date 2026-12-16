@@ -229,6 +229,13 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: { memory: true },
 
+      lifetime: { defaultMs: 300_000 },
+      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not LumiCage's.
+      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(ms);
+      },
+
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },
 

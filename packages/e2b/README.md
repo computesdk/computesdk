@@ -350,7 +350,7 @@ await sandbox.destroy();
 - **Memory Limits**: Subject to E2B sandbox memory constraints
 - **Network Access**: Limited outbound network access
 - **File Persistence**: Files are not persisted between sandbox sessions
-- **Execution Time**: Subject to E2B timeout limits
+- **Execution Time**: Subject to E2B timeout limits. Sandboxes live 300,000 ms by default and at most 24 hours (Pro plan; 1 hour on Hobby); `instance.extendLifetime(ms)` sets the expiry to `ms` from now, capped at 24 hours
 
 ## Support
 

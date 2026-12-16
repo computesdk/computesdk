@@ -640,7 +640,8 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
       pauseCapabilities: { memory: true },
 
       // No default lifetime: a sandbox lives until it is destroyed, unless created with `timeout`.
-      lifetime: {},
+      // Each extend reaches up to 90 days from now, so nothing caps the total either.
+      lifetime: { unbounded: true },
 
       // Moves the sandbox's delete time later by `ms`. A sandbox with no delete time has no limit to extend.
       extendLifetime: async (sandbox: Kosa8Sandbox, ms: number): Promise<void> => {
@@ -648,7 +649,9 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
         if (!current) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
         sandbox.data = current;
         if (current.delete_after == null) return;
-        const deleteAfter = Math.min(Math.max(current.delete_after, Date.now()) + ms, Date.now() + MAX_TTL_S * 1000);
+        // `ms` more from now, within the API's 90 days; a deadline already that late stays.
+        const deleteAfter = Date.now() + Math.min(ms, MAX_TTL_S * 1000);
+        if (current.delete_after >= deleteAfter) return;
         const data = await request<{ sandbox: Kosa8SandboxData }>(sandbox, 'PATCH', sandboxPath(sandbox.id), {
           delete_after: Math.floor(deleteAfter),
         });

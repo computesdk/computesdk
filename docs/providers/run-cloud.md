@@ -126,6 +126,10 @@ interface RunCloudConfig {
 - When a sandbox reaches its `timeout` it stays resumable by default.
   `onTimeout: 'destroy'` (on the factory or on one create/restore) deletes it
   instead, for a hard limit such as a CI job; it needs a positive timeout.
+- Without `timeout`, Run Cloud's default lifetime is 5 minutes.
+  `sandbox.extendLifetime(ms)` restarts the window at `ms` from now (whole
+  seconds, at most 24 hours per call, with no total maximum); a sandbox with
+  expiry disabled is left alone.
 - `templateId` and `image` both pick a registered Run Cloud OCI image.
   `snapshotId` restores a snapshot.
 

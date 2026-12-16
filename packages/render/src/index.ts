@@ -202,6 +202,12 @@ export const render = defineProvider<RenderSandbox, RenderConfig>({
   name: 'render',
   methods: {
     instances: {
+      // `timeoutSeconds` ends the sandbox after that long running: 86400 s when
+      // unset, positive values at most 30 days (SandboxCreateInput in
+      // @renderinc/sdk sandboxes/index.d.ts). Render's 0 (no limit) is never
+      // sent: this adapter clamps `timeout` into 60 s - 30 days. The SDK has no
+      // call to lengthen a running sandbox's timeout.
+      lifetime: { defaultMs: 86_400_000, maxMs: MAX_TIMEOUT_S * 1000 },
       create: async (config: RenderConfig, options?: CreateInstanceOptions) => {
         const auth = resolveClient(config);
         const data = await auth.client.create(createInput(config, options) as Parameters<SandboxesClient['create']>[0]);

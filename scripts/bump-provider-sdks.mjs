@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Bump each provider adapter's upstream SDK dependency to its latest npm release
- * and write a patch changeset for every adapter that changed.
+ * Bump each provider adapter's upstream SDK dependency to its latest npm release.
  *
  * Scope: published packages under packages/* that depend on @computesdk/provider.
  * Only `dependencies` with plain semver specs are touched; workspace:, npm:,
@@ -65,7 +64,7 @@ function isCompatible(from, to) {
 }
 
 const changes = [];
-const bumpedPackages = [];
+let bumpedPackages = 0;
 
 for (const dir of readdirSync('packages').sort()) {
   const path = join('packages', dir, 'package.json');
@@ -93,24 +92,14 @@ for (const dir of readdirSync('packages').sort()) {
   if (changed) {
     const indent = /^(\s+)"/m.exec(raw)?.[1] ?? '  ';
     writeFileSync(path, JSON.stringify(pkg, null, indent) + '\n');
-    bumpedPackages.push(pkg.name);
+    bumpedPackages++;
   }
 }
 
-if (bumpedPackages.length) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const frontmatter = bumpedPackages.map(name => `"${name}": patch`).join('\n');
-  const lines = changes.map(c => `- ${c.pkg}: \`${c.name}\` ${c.from} -> ${c.to}`).join('\n');
-  writeFileSync(
-    join('.changeset', `provider-sdk-${SCOPE}-bump-${stamp}.md`),
-    `---\n${frontmatter}\n---\n\nBump provider SDKs to their latest npm releases:\n\n${lines}\n`,
-  );
-}
-
 const report = changes.length
-  ? `Bumped ${changes.length} provider SDK dependencies (${SCOPE} releases) across ${bumpedPackages.length} packages.\n\n| Package | Dependency | From | To |\n|---|---|---|---|\n` +
+  ? `Bumped ${changes.length} provider SDK dependencies (${SCOPE} releases) across ${bumpedPackages} packages.\n\n| Package | Dependency | From | To |\n|---|---|---|---|\n` +
     changes.map(c => `| \`${c.pkg}\` | \`${c.name}\` | \`${c.from}\` | \`${c.to}\` |`).join('\n') +
-    `\n\nA patch changeset is included for each bumped package. Skipped shared utilities: ${[...SKIP].join(', ')}.`
+    `\n\nThe changed adapters will publish as patches when the PR merges. Skipped shared utilities: ${[...SKIP].join(', ')}.`
   : `No ${SCOPE} provider SDK releases to apply.`;
 
 if (process.env.BUMP_REPORT) writeFileSync(process.env.BUMP_REPORT, report + '\n');

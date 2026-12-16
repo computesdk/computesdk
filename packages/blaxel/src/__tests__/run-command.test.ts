@@ -226,7 +226,7 @@ describe('blaxel runCommand output capture', () => {
 		expect(result.stdout).toBe('done');
 	});
 
-	it('fails cleanly and kills the process when the wait times out', async () => {
+	it('reports a wait timeout as exit 124 and kills the process', async () => {
 		const kill = vi.fn(async () => ({}));
 		const sandbox = makeSandbox(
 			async () => ({ status: 'running', pid: 'p1' }),
@@ -237,12 +237,12 @@ describe('blaxel runCommand output capture', () => {
 
 		const result = await runEcho(sandbox);
 
-		expect(result.exitCode).not.toBe(0);
+		expect(result.exitCode).toBe(124);
 		expect(result.stderr).toContain('Process did not finish in time');
 		expect(kill).toHaveBeenCalledWith('p1');
 	});
 
-	it('fails when wait resolves without a terminal status (swallowed poll error)', async () => {
+	it('throws when wait resolves without a terminal status (swallowed poll error)', async () => {
 		const kill = vi.fn(async () => ({}));
 		const sandbox = makeSandbox(
 			async () => ({ status: 'running', pid: 'p1' }),
@@ -251,10 +251,7 @@ describe('blaxel runCommand output capture', () => {
 		);
 		(sandbox.process as unknown as { kill: typeof kill }).kill = kill;
 
-		const result = await runEcho(sandbox);
-
-		expect(result.exitCode).not.toBe(0);
-		expect(result.stderr).toContain('did not reach a terminal state');
+		await expect(runEcho(sandbox)).rejects.toThrow(/Blaxel runCommand failed: .*did not reach a terminal state/);
 		expect(kill).toHaveBeenCalledWith('p1');
 	});
 
@@ -268,6 +265,16 @@ describe('blaxel runCommand output capture', () => {
 
 		expect(result.exitCode).toBe(3);
 		expect(result.stderr).toBe('bad');
+	});
+});
+
+describe('blaxel runCommand API failures', () => {
+	it('throws a process API failure with the SDK error on cause instead of a fake exit code', async () => {
+		const apiError = Object.assign(new Error('Too Many Requests'), { status: 429 });
+		const sandbox = makeSandbox(async () => { throw apiError; });
+		const run = runEcho(sandbox);
+		await expect(run).rejects.toThrow(/Blaxel runCommand failed: Too Many Requests/);
+		await expect(run).rejects.toMatchObject({ cause: apiError });
 	});
 });
 
@@ -355,7 +362,7 @@ describe('blaxel runCommand deadline', () => {
 		const request = vi.mocked(sandbox.process.exec).mock.calls[0][0] as Record<string, unknown>;
 		expect(request.timeout).toBe(1);
 		expect(sandbox.process.kill).toHaveBeenCalledWith(request.name);
-		expect(result.exitCode).not.toBe(0);
+		expect(result.exitCode).toBe(124);
 		expect(result.stderr).toContain('timed out');
 	});
 });

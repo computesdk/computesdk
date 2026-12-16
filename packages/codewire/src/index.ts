@@ -16,7 +16,6 @@ import type {
 import {
   defineProvider,
   escapeShellArg,
-  InstanceSizeError,
   TIMEOUT_EXIT_CODE,
 } from '@computesdk/provider';
 import type {
@@ -38,28 +37,19 @@ import {
   streamCodewireCommand,
 } from './process';
 
-export type CodewireIsolationTier = 'standard' | 'gvisor' | 'confidential';
+import {
+  CODEWIRE_SIZE_SHAPES,
+  DEFAULT_TTL_SECONDS,
+  codewireLifetime,
+  codewireMetadata,
+  codewireRegions,
+  codewireSizes,
+  codewirePauseCapabilities,
+} from './metadata';
+import type { CodewireConfig, CodewireIsolationTier } from './metadata';
 
-export interface CodewireConfig {
-  /** Codewire API key (`cw_...`). Falls back to `CODEWIRE_API_KEY`. */
-  apiKey?: string;
-  /** Codewire organization ID. Falls back to `CODEWIRE_ORGANIZATION_ID` / `CODEWIRE_ORG_ID`, or auto-discovered from the API key. */
-  organizationId?: string;
-  /** Codewire API base URL. Falls back to `CODEWIRE_API_URL` / `CODEWIRE_SERVER_URL` / `https://codewire.sh`. */
-  apiUrl?: string;
-  /** Default isolation tier (`standard` Cloud Hypervisor VM or `gvisor`). Defaults to `standard`. */
-  isolationTier?: CodewireIsolationTier;
-  /** Default sandbox TTL in seconds. Defaults to `3600`. */
-  defaultTtlSeconds?: number;
-  /** Default workspace CPU millicores when not overridden per-create. Omit to use platform warm-pool defaults. */
-  cpuMillicores?: number;
-  /** Default workspace memory in MiB when not overridden per-create. Omit to use platform warm-pool defaults. */
-  memoryMiB?: number;
-  /** Default workspace disk in GiB when not overridden per-create. Omit to use platform warm-pool defaults. */
-  diskGiB?: number;
-  /** Per-request HTTP timeout in milliseconds. Defaults to `120_000`. */
-  timeout?: number;
-}
+export { CODEWIRE_SIZE_SHAPES, codewireMetadata };
+export type { CodewireConfig, CodewireIsolationTier };
 
 export interface CodewireSandboxHandle {
   id: string;
@@ -132,8 +122,10 @@ type ConfigWithContext = CodewireConfig & {
 };
 
 const DEFAULT_API_URL = 'https://codewire.sh';
-const DEFAULT_TTL_SECONDS = 3600;
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
+// `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
+const MIN_TTL_EXTENSION_SECONDS = 60;
+const MAX_TTL_EXTENSION_SECONDS = 86_400;
 const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 15_000;
 const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
 const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
@@ -180,16 +172,7 @@ async function withWriteSlot<T>(
   }
 }
 
-export const CODEWIRE_SIZE_SHAPES: Readonly<
-  Partial<Record<InstanceSizeClass, { vcpus: number; memoryMiB: number; diskGiB: number }>>
-> = Object.freeze({
-  xs: Object.freeze({ vcpus: 1, memoryMiB: 1024, diskGiB: 120 }),
-  sm: Object.freeze({ vcpus: 1, memoryMiB: 2048, diskGiB: 120 }),
-  md: Object.freeze({ vcpus: 2, memoryMiB: 4096, diskGiB: 120 }),
-  lg: Object.freeze({ vcpus: 4, memoryMiB: 8192, diskGiB: 120 }),
-  xl: Object.freeze({ vcpus: 8, memoryMiB: 16384, diskGiB: 120 }),
-  '2xl': Object.freeze({ vcpus: 16, memoryMiB: 32768, diskGiB: 120 }),
-});
+
 
 function resolveApiKey(config: CodewireConfig): string {
   const apiKey = config.apiKey ?? process.env.CODEWIRE_API_KEY;
@@ -484,39 +467,8 @@ export const codewire = defineProvider<
   CodewireSnapshot
 >({
   name: 'codewire',
-  regions: {
-    // Codewire hosted runtime clusters currently run in Europe (ams3, fra).
-    support: () => ({ placement: 'fixed', regions: { eu: ['eu'] } }),
-  },
-  sizes: (_config, profile, options) => {
-    const raw = options as Record<string, unknown> | undefined;
-    if (raw?.cpuMillicores !== undefined || raw?.diskGiB !== undefined) {
-      throw new InstanceSizeError(
-        'conflict',
-        'cannot combine sizeClass with native Codewire cpuMillicores/diskGiB'
-      );
-    }
-    const shape = CODEWIRE_SIZE_SHAPES[profile.sizeClass];
-    if (!shape) {
-      return {
-        status: 'unsupported',
-        reason: 'Codewire standard sizes span xs (1/1 GiB) through 2xl (16/32 GiB).',
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: {
-        cpuMillicores: shape.vcpus * 1000,
-        memoryMiB: shape.memoryMiB,
-        diskGiB: shape.diskGiB,
-      },
-      resolved: {
-        vcpus: shape.vcpus,
-        memoryMiB: shape.memoryMiB,
-        diskMiB: shape.diskGiB * 1024,
-      },
-    };
-  },
+  regions: codewireRegions,
+  sizes: codewireSizes,
   methods: {
     instances: {
       create: async (config: ConfigWithContext, options?: CreateInstanceOptions) => {
@@ -748,6 +700,26 @@ export const codewire = defineProvider<
       ): Promise<ProcessHandle> =>
         startCodewireProcess(await ensureSandbox(handle), command, options),
 
+      // Codewire has no total cap in its SDK, and each TTL extension may be
+      // repeated, so no maxMs is declared. The adapter sends a one-hour TTL
+      // unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+      lifetime: codewireLifetime,
+      extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
+        // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
+        // add what it takes to reach now + ms from the current deadline.
+        const env = await handle.client.environments.get(handle.id);
+        if (env.ttl_seconds === undefined && !env.shutdown_at) return; // no TTL: nothing ends it
+        const target = Date.now() + Math.max(0, ms);
+        const deadline = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
+        // Unknown deadline: add the whole `ms`, which never shortens its life.
+        let remaining = Math.ceil((Number.isNaN(deadline) ? ms : target - deadline) / 1000);
+        while (remaining > 0) {
+          const seconds = Math.min(Math.max(remaining, MIN_TTL_EXTENSION_SECONDS), MAX_TTL_EXTENSION_SECONDS);
+          await env.extendTtl(seconds);
+          remaining -= seconds;
+        }
+      },
+
       getInfo: async (handle: CodewireSandboxHandle): Promise<InstanceInfo> => ({
         id: handle.id,
         provider: 'codewire',
@@ -798,7 +770,7 @@ export const codewire = defineProvider<
         handle.state = 'running';
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: codewirePauseCapabilities,
 
       filesystem: {
         readFile: async (

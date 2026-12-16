@@ -335,15 +335,26 @@ describe("miosa provider", () => {
       expect(requestBody(fetchMock).wait_timeout_ms).toBe(120_000);
     });
 
-    it("should return exitCode 127 with the error on API failure", async () => {
+    it("should throw an API failure with the original error on cause", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(
         jsonResponse({ error: { code: "SANDBOX_NOT_RUNNING" } }, 409),
       );
 
-      const result = await sandbox.runCommand("echo hi");
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/SANDBOX_NOT_RUNNING/);
+      const error = await sandbox.runCommand("echo hi").then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/MIOSA runCommand failed: .*SANDBOX_NOT_RUNNING/);
+      expect((error as Error & { cause?: unknown }).cause).toBeDefined();
+    });
+
+    it("should still return a nonzero command exit as a result", async () => {
+      const sandbox = await createSandbox();
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ data: { stdout: "", stderr: "nope", exit_code: 3 } }),
+      );
+
+      const result = await sandbox.runCommand("exit 3");
+      expect(result).toMatchObject({ exitCode: 3, stderr: "nope" });
     });
   });
 

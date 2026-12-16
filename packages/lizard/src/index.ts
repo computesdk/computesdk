@@ -33,8 +33,12 @@ function projectId(config: LizardConfig): string {
   return value;
 }
 
+const DEFAULT_LIFETIME_MS = 300000;
+/** Largest timeout Lizard accepts, per create or setTimeout call. */
+const MAX_TIMEOUT_MS = 2147483647;
+
 function lifetime(value: number): number {
-  if (!Number.isInteger(value) || (value !== 0 && (value < 1000 || value > 2147483647))) {
+  if (!Number.isInteger(value) || (value !== 0 && (value < 1000 || value > MAX_TIMEOUT_MS))) {
     throw new Error('Sandbox timeout must be 0 or an integer from 1000 through 2147483647 milliseconds.');
   }
   return value;
@@ -145,7 +149,7 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
       create: async (config, options = {}) => {
         const auth = connection(config);
         const project = projectId(config);
-        const timeoutMs = lifetime(options.timeout ?? config.timeout ?? 300000);
+        const timeoutMs = lifetime(options.timeout ?? config.timeout ?? DEFAULT_LIFETIME_MS);
         const template = options.templateId ?? config.template ?? 'interpreter';
         const sandbox = await Sandbox.create(template, {
           ...auth,
@@ -207,6 +211,14 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
         return (await sandbox.exposePort(port)).url;
       },
       getInstance: sandbox => sandbox,
+      // The SDK's create default is five minutes; repeated setTimeout calls have no total cap.
+      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      extendLifetime: async (sandbox, ms) => {
+        // A sandbox made with timeout 0 has no deadline; setTimeout would give it one.
+        if (!Number.isFinite(Date.parse((await sandbox.getInfo()).endAt))) return;
+        // setTimeout counts from now and takes 1000 through 2147483647 ms.
+        await sandbox.setTimeout(Math.min(Math.max(Math.ceil(ms), 1000), MAX_TIMEOUT_MS));
+      },
       filesystem: {
         readFile: (sandbox, path) => sandbox.fs.read(path),
         writeFile: (sandbox, path, content) => sandbox.fs.write(path, content),

@@ -113,3 +113,9 @@ describe("Runloop standard sizes", () => {
     });
   });
 });
+
+describe("Runloop lifetime", () => {
+  it("declares the 30 minute keep-alive default and the 48 hour cap, not extendable", () => {
+    expect(provider.instances.lifetime).toEqual({ defaultMs: 1_800_000, maxMs: 172_800_000, extendable: false });
+  });
+});

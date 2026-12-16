@@ -24,20 +24,16 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
+import { spritesLifetime, spritesSizes, spritesPauseCapabilities } from './metadata';
+import type { SpritesConfig } from './metadata';
+
+export { spritesMetadata } from './metadata';
+export type { SpritesConfig } from './metadata';
 
 export interface SpritesSandbox {
   id: string;
   status: string;
   [key: string]: any;
-}
-
-export interface SpritesConfig {
-  /** Sprites API token - if not provided, will fallback to SPRITES_TOKEN environment variable */
-  apiKey?: string;
-  /** Base URL for the Sprites API */
-  baseUrl?: string;
-  /** Execution timeout in milliseconds */
-  timeout?: number;
 }
 
 /** A restore point: a stopped "holder" sprite forked from the source's checkpoint, so it outlives the source. */
@@ -146,6 +142,26 @@ async function getSprite(token: string, baseUrl: string, name: string): Promise<
   return data;
 }
 
+/** The configured `user`, trimmed; undefined when unset or blank. Throws on a non-string, so call it before sending any request. */
+function configuredUser(config: SpritesConfig): string | undefined {
+  if (config.user === undefined || config.user === null) return undefined;
+  if (typeof config.user !== 'string') throw new TypeError(`Sprites provider option "user" must be a string, got ${typeof config.user}`);
+  return config.user.trim() || undefined;
+}
+
+/** Records the configured `user` on a sprite object, so its exec calls carry it; returns the sprite. */
+function withUser(sandbox: SpritesSandbox, user: string | undefined): SpritesSandbox {
+  if (user) sandbox._user = user;
+  return sandbox;
+}
+
+/** The account an exec runs as, or undefined for the image's default; only S2 can run an exec as another user. */
+function execUser(sandbox: SpritesSandbox): string | undefined {
+  const user: string | undefined = sandbox._user;
+  if (user && !isS2(sandbox)) throw new Error(`Sprites provider option "user" needs a Sprites 2 sprite; ${sandbox.name} has backend ${sandbox.backend ?? 'sprites_1'}`);
+  return user;
+}
+
 function mergedEnv(sandbox: SpritesSandbox, options?: RunCommandOptions): Record<string, string> {
   const env: Record<string, string> = { ...(sandbox._envs ?? {}), ...(options?.env ?? {}) };
   for (const key of Object.keys(env)) {
@@ -185,6 +201,8 @@ async function s2Exec(sandbox: SpritesSandbox, script: string, options: RunComma
     stream: true,
   };
   if (options?.cwd) body.cwd = options.cwd;
+  const user = execUser(sandbox);
+  if (user) body.user = user;
   const env = mergedEnv(sandbox, options);
   if (Object.keys(env).length > 0) body.env = env;
 
@@ -281,6 +299,8 @@ function s2WsUrl(sandbox: SpritesSandbox, argv: string[], options?: RunCommandOp
   url.searchParams.set('path', argv[0]);
   url.searchParams.set('stdin', 'false');
   if (options?.cwd) url.searchParams.set('dir', options.cwd);
+  const user = execUser(sandbox);
+  if (user) url.searchParams.set('user', user);
   for (const [key, value] of Object.entries(mergedEnv(sandbox, options))) url.searchParams.append('env', `${key}=${value}`);
   return url.toString();
 }
@@ -378,6 +398,8 @@ async function execFrames(sandbox: SpritesSandbox, script: string | Uint8Array, 
   // Also accepted by v1; without it an S2 org would kill silent commands at 30 s.
   url.searchParams.set('timeout_ms', String(execTimeoutMs(options)));
   if (options?.cwd) url.searchParams.set('dir', options.cwd);
+  const user = execUser(sandbox);
+  if (user) url.searchParams.set('user', user);
   for (const [key, value] of Object.entries(mergedEnv(sandbox, options))) url.searchParams.append('env', `${key}=${value}`);
 
   const controller = new AbortController();
@@ -479,7 +501,7 @@ async function runForeground(sandbox: SpritesSandbox, command: string, options?:
       const raw = transport === 'ws' ? await s2WsExec(sandbox, script, options) : await s2Exec(sandbox, script, options);
       return { stdout: raw.stdout, stderr: raw.stderr, exitCode: raw.exitCode ?? 1, durationMs: Date.now() - startTime };
     } catch (error) {
-      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+      throw Object.assign(new Error(`Sprites runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
     }
   }
 
@@ -511,7 +533,29 @@ async function runForeground(sandbox: SpritesSandbox, command: string, options?:
     }
     return { stdout, stderr: raw.stderr + stderr, exitCode, durationMs: Date.now() - startTime };
   } catch (error) {
-    return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+    throw Object.assign(new Error(`Sprites runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
+  }
+}
+
+/**
+ * Exec failures after which an idempotent call is safe to repeat: the output
+ * stream was lost (`exec_stream_lost`, after which the command may or may not
+ * have finished), the edge answered 502/503, or the connection dropped
+ * mid-response.
+ */
+const RETRYABLE_EXEC = /exec_stream_lost|\((?:502|503)\)|ended mid-frame|terminated|ECONNRESET/;
+const IDEMPOTENT_EXEC_ATTEMPTS = 4;
+
+/** Runs an idempotent exec-backed call, repeating it after a RETRYABLE_EXEC failure; rethrows anything else. */
+async function retryIdempotent<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (attempt >= IDEMPOTENT_EXEC_ATTEMPTS || !RETRYABLE_EXEC.test(msg)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+    }
   }
 }
 
@@ -519,20 +563,58 @@ async function runForeground(sandbox: SpritesSandbox, command: string, options?:
  * S2 file writes go over exec stdin rather than the file API:
  * S2's `fs/write` writes files and parent directories as root (the exec user
  * can't modify them) at ~4 MB/s, while exec stdin runs as the sprite's user
- * at ~30 MB/s. Exec bodies are capped at 10 MiB, so writes go in 8 MiB chunks.
+ * at ~30 MB/s. Exec bodies are capped at 10 MiB, so writes go in 8 MiB chunks,
+ * and reads use the same size.
  */
-const S2_WRITE_CHUNK_BYTES = 8 * 1024 * 1024;
+const S2_CHUNK_BYTES = 8 * 1024 * 1024;
 
+/** Chunks of one S2 file transfer in flight at once. */
+const S2_TRANSFER_CONCURRENCY = 4;
+
+/** Runs `fn(index)` for each index in [from, to), at most `limit` at a time; after a failure it starts no more and rethrows the first error. */
+async function forEachLimited(from: number, to: number, limit: number, fn: (index: number) => Promise<void>): Promise<void> {
+  let next = from;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < to) {
+      const index = next++;
+      try {
+        await fn(index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(0, Math.min(limit, to - from)) }, worker));
+}
+
+/**
+ * The script that writes chunk `index` of a file at its own offset. Every
+ * chunk makes the parent directory, since chunks run in parallel; chunk 0
+ * also sets the file's final length, cutting off whatever a longer old file
+ * had past it. Writing by offset rather than appending makes every chunk
+ * safe to retry: a repeat, or a lost attempt still running, writes the same
+ * bytes to the same place. `obs` collects the pipe's small reads into one
+ * 8 MiB write (and `seek` counts in obs blocks): with `bs` alone dd passes
+ * each small read straight through, which measured 2.7x slower than `cat`.
+ */
+function s2WriteChunkScript(quotedPath: string, index: number, totalBytes: number): string {
+  const write = `mkdir -p -- "$(dirname -- ${quotedPath})" && dd of=${quotedPath} ibs=65536 obs=${S2_CHUNK_BYTES} seek=${index} conv=notrunc`;
+  return index === 0 ? `${write} && dd if=/dev/null of=${quotedPath} bs=1 seek=${totalBytes} 2>/dev/null` : write;
+}
+
+/** Writes `content` to `filePath` in 8 MiB offset-addressed chunks, several at once, retrying a chunk whose exec stream is lost. */
 async function s2WriteFile(sandbox: SpritesSandbox, filePath: string, content: string): Promise<void> {
   // Single-quoted: these scripts run under `bash -c`, so the path must not be shell-parsed.
   const p = shQuote(filePath);
   const bytes = Buffer.from(content, 'utf8');
-  for (let offset = 0, first = true; first || offset < bytes.length; offset += S2_WRITE_CHUNK_BYTES, first = false) {
-    const chunk = bytes.subarray(offset, offset + S2_WRITE_CHUNK_BYTES);
-    const script = first ? `mkdir -p -- "$(dirname -- ${p})" && cat > ${p}` : `cat >> ${p}`;
-    const result = await execFrames(sandbox, chunk, undefined, {}, ['bash', '-c', script]);
+  const chunks = Math.max(1, Math.ceil(bytes.length / S2_CHUNK_BYTES));
+  await forEachLimited(0, chunks, S2_TRANSFER_CONCURRENCY, (index) => retryIdempotent(async () => {
+    const chunk = bytes.subarray(index * S2_CHUNK_BYTES, (index + 1) * S2_CHUNK_BYTES);
+    const result = await execFrames(sandbox, chunk, undefined, {}, ['bash', '-c', s2WriteChunkScript(p, index, bytes.length)]);
     if (result.exitCode !== 0) throw new Error(`Failed to write file ${filePath} (exit ${result.exitCode}): ${result.stderr.trim()}`);
-  }
+  }));
 }
 
 /**
@@ -547,6 +629,8 @@ async function s2ExecRaw(sandbox: SpritesSandbox, argv: string[]): Promise<{ std
   for (const arg of argv) url.searchParams.append('cmd', arg);
   url.searchParams.set('frames', 'length');
   url.searchParams.set('timeout_ms', String(execTimeoutMs(undefined)));
+  const user = execUser(sandbox);
+  if (user) url.searchParams.set('user', user);
   for (const [key, value] of Object.entries(mergedEnv(sandbox, undefined))) url.searchParams.append('env', `${key}=${value}`);
   const res = await fetchWithConnectRetry(url.toString(), {
     method: 'POST',
@@ -590,6 +674,17 @@ async function s2ExecRaw(sandbox: SpritesSandbox, argv: string[]): Promise<{ std
   return { stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8'), exitCode };
 }
 
+/** The script that prints chunk `index` of a file: up to 8 MiB from its offset. */
+function s2ReadChunkScript(quotedPath: string, index: number): string {
+  const head = `head -c ${S2_CHUNK_BYTES}`;
+  return index === 0 ? `exec ${head} -- ${quotedPath}` : `tail -c +${index * S2_CHUNK_BYTES + 1} -- ${quotedPath} | ${head}`;
+}
+
+/**
+ * Reads `filePath` as UTF-8 in 8 MiB chunks: the first call reports the size
+ * and returns chunk 0, then the rest come several at once. A chunk whose exec
+ * stream is lost is read again; a missing file throws ENOENT without a retry.
+ */
 async function s2ReadFile(sandbox: SpritesSandbox, filePath: string): Promise<string> {
   const p = shQuote(filePath);
   const check = `[ -f ${p} ] || { echo ENOENT >&2; exit 2; }; `;
@@ -598,18 +693,52 @@ async function s2ReadFile(sandbox: SpritesSandbox, filePath: string): Promise<st
     throw new Error(`Failed to read file ${filePath} (exit ${exitCode}): ${stderr.trim()}`);
   };
   // Raw bytes over length-framed binary exec: 25% fewer bytes than base64 and no JSON decoding.
-  const raw = await s2ExecRaw(sandbox, ['bash', '-c', `${check}exec cat -- ${p}`]);
-  if (raw) {
-    if (raw.exitCode !== 0) fail(raw.exitCode, raw.stderr);
-    return raw.stdout.toString('utf8');
+  const first = await retryIdempotent(async () => {
+    const raw = await s2ExecRaw(sandbox, ['bash', '-c', `${check}wc -c < ${p} >&2 && ${s2ReadChunkScript(p, 0)}`]);
+    if (raw && raw.exitCode !== 0) fail(raw.exitCode, raw.stderr);
+    return raw;
+  });
+  if (!first) {
+    // Older server: JSON exec with base64, since unframed binary output can splice frame bytes into data.
+    const result = await retryIdempotent(async () => {
+      const json = await s2Exec(sandbox, `${check}base64 -w0 -- ${p}`, undefined);
+      if (json.exitCode !== 0) fail(json.exitCode, json.stderr);
+      return json;
+    });
+    return Buffer.from(result.stdout, 'base64').toString('utf8');
   }
-  // Older server: JSON exec with base64, since unframed binary output can splice frame bytes into data.
-  const result = await s2Exec(sandbox, `${check}base64 -w0 -- ${p}`, undefined);
-  if (result.exitCode !== 0) fail(result.exitCode, result.stderr);
-  return Buffer.from(result.stdout, 'base64').toString('utf8');
+  // The size is the last stderr line, after anything the shell itself warned about.
+  const size = Number(first.stderr.trim().split('\n').pop());
+  /** Checks that chunk `index` has the length the size promised; anything else means the file changed during the read. */
+  const checked = (index: number, chunk: Buffer): Buffer => {
+    if (chunk.length !== Math.max(0, Math.min(S2_CHUNK_BYTES, size - index * S2_CHUNK_BYTES))) {
+      throw new Error(`Failed to read file ${filePath}: it changed while it was being read`);
+    }
+    return chunk;
+  };
+  const chunks = [checked(0, first.stdout)];
+  await forEachLimited(1, Math.ceil(size / S2_CHUNK_BYTES), S2_TRANSFER_CONCURRENCY, async (index) => {
+    chunks[index] = await retryIdempotent(async () => {
+      const raw = await s2ExecRaw(sandbox, ['bash', '-c', s2ReadChunkScript(p, index)]);
+      if (!raw) throw new Error(`Failed to read file ${filePath}: the server stopped framing exec output`);
+      if (raw.exitCode !== 0) fail(raw.exitCode, raw.stderr);
+      return checked(index, raw.stdout);
+    });
+  });
+  // Joined before decoding, since a chunk boundary can split a UTF-8 character.
+  return Buffer.concat(chunks).toString('utf8');
 }
 
-const shellFs = (sandbox: SpritesSandbox) => new ShellFileSystem((command, options) => runForeground(sandbox, command, options, 'http'));
+/**
+ * S2 file listings, checks, mkdirs and removes as shell commands
+ * (`mkdir -p`, `rm -rf`, `[ -e ]`, a listing). Each is idempotent, so a
+ * command whose exec stream is lost runs again.
+ */
+const shellFs = (sandbox: SpritesSandbox) => new ShellFileSystem((command, options) => retryIdempotent(async () => {
+  const result = await runForeground(sandbox, command, options, 'http');
+  if (result.exitCode !== 0 && RETRYABLE_EXEC.test(result.stderr)) throw new Error(result.stderr);
+  return result;
+}));
 
 // ---------------------------------------------------------------------------
 // S2 snapshots. A checkpoint belongs to its sprite and can't be forked once
@@ -648,10 +777,14 @@ async function newestCheckpointId(token: string, baseUrl: string, name: string):
   return sorted[0].id;
 }
 
+/**
+ * Checkpoints `name` under an id chosen here, and returns that id. Naming it
+ * up front saves listing checkpoints afterwards, and a checkpoint taken at the
+ * same time (an automatic one, say) can't be mistaken for this one.
+ */
 async function checkpoint(token: string, baseUrl: string, name: string, comment: string): Promise<string> {
-  await postNdjson(token, spriteUrl(baseUrl, name, '/checkpoint'), { comment }, 'checkpoint');
-  const id = await newestCheckpointId(token, baseUrl, name);
-  if (!id) throw new Error(`Sprites checkpoint of ${name} reported success but none is listed`);
+  const id = `computesdk-${randomUUID()}`;
+  await postNdjson(token, spriteUrl(baseUrl, name, '/checkpoint'), { id, comment }, 'checkpoint');
   return id;
 }
 
@@ -703,30 +836,16 @@ async function restoreSnapshot(token: string, baseUrl: string, holder: string, n
   return sprite;
 }
 
-/** S2 accepts 1-16 vCPUs and up to 32 GiB. */
-const S2_MAX_CPUS = 16;
-const S2_MAX_RAM_GB = 32;
-
 export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, SpritesSnapshot>({
   name: 'sprites',
-  // S2 sizes per create with `config.max_cpus` / `config.max_ram_gb`. (v1 orgs
-  // ignore these fields and run their fixed 8 vCPU / 16 GB shape.)
-  sizes: (_config, profile, options) => {
-    if (options?.snapshotId) {
-      return { status: 'unknown', reason: 'A Sprites restore forks its snapshot and keeps the source sprite\'s size.' };
-    }
-    const { vcpus, memoryMiB } = profile;
-    const ramGb = memoryMiB / 1024;
-    if (vcpus > S2_MAX_CPUS || ramGb > S2_MAX_RAM_GB) {
-      return { status: 'unsupported', reason: `Sprites size at most ${S2_MAX_CPUS} vCPUs / ${S2_MAX_RAM_GB} GiB, not ${vcpus} vCPU / ${ramGb} GiB.` };
-    }
-    return { status: 'supported', nativeOptions: { config: { max_cpus: vcpus, max_ram_gb: ramGb } } };
-  },
+  sizes: spritesSizes,
   methods: {
     instances: {
+      lifetime: spritesLifetime,
       create: async (config: SpritesConfig, options?: CreateInstanceOptions) => {
         const { token, baseUrl } = credentials(config);
         requireToken(token);
+        const user = configuredUser(config);
 
         try {
           const {
@@ -743,7 +862,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           if (snapshotId) {
             const data = await restoreSnapshot(token, baseUrl, snapshotId, spriteName);
             if (envs && Object.keys(envs).length > 0) data._envs = envs;
-            return { instance: data, instanceId: data.name };
+            return { instance: withUser(data, user), instanceId: data.name };
           }
 
           const body: Record<string, any> = {
@@ -783,7 +902,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           data._baseUrl = baseUrl;
           if (envs && Object.keys(envs).length > 0) data._envs = envs;
 
-          return { instance: data, instanceId: data.name };
+          return { instance: withUser(data, user), instanceId: data.name };
         } catch (error) {
           if (error instanceof Error && error.message.includes('Sprites API error')) throw error;
           throw new Error(`Failed to create Sprites sandbox: ${error instanceof Error ? error.message : String(error)}`);
@@ -792,14 +911,16 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
 
       getById: async (config: SpritesConfig, sandboxId: string) => {
         const { token, baseUrl } = credentials(config);
+        const user = configuredUser(config);
         try {
           const data = await getSprite(token, baseUrl, sandboxId);
-          return data ? { instance: data, instanceId: data.name } : null;
+          return data ? { instance: withUser(data, user), instanceId: data.name } : null;
         } catch { return null; }
       },
 
       list: async (config: SpritesConfig) => {
         const { token, baseUrl } = credentials(config);
+        const user = configuredUser(config);
         try {
           const all: SpritesSandbox[] = [];
           let continuation: string | undefined;
@@ -816,7 +937,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           } while (continuation);
           return all
             .filter((sprite) => !String(sprite.name ?? '').startsWith(SNAPSHOT_PREFIX))
-            .map((sprite: SpritesSandbox) => { sprite._token = token; sprite._baseUrl = baseUrl; return { instance: sprite, instanceId: sprite.name }; });
+            .map((sprite: SpritesSandbox) => { sprite._token = token; sprite._baseUrl = baseUrl; return { instance: withUser(sprite, user), instanceId: sprite.name }; });
         } catch { return []; }
       },
 
@@ -862,7 +983,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
       resume: async (sandbox: SpritesSandbox): Promise<void> => {
         await postNdjson(sandbox._token, spriteUrl(sandbox._baseUrl, sandbox.name, '/start'), {}, 'resume');
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: spritesPauseCapabilities,
 
       getInfo: async (sandbox: SpritesSandbox): Promise<InstanceInfo> => {
         const token = sandbox._token;

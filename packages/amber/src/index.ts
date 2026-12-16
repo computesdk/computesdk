@@ -1,10 +1,11 @@
 /** ComputeSDK adapter for Amber Level 0 microVM sandboxes. */
 
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  CreateVolumeOptions,
   FileEntry,
   InstanceInfo,
   ListSnapshotsOptions,
@@ -19,6 +20,7 @@ import { posix } from 'node:path';
 import {
   AmberClient,
   AmberSandbox,
+  normalizeAmberUser,
   resolveAmberConfig,
   validateAmberPerson,
   validateAmberTemplate,
@@ -27,6 +29,8 @@ import {
   type AmberCreateOptions,
   type AmberForkOptions,
   type AmberPerson,
+  type AmberVolumeData,
+  type AmberVolumeMount,
 } from './client.js';
 
 export {
@@ -52,13 +56,8 @@ export {
   type PlacementAnswer,
 } from './client.js';
 
-const UNSUPPORTED_LARGE_SIZE = 'Amber Level 0 max discrete microVM size is l (8 vCPUs / 16 GiB).';
-const SHAPES = {
-  mu: { vcpus: 1, memoryMiB: 2_048 },
-  s: { vcpus: 2, memoryMiB: 4_096 },
-  m: { vcpus: 4, memoryMiB: 8_192 },
-  l: { vcpus: 8, memoryMiB: 16_384 },
-} as const;
+import { amberLifetime, amberSizes } from './metadata.js';
+export { amberMetadata } from './metadata.js';
 
 /** Labels that mark a snapshot: a persistent fork that holds the source's memory and disk. */
 const SNAPSHOT_LABEL = 'computesdk.snapshot';
@@ -73,8 +72,6 @@ const FORBIDDEN_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORK_REQUEST_LABELS = 1;
 /** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
 const DEFAULT_LEASE_SECONDS = 3_600;
-/** Directories that every Amber sandbox has, so a write into them needs no mkdir first. */
-const BASE_DIRS = ['/', '/tmp', '/var/tmp', '/home/agent'];
 /** Default ComputeSDK sandbox user (`V1-12`), which receives passwordless sudo inside the microVM boundary. */
 const DEFAULT_PERSON: AmberPerson = Object.freeze({ name: 'amber', home: '/home/amber' });
 
@@ -105,6 +102,8 @@ const SERIAL_CONFIG_KEYS = new Set([
   'ttlSeconds',
   'timeout',
   'prewarmSessions',
+  'prewarmSite',
+  'user',
   'person',
   'passPubkeys',
 ]);
@@ -189,9 +188,12 @@ function serialClientKey(resolved: ResolvedAmberConfig): string {
     resolved.size,
     resolved.ttlSeconds,
     resolved.prewarmSessions,
+    resolved.prewarmSessionsExplicit,
+    resolved.prewarmSite,
     resolved.timeoutMs,
     resolved.passPubkeys,
     personKey,
+    resolved.user,
   ]);
 }
 
@@ -211,7 +213,9 @@ function clientFor(config: AmberConfig): AmberClient {
       network: resolved.network,
       ...(resolved.size ? { size: resolved.size } : {}),
       ttlSeconds: resolved.ttlSeconds,
-      prewarmSessions: resolved.prewarmSessions,
+      ...(resolved.prewarmSessionsExplicit ? { prewarmSessions: resolved.prewarmSessions } : {}),
+      prewarmSite: resolved.prewarmSite,
+      ...(resolved.user !== undefined ? { user: resolved.user } : {}),
       timeout: resolved.timeoutMs,
       passPubkeys: resolved.passPubkeys,
       ...(resolved.person !== undefined
@@ -236,50 +240,9 @@ function clientFor(config: AmberConfig): AmberClient {
 }
 
 /** Directories known to exist in each sandbox. A guess: a write that fails makes the directory and tries once more. */
-const knownDirs = new WeakMap<AmberSandbox, Set<string>>();
-
-function normalizeDirPath(path: string): string {
-  const normalized = posix.normalize(path);
-  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
-}
-
-function addDirAncestors(dirs: Set<string>, path: string): void {
-  for (let dir = normalizeDirPath(path); dir.startsWith('/') && !dirs.has(dir); dir = posix.dirname(dir)) {
-    dirs.add(dir);
-  }
-}
-
-function dirsOf(sandbox: AmberSandbox): Set<string> {
-  let dirs = knownDirs.get(sandbox);
-  if (!dirs) {
-    dirs = new Set(BASE_DIRS);
-    if (sandbox.homeDirKnown) addDirAncestors(dirs, sandbox.homeDir);
-    knownDirs.set(sandbox, dirs);
-  }
-  return dirs;
-}
-
-function rememberDir(sandbox: AmberSandbox, path: string): void {
-  addDirAncestors(dirsOf(sandbox), path);
-}
-
-function forgetDir(sandbox: AmberSandbox, target: string): void {
-  const dirs = knownDirs.get(sandbox);
-  if (!dirs) return;
-  const cleaned = normalizeDirPath(target);
-  const prefix = cleaned === '/' ? '/' : `${cleaned}/`;
-  for (const entry of [...dirs]) {
-    if (entry !== '/' && (entry === cleaned || entry.startsWith(prefix))) {
-      dirs.delete(entry);
-    }
-  }
-}
-
 async function resolveSandboxPath(sandbox: AmberSandbox, path: string): Promise<string> {
   if (path.startsWith('/')) return posix.normalize(path);
-  const home = await sandbox.resolveHomeDir();
-  addDirAncestors(dirsOf(sandbox), home);
-  return posix.join(home, path);
+  return posix.join(await sandbox.resolveHomeDir(), path);
 }
 
 function isSnapshot(data: AmberBoxData): boolean {
@@ -310,11 +273,15 @@ function createLabels(options?: CreateInstanceOptions): Record<string, string> |
 }
 
 function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions): AmberCreateOptions {
+  const user = normalizeAmberUser(options?.user);
+  const configUser = normalizeAmberUser(config.user);
+  // Root provisions no user of its own: the sandbox gets its person as it would otherwise, and runs commands as root.
+  const runAsRoot = user === 'root' || (user === undefined && configUser === 'root');
   if (options?.snapshotId !== undefined && (options.network !== undefined || options.egress !== undefined)) {
     throw new Error('Amber forked sandboxes inherit their parent network mode, so snapshotId cannot be combined with network or egress overrides.');
   }
-  if (options?.snapshotId !== undefined && options.person !== undefined) {
-    throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with person overrides.');
+  if (options?.snapshotId !== undefined && ((user !== undefined && user !== 'root') || options.person !== undefined)) {
+    throw new Error('Amber forked sandboxes inherit their parent user and home directory, so snapshotId cannot be combined with user or person overrides.');
   }
   let template: string | undefined;
   if (options?.templateId !== undefined) {
@@ -326,6 +293,9 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
         template = validateAmberTemplate(trimmedTemplate);
       }
     }
+  }
+  if (options?.snapshotId !== undefined && (options.volumes?.length ?? 0) > 0) {
+    throw new Error('Amber forked sandboxes never take a volume, so snapshotId cannot be combined with volumes.');
   }
   if (options?.snapshotId !== undefined && template !== undefined) {
     throw new Error('Amber forked sandboxes inherit their parent disk image, so snapshotId cannot be combined with templateId overrides.');
@@ -344,7 +314,10 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
   if (typeof rawEgress === 'string' && rawNetwork !== undefined && rawNetwork !== rawEgress) {
     throw new Error(`Amber egress ${JSON.stringify(rawEgress)} conflicts with network ${JSON.stringify(rawNetwork)}.`);
   }
-  const rawPerson = options?.snapshotId !== undefined
+  const selectedUser = options?.snapshotId === undefined && !runAsRoot
+    ? user ?? (options?.person === undefined ? configUser : undefined)
+    : undefined;
+  const rawPerson = options?.snapshotId !== undefined || selectedUser !== undefined
     ? undefined
     : options?.person !== undefined
       ? options.person
@@ -372,13 +345,81 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
     readyTimeoutMs: options?.readyTimeoutMs,
     ...(template !== undefined ? { template } : {}),
     ...(person !== undefined ? { person } : {}),
+    ...(runAsRoot ? { user: 'root' } : selectedUser !== undefined ? { user: selectedUser } : {}),
   };
 }
 
 /** A restore keeps the network of the snapshot it forks, so the provider-level network is not sent. */
 function forkOptionsOf(mapped: AmberCreateOptions): AmberForkOptions {
   const { size, name, labels, ttlSeconds, readyTimeoutMs } = mapped;
-  return { size, name, labels, ttlSeconds, readyTimeoutMs };
+  return { size, name, labels, ttlSeconds, readyTimeoutMs, ...(mapped.user === 'root' ? { user: 'root' as const } : {}) };
+}
+
+const VOLUME_ID = /^vol_[a-z2-7]{16}$/;
+/** The volume size when a create names none. A benchmark writes about 263 MiB to its volume. */
+const DEFAULT_VOLUME_GIB = 4;
+const MAX_VOLUME_GIB = 64;
+const GIB = 1024 ** 3;
+
+/**
+ * The volume mounts of a create, as the Amber client takes them: unified `VolumeMount`s, with a volume by handle, ID
+ * or name, or Amber's own `{ id, mountPath, mode? }`. One at most in v1.
+ */
+async function amberVolumeMounts(client: AmberClient, volumes: unknown): Promise<AmberVolumeMount[] | undefined> {
+  if (volumes === undefined || (Array.isArray(volumes) && volumes.length === 0)) return undefined;
+  if (!Array.isArray(volumes)) throw new Error('Amber volumes must be an array of volume mounts.');
+  if (volumes.length > 1) throw new Error('Amber mounts one volume at most in a sandbox.');
+  if (!isUnifiedVolumeMounts(volumes)) return volumes as AmberVolumeMount[];
+  return Promise.all(volumes.map(async (mount) => {
+    const ref = resolveVolumeRef(mount.volume);
+    const id = ref.id !== undefined && VOLUME_ID.test(ref.id) ? ref.id : await volumeIdByName(client, ref.name ?? ref.id);
+    return { id, mountPath: mount.mountPath, mode: mount.readOnly === true ? 'ro' as const : 'rw' as const };
+  }));
+}
+
+/**
+ * The one volume with this name, or null when there is none. Amber lets two volumes share a name, so a name that
+ * matches more than one is refused: the adapter never picks one of them to get, mount or delete.
+ */
+async function volumeByName(client: AmberClient, name: string): Promise<AmberVolumeData | null> {
+  const matches = (await client.listVolumes()).filter((volume) => volume.name === name);
+  if (matches.length > 1) {
+    throw new Error(`Amber has ${matches.length} volumes named ${JSON.stringify(name)}; pass a volume ID or handle instead.`);
+  }
+  return matches[0] ?? null;
+}
+
+async function volumeIdByName(client: AmberClient, name: string | undefined): Promise<string> {
+  const found = name === undefined ? null : await volumeByName(client, name);
+  if (!found) throw new Error(`Amber has no volume named ${JSON.stringify(name)}.`);
+  return found.id;
+}
+
+async function findVolume(client: AmberClient, idOrName: string): Promise<AmberVolumeData | null> {
+  if (VOLUME_ID.test(idOrName)) return client.getVolume(idOrName);
+  return volumeByName(client, idOrName);
+}
+
+/** Whole GiB for a create: `sizeGib` or `sizeBytes` rounded up, or 4. A size of zero or less, or over 64 GiB, is refused. */
+function volumeSizeGib(options: CreateVolumeOptions): number {
+  const asked = typeof options.sizeGib === 'number'
+    ? options.sizeGib
+    : typeof options.sizeBytes === 'number' ? options.sizeBytes / GIB : DEFAULT_VOLUME_GIB;
+  if (!Number.isFinite(asked) || asked <= 0) throw new Error('Amber volume size must be a number greater than zero.');
+  const size = Math.ceil(asked);
+  if (size > MAX_VOLUME_GIB) throw new Error(`Amber volumes hold ${MAX_VOLUME_GIB} GiB at most.`);
+  return size;
+}
+
+/** A volume name the site takes: letters, digits, spaces and `._()-`, 64 at most. Other characters become `-`. */
+function volumeName(name: unknown): string | undefined {
+  if (typeof name !== 'string') return undefined;
+  const clean = name.trim().replace(/[^\p{L}\p{N} ._()-]/gu, '-').slice(0, 64).trim();
+  return clean || undefined;
+}
+
+function volumeHandle(volume: AmberVolumeData): { id: string; name: string; native: AmberVolumeData } {
+  return { id: volume.id, name: volume.name ?? volume.id, native: volume };
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -396,9 +437,12 @@ async function createAmberInstance(
   const mapped = amberCreateOptions(config, options);
   let sandbox: AmberSandbox;
   try {
+    // A create with no volumes calls the client in the same tick, as before. One with a volume by name looks it up first.
+    const volumes = options?.volumes === undefined ? undefined : await amberVolumeMounts(client, options.volumes);
+    if (signal?.aborted) throw abortReason(signal);
     sandbox = options?.snapshotId !== undefined
       ? await client.fork(options.snapshotId, forkOptionsOf(mapped), options.envs)
-      : await client.create(mapped, options?.envs);
+      : await client.create(volumes ? { ...mapped, volumes } : mapped, options?.envs);
   } catch (error) {
     if (signal?.aborted) throw abortReason(signal);
     throw error;
@@ -459,19 +503,7 @@ const makeProviderDefinition = (
   providerClientFor: (config: AmberConfig) => AmberClient,
 ): ProviderConfig<AmberSandbox, AmberConfig> => ({
   name: 'amber',
-  sizes: (_config, profile) => {
-    const native = profile.sizeClass === 'xs' || profile.sizeClass === 'sm'
-      ? 'mu'
-      : profile.sizeClass === 'md'
-        ? 's'
-        : profile.sizeClass === 'lg'
-          ? 'm'
-          : profile.sizeClass === 'xl'
-            ? 'l'
-            : undefined;
-    if (!native) return { status: 'unsupported', reason: UNSUPPORTED_LARGE_SIZE };
-    return { status: 'supported', nativeOptions: { size: native }, resolved: SHAPES[native] };
-  },
+  sizes: amberSizes,
   methods: {
     instances: {
       create: async (config, options) => createAmberInstance(config, options, providerClientFor(config)),
@@ -544,7 +576,7 @@ const makeProviderDefinition = (
         throw new Error(`Amber Level 0 does not expose preview URLs through this provider (port ${options.port} requested).`);
       },
 
-      lifetime: { defaultMs: 3_600_000, maxMs: 604_800_000 },
+      lifetime: amberLifetime,
       extendLifetime: async (sandbox, ms) => {
         await sandbox.extendLease(Math.max(1, Math.ceil(ms / 1_000)));
       },
@@ -561,32 +593,12 @@ const makeProviderDefinition = (
 
         writeFile: async (sandbox, path, content): Promise<void> => {
           const file = await resolveSandboxPath(sandbox, path);
-          const parent = posix.dirname(file);
-          const data = Buffer.from(content, 'utf8');
-          const makeParent = async () => {
-            await mustRun(sandbox, `mkdir -p -- ${shellArg(parent)}`, `create parent directory for ${path}`);
-            rememberDir(sandbox, parent);
-          };
-          if (!dirsOf(sandbox).has(parent)) {
-            await makeParent();
-            await sandbox.copyIn(file, data);
-            return;
-          }
-          // The parent was made or seen before. If a command removed it since, make it again and write once more.
-          try {
-            await sandbox.copyIn(file, data);
-          } catch (error) {
-            if ((error as { code?: string }).code !== 'copy_failed') throw error;
-            knownDirs.delete(sandbox);
-            await makeParent();
-            await sandbox.copyIn(file, data);
-          }
+          await sandbox.copyIn(file, Buffer.from(content, 'utf8'), { createParents: true });
         },
 
         mkdir: async (sandbox, path): Promise<void> => {
           const dir = await resolveSandboxPath(sandbox, path);
           await mustRun(sandbox, `mkdir -p -- ${shellArg(dir)}`, `create ${path}`);
-          rememberDir(sandbox, dir);
         },
 
         readdir: async (sandbox, path): Promise<FileEntry[]> => {
@@ -609,7 +621,6 @@ const makeProviderDefinition = (
 
         remove: async (sandbox, path): Promise<void> => {
           const target = await resolveSandboxPath(sandbox, path);
-          forgetDir(sandbox, target);
           await mustRun(sandbox, `rm -rf -- ${shellArg(target)}`, `remove ${path}`);
         },
       },
@@ -637,7 +648,19 @@ const makeProviderDefinition = (
         // fork() removes a fork that fails after the site placed it, so no half-made snapshot is left.
         // Snapshots sleep untouched until restored, so never prewarm Door sessions on them.
         const client = providerClientFor(config);
-        const snapshot = await client.fork(instanceId, { labels, ttlSeconds: null, prewarm: false });
+        // A snapshot keeps the disk, never the volume (VOL-5): a source that holds one forks without it.
+        const fork = (detachVolumes: boolean) => client.fork(instanceId, {
+          labels,
+          ttlSeconds: null,
+          prewarm: false,
+          ...(detachVolumes ? { detachVolumes } : {}),
+        });
+        const held = client.holdsVolume(instanceId);
+        const snapshot = await fork(held).catch((error: unknown) => {
+          if (held || (error as { code?: string }).code !== 'volume_attached') throw error;
+          return fork(true);
+        });
+        client.rememberKnownSnapshot(snapshot.id);
         return snapshotOf(snapshot.data, name);
       },
 
@@ -645,6 +668,9 @@ const makeProviderDefinition = (
         const source = options?.instanceId ?? options?.sandboxId;
         const client = providerClientFor(config);
         const sandboxes = await client.list();
+        for (const sandbox of sandboxes) {
+          if (isSnapshot(sandbox.data)) client.rememberKnownSnapshot(sandbox.id);
+        }
         const found = sandboxes
           .map((sandbox) => sandbox.data)
           .filter((data) => isSnapshot(data) && (source === undefined || data.labels?.[SNAPSHOT_SOURCE_LABEL] === source))
@@ -653,12 +679,47 @@ const makeProviderDefinition = (
       },
 
       delete: async (config, snapshotId): Promise<void> => {
-        // Snapshots and sandboxes share box IDs. The site's list names cold and sleeping boxes too, without waking them.
         const client = providerClientFor(config);
-        const target = (await client.list()).find((sandbox) => sandbox.id === snapshotId);
-        if (!target) return;
-        if (!isSnapshot(target.data)) throw new Error(`Amber snapshot ${snapshotId} is a live sandbox, not a snapshot`);
+        // A snapshot this client made or listed needs no list: it is a snapshot until it is destroyed.
+        if (client.isKnownSnapshot(snapshotId)) {
+          await client.destroy(snapshotId);
+          return;
+        }
+        // Any other id is checked first, so that snapshot.delete never destroys a sandbox that is not a snapshot. The
+        // site filters the list without assigning cold boxes a wake placement.
+        const snapshots = await client.list({ [SNAPSHOT_LABEL]: 'true' });
+        if (!snapshots.some((sandbox) => sandbox.id === snapshotId && isSnapshot(sandbox.data))) return;
         await client.destroy(snapshotId);
+      },
+    },
+
+    // A volume is a disk of the account that outlives its sandboxes. A sandbox mounts one at create, through
+    // `volumes`, and gives it back when it is destroyed.
+    volume: {
+      create: async (config, options: CreateVolumeOptions) => {
+        const name = volumeName(options.name);
+        const volume = await providerClientFor(config).createVolume({
+          sizeGib: volumeSizeGib(options),
+          ...(name !== undefined ? { name } : {}),
+          ...(options.labels && typeof options.labels === 'object' ? { labels: stringLabels(options.labels) } : {}),
+        });
+        return { ...volumeHandle(volume), name: volume.name ?? options.name };
+      },
+      get: async (config, idOrName: string) => {
+        const volume = await findVolume(providerClientFor(config), idOrName);
+        return volume ? volumeHandle(volume) : null;
+      },
+      list: async (config) => (await providerClientFor(config).listVolumes()).map(volumeHandle),
+      delete: async (config, idOrName: string): Promise<void> => {
+        const client = providerClientFor(config);
+        const id = VOLUME_ID.test(idOrName) ? idOrName : (await findVolume(client, idOrName))?.id;
+        if (id === undefined) return;
+        try {
+          // A volume that a sandbox gave back moments ago can still read `busy`: wait for it, briefly.
+          await withVolumeSettle(() => client.deleteVolume(id), { deadlineMs: 60_000, intervalMs: 500 });
+        } catch (error) {
+          if ((error as { status?: number }).status !== 404) throw error;
+        }
       },
     },
   },

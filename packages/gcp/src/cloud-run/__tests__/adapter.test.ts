@@ -130,6 +130,11 @@ function startStaleGateway(health: Record<string, unknown> = {}, createResponse?
     requests.push({ path: url, cookie: req.headers.cookie, body })
     if (url === '/v1/sandbox/create') return reply(200, createResponse ?? { sandboxId: body.sandboxId ?? 'gateway-generated', status: 'running' })
     if (url === '/v1/sandbox/destroy') return reply(200, { success: true })
+    // Only reached when `health` advertises `exec-stream`: a rate-limited stream.
+    if (url === '/v1/sandbox/exec/stream') {
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '9' })
+      return res.end(JSON.stringify({ error: 'Too many requests' }))
+    }
     if (url === '/v1/sandbox/exec' || url === '/v1/sandbox/do') {
       const result = await run('/bin/sh', ['-c', body.command]).then(
         ({ stdout, stderr }) => ({ stdout, stderr, exitCode: 0 }),
@@ -171,6 +176,24 @@ describe('cloudRun create response IDs', () => {
         await sandbox.destroy()
       }
       expect(mock.requests[1]).toMatchObject({ path: '/v1/sandbox/destroy', body: { sandboxId: 'explicit-name' } })
+    } finally {
+      mock.server.close()
+    }
+  })
+})
+
+describe('cloudRun streamed commands when the gateway refuses', () => {
+  it('throws with the status and Retry-After instead of a fake exit 127', async () => {
+    const mock = await startStaleGateway({ features: ['exec-stream'] })
+    const provider = cloudRun({ sandboxUrl: mock.url, sandboxSecret: 'x', executionMode: 'stateful' })
+    try {
+      const sandbox = await provider.sandbox.create()
+      const run = sandbox.runCommand('echo hi', { onStdout: () => {} })
+      await expect(run).rejects.toMatchObject({
+        message: 'Cloud Run runCommand failed: Too many requests',
+        cause: { status: 429, retryAfter: '9' },
+      })
+      expect(mock.requests.map(r => r.path)).toContain('/v1/sandbox/exec/stream')
     } finally {
       mock.server.close()
     }

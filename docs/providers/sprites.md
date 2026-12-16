@@ -102,6 +102,8 @@ interface SpritesConfig {
   baseUrl?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
+  /** S2 only: the account commands and file calls run as, such as "root" - defaults to the image's user */
+  user?: string;
 }
 ```
 
@@ -116,11 +118,16 @@ interface SpritesConfig {
 | `runCommand` | ✅ | v1: binary exec stream. S2: WebSocket exec, so long commands that print nothing for minutes aren't cut off; falls back to HTTP exec if a WebSocket can't be opened. Supports `cwd`, `env`, `timeout` and `background`. |
 | `getInfo` | ✅ | Includes the sprite's `backend`. |
 | `getUrl` | ✅ | Returns the Sprite's public URL (Sprites are created with public auth). |
-| `filesystem` | ✅ | v1: native file API. S2: every operation runs over exec. S2 doesn't implement `fs/read` or `fs/list` yet, and its `fs/write` writes files as root, so the exec user can't change them afterwards. |
+| `filesystem` | ✅ | v1: native file API. S2: every operation runs over exec, and one whose exec stream is lost (`exec_stream_lost`) runs again, since each is safe to repeat. Files over 8 MiB move in 8 MiB chunks, four at a time. S2 doesn't implement `fs/read` or `fs/list` yet, and its `fs/write` writes files as root, so the exec user can't change them afterwards. |
 | `pause` / `resume` | ✅ S2 only | Suspend and start. Memory and running processes are kept. |
 | `snapshot` | ✅ S2 only | A checkpoint forked into a stopped holder sprite, so a snapshot outlives its source. `create({ snapshotId })` forks from it. Restores keep the source's size. |
+
+### Lifetime
+
+No limit: a sprite runs until it is destroyed. When idle it suspends rather than ends.
 
 ### Notes
 
 - **Long silent commands.** On S2, commands run over WebSocket exec and can stay silent for as long as they need. On v1 they run over HTTP exec, and Node's `fetch` gives up on a response that sends nothing for 300 s, so a v1 command that prints nothing for over 5 minutes fails with `terminated`. Print progress, or run it with `background: true` and poll.
 - **Latency.** Opening a WebSocket adds about 50 ms to each S2 command. File operations stay on HTTP exec, which is faster for short calls.
+- **Running as another user.** S2 runs commands as the image's default user (`sprite` in the base image). Set `user` to run every command and file call as another account, such as `sprites({ user: 'root' })`, a uid, or `user:group`. An unknown account fails the call. With `user` set, calls on a v1 sprite fail rather than run as the default user.

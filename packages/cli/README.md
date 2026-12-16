@@ -414,6 +414,58 @@ pool, CI sync, snapshot builds); sandboxes running an Actions job stay.
 ends with `nextCursor`; pass it to `--cursor` with the same `--sort` and
 `--direction` (the server refuses a cursor from another sort).
 
+## Sandbox lifetimes
+
+Providers differ in how long they keep a sandbox running. `--min-lifetime`
+places a sandbox only on providers that declare they keep one running at least
+that long (or have no limit). A provider that doesn't declare its limit is
+skipped. Without `--timeout-ms`, it also becomes the sandbox's timeout.
+Durations need a unit: `ms`, `s`, `m`, `h` or `d`.
+
+```bash
+compute instances route --min-lifetime 72h     # where a 72-hour sandbox would land
+compute instances create --min-lifetime 72h    # also on run and new
+compute instances extend --for 2h              # keep the selected instance alive 2 more hours from now
+compute instances extend <id> --to 6h          # 6 hours of running time in total
+```
+
+`extend` (`POST /api/v1/sandboxes/{id}/extend`) takes exactly one of `--for` or
+`--to`. `--to` sets the total running time, so repeating it never adds time
+twice, and a value at or below the current lifetime changes nothing. Paused
+time never counts toward it (see [Pause and resume](#pause-and-resume)).
+`--for` reads the instance and asks for the time it has run plus the
+duration. A managed-account instance reserves credit for the added time; the
+output shows how much. The platform refuses an extend the provider can't do
+(`extend_unsupported`) or one past the provider's maximum
+(`extend_exceeds_provider_limit`).
+
+## Pause and resume
+
+A provider with native pause can stop a sandbox and bring it back later. While
+it is paused no compute is billed and its timeout stops, so it resumes with the
+running time it had left. A managed-account sandbox pays for its disk while
+paused ($0.0002 per GiB-hour unless the provider's managed rate says
+otherwise); own-key sandboxes are billed by their provider. A sandbox paused for
+7 days is destroyed.
+
+```bash
+compute instances route --pause memory        # where a pausable sandbox would land
+compute instances create --pause memory       # only providers whose pause keeps running processes (also run, new)
+compute instances create --pause files        # any native pause: the filesystem survives
+compute instances pause [id]                  # POST /api/v1/sandboxes/{id}/pause
+compute instances resume [id]                 # POST /api/v1/sandboxes/{id}/resume
+compute instances list --status paused
+```
+
+`pause` reserves credit for the 7-day keep window on a managed account (402
+when the balance is short) and prints the reserve; `resume` charges the time
+actually paused and prints it. Both are idempotent. A paused instance refuses
+commands, files and ports (`sandbox_paused`) until it is resumed; destroy still
+works. The platform refuses a pause the provider can't do (`pause_unsupported`),
+and a resume when the account is at its concurrency limit
+(`concurrency_limit_reached`). `get` shows `paused since` and the time and
+storage of earlier pauses.
+
 ## compute instances costs and settings
 
 `compute instances` (aliases `sandboxes`, `sbx`) also reads and sets the org's
@@ -434,7 +486,18 @@ compute instances settings set --routing daytona,e2b:us-east --weights daytona=7
 compute instances settings set --routing cheapest              # the custom order and split stay saved
 compute instances settings set --byok-only                     # org-wide: never use managed accounts
 compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
+compute instances settings set --min-lifetime 24h              # only providers that keep a sandbox running 24h+
+compute instances settings set --min-lifetime none             # clear it
+compute instances settings set --pause memory                  # only providers that can pause and keep processes
+compute instances settings set --pause none                    # clear it
 ```
+
+`--min-lifetime` is a routing rule (`rules.minLifetimeMs`) for every create on
+that lane, including Actions jobs on `compute actions settings set`. A request's
+own `--min-lifetime` can raise it but not lower it. It doesn't change the default
+timeout. `settings` shows it as `Min lifetime`. `--pause files|memory|none` is
+the same kind of rule (`rules.requirePause`): a request's `--pause memory` can
+raise `files`, not lower it, and `settings` shows it as `Pause`.
 
 `--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
 provider order, which saves it and switches to custom. `--weights` is the
@@ -474,12 +537,19 @@ compute byok verify blaxel                  # test the stored key with a real sa
 compute byok remove blaxel -y               # delete the key
 compute byok rate set blaxel 0.09 --per hour
 compute byok rate clear blaxel
+compute byok concurrency set blaxel 10       # at most 10 sandboxes at once on your key
+compute byok concurrency clear blaxel
 ```
 
 A custom rate is for your own cost reporting (typically what you pay the
 provider): sandbox costs on that provider are reported at it instead of the
 platform rate. It doesn't change what you're billed, and it applies to
 sandboxes created after you set it.
+
+A concurrency limit caps how many sandboxes run on your key at once. At the
+limit, new sandboxes skip your key and go to the next provider in your
+routing instead of failing; a create fails (429 `concurrency_limit_reached`)
+only when every provider it can use is full.
 
 With a user login, run `compute login` again once to pick up the `providers`
 scopes these commands need. `compute actions providers configure|verify|remove`

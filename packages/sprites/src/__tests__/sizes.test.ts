@@ -97,3 +97,9 @@ describe('sprites standard sizes', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('sizeClass');
   });
 });
+
+describe('sprites lifetime', () => {
+  it('declares no lifetime limit: a sprite only suspends when idle and runs until deleted', () => {
+    expect(sprites({ apiKey: 'test' }).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});

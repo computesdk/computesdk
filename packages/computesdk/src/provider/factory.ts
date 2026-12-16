@@ -365,11 +365,25 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
 
   /** How long instances may live. `extendable` is derived from `extendLifetime`. */
   lifetime?: Omit<LifetimeCapabilities, 'extendable'>;
-  /** Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`. */
+  /**
+   * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
+   * Keeps the instance alive for `ms` more from now, within `lifetime.maxMs`:
+   * the deadline becomes now + `ms`, not the old deadline + `ms`. A vendor
+   * that can only add time adds what that takes, and adds nothing when the
+   * deadline is already later.
+   */
   extendLifetime?: (instance: TInstance, ms: number) => Promise<void>;
 
   // Optional provider-specific typed getInstance method
   getInstance?: (instance: TInstance) => TInstance;
+
+  /**
+   * Optional: whether an egress router was ever requested for this instance,
+   * for providers that record it (the platform's `sandbox.egress`). `false`
+   * lets `getById` skip probing the instance for the router's pointer file;
+   * `undefined`, or no method, means unknown, so it probes.
+   */
+  egressRequested?: (instance: TInstance) => boolean | undefined;
 
   // Optional filesystem methods
   filesystem?: {
@@ -1148,6 +1162,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     if (methods.pause && methods.resume) {
       this.pause = methods.pauseCapabilities ?? { memory: false };
     }
+    if (methods.lifetime?.unbounded && methods.lifetime.maxMs !== undefined) {
+      throw new Error(`${providerName}: lifetime declares both maxMs and unbounded; a provider has a limit or it doesn't`);
+    }
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
     }
@@ -1279,8 +1296,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const instance = this.wrap(result);
     // Reattach a running router's info; nothing to read if none ever ran.
     // Only via a native file API: the shell fallback would turn every getById
-    // into command execs on the box.
-    if (this.methods.filesystem) {
+    // into command execs on the box. A provider that records no router was
+    // requested skips the read entirely.
+    if (
+      this.methods.filesystem &&
+      this.methods.egressRequested?.(normalizeInstanceResult(result).instance) !== false
+    ) {
       instance.egress = await readInstanceEgress(instance).catch(() => undefined);
     }
     return instance;

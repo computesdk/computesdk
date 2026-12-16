@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/upstash",
-  "version": "0.3.50",
+  "version": "0.3.54",
   "description": "Upstash Box adapter for ComputeSDK. Run commands and work with files in cloud sandboxes.",
   "author": "Garrison",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

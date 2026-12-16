@@ -117,6 +117,27 @@ describe('lazy sandbox readiness', () => {
     expect(process.wait).toHaveBeenCalledOnce();
   });
 
+  test('throws an exec API failure with the SDK error on cause instead of a fake exit code', async () => {
+    const instance = mockSandbox();
+    const apiError = Object.assign(new Error('Request failed with status code 429'), { response: { status: 429 } });
+    vi.mocked(instance.exec).mockRejectedValueOnce(apiError);
+
+    const sandbox = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
+    const run = sandbox.runCommand('echo hi');
+    await expect(run).rejects.toThrow(/Beam runCommand failed: Request failed with status code 429/);
+    await expect(run).rejects.toMatchObject({ cause: apiError });
+  });
+
+  test('still returns a nonzero command exit as a result', async () => {
+    const instance = mockSandbox();
+    const process = await instance.exec(['true']);
+    vi.mocked(process.wait).mockImplementation(async () => { process.exitCode = 3; return 3; });
+    vi.mocked(instance.exec).mockResolvedValue(process);
+
+    const sandbox = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
+    await expect(sandbox.runCommand('exit 3')).resolves.toMatchObject({ exitCode: 3 });
+  });
+
   test('fills HOME for commands because the exec gateway starts without it', async () => {
     const instance = mockSandbox();
     const sandbox = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();

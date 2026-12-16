@@ -83,6 +83,8 @@ interface KubiConfig {
   accessibility tree, a live view) through [Kubi's API](https://docs.trykubi.com), for computer-use agents.
 - **Lifetime:** `timeout` becomes the screen's end time; Kubi deletes the screen at that time even if your program
   has gone away.
+  `extendLifetime(ms)` moves the end time to `ms` from now (at most 30 days ahead), never earlier.
+  `instances.lifetime` declares a 30-day max.
 - **Ports:** `getUrl({ port })` opens one of the screen's 3 ports and returns its HTTPS URL.
 - **Environment:** `envs` at create are sourced before every command; a command's own `env` wins.
 - **Size and region:** one size (4 vCPU, 8 GB, 50 GB), in France.

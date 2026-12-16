@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/miosa",
-  "version": "1.2.29",
+  "version": "1.2.33",
   "description": "MIOSA sandbox adapter for ComputeSDK. Run code in Firecracker microVMs with snapshots.",
   "author": "MIOSA",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

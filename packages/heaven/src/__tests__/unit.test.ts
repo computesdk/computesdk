@@ -73,6 +73,178 @@ describe('create', () => {
     expect(fake.counts.create).toBeLessThan(requests.length);
   });
 
+  it('can use a confirmed name before the next list, even while another Computer is still starting', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeHeaven({ bootMs: 2000 });
+      const api = globalThis.fetch;
+      let writer!: ReadableStreamDefaultController<Uint8Array>;
+      const stream = new ReadableStream<Uint8Array>({ start: c => { writer = c; } });
+      const emit = (event: string, data: unknown) => {
+        const bytes = Buffer.from(JSON.stringify({ version: 1, event, data }) + '\n');
+        writer.enqueue(bytes.subarray(0, 9));
+        writer.enqueue(bytes.subarray(9));
+      };
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+        const response = await api(input, init);
+        if (!input.endsWith('/create') || new Headers(init.headers).get('Accept') !== 'application/x-ndjson') return response;
+        emit('accepted', (await response.json()).data);
+        return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson' } });
+      });
+      const ready: string[] = [];
+      const requests = [provider(), provider()].map(p => p.instances.create().then(c => ready.push(c.instanceId)));
+      await vi.advanceTimersByTimeAsync(1);
+      const [first, second] = [...fake.computers.values()];
+      expect(fake.counts.create).toBe(1);
+      const reads = fake.counts.list;
+      // Neither an unrelated confirmation nor completion alone shows readiness.
+      emit('operation', { operation: { id: 'other', kind: 'create', state: 'complete' }, running: first.name });
+      emit('operation', { operation: { id: 'op-' + first.name, kind: 'create', state: 'complete' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ready).toEqual([]);
+      second.state = 'running';
+      emit('operation', { operation: { id: 'op-' + second.name, kind: 'create', state: 'complete' }, running: second.name });
+      await vi.advanceTimersByTimeAsync(1);
+      const early = [...ready];
+      const additionalReads = fake.counts.list - reads;
+      // A lost stream after acceptance must leave the normal watcher in charge.
+      writer.error(new Error('Connection lost'));
+      await vi.advanceTimersByTimeAsync(2500);
+      await Promise.all(requests);
+      expect(early).toEqual([second.name]);
+      expect(additionalReads).toBe(0);
+      expect(ready).toEqual([second.name, first.name]);
+      expect(fake.counts.create).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps polling when the name, operation or state does not match, or the stream ends pending', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeHeaven({ bootMs: 500 });
+      const api = globalThis.fetch;
+      let finish!: () => void;
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+        const response = await api(input, init);
+        if (!input.endsWith('/create')) return response;
+        const receipt = (await response.json()).data;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(writer) {
+            const send = (event: string, data: unknown) => writer.enqueue(Buffer.from(JSON.stringify({ version: 1, event, data }) + '\n'));
+            send('accepted', receipt);
+            finish = () => {
+              const [a, b, c] = receipt.computers;
+              send('operation', { operation: { ...a.operation, state: 'complete' }, running: b.name });
+              send('operation', { operation: { ...b.operation, kind: 'stop', state: 'complete' }, running: b.name });
+              send('operation', { operation: { ...c.operation, state: 'failed' }, running: c.name });
+              send('pending', {});
+              writer.close();
+            };
+          },
+        }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+      });
+      const ready: string[] = [];
+      const attempts = Array.from({ length: 4 }, () => provider().instances.create().then(c => ready.push(c.instanceId)));
+      await vi.advanceTimersByTimeAsync(1);
+      finish();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(ready).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      await Promise.all(attempts);
+      expect(new Set(ready)).toEqual(new Set(fake.computers.keys()));
+      expect(fake.counts.create).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the list check on its normal schedule when a burst has no running confirmations', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeHeaven({ bootMs: 500 });
+      const api = globalThis.fetch;
+      const completions: (() => void)[] = [];
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+        const response = await api(input, init);
+        if (!input.endsWith('/create')) return response;
+        const data = (await response.json()).data;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(writer) {
+            const send = (event: string, item: unknown) => writer.enqueue(Buffer.from(JSON.stringify({ version: 1, event, data: item }) + '\n'));
+            send('accepted', data);
+            for (const item of data.computers) completions.push(() => send('operation', { operation: item.operation }));
+          },
+        }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+      });
+      const requests = Array.from({ length: 30 }, () => provider().instances.create());
+      const results = Promise.allSettled(requests);
+      await vi.advanceTimersByTimeAsync(1);
+      const [late] = fake.computers.values();
+      fake.computers.delete(late.name);
+      for (const complete of completions) {
+        complete();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      fake.computers.set(late.name, late);
+      await vi.advanceTimersByTimeAsync(800);
+      expect((await results).every(r => r.status === 'fulfilled')).toBe(true);
+      expect(fake.counts.delete).toBe(0);
+      expect(fake.counts.list).toBeLessThan(15);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['', '{"event":"accepted"', '{"event":"complete"}\n'])('does not replay a create when no receipt arrives (%j)', async partial => {
+    const fake = fakeHeaven();
+    const api = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const response = await api(input, init);
+      if (!input.endsWith('/create')) return response;
+      return new Response(partial, { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const results = await Promise.allSettled([provider().instances.create(), provider().instances.create()]);
+    expect(results.every(r => r.status === 'rejected')).toBe(true);
+    expect(fake.counts.create).toBe(1);
+    expect(fake.counts.delete).toBe(0);
+  });
+
+  it('keeps waiting for accepted names if a stream tears partway through the next frame', async () => {
+    const fake = fakeHeaven({ refuseIndex: 1 });
+    const api = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const response = await api(input, init);
+      if (!input.endsWith('/create')) return response;
+      const line = JSON.stringify({ version: 1, event: 'accepted', data: (await response.json()).data });
+      return new Response(line + '\n{"event":"oper', { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const results = await Promise.allSettled([provider().instances.create(), provider().instances.create(), provider().instances.create()]);
+    expect(results.map(r => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+    expect(fake.counts.create).toBe(1);
+    expect(fake.counts.delete).toBe(0);
+  });
+
+  it('closes an oversized, unfinished receipt instead of waiting for another chunk', async () => {
+    const fake = fakeHeaven();
+    const api = globalThis.fetch;
+    let closed = false;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const response = await api(input, init);
+      if (!input.endsWith('/create')) return response;
+      const stream = new ReadableStream<Uint8Array>({
+        start: writer => { writer.enqueue(Buffer.from('x'.repeat(2 ** 21))); },
+        cancel: () => { closed = true; },
+      });
+      return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const results = await Promise.allSettled([provider().instances.create(), provider().instances.create()]);
+    expect(results.every(r => r.status === 'rejected')).toBe(true);
+    expect(closed).toBe(true);
+    expect(fake.counts.create).toBe(1);
+  });
+
   it('keeps different credentials, pools and settings apart', async () => {
     const fake = fakeHeaven();
     const other = heaven({ apiKey: 'other', pool: 'web' });

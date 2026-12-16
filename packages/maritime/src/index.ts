@@ -129,12 +129,7 @@ const runCommand: CommandRunner = async (sandbox, command, options) => {
         durationMs: Date.now() - startTime,
       };
     }
-    return {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`Maritime runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 };
 

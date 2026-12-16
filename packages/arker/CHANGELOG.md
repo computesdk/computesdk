@@ -1,5 +1,37 @@
 # @computesdk/arker
 
+## 0.1.44
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.1.43
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.42
+
+### Patch Changes
+
+- 6bbe60d: Add `extendLifetime(ms)`, which moves a sandbox's deletion rule to `ms` from now, and declare that a sandbox without a `timeout` lives until it is destroyed.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.41
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 0.1.40
 
 ### Patch Changes

@@ -118,6 +118,8 @@ interface NovitaConfig {
 The provider reads `NOVITA_API_KEY` when `apiKey` is omitted. Set
 `compute.instances.create({ timeout: 600_000 })` to override the default lifetime
 for a sandbox. A command's `runCommand(..., { timeout })` is a separate deadline.
+`instance.extendLifetime(ms)` sets the sandbox to expire `ms` from now; no maximum
+lifetime is declared.
 
 Create from a template with `templateId` or restore a snapshot with `snapshotId`.
 These options are mutually exclusive; omitting both uses Novita's `base` template.

@@ -6,7 +6,7 @@
  * providers and covers all core functionality.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 // @ts-ignore - workspace reference
 import type { Provider, ProviderInstance, CommandResult, FileEntry, RunCommandOptions, InstanceInfo, ProcessTier } from '@computesdk/provider';
 
@@ -76,6 +76,10 @@ export interface ProviderTestConfig {
   supportsSnapshots?: boolean;
   /** Timeout for pause and snapshot tests (default: 300000) */
   lifecycleTimeout?: number;
+  /** Reuse one sandbox for the cheap conformance tests instead of creating one per test. */
+  shareSandbox?: boolean;
+  /** Skip pause/resume and snapshot create/restore coverage. */
+  skipLifecycle?: boolean;
 }
 
 /**
@@ -112,6 +116,8 @@ export function defineProviderTests(config: ProviderTestConfig) {
     supportsPauseResume = !!config.provider.sandbox.pause,
     supportsSnapshots = !!config.provider.snapshot?.capabilities,
     lifecycleTimeout = 300000,
+    shareSandbox = false,
+    skipLifecycle = false,
   } = config;
 
   return () => {
@@ -147,8 +153,19 @@ export function defineProviderTests(config: ProviderTestConfig) {
       }
     };
 
+    beforeAll(async () => {
+      if (!shareSandbox) return;
+      try {
+        sandbox = await createSandbox();
+      } catch (error) {
+        if (failFastOnCreateError) setupFailure = { error };
+        throw error;
+      }
+    }, 90000);
+
     beforeEach(async () => {
       if (setupFailure) throw setupFailure.error;
+      if (shareSandbox) return;
       try {
         sandbox = sandboxToCleanUp = await createSandbox();
       } catch (error) {
@@ -160,6 +177,10 @@ export function defineProviderTests(config: ProviderTestConfig) {
     afterEach(async () => {
       if (sandboxToCleanUp) await cleanupSandbox(sandboxToCleanUp);
       sandboxToCleanUp = undefined;
+    }, 30000);
+
+    afterAll(async () => {
+      if (shareSandbox && sandbox) await cleanupSandbox(sandbox);
     }, 30000);
 
     it('should create a sandbox with valid ID', () => {
@@ -489,6 +510,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
       describe('Lifetime', () => {
         it('should declare a consistent lifetime', () => {
           if (lifetime.defaultMs !== undefined) expect(lifetime.defaultMs).toBeGreaterThan(0);
+          expect(lifetime.unbounded && lifetime.maxMs !== undefined).toBeFalsy();
           if (lifetime.maxMs !== undefined && lifetime.defaultMs !== undefined) {
             expect(lifetime.maxMs).toBeGreaterThanOrEqual(lifetime.defaultMs);
           }
@@ -504,7 +526,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
       });
     }
 
-    if (supportsPauseResume && !skipIntegration) {
+    if (supportsPauseResume && !skipIntegration && !skipLifecycle) {
       describe('Pause and Resume', () => {
         it('should expose pause and resume on instances', () => {
           expect(provider.sandbox.pause).toBeDefined();
@@ -547,7 +569,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
       });
     }
 
-    if (supportsSnapshots && !skipIntegration) {
+    if (supportsSnapshots && !skipIntegration && !skipLifecycle) {
       describe('Snapshots', () => {
         it('should declare what snapshots keep', () => {
           const caps = provider.snapshot?.capabilities;

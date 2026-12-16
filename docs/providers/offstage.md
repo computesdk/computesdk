@@ -92,6 +92,8 @@ interface OffstageConfig {
 
 `create` is one request and returns at once. The sandbox starts out waiting for a free Mac slot, and its first command or file call waits for that slot on Offstage's side, so there is nothing to poll.
 
+Offstage ends every sandbox within 24 hours of its create and cannot lengthen one, so `extendLifetime` is not available.
+
 ### Lazy create
 
 With `lazyCreate: true` (or `OFFSTAGE_LAZY_CREATE=1`), `create()` makes no request at all. The first command sends one request that creates the sandbox and runs the command, using the `run` field of `POST /v1/sandboxes`, which saves a round trip:

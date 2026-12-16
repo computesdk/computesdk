@@ -242,7 +242,11 @@ describe('kosa8 lifecycle', () => {
     ]);
   });
 
-  it('extends a lifetime by moving delete_after later, and leaves an unbounded sandbox alone', async () => {
+  it('declares no lifetime limit', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+  });
+
+  it('extends delete_after to now + ms (not the old deadline + ms), never earlier, and leaves an unbounded sandbox alone', async () => {
     const deleteAfter = Date.now() + 600_000;
     let row: Record<string, unknown> = { ...sandboxRow, delete_after: deleteAfter };
     const calls = mockFetch((call) => {
@@ -251,10 +255,15 @@ describe('kosa8 lifecycle', () => {
       return { status: 201, body: { sandbox: row } };
     });
     const sandbox = await provider().sandbox.create();
+    // Already later than now + 60 s: nothing to do.
     await sandbox.extendLifetime!(60_000);
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(0);
+    const now = Date.now();
+    await sandbox.extendLifetime!(3_600_000);
     const patch = calls.find((c) => c.method === 'PATCH')!;
     expect(patch.url).toBe(`${API}/v1/sandboxes/sbx_123`);
-    expect(patch.body).toEqual({ delete_after: deleteAfter + 60_000 });
+    expect(patch.body.delete_after).toBeGreaterThanOrEqual(now + 3_600_000);
+    expect(patch.body.delete_after).toBeLessThan(now + 3_600_000 + 5_000);
 
     row = { ...sandboxRow, delete_after: null };
     const before = calls.length;

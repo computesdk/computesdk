@@ -278,10 +278,16 @@ or execution mode; apply the declared requirements and check the provider page.
 
 `extendLifetime` is optional and keeps the instance alive for `ms` more **from now**,
 within the provider's limit; it is not an increment added to the previous deadline.
+A provider whose API can only add time adds what that takes, and nothing when the
+deadline is already later.
 The direct provider's `instances.lifetime`, when declared, contains `defaultMs`
-(when create sets no timeout), `maxMs` (absent means no declared bound), and
-`extendable` (whether the instance method exists). Providers need not publish this
-descriptor; its absence is not a promise of unlimited lifetime or extension support.
+(when create sets no timeout), `maxMs` (the longest an instance can stay running,
+extensions included), `unbounded: true` (the provider never ends an instance on
+its own), and `extendable` (whether the instance method exists). With neither
+`maxMs` nor `unbounded`, the limit is unknown. An expiry that pauses or stops the
+instance, or an idle timer, is not a lifetime: a paused instance isn't running.
+Providers need not publish this descriptor; its absence is not a promise of
+unlimited lifetime or extension support.
 
 ```typescript
 if (sandbox.extendLifetime) await sandbox.extendLifetime(60_000);

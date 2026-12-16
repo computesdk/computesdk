@@ -1,5 +1,40 @@
 # @computesdk/microsandbox
 
+## 0.1.49
+
+### Patch Changes
+
+- fb8ac5d: Use live disk snapshots on Microsandbox Cloud without stopping running persistent sandboxes.
+
+  - Capture running persistent (`ephemeral: false`) cloud sandboxes directly without stop/restart, falling back to stop/restart only if an older cloud server rejects a running source.
+  - Advertise `fork: true` in cloud snapshot capabilities.
+  - computesdk@4.1.37
+  - @computesdk/provider@2.1.43
+
+## 0.1.48
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
 ## 0.1.45
 
 ### Patch Changes

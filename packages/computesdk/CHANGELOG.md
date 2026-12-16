@@ -1,5 +1,40 @@
 # computesdk
 
+## 4.1.38
+
+### Patch Changes
+
+- 34e2008: Add sandbox pause and resume to the CLI. `compute instances pause [id]` and `compute instances resume [id]` pause a running instance (no compute billed, timeout stopped) and bring it back. `--pause files|memory` on `new`, `create`, `run` and `route` places only on providers that can pause, and `compute {instances,actions} settings set --pause files|memory|none` sets the org's routing rule, which `settings` shows. `get` and `list` show a paused instance, `list --status paused` filters to them, and `extend --for` counts running time, so paused time no longer shortens an extension. `SandboxSummary` gains the optional `pausedAt`, `pausedMs` and `pausedStorageUsd` fields.
+
+## 4.1.37
+
+### Patch Changes
+
+- Updated dependencies [4d95bcb]
+  - @computesdk/cmd@0.4.3
+  - daemond@0.1.12
+
+## 4.1.36
+
+### Patch Changes
+
+- 9ba7047: `runCommand` now throws when the provider API call itself fails (network error, rate limit, auth, sandbox not running), instead of returning a fake `exitCode: 127` result with the error in `stderr`. This matches the documented contract (docs/sdk/errors.md): a command that runs and exits nonzero is still returned in `exitCode`; an API failure throws. The thrown error keeps the SDK's original error on `cause`, so its status, code and retry hints survive. Command timeouts still return `124`, and Modal now reports its SDK timeout on a timed command as `124` too. The shared `streamCommandViaProcess` helper (used by E2B, Bead, Lumicage and others) also throws when the process can't be started, instead of returning `START_FAILURE_EXIT_CODE` (127, now deprecated), and Namespace throws when its command stream ends without an exit status.
+  - daemond@0.1.12
+
+## 4.1.35
+
+### Patch Changes
+
+- 6bbe60d: `LifetimeCapabilities` gains `unbounded: true` for a provider that never ends an instance on its own. A missing `maxMs` alone now means the limit is unknown, not unlimited. `maxMs` is the longest an instance can stay running, extensions included; an idle timer or an expiry that pauses the instance doesn't count. A provider that declares both `maxMs` and `unbounded` fails when it is defined. The `extendLifetime` docs now say that the deadline becomes `ms` from now, and that a vendor that can only add time adds what that takes.
+  - daemond@0.1.12
+
+## 4.1.34
+
+### Patch Changes
+
+- 30b0f74: Platform provider: `create({ egress })` no longer throws "supports size, or cpus/memoryMb/diskMb". It sends `egress: true` to the platform (never the injector URL or token), and the factory starts the router as on other providers. `getById` now skips probing the sandbox for the router's pointer file when the platform reports `egress: false`, which saves one file read per reconnect for sandboxes created without a router. Providers can opt in through the new optional `egressRequested` instance method.
+  - daemond@0.1.12
+
 ## 4.1.33
 
 ### Patch Changes

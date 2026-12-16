@@ -51,12 +51,13 @@ await sandbox.filesystem.remove('/app/output')
 // Lifecycle
 const info = await sandbox.getInfo()
 const all = await compute.instances.list()
+await sandbox.extendLifetime(600_000) // destroyed 10 minutes from now (default lifetime: 5 minutes)
 await sandbox.destroy()
 ```
 
 ## Beyond the standard interface
 
-The `isorun` SDK exposes a few capabilities that don't have slots in the standard ComputeSDK interface — fork (`sandbox.fork(n)`), hibernate/resume (`sandbox.hibernate()` / `sandbox.resume()`), and timeout reset (`sandbox.setTimeout(seconds)`). Reach the underlying instance via:
+The `isorun` SDK exposes a few capabilities that don't have slots in the standard ComputeSDK interface — fork (`sandbox.fork(n)`), hibernate/resume (`sandbox.hibernate()` / `sandbox.resume()`), and turning the auto-destroy timer off (`sandbox.setTimeout(0)`). Reach the underlying instance via:
 
 ```typescript
 const native = sandbox.getInstance() // returns the raw Sandbox

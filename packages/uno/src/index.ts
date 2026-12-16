@@ -10,10 +10,9 @@
  * @see https://uno.place/docs/api
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
 import type {
   CommandResult,
-  InstanceSizeClass,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   FileEntry,
@@ -21,6 +20,11 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider'
+import { pickDiskGb, unoRegions, unoSizes, unoPauseCapabilities } from './metadata.js'
+import type { UnoConfig } from './metadata.js'
+
+export { unoMetadata } from './metadata.js'
+export type { UnoConfig } from './metadata.js'
 
 import {
   MAX_WAIT_READY_S,
@@ -37,25 +41,7 @@ import {
 export { UnoClient, UnoError, DEFAULT_BASE_URL } from './client.js'
 export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest, UnoVolume } from './client.js'
 
-export interface UnoConfig extends UnoClientOptions {
-  /**
-   * Region for new machines: `'us'` (High-end) or `'nl'`. Falls back to
-   * `UNO_REGION`; omitted means the account's default region.
-   */
-  region?: string
-  /** OS template slug (see `GET /api/v1/box-templates`). Default `'ubuntu-24.04'`. */
-  template?: string
-  /** Default vCPUs when `create` does not say. Default 2. */
-  vcpu?: number
-  /** Default memory in MiB when `create` does not say. Default 2048. */
-  ramMb?: number
-  /** Default disk in GB when `create` does not say. Default 10. */
-  diskGb?: number
-  /** How long `create` waits for the machine to boot, in ms. Default 120 000. */
-  readyTimeoutMs?: number
-  /** Size of a new volume in GB when `volume.create` does not say. Default 4. */
-  volumeGb?: number
-}
+
 
 export interface UnoSandbox {
   id: string
@@ -87,10 +73,7 @@ function pickVcpu(options: CreateInstanceOptions | undefined, fallback: number):
   return Math.max(1, Math.ceil(options?.vcpus ?? options?.cpus ?? options?.cpu ?? fallback))
 }
 
-function pickDiskGb(options: CreateInstanceOptions | undefined, fallback: number): number {
-  const mib = options?.diskMiB ?? options?.diskMb
-  return Math.max(4, mib ? Math.ceil(mib / 1024) : fallback)
-}
+
 
 /** Machine names: letters, digits, space and `. _ -`, up to 63 characters. */
 function safeName(name: string | undefined): string | undefined {
@@ -158,45 +141,10 @@ function parseSize(stdout: string, what: string): number {
   return size
 }
 
-/**
- * Disk for the standard sizes the ComputeSDK platform also sells on Uno (its
- * `providerSizePresets`), in MiB. Other sizes keep the configured disk.
- */
-const STANDARD_DISK_MIB: Partial<Record<InstanceSizeClass, number>> = { sm: 10240, md: 20480, lg: 40960, xl: 81920 }
-
-/** Create options that set CPU, memory or disk directly, besides the ones the core already refuses. */
-const NATIVE_SHAPE_FIELDS = ['vcpu', 'ram_mb', 'ramMb', 'disk_gb', 'diskGb'] as const
-const DISK_FIELDS = ['diskMiB', 'diskMb'] as const
-
 export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
   name: 'uno',
-  regions: {
-    support: (_config, options) => options?.snapshotId
-      ? { placement: 'unknown', regions: {}, reason: 'An Uno clone from a snapshot does not accept a region.' }
-      : { placement: 'selectable', regions: { us: ['us'], 'eu-west': ['nl'] } },
-    nativeOptions: region => ({ region }),
-  },
-  // POST /api/v1/boxes takes vcpu / ram_mb / disk_gb as plain integers, so every
-  // standard size is its exact profile. Plan quotas (one machine: Small 1 vCPU /
-  // 1 GiB … Max 32 vCPU / 48 GiB; Enterprise: any) are the account's, not the API's.
-  sizes: (config, profile, options) => {
-    const native = NATIVE_SHAPE_FIELDS.find(key => options?.[key] !== undefined)
-    if (native) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${native}`)
-    const diskMiB = STANDARD_DISK_MIB[profile.sizeClass]
-    const disk = diskMiB === undefined ? undefined : DISK_FIELDS.find(key => options?.[key] !== undefined)
-    if (disk) throw new InstanceSizeError('conflict', `cannot combine sizeClass ${profile.sizeClass} (disk ${diskMiB} MiB) with ${disk}`)
-    if (options?.snapshotId !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: 'An Uno machine made from a snapshot keeps the source machine\'s vCPU, memory and disk (the clone call takes no shape); drop snapshotId to create a standard size.',
-      }
-    }
-    const shape = { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB }
-    if (diskMiB === undefined) {
-      return { status: 'supported', nativeOptions: shape, resolved: { ...shape, diskMiB: pickDiskGb(options, config.diskGb ?? 10) * 1024 } }
-    }
-    return { status: 'supported', nativeOptions: { ...shape, diskMiB }, resolved: { ...shape, diskMiB } }
-  },
+  regions: unoRegions,
+  sizes: unoSizes,
   methods: {
     instances: {
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
@@ -348,7 +296,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       resume: async (sandbox: UnoSandbox): Promise<void> => {
         await sandbox.client.wakeBox(sandbox.id)
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: unoPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<string> => {

@@ -13,7 +13,18 @@
  * `execution: "exec"` (or ARCHIL_EXECUTION=exec) plus a disk id.
  */
 
-import { defineProvider, InstanceSizeError, type RegionClass } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
+import {
+  archilRegions,
+  archilSizes,
+  regionToBaseUrl,
+  resolveExecution,
+  archilPauseCapabilities,
+} from './metadata';
+import type { ArchilConfig, ArchilExecutionMode } from './metadata';
+
+export { archilMetadata } from './metadata';
+export type { ArchilConfig, ArchilExecutionMode } from './metadata';
 import { Archil as ArchilClient, ArchilError } from 'disk';
 import type {
   CreateSandboxRequest as ArchilSandboxRequest,
@@ -33,62 +44,10 @@ import type {
 } from 'computesdk';
 
 const ARCHIL_MOUNT_ROOT = '/mnt/archil';
-// Persistent sandbox limits: vcpu_count 1-32, mem_size_mib 256-65536 (integers).
-const ARCHIL_MAX_VCPUS = 32;
-const ARCHIL_MAX_MEMORY_MIB = 65_536;
 const ARCHIL_MAX_EXEC_COMMAND_BYTES = 102_400;
 // Base64 expands the file data and adds line wrapping. Keep the raw chunk
 // comfortably below Archil's roughly 4 MiB response cap.
 const ARCHIL_MAX_READ_CHUNK_BYTES = 2 * 1024 * 1024;
-
-// Per-region color overrides. Default is "green" for any region not listed here.
-/** https://docs.archil.com: Archil's US regions by standard area. */
-const ARCHIL_US_REGIONS: Readonly<Record<string, RegionClass>> = {
-  'aws-us-east-1': 'us-east',
-  'aws-us-west-2': 'us-west',
-  'gcp-us-central1': 'us-central',
-};
-
-const REGION_COLORS: Record<string, string> = {
-  'gcp-us-central1': 'blue',
-};
-
-function regionToBaseUrl(region: string): string {
-  const dash = region.indexOf('-');
-  if (dash <= 0 || dash === region.length - 1) {
-    throw new Error(
-      `Invalid Archil region "${region}". Expected "{cloud}-{suffix}", e.g. "aws-us-east-1".`,
-    );
-  }
-  const cloud = region.slice(0, dash);
-  const suffix = region.slice(dash + 1);
-  const color = REGION_COLORS[region] ?? 'green';
-  return `https://control.${color}.${suffix}.${cloud}.prod.archil.com`;
-}
-
-/**
- * Archil execution mode:
- * - "persistent" (default): a persistent sandbox VM run through the process API.
- * - "exec": serverless per-command containers on an existing disk (opt-in).
- */
-export type ArchilExecutionMode = 'exec' | 'persistent';
-
-export interface ArchilConfig {
-  /** Archil API key. Falls back to ARCHIL_API_KEY env var. */
-  apiKey?: string;
-  /** Archil region (e.g. "aws-us-east-1"). Falls back to ARCHIL_REGION env var. */
-  region?: string;
-  /** Override the control-plane base URL (useful for testing). */
-  baseUrl?: string;
-  /**
-   * Which Archil compute surface to use. Falls back to ARCHIL_EXECUTION, then
-   * "persistent": create() provisions a persistent sandbox VM. "exec"
-   * resolves create({ diskId }) to a disk exec handle instead. Per-sandbox
-   * override: `ephemeral` on create() options (true -> exec handle, false ->
-   * persistent VM).
-   */
-  execution?: ArchilExecutionMode;
-}
 
 interface DiskResponse {
   id: string;
@@ -202,16 +161,6 @@ function resolveConfig(config: ArchilConfig): ResolvedConfig {
   }
 
   return { apiKey, baseUrl, execution: resolveExecution(config) };
-}
-
-function resolveExecution(config: ArchilConfig): ArchilExecutionMode {
-  if (config.execution) return config.execution;
-  const fromEnv = process.env.ARCHIL_EXECUTION?.trim().toLowerCase();
-  if (!fromEnv) return 'persistent';
-  if (fromEnv === 'exec' || fromEnv === 'persistent') return fromEnv;
-  throw new Error(
-    `Invalid ARCHIL_EXECUTION "${process.env.ARCHIL_EXECUTION}". Expected "persistent" (default) or "exec".`,
-  );
 }
 
 function createClient(config: ArchilConfig, resolved: ResolvedConfig): ArchilClient {
@@ -633,60 +582,10 @@ function commandError(error: unknown, startTime: number): CommandResult {
   };
 }
 
-function resolveSizingExecution(
-  config: ArchilConfig,
-  options?: { ephemeral?: boolean },
-): ArchilExecutionMode {
-  if (options?.ephemeral !== undefined) return options.ephemeral ? 'exec' : 'persistent';
-  return resolveExecution(config);
-}
-
 const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
   name: 'archil',
-  // Each Archil key works in one region, so the config's region is where every sandbox runs.
-  regions: {
-    support: (config) => {
-      const region = config.region ?? process.env.ARCHIL_REGION;
-      const area = region ? ARCHIL_US_REGIONS[region] : undefined;
-      if (area && config.baseUrl && config.baseUrl.replace(/\/+$/, '') !== regionToBaseUrl(region!)) {
-        return { placement: 'unknown', regions: {}, reason: 'An Archil baseUrl override does not say which region it serves.' };
-      }
-      return area
-        ? { placement: 'per-account', regions: { [area]: [region!] } }
-        : { placement: 'per-account', regions: {}, ...(region ? {} : { reason: 'No Archil region is configured.' }) };
-    },
-    catalog: () => {
-      const regions: Partial<Record<RegionClass, string[]>> = {};
-      for (const [id, area] of Object.entries(ARCHIL_US_REGIONS)) {
-        regions[area] = [...(regions[area] ?? []), id];
-      }
-      return { placement: 'per-account', regions };
-    },
-  },
-  sizes: (config, profile, options) => {
-    if (options?.sandbox !== undefined && (options.sandbox === null || typeof options.sandbox !== 'object' || Array.isArray(options.sandbox))) {
-      throw new InstanceSizeError('invalid', 'sandbox must be an object when requesting sizeClass');
-    }
-    if (options?.vcpuCount !== undefined || options?.memSizeMiB !== undefined ||
-        options?.vcpu_count !== undefined || options?.mem_size_mib !== undefined ||
-        options?.sandbox?.vcpu_count !== undefined || options?.sandbox?.mem_size_mib !== undefined ||
-        options?.sandbox?.vcpuCount !== undefined || options?.sandbox?.memSizeMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Archil CPU/memory fields');
-    }
-    if (options?.snapshotId !== undefined || options?.sandboxId !== undefined || options?.instanceId !== undefined) {
-      return { status: 'unsupported', reason: 'Archil attach/fork does not apply CPU/RAM overrides; create a new persistent VM to request a standard size.' };
-    }
-    if (resolveSizingExecution(config, options) !== 'persistent') {
-      return { status: 'unavailable', reason: 'Archil exec containers do not expose VM sizing. Drop execution: "exec" (persistent VMs are the default) or set ephemeral: false.' };
-    }
-    if (profile.vcpus > ARCHIL_MAX_VCPUS || profile.memoryMiB > ARCHIL_MAX_MEMORY_MIB) {
-      return {
-        status: 'unsupported',
-        reason: `Archil sandboxes allow at most ${ARCHIL_MAX_VCPUS} vCPU and ${ARCHIL_MAX_MEMORY_MIB} MiB (64 GiB) of memory; ${profile.sizeClass} needs ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
-    }
-    return { status: 'supported', nativeOptions: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB } };
-  },
+  regions: archilRegions,
+  sizes: archilSizes,
   methods: {
     instances: {
       create: async (config: ArchilConfig, options?: ArchilCreateOptions) => {
@@ -1222,7 +1121,7 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
         await requireVm(sandbox, 'resume').resume();
       },
 
-      pauseCapabilities: { memory: true, createOptions: { ephemeral: false } },
+      pauseCapabilities: archilPauseCapabilities,
 
       getInstance: (sandbox: ArchilSandbox): ArchilSandbox => sandbox,
     },

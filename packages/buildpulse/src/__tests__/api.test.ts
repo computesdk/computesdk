@@ -33,6 +33,10 @@ afterEach(() => {
 });
 
 describe('buildpulse api mapping', () => {
+  it('declares a 24 hour lifetime cap that cannot be extended', () => {
+    expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+  });
+
   it('creates with the bearer token and maps options', async () => {
     const calls = mockFetch([() => json(201, SBX)]);
     const sbx = await provider().instances.create({ name: 'bench', timeout: 90_000, metadata: { run: 7 } });

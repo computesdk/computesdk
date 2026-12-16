@@ -626,15 +626,14 @@ describe("regional sandbox endpoint", () => {
       expect(result.stderr).toBe("boom");
     });
 
-    it("should return exitCode 127 with the error when the runner rejects", async () => {
+    it("should throw with the runner's error on cause when the runner rejects", async () => {
       const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockRejectedValueOnce(
-        new Error("runner request failed with 503 runtime_busy")
-      );
+      const rejection = new Error("runner request failed with 503 runtime_busy");
+      runnerSpies.execStream.mockRejectedValueOnce(rejection);
 
-      const result = await sandbox.runCommand("echo hi");
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/runtime_busy/);
+      const run = sandbox.runCommand("echo hi");
+      await expect(run).rejects.toThrow(/MIOSA runCommand failed: .*runtime_busy/);
+      await expect(run).rejects.toMatchObject({ cause: rejection });
     });
 
     it("should wait for a launching sandbox before running the exec", async () => {
@@ -668,7 +667,7 @@ describe("regional sandbox endpoint", () => {
       expect(second.stdout).toBe("second\n");
     });
 
-    it("should fail the command when a launching sandbox is stopping instead of running it", async () => {
+    it("should throw when a launching sandbox is stopping instead of running it", async () => {
       runnerSpies.createSandbox.mockResolvedValueOnce({
         id: sandboxRecord().id,
         runnerUrl: "https://3.run-us.miosa.ai",
@@ -678,10 +677,7 @@ describe("regional sandbox endpoint", () => {
       const sandbox = await provider.sandbox.create();
       runnerSpies.get.mockResolvedValue({ state: "stopping" });
 
-      const result = await sandbox.runCommand("echo hi");
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/stopping/);
+      await expect(sandbox.runCommand("echo hi")).rejects.toThrow(/stopping/);
       expect(runnerSpies.execStream).not.toHaveBeenCalled();
     });
   });
@@ -838,6 +834,9 @@ describe("regional sandbox endpoint", () => {
 
       fetchMock
         .mockResolvedValueOnce(jsonResponse(record))
+        // getById reads the sandbox's egress state (download, then read); a fresh sandbox has none.
+        .mockResolvedValueOnce(jsonResponse({ error: { code: "NOT_FOUND", message: "no file" } }, 404))
+        .mockResolvedValueOnce(jsonResponse({ error: { code: "NOT_FOUND", message: "no file" } }, 404))
         .mockResolvedValueOnce(
           jsonResponse({
             data: { stdout: "ok\n", stderr: "", exit_code: 0 },
@@ -846,7 +845,7 @@ describe("regional sandbox endpoint", () => {
 
       const reattached = await provider.sandbox.getById(created.sandboxId);
       expect(reattached).not.toBeNull();
-      await reattached!.runCommand("echo ok");
+      await expect(reattached!.runCommand("echo ok")).resolves.toMatchObject({ stdout: "ok\n", exitCode: 0 });
 
       expect(runnerSpies.execStream).not.toHaveBeenCalled();
       const [execUrl] = fetchMock.mock.calls.at(-1) as [string];
@@ -1596,9 +1595,9 @@ describe("regional sandbox endpoint", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         const sandbox = await getById;
 
-        const first = sandbox!.runCommand("echo ok");
+        const first = sandbox!.runCommand("echo ok").then(() => null, (e: unknown) => e);
         await vi.advanceTimersByTimeAsync(60_000);
-        const firstResult = await first;
+        const firstError = await first;
         const runnerGetsAfterFirst = runnerSpies.get.mock.calls.length;
 
         const second = sandbox!.runCommand("echo ok");
@@ -1608,7 +1607,7 @@ describe("regional sandbox endpoint", () => {
         // The command fails fast while both endpoints 404 — and because the
         // route was not learned, the retry consults the runner again rather
         // than being pinned to the account API.
-        expect(firstResult.exitCode).toBe(127);
+        expect(firstError).toBeInstanceOf(Error);
         expect(runnerSpies.get.mock.calls.length).toBeGreaterThan(
           runnerGetsAfterFirst,
         );
@@ -1630,9 +1629,7 @@ describe("regional sandbox endpoint", () => {
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.getById(id);
-      const result = await sandbox!.runCommand("echo ok");
-
-      expect(result.exitCode).toBe(127);
+      await expect(sandbox!.runCommand("echo ok")).rejects.toThrow(/500 internal_error/);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(0);
@@ -1778,10 +1775,7 @@ describe("regional sandbox endpoint", () => {
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.create();
-      const result = await sandbox.runCommand("echo ok");
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toContain("421 misdirected");
+      await expect(sandbox.runCommand("echo ok")).rejects.toThrow(/421 misdirected/);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(0);

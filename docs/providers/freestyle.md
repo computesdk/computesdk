@@ -57,6 +57,8 @@ Sizes are exact; the adapter waits for the guest to see the grown vCPUs and memo
 
 `pause()`/`resume()` preserve memory and processes. Snapshots declare rootfs and memory preservation with the source kept; restore with `snapshotId`.
 
+**Lifetime:** the adapter sets no deadline, so a running VM has no fixed lifetime; it is paused after `idleTimeoutSeconds` (300) without network activity, which is an idle timer, not a lifetime. `extendLifetime(ms)` only acts on a VM that has a Freestyle `ttlSeconds` deadline (counted from creation): it sets it to the VM's age plus `ms`. Without one it does nothing.
+
 ## Installation & Setup
 
 ```bash

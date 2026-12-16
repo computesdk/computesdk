@@ -462,7 +462,7 @@ describe('compute actions settings set --warm-pool / --snapshot-pool', () => {
   });
 
   it('names every actions flag when nothing is passed', async () => {
-    expect(await rejects([])).toMatch(/--byok-order, --warm-pool, or --snapshot-pool/);
+    expect(await rejects([])).toMatch(/--byok-order, --min-lifetime, --pause, --warm-pool, or --snapshot-pool/);
   });
 
   it('prints the snapshot pool and summary', async () => {
@@ -572,5 +572,119 @@ describe('per-provider BYOK routing', () => {
       err.mockRestore();
     }
     expect(patch).not.toHaveBeenCalled();
+  });
+});
+
+describe('minimum lifetime rule', () => {
+  async function failsWith(args: string[]): Promise<string> {
+    let errText = '';
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation((...a) => void (errText += a.join(' ')));
+    try {
+      await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', ...args], { from: 'user' });
+    } catch {
+      /* exit */
+    } finally {
+      expect(exit).toHaveBeenCalledWith(1);
+      exit.mockRestore();
+      err.mockRestore();
+    }
+    expect(patch).not.toHaveBeenCalled();
+    return errText;
+  }
+
+  it('--min-lifetime sets the rule on the router, in ms', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--min-lifetime', '24h'], { from: 'user' });
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { minLifetimeMs: 86_400_000 } });
+  });
+
+  it('--min-lifetime none clears it', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--min-lifetime', 'none'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { minLifetimeMs: null } });
+  });
+
+  it('goes in the same router PATCH as the other routing flags', async () => {
+    await buildSandboxes().parseAsync(
+      ['sandboxes', 'settings', 'set', '--routing', 'cheapest', '--min-lifetime', '3d'],
+      { from: 'user' },
+    );
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { routing: 'cheapest', rules: { minLifetimeMs: 259_200_000 } });
+  });
+
+  it('the Actions lane sets its own rule', async () => {
+    await buildActions().parseAsync(['actions', 'settings', 'set', '--min-lifetime', '2h'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/actions/routing', { rules: { minLifetimeMs: 7_200_000 } });
+  });
+
+  it('refuses a duration without a unit', async () => {
+    expect(await failsWith(['--min-lifetime', '24'])).toMatch(/--min-lifetime "24" needs a unit/);
+  });
+
+  it('refuses to mix it with pools, like the other routing flags', async () => {
+    expect(await failsWith(['--min-lifetime', '1h', '--warm-pool', 'blaxel=1'])).toMatch(/--min-lifetime.*separate commands/);
+  });
+
+  it('settings shows the rule, or no minimum', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: 259_200_000 } });
+    let out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Min lifetime\s+72h/);
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null } });
+    out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Min lifetime\s+none/);
+  });
+
+  it('settings shows it on newer servers with per-provider BYOK too', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, order: ['e2b'], byok: { only: false, providers: {}, mode: 'first' }, rules: { minLifetimeMs: 5_400_000 } });
+    const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Min lifetime\s+1h 30m/);
+  });
+
+  it('an older server without rules prints no lifetime line', async () => {
+    const out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).not.toContain('Min lifetime');
+    expect(out).not.toMatch(/^Pause/m);
+  });
+
+  it('--pause sets the rule on the router; none clears it', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--pause', 'memory'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { requirePause: 'memory' } });
+    patch.mockClear();
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--pause', 'none'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { requirePause: null } });
+  });
+
+  it('--pause and --min-lifetime go in one rules patch; the Actions lane sets its own', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--min-lifetime', '2h', '--pause', 'files'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { minLifetimeMs: 7_200_000, requirePause: 'files' } });
+    await buildActions().parseAsync(['actions', 'settings', 'set', '--pause', 'files'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/actions/routing', { rules: { requirePause: 'files' } });
+  });
+
+  it('refuses an unknown --pause mode before any request', async () => {
+    expect(await failsWith(['--pause', 'disk'])).toMatch(/--pause must be files or memory/);
+  });
+
+  it('settings shows the pause rule, or none', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null, requirePause: 'memory' } });
+    let out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Pause\s+memory/);
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null, requirePause: null } });
+    out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Pause\s+none/);
+  });
+});
+
+describe('routing strategy labels', () => {
+  it('names the promo pool strategy, and prints an unknown one as sent', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, strategy: 'free' });
+    let out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Routing\s+Free \(the promo pool\)/);
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, strategy: 'fastest', order: ['e2b'], byok: { only: false, providers: {}, mode: 'first' } });
+    out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/Routing\s+fastest/);
+    expect(out).not.toContain('undefined');
   });
 });

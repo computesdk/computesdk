@@ -66,6 +66,7 @@ const fsCalls: string[][] = [];
 
 vi.mock('modal', () => ({
   SandboxFilesystemNotFoundError: class extends Error {},
+  TimeoutError: class extends Error {},
   NotFoundError: class extends Error {},
   ModalClient: class {
     apps = { fromName: appFromName.mockImplementation(async () => ({})) };

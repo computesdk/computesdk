@@ -188,6 +188,18 @@ describe('Boat lifecycle', () => {
     await expect(instance.pause!()).rejects.toThrow('snapshot upload failed');
   });
 
+  it('declares a one-hour default lifetime and renews it from now in whole seconds', async () => {
+    const sdk = provider();
+    expect(sdk.instances.lifetime).toEqual({ defaultMs: 3_600_000, extendable: true });
+    const instance = await sdk.instances.create();
+    api.update.mockResolvedValue({ sandbox: info });
+    await instance.extendLifetime!(1_500);
+    // extendOnly: never moves the auto-stop earlier and leaves a sandbox without one as it is.
+    expect(api.update).toHaveBeenLastCalledWith({ sandboxId: info.id, updateSandboxRequest: { ttlSeconds: 2, extendOnly: true } });
+    await expect(instance.extendLifetime!(0)).rejects.toThrow('positive');
+    expect(api.update).toHaveBeenCalledTimes(1);
+  });
+
   it('returns the protected preview URL intact', async () => {
     const instance = await provider().instances.create();
     api.hostPort.mockResolvedValue({ url: 'https://bx_test-3000.on.boat.dev?_token=secret' });

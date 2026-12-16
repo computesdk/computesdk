@@ -6,7 +6,12 @@
  */
 
 import { RunloopSDK, type Runloop } from "@runloop/api-client";
-import { defineProvider, InstanceSizeError } from "@computesdk/provider";
+import { defineProvider } from "@computesdk/provider";
+import { runloopLifetime, runloopSizes } from "./metadata";
+import type { RunloopConfig } from "./metadata";
+
+export { runloopMetadata } from "./metadata";
+export type { RunloopConfig } from "./metadata";
 import { posix as posixPath } from "node:path";
 import type {
   CommandResult,
@@ -32,15 +37,6 @@ type CommandRunner = (
   options?: RunCommandOptions
 ) => Promise<CommandResult>;
 
-/**
- * Runloop-specific configuration options
- */
-export interface RunloopConfig {
-  /** Runloop API key - if not provided, will fallback to RUNLOOP_API_KEY environment variable */
-  apiKey?: string;
-  /** Execution timeout in milliseconds */
-  timeout?: number;
-}
 
 const clientCache = new WeakMap<RunloopConfig, RunloopSDK>();
 
@@ -474,18 +470,6 @@ export interface CreateBlueprintTemplateOptions {
   keepAliveTimeSeconds?: number;
 }
 
-// Match the platform size presets and use Runloop's default custom disk for 2xl.
-const STANDARD_DISK_GIB = { xs: 4, sm: 4, md: 8, lg: 16, xl: 16, "2xl": 16 } as const;
-/** Runloop custom sizes need at least 2 GiB of RAM per vCPU. */
-const MIN_MEMORY_MIB_PER_VCPU = 2048;
-
-const NATIVE_SIZE_FIELDS = [
-  "resource_size_request",
-  "custom_cpu_cores",
-  "custom_gb_memory",
-  "custom_disk_size",
-] as const;
-
 /**
  * Create a Runloop provider instance using the factory pattern
  */
@@ -496,37 +480,14 @@ export const runloop = defineProvider<
   Snapshot
 >({
   name: "runloop",
-  sizes: (_config, { sizeClass, vcpus, memoryMiB }, options) => {
-    // Core rejects launch_parameters; the create path also forwards top-level options.
-    const conflict = NATIVE_SIZE_FIELDS.find((field) => options?.[field] !== undefined);
-    if (conflict) {
-      throw new InstanceSizeError("conflict", `cannot combine sizeClass with Runloop ${conflict}`);
-    }
-    if (sizeClass === "3xl") {
-      return {
-        status: "unsupported",
-        reason: "Runloop custom sizes are capped at 16 vCPUs and 64 GiB RAM.",
-      };
-    }
-
-    const diskGiB = STANDARD_DISK_GIB[sizeClass];
-    // vCPU picks the class; xs takes 1 vCPU / 2 GiB, the smallest custom size with a whole vCPU.
-    const sizedMemoryMiB = Math.max(memoryMiB, vcpus * MIN_MEMORY_MIB_PER_VCPU);
-    const launch_parameters = {
-      resource_size_request: "CUSTOM_SIZE",
-      custom_cpu_cores: vcpus,
-      custom_gb_memory: sizedMemoryMiB / 1024,
-      custom_disk_size: diskGiB,
-    } satisfies NonNullable<Runloop.DevboxCreateParams["launch_parameters"]>;
-
-    return {
-      status: "supported",
-      resolved: { vcpus, memoryMiB: sizedMemoryMiB, diskMiB: diskGiB * 1024 },
-      nativeOptions: { launch_parameters },
-    };
-  },
+  sizes: runloopSizes,
   methods: {
     instances: {
+      // keep_alive_time_seconds shuts the devbox down for good: this adapter sends
+      // 1800 s unless told otherwise, and Runloop allows at most 48 hours
+      // (LaunchParameters in @runloop/api-client resources/shared.d.ts).
+      // `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
+      lifetime: runloopLifetime,
       create: async (config: RunloopConfig, options?: CreateInstanceOptions) => {
         const timeout = config.timeout;
 
@@ -589,9 +550,9 @@ export const runloop = defineProvider<
           return { instance: runloopSandbox, instanceId: dbx.id,
           };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Runloop devbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 
@@ -661,9 +622,9 @@ export const runloop = defineProvider<
           const tunnel = await client.api.devboxes.enableTunnel(devbox.id);
           return `https://${options.port}-${tunnel.tunnel_key}.tunnel.runloop.ai`;
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to get Runloop URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 

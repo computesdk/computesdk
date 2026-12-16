@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/briq",
-  "version": "1.0.17",
+  "version": "1.0.21",
   "description": "Briq sandbox adapter for ComputeSDK. Run commands, work with files, and publish ports from microVMs.",
   "author": "Briq",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

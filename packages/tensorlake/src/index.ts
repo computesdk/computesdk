@@ -21,14 +21,17 @@ import type {
   SandboxInfo,
 } from "tensorlake";
 import {
-  InstanceSizeError,
   defineProvider,
-  instanceSizeMemoryFloorMiB,
   isUnifiedVolumeMounts,
   resolveVolumeRef,
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
+import { tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import type { TensorlakeConfig } from "./metadata";
+
+export { tensorlakeMetadata } from "./metadata";
+export type { TensorlakeConfig } from "./metadata";
 import type {
   CodeResult,
   CommandResult,
@@ -40,19 +43,6 @@ import type {
   RunCommandOptions,
   Volume,
 } from "@computesdk/provider";
-
-export interface TensorlakeConfig {
-  /** Tensorlake API key — falls back to TENSORLAKE_API_KEY environment variable */
-  apiKey?: string;
-  /** Override for the management API base URL */
-  apiUrl?: string;
-  /** Override for the sandbox proxy URL */
-  proxyUrl?: string;
-  /** Default container image for new sandboxes (default: ubuntu-minimal) */
-  image?: string;
-  /** Default timeout in milliseconds for sandboxes */
-  timeout?: number;
-}
 
 export interface TensorlakeSandboxContext {
   config: TensorlakeConfig;
@@ -157,12 +147,7 @@ async function runSh(
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    return {
-      stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`Tensorlake runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -185,11 +170,6 @@ async function resolveSandboxPath(
   return `/${segments.join("/")}`;
 }
 
-/** Root disk pinned for standard sizes: Tensorlake's default and minimum. */
-const SIZE_DISK_MIB = 10240;
-/** Per-sandbox RAM cap, as Tensorlake lists it; xl (16384 MiB) runs just below its profile. */
-const MAX_MEMORY_MIB = 16000;
-const RAM_CAP_NOTE = "Tensorlake caps sandbox RAM at 16000 MB";
 
 function resolveAuth(config: TensorlakeConfig): {
   apiKey: string;
@@ -266,37 +246,7 @@ export const tensorlake = defineProvider<
   TensorlakeConfig
 >({
   name: "tensorlake",
-  // Tensorlake takes arbitrary whole-vCPU `cpus` and `memoryMb` (1024–8192
-  // MiB per vCPU, at most 16000 MB per sandbox) plus `diskMb`, so xs–lg boot
-  // their exact profile and xl boots 8 vCPU / 16000 MB, all with a 10240 MiB disk.
-  sizes: (_config, profile, options) => {
-    for (const field of ["diskMb", "ephemeralDiskMb"] as const) {
-      if (options?.[field] !== undefined) {
-        throw new InstanceSizeError("conflict", `cannot combine sizeClass with ${field}`);
-      }
-    }
-    if (options?.snapshotId) {
-      return {
-        status: "unsupported",
-        reason: "A Tensorlake memory snapshot restore keeps the snapshot's CPU and memory; standard sizes apply to fresh creates only.",
-      };
-    }
-    // The RAM cap applies to every class; a capped class is still offered while
-    // its RAM stays within the standard 10% memory tolerance (xl: 16000 of 16384).
-    if (Math.min(profile.memoryMiB, MAX_MEMORY_MIB) < instanceSizeMemoryFloorMiB(profile)) {
-      return {
-        status: "unsupported",
-        reason: `${RAM_CAP_NOTE}; ${profile.sizeClass} needs ${profile.memoryMiB} MiB.`,
-      };
-    }
-    const memoryMiB = Math.min(profile.memoryMiB, MAX_MEMORY_MIB);
-    return {
-      status: "supported",
-      nativeOptions: { cpus: profile.vcpus, memoryMb: memoryMiB, diskMb: SIZE_DISK_MIB },
-      resolved: { vcpus: profile.vcpus, memoryMiB, diskMiB: SIZE_DISK_MIB },
-      ...(memoryMiB < profile.memoryMiB ? { belowStandard: RAM_CAP_NOTE } : {}),
-    };
-  },
+  sizes: tensorlakeSizes,
   methods: {
     instances: {
       create: async (
@@ -386,11 +336,11 @@ export const tensorlake = defineProvider<
               `Get your API key from https://app.tensorlake.ai`,
           );
         }
-        throw new Error(
+        throw Object.assign(new Error(
           `Failed to create Tensorlake sandbox: ${
             error instanceof Error ? error.message : String(error)
           }`,
-        );
+        ), { cause: error });
       },
 
       getById: async (config: TensorlakeConfig, sandboxId: string) => {
@@ -485,12 +435,7 @@ export const tensorlake = defineProvider<
               workingDir,
             });
           } catch (error) {
-            return {
-              stdout: "",
-              stderr: error instanceof Error ? error.message : String(error),
-              exitCode: 127,
-              durationMs: Date.now() - startTime,
-            };
+            throw Object.assign(new Error(`Tensorlake runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
           }
           return {
             stdout: "",
@@ -693,7 +638,7 @@ export const tensorlake = defineProvider<
       resume: async (ctx: TensorlakeSandboxContext): Promise<void> => {
         await ctx.sandbox.resume();
       },
-      pauseCapabilities: { memory: true, createOptions: { ephemeral: false } },
+      pauseCapabilities: tensorlakePauseCapabilities,
 
       attachVolume: async (
         ctx: TensorlakeSandboxContext,

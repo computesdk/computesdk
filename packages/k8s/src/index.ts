@@ -245,6 +245,9 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
   name: PROVIDER,
   methods: {
     instances: {
+      // The pod runs a keep-alive loop with no activeDeadlineSeconds, so it
+      // lives until it is deleted. `timeout` only bounds the wait for Running.
+      lifetime: { unbounded: true },
       create: async (config: K8sConfig, options?: CreateInstanceOptions) => {
         const namespace = getNamespace(config, options);
         const runtime = parseRuntime(options?.runtime || config.runtime || 'node');

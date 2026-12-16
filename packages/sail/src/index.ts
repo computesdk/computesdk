@@ -5,7 +5,10 @@
  * through the official `@sailresearch/sdk` package.
  */
 
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
+import { PROVIDER, sailLifetime, sailRegions, sailSizes, sailPauseCapabilities } from './metadata';
+
+export { SAIL_SIZE_SHAPES, sailMetadata } from './metadata';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -41,26 +44,6 @@ export interface SailConfig {
   region?: 'us-west' | 'us-east' | (string & {});
 }
 
-const PROVIDER = 'sail';
-
-/**
- * Per-create Sailbox limits for each standard size. Sail rounds `vcpuCount`
- * (1-64) and the memory limit (16-256 GiB) up to powers of two and raises any
- * memory limit below 16 GiB to 16 GiB, so every shape holds at least 16 GiB.
- * vCPU picks the class, so `xs` and `sm` both take 1 vCPU / 16 GiB (extra RAM).
- */
-export const SAIL_SIZE_SHAPES: Readonly<Partial<Record<InstanceSizeClass, {
-  readonly vcpuCount: number;
-  readonly memoryGib: number;
-}>>> = Object.freeze({
-  xs: { vcpuCount: 1, memoryGib: 16 },
-  sm: { vcpuCount: 1, memoryGib: 16 },
-  md: { vcpuCount: 2, memoryGib: 16 },
-  lg: { vcpuCount: 4, memoryGib: 16 },
-  xl: { vcpuCount: 8, memoryGib: 16 },
-  '2xl': { vcpuCount: 16, memoryGib: 32 },
-  '3xl': { vcpuCount: 32, memoryGib: 64 },
-});
 const DEFAULT_APP = 'computesdk';
 const GONE_STATUSES = new Set(['terminating', 'terminated']);
 const MAX_RESOLVED_CONFIGS = 32;
@@ -434,36 +417,14 @@ function toExecOptions(options?: RunCommandOptions) {
 
 export const sail = defineProvider<Sailbox, SailConfig>({
   name: PROVIDER,
-  regions: {
-    support: (_config, options) => options?.snapshotId
-      ? { placement: 'unknown', regions: {}, reason: 'A Sail checkpoint restore does not accept a region.' }
-      : { placement: 'selectable', regions: { 'us-west': ['us-west'], 'us-east': ['us-east'] } },
-    nativeOptions: region => ({ region }),
-  },
-  sizes: (_config, profile, options) => {
-    const field = ['vcpuCount', 'memoryGib', 'memoryLimitGib'].find((key) => options?.[key] !== undefined);
-    if (field) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${field}`);
-    if (options?.snapshotId !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: 'A Sail checkpoint restore keeps the checkpoint\'s vCPU and memory limits; drop snapshotId to boot a standard size.',
-      };
-    }
-    const shape = SAIL_SIZE_SHAPES[profile.sizeClass];
-    if (!shape) {
-      return {
-        status: 'unsupported',
-        reason: `Sail has no ${profile.sizeClass} shape.`,
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { vcpuCount: shape.vcpuCount, memoryGib: shape.memoryGib },
-      resolved: { vcpus: shape.vcpuCount, memoryMiB: shape.memoryGib * 1024 },
-    };
-  },
+  regions: sailRegions,
+  sizes: sailSizes,
   methods: {
     instances: {
+      // maxLifetimeSeconds is sent only for a create `timeout`; omitted, Sail's
+      // lifetime is unlimited (SailboxCreateOptions in @sailresearch/sdk). Sail
+      // has no call to change it on a running Sailbox.
+      lifetime: sailLifetime,
       create: async (config, options?: CreateInstanceOptions) => {
         validateCreateOptions(options);
         if (options?.signal?.aborted) throw abortError(options.signal);
@@ -661,7 +622,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
       resume: async (sandbox) => {
         await sandbox.resume();
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: sailPauseCapabilities,
     },
 
     volume: {

@@ -101,21 +101,8 @@ export interface UnoRun {
   retry_safe?: boolean
 }
 
-export interface UnoClientOptions {
-  /** Account API key or a token with `boxes:read`, `boxes:write` and `infra:purchase`. Falls back to `UNO_API_KEY`. */
-  apiKey?: string
-  /** API base URL. Falls back to `UNO_API_URL`, then {@link DEFAULT_BASE_URL}. */
-  baseUrl?: string
-  /** Per-request timeout for plain API calls, in ms. Default 30 000. */
-  requestTimeoutMs?: number
-  /**
-   * How long `pause()` keeps a machine paused in memory before it goes to
-   * sleep on disk on its own, in seconds (1–3600). Default 300. A paused
-   * machine resumes in milliseconds and counts as running while it waits;
-   * `0` pauses straight to disk.
-   */
-  pauseInMemoryS?: number
-}
+import type { UnoClientOptions } from './metadata.js'
+export type { UnoClientOptions } from './metadata.js'
 
 export class UnoError extends Error {
   constructor(
