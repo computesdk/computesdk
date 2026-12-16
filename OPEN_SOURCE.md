@@ -36,6 +36,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **BoxLite** | `BOXLITE_API_KEY` | Hardware-isolated microVMs (any OCI image, 0.125–16 vCPU / ≥128 MiB) with synchronous exec and lazy boot |
 | **Brezel** | `BREZEL_API_KEY`, `BREZEL_API_URL`, `BREZEL_PROJECT_ID`, `BREZEL_ENVIRONMENT_REVISION` | Self-hosted Firecracker sandboxes |
 | **Briq** | `BRIQ_API_KEY` | Sandboxes on microVMs with streaming commands, files, previews and interactive processes |
+| **Canter** | `CANTER_API_KEY`, `CANTER_WORKSPACE_ID` | Linux VMs with queued startup commands, streaming output and file access |
 | **Cloud Run** | `CLOUD_RUN_SANDBOX_URL`, `CLOUD_RUN_SANDBOX_SECRET` | Google Cloud Run sandboxes |
 | **Cloudflare** | `CLOUDFLARE_SANDBOX_URL`, `CLOUDFLARE_SANDBOX_API_KEY` | Edge computing |
 | **Cocoon Stack** | `COCOONSTACK_API_URL`, `COCOONSTACK_API_KEY` | Self-hosted microVM sandboxes from warm pools |
@@ -280,6 +281,7 @@ npm install @computesdk/boxlite          # BoxLite provider
 npm install @computesdk/brezel           # Brezel provider
 npm install @computesdk/briq            # Briq provider
 npm install @computesdk/buddy            # Buddy provider
+npm install @computesdk/canter           # Canter Linux sandboxes
 npm install @computesdk/gcp              # Google Cloud providers (Cloud Run: @computesdk/gcp/cloud-run)
 npm install @computesdk/cloudflare       # Cloudflare provider
 npm install @computesdk/cocoonstack      # Cocoon Stack provider
@@ -353,6 +355,7 @@ See individual provider READMEs for details:
 - **[@computesdk/brezel](./packages/brezel)** - Self-hosted Firecracker sandboxes with immutable environments
 - **[@computesdk/briq](./packages/briq)** - Sandboxes on microVMs with streaming commands, files, previews and interactive processes
 - **[@computesdk/buddy](./packages/buddy)** - Persistent Ubuntu sandboxes for agents, booting in milliseconds, with preview URLs and snapshots
+- **[@computesdk/canter](./packages/canter)** - Linux sandboxes with startup command queueing, streaming output, files and interactive processes
 - **[@computesdk/gcp](./packages/gcp)** - Google Cloud providers: Cloud Run sandboxes via `@computesdk/gcp/cloud-run`
 - **[@computesdk/cloudflare](./packages/cloudflare)** - Edge computing sandboxes
 - **[@computesdk/cocoonstack](./packages/cocoonstack)** - Self-hosted microVM sandboxes served from warm pools by sandboxd
