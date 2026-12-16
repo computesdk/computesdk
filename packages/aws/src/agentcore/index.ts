@@ -25,7 +25,7 @@ import {
 } from '@aws-sdk/client-bedrock-agentcore';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { randomUUID } from 'node:crypto';
-import { defineProvider, lifetimeSeconds, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
 import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, clampSessionTimeout } from './internal.js';
 import { agentcoreLifetime, DEFAULT_SESSION_TIMEOUT_SECONDS } from './metadata.js';
@@ -173,32 +173,6 @@ async function runOrThrow(sandbox: AgentCoreSandbox, command: string, failure: s
   if (result.exitCode !== 0) throw new Error(result.stderr || failure);
 }
 
-/**
- * The longest command one synchronous `executeCommand` carries. Code Interpreter
- * ends a synchronous request after 15 minutes ("Request timeout | 15 mins",
- * https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html),
- * so a longer or unlimited foreground command runs as a shell job instead.
- */
-export const MAX_SYNC_COMMAND_MS = 14 * 60_000;
-
-/** One synchronous executeCommand; a `timeout` is enforced in the session by `timeout -k` (exit 124). */
-async function runOnce(sandbox: AgentCoreSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const startTime = Date.now();
-  try {
-    const parsed = await execCaptured(sandbox, buildCommand(command, options));
-    const durationMs = Date.now() - startTime;
-    // `timeout -k` SIGKILLs a command that ignored SIGTERM (exit 137): that
-    // is still our timeout, so report it as 124 like the SIGTERM path.
-    if (options?.timeout && !options.background && parsed.exitCode === 137 && durationMs >= options.timeout) {
-      return { ...parsed, exitCode: TIMEOUT_EXIT_CODE, durationMs };
-    }
-    return { ...parsed, durationMs };
-  } catch (error) {
-    // A failed invocation (session expired, API error) throws; a command's own exit is a result.
-    throw Object.assign(new Error(`AgentCore runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
-  }
-}
-
 const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
   name: 'agentcore',
   methods: {
@@ -319,12 +293,14 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
         command: string,
         options?: RunCommandOptions,
       ): Promise<CommandResult> => {
-        // A synchronous request ends at 15 minutes, so a command with no timeout
-        // or a longer one runs as a shell job polled by short requests.
-        if (!options?.background && (!options?.timeout || options.timeout > MAX_SYNC_COMMAND_MS)) {
-          return runCommandViaShell((cmd, opts) => runOnce(sandbox, cmd, opts), command, { ...options, timeout: options?.timeout || undefined });
+        const startTime = Date.now();
+        try {
+          const parsed = await execCaptured(sandbox, buildCommand(command, options));
+          return { ...parsed, durationMs: Date.now() - startTime };
+        } catch (error) {
+          // A failed invocation (session expired, API error) throws; a command's own exit is a result.
+          throw Object.assign(new Error(`AgentCore runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
-        return runOnce(sandbox, command, options);
       },
 
       // Reports cached creation-time metadata. status is always 'running' (like

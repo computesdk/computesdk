@@ -2,10 +2,9 @@
  * Codesandbox Provider - Factory-based Implementation
  */
 
-import { CODESANDBOX_MAX_LIFETIME_MS, codesandboxLifetime } from './metadata';
 import { CodeSandbox } from '@codesandbox/sdk';
 import type { Sandbox as CodesandboxNativeSandbox, SandboxClient } from '@codesandbox/sdk';
-import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, InstanceSizeClass } from '@computesdk/provider';
 import {
@@ -15,6 +14,7 @@ import {
   codesandboxSizes,
   sizeTemplateOf,
   codesandboxPauseCapabilities,
+  codesandboxLifetime,
 } from './metadata';
 import type { CodesandboxConfig } from './metadata';
 
@@ -191,7 +191,7 @@ class SessionError extends Error {
 /**
  * Runs a wrapped command and resolves with its printed output once the SDK
  * reports it finished or its result file exists (`''` if only the file did),
- * or `undefined` past `timeoutMs`, after killing it (its shell goes, and the command with it).
+ * or `undefined` past `timeoutMs`.
  */
 async function runToCompletion(
   client: SandboxClient,
@@ -224,9 +224,7 @@ async function runToCompletion(
     ? undefined
     : new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), timeoutMs); });
   try {
-    const output = await Promise.race([finished, polled, ...(deadline ? [deadline] : [])]);
-    if (output === undefined) await cmd.kill().catch(() => undefined);
-    return output;
+    return await Promise.race([finished, polled, ...(deadline ? [deadline] : [])]);
   } finally {
     settled = true;
     clearTimeout(timer);
@@ -242,17 +240,12 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
       create: async (config: CodesandboxConfig, options?: CreateInstanceOptions) => {
         const sdk = sdkFor(config);
         try {
-          // `timeout` becomes the idle-hibernation timer, which guarantees the VM
-          // that much running time (codesandboxLifetime). Without one the
-          // workspace default (300 s free / 1800 s pro) applies.
           const {
-            timeout, envs, name: _name, metadata: _metadata,
+            timeout: _timeout, envs, name: _name, metadata: _metadata,
             templateId: optTemplateId, snapshotId, sandboxId: _sandboxId,
             namespace: _namespace, directory: _directory, ...providerOptions
           } = options || {};
           const createOptions: any = { ...providerOptions };
-          const lifetimeMs = timeout ?? (config.timeout === undefined ? undefined : Math.min(config.timeout, CODESANDBOX_MAX_LIFETIME_MS));
-          if (lifetimeMs !== undefined) createOptions.hibernationTimeoutSeconds = lifetimeSeconds(lifetimeMs);
           // A snapshot is a hibernated fork: restoring forks it again, so the
           // snapshot stays reusable and every restore is a new sandbox.
           const templateId = snapshotId || optTemplateId || config.templateId;
@@ -333,10 +326,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
           if (!parsed) {
             return { stdout: output.replace(/\r\n/g, '\n'), stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
           }
-          const durationMs = Date.now() - startTime;
-          // timeout(1) answers 137 when it had to follow up with SIGKILL (`-k 2`).
-          if (parsed.exitCode === 137 && options?.timeout && durationMs >= options.timeout) parsed.exitCode = TIMEOUT_EXIT_CODE;
-          return { ...parsed, durationMs };
+          return { ...parsed, durationMs: Date.now() - startTime };
         };
         try {
           try {
@@ -361,7 +351,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         provider: 'codesandbox',
         status: 'running',
         createdAt: new Date(),
-        // An idle-hibernation timer, not a deadline: no configured lifetime to report.
+        // No configured lifetime to report (see codesandboxLifetime).
         timeout: 0,
         metadata: { cluster: sandbox.cluster, bootupType: sandbox.bootupType, isUpToDate: sandbox.isUpToDate }
       }),

@@ -102,7 +102,7 @@ The node reaps a sandbox when its claim lease runs out: 5 minutes by default (`t
 ## Limitations
 
 - sandboxd scopes a sandbox to the token minted at claim time, so `getById` and `list` return only the sandboxes this process claimed (the node's own index is visible through the sandboxd API). `destroy` by id also works with a node token.
-- A command without a `timeout` runs until it exits. With one, it is killed at that time and returns exit code 124.
+- A command without an explicit `timeout` is bounded by `requestTimeoutMs` (120 s by default); pass `timeout` for longer builds.
 - Tokens travel as bearer headers: use an `https://` endpoint outside a private network. Nothing connects until the first call; `preconnect: true` opens the HTTP/2 session when the factory runs instead, so the first sandbox call skips DNS and the TLS handshake.
 - A node in a cluster may answer a claim with a redirect to a peer; this provider refuses it. Point `baseUrl` at a node that serves the pool.
 - Snapshots and templates are managed through sandboxd's own API (checkpoints, promote) and are not exposed here.

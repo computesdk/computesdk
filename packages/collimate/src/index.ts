@@ -14,7 +14,7 @@
  *   await sandbox.destroy();
  */
 
-import { defineProvider, runCommandViaShell, TIMEOUT_EXIT_CODE } from "@computesdk/provider";
+import { defineProvider } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, FileEntry } from "computesdk";
 import type { PauseCapabilities } from "@computesdk/provider";
 import {
@@ -22,7 +22,6 @@ import {
   CollimateError,
   type CreateSessionResponse,
   type ExecRequest,
-  type ExecResponse,
   type SessionInfo,
 } from "./client.js";
 
@@ -35,8 +34,7 @@ export interface CollimateConfig {
   templateId?: string;
   /**
    * Unused. Collimate's session cap comes from the API key's tier (see
-   * `collimateLifetime`) and commands are only killed when `runCommand` is
-   * given a `timeout`.
+   * `collimateLifetime`); the create API has no lifetime field.
    */
   timeout?: number;
 }
@@ -60,17 +58,6 @@ export const collimateLifetime = {
 
 /** Suspend snapshots "the exact process memory and filesystem" (https://docs.collimate.ai/core/suspend-resume/). */
 export const collimatePauseCapabilities: PauseCapabilities = { memory: true };
-
-/**
- * The longest command one exec request carries. The API caps `timeout_seconds`
- * at 3600 ("Max wall-clock for the exec (<= 3600)", openapi.yaml) and holds the
- * HTTP response until the command ends (https://docs.collimate.ai/core/exec/),
- * but Node's fetch (undici) gives up waiting for response headers after 300 s,
- * so a direct exec stays well under that. Longer commands, and commands with no
- * timeout (the API's default when `timeout_seconds` is omitted is undocumented),
- * run as shell jobs whose own calls stay short.
- */
-const MAX_DIRECT_EXEC_MS = 240_000;
 
 export interface CollimateSandbox {
   sessionId: string;
@@ -165,59 +152,6 @@ function buildCommand(
   return cmd;
 }
 
-async function runCollimateCommand(
-  sandbox: CollimateSandbox,
-  command: string,
-  options?: RunCommandOptions,
-): Promise<CommandResult> {
-  if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_DIRECT_EXEC_MS)) {
-    return runCommandViaShell(
-      (cmd, opts) => runCollimateCommand(sandbox, cmd, { ...opts, timeout: opts?.timeout ?? 60_000 }),
-      command,
-      options ?? {},
-    );
-  }
-  const fullCmd = buildCommand(command, options as {
-    cwd?: string;
-    env?: Record<string, string>;
-  });
-
-  const timeoutSecs = options?.timeout
-    ? Math.ceil(options.timeout / 1000)
-    : undefined;
-
-  const body: ExecRequest = {
-    commands: [["bash", "-lc", fullCmd]],
-    ...(timeoutSecs !== undefined && { timeout_seconds: timeoutSecs }),
-  };
-
-  const startTime = Date.now();
-  let resp: ExecResponse;
-  try {
-    resp = await sandbox.client.execSession(sandbox.sessionId, body);
-  } catch (error) {
-    // A gateway timeout on a command with a deadline is that deadline passing.
-    if (
-      options?.timeout !== undefined &&
-      error instanceof CollimateError &&
-      (error.status === 408 || error.status === 504)
-    ) {
-      return { stdout: "", stderr: error.message, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
-    }
-    throw error;
-  }
-
-  // The guest kills the command at `timeout_seconds`; report that as 124.
-  const timedOut =
-    options?.timeout !== undefined && resp.exit_code !== 0 && resp.exec_time_ms >= options.timeout;
-  return {
-    stdout: resp.stdout,
-    stderr: resp.stderr,
-    exitCode: timedOut ? TIMEOUT_EXIT_CODE : resp.exit_code,
-    durationMs: resp.exec_time_ms,
-  };
-}
-
 export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
   name: "collimate",
   methods: {
@@ -262,7 +196,33 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
         await client.deleteSession(sandboxId, true);
       },
 
-      runCommand: runCollimateCommand,
+      async runCommand(sandbox, command, options?: RunCommandOptions): Promise<CommandResult> {
+        const fullCmd = buildCommand(command, options as {
+          cwd?: string;
+          env?: Record<string, string>;
+        });
+
+        const timeoutSecs = options?.timeout
+          ? Math.ceil(options.timeout / 1000)
+          : undefined;
+
+        const body: ExecRequest = {
+          commands: [["bash", "-lc", fullCmd]],
+          ...(timeoutSecs !== undefined && { timeout_seconds: timeoutSecs }),
+        };
+
+        const resp = await sandbox.client.execSession(
+          sandbox.sessionId,
+          body,
+        );
+
+        return {
+          stdout: resp.stdout,
+          stderr: resp.stderr,
+          exitCode: resp.exit_code,
+          durationMs: resp.exec_time_ms,
+        };
+      },
 
       async getInfo(sandbox): Promise<InstanceInfo> {
         const info = await sandbox.client.getSession(sandbox.sessionId);

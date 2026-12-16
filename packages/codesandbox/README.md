@@ -25,6 +25,7 @@ import { codesandbox } from '@computesdk/codesandbox';
 const compute = codesandbox({
   apiKey: process.env.CSB_API_KEY,
   templateId: 'universal', // Optional: specify template
+  timeout: 600000 // 10 minutes
 });
 
 const sandbox = await compute.instances.create();
@@ -53,7 +54,7 @@ interface CodesandboxConfig {
   templateId?: string;
   /** Default runtime environment (e.g. 'node', 'python') */
   runtime?: string;
-  /** Unused: CodeSandbox VMs have no fixed lifetime (they hibernate when idle); the platform enforces deadlines. */
+  /** Execution timeout in milliseconds */
   timeout?: number;
 }
 ```

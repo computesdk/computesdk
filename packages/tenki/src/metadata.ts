@@ -88,8 +88,10 @@ export const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, o
   };
 };
 
-// https://luxor.ai/docs/sandbox/sessions#session-lifetime
-// Create caps the initial deadline at 24h, with no total cap across extensions.
+// Unbounded: "Total lifetime across repeated `extend`s | Not capped"; "Max
+// duration at create or update: 24 hours" and one `extend` adds "Up to 24
+// hours" (https://luxor.ai/docs/sandbox/sessions#session-lifetime). A longer
+// create timeout is reached by extending during create.
 export const LUXOR_MAX_INITIAL_LIFETIME_MS = 24 * 3_600_000;
 export const luxorLifetime = { unbounded: true, defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
 

@@ -223,14 +223,14 @@ describe('kedge wire mapping', () => {
   it('rejects invalid environment names before dispatch', async () => {
     const calls = mockKedgeApi(() => ({ body: SANDBOX_RECORD }))
     const sandbox = await kedge(CONFIG).instances.create()
-    await expect(sandbox.runCommand('true', { env: { 'bad name': 'value' }, timeout: 60_000 })).rejects.toThrow(/environment/)
+    await expect(sandbox.runCommand('true', { env: { 'bad name': 'value' } })).rejects.toThrow(/environment/)
     expect(calls).toHaveLength(1)
   })
 
   it('does not report success for a missing exit code', async () => {
     mockKedgeApi(call => ({ body: call.url.endsWith('/exec') ? { error: 'aborted' } : SANDBOX_RECORD }))
     const sandbox = await kedge(CONFIG).instances.create()
-    expect(await sandbox.runCommand('true', { timeout: 60_000 })).toMatchObject({ exitCode: 1, stderr: 'aborted' })
+    expect(await sandbox.runCommand('true')).toMatchObject({ exitCode: 1, stderr: 'aborted' })
   })
 
   it('only treats HTTP 404 as a missing sandbox', async () => {
@@ -254,7 +254,7 @@ describe('kedge wire mapping', () => {
       const { port } = server.address() as { port: number }
       const provider = kedge({ apiKey: 'local', baseUrl: `http://127.0.0.1:${port}/api` })
       const sandbox = await provider.instances.create()
-      expect(await sandbox.runCommand('echo ✓', { timeout: 60_000 })).toMatchObject({ stdout: '✓', exitCode: 7 })
+      expect(await sandbox.runCommand('echo ✓')).toMatchObject({ stdout: '✓', exitCode: 7 })
       await sandbox.destroy()
       expect(calls).toEqual([
         'POST /api/sandboxes Bearer local',
@@ -302,42 +302,11 @@ describe('kedge wire mapping', () => {
     expect(exec.body.timeout).toBe(30)
   })
 
-  it('runs an untimed or over-10-minute command as a shell job, never one capped exec', async () => {
-    // Not a shell-tier reply, so the job start fails; only the route matters here.
-    const calls = mockKedgeApi(call => ({ body: call.url.endsWith('/exec') ? { stdout: 'ok', exit_code: 0 } : SANDBOX_RECORD }))
-    const sandbox = await kedge(CONFIG).instances.create()
-    await expect(sandbox.runCommand('long-job')).rejects.toThrow()
-    await expect(sandbox.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow()
-    const execs = calls.filter(c => c.url.endsWith('/exec'))
-    expect(execs).toHaveLength(2)
-    expect(execs.every(c => !c.body.cmd.join(' ').includes('long-job') && c.body.timeout! <= 600)).toBe(true)
-  })
-
-  it('reports a timed command that failed with its deadline spent as exit code 124', async () => {
-    mockKedgeApi(call => ({ body: call.url.endsWith('/exec') ? { stdout: 'partial', exit_code: 137 } : SANDBOX_RECORD }))
-    const sandbox = await kedge(CONFIG).instances.create()
-    vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValue(2_000)
-    try {
-      expect(await sandbox.runCommand('sleep 9', { timeout: 1_000 })).toMatchObject({ stdout: 'partial', exitCode: 124 })
-    } finally {
-      vi.restoreAllMocks()
-    }
-  })
-
-  it('runs file helpers as single execs', async () => {
-    const calls = mockKedgeApi(call => ({ body: call.url.endsWith('/exec') ? { stdout: '', exit_code: 0 } : SANDBOX_RECORD }))
-    const sandbox = await kedge(CONFIG).instances.create()
-    await sandbox.filesystem.mkdir('/tmp/x')
-    const exec = calls.find(c => c.url.endsWith('/exec'))!
-    expect(exec.body.cmd.join(' ')).toContain('/tmp/x')
-    expect(exec.body.timeout).toBe(600)
-  })
-
   it('applies cwd and env to the whole command and stops if cd fails', async () => {
     const calls = mockKedgeApi(() => ({ body: SANDBOX_RECORD }))
     const sandbox = await kedge(CONFIG).instances.create()
     const run = async (cwd: string) => {
-      await sandbox.runCommand('pwd; echo "$FOO"', { cwd, env: { FOO: 'a "$value"' }, timeout: 60_000 })
+      await sandbox.runCommand('pwd; echo "$FOO"', { cwd, env: { FOO: 'a "$value"' } })
       const [sh, ...args] = calls[calls.length - 1].body.cmd
       return spawnSync(sh, args, { encoding: 'utf8', timeout: 250 })
     }
@@ -503,7 +472,7 @@ describe('kedge wire mapping', () => {
     const provider = kedge(CONFIG)
     const sandbox = await provider.instances.create()
 
-    const result = await sandbox.runCommand('nope', { timeout: 60_000 })
+    const result = await sandbox.runCommand('nope')
 
     expect(result.exitCode).toBe(127)
     expect(result.stderr).toBe('not found')

@@ -432,10 +432,7 @@ export class ExecOutput {
       // A command killed by a signal reports 128 + the signal number, as a shell does.
       const { exitCode, signal, timedOut } = frame.exit;
       this.exitCode = timedOut ? TIMEOUT_EXIT_CODE : signal ? 128 + signal : (exitCode ?? -1);
-    } else if (frame.error?.error_code === 'command_timeout') {
-      // Normally followed by an exit frame with `timedOut`; on its own it still means the timeout stopped the command.
-      this.exitCode ??= TIMEOUT_EXIT_CODE;
-    } else if (frame.error) {
+    } else if (frame.error && frame.error.error_code !== 'command_timeout') {
       this.failure = frame.error;
     }
   }
@@ -457,22 +454,11 @@ async function runCommand(instance: StyneInstance, command: string, options: Run
   const output = new ExecOutput(options);
   // A command can stay silent for as long as it runs, so only a command with a timeout has a request limit.
   const limit = options.timeout && options.timeout > 0 ? options.timeout + COMMAND_TIMEOUT_GRACE_MS : 0;
-  let reply: Awaited<ReturnType<typeof sandboxRequest>>;
-  try {
-    reply = await sandboxRequest(instance, 'POST', sandboxPath(instance.id, '/exec'), {
-      body: execRequest(command, options),
-      onData: (chunk) => output.push(chunk),
-      timeoutMs: options.background ? undefined : limit,
-    });
-  } catch (error) {
-    // Our request limit (timeout + grace) passed without the API's answer: the stream is
-    // cancelled, and a timed-out command reports 124 rather than an error.
-    if (limit > 0 && (error as { code?: string }).code === 'ETIMEDOUT' && Date.now() - start >= options.timeout!) {
-      output.end();
-      return { stdout: output.stdout, stderr: output.stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - start };
-    }
-    throw error;
-  }
+  const reply = await sandboxRequest(instance, 'POST', sandboxPath(instance.id, '/exec'), {
+    body: execRequest(command, options),
+    onData: (chunk) => output.push(chunk),
+    timeoutMs: options.background ? undefined : limit,
+  });
   expectStatus(reply, 'run command', [200]);
   output.end();
   if (output.exitCode === undefined) {

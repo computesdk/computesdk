@@ -6,12 +6,12 @@
  * `gcloud beta run deploy --sandbox-launcher`.
  */
 
-import { cloudRunLifetime } from './metadata';
+import { cloudRunLifetime } from './metadata'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
-import { INSTANCE_SIZE_PROFILES, InstanceSizeError, defineProvider, escapeShellArg, runCommandViaShell, ShellProcessUnsupportedError } from '@computesdk/provider'
+import { INSTANCE_SIZE_PROFILES, InstanceSizeError, defineProvider, escapeShellArg } from '@computesdk/provider'
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -44,8 +44,7 @@ export {
 } from './metadata'
 
 const DEFAULT_SANDBOX_BINARY = '/usr/local/gcp/bin/sandbox'
-/** Deadline of the CLI call that starts a stateful sandbox (not its lifetime). */
-const CREATE_TIMEOUT_MS = 300_000
+const DEFAULT_TIMEOUT_MS = 300_000
 
 export interface CloudRunSandbox {
   id: string
@@ -291,8 +290,7 @@ async function runSandboxCli(
   options?: { timeout?: number; onStdout?: (data: string) => void; onStderr?: (data: string) => void }
 ): Promise<SpawnResult> {
   const controller = new AbortController()
-  // No timeout: the command runs until it ends.
-  const timeout = options?.timeout ? setTimeout(() => controller.abort(), options.timeout) : undefined
+  const timeout = setTimeout(() => controller.abort(), options?.timeout ?? DEFAULT_TIMEOUT_MS)
 
   return new Promise<SpawnResult>((resolve, reject) => {
     const child = spawn(getBinary(config), args, {
@@ -318,7 +316,7 @@ async function runSandboxCli(
     child.on('error', (error) => {
       clearTimeout(timeout)
       if ((error as NodeJS.ErrnoException).name === 'AbortError') {
-        resolve({ stdout, stderr: stderr || `Command timed out after ${options?.timeout}ms`, exitCode: 124 })
+        resolve({ stdout, stderr: stderr || `Command timed out after ${options?.timeout ?? DEFAULT_TIMEOUT_MS}ms`, exitCode: 124 })
         return
       }
       reject(error)
@@ -339,37 +337,6 @@ function withShellOptions(command: string, options?: RunCommandOptions): string 
   if (options?.cwd) fullCommand = `cd "${escapeShellArg(options.cwd)}" && ${fullCommand}`
   if (options?.background) fullCommand = `nohup /bin/sh -c "${escapeShellArg(fullCommand)}" >/dev/null 2>&1 &`
   return fullCommand
-}
-
-/**
- * The longest one gateway exec may run. Cloud Run ends a request at the
- * service's request timeout (300 s by default, https://cloud.google.com/run/docs/configuring/request-timeout)
- * and Node's fetch drops a response with no headers after 300 s, so a stateful
- * command with no timeout, or a longer one, runs as a shell job whose short
- * execs poll it. Ephemeral (`do`) commands get a fresh sandbox per exec, so
- * they can't, and stay bounded by the request timeout.
- */
-const REMOTE_EXEC_MAX_MS = 240_000
-
-/** Runs a stateful command that may outlast one exec as a shell job; others, and a rootfs without the tier's tools, use `direct`. */
-async function viaShellTier(
-  sandbox: CloudRunSandbox,
-  command: string,
-  options: RunCommandOptions | undefined,
-  direct: (sandbox: CloudRunSandbox, command: string, options: RunCommandOptions) => Promise<CommandResult>
-): Promise<CommandResult> {
-  const longRunning = sandbox.remote
-    && getExecutionMode(sandbox.config) === 'stateful'
-    && !options?.background
-    && (options?.timeout === undefined || options.timeout > REMOTE_EXEC_MAX_MS)
-  if (!longRunning) return direct(sandbox, command, options ?? {})
-  try {
-    return await runCommandViaShell((cmd, opts) => execInSandbox(sandbox, cmd, opts), command, options ?? {})
-  } catch (error) {
-    // The tier refuses before launching anything, so one plain exec is still safe.
-    if (error instanceof ShellProcessUnsupportedError) return direct(sandbox, command, options ?? {})
-    throw error
-  }
 }
 
 async function execInSandbox(sandbox: CloudRunSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
@@ -430,8 +397,7 @@ async function streamInSandbox(sandbox: CloudRunSandbox, command: string, option
   let stdout = ''
   let stderr = ''
   const controller = new AbortController()
-  // No timeout: no client deadline either.
-  const timer = options.timeout ? setTimeout(() => controller.abort(), options.timeout + 30_000) : undefined
+  const timer = setTimeout(() => controller.abort(), (options.timeout ?? DEFAULT_TIMEOUT_MS) + 30_000)
   try {
     const response = await gatewayFetch(sandbox.config, '/v1/sandbox/exec/stream', sandboxRequestBody(sandbox.config, {
       sandboxId: sandbox.id,
@@ -471,7 +437,7 @@ async function streamInSandbox(sandbox: CloudRunSandbox, command: string, option
     return { stdout, stderr, exitCode, durationMs: Math.round(performance.now() - start) }
   } catch (error) {
     if (controller.signal.aborted) {
-      return { stdout, stderr: stderr || `Command timed out after ${options.timeout}ms`, exitCode: 124, durationMs: Math.round(performance.now() - start) }
+      return { stdout, stderr: stderr || `Command timed out after ${options.timeout ?? DEFAULT_TIMEOUT_MS}ms`, exitCode: 124, durationMs: Math.round(performance.now() - start) }
     }
     // An API or stream failure throws (docs/sdk/errors.md); the output seen so far rides on the error.
     throw Object.assign(new Error(`Cloud Run runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error, stdout, stderr })
@@ -524,8 +490,7 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
               ...(options?.name != null ? { sandboxId } : {}),
               env: sandboxConfig.env,
               workdir: sandboxConfig.workdir,
-              // Kept from the idle reaper until it ends; the platform enforces the deadline.
-              ...(options?.timeout ? { lifetimeMs: options.timeout } : {}),
+              // `timeout` is the lifetime, not the create deadline: the gateway's own default applies.
               ...(snapshotId ? { snapshotId } : {}),
             }), session)
             const createdId = response?.sandboxId ?? options?.name
@@ -547,8 +512,8 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
           const args = [...buildBaseArgs(sandboxConfig), 'run', sandboxId, '--detach']
           pushRunArgs(args, sandboxConfig, options?.envs, options?.directory)
           args.push(...(sandboxConfig.runArgs ?? []))
-          // A local sandbox has no reaper and no lifetime field; the platform enforces the deadline.
-          const result = await runSandboxCli(sandboxConfig, args, { timeout: CREATE_TIMEOUT_MS })
+          // The CLI call's own deadline, not the sandbox lifetime.
+          const result = await runSandboxCli(sandboxConfig, args, { timeout: DEFAULT_TIMEOUT_MS })
           if (result.exitCode !== 0) {
             throw new Error(result.stderr || `Failed to create Cloud Run sandbox ${sandboxId}`)
           }
@@ -596,11 +561,9 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
         activeSandboxes.delete(sandboxId)
       },
 
-      runCommand: (sandbox: CloudRunSandbox, command: string, options?: RunCommandOptions) =>
-        viaShellTier(sandbox, command, options, execInSandbox),
+      runCommand: execInSandbox,
 
-      streamCommand: (sandbox: CloudRunSandbox, command: string, options: RunCommandOptions) =>
-        viaShellTier(sandbox, command, options, streamInSandbox),
+      streamCommand: streamInSandbox,
 
       getInfo: async (sandbox: CloudRunSandbox): Promise<InstanceInfo> => ({
         id: sandbox.id,

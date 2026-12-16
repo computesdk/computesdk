@@ -231,8 +231,7 @@ describe('Boat commands and filesystem', () => {
     const instance = await provider().instances.create();
     vi.mocked(runCommand).mockImplementation(() => frames('', '', null));
     expect((await instance.runCommand('long command', { timeout: 900000 })).exitCode).toBe(1);
-    // Core treats a zero timeout as none, so the adapter runs the command with no kill.
-    expect((await instance.runCommand('no deadline', { timeout: 0 })).exitCode).toBe(1);
+    await expect(instance.runCommand('invalid', { timeout: -1 })).rejects.toThrow('non-negative');
   });
 
   it('stops a timed-out detached command and preserves partial output', async () => {

@@ -53,11 +53,11 @@ describe('namespace create deadline', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('declares an unbounded, extendable lifetime with the one-hour default', () => {
-    expect(namespace({ token: 'ns_test' }).sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
+  it('declares an unknown, extendable lifetime with the one-hour default', () => {
+    expect(namespace({ token: 'ns_test' }).sandbox.lifetime).toEqual({ unknown: true, defaultMs: 3_600_000, extendable: true });
   });
 
-  it('sets a 72 h deadline (no platform cap; workspace policy may shorten it)', async () => {
+  it('sets a 72 h deadline from the create timeout', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-02T15:30:00Z'));
     const calls = mockFetch();

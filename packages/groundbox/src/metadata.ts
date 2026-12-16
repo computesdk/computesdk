@@ -36,7 +36,7 @@ export const MAX_VCPUS = 16;
 /** The largest standard size that was booted and measured through this adapter (xl). */
 export const VERIFIED_MAX_VCPUS = 8;
 export const MAX_MEMORY_GB_PER_VCPU = 4;
-/** Lifetimes: one hour unless a timeout is given, 30 days at most, renewable. */
+/** Lifetimes: one hour unless a timeout is given, 30 days at most, renewable (@groundbox/sdk SANDBOX_DEFAULT_TIMEOUT_MINUTES, SANDBOX_MAX_TIMEOUT_MINUTES). */
 export const DEFAULT_LIFETIME_MINUTES = 60;
 export const MAX_LIFETIME_MINUTES = 30 * 24 * 60;
 

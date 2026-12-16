@@ -48,8 +48,11 @@ export const spritesSizes: InstanceSizeResolver<SpritesConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { config: { max_cpus: vcpus, max_ram_gb: ramGb } } };
 };
 
-// A sprite persists until it is deleted; idle only suspends it.
-export const spritesLifetime = { unbounded: true } as const;
+// Unknown: the docs call a sprite "a persistent Linux environment that sleeps
+// when nothing is using it" and list no lifetime limit
+// (https://docs.fly.io/sprites/sprites-2/overview.md), but never state that it
+// runs until deleted or has no maximum. Idle only sleeps it (filesystem kept).
+export const spritesLifetime = { unknown: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const spritesPauseCapabilities: PauseCapabilities = { memory: true };

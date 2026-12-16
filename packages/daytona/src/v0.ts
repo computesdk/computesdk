@@ -9,7 +9,7 @@ import { Daytona } from '@daytona/sdk';
 import type { DaytonaV0Client } from '@daytona/sdk';
 import type { Sandbox as DaytonaV0Sandbox } from '@daytona/sdk/v0';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
@@ -230,28 +230,12 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
           const wrapped = `(\n${fullCommand}\n) 2>${escapeShellArg(errFile)}; __dy_ec=$?; echo "${delim}$__dy_ec"; cat ${escapeShellArg(errFile)} 2>/dev/null; rm -f ${escapeShellArg(errFile)}`;
 
           const env = options?.env && Object.keys(options.env).length > 0 ? options.env : undefined;
-          // The toolbox kills the command at `timeout` seconds and answers 408. Omitted, it
-          // defaults to 10 seconds (toolbox-api-client ExecuteRequest.timeout), so no
-          // timeout sends 0, which disables the server-side limit.
-          let response;
-          try {
-            response = await sandbox.process.executeCommand(
-              wrapped,
-              options?.cwd,
-              env,
-              options?.timeout !== undefined ? Math.max(1, Math.ceil(options.timeout / 1000)) : 0,
-            );
-          } catch (error) {
-            if (options?.timeout !== undefined && (error as { statusCode?: number })?.statusCode === 408) {
-              return {
-                stdout: '',
-                stderr: `Command timed out after ${options.timeout}ms`,
-                exitCode: TIMEOUT_EXIT_CODE,
-                durationMs: Date.now() - startTime,
-              };
-            }
-            throw error;
-          }
+          const response = await sandbox.process.executeCommand(
+            wrapped,
+            options?.cwd,
+            env,
+            options?.timeout !== undefined ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined,
+          );
           const merged = response.result || '';
           const delimIdx = merged.lastIndexOf(delim);
           let stdout = merged;

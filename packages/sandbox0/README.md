@@ -81,8 +81,8 @@ Per-create `templateId`, `snapshotId`, `memory`, `envs`, `ttl`, `hardTtl`, and `
 Foreground `runCommand` calls start an asynchronous Sandbox0 Context, follow
 its WebSocket terminal event, and read the final result from the Context API.
 If the WebSocket disconnects, the provider polls the Context until it exits.
-The command `timeout` is also applied as the Context TTL; a timed-out call deletes
-the Context and returns exit code 124.
+The command `timeout` is also applied as the Context TTL, and a timed-out call
+attempts to delete the Context.
 
 `destroy` is idempotent and retries short-lived throttling or server failures. Setting `hardTtl` is still recommended for automated workloads so a failed client cannot leave a sandbox indefinitely.
 

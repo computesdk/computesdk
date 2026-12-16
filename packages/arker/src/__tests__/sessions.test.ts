@@ -105,7 +105,7 @@ describe('Arker command sessions (mock)', () => {
     const sandbox = await arker(config).instances.create();
     const first = sandbox.runCommand('sleep 60');
     const late = sandbox.runCommand('sleep 30', { timeout: 20 });
-    await expect(late).resolves.toMatchObject({ exitCode: 124 });
+    await expect(late).rejects.toThrow(/timed out/);
     // Still busy until Arker kills it, so a new command gets another session.
     const other = sandbox.runCommand('echo a');
     await settle();
@@ -126,7 +126,7 @@ describe('Arker command sessions (mock)', () => {
   it('keeps the default session for the next command after one in it timed out', async () => {
     const { running } = mockVm();
     const sandbox = await arker(config).instances.create();
-    await expect(sandbox.runCommand('npm test', { timeout: 20 })).resolves.toMatchObject({ exitCode: 124 });
+    await expect(sandbox.runCommand('npm test', { timeout: 20 })).rejects.toThrow(/timed out/);
     const next = sandbox.runCommand('git status');
     await settle();
     // Same shell as before, so an earlier `cd` still holds; Arker queues it behind the dying run.
@@ -134,24 +134,6 @@ describe('Arker command sessions (mock)', () => {
     expect(running[1].command).toBe('git status');
     running.forEach((r) => r.finish());
     await next;
-  });
-
-  it('sends no kill bound and waits as long as a command with no timeout runs', async () => {
-    const { vm, running } = mockVm();
-    const sandbox = await arker(config).instances.create();
-    const pending = sandbox.runCommand('sleep 600');
-    await settle();
-    expect(vm.run.mock.calls[0][1]).not.toHaveProperty('timeout');
-    running[0].finish();
-    await expect(pending).resolves.toMatchObject({ exitCode: 0 });
-  });
-
-  it('sends the timeout as Arker\'s kill bound and reports a run it killed as 124', async () => {
-    const { vm } = mockVm();
-    vm.run.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve({ stdout: '', stderr: '', exitCode: 137 }), 30)));
-    const sandbox = await arker(config).instances.create();
-    await expect(sandbox.runCommand('sleep 60', { timeout: 1 })).resolves.toMatchObject({ exitCode: 124 });
-    expect(vm.run.mock.calls[0][1]).toMatchObject({ timeout: 1 });
   });
 
   it('queues in the default session when the VM refuses another session', async () => {

@@ -7,7 +7,7 @@
  * @see https://gravixlayer.ai
  */
 
-import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider'
+import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -26,7 +26,7 @@ import type {
   CreateVolumeOptions,
   ListVolumesOptions,
 } from '@computesdk/provider'
-import { GravixLayer, GravixLayerTimeoutError, Runtime, TemplateBuilder, type RuntimeInfo, type StorageBucket } from 'gravixlayer'
+import { GravixLayer, Runtime, TemplateBuilder, type RuntimeInfo, type StorageBucket } from 'gravixlayer'
 
 import {
   GRAVIXLAYER_SIZE_TEMPLATES,
@@ -443,25 +443,7 @@ async function publishedUrl(sandbox: Runtime, port: number): Promise<string> {
   }
 }
 
-/**
- * A foreground command sent with no timeout gets the server's 300 s default
- * ("Omitted or `0`: 300 seconds for a foreground command",
- * docs.gravixlayer.ai/documentation/agentruntime/command-execution/run-command)
- * and the SDK's 60 s HTTP deadline, so it runs as a shell job instead: only
- * the caller's timeout kills it (exit 124).
- */
 async function runCommand(
-  sandbox: Runtime,
-  command: string,
-  options: RunCommandOptions = {},
-): Promise<CommandResult> {
-  if (!options.background && options.timeout === undefined) {
-    return runCommandViaShell((cmd, opts) => runOnce(sandbox, cmd, opts), command, options)
-  }
-  return runOnce(sandbox, command, options)
-}
-
-async function runOnce(
   sandbox: Runtime,
   command: string,
   options: RunCommandOptions = {},
@@ -495,21 +477,11 @@ async function runOnce(
     return { stdout: '', stderr: '', exitCode: 0, durationMs: elapsedMs(started) }
   }
 
-  let result: Awaited<ReturnType<Runtime['runCmd']>>
-  try {
-    result = await sandbox.runCmd(command, opts)
-  } catch (error) {
-    // The SDK's HTTP deadline is the command's timeout plus 30 s; reaching it is a timeout too.
-    if (options.timeout !== undefined && error instanceof GravixLayerTimeoutError) {
-      return { stdout: '', stderr: error.message, exitCode: TIMEOUT_EXIT_CODE, durationMs: elapsedMs(started) }
-    }
-    throw error
-  }
+  const result = await sandbox.runCmd(command, opts)
   return {
     stdout: result.stdout,
     stderr: result.stderr,
-    // The server kills a command at its deadline and flags it `timed_out`.
-    exitCode: result.timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
+    exitCode: result.exitCode,
     durationMs:
       typeof result.durationMs === 'number' && Number.isFinite(result.durationMs)
         ? Math.max(0, result.durationMs)

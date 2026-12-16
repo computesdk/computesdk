@@ -10,7 +10,6 @@ vi.mock('maritime-sdk', async (original) => {
   return { ...actual, Maritime };
 });
 
-import { MaritimeSandboxError } from 'maritime-sdk';
 import { maritime } from '../index';
 
 function sandbox() {
@@ -50,7 +49,7 @@ describe('maritime lifetime (mock-only)', () => {
     expect(mocks.create.mock.calls[0][0]).not.toHaveProperty('timeLimitSeconds');
     await maritime({ apiKey: 'mk_test' }).instances.create({ timeout: 2 * 86_400_000 });
     expect(mocks.create.mock.calls[1][0]).not.toHaveProperty('timeLimitSeconds');
-    expect(mocks.create.mock.calls[1][0]).toHaveProperty('keepAwake', true);
+    expect(mocks.create.mock.calls[1][0]).not.toHaveProperty('keepAwake');
   });
 
   it('uses config.timeout as the default and on snapshot restores', async () => {
@@ -64,38 +63,5 @@ describe('maritime lifetime (mock-only)', () => {
   it('reports the time limit from getInfo', async () => {
     const instance = await maritime({ apiKey: 'mk_test' }).instances.create({ timeout: 120_000 });
     expect((await instance.getInfo()).timeout).toBe(120_000);
-  });
-
-  it('rounds command timeouts up', async () => {
-    const instance = await maritime({ apiKey: 'mk_test' }).instances.create();
-    await instance.runCommand('x', { timeout: 1500 });
-    expect(mocks.run).toHaveBeenLastCalledWith('x', expect.objectContaining({ timeoutSeconds: 2 }));
-  });
-
-  it('runs a command without timeout as a shell job, not one run capped at 3,600 s', async () => {
-    const instance = await maritime({ apiKey: 'mk_test' }).instances.create();
-    mocks.run.mockRejectedValue(new Error('stop after start'));
-    await expect(instance.runCommand('sleep 5000')).rejects.toThrow();
-    const [script, params] = mocks.run.mock.calls[0];
-    expect(script).not.toBe('sleep 5000');
-    expect(params.timeoutSeconds).toBeLessThanOrEqual(3600);
-  });
-
-  it('returns 124 when a command runs out of time', async () => {
-    const instance = await maritime({ apiKey: 'mk_test' }).instances.create();
-    const error = Object.assign(Object.create(MaritimeSandboxError.prototype), {
-      code: 'command_timeout', message: 'timed out', command: { stdout: 'partial', stderr: '' },
-    });
-    mocks.run.mockRejectedValueOnce(error);
-    expect(await instance.runCommand('sleep 5', { timeout: 1000 })).toMatchObject({ stdout: 'partial', exitCode: 124 });
-  });
-
-  it('runs a command longer than one run allows as a shell job', async () => {
-    const instance = await maritime({ apiKey: 'mk_test' }).instances.create();
-    mocks.run.mockRejectedValue(new Error('stop after start'));
-    await expect(instance.runCommand('sleep 5000', { timeout: 5_000_000 })).rejects.toThrow();
-    const [script, params] = mocks.run.mock.calls[0];
-    expect(script).not.toBe('sleep 5000');
-    expect(params.timeoutSeconds).toBeLessThanOrEqual(3600);
   });
 });

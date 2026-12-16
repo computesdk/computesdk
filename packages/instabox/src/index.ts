@@ -8,7 +8,7 @@
 
 import { CommandExitError, InstaboxError, Sandbox } from '@insforge/instabox-sdk';
 import type { ConnectionOptions, Snapshot as InstaboxSnapshot, SandboxOpts } from '@insforge/instabox-sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -42,10 +42,7 @@ export const INSTABOX_SIZES: Readonly<Record<string, { vcpus: number; memMiB: nu
   '3xl': { vcpus: 32, memMiB: 65536 },
 });
 
-/**
- * One exec runs at most 10 minutes, and 60 s when sent no timeout (SDK `MAX_TIMEOUT_MS`,
- * `execDeadline`). A foreground command with no timeout or a longer one runs as a shell job.
- */
+// A command runs at most 10 minutes; longer ones go in the background.
 const EXEC_MAX_TIMEOUT_MS = 600_000;
 const SNAPSHOT_READY_TIMEOUT_MS = 600_000;
 
@@ -100,57 +97,40 @@ function toSnapshot(data: InstaboxSnapshot): Snapshot {
   };
 }
 
-/** A command the server killed at its timeout (`timedOut`) reports exit code 124. */
-function toResult(result: { stdout: string; stderr: string; exitCode: number; timedOut?: boolean }, start: number): CommandResult {
-  return { stdout: result.stdout, stderr: result.stderr, exitCode: result.timedOut ? TIMEOUT_EXIT_CODE : result.exitCode, durationMs: Date.now() - start };
+function toResult(result: { stdout: string; stderr: string; exitCode: number }, start: number): CommandResult {
+  return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - start };
 }
 
-function needsShell(options?: RunCommandOptions): boolean {
-  return !options?.background && (!options?.timeout || options.timeout > EXEC_MAX_TIMEOUT_MS);
-}
-
-/** The SDK gives up on an exec 30 s past its timeout (`request_timeout`): a timeout too, not a failure. */
-function timedOutRequest(error: unknown, start: number): CommandResult | undefined {
-  if (error instanceof InstaboxError && (error as { code?: string }).code === 'request_timeout') {
-    return { stdout: '', stderr: error.message, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - start };
-  }
-  return undefined;
+function commandTimeout(options?: RunCommandOptions): number | undefined {
+  return options?.timeout ? Math.min(EXEC_MAX_TIMEOUT_MS, options.timeout) : undefined;
 }
 
 async function runCommand(sandbox: Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const start = Date.now();
+  const base = { cwd: options?.cwd, envs: options?.env, timeoutMs: commandTimeout(options) };
   if (options?.background) {
     // A detached job in its own session, not limited to 10 minutes; its output stays in the machine.
-    await sandbox.commands.run(command, { cwd: options.cwd, envs: options.env, background: true });
+    await sandbox.commands.run(command, { cwd: base.cwd, envs: base.envs, background: true });
     return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - start };
   }
-  if (needsShell(options)) return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, opts), command, options ?? {});
-  try {
-    return toResult(await sandbox.commands.exec(command, { cwd: options?.cwd, envs: options?.env, timeoutMs: options?.timeout }), start);
-  } catch (error) {
-    const timedOut = timedOutRequest(error, start);
-    if (timedOut) return timedOut;
-    throw error;
-  }
+  return toResult(await sandbox.commands.exec(command, base), start);
 }
 
 // Exec streams output as server-sent events while the command runs.
 async function streamCommand(sandbox: Sandbox, command: string, options: RunCommandOptions): Promise<CommandResult> {
-  if (options.background || needsShell(options)) return runCommand(sandbox, command, options);
+  if (options.background) return runCommand(sandbox, command, options);
   const start = Date.now();
   try {
     const result = await sandbox.commands.run(command, {
       cwd: options.cwd,
       envs: options.env,
-      timeoutMs: options.timeout,
+      timeoutMs: commandTimeout(options),
       onStdout: options.onStdout,
       onStderr: options.onStderr,
     });
     return toResult(result, start);
   } catch (error) {
     if (error instanceof CommandExitError) return toResult(error, start);
-    const timedOut = timedOutRequest(error, start);
-    if (timedOut) return timedOut;
     throw error;
   }
 }

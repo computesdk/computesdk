@@ -44,7 +44,7 @@ await machine.destroy();
 
 ## Features
 
-- Commands with `cwd`, `env` and `timeout`. One exec runs at most 10 minutes, so a command with no timeout, or a longer one, runs as a background shell job that only its own timeout stops (exit code 124); `background: true` starts a detached job with no time limit.
+- Commands with `cwd`, `env` and a timeout of up to 10 minutes; `background: true` starts a detached job with no time limit.
 - Streamed output (`onStdout` / `onStderr`).
 - Native file API: read, write, list, exists and remove. Relative paths start at `/data/home`.
 - `getUrl({ port })` publishes a public URL for a new port; a port that is already published keeps its access.

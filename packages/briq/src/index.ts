@@ -5,22 +5,17 @@ import {
   type CreateInstanceOptions,
   type ProviderInstance,
   type RunCommandOptions,
-  TIMEOUT_EXIT_CODE,
   defineProvider,
-  runCommandViaShell,
 } from '@computesdk/provider';
 import { protect, sanitized } from './factory-errors';
 import { DAEMON_SHA256, IMAGE, daemonPayload, launch } from './launcher';
-import { BRIQ_MAX_SLEEP_MS, briqLifetime, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
+import { briqLifetime, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
 import type { BriqConfig, BriqInstance } from './types';
 export { briqMetadata };
 export type { BriqConfig, BriqInstance } from './types';
 const META = 'briq/computesdk-metadata';
 const DIRECTORY = 'briq/computesdk-directory';
-/** Deadline of the adapter's own short execs (environment read, background launch). */
 const COMMAND_TIMEOUT = 30000;
-/** Briq's command API refuses a `timeoutMs` above one hour (the SDK's `validate`). */
-const MAX_EXEC_TIMEOUT = 3_600_000;
 const isSize = (value: unknown): value is SandboxSize =>
   typeof value === 'string' && Object.values(BRIQ_SIZES).includes(value as SandboxSize);
 /** The API key from the config, else `BRIQ_API_KEY`; fails with the setup steps when neither is set. */
@@ -36,17 +31,6 @@ function resolveApiKey(config: BriqConfig): string {
     );
   }
   return apiKey;
-}
-
-/**
- * Briq's sleep window for a lifetime: whole minutes, at least Briq's 5-minute minimum, up to its
- * 7-day maximum, and `"never"` (always on, Pro plan and above) beyond that. A window of T can't
- * end before T has passed, so the briq runs at least the lifetime.
- * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("Sleep", "Limits")
- */
-export function briqSleep(lifetimeMs: number): string {
-  if (lifetimeMs > BRIQ_MAX_SLEEP_MS) return 'never';
-  return `${Math.max(5, Math.ceil(lifetimeMs / 60_000))}m`;
 }
 
 /** ComputeSDK provider for Briq: the official factory and daemon, with foreground commands run through Briq's own command API. */
@@ -88,7 +72,7 @@ export function briq(config: BriqConfig = {}) {
         cwd: options.cwd ?? directory(instance.id),
         env: options.env ?? {},
         stdin: '',
-        timeoutMs: COMMAND_TIMEOUT,
+        timeoutMs: options.timeout ?? COMMAND_TIMEOUT,
         live: false,
         onChunk() {},
       });
@@ -97,10 +81,6 @@ export function briq(config: BriqConfig = {}) {
         throw fail('outcome_unknown', 'Background launch did not report a confirmed exit');
       return { stdout: '', stderr: '', exitCode: launched.exitCode, durationMs: performance.now() - started };
     }
-    // One Briq exec lasts at most an hour: no timeout (no kill wanted) or a longer one runs as a
-    // shell job polled by short execs, so the caller's deadline is the only one.
-    if ((options.timeout === undefined || options.timeout > MAX_EXEC_TIMEOUT) && daemonPayload(command) === undefined)
-      return runCommandViaShell((cmd, opts) => execute(instance, cmd, opts), command, options);
     let payload = daemonPayload(command);
     if (payload !== undefined) {
       const job = JSON.parse(payload) as { command?: unknown; env?: Record<string, string> };
@@ -155,7 +135,6 @@ export function briq(config: BriqConfig = {}) {
         env: options.env ?? {},
         stdin: '',
       }),
-      // Only daemon control gets here with no timeout: a short bound for the launcher.
       timeoutMs: options.timeout ?? COMMAND_TIMEOUT,
       // The plain HTTP route when nobody reads the output as it comes. A daemon launch stays on
       // the stream: what it starts in the background may hold the output open.
@@ -172,11 +151,13 @@ export function briq(config: BriqConfig = {}) {
           throw fail('quota', 'Command output exceeds the adapter limit');
       },
     });
-    if (result.timedOut && control)
-      throw fail('timeout', 'Daemon control timed out; detached process state must be inspected separately');
-    // Briq stopped the command at its deadline: the timeout result, not an error.
     if (result.timedOut)
-      return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: performance.now() - started };
+      throw fail(
+        'timeout',
+        control
+          ? 'Daemon control timed out; detached process state must be inspected separately'
+          : 'Foreground command timed out and Briq confirmed it was stopped',
+      );
     // The launcher guard failed (`|| exit 126` in `launch`): the daemon was never started.
     if (control && result.exitCode === 126)
       throw fail('unsupported', 'The Node binary and launcher files in the sandbox image could not be verified');
@@ -204,7 +185,7 @@ export function briq(config: BriqConfig = {}) {
             'directory',
             'ephemeral',
             'size',
-            // Sets the briq's sleep window (see briqLifetime); the platform enforces the deadline.
+            // Accepted and not sent: Briq has no lifetime cap (see briqLifetime).
             'timeout',
           ]);
           for (const [key, value] of Object.entries(options)) {
@@ -246,9 +227,6 @@ export function briq(config: BriqConfig = {}) {
           try {
             // The sandbox command (`mkdir -p /workspace`) creates /workspace before the row is running.
             if (cwd !== '/workspace') await backend().files.mkdir(row.id, cwd);
-            // A briq unused for its sleep window sleeps, freezing a quiet job; make the window at
-            // least the requested lifetime. The native factory has no sleep field, hence setSleep.
-            if (options.timeout !== undefined) await client().setSleep(row.id, briqSleep(options.timeout));
             // Nothing else runs here. The pinned image is Node's guarantee for a plain command; the
             // launcher guard (Node hash, private directories, daemon hash) opens the stdin of every
             // daemon job (`launch`), so it runs before the first daemon use and again on each one,

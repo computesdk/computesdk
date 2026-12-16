@@ -151,8 +151,7 @@ describe('lightning auth isolation (per-config gate)', () => {
     await b.sandbox.list();
 
     // runCommand + readFile on A's sandbox must re-install KEY_A under the gate.
-    // (Background, so the mock's reply is the result; foreground commands run as shell jobs.)
-    const cmd = await sandbox.runCommand('whoami', { background: true });
+    const cmd = await sandbox.runCommand('whoami');
     expect(cmd.stdout).toBe(`KEY:${KEY_A}`);
 
     await sandbox.filesystem.writeFile('/root/f', 'x');

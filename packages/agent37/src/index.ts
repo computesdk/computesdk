@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import { agent37Lifetime, agent37Regions, agent37Sizes, megabytesToGb } from './metadata';
 import type { Agent37Config } from './metadata';
 
@@ -55,15 +55,6 @@ type FsRunCommand = (sandbox: Agent37Sandbox, command: string, options?: RunComm
 const WRITE_CHUNK_BYTES = 48 * 1024;
 // Base64 plus the read-status trailer stays below exec's 512 KB output cap.
 const READ_CHUNK_BYTES = 256 * 1024;
-/**
- * The longest command one exec request carries. Exec answers within 15 minutes at most
- * (then `504 try_again`, the command left running), and Node's `fetch` gives up waiting for
- * response headers after 300 s (https://www.agent37.com/docs/agents-api/exec.md). A longer or
- * unlimited foreground command runs through the shell tier instead.
- */
-const MAX_EXEC_TIMEOUT_MS = 240_000;
-/** How long past a command's own timeout the client waits for the exec answer. */
-const EXEC_GRACE_MS = 30_000;
 
 function resolveConfig(config: Agent37Config) {
   const env = typeof process !== 'undefined' ? process.env : undefined;
@@ -180,32 +171,6 @@ async function exec(sandbox: Agent37Sandbox, command: string, timeoutMs?: number
   return data;
 }
 
-/**
- * One exec request. With a timeout the command runs under coreutils `timeout`, which kills it
- * in the instance at that time (exit 124); the request is abandoned at timeout + grace and also
- * reported as 124.
- */
-async function runOnce(sandbox: Agent37Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const start = Date.now();
-  const timeout = options?.background ? undefined : options?.timeout || undefined;
-  let script = wrapCommand(command, options);
-  if (timeout !== undefined) script = `timeout -k 5 ${timeout / 1000} sh -c "${escapeShellArg(script)}"`;
-  let data: ExecResponse;
-  try {
-    data = await exec(sandbox, script, timeout !== undefined ? timeout + EXEC_GRACE_MS : undefined);
-  } catch (error) {
-    const name = (error as Error)?.name;
-    if (timeout !== undefined && (name === 'TimeoutError' || name === 'AbortError')) {
-      return { stdout: '', stderr: `Command timed out after ${timeout}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - start };
-    }
-    throw error;
-  }
-  const durationMs = Date.now() - start;
-  // `timeout -k` escalates to SIGKILL (137) when the command ignores SIGTERM.
-  const timedOut = timeout !== undefined && (data.exit_code === TIMEOUT_EXIT_CODE || (data.exit_code === 137 && durationMs >= timeout));
-  return { stdout: data.stdout, stderr: data.stderr, exitCode: timedOut ? TIMEOUT_EXIT_CODE : data.exit_code, durationMs };
-}
-
 function infoStatus(status: string): InstanceInfo['status'] {
   if (status === 'failed') return 'error';
   if (status === 'stopped' || status === 'stopping' || status === 'deleting' || status === 'deleted') return 'stopped';
@@ -250,12 +215,9 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
       },
 
       runCommand: async (sandbox: Agent37Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        // One exec can't outlast Node's 300 s response wait (nor Agent37's 15-minute cap), so an
-        // unlimited or longer foreground command runs as a shell job killed only at its timeout.
-        if (!options?.background && (!options?.timeout || options.timeout > MAX_EXEC_TIMEOUT_MS)) {
-          return runCommandViaShell((cmd, opts) => runOnce(sandbox, cmd, opts), command, { ...options, timeout: options?.timeout || undefined });
-        }
-        return runOnce(sandbox, command, options);
+        const start = Date.now();
+        const data = await exec(sandbox, wrapCommand(command, options), options?.timeout);
+        return { stdout: data.stdout, stderr: data.stderr, exitCode: data.exit_code, durationMs: Date.now() - start };
       },
 
       getInfo: async (sandbox: Agent37Sandbox): Promise<InstanceInfo> => {
@@ -331,8 +293,7 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
           if ((await read(metadataCommand)).stdout !== metadata) throw new Error(`Failed to read ${path}: file changed during read`);
           return parts.join('') + decoder.end();
         },
-        writeFile: async (sandbox: Agent37Sandbox, path: string, content: string, _run: FsRunCommand): Promise<void> => {
-          const run = runOnce; // fs commands are short: one exec, not the shell tier
+        writeFile: async (sandbox: Agent37Sandbox, path: string, content: string, run: FsRunCommand): Promise<void> => {
           const bytes = Buffer.from(content, 'utf8');
           const target = shellPath(path);
           const directory = shellPath(posix.dirname(path));
@@ -350,12 +311,10 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
             await run(sandbox, `rm -f -- ${temporary}`).catch(() => {});
           }
         },
-        mkdir: async (sandbox: Agent37Sandbox, path: string, _run: FsRunCommand): Promise<void> => {
-          const run = runOnce; // fs commands are short: one exec, not the shell tier
+        mkdir: async (sandbox: Agent37Sandbox, path: string, run: FsRunCommand): Promise<void> => {
           await mustSucceed(run, sandbox, `mkdir -p ${shellPath(path)}`, `create ${path}`);
         },
-        readdir: async (sandbox: Agent37Sandbox, path: string, _run: FsRunCommand): Promise<FileEntry[]> => {
-          const run = runOnce; // fs commands are short: one exec, not the shell tier
+        readdir: async (sandbox: Agent37Sandbox, path: string, run: FsRunCommand): Promise<FileEntry[]> => {
           const result = await mustSucceed(
             run,
             sandbox,
@@ -376,13 +335,11 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
               };
             });
         },
-        exists: async (sandbox: Agent37Sandbox, path: string, _run: FsRunCommand): Promise<boolean> => {
-          const run = runOnce; // fs commands are short: one exec, not the shell tier
+        exists: async (sandbox: Agent37Sandbox, path: string, run: FsRunCommand): Promise<boolean> => {
           const result = await run(sandbox, `test -e ${shellPath(path)}`);
           return result.exitCode === 0;
         },
-        remove: async (sandbox: Agent37Sandbox, path: string, _run: FsRunCommand): Promise<void> => {
-          const run = runOnce; // fs commands are short: one exec, not the shell tier
+        remove: async (sandbox: Agent37Sandbox, path: string, run: FsRunCommand): Promise<void> => {
           await mustSucceed(run, sandbox, `rm -rf ${shellPath(path)}`, `remove ${path}`);
         },
       },

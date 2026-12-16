@@ -48,24 +48,6 @@ describe('ec2-firecrab lifetime', () => {
     expect((await instance.getInfo()).timeout).toBe(0);
   });
 
-  it('kills a command only when given a timeout', async () => {
-    const instance = await create();
-    fetchMock.mockImplementation(async () => new Response('KEY'));
-    await instance.runCommand('sleep 1');
-    expect(mocks.runSshCommand.mock.calls[0][0].timeoutMs).toBeUndefined();
-    await instance.runCommand('sleep 1', { timeout: 5_000 });
-    expect(mocks.runSshCommand.mock.calls[1][0].timeoutMs).toBe(5_000);
-    mocks.runSshCommand.mockResolvedValueOnce({ stdout: '', stderr: 'timed out', exitCode: 124, durationMs: 1 });
-    expect((await instance.runCommand('sleep 9', { timeout: 1_000 })).exitCode).toBe(124);
-  });
-
-  it('uses config.timeout as the default command timeout when set', async () => {
-    const instance = await create({ timeout: 60_000 });
-    fetchMock.mockImplementation(async () => new Response('KEY'));
-    await instance.runCommand('sleep 1');
-    expect(mocks.runSshCommand.mock.calls[0][0].timeoutMs).toBe(60_000);
-  });
-
   it('pauses and resumes through the firecrab API, waiting for each state', async () => {
     const instance = await create();
     fetchMock.mockReset()

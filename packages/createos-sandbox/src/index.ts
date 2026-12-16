@@ -36,7 +36,7 @@ import type {
   SandboxStatus,
   Shape,
 } from "@nodeops-createos/sandbox";
-import { defineProvider, runCommandViaShell, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -357,76 +357,6 @@ async function waitForDiskMounted(sandbox: Sandbox, mountPath: string, deadlineM
   }
 }
 
-/** Added to a shell-tier exec's own timeout for its HTTP request. */
-const EXEC_HTTP_MARGIN_MS = 30_000;
-
-/**
- * One exec. `httpTimeoutMs` is the SDK request timeout (0 = none); it only
- * aborts the request, so callers that need a kill go through the shell tier.
- */
-async function execOnce(
-  sandbox: Sandbox,
-  command: string,
-  options: RunCommandOptions | undefined,
-  httpTimeoutMs: number,
-): Promise<CommandResult> {
-  // `sh -c` (not `bash -lc`): POSIX-portable so bare rootfses without
-  // bash still run. buildScript only emits POSIX constructs. Transport /
-  // auth errors propagate; a command that ran reports its own exit code.
-  //
-  // The control plane streams stdout as events — a transport hiccup
-  // during a quiet stretch drops a contiguous chunk while the exec
-  // still reports success. Redirect to guest files so the long-lived
-  // exec carries nothing worth losing, then read them back with short
-  // execs and verify byte counts (same pattern as microsandbox).
-  const base = `/tmp/.createos-exec-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-  // The closing paren sits on its own line: a command ending in a
-  // comment or heredoc would otherwise swallow `) > ...` into itself.
-  const wrapped =
-    `( ${buildScript(command, options)}\n) > ${base}.out 2> ${base}.err;` +
-    ` C=$?;` +
-    ` wc -c < ${base}.out > ${base}.outlen 2>/dev/null;` +
-    ` wc -c < ${base}.err > ${base}.errlen 2>/dev/null;` +
-    ` printf '%s' "$C" > ${base}.code`;
-  const { result, exec_ms } = await sandbox.runCommand("sh", ["-c", wrapped], { timeoutMs: httpTimeoutMs });
-
-  try {
-    const readFile = async (path: string): Promise<string> => {
-      const r = await sandbox.runCommand("cat", [path]);
-      return r.result.stdout;
-    };
-    const readVerified = async (path: string, lenPath: string): Promise<string> => {
-      const expected = Number.parseInt((await readFile(lenPath)).trim(), 10);
-      const first = await readFile(path);
-      if (Number.isNaN(expected) || Buffer.byteLength(first) === expected) return first;
-      const second = await readFile(path);
-      return Buffer.byteLength(second) >= Buffer.byteLength(first) ? second : first;
-    };
-
-    const stdout = await readVerified(`${base}.out`, `${base}.outlen`);
-    const capturedStderr = await readVerified(`${base}.err`, `${base}.errlen`);
-    const codeText = await readFile(`${base}.code`).catch(() => "");
-
-    const fileExit = Number.parseInt(codeText.trim(), 10);
-    const stderr = result.error ? `${capturedStderr}${result.error}` : capturedStderr;
-    return {
-      stdout,
-      stderr,
-      exitCode: Number.isInteger(fileExit) ? fileExit : result.exit_code,
-      durationMs: exec_ms,
-    };
-  } finally {
-    void sandbox.runCommand("rm", [
-      "-f",
-      `${base}.out`,
-      `${base}.err`,
-      `${base}.outlen`,
-      `${base}.errlen`,
-      `${base}.code`,
-    ]).catch(() => undefined);
-  }
-}
-
 /** Wrap a command so per-call cwd/env/background work despite the server dropping
  *  exec env. Env *keys* are validated before being spliced into `export` —
  *  values are shell-quoted, but a malformed key would otherwise be raw shell. */
@@ -570,19 +500,62 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
         command: string,
         options?: RunCommandOptions,
       ): Promise<CommandResult> => {
-        // The exec API takes no deadline and never kills the command; only the
-        // SDK's HTTP timeout (60 s by default) bounds it, and that only aborts the
-        // request. So no timeout runs one exec with the HTTP timeout off, and a
-        // timeout runs as a shell job whose in-box deadline kills the command
-        // and reports 124. The shell tier's own execs carry their HTTP budget.
-        if (options?.timeout !== undefined && !options.background) {
-          return runCommandViaShell(
-            (cmd, opts) => execOnce(sandbox, cmd, opts, opts?.timeout ? opts.timeout + EXEC_HTTP_MARGIN_MS : 0),
-            command,
-            options,
-          );
+        // `sh -c` (not `bash -lc`): POSIX-portable so bare rootfses without
+        // bash still run. buildScript only emits POSIX constructs. Transport /
+        // auth errors propagate; a command that ran reports its own exit code.
+        //
+        // The control plane streams stdout as events — a transport hiccup
+        // during a quiet stretch drops a contiguous chunk while the exec
+        // still reports success. Redirect to guest files so the long-lived
+        // exec carries nothing worth losing, then read them back with short
+        // execs and verify byte counts (same pattern as microsandbox).
+        const base = `/tmp/.createos-exec-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        // The closing paren sits on its own line: a command ending in a
+        // comment or heredoc would otherwise swallow `) > ...` into itself.
+        const wrapped =
+          `( ${buildScript(command, options)}\n) > ${base}.out 2> ${base}.err;` +
+          ` C=$?;` +
+          ` wc -c < ${base}.out > ${base}.outlen 2>/dev/null;` +
+          ` wc -c < ${base}.err > ${base}.errlen 2>/dev/null;` +
+          ` printf '%s' "$C" > ${base}.code`;
+        const execOpts = options?.timeout ? { timeoutMs: options.timeout } : undefined;
+        const { result, exec_ms } = await sandbox.runCommand("sh", ["-c", wrapped], execOpts);
+
+        try {
+          const readFile = async (path: string): Promise<string> => {
+            const r = await sandbox.runCommand("cat", [path]);
+            return r.result.stdout;
+          };
+          const readVerified = async (path: string, lenPath: string): Promise<string> => {
+            const expected = Number.parseInt((await readFile(lenPath)).trim(), 10);
+            const first = await readFile(path);
+            if (Number.isNaN(expected) || Buffer.byteLength(first) === expected) return first;
+            const second = await readFile(path);
+            return Buffer.byteLength(second) >= Buffer.byteLength(first) ? second : first;
+          };
+
+          const stdout = await readVerified(`${base}.out`, `${base}.outlen`);
+          const capturedStderr = await readVerified(`${base}.err`, `${base}.errlen`);
+          const codeText = await readFile(`${base}.code`).catch(() => "");
+
+          const fileExit = Number.parseInt(codeText.trim(), 10);
+          const stderr = result.error ? `${capturedStderr}${result.error}` : capturedStderr;
+          return {
+            stdout,
+            stderr,
+            exitCode: Number.isInteger(fileExit) ? fileExit : result.exit_code,
+            durationMs: exec_ms,
+          };
+        } finally {
+          void sandbox.runCommand("rm", [
+            "-f",
+            `${base}.out`,
+            `${base}.err`,
+            `${base}.outlen`,
+            `${base}.errlen`,
+            `${base}.code`,
+          ]).catch(() => undefined);
         }
-        return execOnce(sandbox, command, options, 0);
       },
 
       getInfo: async (sandbox: Sandbox): Promise<InstanceInfo> => {

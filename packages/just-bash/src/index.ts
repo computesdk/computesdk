@@ -7,7 +7,7 @@
 import { Bash } from 'just-bash';
 import type { BashOptions } from 'just-bash';
 import { nanoid } from 'nanoid';
-import { defineProvider, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -38,7 +38,7 @@ const activeSandboxes = new Map<string, JustBashSandbox>();
 /**
  * A just-bash sandbox is an in-process interpreter (an object in this Node
  * process), so nothing ends it but `destroy` or the process exiting. A create's
- * `timeout` has no vendor field to map to and is ignored; the platform enforces it.
+ * `timeout` has no field to map to and is ignored.
  */
 const JUST_BASH_LIFETIME = { unbounded: true } as const;
 
@@ -82,22 +82,7 @@ const _provider = defineProvider<JustBashSandbox, JustBashConfig>({
           const execOptions: { env?: Record<string, string>; cwd?: string } = {};
           if (options?.env && Object.keys(options.env).length > 0) execOptions.env = options.env;
           if (options?.cwd) execOptions.cwd = options.cwd;
-          const run = sandbox.bash.exec(command, Object.keys(execOptions).length > 0 ? execOptions : undefined);
-          // just-bash's exec takes no abort signal (Bash.d.ts ExecOptions), so a timeout can only
-          // stop waiting: return 124 at the deadline and let the interpreter finish in the
-          // background (its own `timeout` builtin does the same race). No timeout: no deadline.
-          const timeoutMs = options?.timeout && options.timeout > 0 ? options.timeout : undefined;
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const result = timeoutMs === undefined
-            ? await run
-            : await Promise.race([
-                run,
-                new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
-              ]).finally(() => clearTimeout(timer));
-          if (result === null) {
-            run.catch(() => undefined);
-            return { stdout: '', stderr: `Command timed out after ${timeoutMs}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
-          }
+          const result = await sandbox.bash.exec(command, Object.keys(execOptions).length > 0 ? execOptions : undefined);
           return { stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
           return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };

@@ -458,11 +458,9 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           if (options?.background) fullCommand = `nohup sh -c ${shellEscape(fullCommand)} > /dev/null 2>&1 &`;
           fullCommand = `${HOME_PRELUDE}; ${fullCommand}`;
 
-          // Always launch with wait:false and poll: wait:true holds the HTTP
-          // request open until the command ends, so a command longer than the
-          // HTTP request timeout would fail even with no `timeout` set, and a
-          // client-side timeout needs the process handle up front to kill it.
-          // The deadline clock covers the launch call too.
+          // wait:true makes the gateway block until the command finishes, so a
+          // client-side timeout must launch with wait:false to get the process
+          // handle up front. The deadline clock covers the launch call too.
           let timer: ReturnType<typeof setTimeout> | undefined;
           const deadline = options?.timeout !== undefined
             ? new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), options.timeout); })
@@ -472,7 +470,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           try {
             proc = await sandbox.exec(
               ['sh', '-c', fullCommand],
-              { wait: false } as Parameters<SandboxInstance['exec']>[1],
+              { wait: options?.timeout === undefined } as Parameters<SandboxInstance['exec']>[1],
             );
             const outcome = deadline
               ? await Promise.race([proc.wait().then(() => 'done' as const), deadline])

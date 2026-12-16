@@ -7,7 +7,7 @@
  * has no SDK dependency.
  */
 
-import { defineProvider, lifetimeSeconds, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -175,24 +175,10 @@ async function run(instance: SandboxCliInstance, command: string, options?: RunC
   return {
     stdout: fromB64(r.stdout),
     stderr: fromB64(r.stderr),
-    // A timed-out command comes back `timed_out: true`, `exit_code: -1` (docs/api/v1.md, Processes).
-    exitCode: r.timed_out ? TIMEOUT_EXIT_CODE : r.exit_code,
+    exitCode: r.timed_out && r.exit_code === 0 ? -1 : r.exit_code,
     durationMs: Date.now() - startTime,
   };
 }
-
-/**
- * The longest command one request waits on. `/run` answers only when the
- * command ends, and Node's fetch gives up on a response whose headers take
- * 300 s (undici's default `headersTimeout`); the output stream likewise fails
- * after 300 s with no output (`bodyTimeout`). A command with no timeout, or a
- * longer one, runs as a shell job read in short requests; only the caller's
- * timeout kills it (exit 124).
- */
-const MAX_DIRECT_MS = 240_000;
-
-const viaShell = (options: RunCommandOptions | undefined) =>
-  !options?.background && (options?.timeout === undefined || options.timeout > MAX_DIRECT_MS);
 
 /** How long after a timeout's KILL the output stream may take to end. */
 const KILL_GRACE_MS = 2_000;
@@ -279,8 +265,7 @@ async function stream(instance: SandboxCliInstance, command: string, options: Ru
   emit('stdout', decoders.stdout.decode());
   emit('stderr', decoders.stderr.decode());
 
-  if (timedOut) exitCode = TIMEOUT_EXIT_CODE;
-  else if (exitCode === undefined) exitCode = -1;
+  if (exitCode === undefined || (timedOut && exitCode === 0)) exitCode = -1;
   return { stdout: out.stdout, stderr: out.stderr, exitCode, durationMs: Date.now() - startTime };
 }
 
@@ -291,7 +276,7 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
     instances: {
-      // Unbounded: "a sandbox without a lifetime has neither [lifetime_secs nor
+      // Unbounded: a self-hosted server, and "a sandbox without a lifetime has neither [lifetime_secs nor
       // expires_at]", and `limits.max_lifetime_secs` defaults to "0 (none)"
       // (github.com/Amitgb14/sandbox-cli docs/api/v1.md "Also on create",
       // docs/sandboxd.md). An operator may set a cap (or a gateway user policy);
@@ -322,7 +307,7 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         const diskMb = pick(o.diskMb, o.diskMiB);
         if (diskMb !== undefined) req.disk_mb = diskMb;
         const lifetimeMs = o.timeout ?? config.timeout;
-        if (lifetimeMs) req.lifetime_secs = lifetimeSeconds(lifetimeMs);
+        if (lifetimeMs) req.lifetime_secs = Math.max(1, Math.ceil(lifetimeMs / 1000));
 
         try {
           const sandbox = await client.json<ApiSandbox>('POST', '/v1/sandboxes', req);
@@ -368,15 +353,9 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         }
       },
 
-      runCommand: (instance, command, options) =>
-        viaShell(options)
-          ? runCommandViaShell((cmd, opts) => run(instance, cmd, opts), command, options ?? {})
-          : run(instance, command, options),
+      runCommand: run,
 
-      streamCommand: (instance, command, options) =>
-        viaShell(options)
-          ? runCommandViaShell((cmd, opts) => run(instance, cmd, opts), command, options)
-          : stream(instance, command, options),
+      streamCommand: stream,
 
       getInfo: async (instance: SandboxCliInstance): Promise<InstanceInfo> => {
         const { client, sandbox } = instance;

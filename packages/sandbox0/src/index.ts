@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 
 import { APIError, Client } from 'sandbox0';
 import type { Sandbox as Sandbox0Sandbox } from 'sandbox0';
-import { defineProvider, lifetimeSeconds, TIMEOUT_EXIT_CODE, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import { sandbox0Lifetime, sandbox0PauseCapabilities, sandbox0Sizes } from './metadata';
 import type { Sandbox0Config } from './metadata';
 
@@ -644,16 +644,6 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
           };
         } catch (error) {
           deleteContextBestEffort(sandbox, started.contextId);
-          // Our deadline fired: the context is deleted (killing the command)
-          // and the caller gets the conventional timeout exit code.
-          if (error instanceof Sandbox0CommandTimeoutError) {
-            return {
-              stdout: '',
-              stderr: error.message,
-              exitCode: TIMEOUT_EXIT_CODE,
-              durationMs: Date.now() - startedAt,
-            };
-          }
           throw error;
         }
       },

@@ -44,16 +44,16 @@ export interface OpenComputerConfig {
 }
 
 /**
- * No lifetime cap: OpenComputer's only create timer is an idle auto-hibernate
- * timeout, "Default: `0` (persistent — never auto-hibernate)" (@opencomputer/sdk
- * 2.3.1 dist/sandbox.d.ts SandboxOpts.timeout; dist/sandbox.js create sends
- * `timeout: opts.timeout ?? 0`, "Callers who want auto-hibernate must opt in").
- * The adapter sends 0 unless `idleTimeout` is configured, so a sandbox runs
- * until killed; the caller's `timeout` is enforced by the platform. With
- * `idleTimeout` set, an idle sandbox hibernates (resumable with `wake`).
- * `setTimeout` changes only that idle timer, so there is no extend.
+ * OpenComputer's create `timeout` is an idle auto-hibernate timer, "Default: `0`
+ * (persistent — never auto-hibernate)" (@opencomputer/sdk dist/sandbox.d.ts
+ * SandboxOpts.timeout), so it is sent as `idleTimeout`, not the lifetime. But some
+ * runtimes do end a sandbox: `Sandbox.endAt` is the "instant at which the provider
+ * destroys this sandbox's host, or `undefined` when the runtime imposes no
+ * lifetime ... only some runtimes have one" (same file). The SDK gives no value
+ * for that deadline, so the limit is unknown. `setTimeout` changes only the idle
+ * timer, so there is no extend.
  */
-export const opencomputerLifetime = { unbounded: true } as const;
+export const opencomputerLifetime = { unknown: true } as const;
 
 /**
  * Pause = `hibernate()`, resume = `wake()` (@opencomputer/sdk dist/sandbox.d.ts).

@@ -78,62 +78,77 @@ function createFakeSandbox(runImpl: (cmd: string | readonly string[], opts?: Com
   } as unknown as Sandbox;
 }
 
-describe('codewire command execution and timeouts', () => {
-  // The shell tier starts a job first; fail it so a test only sees the route taken.
-  const shellStart = async (cmd: string | readonly string[]) => {
-    if (cmd[2] !== 'echo ok') throw new Error('shell tier start');
-    return { exitCode: 0, stdout: 'ok\n', stderr: '' };
-  };
+describe('codewire streaming command execution', () => {
+  it('streams stdout and stderr chunks live and preserves non-zero exit codes', async () => {
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
 
-  it('runs a command with a timeout of at most 60 s as one unary exec carrying that timeout', async () => {
-    const sandbox = createFakeSandbox(shellStart);
-    const result = await runCodewireCommand(sandbox, 'echo ok', { cwd: '/workspace', env: { FOO: 'bar' }, timeout: 5000 });
-    expect(result).toMatchObject({ exitCode: 0, stdout: 'ok\n' });
-    expect(sandbox.commands.run).toHaveBeenCalledTimes(1);
-    expect(sandbox.commands.run).toHaveBeenCalledWith(['sh', '-c', 'echo ok'], {
+    const sandbox = createFakeSandbox(async (_cmd, opts) => {
+      opts?.onStdout?.('tick 1\n');
+      opts?.onStderr?.('warn 1\n');
+      opts?.onStdout?.('tick 2\n');
+      return { exitCode: 3, stdout: 'tick 1\ntick 2\n', stderr: 'warn 1\n' };
+    });
+
+    const result = await streamCodewireCommand(sandbox, 'echo test', {
       cwd: '/workspace',
       env: { FOO: 'bar' },
-      timeout: 5,
+      timeout: 5000,
+      onStdout: (c) => stdoutChunks.push(c),
+      onStderr: (c) => stderrChunks.push(c),
     });
+
+    expect(result.exitCode).toBe(3);
+    expect(result.stdout).toBe('tick 1\ntick 2\n');
+    expect(result.stderr).toBe('warn 1\n');
+    expect(stdoutChunks.join('')).toBe(result.stdout);
+    expect(stderrChunks.join('')).toBe(result.stderr);
+    expect(sandbox.commands.run).toHaveBeenCalledWith(
+      ['sh', '-c', 'echo test'],
+      expect.objectContaining({
+        cwd: '/workspace',
+        env: { FOO: 'bar' },
+        timeout: 5,
+      })
+    );
   });
 
-  it('returns TIMEOUT_EXIT_CODE (never throws) when the server kills the command at its timeout', async () => {
-    const sandbox = createFakeSandbox(async () => {
+  it('returns TIMEOUT_EXIT_CODE with partial streamed output on TimeoutError', async () => {
+    const stdoutChunks: string[] = [];
+
+    const sandbox = createFakeSandbox(async (_cmd, opts) => {
+      opts?.onStdout?.('starting\n');
       throw new TimeoutError('deadline exceeded');
     });
-    const result = await runCodewireCommand(sandbox, 'sleep 60', { timeout: 1500 });
+
+    const result = await streamCodewireCommand(sandbox, 'sleep 60', {
+      timeout: 1500,
+      onStdout: (c) => stdoutChunks.push(c),
+    });
+
     expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE);
-    expect(sandbox.commands.run).toHaveBeenCalledWith(['sh', '-c', 'sleep 60'], expect.objectContaining({ timeout: 2 }));
+    expect(result.stdout).toBe('starting\n');
+    expect(stdoutChunks).toEqual(['starting\n']);
   });
 
-  it.each([
-    ['no timeout', undefined],
-    ['a timeout over the 60 s unary cap', 120_000],
-  ])('runs a command with %s through the shell tier, with no exec over 60 s', async (_label, timeout) => {
-    const sandbox = createFakeSandbox(shellStart);
-    await expect(runCodewireCommand(sandbox, 'echo ok', timeout === undefined ? {} : { timeout })).rejects.toThrow(
-      'shell tier start'
-    );
-    const [cmd, opts] = vi.mocked(sandbox.commands.run).mock.calls[0]!;
-    expect(cmd[2]).not.toBe('echo ok');
-    expect(opts?.timeout).toBeLessThanOrEqual(60);
-  });
+  it('delegates foreground unary runCommand and detached background launch through SandboxCommands', async () => {
+    const sandbox = createFakeSandbox(async (cmd) => {
+      if (cmd[2]?.startsWith('nohup ')) {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    });
 
-  it('streams output through the shell tier so a given timeout kills the job', async () => {
-    const sandbox = createFakeSandbox(shellStart);
-    await expect(
-      streamCodewireCommand(sandbox, 'echo ok', { timeout: 5000, onStdout: () => {} })
-    ).rejects.toThrow('shell tier start');
-    expect(vi.mocked(sandbox.commands.run).mock.calls[0]![0][2]).not.toBe('echo ok');
-  });
+    const fg = await runCodewireCommand(sandbox, 'echo ok');
+    expect(fg.exitCode).toBe(0);
+    expect(fg.stdout).toBe('ok\n');
 
-  it('launches a background command detached, with no deadline on the command itself', async () => {
-    const sandbox = createFakeSandbox(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
-    const bg = await runCodewireCommand(sandbox, 'sleep 600', { background: true });
+    const bg = await runCodewireCommand(sandbox, 'sleep 60', { background: true });
     expect(bg.exitCode).toBe(0);
+    expect(bg.stdout).toBe('');
     expect(sandbox.commands.run).toHaveBeenLastCalledWith(
-      ['sh', '-c', 'nohup sh -c "sleep 600" >/dev/null 2>&1 </dev/null &'],
-      expect.objectContaining({ timeout: 60 })
+      ['sh', '-c', 'nohup sh -c "sleep 60" >/dev/null 2>&1 </dev/null &'],
+      expect.objectContaining({ timeout: 300 })
     );
   });
 });

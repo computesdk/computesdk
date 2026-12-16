@@ -14,7 +14,7 @@
  * - Stream URLs for stdout/stderr
  */
 
-import { defineProvider, escapeShellArg, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
     CommandResult,
     InstanceInfo,
@@ -44,12 +44,9 @@ export interface AgentuityConfig {
     baseURL?: string;
     /** Default runtime, e.g. "bun:1", "python:3.14", "node:22" */
     runtime?: string;
-    /**
-     * Idle timeout passed to the sandbox (e.g. "5m", "1h"): Agentuity deletes a
-     * sandbox idle this long. A create `timeout` replaces it for that sandbox.
-     */
+    /** Idle timeout passed to the sandbox (e.g. "5m", "1h") */
     idleTimeout?: string;
-    /** Agentuity's per-command time limit for the sandbox (e.g. "30m", "2h"). */
+    /** Execution timeout passed to the sandbox (e.g. "30m", "2h") */
     executionTimeout?: string;
 }
 
@@ -149,50 +146,16 @@ function toAgentuityRuntime(runtime?: string): string {
     }
 }
 
-/** Execution states after which Agentuity runs nothing more. */
-const TERMINAL_STATES = ['completed', 'failed', 'timeout', 'cancelled', 'terminated', 'error'];
-
-/** Margin past a command's own timeout before the client stops waiting for Agentuity's answer. */
-const CLIENT_GRACE_MS = 30_000;
-
-/** Agentuity durations are strings; whole seconds, rounded up. */
-const toDuration = (ms: number): string => `${lifetimeSeconds(ms)}s`;
-
-interface ExecutionState {
-    status: string;
-    exitCode?: number;
-    stdout?: string;
-    stderr?: string;
-    stdoutStreamUrl?: string;
-    stderrStreamUrl?: string;
-}
-
-/** An execution that ended by its time limit reports `timeout(1)`'s exit code. */
-async function finishedExecution(data: ExecutionState): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    let stdout = data.stdout ?? '';
-    let stderr = data.stderr ?? '';
-    if (!stdout && data.stdoutStreamUrl) {
-        try { stdout = await (await fetch(data.stdoutStreamUrl)).text(); } catch { /* best-effort */ }
-    }
-    if (!stderr && data.stderrStreamUrl) {
-        try { stderr = await (await fetch(data.stderrStreamUrl)).text(); } catch { /* best-effort */ }
-    }
-    const exitCode = data.status === 'timeout' ? TIMEOUT_EXIT_CODE : data.exitCode ?? 0;
-    return { exitCode, stdout, stderr };
-}
-
 /**
- * Poll GET /sandbox/execution/{executionId} until status is terminal.
- * Uses the `wait` long-poll parameter (server-side blocking per call).
- * With no `totalTimeoutMs` it waits as long as the command runs; with one it
- * returns `null` once that passes.
+ * Poll GET /sandbox/execution/{executionId} until status is terminal or timeout.
+ * Uses the `wait` long-poll parameter (server-side blocking up to 60 s per call).
  */
 async function waitForExecution(
     handle: { apiKey: string; baseURL: string },
     executionId: string,
-    totalTimeoutMs?: number,
-): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
-    const deadline = totalTimeoutMs === undefined ? Infinity : Date.now() + totalTimeoutMs;
+    totalTimeoutMs = 120_000,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    const deadline = Date.now() + totalTimeoutMs;
 
     while (Date.now() < deadline) {
         const res = await agentuityFetch(
@@ -205,14 +168,42 @@ async function waitForExecution(
             throw new Error(`Agentuity: failed to poll execution ${executionId}: ${res.status}`);
         }
 
-        const data = unwrapResponse<ExecutionState>(await res.json());
-        if (TERMINAL_STATES.includes(data.status)) return finishedExecution(data);
+        const data = unwrapResponse<{
+            status: string;
+            exitCode?: number;
+            stdout?: string;
+            stderr?: string;
+            stdoutStreamUrl?: string;
+            stderrStreamUrl?: string;
+        }>(await res.json());
 
-        // Status is still pending/running — the server long-polled already;
+        const terminal = ['completed', 'failed', 'terminated', 'error'].includes(data.status);
+        if (terminal) {
+            // Fetch stream content if we only got URLs
+            let stdout = data.stdout ?? '';
+            let stderr = data.stderr ?? '';
+
+            if (!stdout && data.stdoutStreamUrl) {
+                try {
+                    const r = await fetch(data.stdoutStreamUrl);
+                    stdout = await r.text();
+                } catch { /* best-effort */ }
+            }
+            if (!stderr && data.stderrStreamUrl) {
+                try {
+                    const r = await fetch(data.stderrStreamUrl);
+                    stderr = await r.text();
+                } catch { /* best-effort */ }
+            }
+
+            return { exitCode: data.exitCode ?? 0, stdout, stderr };
+        }
+
+        // Status is still pending/running — the server long-polled 30 s already;
         // loop immediately for another round.
     }
 
-    return null;
+    throw new Error(`Agentuity: execution ${executionId} timed out after ${totalTimeoutMs}ms`);
 }
 
 // ─── Provider Definition ──────────────────────────────────────────────────────
@@ -221,15 +212,14 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
     name: 'agentuity',
     methods: {
         instances: {
-          // No fixed runtime cap: Agentuity's create API has only an idle timeout
-          // (`timeout.idle`, "Idle timeout before cleanup"), a per-command limit
-          // (`timeout.execution`, "Max command duration") and a paused timeout.
+          // Agentuity documents no maximum sandbox lifetime: its create API has an
+          // idle timeout (`timeout.idle`, "Idle timeout before cleanup"), a
+          // per-command limit (`timeout.execution`) and a paused timeout, but no
+          // absolute deadline and no statement that sandboxes run until deleted.
           // https://github.com/agentuity/sdk/blob/main/docs/src/web/content/services/sandbox/sdk-usage.mdx
-          // (option table) and packages/sandbox/src/create.ts. An idle sandbox
-          // is deleted after its idle timeout; `create({ timeout })` sets that
-          // idle timeout to the requested lifetime, so the sandbox is not reaped
-          // before it. The platform enforces its own deadline.
-          lifetime: { unbounded: true },
+          // Idle sandboxes are cleaned up after the idle timeout; that is idle
+          // behaviour, not a lifetime cap.
+          lifetime: { unknown: true },
             // ── Lifecycle ─────────────────────────────────────────────────────
 
             /**
@@ -260,10 +250,7 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                 const body: Record<string, unknown> = { runtime };
                 if (options?.envs) body.env = options.envs;
                 if ((options as any)?.name) body.name = (options as any).name;
-                // A requested lifetime keeps the sandbox from being reaped as idle before it ends.
-                const idleTimeout = options?.timeout !== undefined
-                    ? toDuration(options.timeout)
-                    : (options as any)?.idleTimeout ?? config.idleTimeout;
+                const idleTimeout = (options as any)?.idleTimeout ?? config.idleTimeout;
                 const executionTimeout = (options as any)?.executionTimeout ?? config.executionTimeout;
                 if (idleTimeout || executionTimeout) {
                     body.timeout = {
@@ -396,10 +383,10 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                     fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
                 }
 
-                // Agentuity kills the command at `timeout` (status `timeout`). With no
-                // timeout none is sent and the command runs until it ends.
-                const body: Record<string, unknown> = { command: ['sh', '-c', fullCommand] };
-                if (options?.timeout) body.timeout = toDuration(options.timeout);
+                const body = {
+                    command: ['sh', '-c', fullCommand],
+                    timeout: '2m',
+                };
 
                 const res = await agentuityFetch(
                     sandbox,
@@ -418,25 +405,26 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                     };
                 }
 
-                const execData = unwrapResponse<ExecutionState & { executionId: string }>(await res.json());
+                const execData = unwrapResponse<{
+                    executionId: string;
+                    status: string;
+                    exitCode?: number;
+                    stdout?: string;
+                    stderr?: string;
+                }>(await res.json());
 
-                if (TERMINAL_STATES.includes(execData.status)) {
-                    return { ...(await finishedExecution(execData)), durationMs: Date.now() - startTime };
-                }
+                const terminal = ['completed', 'failed', 'terminated', 'error'].includes(execData.status);
 
-                const result = await waitForExecution(
-                    sandbox,
-                    execData.executionId,
-                    options?.timeout ? options.timeout + CLIENT_GRACE_MS : undefined,
-                );
-                if (!result) {
+                if (terminal) {
                     return {
-                        stdout: '',
-                        stderr: `Command timed out after ${options!.timeout}ms`,
-                        exitCode: TIMEOUT_EXIT_CODE,
+                        stdout: execData.stdout ?? '',
+                        stderr: execData.stderr ?? '',
+                        exitCode: execData.exitCode ?? 0,
                         durationMs: Date.now() - startTime,
                     };
                 }
+
+                const result = await waitForExecution(sandbox, execData.executionId);
                 return { ...result, durationMs: Date.now() - startTime };
             },
 
@@ -650,11 +638,11 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                         );
                         if (!res.ok) return false;
                         const data = unwrapResponse<{ executionId: string; status: string; stdout?: string }>(await res.json());
-                        const terminal = TERMINAL_STATES.includes(data.status);
+                        const terminal = ['completed', 'failed', 'terminated', 'error'].includes(data.status);
                         let stdout = data.stdout ?? '';
                         if (!terminal) {
                             const r = await waitForExecution(sandbox, data.executionId, 15_000);
-                            stdout = r?.stdout ?? '';
+                            stdout = r.stdout;
                         }
                         return stdout.trim() === 'yes';
                     })();

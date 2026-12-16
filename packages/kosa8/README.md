@@ -105,7 +105,7 @@ interface Kosa8Config {
 
 - `getUrl()` (port URLs) is not supported yet and throws.
 - Output is returned when the command finishes; there is no live streaming.
-- `runCommand`'s `timeout` stops the command inside the sandbox with `timeout -s KILL` and reports exit code 124. On an image without the `timeout` utility, the command runs to completion. One buffered exec runs at most 90 seconds, so a command with no `timeout`, or a longer one, runs as a background shell job that only its own `timeout` stops.
+- `runCommand`'s `timeout` stops the command inside the sandbox with `timeout -s KILL` and reports exit code 124. On an image without the `timeout` utility, the command runs to completion.
 - Templates are offered by kosa8's hosts, so `template.create()` and `template.delete()` throw.
 - A snapshot is kept on the host its source ran on, and sandboxes restored from it are placed on that host.
 - Volumes are not supported.

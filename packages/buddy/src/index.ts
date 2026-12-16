@@ -14,7 +14,7 @@
  */
 
 import { buddyLifetime } from './metadata';
-import { defineProvider, runCommandViaShell } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
   ListSnapshotsOptions,
@@ -111,7 +111,8 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
 
         const sandbox = toHandle(resolved, created, new Date(), false);
         try {
-          await ensureTimeout(sandbox, idleWindow(resolved, options));
+          // Buddy's `timeout` is an idle stop, set from `idleTimeout`; a create `timeout` (lifetime) is not sent.
+          await ensureTimeout(sandbox, resolved.timeout);
         } catch (error) {
           // The framework has no id yet, so nothing else could clean this up.
           await deleteSandbox(sandbox.client, sandbox.sandboxId).catch(() => {});
@@ -153,12 +154,12 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
         sandbox: BuddySandboxHandle,
         command: string,
         options?: BuddyRunCommandOptions,
-      ) => runUnbounded(sandbox, command, options),
+      ) => runAnyLength(sandbox, command, options),
 
       // `runCommand` already forwards `onStdout`/`onStderr` from Buddy's own
       // log stream. Without this the factory would ignore that and bootstrap
       // its Node-based streaming daemon inside the sandbox instead.
-      streamCommand: runUnbounded,
+      streamCommand: runAnyLength,
 
       getInfo: async (sandbox: BuddySandboxHandle): Promise<InstanceInfo> => {
         const data = await getSandboxData(sandbox.config, sandbox.sandboxId);
@@ -249,14 +250,6 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
   },
 });
 
-/**
- * Buddy's `timeout` is an inactivity stop (see `buddyLifetime`). A requested
- * lifetime raises it so an idle sandbox is not stopped before that lifetime ends.
- */
-function idleWindow(config: ResolvedBuddyConfig, options?: CreateInstanceOptions): number {
-  return Math.max(options?.timeout ?? 0, config.timeout);
-}
-
 /** Buddy takes whole seconds; rounding up keeps the sandbox alive at least as long as asked. */
 export function toSeconds(ms: number): number {
   return Math.max(1, Math.ceil(ms / 1000));
@@ -264,7 +257,7 @@ export function toSeconds(ms: number): number {
 
 function buildCreateBody(config: ResolvedBuddyConfig, options: CreateInstanceOptions = {}) {
   const name = options.name ?? generateSandboxName();
-  const timeoutMs = idleWindow(config, options);
+  const timeoutMs = config.timeout;
   // `templateId` is accepted alongside `snapshotId` because Buddy's template
   // methods are backed by snapshots — both carry a snapshot id.
   const snapshotId = options.snapshotId ?? options.templateId;
@@ -392,32 +385,6 @@ async function findEndpointUrl(
 
 export type { BuddyConfig, BuddySandboxHandle as BuddySandbox } from './utils.js';
 export type { BuddyRunCommandOptions } from './commands.js';
-
-/**
- * The longest command Buddy runs in one go: `exec` answers after 60 s and
- * `execs` stops a command after 90 minutes (see commands.ts). A foreground
- * shell command with no timeout, or a longer one, runs as a shell job polled
- * by short `exec` calls, killed in the sandbox only at the caller's timeout.
- */
-const MAX_EXECS_TIMEOUT_MS = 90 * 60_000;
-
-function runUnbounded(
-  sandbox: BuddySandboxHandle,
-  command: string,
-  options: BuddyRunCommandOptions = {},
-) {
-  if ((options.runtime ?? 'BASH') === 'BASH' && !options.background
-    && (!options.timeout || options.timeout > MAX_EXECS_TIMEOUT_MS)) {
-    // The job's own reads wait at most 25 s, inside exec's 60 s, so they take
-    // the one-request `exec` route (no timeout of their own).
-    return runCommandViaShell(
-      (cmd, opts) => runAnyLength(sandbox, cmd, { ...opts, timeout: undefined }),
-      command,
-      { ...options, timeout: options.timeout || undefined },
-    );
-  }
-  return runAnyLength(sandbox, command, options);
-}
 
 /** Buddy's exec API rejects a command longer than this many bytes. */
 const BUDDY_COMMAND_CAP_BYTES = 16_384;

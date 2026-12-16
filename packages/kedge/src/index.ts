@@ -1,4 +1,4 @@
-import { defineProvider, escapeShellArg, InstanceSizeError, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider'
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -180,51 +180,15 @@ function buildShellCommand(command: string, options?: RunCommandOptions): string
   return ['sh', '-c', full]
 }
 
-/** "Each command has a separate 10-minute limit" (https://kedge.dev/docs/sandboxes). */
-const MAX_EXEC_MS = 600_000
-/** File helpers run short commands as one exec each, not as shell jobs. */
-const FS_EXEC: RunCommandOptions = { timeout: MAX_EXEC_MS }
-
-type FsRun = (sandbox: KedgeSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>
-
 async function execOrThrow(
   sandbox: KedgeSandbox,
   cmd: string,
   errorPrefix: string,
-  runCommand: FsRun
+  runCommand: (sandbox: KedgeSandbox, command: string) => Promise<CommandResult>
 ): Promise<string> {
-  const result = await runCommand(sandbox, cmd, FS_EXEC)
+  const result = await runCommand(sandbox, cmd)
   if (result.exitCode !== 0) throw new Error(`${errorPrefix}: ${result.stderr}`)
   return result.stdout
-}
-
-/** One exec; a timed command ended at its deadline is exit code 124. */
-async function execOnce(sandbox: KedgeSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const startTime = Date.now()
-  const body: Record<string, unknown> = { cmd: buildShellCommand(command, options) }
-  if (options?.timeout) body.timeout = Math.max(1, Math.round(options.timeout / 1000))
-
-  const result = await request<KedgeExecResponse>(
-    configFor(sandbox),
-    'POST',
-    `/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
-    body
-  )
-  const durationMs = Date.now() - startTime
-  // Kedge doesn't document a timed-out reply; a timed command that failed with its whole deadline spent was killed by it.
-  const timedOut = !options?.background && !!options?.timeout && durationMs >= options.timeout && result?.exit_code !== 0
-  if (timedOut) {
-    return { stdout: result?.stdout ?? '', stderr: result?.stderr || result?.error || '', exitCode: TIMEOUT_EXIT_CODE, durationMs }
-  }
-  if (typeof result?.exit_code !== 'number') {
-    return { stdout: '', stderr: result?.error || 'Kedge exec returned no exit code', exitCode: 1, durationMs }
-  }
-  return {
-    stdout: result.stdout ?? '',
-    stderr: result.stderr || result.error || '',
-    exitCode: result.exit_code,
-    durationMs,
-  }
 }
 
 async function saveSnapshot(config: KedgeConfig, instanceId: string, name?: string) {
@@ -280,7 +244,11 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
   },
   methods: {
     instances: {
-      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: 24 * 60 * 60 * 1000 },
+      // UNKNOWN: `timeout` is Kedge's idle timeout (`ttl_seconds`, default 5 min, "up to 24
+      // hours"; foreground commands restart it and "Expiry destroys the VM"), not a lifetime cap,
+      // and Kedge documents no maximum total lifetime for a sandbox kept active
+      // (https://kedge.dev/docs/sandboxes). `hard_deadline: true` makes `ttl_seconds` fixed.
+      lifetime: { unknown: true },
       pauseCapabilities: { memory: true },
 
       create: async (config: KedgeConfig, options?: KedgeCreateOptions) => {
@@ -387,12 +355,32 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
       pause: sandbox => refreshSandbox(sandbox, 'pause'),
       resume: sandbox => refreshSandbox(sandbox, 'resume'),
 
-      // One exec runs at most 10 minutes, so a foreground command with no timeout or a
-      // longer one runs as a shell job: only the caller's timeout kills it (exit 124).
-      runCommand: (sandbox: KedgeSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
-        options?.background || (options?.timeout && options.timeout <= MAX_EXEC_MS)
-          ? execOnce(sandbox, command, options)
-          : runCommandViaShell((cmd, opts) => execOnce(sandbox, cmd, opts), command, options ?? {}),
+      runCommand: async (
+        sandbox: KedgeSandbox,
+        command: string,
+        options?: RunCommandOptions
+      ): Promise<CommandResult> => {
+        const startTime = Date.now()
+        const body: Record<string, unknown> = { cmd: buildShellCommand(command, options) }
+        if (options?.timeout) body.timeout = Math.max(1, Math.round(options.timeout / 1000))
+
+        const result = await request<KedgeExecResponse>(
+          configFor(sandbox),
+          'POST',
+          `/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
+          body
+        )
+        const durationMs = Date.now() - startTime
+        if (typeof result?.exit_code !== 'number') {
+          return { stdout: '', stderr: result?.error || 'Kedge exec returned no exit code', exitCode: 1, durationMs }
+        }
+        return {
+          stdout: result.stdout ?? '',
+          stderr: result.stderr || result.error || '',
+          exitCode: result.exit_code,
+          durationMs,
+        }
+      },
 
       getInfo: async (sandbox: KedgeSandbox): Promise<InstanceInfo> => {
         // Commands renew the deadline and another client can pause or destroy the VM.
@@ -465,7 +453,7 @@ fi`,
           })
         },
         exists: async (sandbox, path, runCommand) =>
-          (await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`, FS_EXEC)).exitCode === 0,
+          (await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`)).exitCode === 0,
         remove: async (sandbox, path, runCommand) => {
           const res = await fileRequest(configFor(sandbox), sandbox.id, path, 'DELETE')
           if (res === null) {

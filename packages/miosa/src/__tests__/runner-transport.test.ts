@@ -599,25 +599,6 @@ describe("regional sandbox endpoint", () => {
       expect(result.stderr).toBe("boom");
     });
 
-    it("should send the 86,400 s exec maximum without a timeout (the runner default is 30 s)", async () => {
-      const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockReturnValueOnce(execStreamEvents({}));
-      await sandbox.runCommand("make");
-      expect(runnerSpies.execStream).toHaveBeenCalledWith(sandbox.sandboxId, "make", { timeout: 86_400 });
-    });
-
-    it("should report a command the runner timed out as 124", async () => {
-      const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockReturnValueOnce(
-        (async function* () {
-          yield { type: "stdout" as const, line: "partial" };
-          yield { type: "exit" as const, exit_code: -1, timed_out: true };
-        })(),
-      );
-      const result = await sandbox.runCommand("sleep 99", { timeout: 2_000 });
-      expect(result).toMatchObject({ stdout: "partial", exitCode: 124 });
-    });
-
     it("should throw with the runner's error on cause when the runner rejects", async () => {
       const sandbox = await createRunnerSandbox();
       const rejection = new Error("runner request failed with 503 runtime_busy");

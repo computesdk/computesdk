@@ -35,10 +35,7 @@ export interface InisConfig {
    * `create({ egress })` is its egress router, which is a separate thing.
    */
   egressPolicy?: EgressPolicy;
-  /**
-   * Timeout in ms for a command run without one (at most 3600000). Unset, such a
-   * command runs until it finishes, as a shell job, since one exec stops at 1 hour.
-   */
+  /** Timeout in ms for a command run without one (default 30000, at most 3600000). */
   commandTimeoutMs?: number;
   /**
    * Run commands as root through passwordless sudo (default false: they run
@@ -48,25 +45,19 @@ export interface InisConfig {
 }
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
-/**
- * Longest `max_lifetime_ms` the API accepts, and the longest a session runs
- * continuously: "every session still force-pauses after 24 hours continuously
- * live regardless, as a fleet backstop" (6 hours on a new, unverified trial
- * account) — https://inis.run/docs/session-lifecycle#limits and
- * https://inis.run/docs/api/sessions (create, `max_lifetime_ms`).
- */
+/** inis.run's own default for a command with no `timeout_ms`. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
+/** Longest `max_lifetime_ms` the API accepts. */
 export const MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
-/** The backstop on a new, unverified trial account (same source). */
-export const TRIAL_MAX_LIFETIME_MS = 6 * 60 * 60 * 1000;
 /** Longest `timeout_ms` the exec API accepts. */
 export const MAX_COMMAND_TIMEOUT_MS = 60 * 60 * 1000;
 /** Headroom over a command's own timeout, so the HTTP request outlives it. */
 export const REQUEST_TIMEOUT_MARGIN_MS = 30_000;
 
-/** The default command timeout from the config, checked against what the API accepts; undefined when unset. */
-export function commandTimeoutOf(config: InisConfig): number | undefined {
+/** The default command timeout from the config, checked against what the API accepts. */
+export function commandTimeoutOf(config: InisConfig): number {
   const ms = config.commandTimeoutMs;
-  if (ms === undefined) return undefined;
+  if (ms === undefined) return DEFAULT_COMMAND_TIMEOUT_MS;
   if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_COMMAND_TIMEOUT_MS) {
     throw new Error(`commandTimeoutMs must be between 1 and ${MAX_COMMAND_TIMEOUT_MS} (got ${ms}).`);
   }
@@ -541,10 +532,9 @@ export function createOptionsOf(config: InisConfig, options: CreateInstanceOptio
   if (template) out.template = template;
 
   // ComputeSDK's `timeout` is the instance's lifetime, and only the caller sets
-  // it (core injects no default, and refuses one past the declared 24-hour
-  // maximum). A session never gets a lifetime it was not asked for: with none
-  // it runs until destroyed, though the platform still pauses it after 24
-  // hours continuously live.
+  // it (core injects no default). A session never gets a lifetime it was not
+  // asked for: one longer than inis.run's 24-hour cap (or not a positive
+  // number) means none, so the session runs until destroyed.
   if (out.maxLifetimeMs === undefined && timeout !== undefined && Number.isFinite(timeout) && timeout > 0 && timeout <= MAX_LIFETIME_MS) {
     out.maxLifetimeMs = timeout;
   }

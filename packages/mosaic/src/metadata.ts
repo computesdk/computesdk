@@ -153,13 +153,13 @@ export const mosaicSizes: InstanceSizeResolver<MosaicConfig> = (
 };
 
 /**
- * Mosaic never ends a running sandbox on its own: "Sandboxes keep running, and
- * billing, until destroyed" (docs/providers/mosaic.md:38). A create's `timeout`
- * becomes the optional `max_lifetime_seconds` deadline on `POST /v1/sandboxes`
- * (CHANGELOG e3e15cd); Mosaic publishes no upper bound for it and no API that
- * moves it, so the adapter is not extendable.
+ * A create's `timeout` becomes the optional `max_lifetime_seconds` deadline on
+ * `POST /v1/sandboxes` (CHANGELOG e3e15cd). Mosaic publishes no upper bound for
+ * it and no statement that a sandbox without one runs until destroyed (the
+ * "keep running until destroyed" line in docs/providers/mosaic.md is ours, not
+ * the vendor's), so the limit is unknown. No API moves the deadline.
  */
-export const mosaicLifetime = { unbounded: true } as const;
+export const mosaicLifetime = { unknown: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const mosaicPauseCapabilities: PauseCapabilities = { memory: true };

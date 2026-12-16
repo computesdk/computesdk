@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { RequestQueue } from './request-queue.js';
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, startShellProcess, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, startShellProcess } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -74,7 +74,7 @@ export interface MosaicSandbox {
   state: string;
   createdAt: Date;
   config: MosaicConfig;
-  /** The `max_lifetime_seconds` deadline this sandbox was created with, in ms; 0 = none (runs until destroyed). */
+  /** The `max_lifetime_seconds` deadline this sandbox was created with, in ms; 0 = none. */
   lifetimeMs: number;
   /** Hibernate the sandbox (POST /v1/sandboxes/{id}/pause); its disk and memory stay. */
   pause(options?: { killProcesses?: boolean }): Promise<void>;
@@ -245,10 +245,6 @@ function maxLifetimeSecondsFor(timeoutMs?: number): number | undefined {
   return lifetimeSeconds(timeoutMs);
 }
 
-function timedOutResult(stdout: string, stderr: string, started: number): CommandResult {
-  return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: performance.now() - started };
-}
-
 class MosaicApiError extends Error {
   constructor(
     readonly status: number,
@@ -415,7 +411,6 @@ async function execDetached(
       );
     } catch (error) {
       await killProcessBestEffort(sandbox.config, processPath);
-      if (error instanceof CommandTimeoutError) return timedOutResult(stdout, stderr, started);
       throw error;
     }
 
@@ -439,7 +434,7 @@ async function execDetached(
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       await killProcessBestEffort(sandbox.config, processPath);
-      return timedOutResult(stdout, stderr, started);
+      throw new CommandTimeoutError(timeoutMs);
     }
 
     idlePolls = logs.stdout || logs.stderr ? 0 : idlePolls + 1;
@@ -494,7 +489,7 @@ async function execDetached(
     timeoutMs,
   );
   if (info.termination?.timed_out) {
-    return timedOutResult(stdout, stderr, started);
+    throw new CommandTimeoutError(timeoutMs);
   }
   return {
     stdout,
@@ -549,11 +544,10 @@ async function request<T>(
     upstreamSignal,
   );
   const controller = new AbortController();
-  const deadlineMs = timeoutMs ?? resolved.requestTimeoutMs;
-  // Infinity means no deadline (setTimeout would fire it at once).
-  const timer = Number.isFinite(deadlineMs)
-    ? setTimeout(() => controller.abort(new Error('Mosaic API request timed out')), deadlineMs)
-    : undefined;
+  const timer = setTimeout(
+    () => controller.abort(new Error('Mosaic API request timed out')),
+    timeoutMs ?? resolved.requestTimeoutMs,
+  );
   const abort = () => controller.abort(upstreamSignal?.reason);
   upstreamSignal?.addEventListener('abort', abort, { once: true });
   // The signal may have fired after the queue handed off its slot and before
@@ -694,47 +688,29 @@ async function exec(
   options?: RunCommandOptions,
 ): Promise<CommandResult> {
   const started = performance.now();
-  const timeoutMs = options?.timeout && options.timeout > 0 ? options.timeout : undefined;
-  // With a timeout the guest kills the command at timeout_ms and the HTTP wait
-  // gets a small buffer on top. Without one nothing here may cut the command
-  // short, so the request has no deadline (not requestTimeoutMs).
-  const httpTimeoutMs = timeoutMs !== undefined
-    ? timeoutMs + COMMAND_HTTP_TIMEOUT_BUFFER_MS
-    : Number.POSITIVE_INFINITY;
-  let result: MarExecResponse;
-  try {
-    result = await request<MarExecResponse>(
-      sandbox.config,
-      `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          cmd: commandWithOptions(command, options),
-          ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
-        }),
-      },
-      httpTimeoutMs,
-      'exec',
-    );
-  } catch (error) {
-    if (timeoutMs !== undefined && error instanceof Error && error.message === 'Mosaic API request timed out') {
-      return timedOutResult('', '', started);
-    }
-    throw error;
-  }
+  const httpTimeoutMs = options?.timeout
+    ? options.timeout + COMMAND_HTTP_TIMEOUT_BUFFER_MS
+    : undefined;
+  const result = await request<MarExecResponse>(
+    sandbox.config,
+    `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        cmd: commandWithOptions(command, options),
+        ...(options?.timeout ? { timeout_ms: options.timeout } : {}),
+      }),
+    },
+    httpTimeoutMs,
+    'exec',
+  );
   options?.onStdout?.(result.stdout);
   options?.onStderr?.(result.stderr);
-  const durationMs = performance.now() - started;
-  // The guest's timeout_ms kill surfaces as a signal exit; once the deadline
-  // has passed, report it as the timeout it is.
-  const killedAtDeadline = timeoutMs !== undefined
-    && durationMs >= timeoutMs
-    && (result.exit_code === 137 || result.exit_code === 143 || result.exit_code === -1 || result.exit_code === TIMEOUT_EXIT_CODE);
   return {
     stdout: result.stdout,
     stderr: result.stderr,
-    exitCode: killedAtDeadline ? TIMEOUT_EXIT_CODE : result.exit_code,
-    durationMs,
+    exitCode: result.exit_code,
+    durationMs: performance.now() - started,
   };
 }
 
@@ -993,14 +969,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       runCommand: async (sandbox, command, options): Promise<CommandResult> => {
         if (!options?.background) {
           if (options?.timeout !== undefined && options.timeout >= DETACHED_COMMAND_THRESHOLD_MS) {
-            const started = performance.now();
-            try {
-              return await execDetached(sandbox, command, options, options.timeout);
-            } catch (error) {
-              // Retries that ran past the deadline: a timeout, not a failure.
-              if (error instanceof CommandTimeoutError) return timedOutResult('', '', started);
-              throw error;
-            }
+            return execDetached(sandbox, command, options, options.timeout);
           }
           return exec(sandbox, command, options);
         }

@@ -43,16 +43,10 @@ function environment(native: SandboxSettingsInput, env: Record<string, string>):
   return { variables: [...variables, ...Object.entries(env).map(([name, value]) => ({ name, value }))] };
 }
 
-/**
- * The native lifecycle with the idle timeout and the lifetime over it; undefined when neither is set.
- * A requested lifetime (`keepRunning`) also turns off the idle pause and stop the caller didn't set:
- * Pethost counts a sandbox with no API traffic as idle, and its default idle stop (1800 s) ends
- * processes, which would cut short a quiet job well before its lifetime.
- */
-function lifecycle(native: SandboxSettingsInput, idle?: number, lifetime?: number, keepRunning = false): SandboxSettingsInput['lifecycle'] {
+/** The native lifecycle with the idle timeout and the lifetime over it; undefined when neither is set. */
+function lifecycle(native: SandboxSettingsInput, idle?: number, lifetime?: number): SandboxSettingsInput['lifecycle'] {
   if (idle === undefined && lifetime === undefined) return undefined;
   return {
-    ...(keepRunning ? { pauseAfterIdleSeconds: 0, stopAfterIdleSeconds: 0 } : {}),
     ...native.lifecycle,
     ...(idle === undefined ? {} : { deleteAfterIdleSeconds: idle }),
     ...(lifetime === undefined ? {} : { deleteAfterSeconds: lifetime }),
@@ -80,7 +74,7 @@ function settings(config: PethostConfig, options?: CreateInstanceOptions): Sandb
         : config.timeout !== undefined && config.timeout !== 0
           ? Math.min(seconds(config.timeout, 'timeout')!, MAX_DELETE_AFTER_SECONDS)
           : wholeSeconds(config.deleteAfterSeconds, 'deleteAfterSeconds');
-  const timers = lifecycle(native, idle, lifetime, options?.timeout !== undefined);
+  const timers = lifecycle(native, idle, lifetime);
   const env = (options?.envs ?? options?.env) as Record<string, string> | undefined;
   return {
     ...native,

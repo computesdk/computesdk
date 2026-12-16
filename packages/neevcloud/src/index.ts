@@ -128,11 +128,10 @@ function toCreateParams(options: CreateInstanceOptions = {}, config: NeevCloudCo
     };
   }
   // timeout is the absolute sandbox lifetime (counted from create); the sandbox is deleted
-  // when it elapses. The idle window is turned off so an idle sandbox isn't deleted early
-  // (on_idle is the action for both windows). No timeout: account defaults apply.
+  // when it elapses. No timeout: account defaults apply.
   const lifetimeMs = options.timeout ?? config.timeout;
   if (lifetimeMs !== undefined && lifetimeMs > 0) {
-    params.lifecycle = { max_lifetime_seconds: lifetimeSeconds(lifetimeMs), idle_timeout_seconds: 0, on_idle: "delete" };
+    params.lifecycle = { max_lifetime_seconds: lifetimeSeconds(lifetimeMs), on_idle: "delete" };
   }
   return params;
 }

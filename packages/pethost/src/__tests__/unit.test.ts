@@ -97,27 +97,24 @@ describe('pethost lifetime and idle timeout', () => {
     return mock.sent()[0].settings?.lifecycle;
   };
 
-  /** A create `timeout` turns off the idle pause and stop, which would cut a quiet job short. */
-  const KEEP_RUNNING = { pauseAfterIdleSeconds: 0, stopAfterIdleSeconds: 0 };
-
   it("keeps a create's own idle timers when it also sets a timeout", async () => {
     expect(await lifecycleOf({}, { timeout: 60_000, settings: { lifecycle: { pauseAfterIdleSeconds: 120, stopAfterIdleSeconds: 600 } } }))
       .toEqual({ pauseAfterIdleSeconds: 120, stopAfterIdleSeconds: 600, deleteAfterSeconds: 60 });
   });
 
   it('sends timeout as the lifetime (deleteAfterSeconds), rounded up, never as an idle timer', async () => {
-    expect(await lifecycleOf({}, { timeout: 90_500 })).toEqual({ ...KEEP_RUNNING, deleteAfterSeconds: 91 });
-    expect(await lifecycleOf({}, { timeout: 72 * 3_600_000 })).toEqual({ ...KEEP_RUNNING, deleteAfterSeconds: 259_200 });
+    expect(await lifecycleOf({}, { timeout: 90_500 })).toEqual({ deleteAfterSeconds: 91 });
+    expect(await lifecycleOf({}, { timeout: 72 * 3_600_000 })).toEqual({ deleteAfterSeconds: 259_200 });
   });
 
   it('sends idleTimeout as the idle timer, beside the lifetime and the native lifecycle', async () => {
     const native = { lifecycle: { pauseAfterIdleSeconds: 0 } };
     expect(await lifecycleOf({ settings: native }, { idleTimeout: 240_000, timeout: 240_000 }))
-      .toEqual({ ...KEEP_RUNNING, deleteAfterIdleSeconds: 240, deleteAfterSeconds: 240 });
+      .toEqual({ pauseAfterIdleSeconds: 0, deleteAfterIdleSeconds: 240, deleteAfterSeconds: 240 });
   });
 
   it('lets timeout win over the native deleteAfterSeconds', async () => {
-    expect(await lifecycleOf({}, { deleteAfterSeconds: 60, timeout: 120_000 })).toEqual({ ...KEEP_RUNNING, deleteAfterSeconds: 120 });
+    expect(await lifecycleOf({}, { deleteAfterSeconds: 60, timeout: 120_000 })).toEqual({ deleteAfterSeconds: 120 });
   });
 
   it("takes the config's lifetime (timeout or deleteAfterSeconds), which a create's own replaces, 0 included", async () => {
@@ -125,7 +122,7 @@ describe('pethost lifetime and idle timeout', () => {
     expect(await lifecycleOf({ timeout: 600_500 })).toEqual({ deleteAfterSeconds: 601 });
     expect(await lifecycleOf({ timeout: 600_000, deleteAfterSeconds: 3600 })).toEqual({ deleteAfterSeconds: 600 });
     expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { deleteAfterSeconds: 0 })).toEqual({ deleteAfterSeconds: 0 });
-    expect(await lifecycleOf({ timeout: 600_000 }, { timeout: 60_000 })).toEqual({ ...KEEP_RUNNING, deleteAfterSeconds: 60 });
+    expect(await lifecycleOf({ timeout: 600_000 }, { timeout: 60_000 })).toEqual({ deleteAfterSeconds: 60 });
   });
 
   it("clamps a config timeout to the largest deleteAfterSeconds Pethost takes", async () => {
@@ -151,7 +148,7 @@ describe('pethost lifetime and idle timeout', () => {
   it("lets a create's flat options replace its own native timers", async () => {
     const settings = { lifecycle: { deleteAfterSeconds: 60, deleteAfterIdleSeconds: 60 } };
     expect(await lifecycleOf({}, { settings, timeout: 120_000, idleTimeout: 30_000 }))
-      .toEqual({ ...KEEP_RUNNING, deleteAfterSeconds: 120, deleteAfterIdleSeconds: 30 });
+      .toEqual({ deleteAfterSeconds: 120, deleteAfterIdleSeconds: 30 });
   });
 
   it("lets a create's native size replace the config's", async () => {

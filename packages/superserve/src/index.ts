@@ -26,7 +26,7 @@ import type {
   VolumeCreateOptions,
   VolumeInfo,
 } from '@superserve/sdk';
-import { defineProvider, escapeShellArg, INSTANCE_SIZE_PROFILES, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, INSTANCE_SIZE_PROFILES } from '@computesdk/provider';
 import {
   resolveBaseUrl,
   sizeTemplateOf,
@@ -190,7 +190,7 @@ async function deleteVolume(connection: ResolvedConfig, idOrName: string): Promi
 function workdirOf(sandbox: SuperserveSandbox, runCommand: CommandRunner): Promise<string> {
   let probe = workdirs.get(sandbox);
   if (!probe) {
-    probe = runCommand(sandbox, 'pwd', { timeout: 30_000 }).then((result) => {
+    probe = runCommand(sandbox, 'pwd').then((result) => {
       const dir = result.stdout.trim();
       if (result.exitCode === 0 && dir.startsWith('/')) return dir;
       // runCommand reports exec failures as results, not rejections, so a
@@ -249,26 +249,9 @@ function rethrowFriendly(error: unknown, fallbackPrefix: string): never {
   throw Object.assign(new Error(`${fallbackPrefix}: ${message}`), { cause: error });
 }
 
-/**
- * The longest command one exec request waits on. Without `timeoutMs` the
- * SDK's buffered exec gives up after its 30 s request default and its stream
- * after 300 s without output (`streamSSE`); Node's fetch also gives up on a
- * response whose headers take 300 s (undici's `headersTimeout`). A command
- * with no timeout, or a longer one, runs as a shell job read in short timed
- * execs; only the caller's timeout kills it (exit 124).
- */
-const MAX_DIRECT_MS = 240_000;
-
 // Also serves as `streamCommand`: the SDK streams output over its own exec API
 // when callbacks are passed, so no daemon or routable port is needed.
 const runCommand: CommandRunner = async (sandbox, command, options) => {
-  if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_DIRECT_MS)) {
-    return runCommandViaShell((cmd, opts) => runExec(sandbox, cmd, opts), command, options ?? {});
-  }
-  return runExec(sandbox, command, options);
-};
-
-const runExec: CommandRunner = async (sandbox, command, options) => {
   const startTime = Date.now();
   try {
     let fullCommand = command;
@@ -285,22 +268,13 @@ const runExec: CommandRunner = async (sandbox, command, options) => {
       onStdout: options?.onStdout,
       onStderr: options?.onStderr,
     });
-    const durationMs = Date.now() - startTime;
-    // Superserve kills the command server-side at `timeout_s`; report that as 124.
-    const killedAtDeadline = options?.timeout !== undefined && options.timeout > 0
-      && durationMs >= options.timeout && (result.exitCode === 124 || result.exitCode === 137 || result.exitCode < 0);
     return {
       stdout: result.stdout,
       stderr: result.stderr,
-      exitCode: killedAtDeadline ? TIMEOUT_EXIT_CODE : result.exitCode,
-      durationMs,
+      exitCode: result.exitCode,
+      durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    // The SDK's client-side deadline (timeout + margin) fired: the server has
-    // already killed the command at `timeout_s`.
-    if (options?.timeout && error instanceof Error && error.name === 'TimeoutError') {
-      return { stdout: '', stderr: error.message, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
-    }
     throw Object.assign(new Error(`Superserve runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 };
@@ -497,8 +471,8 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
           provider: 'superserve',
           status,
           createdAt: info.createdAt,
-          // The adapter sets no timer (unbounded → 0); a caller-set native
-          // auto-pause `timeoutSeconds` is the only deadline Superserve applies.
+          // The adapter sets no timer (0); a caller-set native auto-pause
+          // `timeoutSeconds` is the only deadline Superserve applies.
           timeout: info.timeoutSeconds ? info.timeoutSeconds * 1000 : 0,
           metadata: info.metadata,
         };

@@ -890,24 +890,4 @@ describe('lifetime contract', () => {
     await instance.extendLifetime!(600000)
     expect(extendLifetime).toHaveBeenCalledWith({ id: 'v1' }, 600000)
   })
-
-  it('treats a command timeout of 0 as no timeout', async () => {
-    const { sandbox, provider } = capped()
-    const instance = await provider.sandbox.create()
-    await instance.runCommand('true', { timeout: 0, cwd: '/tmp' })
-    expect(sandbox.runCommand).toHaveBeenCalledWith({ id: 'v1' }, 'true', { cwd: '/tmp' })
-  })
-
-  it('returns exit 124 when the adapter never returns past timeout + grace', async () => {
-    vi.useFakeTimers()
-    try {
-      const { provider } = capped({ runCommand: vi.fn(() => new Promise(() => {})) })
-      const instance = await provider.sandbox.create()
-      const pending = instance.runCommand('sleep 999', { timeout: 1000 })
-      await vi.advanceTimersByTimeAsync(31001)
-      expect(await pending).toMatchObject({ exitCode: 124 })
-    } finally {
-      vi.useRealTimers()
-    }
-  })
 })

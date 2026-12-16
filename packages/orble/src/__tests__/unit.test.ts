@@ -60,13 +60,11 @@ describe('orble provider', () => {
     expect(calls[0]).toMatchObject({ method: 'POST', body: { size: 's', keep_awake: true } });
   });
 
-  it('declares an unbounded lifetime, sends no TTL and keeps a box with a lifetime awake', async () => {
-    expect(orble(config).instances.lifetime).toEqual({ unbounded: true, extendable: false });
-    const calls = mockFetch([{ body: box }, { body: box }]);
+  it('declares an unknown lifetime and sends no TTL or keep_awake for a timeout', async () => {
+    expect(orble(config).instances.lifetime).toEqual({ unknown: true, extendable: false });
+    const calls = mockFetch([{ body: box }]);
     await orble(config).instances.create({ size: 's', timeout: 72 * 3_600_000 } as any);
-    expect(calls[0].body).toEqual({ size: 's', keep_awake: true });
-    await orble(config).instances.create({ size: 's', timeout: 72 * 3_600_000, keepAwake: false } as any);
-    expect(calls[1].body).toEqual({ size: 's' });
+    expect(calls[0].body).toEqual({ size: 's' });
   });
 
   it('creates a micro box through the native size', async () => {
@@ -92,9 +90,9 @@ describe('orble provider', () => {
     ]);
     const sdk = orble(config);
     const instance = await sdk.instances.create({ size: 'l' } as any);
-    const result = await instance.runCommand('make', { timeout: 300_000, cwd: '/tmp', env: { CI: '1' } } as any);
+    const result = await instance.runCommand('make', { timeout: 900_000, cwd: '/tmp', env: { CI: '1' } } as any);
     expect(result).toMatchObject({ exitCode: 3, stdout: 'out', stderr: 'err' });
-    expect(calls[1].body).toEqual({ command: 'make', timeout_s: 300, cwd: '/tmp', env: { CI: '1' }, user: 'root' });
+    expect(calls[1].body).toEqual({ command: 'make', timeout_s: 600, cwd: '/tmp', env: { CI: '1' }, user: 'root' });
     expect(calls[2].body).toEqual({ job: 'j1' });
     expect(calls[3].body).toEqual({ job: 'j1' });
   });
@@ -175,7 +173,7 @@ describe('orble provider', () => {
       { body: { path: '/etc/x', bytes: 1 } },
     ]);
     const instance = await orble(config).instances.create({ size: 's' } as any);
-    await instance.runCommand('id -u', { timeout: 30_000 });
+    await instance.runCommand('id -u');
     expect(calls[1].body).toMatchObject({ command: 'id -u', user: 'root' });
     await instance.filesystem.readFile('/etc/x');
     expect(calls[2].url).toBe('https://orble.example/v1/boxes/k7f2/files?path=%2Fetc%2Fx&raw=1&user=root');
@@ -193,14 +191,14 @@ describe('orble provider', () => {
       { body: { exit_code: 0, stdout: '1000\n' } },
     ]);
     const agent = await orble({ ...config, user: 'agent' }).instances.create({ size: 's' } as any);
-    await agent.runCommand('id -u', { timeout: 30_000 });
+    await agent.runCommand('id -u');
     expect(calls[1].body).not.toHaveProperty('user');
     await agent.filesystem.readFile('notes.txt');
     expect(calls[2].url).toBe('https://orble.example/v1/boxes/k7f2/files?path=notes.txt&raw=1');
-    await agent.runCommand('id -u', { user: 'root', timeout: 30_000 } as any);
+    await agent.runCommand('id -u', { user: 'root' } as any);
     expect(calls[3].body).toMatchObject({ user: 'root' });
     const root = await orble(config).instances.create({ size: 's' } as any);
-    await root.runCommand('id -u', { user: 'agent', timeout: 30_000 } as any);
+    await root.runCommand('id -u', { user: 'agent' } as any);
     expect(calls[5].body).not.toHaveProperty('user');
   });
 
@@ -208,7 +206,7 @@ describe('orble provider', () => {
     const calls = mockFetch([{ body: box }, { body: { exit_code: 0, stdout: '1000\n' } }]);
     vi.stubEnv('ORBLE_USER', 'agent');
     const instance = await orble(config).instances.create({ size: 's' } as any);
-    await instance.runCommand('id -u', { timeout: 30_000 });
+    await instance.runCommand('id -u');
     expect(calls[1].body).not.toHaveProperty('user');
   });
 
@@ -216,7 +214,7 @@ describe('orble provider', () => {
     const calls = mockFetch([{ body: box }, { body: { exit_code: 0, stdout: '0\n' } }]);
     vi.stubEnv('ORBLE_USER', '');
     const instance = await orble(config).instances.create({ size: 's' } as any);
-    await instance.runCommand('id -u', { timeout: 30_000 });
+    await instance.runCommand('id -u');
     expect(calls[1].body).toMatchObject({ user: 'root' });
   });
 

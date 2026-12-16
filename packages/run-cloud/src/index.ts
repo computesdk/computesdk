@@ -11,7 +11,7 @@ import type {
   SandboxTunnel as NativeTunnel,
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
-import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import { RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities } from './metadata';
 import type { RunCloudConfig } from './metadata';
 
@@ -28,6 +28,7 @@ import type {
 } from '@computesdk/provider';
 
 const DEFAULT_IMAGE = 'runcloud/agent-base';
+const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
 
 const DEFAULT_TUNNEL_TTL_SECONDS = 3_600;
 /**
@@ -60,8 +61,7 @@ const MAX_INLINE_COMMAND_BYTES = 96 * 1024;
 export interface RunCloudSandbox {
   readonly client: Client;
   sandbox: NativeSandbox;
-  /** `config.commandTimeout`: a command's timeout when it names none. Unset, a command has none. */
-  readonly commandTimeout: number | undefined;
+  readonly commandTimeout: number;
   readonly getTunnelUrl: (port: number) => Promise<string>;
 }
 
@@ -224,7 +224,7 @@ function makeHandle(
   return {
     client,
     sandbox,
-    commandTimeout: config.commandTimeout,
+    commandTimeout: config.commandTimeout ?? DEFAULT_COMMAND_TIMEOUT_MS,
     getTunnelUrl: async (port) => {
       let pending = tunnels.get(port);
       if (pending) {
@@ -340,13 +340,12 @@ function resolveTimeoutSeconds(
   options?: CreateInstanceOptions,
 ): number | undefined {
   const providerOptions = options as Record<string, unknown> | undefined;
-  const timeoutSeconds = options?.timeout !== undefined || providerOptions?.timeoutSeconds === undefined
-    ? millisecondsToSeconds('timeout', options?.timeout ?? config.timeout)
-    : optionalNumber('timeoutSeconds', providerOptions.timeoutSeconds, { allowZero: true });
-  if (timeoutSeconds !== undefined && timeoutSeconds > RUN_CLOUD_MAX_TIMEOUT_SECONDS) {
-    throw new Error('Run Cloud timeoutSeconds cannot exceed 24 hours');
+  if (providerOptions?.timeoutSeconds !== undefined) {
+    return optionalNumber('timeoutSeconds', providerOptions.timeoutSeconds, { allowZero: true });
   }
-  return timeoutSeconds;
+  const seconds = millisecondsToSeconds('timeout', options?.timeout ?? config.timeout);
+  // Past the 24h ceiling, no timer at all (0): the sandbox runs until destroyed.
+  return seconds !== undefined && seconds > RUN_CLOUD_MAX_TIMEOUT_SECONDS ? 0 : seconds;
 }
 
 function createOptions(
@@ -569,14 +568,11 @@ async function execCommand(
   );
   stdout?.flush();
   stderr?.flush();
-  const durationMs = Date.now() - startedAt;
-  // Run Cloud reports its kill at timeout_seconds as a failed exit; past the deadline that is a timeout.
-  const timedOut = !options?.background && timeout !== undefined && timeout > 0 && result.exitCode !== 0 && durationMs >= timeout;
   return {
     stdout: result.stdout,
     stderr: result.stderr,
-    exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
-    durationMs,
+    exitCode: result.exitCode,
+    durationMs: Date.now() - startedAt,
   };
 }
 
@@ -637,7 +633,8 @@ const _provider = defineProvider<
           createdAt: sandbox.createdAt
             ? new Date(sandbox.createdAt)
             : new Date(),
-          timeout: handle.commandTimeout ?? 0,
+          // The lifetime window in ms; 0 when the sandbox has no timer.
+          timeout: (sandbox.timeoutSeconds ?? 0) * 1_000,
           metadata: {
             state: sandbox.state,
             image: sandbox.image,
@@ -678,7 +675,8 @@ const _provider = defineProvider<
         if (handle.sandbox.timeoutSeconds === 0) return;
         handle.sandbox = await handle.client.sandboxes.setTimeout(
           handle.sandbox.id,
-          Math.ceil(ms / 1_000),
+          // Past the 24h ceiling of one window, remove the timer (0).
+          ms > RUN_CLOUD_MAX_TIMEOUT_SECONDS * 1_000 ? 0 : Math.max(1, Math.ceil(ms / 1_000)),
         );
       },
 

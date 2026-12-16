@@ -1,4 +1,4 @@
-/** Beam lifetime: declaration, create keep-warm, restore, extend, command timeout (mock-only). */
+/** Beam lifetime: declaration, create keep-warm, restore, extend (mock-only). */
 import beamClient, { beamOpts, Sandbox, type SandboxInstance } from '@beamcloud/beam-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { beam } from '../index';
@@ -84,45 +84,5 @@ describe('Beam lifetime (mock-only)', () => {
     const sandbox = await beam(credentials).instances.create({});
     await expect(sandbox.extendLifetime!(0)).rejects.toThrow(/positive/);
     expect(updateTtl).not.toHaveBeenCalled();
-  });
-});
-
-describe('Beam runCommand timeout (mock-only)', () => {
-  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-
-  function mockExec(exitAfterMs: number | undefined) {
-    const kill = vi.fn(async () => {});
-    let killed = false;
-    const proc = {
-      exitCode: -1,
-      wait: vi.fn(() => new Promise<number>((resolve) => {
-        if (exitAfterMs !== undefined) setTimeout(() => { proc.exitCode = 0; resolve(0); }, exitAfterMs);
-        const poll = setInterval(() => { if (killed) { clearInterval(poll); proc.exitCode = 137; resolve(137); } }, 5);
-      })),
-      kill: vi.fn(async () => { killed = true; await kill(); }),
-      stdout: { read: vi.fn(async () => 'out') },
-      stderr: { read: vi.fn(async () => '') },
-    };
-    const exec = vi.fn(async (_cmd: unknown, _opts?: unknown) => proc);
-    vi.spyOn(Sandbox.prototype, 'create').mockResolvedValue({ containerId: 'sandbox-1', exec } as unknown as SandboxInstance);
-    vi.spyOn(beamClient, 'request').mockRejectedValue(new Error('no network in tests'));
-    return { exec, proc };
-  }
-
-  it('kills a command that outruns its timeout and returns 124', async () => {
-    const { proc } = mockExec(undefined);
-    const sandbox = await beam(credentials).instances.create({});
-    const result = await sandbox.runCommand('sleep 60', { timeout: 50 });
-    expect(result.exitCode).toBe(124);
-    expect(proc.kill).toHaveBeenCalled();
-  });
-
-  it('never launches with wait:true and does not kill a command without a timeout', async () => {
-    const { exec, proc } = mockExec(80);
-    const sandbox = await beam(credentials).instances.create({});
-    const result = await sandbox.runCommand('sleep 1');
-    expect(result.exitCode).toBe(0);
-    expect(proc.kill).not.toHaveBeenCalled();
-    expect(exec.mock.calls.at(-1)?.[1]).toEqual({ wait: false });
   });
 });

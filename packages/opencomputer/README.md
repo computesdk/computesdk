@@ -66,7 +66,7 @@ interface OpenComputerConfig {
 }
 ```
 
-Lifetime is unbounded: sandboxes run until destroyed (OpenComputer has no lifetime field; the ComputeSDK platform enforces `timeout`). `idleTimeout` (ms, sent as seconds) opts in to OpenComputer's idle auto-hibernate; by default sandboxes never hibernate. `pause()` hibernates and `resume()` wakes the sandbox.
+OpenComputer has no lifetime field, so `timeout` is not sent (some OpenComputer runtimes end a sandbox at `endAt`; the limit is undeclared). `idleTimeout` (ms, sent as seconds) opts in to OpenComputer's idle auto-hibernate; by default sandboxes never hibernate. `pause()` hibernates and `resume()` wakes the sandbox.
 
 ## Features
 

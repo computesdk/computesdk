@@ -322,8 +322,6 @@ describe('sandbox0 provider', () => {
     const result = await sandbox.runCommand('echo out; echo err >&2; exit 3');
 
     expect(result).toMatchObject({ stdout: 'out\n', stderr: 'err\n', exitCode: 3 });
-    // No timeout: no context TTL, so nothing kills the command early.
-    expect(nativeSandbox.cmd.mock.calls[0][1]).toMatchObject({ wait: false, ttlSec: undefined });
     const scripts = nativeSandbox.cmd.mock.calls.map((c) => c[0] as string);
     expect(scripts.filter((script) => script.startsWith('cat '))).toHaveLength(0);
     expect(nativeSandbox.readFile).toHaveBeenCalledWith(expect.stringMatching(/\.out$/));
@@ -431,12 +429,13 @@ describe('sandbox0 provider', () => {
       const sandbox = await sandbox0({ token: 's0_test' }).sandbox.create();
 
       const pending = sandbox.runCommand('sleep 30', { timeout: 50 });
+      const rejection = expect(pending).rejects.toMatchObject({
+        name: 'TimeoutError',
+        message: 'Sandbox0 command timed out after 50ms.',
+      });
       await vi.advanceTimersByTimeAsync(50);
 
-      await expect(pending).resolves.toMatchObject({
-        exitCode: 124,
-        stderr: 'Sandbox0 command timed out after 50ms.',
-      });
+      await rejection;
       expect(nativeSandbox.deleteContext).toHaveBeenCalledWith('ctx_123');
     } finally {
       vi.useRealTimers();

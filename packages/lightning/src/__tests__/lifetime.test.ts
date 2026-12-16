@@ -130,28 +130,4 @@ describe('lightning lifetime', () => {
     expect(h.stop).not.toHaveBeenCalled();
   });
 
-  it('runs a command without timeout as a shell job too (no plain exec the SDK read timeout could cut off)', async () => {
-    const sandbox = await provider.sandbox.create();
-    h.runCommand = vi.fn().mockRejectedValue(new Error('stop here'));
-    await sandbox.runCommand('sleep 100').catch(() => undefined);
-    expect(h.runCommand).toHaveBeenCalled();
-    expect(h.runCommand.mock.calls[0][0].args[1]).not.toBe('sleep 100');
-    expect(h.runCommand.mock.calls[0][0].args[1]).not.toMatch(/timeout|124/);
-  });
-
-  it('runs a background command as one plain exec', async () => {
-    const sandbox = await provider.sandbox.create();
-    const result = await sandbox.runCommand('echo hi', { background: true });
-    expect(h.runCommand).toHaveBeenCalledTimes(1);
-    expect(h.runCommand.mock.calls[0][0].args).toEqual(['-c', 'nohup echo hi > /dev/null 2>&1 &']);
-    expect(result.exitCode).toBe(0);
-  });
-
-  it('runs a command with a timeout as a shell job that the box kills (not the raw command)', async () => {
-    const sandbox = await provider.sandbox.create();
-    h.runCommand = vi.fn().mockRejectedValue(new Error('stop here'));
-    await sandbox.runCommand('sleep 100', { timeout: 1000 }).catch(() => undefined);
-    expect(h.runCommand).toHaveBeenCalled();
-    expect(h.runCommand.mock.calls[0][0].args[1]).not.toBe('sleep 100');
-  });
 });

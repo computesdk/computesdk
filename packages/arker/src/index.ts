@@ -7,7 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
 import { arkerLifetime, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
 import type { ArkerConfig } from './metadata';
 
@@ -393,14 +393,14 @@ function forgetVm(vmId: string): void {
   else destroying.delete(vmId);
 }
 
-/** Resolve `undefined` once `ms` elapses, so a caller's timeout is a real deadline. */
-async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+/** Reject once `ms` elapses, so a caller's timeout is a real deadline. */
+async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   try {
     return await Promise.race([
       promise,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), ms);
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Arker command timed out after ${ms}ms`)), ms);
       }),
     ]);
   } finally {
@@ -762,9 +762,8 @@ export const arker = defineProvider<VM, ArkerConfig>({
         const run = sandbox.run(fullCommand, runOptions);
         // The run's `timeout` is a server-side kill bound, so an over-running command
         // comes back as a completed run with a non-zero exit code rather than a
-        // rejection. RunCommandOptions.timeout is a deadline, so stop waiting once it
-        // passes and report exit code 124; the kill bound above (the timeout rounded
-        // up to whole seconds) stops the command server-side.
+        // rejection. RunCommandOptions.timeout is documented as a deadline, so reject
+        // once it passes; the kill bound above stops the command server-side.
         let result: Awaited<typeof run> | undefined;
         try {
           result = options?.timeout ? await withDeadline(run, options.timeout) : await run;
@@ -778,17 +777,11 @@ export const arker = defineProvider<VM, ArkerConfig>({
           else run.then(() => releaseSession(sandbox.id, session, true), () => releaseSession(sandbox.id, session, false));
           startHold(sandbox);
         }
-        const durationMs = Date.now() - startTime;
-        if (result === undefined) {
-          return { stdout: '', stderr: `Arker command timed out after ${options!.timeout}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs };
-        }
-        // A run Arker ended at its kill bound comes back as a failed exit.
-        const timedOut = !!options?.timeout && result.exitCode !== 0 && durationMs >= options.timeout;
         return {
           stdout: result.stdout,
           stderr: result.stderr,
-          exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
-          durationMs,
+          exitCode: result.exitCode,
+          durationMs: Date.now() - startTime,
         };
       },
 
@@ -893,8 +886,8 @@ export const arker = defineProvider<VM, ArkerConfig>({
       },
       pauseCapabilities: arkerPauseCapabilities,
 
-      // Arker deletes a VM only by a rule: without a timeout (or with one past
-      // the 30 days a rule schedules) a sandbox lives until it is destroyed.
+      // A timeout up to 30 days becomes an `after_created` delete rule; a longer
+      // one (or none) sets no rule. See arkerLifetime.
       lifetime: arkerLifetime,
       extendLifetime,
 

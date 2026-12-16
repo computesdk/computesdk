@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { Client, Session } from '@inis-run/sdk';
 import type { SessionInfo, TemplateInfo } from '@inis-run/sdk';
-import { defineProvider, InstanceSizeError, runCommandViaShell, ShellFileSystem, TIMEOUT_EXIT_CODE, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, InstanceSizeError, ShellFileSystem, withVolumeSettle } from '@computesdk/provider';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, ProviderVolumeManager, RegionManager } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -42,9 +42,6 @@ import {
   commandTimeoutOf,
   execEvents,
   REQUEST_TIMEOUT_MARGIN_MS,
-  MAX_COMMAND_TIMEOUT_MS,
-  MAX_LIFETIME_MS,
-  TRIAL_MAX_LIFETIME_MS,
   longHandle,
   timeoutOf,
   statusOf,
@@ -63,8 +60,8 @@ export interface InisInstance {
   session: Session;
   client: Client;
   info?: SessionInfo;
-  /** Timeout for a command run without one (`InisConfig.commandTimeoutMs`); unset, it runs until it finishes. */
-  commandTimeoutMs?: number;
+  /** Timeout for a command run without one (`InisConfig.commandTimeoutMs`). */
+  commandTimeoutMs: number;
   /** Commands run as root through sudo (`InisConfig.runAsRoot`). */
   runAsRoot?: boolean;
 }
@@ -161,23 +158,6 @@ function isActive(state: string | undefined): boolean {
   return state === 'live' || state === 'creating' || state === 'paused';
 }
 
-/** A command's own timeout, if it has one. */
-function ownTimeout(options?: RunCommandOptions): number | undefined {
-  const timeout = options?.timeout;
-  return timeout !== undefined && Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
-}
-
-/**
- * One exec stops at 1 hour (`MAX_COMMAND_TIMEOUT_MS`), so a foreground command
- * with a longer timeout, or with none and no `commandTimeoutMs`, runs as a shell
- * job: only the caller's timeout kills it (exit 124).
- */
-function longerThanOneExec(instance: InisInstance, options?: RunCommandOptions): boolean {
-  if (options?.background) return false;
-  const timeout = ownTimeout(options) ?? instance.commandTimeoutMs;
-  return timeout === undefined || timeout > MAX_COMMAND_TIMEOUT_MS;
-}
-
 /** A handle whose HTTP timeout outlives the command's own timeout. */
 function handleFor(instance: InisInstance, timeout: number): Session {
   const { client, session } = instance;
@@ -191,16 +171,15 @@ function handleFor(instance: InisInstance, timeout: number): Session {
  * client never gives up on a command that is still running.
  */
 async function runCommand(instance: InisInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  if (longerThanOneExec(instance, options)) return runCommandViaShell((c, o) => runCommand(instance, c, o), command, options ?? {});
   const started = Date.now();
   const script = buildScript(command, options, instance.runAsRoot);
-  const timeout = timeoutOf(options?.timeout, instance.commandTimeoutMs ?? MAX_COMMAND_TIMEOUT_MS);
+  const timeout = timeoutOf(options?.timeout, instance.commandTimeoutMs);
   try {
     const result = await handleFor(instance, timeout).exec(script, { timeoutMs: timeout });
     return {
       stdout: decode(result.stdout, result.stdoutEncoding),
       stderr: decode(result.stderr, result.stderrEncoding),
-      exitCode: result.timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
+      exitCode: result.timedOut ? 124 : result.exitCode,
       durationMs: Date.now() - started,
     };
   } catch (error) {
@@ -210,10 +189,10 @@ async function runCommand(instance: InisInstance, command: string, options?: Run
 
 /** Live output over the exec API's server-sent events. */
 async function streamCommand(instance: InisInstance, command: string, options: RunCommandOptions): Promise<CommandResult> {
-  if (options.background || longerThanOneExec(instance, options)) return runCommand(instance, command, options);
+  if (options.background) return runCommand(instance, command, options);
   const started = Date.now();
   const script = buildScript(command, options, instance.runAsRoot);
-  const timeout = timeoutOf(options.timeout, instance.commandTimeoutMs ?? MAX_COMMAND_TIMEOUT_MS);
+  const timeout = timeoutOf(options.timeout, instance.commandTimeoutMs);
   const limit = timeout + REQUEST_TIMEOUT_MARGIN_MS;
   let stdout = '';
   let stderr = '';
@@ -233,15 +212,14 @@ async function streamCommand(instance: InisInstance, command: string, options: R
         options.onStderr?.(event.data);
       } else if (event.stream === 'exit') {
         // An exit with no code is not a success.
-        const exitCode = event.timedOut ? TIMEOUT_EXIT_CODE : event.exitCode ?? -1;
+        const exitCode = event.timedOut ? 124 : event.exitCode ?? -1;
         return { stdout, stderr, exitCode, durationMs: Date.now() - started };
       } else {
         throw new Error(event.data);
       }
     }
   } catch (error) {
-    // Aborting closes the connection, which ends the command in the session: a timeout, not a failure.
-    if (expired) return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - started };
+    if (expired) throw new Error(`inis.run command failed: no exit status ${limit}ms after it started`);
     fail('inis.run command failed', error);
   } finally {
     clearTimeout(timer);
@@ -260,9 +238,8 @@ function shellCanServe(instance: InisInstance, error: unknown): boolean {
   return notServedByFileApi(error) || (instance.runAsRoot === true && permissionDenied(error));
 }
 
-/** File commands are short: each runs as one exec (up to its 1-hour maximum), not a shell job. */
 function shellFs(instance: InisInstance, run: Run): ShellFileSystem {
-  return new ShellFileSystem((c, o) => run(instance, c, { ...o, timeout: o?.timeout ?? MAX_COMMAND_TIMEOUT_MS }));
+  return new ShellFileSystem((c, o) => run(instance, c, o));
 }
 
 /** Whether a failed create POST may still have made a session: a timeout, a network error or a 5xx, never a 4xx. */
@@ -507,11 +484,12 @@ const createInisProvider = defineProvider<InisInstance, InisConfig, InisTemplate
       },
       pauseCapabilities: { memory: true },
 
-      // `timeout` on create sets `max_lifetime_ms` (at most 24 hours); without one a session has no
-      // lifetime of its own, but every session pauses after 24 hours continuously live (6 hours on a new
-      // trial account), so 24 hours is the longest continuous run. No idle pause unless `idleTimeoutMs`
-      // is passed. https://inis.run/docs/session-lifecycle#limits
-      lifetime: { maxMs: MAX_LIFETIME_MS, maxMsByPlan: { trial: TRIAL_MAX_LIFETIME_MS, verified: MAX_LIFETIME_MS } },
+      // No default lifetime and no maximum: a session "lives until you destroy it, it idles
+      // out, or its own opt-in `max_lifetime_ms` fires", and "there is no default cap on total
+      // age" (https://inis.run/docs/session-lifecycle#limits). `timeout` on create sets
+      // `max_lifetime_ms` (capped at 24 hours); a longer one sets none. Every session is
+      // paused and resumed after 24 hours continuously live, which "never destroys" it.
+      lifetime: { unbounded: true },
 
       // Paths resolve against /workspace. Under it, the native file API serves
       // them; elsewhere, or where the API refuses a path it does not serve

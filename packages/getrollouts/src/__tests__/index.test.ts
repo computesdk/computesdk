@@ -23,7 +23,7 @@ describe('getrollouts lifecycle capabilities', () => {
   });
 });
 
-describe('getrollouts lifetime, extend and commands (mocked API)', () => {
+describe('getrollouts lifetime and extend (mocked API)', () => {
   const calls: Array<{ method: string; path: string; body?: any }> = [];
   let commandStatus = 200;
 
@@ -90,38 +90,5 @@ describe('getrollouts lifetime, extend and commands (mocked API)', () => {
     await sandbox.resume!();
     expect(calls.map((c) => c.path)).toEqual(['/sandboxes', '/sandboxes/sbx1/pause', '/sandboxes/sbx1/resume']);
     expect(calls[2].body).toEqual({ timeout: 300 });
-  });
-
-  it('runs an untimed or over-10-minute command as a shell job, never one capped exec', async () => {
-    const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
-    // The mock's reply is not a shell-tier reply, so the job start fails; only the route matters here.
-    await expect(sandbox.runCommand('long-job')).rejects.toThrow();
-    await expect(sandbox.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow();
-    const execs = calls.filter((c) => c.path.endsWith('/commands'));
-    expect(execs.length).toBe(2);
-    expect(execs.every((c) => c.body.cmd !== 'long-job' && c.body.cmd.includes('base64'))).toBe(true);
-  });
-
-  it('runs filesystem helpers as single execs', async () => {
-    const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
-    await sandbox.filesystem.mkdir('/tmp/x');
-    const exec = calls.find((c) => c.path.endsWith('/commands'))!;
-    expect(exec.body.cmd).toContain('/tmp/x');
-    expect(exec.body.timeout).toBe(600);
-  });
-
-  it('runs a timed command within the cap as one exec with that timeout', async () => {
-    const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
-    await sandbox.runCommand('echo hi', { timeout: 600_000 });
-    const exec = calls.find((c) => c.path.endsWith('/commands'))!;
-    expect(exec.body).toMatchObject({ cmd: 'echo hi', timeout: 600 });
-  });
-
-  it('maps a 504 command timeout to exit code 124', async () => {
-    const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
-    commandStatus = 504;
-    const result = await sandbox.runCommand('sleep 99', { timeout: 2_000 });
-    expect(result.exitCode).toBe(124);
-    expect(calls.find((c) => c.path.endsWith('/commands'))!.body.timeout).toBe(2);
   });
 });

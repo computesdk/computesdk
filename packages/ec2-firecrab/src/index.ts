@@ -29,6 +29,7 @@ const DEFAULT_NAME_PREFIX = 'csdk-fc-';
 const DEFAULT_CPUS = 1;
 const DEFAULT_RAM_MIB = 512;
 const DEFAULT_DISK_GB = 4;
+const DEFAULT_TIMEOUT_MS = 900_000;
 const BOOT_POLL_INTERVAL_MS = 250;
 const BOOT_TIMEOUT_MS = 120_000;
 /** How long pause/resume wait for the VM to settle in `paused`/`running`. */
@@ -114,8 +115,7 @@ export interface Ec2FirecrabConfig {
    */
   sshProxyCommand?: string;
   /**
-   * Default command timeout in milliseconds for `runCommand` calls that pass
-   * none. Unset (the default): commands run until they exit. Not a sandbox
+   * Default command timeout in milliseconds (15 minutes). Not a sandbox
    * lifetime: microVMs run until destroyed (see `ec2FirecrabLifetime`).
    */
   timeout?: number;
@@ -156,8 +156,7 @@ export interface Ec2FirecrabInstance {
   /** Exec config resolved at create/getById/list time (methods get no config). */
   sshUser: string;
   sshProxyCommand?: string;
-  /** `config.timeout`: default command timeout; undefined means none. */
-  timeoutMs?: number;
+  timeoutMs: number;
 }
 
 interface MicroNetwork {
@@ -197,7 +196,7 @@ function toInstance(vm: FirecrabVm, apiUrl: string, config: Ec2FirecrabConfig, p
     apiUrl,
     sshUser: config.sshUser || process.env.EC2_FIRECRAB_SSH_USER || 'root',
     sshProxyCommand: proxyCommand,
-    timeoutMs: config.timeout,
+    timeoutMs: config.timeout ?? DEFAULT_TIMEOUT_MS,
   };
 }
 

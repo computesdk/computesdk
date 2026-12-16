@@ -51,13 +51,10 @@ prefer.
   (`orble snapshots` lists them). The box is at least the snapshot's size.
 - `name`: the box's name.
 - `keepAwake`: `true` turns off idle suspension, for a box that serves apps or runs work on its own.
-- `timeout`: sets nothing. A box runs until it is deleted (`lifetime: { unbounded: true }`); idle boxes suspend
-  with their memory kept and wake on the next command, file call or SSH login.
 
 Commands and file operations run as `root`, from `/root`, by default. Set `user: 'agent'` (or `ORBLE_USER=agent`) to
 run them as the box's own user, from `/home/agent`, where SSH logins and agents work; a command's own `user` option,
-`'root'` or `'agent'`, overrides it. One exec runs for up to 10 minutes, so a command with no `timeout` or a longer one runs as a
-background shell job that only its own `timeout` stops (exit code `124`); each output stream comes back as its last
+`'root'` or `'agent'`, overrides it. A command may run for up to 10 minutes; each output stream comes back as its last
 64 KiB. `readFile` and `writeFile` stream the whole file in one request, up to 4 GiB.
 
 `getUrl({ port })` shares the port as an Orble token port and returns its address with `?orble_preview_token=<token>`,

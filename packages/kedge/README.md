@@ -73,7 +73,7 @@ Pass options to `client.instances.create()`. For example, `{ runtime: 'python3',
 
 The maximum idle timeout is 24 hours. Background processes don't reset it. The adapter doesn't expose `extendLifetime()`. Check `(await sandbox.getInfo()).metadata?.expiresAt` for the current deadline.
 
-One Kedge exec runs at most ten minutes, so a command with no `timeout`, or a longer one, runs as a background shell job that only its own `timeout` stops (exit code 124). For a five-second limit, use `sandbox.runCommand('node -v', { timeout: 5000 })`.
+Commands have a separate ten-minute limit. For a five-second limit, use `sandbox.runCommand('node -v', { timeout: 5000 })`.
 
 ## features and limitations
 

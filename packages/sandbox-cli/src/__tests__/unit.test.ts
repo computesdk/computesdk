@@ -89,7 +89,7 @@ describe('streamCommand', () => {
     });
     const sandbox = await create();
 
-    await expect(sandbox.runCommand('sleep 3600', { timeout: 60_000, onStdout: () => {} })).rejects.toThrow(/boom/);
+    await expect(sandbox.runCommand('sleep 3600', { onStdout: () => {} })).rejects.toThrow(/boom/);
     expect(kills(calls)).toHaveLength(1);
   });
 
@@ -104,7 +104,6 @@ describe('streamCommand', () => {
 
     await expect(
       sandbox.runCommand('sleep 3600', {
-        timeout: 60_000,
         onStdout: () => {
           throw new Error('callback failed');
         },
@@ -122,7 +121,7 @@ describe('streamCommand', () => {
     });
     const sandbox = await create();
 
-    const result = await sandbox.runCommand('exit 3', { timeout: 60_000, onStdout: () => {} });
+    const result = await sandbox.runCommand('exit 3', { onStdout: () => {} });
     expect(result.exitCode).toBe(3);
     expect(result.stdout).toBe('done\n');
     expect(kills(calls)).toHaveLength(0);
@@ -150,7 +149,6 @@ describe('streamCommand', () => {
     const out: string[] = [];
     const err: string[] = [];
     const result = await sandbox.runCommand('printf', {
-      timeout: 60_000,
       onStdout: (t) => out.push(t),
       onStderr: (t) => err.push(t),
     });
@@ -217,47 +215,6 @@ describe('pause', () => {
     await sandbox.resume!();
     expect(calls.map((c) => c.key)).toEqual(expect.arrayContaining(['POST /v1/sandboxes/sbx-1/suspend', 'POST /v1/sandboxes/sbx-1/resume']));
   });
-});
-
-describe('runCommand timeout', () => {
-  it('maps a timed-out run (exit_code -1) to 124', async () => {
-    const calls = fakeApi({
-      ...baseRoutes,
-      'POST /v1/sandboxes/sbx-1/run': () => json(200, { exit_code: -1, stdout: '', stderr: '', timed_out: true }),
-    });
-    const sandbox = await create();
-    expect((await sandbox.runCommand('sleep 60', { timeout: 1_500 })).exitCode).toBe(124);
-    const runs = calls.filter((c) => c.key === 'POST /v1/sandboxes/sbx-1/run').map((c) => JSON.parse(c.body!));
-    expect(runs.map((r) => r.timeout_secs)).toEqual([2]);
-  });
-
-  it('never waits on an untimed or over-4-minute command in one request (fetch gives up at 300 s)', async () => {
-    // The shell tier starts a job first; fail it so the test only sees the route taken.
-    const calls = fakeApi({
-      ...baseRoutes,
-      'POST /v1/sandboxes/sbx-1/run': () => json(500, { error: { code: 'internal', message: 'shell tier start' } }),
-    });
-    const sandbox = await create();
-    await expect(sandbox.runCommand('long-job')).rejects.toThrow();
-    await expect(sandbox.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow();
-    await expect(sandbox.runCommand('long-job', { onStdout: () => {} })).rejects.toThrow();
-    const runs = calls.filter((c) => c.key === 'POST /v1/sandboxes/sbx-1/run').map((c) => JSON.parse(c.body!));
-    expect(runs.length).toBeGreaterThan(0);
-    expect(runs.every((r) => r.argv[2] !== 'long-job' && r.timeout_secs > 0 && r.timeout_secs <= 240)).toBe(true);
-    expect(calls.some((c) => c.key === 'POST /v1/sandboxes/sbx-1/processes')).toBe(false);
-  });
-
-  it('reports a streamed command killed at its timeout as 124', async () => {
-    fakeApi({
-      ...baseRoutes,
-      'GET /v1/sandboxes/sbx-1/processes/7/output': (init) =>
-        ndjson([{ stream: 'stdout', data: b64('starting\n') }], init.signal, true),
-      'POST /v1/sandboxes/sbx-1/processes/7/signal': () => json(200, {}),
-    });
-    const sandbox = await create();
-    const result = await sandbox.runCommand('sleep 3600', { timeout: 100, onStdout: () => {} });
-    expect(result.exitCode).toBe(124);
-  }, 15000);
 });
 
 describe('getInfo', () => {

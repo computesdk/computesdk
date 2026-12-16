@@ -878,9 +878,10 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         }
 
         const startTime = Date.now();
-        const timeoutMs = commandTimeoutMs(options);
 
         try {
+          const timeoutMs = commandTimeoutMs(options);
+
           const result = await fetchNamespace(
             sandbox.token,
             COMMAND_SERVICE.RUN_COMMAND_SYNC,
@@ -922,19 +923,9 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
             durationMs: Date.now() - startTime
           };
         } catch (error) {
-          // The server ended the command at its Connect deadline (deadline_exceeded,
-          // HTTP 504), or our backstop abort fired: a timeout, reported as 124.
-          const status = (error as { status?: unknown } | null)?.status;
-          const message = error instanceof Error ? error.message : String(error);
-          if (
-            timeoutMs !== undefined &&
-            (status === 504 || /deadline_exceeded/.test(message) ||
-              (error as { name?: unknown } | null)?.name === 'TimeoutError' ||
-              Date.now() - startTime >= timeoutMs)
-          ) {
-            return { stdout: '', stderr: `Command timed out after ${timeoutMs}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
-          }
-          throw new Error(`Namespace command execution failed: ${message}`);
+          throw new Error(
+            `Namespace command execution failed: ${error instanceof Error ? error.message : String(error)}`
+          );
         }
       },
 

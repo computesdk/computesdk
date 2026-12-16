@@ -15,7 +15,7 @@ describe('bead lifetime (mock-only)', () => {
 
   // The e2b SDK's 24-hour limit is E2B's plan limit, not bead's: the cap is the int32 seconds field.
   it('declares the default lifetime and the int32-seconds maximum', () => {
-    expect(bead({ apiKey: 'bead_test' }).instances.lifetime).toEqual({ maxMs: 2_147_483_647_000, defaultMs: 300_000, extendable: true });
+    expect(bead({ apiKey: 'bead_test' }).instances.lifetime).toEqual({ unknown: true, defaultMs: 300_000, extendable: true });
   });
 
   it('passes the requested lifetime through, defaults to 300 s and clamps the configured one', async () => {

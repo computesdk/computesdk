@@ -48,16 +48,14 @@ export const orbleSizes: InstanceSizeResolver<OrbleConfig> = (_config, profile, 
 export const orblePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
- * A box runs until it is deleted: POST /v1/boxes takes no TTL or expiry field, and Orble has no lifetime limit
- * ("Compute is billed per second while the box is running", https://orble.tech/llms.txt; `orble rm` is the only
- * delete, https://orble.tech/docs/cli; https://orble.tech/docs/limits lists none). So `timeout` sets nothing here;
- * the platform enforces its own deadline.
- * Idle: "Idle boxes are suspended automatically and resumed on SSH access with guest memory and process state
- * preserved" (llms.txt); commands and file access resume them too. `keepAwake: true` turns idle suspension off;
- * a create `timeout` sets it unless the caller passes `keepAwake: false`.
+ * POST /v1/boxes takes no TTL or expiry field, and Orble publishes no lifetime limit
+ * (https://orble.tech/docs/limits lists none) but also no statement that a box runs until deleted
+ * (https://orble.tech/llms.txt: "Compute is billed per second while the box is running"), so the
+ * limit is unknown. `timeout` sets nothing here.
+ * Idle boxes suspend with memory kept and resume on use (llms.txt); that is not a lifetime cap.
  * Note: Orble has announced it shuts down on 2027-01-14 (banner on https://orble.tech/docs).
  */
-export const orbleLifetime = { unbounded: true } as const;
+export const orbleLifetime = { unknown: true } as const;
 
 /**
  * The provider's declarations for a config, matching `orble(config)`: `sizes`,

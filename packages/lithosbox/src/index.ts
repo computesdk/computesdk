@@ -1,4 +1,3 @@
-import { lithosboxLifetime, LITHOSBOX_MAX_TIMEOUT_MS } from './metadata';
 import { posix } from 'node:path'
 /**
  * @computesdk/lithosbox — LithosBox provider for ComputeSDK.
@@ -25,7 +24,7 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
+import { lithosboxLifetime, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
 import type { LithosBoxConfig } from './metadata'
 
 export { lithosboxMetadata }
@@ -383,19 +382,15 @@ function backgroundWrapper(cmd: string): string {
   )
 }
 
-/**
- * `quick` is for the adapter's own short helpers (pwd, mkdir, test, rm): they run through
- * the synchronous exec. Callers' commands always stream: the synchronous endpoint stops a
- * command after 110 s and takes no deadline, while the streamed one has no time limit and
- * kills the command when `timeout_s` passes.
- */
-async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: RunCommandOptions, quick = false): Promise<CommandResult> {
+async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const startTime = Date.now()
   let script = shellScript(sandbox, command, options)
   if (options?.background) script = backgroundWrapper(script)
   const args = ['sh', '-c', script]
   const timeoutMs = options?.timeout
-  const wantsStream = !quick || (timeoutMs !== undefined && timeoutMs > 0) || Boolean(options?.onStdout || options?.onStderr)
+  // The synchronous exec API takes no deadline, so any timeout runs streamed,
+  // where the API kills the command when `timeout_s` passes.
+  const wantsStream = (timeoutMs !== undefined && timeoutMs > 0) || Boolean(options?.onStdout || options?.onStderr)
   const streaming = !options?.background && wantsStream
 
   if (streaming) {
@@ -427,7 +422,7 @@ async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: 
 async function absolutePath(sandbox: LithosBoxSandbox, path: string): Promise<string> {
   if (path.startsWith('/')) return path
   if (sandbox.cwd === undefined) {
-    const r = await runCommand(sandbox, 'pwd', undefined, true)
+    const r = await runCommand(sandbox, 'pwd')
     sandbox.cwd = r.exitCode === 0 && r.stdout.trim().startsWith('/') ? r.stdout.trim() : '/'
   }
   return posix.join(sandbox.cwd, path)
@@ -682,12 +677,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         },
 
         mkdir: async (sandbox: LithosBoxSandbox, path: string): Promise<void> => {
-          const r = await runCommand(sandbox, `mkdir -p "${escapeShellArg(path)}"`, undefined, true)
+          const r = await runCommand(sandbox, `mkdir -p "${escapeShellArg(path)}"`)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to create directory: ${path}`)
         },
 
         readdir: async (sandbox: LithosBoxSandbox, path: string): Promise<FileEntry[]> => {
-          const r = await runCommand(sandbox, `test -d "${escapeShellArg(path)}" && ls -la -- "${escapeShellArg(path)}/"`, undefined, true)
+          const r = await runCommand(sandbox, `test -d "${escapeShellArg(path)}" && ls -la -- "${escapeShellArg(path)}/"`)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Cannot read directory: ${path}`)
           const entries: FileEntry[] = []
           for (const line of r.stdout.split('\n')) {
@@ -706,12 +701,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         },
 
         exists: async (sandbox: LithosBoxSandbox, path: string): Promise<boolean> => {
-          const r = await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`, undefined, true)
+          const r = await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`)
           return r.exitCode === 0
         },
 
         remove: async (sandbox: LithosBoxSandbox, path: string): Promise<void> => {
-          const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`, undefined, true)
+          const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to remove: ${path}`)
         },
       },

@@ -194,8 +194,7 @@ it('creates with no exec and runs a plain command as the first and only exec', a
   expect(state.creates).toHaveBeenCalledTimes(1);
   expect(state.run).not.toHaveBeenCalled();
   expect(launch).not.toHaveBeenCalled();
-  // A timed command within the hour exec bound is one exec (no timeout runs as a shell job).
-  await instance.runCommand('node -v', { timeout: 60_000 });
+  await instance.runCommand('node -v');
   expect(state.run).toHaveBeenCalledTimes(1);
   expect(state.run.mock.calls[0][1]).toMatchObject({
     cmd: ['/bin/sh', '-c', 'node -v'],
@@ -210,7 +209,7 @@ it('keeps the stream for a command with output callbacks', async () => {
   const provider = briq({ apiKey: 'fixture' });
   const instance = await provider.instances.create();
   state.run.mockClear();
-  await instance.runCommand('node -v', { timeout: 60_000, onStdout: () => {} });
+  await instance.runCommand('node -v', { onStdout: () => {} });
   expect(state.run.mock.calls[0][1]).toMatchObject({ live: true });
   await instance.destroy();
 });

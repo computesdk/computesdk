@@ -7,7 +7,7 @@ import {
   ApiClientInMemoryContextProvider,
   ApiClient,
 } from '@northflank/js-client';
-import { defineProvider, TIMEOUT_EXIT_CODE, resolveVolumeRef, escapeShellArg, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, escapeShellArg, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -164,29 +164,11 @@ function withCommandOptions(command: string, options?: RunCommandOptions): strin
   return full;
 }
 
-/** Seconds `timeout(1)` waits after SIGTERM before it SIGKILLs a timed-out command. */
-const TIMEOUT_KILL_GRACE_SECONDS = 2;
-
-function shQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 /**
- * Runs a foreground command under `timeout(1)` when the caller set one (the exec API
- * has no deadline of its own). Images without `timeout` run the command unbounded;
- * core's backstop still answers 124.
- */
-export function withCommandTimeout(command: string, options?: RunCommandOptions): string {
-  if (!options?.timeout || options.background) return command;
-  const seconds = Math.max(1, Math.ceil(options.timeout / 1000));
-  const inner = `sh -c ${shQuote(command)}`;
-  return `if command -v timeout >/dev/null 2>&1; then timeout -k ${TIMEOUT_KILL_GRACE_SECONDS} ${seconds} ${inner}; else ${inner}; fi`;
-}
-
-/**
- * Northflank services run until deleted: the service API has no lifetime/TTL field
- * (`@northflank/js-client` `api-client.d.ts`, create service deployment data) and
- * https://northflank.com/docs/v1/application/run/run-an-image-continuously.
+ * Northflank deployment services run until deleted: "You can run an image built on
+ * Northflank continuously using a deployment service"
+ * (https://northflank.com/docs/v1/application/run/run-an-image-continuously); the
+ * service API has no lifetime/TTL field (`@northflank/js-client` `api-client.d.ts`).
  */
 export const northflankLifetime: DeclaredLifetime = { unbounded: true };
 /** `pause.service` scales the service to zero; `resume.service` starts a fresh container. */
@@ -378,17 +360,13 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
       ): Promise<CommandResult> => {
         const start = Date.now();
         try {
-          const fullCommand = withCommandTimeout(withCommandOptions(command, options), options);
+          const fullCommand = withCommandOptions(command, options);
           const result = await execCommand(sandbox, fullCommand);
-          const durationMs = Date.now() - start;
-          // timeout(1) exits 124, or 137 when it had to SIGKILL; both are our timeout.
-          const timedOut = !!options?.timeout && !options.background
-            && (result.exitCode === TIMEOUT_EXIT_CODE || (result.exitCode === 137 && durationMs >= options.timeout));
           return {
             stdout: result.stdout,
             stderr: result.stderr,
-            exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
-            durationMs,
+            exitCode: result.exitCode,
+            durationMs: Date.now() - start,
           };
         } catch (error) {
           // Fatal errors (auth, not-found, malformed request) should propagate

@@ -62,11 +62,6 @@ export interface FileEntry {
 export interface RunCommandOptions {
   cwd?: string;
   env?: Record<string, string>;
-  /**
-   * Kill the command after this many ms. A command that runs out of time is
-   * killed and returns `exitCode` 124 (`TIMEOUT_EXIT_CODE`); it never throws
-   * for the timeout. Omitted or 0: no timeout (no adapter-imposed default kill).
-   */
   timeout?: number;
   background?: boolean;
   /**

@@ -88,7 +88,7 @@ describe('create options', () => {
       name: 'box',
       env: [{ name: 'A', value: '1' }],
       resources: { cpu: 2, memory_gb: 2 },
-      lifecycle: { max_lifetime_seconds: 91, idle_timeout_seconds: 0, on_idle: 'delete' },
+      lifecycle: { max_lifetime_seconds: 91, on_idle: 'delete' },
     });
   });
 
@@ -98,7 +98,7 @@ describe('create options', () => {
 
   it('success: a snapshot restore carries the lifetime too', async () => {
     expect((await createdWith({ snapshotId: 'snap', timeout: 60_000 })).lifecycle).toEqual({
-      max_lifetime_seconds: 60, idle_timeout_seconds: 0, on_idle: 'delete',
+      max_lifetime_seconds: 60, on_idle: 'delete',
     });
   });
 

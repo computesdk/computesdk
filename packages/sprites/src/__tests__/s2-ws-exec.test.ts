@@ -115,7 +115,7 @@ describe('S2 WebSocket exec', () => {
   it('falls back to HTTP exec when the socket never opens', async () => {
     FakeWebSocket.script = (ws) => ws.close(1006);
     const sandbox = await create();
-    const result = await sandbox.runCommand('echo hi', { timeout: 30_000 });
+    const result = await sandbox.runCommand('echo hi');
 
     expect(result).toMatchObject({ stdout: 'via http\n', exitCode: 0 });
     expect(execFetches()).toHaveLength(1);
@@ -124,41 +124,7 @@ describe('S2 WebSocket exec', () => {
   it('falls back to HTTP exec when there is no global WebSocket', async () => {
     vi.stubGlobal('WebSocket', undefined);
     const sandbox = await create();
-    expect((await sandbox.runCommand('echo hi', { timeout: 30_000 })).stdout).toBe('via http\n');
-  });
-
-  it('runs an untimed or long command as a shell job, not one capped HTTP exec, when the socket is unavailable', async () => {
-    vi.stubGlobal('WebSocket', undefined);
-    const sandbox = await create();
-    // The fake HTTP exec never answers the shell tier's launch, so only the route taken is visible.
-    await expect(sandbox.runCommand('long-job')).rejects.toThrow(/shell-process/);
-    await expect(sandbox.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow(/shell-process/);
-    const bodies = execFetches().map(([, init]) => JSON.parse(init.body));
-    expect(bodies.length).toBeGreaterThan(0);
-    expect(bodies.every((b) => b.timeout_ms <= 240_000 && !b.argv.join(' ').includes('( long-job'))).toBe(true);
-  });
-
-  it('runs an untimed or long command on a Sprites 1 sprite as a shell job (HTTP exec goes silent past 300 s)', async () => {
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/sprites')) {
-        return new Response(JSON.stringify({ id: 'v1', name: 'v1', status: 'warm', backend: 'sprites_1' }), { status: 201 });
-      }
-      return new Response(new Uint8Array([3, 0]), { status: 200 });
-    });
-    const sandbox = await create();
-    await expect(sandbox.runCommand('long-job')).rejects.toThrow(/shell-process/);
-    await expect(sandbox.runCommand('long-job', { onStdout: () => {} })).rejects.toThrow(/shell-process/);
-    const timeouts = execFetches().map(([url]) => Number(new URL(String(url)).searchParams.get('timeout_ms')));
-    expect(timeouts.length).toBeGreaterThan(0);
-    expect(timeouts.every((t) => t <= 240_000)).toBe(true);
-  });
-
-  it('maps the deadline watchdog\'s SIGKILL (137) to exit 124', async () => {
-    FakeWebSocket.script = (ws) => { ws.open(); setTimeout(() => ws.frame(3, [137]), 60); };
-    const sandbox = await create();
-    expect((await sandbox.runCommand('sleep 99', { timeout: 50 })).exitCode).toBe(124);
-    FakeWebSocket.script = (ws) => { ws.open(); ws.frame(3, [137]); };
-    expect((await sandbox.runCommand('kill -9 $$', { timeout: 60_000 })).exitCode).toBe(137);
+    expect((await sandbox.runCommand('echo hi')).stdout).toBe('via http\n');
   });
 
   it('does not rerun a command whose socket opened and then dropped', async () => {

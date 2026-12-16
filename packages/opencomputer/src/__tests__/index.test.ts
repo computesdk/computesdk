@@ -109,7 +109,7 @@ describe('opencomputer provider', () => {
       apiUrl: 'https://api.example.test',
       template: 'node',
       // The create/config `timeout` is a lifetime, never the idle hibernate timer.
-      timeout: 0,
+      timeout: undefined,
       envs: { NODE_ENV: 'test' },
       metadata: { nested: '{"ok":true}', bigint: '1' },
       memoryMB: 8192,
@@ -126,8 +126,7 @@ describe('opencomputer provider', () => {
     expect(native.exec.run).toHaveBeenCalledWith('echo ok', expect.objectContaining({
       cwd: '/workspace',
       timeout: 5,
-      // The client waits past the server-side kill, then kills the command itself.
-      timeoutMs: 35_000,
+      timeoutMs: 5000,
     }));
     expect(result).toMatchObject({ stdout: 'ok\n', stderr: '', exitCode: 0 });
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
@@ -195,7 +194,7 @@ describe('opencomputer provider', () => {
     expect(createFromCheckpointMock).toHaveBeenCalledWith('cp_123', {
       apiKey: 'osb_test',
       apiUrl: undefined,
-      timeout: 0,
+      timeout: undefined,
       envs: { A: '1' },
       secretStore: undefined,
     });
@@ -281,16 +280,16 @@ describe('opencomputer provider', () => {
     expect(native.listCheckpoints).toHaveBeenCalled();
   });
 
-  it('declares an unbounded lifetime, no extend, and hibernate/wake pause', () => {
+  it('declares an unknown lifetime, no extend, and hibernate/wake pause', () => {
     const provider = opencomputer({ apiKey: 'osb_test' });
-    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(provider.sandbox.lifetime).toEqual({ unknown: true, extendable: false });
     expect(provider.instances.pause).toEqual({ memory: false });
   });
 
   it('never sends a long lifetime as the idle timer, so a 72 h sandbox does not hibernate', async () => {
     createMock.mockResolvedValue(makeSandbox());
     await opencomputer({ apiKey: 'osb_test' }).sandbox.create({ timeout: 72 * 3_600_000 });
-    expect(createMock.mock.calls[0][0].timeout).toBe(0);
+    expect(createMock.mock.calls[0][0].timeout).toBeUndefined();
   });
 
   it('sends a configured idleTimeout as seconds on create, checkpoint restore and wake', async () => {

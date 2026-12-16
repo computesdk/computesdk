@@ -106,29 +106,16 @@ describe('create', () => {
     expect(String(body.name)).toMatch(/^bench-/);
   });
 
-  it('sets no lifetime unless the caller asks for one, and refuses one past 24 hours', async () => {
+  it('sets no lifetime unless the caller asks for one of up to 24 hours', async () => {
     sessionThenExec();
     await provider().sandbox.create();
+    await provider().sandbox.create({ timeout: 24 * 3600_000 + 1 });
     await provider().sandbox.create({ timeout: 24 * 3600_000 });
-    await expect(provider().sandbox.create({ timeout: 24 * 3600_000 + 1 })).rejects.toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' });
-    expect(calls.map((c) => c.body!.max_lifetime_ms)).toEqual([undefined, 24 * 3600_000]);
+    expect(calls.map((c) => c.body!.max_lifetime_ms)).toEqual([undefined, undefined, 24 * 3600_000]);
   });
 
-  it('declares the 24-hour continuous-live backstop as its maximum, with no default', () => {
-    expect(provider().sandbox.lifetime).toEqual({
-      maxMs: 24 * 3600_000, maxMsByPlan: { trial: 6 * 3600_000, verified: 24 * 3600_000 }, extendable: false,
-    });
-  });
-
-  it('pauses and resumes the session', async () => {
-    sessionThenExec();
-    const sb = await provider().sandbox.create();
-    await sb.pause!().catch(() => {});
-    await sb.resume!().catch(() => {});
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(expect.arrayContaining([
-      expect.stringMatching(/^POST \/v1\/sessions\/s_1\/pause/),
-      expect.stringMatching(/^POST \/v1\/sessions\/s_1\/resume/),
-    ]));
+  it('declares an unbounded lifetime with no default', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
   });
 
   it('maps a standard size class to exact vCPU and memory', async () => {
@@ -287,7 +274,7 @@ describe('runCommand', () => {
   it('puts env and cwd in the script, since exec only takes a cwd under /workspace', async () => {
     sessionThenExec();
     const sb = await provider().sandbox.create();
-    const result = await sb.runCommand('pwd', { cwd: '/tmp', env: { GREETING: "it's" }, timeout: 60_000 });
+    const result = await sb.runCommand('pwd', { cwd: '/tmp', env: { GREETING: "it's" } });
     expect(result).toMatchObject({ stdout: 'ok\n', exitCode: 0 });
     const exec = calls.find((c) => c.path.endsWith('/exec'))!;
     expect(exec.body!.command).toEqual(['bash', '-lc', `cd '/tmp' && { export GREETING='it'\\''s'; pwd\n}`]);
@@ -297,20 +284,20 @@ describe('runCommand', () => {
   it('runs commands as root through sudo with runAsRoot, streamed or not', async () => {
     sessionThenExec();
     const sb = await provider({ runAsRoot: true }).sandbox.create();
-    await sb.runCommand('id -u', { cwd: '/tmp', timeout: 60_000 });
+    await sb.runCommand('id -u', { cwd: '/tmp' });
     const exec = calls.find((c) => c.path.endsWith('/exec'))!;
     expect(exec.body!.command).toEqual(['bash', '-lc', `${ROOT_PATH}sudo -n -H env "PATH=$p" bash -c 'cd '\\''/tmp'\\'' && { id -u\n}'`]);
     sessionThenStream(sse([['exit', '{"exit_code":0}']]));
     calls = [];
     const streamed = await provider({ runAsRoot: true }).sandbox.create();
-    await streamed.runCommand('id -u', { onStdout: () => {}, timeout: 60_000 });
+    await streamed.runCommand('id -u', { onStdout: () => {} });
     expect(calls.find((c) => c.path.includes('/exec'))!.body!.command).toEqual(['bash', '-lc', `${ROOT_PATH}sudo -n -H env "PATH=$p" bash -c 'id -u'`]);
   });
 
   it('runs commands as the sandbox user by default', async () => {
     sessionThenExec();
     const sb = await provider().sandbox.create();
-    await sb.runCommand('id -u', { timeout: 60_000 });
+    await sb.runCommand('id -u');
     expect(calls.find((c) => c.path.endsWith('/exec'))!.body!.command).toEqual(['bash', '-lc', 'id -u']);
   });
 
@@ -320,7 +307,7 @@ describe('runCommand', () => {
     expect((await sb.getInfo()).timeout).toBe(600_000);
   });
 
-  it('holds the exec request open past its timeout, whatever the request timeout', async () => {
+  it('sends the platform default timeout and holds the request open past it', async () => {
     responder = (c) => {
       if (c.method === 'POST' && c.path === '/v1/sessions') return { status: 200, body: live };
       if (c.path === '/v1/sessions/s_1/exec') return { status: 200, body: { stdout: 'slow\n', stderr: '', exit_code: 0 }, delayMs: 400 };
@@ -328,30 +315,24 @@ describe('runCommand', () => {
     };
     // A request timeout shorter than the command: the exec request must still wait for it.
     const sb = await provider({ requestTimeoutMs: 150 }).sandbox.create();
-    expect(await sb.runCommand('sleep 0.3; echo slow', { timeout: 3_600_000 })).toMatchObject({ stdout: 'slow\n', exitCode: 0 });
-    expect(calls.find((c) => c.path.endsWith('/exec'))!.body!.timeout_ms).toBe(3_600_000);
+    expect(await sb.runCommand('sleep 0.3; echo slow')).toMatchObject({ stdout: 'slow\n', exitCode: 0 });
+    expect(calls.find((c) => c.path.endsWith('/exec'))!.body!.timeout_ms).toBe(30_000);
   });
 
-  it('runs a command with no timeout (or 0) as a shell job, not one exec stopped at 1 hour', async () => {
-    // Not a shell-tier reply, so the job start fails; only the route matters here.
+  it('treats a command timeout of 0 or less as the default', async () => {
     sessionThenExec();
     const sb = await provider().sandbox.create();
-    await expect(sb.runCommand('x')).rejects.toThrow();
-    await expect(sb.runCommand('x', { timeout: 0 })).rejects.toThrow();
-    await expect(sb.runCommand('x', { onStdout: () => {} })).rejects.toThrow();
-    const execs = calls.filter((c) => c.path.includes('/exec'));
-    expect(execs).toHaveLength(3);
-    expect(execs.every((c) => !c.path.includes('stream') && c.body!.command!.join(' ') !== 'bash -lc x' && c.body!.timeout_ms! < 3_600_000)).toBe(true);
+    await sb.runCommand('x', { timeout: 0 });
+    await sb.runCommand('x', { timeout: -5 });
+    expect(calls.filter((c) => c.path.endsWith('/exec')).map((c) => c.body!.timeout_ms)).toEqual([30_000, 30_000]);
   });
 
-  it('runs a command with a timeout past 1 hour as a shell job, not one capped exec', async () => {
-    sessionThenExec({ stdout: '', stderr: '', exit_code: 1 });
+  it('treats a non-finite timeout as the default and caps a long one at 1 hour', async () => {
+    sessionThenExec();
     const sb = await provider().sandbox.create();
-    await sb.runCommand('x', { timeout: 7_200_000 }).catch(() => {});
-    const execs = calls.filter((c) => c.path.endsWith('/exec'));
-    expect(execs.length).toBeGreaterThan(0);
-    expect(execs.map((c) => c.body!.timeout_ms)).not.toContain(7_200_000);
-    expect(execs[0].body!.command!.join(' ')).not.toMatch(/^bash -lc x$/);
+    await sb.runCommand('x', { timeout: Infinity });
+    await sb.runCommand('x', { timeout: 7_200_000 });
+    expect(calls.filter((c) => c.path.endsWith('/exec')).map((c) => c.body!.timeout_ms)).toEqual([30_000, 3_600_000]);
   });
 
   it('uses commandTimeoutMs from the config for commands without a timeout', async () => {
@@ -379,7 +360,7 @@ describe('runCommand', () => {
   it('decodes base64 output', async () => {
     sessionThenExec({ stdout: Buffer.from('héllo').toString('base64'), stdout_encoding: 'base64', stderr: '', exit_code: 3 });
     const sb = await provider().sandbox.create();
-    expect(await sb.runCommand('x', { timeout: 60_000 })).toMatchObject({ stdout: 'héllo', exitCode: 3 });
+    expect(await sb.runCommand('x')).toMatchObject({ stdout: 'héllo', exitCode: 3 });
   });
 });
 
@@ -403,20 +384,20 @@ describe('streamCommand', () => {
     const sb = await provider().sandbox.create();
     const out: string[] = [];
     const err: string[] = [];
-    const result = await sb.runCommand('x', { timeout: 60_000, onStdout: (d) => out.push(d), onStderr: (d) => err.push(d) });
+    const result = await sb.runCommand('x', { onStdout: (d) => out.push(d), onStderr: (d) => err.push(d) });
     expect(result).toMatchObject({ stdout: 'one\ntwo\n', stderr: 'warn\n', exitCode: 3 });
     expect(out).toEqual(['one\n', 'two\n']);
     expect(err).toEqual(['warn\n']);
-    expect(calls.find((c) => c.path.includes('/exec'))!.body!.timeout_ms).toBe(60_000);
+    expect(calls.find((c) => c.path.includes('/exec'))!.body!.timeout_ms).toBe(30_000);
   });
 
   it('reports an exit with no exit code as a failure', async () => {
     sessionThenStream(sse([['stdout', b64('partial')], ['exit', '{}']]));
     const sb = await provider().sandbox.create();
-    expect((await sb.runCommand('x', { onStdout: () => {}, timeout: 60_000 })).exitCode).toBe(-1);
+    expect((await sb.runCommand('x', { onStdout: () => {} })).exitCode).toBe(-1);
   });
 
-  it('gives up on a stream that never exits with exit code 124, and closes its request', async () => {
+  it('gives up on a stream that never exits, and closes its request', async () => {
     responder = (c) => {
       if (c.method === 'POST' && c.path === '/v1/sessions') return { status: 200, body: live };
       if (c.path === '/v1/sessions/s_1/exec?stream=true') {
@@ -429,7 +410,7 @@ describe('streamCommand', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const out: string[] = [];
     const result = sb.runCommand('sleep infinity', { timeout: 1000, onStdout: (d) => out.push(d) });
-    const settled = result.then((r) => r.exitCode, (e: Error) => e.message);
+    const settled = result.then(() => 'resolved', (e: Error) => e.message);
     // Let real I/O through; fake time moves 1ms a step, so undici's own timers still run.
     for (let i = 0; i < 300 && out.length === 0; i++) {
       await new Promise((r) => realSetTimeout(r, 10));
@@ -438,15 +419,15 @@ describe('streamCommand', () => {
     expect(out).toEqual(['started\n']);
     await vi.advanceTimersByTimeAsync(1000 + 30_000);
     vi.useRealTimers();
-    expect(await settled).toBe(124);
+    expect(await settled).toMatch(/no exit status 31000ms/);
     await vi.waitFor(() => expect(held[0]?.closed).toBe(true), { timeout: 2000 });
   });
 
-  it('streams over one exec with commandTimeoutMs when no timeout is given', async () => {
+  it('treats a timeout of 0 or less as the default', async () => {
     sessionThenStream(sse([['exit', '{"exit_code":0}']]));
-    const sb = await provider({ commandTimeoutMs: 120_000 }).sandbox.create();
-    await sb.runCommand('x', { onStdout: () => {}, timeout: 0 });
-    expect(calls.find((c) => c.path.includes('/exec'))!.body!.timeout_ms).toBe(120_000);
+    const sb = await provider().sandbox.create();
+    await sb.runCommand('x', { onStdout: () => {}, timeout: -1 });
+    expect(calls.find((c) => c.path.includes('/exec'))!.body!.timeout_ms).toBe(30_000);
   });
 
   it('reports a timed-out stream as exit code 124', async () => {

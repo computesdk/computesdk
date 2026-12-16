@@ -88,7 +88,10 @@ export const arkerSizes: InstanceSizeResolver<ArkerConfig> = (config, profile, o
   return { status: 'supported', nativeOptions: { templateId: golden, ...sized } };
 };
 
-export const arkerLifetime = { unbounded: true } as const;
+// Arker deletes a VM by a schedule rule (`after_created`, up to 2592000 s / 30 days,
+// @arker-ai/sdk dist/index.d.ts). Without a rule nothing in the SDK schedules an end,
+// but Arker does not state that a VM runs until deleted or that there is no maximum: unknown.
+export const arkerLifetime = { unknown: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const arkerPauseCapabilities: PauseCapabilities = { memory: true };

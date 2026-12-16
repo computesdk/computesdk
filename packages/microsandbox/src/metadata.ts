@@ -42,22 +42,18 @@ export interface MicrosandboxMetadataConfig {
 }
 
 /**
- * Sandbox lifetime the adapter sends (`maxDurationSeconds`) when neither the
- * create options nor the config set `timeout`.
+ * Local: the runtime runs on the caller's machine and its default policy has no
+ * max duration (`microsandbox-runtime` policy.rs: `max_duration_secs: None`), so a
+ * sandbox runs until stopped. The adapter's `timeout` is the idle timeout, not a
+ * deadline.
+ * Cloud: "Cloud sandboxes keep running until stopped or removed, subject to their
+ * lifetime limits" (https://docs.microsandbox.dev/sandboxes/lifecycle.md), and the
+ * docs don't state those limits, so the cloud lifetime is unknown.
+ * No API moves a running sandbox's deadline, so neither is extendable.
  */
-export const MICROSANDBOX_DEFAULT_LIFETIME_MS = 900_000;
-
-/**
- * microsandbox never ends a sandbox on its own: the lifetime is whatever the
- * caller sets with `maxDurationSeconds` ("Auto-stop after `secs` seconds",
- * microsandbox/native/index.d.ts `SandboxBuilder.maxDurationSeconds`), and
- * "Cloud sandboxes keep running until stopped or removed, subject to their
- * lifetime limits" (https://docs.microsandbox.dev/sandboxes/lifecycle.md). The
- * runtime's default policy has no max duration (`microsandbox-runtime`
- * policy.rs: `max_duration_secs: None` = run forever). There is no API to
- * move a running sandbox's deadline, so it isn't extendable.
- */
-export const microsandboxLifetime = { unbounded: true, defaultMs: MICROSANDBOX_DEFAULT_LIFETIME_MS } as const;
+export function microsandboxLifetime(backend: 'local' | 'cloud' | undefined) {
+  return backend === 'local' ? ({ unbounded: true } as const) : ({ unknown: true } as const);
+}
 
 /**
  * Local-only: "Pause freezes a local sandbox in memory … The local VM and its
@@ -103,7 +99,7 @@ export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
     sizes: createInstanceSizeManager(config, microsandboxSizes),
     regions: createRegionManager(config),
     sandbox: {
-      lifetime: { ...microsandboxLifetime, extendable: false },
+      lifetime: { ...microsandboxLifetime(config.backend), extendable: false },
       ...(config.backend === 'local' ? { pause: microsandboxLocalPauseCapabilities } : {}),
     },
   };

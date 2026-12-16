@@ -1,6 +1,6 @@
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
-import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 export interface LizardConfig {
@@ -49,8 +49,6 @@ const DEFAULT_LIFETIME_MS = 300000;
 const MAX_TIMEOUT_MS = 2147483647;
 /** Smallest positive deadline Lizard accepts. */
 const MIN_TIMEOUT_MS = 1000;
-/** One exec's timeout is limited to 1–600 s (README); the SDK aborts an exec with no timeout at 60 s. */
-const MAX_EXEC_TIMEOUT_MS = 600000;
 
 /** ms → Lizard's create `timeoutMs`: rounded up, at least 1 s; beyond the largest deadline, none (0). */
 function lifetime(value: number): number {
@@ -80,14 +78,9 @@ function metadata(value: Record<string, unknown> | undefined): Record<string, st
 async function runCommand(
   sandbox: Sandbox, command: string, options: RunCommandOptions = {},
 ): Promise<CommandResult> {
-  // One exec can't outlast 600 s, so a command with no timeout, or a longer one, runs as a
-  // shell job whose own short calls (each with a timeout) stay under that limit.
-  if (!options.background && (options.timeout === undefined || options.timeout > MAX_EXEC_TIMEOUT_MS)) {
-    return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, opts), command, options);
+  if (options.timeout !== undefined && (!Number.isInteger(options.timeout) || options.timeout < 1000 || options.timeout > 600000)) {
+    throw new Error('Command timeout must be an integer from 1000 through 600000 milliseconds.');
   }
-  const timeoutMs = options.background || options.timeout === undefined
-    ? undefined
-    : Math.max(MIN_TIMEOUT_MS, Math.ceil(options.timeout));
   if (options.background && (options.onStdout || options.onStderr)) {
     throw new Error('Streaming a detached background command is not supported.');
   }
@@ -120,7 +113,7 @@ async function runCommand(
   let result;
   try {
     result = await sandbox.process.exec(cmd, {
-      timeoutMs,
+      timeoutMs: options.timeout,
       workdir: options.cwd,
       envs: options.env,
       onStdout: streaming ? stdout.line : undefined,
@@ -128,12 +121,9 @@ async function runCommand(
       onPid: streaming ? value => { pid = value; } : undefined,
     });
   } catch (error) {
-    // The SDK aborts the request at `timeoutMs`, the same deadline the server
-    // enforces on the command, so this is the command running out of time.
-    if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error;
-    // Stop this command's process tree before reporting the deadline (streaming
-    // runs tell us the pid; otherwise the server's own deadline ends it).
-    if (pid !== undefined) try { await sandbox.process.kill(pid, 'SIGKILL'); }
+    if (!(error instanceof DOMException && error.name === 'TimeoutError') || pid === undefined) throw error;
+    // Stop this command's process tree before reporting the deadline.
+    try { await sandbox.process.kill(pid, 'SIGKILL'); }
     catch (killError) {
       // The command can reach its server deadline before the signal arrives.
       if (killError instanceof NotFoundError) { /* Already gone. */ }
@@ -142,7 +132,7 @@ async function runCommand(
         if (stillRunning) throw killError;
       } else throw killError;
     }
-    result = { stdout: stdout.output(), stderr: stderr.output(), exitCode: TIMEOUT_EXIT_CODE };
+    result = { stdout: stdout.output(), stderr: stderr.output(), exitCode: 124 };
   }
   return {
     stdout: result.stdout,

@@ -328,27 +328,6 @@ async function execOnDisk(sandbox: ArchilSandbox, command: string): Promise<Exec
   return sandbox.client.disks.exec(sandbox.disk.id, command);
 }
 
-/**
- * One disk exec of a ComputeSDK command. Disk exec takes no time limit, so a
- * `timeout` runs the command under coreutils `timeout`, which kills it in the
- * container at that time; that is reported as exit code 124.
- */
-async function runOnDisk(
-  sandbox: ArchilSandbox,
-  command: string,
-  options?: RunCommandOptions,
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const startTime = Date.now();
-  const timeout = options?.background ? undefined : options?.timeout || undefined;
-  let wrapped = wrapCommand(command, options);
-  if (timeout !== undefined) wrapped = `timeout -k 5 ${timeout / 1000} sh -c ${shellEscape(wrapped)}`;
-  const result = await execOnDisk(sandbox, wrapped);
-  // `timeout -k` escalates to SIGKILL (137) when the command ignores SIGTERM.
-  const timedOut = timeout !== undefined
-    && (result.exitCode === TIMEOUT_EXIT_CODE || (result.exitCode === 137 && Date.now() - startTime >= timeout));
-  return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exitCode };
-}
-
 // Runs the command from `cwd` without regrouping it: Archil hands the command
 // string to `/bin/sh -c`, and the newline keeps every part of a compound
 // command (`a; b`, `a || b`, pipelines) inside the new working directory. env
@@ -736,8 +715,13 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
             const { onStdout: _out, onStderr: _err, ...rest } = options ?? {};
             return await runVmCommand(sandbox.vm, command, rest);
           }
-          const result = await runOnDisk(sandbox, command, options);
-          return { ...result, durationMs: Date.now() - startTime };
+          const result = await execOnDisk(sandbox, wrapCommand(command, options));
+          return {
+            stdout: result.stdout ?? '',
+            stderr: result.stderr ?? '',
+            exitCode: result.exitCode,
+            durationMs: Date.now() - startTime,
+          };
         } catch (error) {
           return commandError(error, startTime);
         }
@@ -753,10 +737,15 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
         const startTime = Date.now();
         try {
           if (sandbox.vm) return await runVmCommand(sandbox.vm, command, options);
-          const result = await runOnDisk(sandbox, command, options);
+          const result = await execOnDisk(sandbox, wrapCommand(command, options));
           if (result.stdout) options.onStdout?.(result.stdout);
           if (result.stderr) options.onStderr?.(result.stderr);
-          return { ...result, durationMs: Date.now() - startTime };
+          return {
+            stdout: result.stdout ?? '',
+            stderr: result.stderr ?? '',
+            exitCode: result.exitCode,
+            durationMs: Date.now() - startTime,
+          };
         } catch (error) {
           return commandError(error, startTime);
         }

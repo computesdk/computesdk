@@ -398,9 +398,7 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 				};
 			},
 
-			// A sandbox without a ttl or expires date has no deadline: Blaxel's
-			// `updateTtl` docs say `null` removes the TTL, and `expiresIn` is
-			// "undefined when none is configured" (types/sandbox/sandbox.d.ts).
+			// Plan-dependent TTL limits (see blaxelLifetime).
 			lifetime: blaxelLifetime,
 			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
 				const name = sandbox.metadata?.name;
@@ -1152,8 +1150,8 @@ async function raceProcessDeadline<T>(
 /** Process statuses from which no more output will arrive. */
 const TERMINAL_PROCESS_STATUSES = new Set(['completed', 'failed', 'stopped', 'killed']);
 
-/** @blaxel/core's `process.wait` maxWait for "no deadline": a command without a timeout is never killed. */
-const WAIT_FOREVER = -1;
+/** How long to poll for a still-running process when no command timeout is set. */
+const DEFAULT_PROCESS_WAIT_MS = 5 * 60 * 1000;
 
 /** Grace period for the live log stream to deliver its final bytes after the process goes terminal. */
 const STREAM_DRAIN_MS = 2000;
@@ -1167,7 +1165,6 @@ async function executeWithStreaming(
 	options: RunCommandOptions = {}
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
 	const timeoutMs = options.timeout;
-	const startedAt = Date.now();
 	const stdoutLines: string[] = [];
 	const stderrLines: string[] = [];
 	// streamLogs emits whole protocol lines with their delimiters stripped,
@@ -1235,8 +1232,7 @@ async function executeWithStreaming(
 		});
 		try {
 			const finished = (await sandbox.process.wait(pid, {
-				// The deadline counts from the command's start, not from here.
-				maxWait: timeoutMs === undefined ? WAIT_FOREVER : Math.max(1, timeoutMs - (Date.now() - startedAt)),
+				maxWait: timeoutMs ?? DEFAULT_PROCESS_WAIT_MS,
 				interval: 500,
 			})) as ExecResult;
 			// @blaxel/core's wait() breaks its poll loop on a mid-poll error and
@@ -1317,16 +1313,6 @@ async function executeWithStreaming(
 	if (result.status === 'failed' && exitCode === 0) {
 		exitCode = 1;
 	}
-	// The box's native per-process timeout (sent with the caller's timeout)
-	// can kill it a moment before our own deadline fires: still a timeout.
-	if (
-		timeoutMs !== undefined &&
-		Date.now() - startedAt >= timeoutMs &&
-		(result.status === 'killed' || result.status === 'stopped' || exitCode === 137 || exitCode === 143)
-	) {
-		exitCode = 124;
-	}
-
 	return { stdout, stderr, exitCode };
 }
 

@@ -9,7 +9,7 @@
  * @see https://getrollouts.dev
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, lifetimeSeconds, runCommandViaShell } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -57,6 +57,7 @@ export interface GetrolloutsSandbox {
 export const GETROLLOUTS_DOMAIN = 'getrollouts.dev';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 /**
  * Longest a sandbox can run: "24 hours on every paid account"; free-trial sessions are
  * capped at 1 hour until the first top-up (https://getrollouts.dev/guides/long-sessions,
@@ -116,7 +117,7 @@ function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number):
   };
 }
 
-const seconds = lifetimeSeconds;
+const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
 
 /** Lifetime for a create: the request's `timeout`, else the configured one (clamped), else the default. */
 const lifetimeOf = (config: GetrolloutsConfig, options?: CreateInstanceOptions): number =>
@@ -125,11 +126,6 @@ const lifetimeOf = (config: GetrolloutsConfig, options?: CreateInstanceOptions):
 type FsRunCommand = (sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
 async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  // One REST command runs at most MAX_COMMAND_TIMEOUT_S, so a foreground command with no timeout or a
-  // longer one runs as a shell job: only the caller's timeout kills it (exit 124).
-  if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_COMMAND_TIMEOUT_S * 1000)) {
-    return runCommandViaShell((cmd, opts) => runRest(sandbox, cmd, opts), command, options ?? {});
-  }
   const startTime = Date.now();
   const envs: Record<string, string> = {};
   for (const [k, v] of Object.entries(options?.env ?? {})) {
@@ -142,8 +138,7 @@ async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: R
   if (options?.background) {
     cmd = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`;
   }
-  // The endpoint takes a timeout; a background launch with none requested sends its maximum.
-  const timeoutS = options?.timeout !== undefined ? Math.min(MAX_COMMAND_TIMEOUT_S, seconds(options.timeout)) : MAX_COMMAND_TIMEOUT_S;
+  const timeoutS = Math.min(MAX_COMMAND_TIMEOUT_S, seconds(options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS));
 
   const res = await apiRequest<{ stdout?: string; stderr?: string; exitCode?: number | null; durationMs?: number; message?: string }>(
     sandbox.apiOrigin,
@@ -169,10 +164,6 @@ async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: R
   if (stderr) options?.onStderr?.(stderr);
   return { stdout, stderr, exitCode, durationMs: data.durationMs ?? Date.now() - startTime };
 }
-
-/** Filesystem helpers run short commands as single REST execs (10-minute cap), not shell jobs. */
-const fsRun = (sandbox: GetrolloutsSandbox, command: string): Promise<CommandResult> =>
-  runRest(sandbox, command, { timeout: MAX_COMMAND_TIMEOUT_S * 1000 });
 
 export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
   name: 'getrollouts',
@@ -297,35 +288,35 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
       pauseCapabilities: { memory: true },
 
       filesystem: {
-        readFile: async (sandbox: GetrolloutsSandbox, path: string, _run: FsRunCommand): Promise<string> => {
+        readFile: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<string> => {
           const q = `"${escapeShellArg(path)}"`;
           // The pipe would hide a failed read behind tr's exit code, so check the file first.
-          const r = await fsRun(sandbox, `[ -d ${q} ] && { echo "Is a directory: ${escapeShellArg(path)}" >&2; exit 1; }; ` +
+          const r = await runCommand(sandbox, `[ -d ${q} ] && { echo "Is a directory: ${escapeShellArg(path)}" >&2; exit 1; }; ` +
             `[ -r ${q} ] || { echo "No such file: ${escapeShellArg(path)}" >&2; exit 1; }; base64 < ${q} | tr -d '\\n'`);
           if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Failed to read file: ${path}`);
           return Buffer.from(r.stdout.trim(), 'base64').toString('utf8');
         },
 
-        writeFile: async (sandbox: GetrolloutsSandbox, path: string, content: string, _run: FsRunCommand): Promise<void> => {
+        writeFile: async (sandbox: GetrolloutsSandbox, path: string, content: string, runCommand: FsRunCommand): Promise<void> => {
           const q = `"${escapeShellArg(path)}"`;
           const b64 = Buffer.from(content, 'utf8').toString('base64');
           let first = true;
           for (let i = 0; i < b64.length || first; i += WRITE_CHUNK_CHARS) {
             const piece = b64.slice(i, i + WRITE_CHUNK_CHARS);
-            const r = await fsRun(sandbox, `printf '%s' '${piece}' | base64 -d ${first ? '>' : '>>'} ${q}`);
+            const r = await runCommand(sandbox, `printf '%s' '${piece}' | base64 -d ${first ? '>' : '>>'} ${q}`);
             if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Failed to write file: ${path}`);
             first = false;
           }
         },
 
-        mkdir: async (sandbox: GetrolloutsSandbox, path: string, _run: FsRunCommand): Promise<void> => {
-          const r = await fsRun(sandbox, `mkdir -p "${escapeShellArg(path)}"`);
+        mkdir: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<void> => {
+          const r = await runCommand(sandbox, `mkdir -p "${escapeShellArg(path)}"`);
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to create directory: ${path}`);
         },
 
-        readdir: async (sandbox: GetrolloutsSandbox, path: string, _run: FsRunCommand): Promise<FileEntry[]> => {
+        readdir: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<FileEntry[]> => {
           const q = `"${escapeShellArg(path)}"`;
-          const r = await fsRun(sandbox, `test -d ${q} || { echo "Not a directory" >&2; exit 1; }; ls -la -- ${q}/`);
+          const r = await runCommand(sandbox, `test -d ${q} || { echo "Not a directory" >&2; exit 1; }; ls -la -- ${q}/`);
           if (r.exitCode !== 0) throw new Error(`Cannot read directory ${path}: ${r.stderr.trim() || `exit code ${r.exitCode}`}`);
           const entries: FileEntry[] = [];
           for (const line of r.stdout.split('\n')) {
@@ -343,13 +334,13 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
           return entries;
         },
 
-        exists: async (sandbox: GetrolloutsSandbox, path: string, _run: FsRunCommand): Promise<boolean> => {
-          const r = await fsRun(sandbox, `test -e "${escapeShellArg(path)}"`);
+        exists: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<boolean> => {
+          const r = await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`);
           return r.exitCode === 0;
         },
 
-        remove: async (sandbox: GetrolloutsSandbox, path: string, _run: FsRunCommand): Promise<void> => {
-          const r = await fsRun(sandbox, `rm -rf "${escapeShellArg(path)}"`);
+        remove: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<void> => {
+          const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`);
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to remove: ${path}`);
         },
       },

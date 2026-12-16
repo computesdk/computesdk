@@ -367,24 +367,6 @@ describe("miosa provider", () => {
       expect(result.durationMs).toBeGreaterThanOrEqual(0);
     });
 
-    it("should send the 86,400 s exec maximum without a timeout (the API default is 30 s)", async () => {
-      const sandbox = await createSandbox();
-      fetchMock.mockResolvedValueOnce(
-        jsonResponse({ data: { stdout: "", stderr: "", exit_code: 0 } }),
-      );
-      await sandbox.runCommand("make");
-      expect(requestBody(fetchMock).timeout).toBe(86_400);
-    });
-
-    it("should report a command the API timed out as 124", async () => {
-      const sandbox = await createSandbox();
-      fetchMock.mockResolvedValueOnce(
-        jsonResponse({ data: { stdout: "partial", stderr: "", exit_code: -1, timed_out: true } }),
-      );
-      const result = await sandbox.runCommand("sleep 99", { timeout: 2_000 });
-      expect(result).toMatchObject({ stdout: "partial", exitCode: 124 });
-    });
-
     it("should wrap background commands in nohup", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(

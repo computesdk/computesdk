@@ -121,12 +121,9 @@ export const cloudRunSizes: InstanceSizeResolver<CloudRunConfig> = (config, prof
  * No fixed runtime cap. Cloud Run's sandbox CLI gives a detached sandbox no
  * time limit (https://docs.cloud.google.com/run/docs/reference/sandbox-cli,
  * https://docs.cloud.google.com/run/docs/code-execution: neither names one); an
- * ephemeral sandbox holds no state between commands. A stateful sandbox lives in
- * its gateway instance: the gateway deletes one idle for
- * CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS (1 h by default, 0 disables), but not before
- * the lifetime asked for at create ends (gateways with the `lifetime` feature),
- * and it ends if Cloud Run shuts that instance down. The platform enforces its
- * own deadline.
+ * ephemeral sandbox holds no state between commands. Sandboxes run in a gateway
+ * service the user deploys (setup.ts), so the lifetime is the user's. The gateway's
+ * idle reaper (CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS) is idle behaviour, not a cap.
  */
 export const cloudRunLifetime = { unbounded: true } as const;
 

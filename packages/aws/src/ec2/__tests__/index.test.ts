@@ -25,7 +25,6 @@ import {
   Ec2FleetError,
   Ec2ReadyTimeoutError,
   MANAGED_TAG_KEY,
-  MAX_EXECUTION_TIMEOUT_S,
   SANDBOX_NAME_TAG_KEY,
   SPILL_MARKER,
   SSM_INLINE_OUTPUT_LIMIT,
@@ -376,14 +375,6 @@ describe('runCommand', () => {
     expect(input).not.toHaveProperty('OutputS3BucketName');
   });
 
-  it('sends SSM\'s 48 h maximum executionTimeout when the caller set no timeout', async () => {
-    const sandbox = await launch();
-    mockCommand({ Status: 'Success', ResponseCode: 0, StandardOutputContent: 'ok\n', StandardErrorContent: '' });
-    await sandbox.runCommand('echo ok');
-    expect(ssm.commandCalls(SendCommandCommand)[0].args[0].input.Parameters!.executionTimeout).toEqual([String(MAX_EXECUTION_TIMEOUT_S)]);
-    expect(MAX_EXECUTION_TIMEOUT_S).toBe(172_800);
-  });
-
   it('rejects invalid environment variable names', () => {
     expect(() => buildScript('true', { env: { 'BAD;rm -rf /': 'x' } })).toThrow('Invalid environment variable name');
   });
@@ -609,7 +600,7 @@ describe('runCommand', () => {
     expect(outputS3Key('a/b', 'c', 'i', 'stdout')).toBe('a/b/c/i/awsrunShellScript/0.awsrunShellScript/stdout');
   });
 
-  it('cancels and returns 124 when a timed command outlives the client deadline', async () => {
+  it('cancels and throws when the command outlives the client deadline', async () => {
     const sandbox = await launch();
     ssm.on(SendCommandCommand).resolves({ Command: { CommandId: COMMAND_ID } });
     ssm.on(GetCommandInvocationCommand).resolves({ Status: 'InProgress' });
@@ -620,7 +611,7 @@ describe('runCommand', () => {
     try {
       const pending = sandbox.runCommand('sleep 999', { timeout: 1_000 });
       offset = 10 * 60_000;
-      await expect(pending).resolves.toMatchObject({ exitCode: 124 });
+      await expect(pending).rejects.toThrow('cancelled');
     } finally {
       Date.now = realNow;
     }

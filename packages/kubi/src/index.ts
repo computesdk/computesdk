@@ -6,7 +6,7 @@
  * sandbox's; the desktop itself (screenshots, mouse, keyboard, live view) is Kubi's own API on the same key.
  */
 
-import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -216,16 +216,7 @@ export function execCommand(command: string, options?: RunCommandOptions): { com
   return { command: `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; ${env}${command}`, toFile: env !== '' };
 }
 
-/**
- * Kubi's exec `timeout_s` is 0 (no limit) up to 86,400 (docs.trykubi.com/api/commands); a
- * sandbox lives up to 30 days, so a longer foreground timeout runs as a shell job instead.
- */
-const MAX_EXEC_TIMEOUT_S = 86_400;
-
 async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCommandOptions, stream = false): Promise<CommandResult> {
-  if (!options?.background && options?.timeout && options.timeout > MAX_EXEC_TIMEOUT_S * 1000) {
-    return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, opts), command, options);
-  }
   const started = Date.now();
   const { command: built, toFile } = execCommand(command, options);
   let full = built;
@@ -243,8 +234,7 @@ async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCo
     body: {
       command: full,
       ...(options?.cwd && { cwd: options.cwd }),
-      // 0 is no limit. At the limit Kubi sends TERM, then KILL 10 s later.
-      timeout_s: options?.timeout ? Math.max(1, Math.ceil(options.timeout / 1000)) : 0,
+      timeout_s: options?.timeout ? Math.min(86_400, Math.max(1, Math.ceil(options.timeout / 1000))) : 0,
       wait_s: WAIT_S,
       max_bytes: PAGE_BYTES,
     },
@@ -276,8 +266,7 @@ async function runCommand(sandbox: KubiSandbox, command: string, options?: RunCo
   stderr += restErr;
   if (stream) emit(restOut, restErr);
   else emit(stdout, stderr);
-  // A command Kubi ended at its timeout is 124, whatever signal ended it.
-  const exitCode = exec.status === 'timed_out' ? TIMEOUT_EXIT_CODE : exec.exit_code ?? 137;
+  const exitCode = exec.exit_code ?? (exec.status === 'timed_out' ? 124 : 137);
   return { stdout, stderr, exitCode, durationMs: Date.now() - started };
 }
 

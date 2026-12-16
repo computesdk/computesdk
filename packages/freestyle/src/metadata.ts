@@ -97,12 +97,7 @@ export const freestylePauseCapabilities: PauseCapabilities = { memory: true };
  * (`CreateVmOptions`); https://www.freestyle.sh/docs/vms/lifecycle and
  * /docs/vms/pricing-and-limits list no run-time limit on any plan. A `timeout`
  * becomes `ttlSeconds` (no documented maximum; `extendLifetime` moves it), and
- * none sets no deadline. Idle behaviour: with no `timeout`, `idleTimeoutSeconds`
- * (adapter default 300) pauses a VM with no network activity, memory kept,
- * resumed on the next start or traffic; while paused, `autoDeleteSeconds`
- * (adapter default 300 s, plan-capped on some plans) deletes it unless
- * `persistent`/`ephemeral: false`. A `timeout` turns the idle pause off (-1)
- * unless `config.idleTimeoutSeconds` is set, so the VM runs for its lifetime.
+ * none sets no deadline. Idle pause (`idleTimeoutSeconds`) is not a lifetime cap.
  */
 export const freestyleLifetime = { unbounded: true } as const;
 

@@ -94,6 +94,8 @@ const DEFAULT_LIFETIME_MS = 1_800_000
  * lifetime; a create timeout past it is sent as 0, "kept until deleted".
  */
 const MAX_DELETE_AFTER_SECONDS = 315_360_000
+/** The longest a command may run through Runtime's exec: 24 hours. */
+const MAX_COMMAND_TIMEOUT_MS = 86_400_000
 const MIB_PER_GB = 1024
 
 /**
@@ -282,8 +284,9 @@ async function runCommand(
   const state = sandboxState.get(sandbox)
   const timeoutMs =
     options.timeout === undefined ? undefined : positiveMs(options.timeout, 'command timeout')
-  // ExecRequest.timeoutSeconds has no maximum ("it runs to its end when omitted or 0", withruntime
-  // openapi.json), and the SDK's call waits timeoutSeconds plus a margin, or without limit when unset.
+  if (timeoutMs !== undefined && timeoutMs > MAX_COMMAND_TIMEOUT_MS) {
+    throw new Error('Runtime command timeout cannot exceed 86400000 milliseconds (24 hours)')
+  }
   const env = { ...state?.env, ...validateEnvironment(options.env) }
   const shared = {
     ...(options.cwd ? { cwd: options.cwd } : {}),

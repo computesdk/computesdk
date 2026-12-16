@@ -107,7 +107,7 @@ describe('Blaxel lifetime declaration and extendLifetime (mock-only)', () => {
 	}
 
 	it('declares no default lifetime and no limit', () => {
-		expect(blaxel({}).instances.lifetime).toEqual({ unbounded: true, extendable: true });
+		expect(blaxel({}).instances.lifetime).toEqual({ unknown: true, extendable: true });
 	});
 
 	it('sets the ttl, which counts from creation, to the age plus ms in whole seconds', async () => {

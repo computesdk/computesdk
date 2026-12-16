@@ -22,7 +22,7 @@ export interface CodesandboxConfig {
   templateId?: string;
   /** Default runtime environment (e.g. 'node', 'python') */
   runtime?: string;
-  /** Default lifetime in ms when a create passes none: sent as the hibernation timer, at most 24 h (see `codesandboxLifetime`). */
+  /** Execution timeout in milliseconds */
   timeout?: number;
   /** Template id or `namespace@alias` per standard size, overriding CODESANDBOX_SIZE_TEMPLATES (2xl, 3xl). */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
@@ -89,20 +89,12 @@ export const codesandboxSizes: InstanceSizeResolver<CodesandboxConfig> = (config
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const codesandboxPauseCapabilities: PauseCapabilities = { memory: true };
 
-/** CodeSandbox's longest idle-hibernation timer: 86400 s (SDK types.d.ts `StartSandboxOpts`). */
-export const CODESANDBOX_MAX_LIFETIME_MS = 86_400_000;
-
 /**
- * 24 hours of guaranteed running. A VM has no fixed deadline, but it hibernates
- * (memory and disk kept, processes frozen) after `hibernationTimeoutSeconds` with
- * no SDK calls or HTTP requests to an exposed host: default 300 s free / 1800 s
- * pro, maximum 86400 s (SDK `@codesandbox/sdk` dist/esm/types.d.ts
- * `StartSandboxOpts.hibernationTimeoutSeconds`; codesandbox.io/docs/sdk/sandboxes).
- * A frozen job isn't running, so that maximum is the cap. `timeout` becomes the
- * hibernation timer: an idle timer of T can't fire before T has passed, so the
- * VM runs at least T. A VM that keeps getting traffic can run longer.
+ * Unknown: CodeSandbox documents no hard maximum lifetime for a VM, and no
+ * statement that it runs until deleted. (Idle hibernation, `hibernationTimeoutSeconds`,
+ * up to 86400 s, is an idle timer, not a lifetime cap.)
  */
-export const codesandboxLifetime = { maxMs: CODESANDBOX_MAX_LIFETIME_MS } as const;
+export const codesandboxLifetime = { unknown: true } as const;
 
 /**
  * The provider's declarations for a config, matching `codesandbox(config)`:

@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { Isorun, Sandbox } from 'isorun'
-import { defineProvider, escapeShellArg, isLifetimeMs, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isLifetimeMs, lifetimeSeconds } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -193,9 +193,8 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
           `else nohup "$S" -c ${singleQuote(script)} >/dev/null 2>&1 < /dev/null & fi; ` +
           `echo $! > ${base}.pid; `
 
-        // No timeout: no deadline, the command runs until it exits (or the sandbox ends).
-        const timeoutMs = options?.timeout && options.timeout > 0 ? options.timeout : undefined
-        const deadline = timeoutMs === undefined ? Infinity : startTime + timeoutMs
+        const timeoutMs = options?.timeout ?? DEFAULT_TIMEOUT_MS
+        const deadline = startTime + timeoutMs
         // Blocks in the guest until the command exits (or `sec` elapses), then
         // prints `code outLen errLen` on stderr and the captured output.
         const waitFor = (sec: number) =>
@@ -229,7 +228,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
               return {
                 stdout: '',
                 stderr: `Command timed out after ${timeoutMs}ms`,
-                exitCode: TIMEOUT_EXIT_CODE,
+                exitCode: 124,
                 durationMs: Date.now() - startTime,
               }
             }

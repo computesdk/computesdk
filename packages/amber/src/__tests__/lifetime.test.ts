@@ -72,27 +72,6 @@ describe('amber lifetime', () => {
     expect(resume).toHaveBeenCalledTimes(1);
   });
 
-  it('passes the command timeout to the host, none when unset, and reports a lost stream past it as 124', async () => {
-    vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
-      return new AmberSandbox(this, { id: BOX_A });
-    });
-    const exec = vi.spyOn(AmberSandbox.prototype, 'exec').mockResolvedValue({ stdout: '', stderr: '', exitCode: 0, durationMs: 1 });
-    const instance = await amber({ apiKey: 'test-lifetime' }).sandbox.create();
-    await instance.runCommand('true');
-    expect(exec.mock.calls[0][1]?.timeoutMs).toBeUndefined();
-    await instance.runCommand('true', { timeout: 5_000 });
-    expect(exec.mock.calls[1][1]?.timeoutMs).toBe(5_000);
-
-    exec.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 124, durationMs: 5_000 });
-    expect((await instance.runCommand('sleep 60', { timeout: 5_000 })).exitCode).toBe(124);
-
-    exec.mockRejectedValueOnce(new Error('Amber frame stream timed out'));
-    expect((await instance.runCommand('sleep 60', { timeout: 5_000 })).exitCode).toBe(124);
-
-    exec.mockRejectedValueOnce(new Error('Amber frame stream timed out'));
-    await expect(instance.runCommand('sleep 60')).rejects.toThrow(/timed out/);
-  });
-
   it('reports the lease as getInfo().timeout, 0 with none', async () => {
     vi.spyOn(AmberClient.prototype, 'create').mockImplementation(async function (this: AmberClient) {
       return new AmberSandbox(this, { id: BOX_A });

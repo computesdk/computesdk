@@ -35,20 +35,12 @@ export interface TangleMetadataConfig {
   timeout?: number;
 }
 
-// No fixed runtime cap: `maxLifetimeSeconds` takes any positive integer.
-// - The limits page says plan-dependent limits are concurrency, CPU/memory/disk
-//   and the API rate limit, and "Others are the same for every account and are
-//   listed here"; its "Sandbox lifetimes" table lists no maxLifetimeSeconds or
-//   idleTimeoutSeconds ceiling (https://docs.tangle.tools/sandbox/limits).
-// - The SDK validates it as `z.number().int().positive()` with no `.max()`
-//   (@tangle-network/sandbox@1.0.1131 dist/index.js:1131), whereas capped
-//   fields carry one, e.g. GPU lease `maxLifetimeSeconds` `.max(1440 * 60)` (:424).
-// - `SubscriptionInfo.limits` (the per-plan limits API) has no lifetime field.
-// The adapter sends the requested timeout as both `maxLifetimeSeconds` and
-// `idleTimeoutSeconds`, so neither expiry (which stops the box, workspace kept)
-// nor idle suspension cuts in before it. With no timeout neither is sent and
-// Tangle's unpublished platform default applies.
-export const tangleLifetime = { unbounded: true } as const;
+// Unknown: `maxLifetimeSeconds` ("The sandbox stops when the interval ends")
+// has no documented default or maximum, and the docs never say a sandbox runs
+// until deleted (https://docs.tangle.tools/sandbox/lifecycle,
+// https://docs.tangle.tools/sandbox/limits). An SDK field with no `.max()` is
+// not evidence of no cap. Idle: `idleTimeoutSeconds` stops it (workspace kept).
+export const tangleLifetime = { unknown: true } as const;
 // https://docs.tangle.tools/sandbox/lifecycle
 export const tanglePauseCapabilities: PauseCapabilities = { memory: false };
 

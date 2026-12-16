@@ -42,9 +42,9 @@ interface FreestyleConfig {
   snapshotId?: string;
   /** API base URL. Falls back to FREESTYLE_API_URL, then the SDK default. */
   baseUrl?: string;
-  /** Seconds without network activity before Freestyle pauses the VM (default 300; -1 never). */
+  /** Idle seconds before Freestyle stops the VM (default 300). */
   idleTimeoutSeconds?: number;
-  /** Unused. Commands are killed only at a `runCommand` `timeout` (up to 24h per call); a create `timeout` becomes the VM's `ttlSeconds`. */
+  /** Default wall-clock limit for a single command, ms (default 300000; up to 24h per call). */
   timeout?: number;
   /** Keep the VM after it stops instead of deleting it (default: kept 5 min after stop/pause, so it can be resumed). */
   persistent?: boolean;

@@ -34,7 +34,7 @@ const sandbox = await compute.instances.create({ sizeClass: 'md', timeout: 30 * 
 const result = await sandbox.runCommand('echo "Hello from Groundbox!"');
 console.log(result.stdout);
 
-// Output as it is printed. A command runs until it finishes unless it is given a timeout.
+// Output as it is printed. A command gets 60 seconds unless it is given a timeout.
 await sandbox.runCommand('mkdir -p app && cd app && npm init -y && npm install left-pad', {
   timeout: 5 * 60_000,
   onStdout: (text) => process.stdout.write(text),
@@ -107,9 +107,9 @@ Each size is sent to the API as exactly that `cpus` and `memory_gb`. The API ref
 ## Commands
 
 - `runCommand` runs the command with `sh -c`. Options: `cwd`, `env`, `timeout`. A non-zero exit code is a result, not an error.
-- With no timeout a command runs until it finishes. A timeout is rounded up to whole seconds; a command with none, or one over an hour (the exec call's limit), runs on the exec stream, up to 30 days. A command killed at its timeout comes back with exit code 124.
+- The timeout is 60 seconds unless you pass one, rounded up to whole seconds, one hour at most. A command killed at its timeout comes back with a non-zero exit code.
 - With `onStdout` or `onStderr`, output arrives as it is printed, over Groundbox's exec stream. The command keeps running if the connection drops, and the stream reconnects and reads on.
-- `background: true` starts the command through Groundbox's commands API and returns exit code 0 at once. It runs on with nobody waiting, up to its `timeout` (30 days at most, and when none is given); its output is kept in the sandbox, listed under `GET /v1/sandboxes/{id}/commands`.
+- `background: true` starts the command through Groundbox's commands API and returns exit code 0 at once. It runs on with nobody waiting, up to its `timeout` (one hour by default, 30 days at most); its output is kept in the sandbox, listed under `GET /v1/sandboxes/{id}/commands`.
 - `startProcess` is native: the process runs on the exec stream as a resumable command, so it keeps running if the connection drops. `write` sends stdin (text or bytes), `status` and `wait` give the output so far and the exit code, and `kill(signal)` signals the process and everything it started: `SIGKILL` (the default), `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1` or `SIGUSR2`. It ends when it exits, is killed, or when the sandbox ends.
 
 ## Files

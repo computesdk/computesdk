@@ -69,11 +69,7 @@ export const pethostSizes: InstanceSizeResolver<PethostMetadataConfig> = (_confi
  * (pethost SDK 0.11.1, dist/sandboxes/index.d.ts `LifecycleInput.deleteAfterSeconds`; a uint32 of
  * seconds when set). `timeout` maps to it; without one the sandbox runs until deleted, unless its
  * template sets one. No default applied here.
- * Idle (no runtime call, stream, SSH session, port request, or command started with keepAwake):
- * Pethost pauses a sandbox after pauseAfterIdleSeconds (default 300; memory and processes kept, any
- * call resumes it) and stops it after stopAfterIdleSeconds (default 1800; processes end, disk kept).
- * A create `timeout` sets both to 0 unless `settings.lifecycle` sets them, so the sandbox keeps
- * running unattended for its lifetime; without a `timeout` the defaults apply.
+ * Idle: Pethost pauses a sandbox after 300 s and stops it after 1800 s idle (disk kept); not a lifetime cap.
  */
 export const pethostLifetime = { unbounded: true } as const;
 

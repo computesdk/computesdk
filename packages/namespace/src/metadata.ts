@@ -124,19 +124,15 @@ export const namespaceSizes: InstanceSizeResolver<NamespaceConfig> = (config, pr
 export const NAMESPACE_DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
 
 /**
- * Every instance has a deadline the caller picks and is deleted at it
- * (https://namespace.so/docs/platform/instances/lifecycle.md#deadline); no
- * platform maximum is published. A maximum exists only as workspace policy:
- * "Requested deadlines can be modified by policy. For example, if a workspace
+ * "Every instance has a deadline ... At the deadline, the instance is deleted"
+ * (https://namespace.so/docs/platform/instances/lifecycle.md#deadline). The docs
+ * publish no maximum deadline; workspaces can cap it by policy ("if a workspace
  * is configured with a maximum deadline of 24h ... the resulting instance will
- * have a deadline of 24h" (@namespacelabs/sdk 1.6.0
- * proto/namespace/cloud/compute/v1beta/compute_pb.d.ts, CreateInstanceRequest.deadline;
- * https://namespace.so/docs/reference/typescript-sdk/compute/manage.md). That is
- * an account setting, so the declaration is unbounded. ExtendInstance moves the
- * deadline (`new_deadline`, `ensure_minimum`). No idle stop is documented; on
- * Linux an instance also ends when its containers exit.
+ * have a deadline of 24h", @namespacelabs/sdk compute_pb.d.ts,
+ * CreateInstanceRequest.deadline). With no published ceiling the limit is
+ * unknown. ExtendInstance moves the deadline (`new_deadline`, `ensure_minimum`).
  */
-export const namespaceLifetime = { unbounded: true, defaultMs: NAMESPACE_DEFAULT_TIMEOUT_MS } as const;
+export const namespaceLifetime = { unknown: true, defaultMs: NAMESPACE_DEFAULT_TIMEOUT_MS } as const;
 
 /**
  * The provider's declarations for a config, matching `namespace(config)`:

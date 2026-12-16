@@ -66,7 +66,7 @@ await provider.instances.destroy(sandbox.instanceId);
 - **No filesystem block yet** — file ops fall back to "not supported"; they run over SSH today and land formally with runtime injection.
 - **No `getUrl`/preview URLs** — guest port publishing is not wired yet.
 - **No snapshots or `background` mode** — firecrab doesn't expose snapshot endpoints. `pause`/`resume` need a firecrab build with `POST /api/vms/{id}/pause|resume`.
-- **No VM lifetime** — microVMs run until destroyed; `timeout` on create is not sent (firecrab has no VM TTL). Commands are killed only when given a `timeout` (or `config.timeout`).
+- **No VM lifetime** — microVMs run until destroyed; `timeout` on create is not sent (firecrab has no VM TTL).
 - **`destroy` is slow (~30s)** — `stop` is a graceful ACPI shutdown with no force flag; `DELETE` on a running VM returns `409`.
 - **firecrab's API is unauthenticated loopback by design** — you own the transport (SSM/SSH tunnel).
 

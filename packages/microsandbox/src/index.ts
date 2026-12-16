@@ -574,7 +574,7 @@ function makeProvider(backend: 'local' | 'cloud') {
     sizes: microsandboxSizes,
     methods: {
       instances: {
-        lifetime: microsandboxLifetime,
+        lifetime: microsandboxLifetime(backend),
         create: async (config, options) => {
           options?.signal?.throwIfAborted();
           const ctx = await config._getContext();

@@ -50,7 +50,7 @@ describe('Cloud Run gateway', () => {
     const res = await fetch(`${baseUrl}/v1/health`)
     expect(await res.json()).toEqual({
       status: 'ok', provider: 'cloud-run', version: 3,
-      features: ['stateful', 'exec-stream', 'snapshot', 'fork', 'sizes', 'lifetime'], snapshotStore: 'local',
+      features: ['stateful', 'exec-stream', 'snapshot', 'fork', 'sizes'], snapshotStore: 'local',
       size: null, resources: { vcpus: expect.any(Number), memoryMiB: expect.any(Number) },
     })
   })
@@ -315,30 +315,6 @@ describe('Cloud Run gateway', () => {
       expect(existsSync(join(cli.state, 'sb', 'idle-1'))).toBe(false)
     } finally {
       delete process.env.CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS
-    }
-  })
-
-  it('does not reap a sandbox before the lifetime asked for at create ends', async () => {
-    await call('/v1/sandbox/create', stateful('kept-1', { lifetimeMs: 3_600_000 }))
-    process.env.CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS = '1000'
-    try {
-      expect(await gateway.reapIdleSandboxes(Date.now() + 60_000)).not.toContain('kept-1')
-      expect(await gateway.reapIdleSandboxes(Date.now() + 3_700_000)).toContain('kept-1')
-    } finally {
-      delete process.env.CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS
-    }
-  })
-
-  it('runs a command without a timeout past the old five-minute CLI deadline', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    try {
-      await call('/v1/sandbox/create', stateful('long-1'))
-      const running = call('/v1/sandbox/exec', stateful('long-1', { command: 'sleep 1; echo done' }))
-      await vi.advanceTimersByTimeAsync(400_000)
-      vi.useRealTimers()
-      expect((await running).data).toMatchObject({ exitCode: 0, stdout: 'done\n' })
-    } finally {
-      vi.useRealTimers()
     }
   })
 

@@ -559,21 +559,6 @@ export function defineProviderTests(config: ProviderTestConfig) {
       }
     });
 
-    if (!skipIntegration) {
-      describe('Command timeout', () => {
-        it('should kill a buffered command that outruns its timeout and report exit 124', async () => {
-          const result = await sandbox.runCommand(`sh -c 'sleep 60'`, { timeout: 5000 });
-          expect(result.exitCode).toBe(124);
-          expect(result.durationMs).toBeLessThan(40000);
-        }, Math.max(timeout, 60000));
-
-        it('should not kill a command that has no timeout', async () => {
-          const result = await sandbox.runCommand(`sh -c 'sleep 35; echo done'`);
-          expect(result.exitCode).toBe(0);
-          expect(result.stdout.trim()).toBe('done');
-        }, Math.max(timeout, 90000));
-      });
-    }
 
     if (lifetime && !skipIntegration) {
       describe('Lifetime', () => {

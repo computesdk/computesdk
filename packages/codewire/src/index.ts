@@ -5,7 +5,7 @@
  * Codewire's hosted Cloud Hypervisor VM (`standard`) and `gvisor` sandboxes.
  */
 
-import { Codewire, CodewireError, Environment, Sandbox } from '@codewire/sdk';
+import { Codewire, CodewireError, Environment, Sandbox, TimeoutError } from '@codewire/sdk';
 import type {
   CreateEnvironmentRequest,
   CreatePresetRequest,
@@ -17,6 +17,7 @@ import {
   defineProvider,
   escapeShellArg,
   lifetimeSeconds,
+  TIMEOUT_EXIT_CODE,
 } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -31,8 +32,8 @@ import type {
   StartProcessOptions,
 } from '@computesdk/provider';
 import {
+  DEFAULT_EXEC_TIMEOUT_MS,
   runCodewireCommand,
-  runForegroundCommand,
   startCodewireProcess,
   streamCodewireCommand,
 } from './process';
@@ -652,27 +653,45 @@ export const codewire = defineProvider<
           return runCodewireCommand(await ensureSandbox(handle), command, options);
         }
 
-        // Not yet holding a Sandbox: unary Exec through the environments API, or the
-        // shell tier when the command has no timeout or one over the unary cap.
-        return runForegroundCommand(
-          async (cmd, { cwd, env, timeoutSeconds }) => {
-            const startTime = Date.now();
-            const result = await handle.client.environments.exec(handle.id, {
-              command: ['sh', '-c', cmd],
-              ...(env ? { env } : {}),
-              ...(cwd ? { working_dir: cwd } : {}),
-              timeout: timeoutSeconds,
-            });
+        const startTime = Date.now();
+        if (options?.timeout !== undefined && options.timeout <= 0) {
+          return {
+            stdout: '',
+            stderr: '',
+            exitCode: TIMEOUT_EXIT_CODE,
+            durationMs: Date.now() - startTime,
+          };
+        }
+        const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
+        const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+
+        try {
+          const result = await handle.client.environments.exec(handle.id, {
+            command: ['sh', '-c', command],
+            ...(options?.env ? { env: options.env } : {}),
+            ...(options?.cwd ? { working_dir: options.cwd } : {}),
+            timeout: timeoutSeconds,
+          });
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.exit_code,
+            durationMs: Date.now() - startTime,
+          };
+        } catch (error) {
+          if (
+            error instanceof TimeoutError ||
+            (error instanceof CodewireError && error.status === 504)
+          ) {
             return {
-              stdout: result.stdout,
-              stderr: result.stderr,
-              exitCode: result.exit_code,
+              stdout: '',
+              stderr: error instanceof Error ? error.message : String(error),
+              exitCode: TIMEOUT_EXIT_CODE,
               durationMs: Date.now() - startTime,
             };
-          },
-          command,
-          options
-        );
+          }
+          throw error;
+        }
       },
 
       streamCommand: async (

@@ -34,7 +34,7 @@ import {
 } from '@aws-sdk/client-ssm';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
-import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
 import { ec2Lifetime, ec2PauseCapabilities, PROVIDER } from './metadata.js';
 import type { Ec2SpotOptions } from './metadata.js';
@@ -53,13 +53,8 @@ const MAX_POLL_INTERVAL_MS = 10_000;
 const INVOCATION_REGISTRATION_GRACE_MS = 30_000;
 /** Client-side slack on top of the SSM execution timeout before cancelling. */
 const COMMAND_DEADLINE_SLACK_MS = 60_000;
-/**
- * Longest executionTimeout AWS-RunShellScript accepts: 172,800 s (48 h); without one SSM kills the
- * command after its 3,600 s default. https://repost.aws/knowledge-center/systems-manager-run-command
- * A command with no timeout is sent with this maximum (the vendor needs some value); a longer
- * timeout runs through `runCommandViaShell` instead of one SSM execution.
- */
-export const MAX_EXECUTION_TIMEOUT_S = 172_800;
+/** SSM's own default executionTimeout for AWS-RunShellScript. */
+const DEFAULT_EXECUTION_TIMEOUT_S = 3_600;
 /** How long pause/resume wait for the instance to reach stopped/running (EC2 stops can take minutes). */
 const DEFAULT_STATE_TIMEOUT_MS = 600_000;
 /** GetCommandInvocation returns at most this many characters per stream. */
@@ -599,14 +594,6 @@ export function spillScript(script: string, id: string): string {
   ].join('\n');
 }
 
-/** SSM never reported a terminal status before the client deadline (executionTimeout + slack); the command was cancelled. */
-class SsmClientDeadlineError extends Error {
-  constructor(readonly commandId: string, instanceId: string) {
-    super(`SSM command ${commandId} on ${instanceId} did not finish before the client deadline; it was cancelled.`);
-    this.name = 'SsmClientDeadlineError';
-  }
-}
-
 interface SsmRun {
   commandId: string;
   invocation: GetCommandInvocationCommandOutput;
@@ -634,7 +621,7 @@ async function ssmRun(
   const commandId = sent.Command?.CommandId;
   if (!commandId) throw new Error(`SSM SendCommand returned no CommandId for ${sandbox.instanceId}.`);
 
-  const deadline = startedAt + (executionTimeoutS ?? MAX_EXECUTION_TIMEOUT_S) * 1000 + COMMAND_DEADLINE_SLACK_MS;
+  const deadline = startedAt + (executionTimeoutS ?? DEFAULT_EXECUTION_TIMEOUT_S) * 1000 + COMMAND_DEADLINE_SLACK_MS;
   const registrationDeadline = startedAt + INVOCATION_REGISTRATION_GRACE_MS;
   const basePoll = Math.min(config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, 1_000);
   let interval = Math.max(1, Math.min(basePoll, 250));
@@ -655,7 +642,7 @@ async function ssmRun(
     }
     if (Date.now() > deadline) {
       await cancel();
-      throw new SsmClientDeadlineError(commandId, sandbox.instanceId);
+      throw new Error(`SSM command ${commandId} on ${sandbox.instanceId} did not finish before the client deadline; it was cancelled.`);
     }
     await sleep(interval);
     interval = Math.min(interval * 1.5, basePoll);
@@ -757,22 +744,10 @@ async function readSpilledOutput(
 const SPILL_LINE = new RegExp(`^${SPILL_MARKER} (\\d+) (\\d+)$`);
 
 async function runCommand(sandbox: Ec2Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const requestedS = options?.timeout ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined;
-  if (requestedS !== undefined && requestedS > MAX_EXECUTION_TIMEOUT_S && !options?.background) {
-    // One SSM execution can't outlive 48 h: run it as a shell job polled by short executions.
-    return runCommandViaShell((cmd, opts) => runSsmCommand(sandbox, cmd, opts), command, options!);
-  }
-  return runSsmCommand(sandbox, command, options);
-}
-
-async function runSsmCommand(sandbox: Ec2Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const context = contextForSandbox(sandbox);
   const { config } = context;
   const startedAt = Date.now();
-  // No caller timeout → SSM's maximum, so SSM's 1 h default doesn't kill it.
-  const executionTimeoutS = options?.timeout
-    ? Math.min(MAX_EXECUTION_TIMEOUT_S, Math.max(1, Math.ceil(options.timeout / 1000)))
-    : MAX_EXECUTION_TIMEOUT_S;
+  const executionTimeoutS = options?.timeout ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined;
   const spillId = !config.outputS3Bucket && !options?.background ? randomUUID() : undefined;
   const script = buildScript(command, options);
 
@@ -781,15 +756,6 @@ async function runSsmCommand(sandbox: Ec2Sandbox, command: string, options?: Run
     run = await ssmRun(context, sandbox, spillId ? spillScript(script, spillId) : script, executionTimeoutS);
   } catch (error) {
     if (spillId) await removeSpilled(context, sandbox, spillId);
-    // The caller's timeout passed and SSM never reported TimedOut: the command was cancelled, which is a timeout.
-    if (error instanceof SsmClientDeadlineError && options?.timeout) {
-      return {
-        stdout: '',
-        stderr: `[aws-ec2] command timed out after ${executionTimeoutS}s (cancelled; SSM reported no result)`,
-        exitCode: TIMEOUT_EXIT_CODE,
-        durationMs: Date.now() - startedAt,
-      };
-    }
     throw error;
   }
   const { commandId, invocation } = run;
@@ -826,7 +792,7 @@ async function runSsmCommand(sandbox: Ec2Sandbox, command: string, options?: Run
         : stderr,
     ]);
   }
-  if (invocation.Status === 'TimedOut') {
+  if (invocation.Status === 'TimedOut' && executionTimeoutS) {
     stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}[aws-ec2] command timed out after ${executionTimeoutS}s`;
   }
 

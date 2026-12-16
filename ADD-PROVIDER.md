@@ -296,7 +296,7 @@ interface InstanceInfo {
 }
 ```
 
-## 3a. Lifetime, Timeouts, Pause (required)
+## 3a. Lifetime and Pause (required)
 
 The router places sandboxes by these declarations ("I need 72 hours" only goes to
 a provider that can run 72 hours), so every adapter declares them, and the
@@ -309,10 +309,12 @@ That table is generated from the declarations: run `pnpm lifetimes:table` after 
 
 | Declare | When |
 |---|---|
-| `{ maxMs, defaultMs? }` | The longest continuous running interval the adapter can arrange for one create request on the vendor's best generally available plan. Count fixed delete, stop, pause, and archive deadlines. Include extensions completed as part of create and document plan differences. |
-| `{ unbounded: true, defaultMs? }` | The adapter can create a sandbox without a fixed runtime cap. Document any idle behavior that can affect continuous execution. |
+| `{ maxMs, defaultMs? }` | The vendor documents a hard maximum lifetime (docs, SDK validation, API schema) on its best generally available plan. Document plan differences. |
+| `{ unbounded: true, defaultMs? }` | The vendor explicitly states a sandbox runs until it is deleted (e.g. "runs until you delete it", "0 = never"), or the infrastructure is self-hosted. |
 | `{ routed: true }` | Only the hosted platform provider. |
-| `{ unknown: true, defaultMs? }` | The vendor limit has not been verified. These providers cannot satisfy a minimum-lifetime request. |
+| `{ unknown: true, defaultMs? }` | Anything else. No lifetime field, no listed ceiling, or silence in the docs is not evidence of no cap: the vendor may end sandboxes automatically. Unknown providers never satisfy a minimum-lifetime request. |
+
+The declaration is the hard deadline only. Idle pause, sleep or hibernation is not a lifetime cap; mention it in a comment, don't work around it.
 
 - Cite the source (docs URL or SDK type) next to every `maxMs` / `unbounded`.
 - `defaultMs` = what the adapter applies when the caller passes no `timeout`.
@@ -329,7 +331,9 @@ That table is generated from the declarations: run `pnpm lifetimes:table` after 
   `@computesdk/provider` (rounds up, at least 1). Clamp `config.timeout` to `maxMs`.
 - Never use `timeout` as an idle timer, a readiness/poll deadline, or an HTTP
   timeout. Those get their own config fields.
-- If a vendor offers no native fixed lifetime, use the requested duration to select a configuration that stays available that long. The platform enforces its own deadline.
+- If the vendor's timed field is shorter than the requested timeout but the vendor
+  has its own no-expiry setting (no TTL, `0 = never`), use that setting. The
+  platform enforces its own deadline.
 
 ### `extendLifetime(instance, ms)` — when the vendor can move the deadline
 
@@ -342,15 +346,6 @@ the deadline is already later). Core has already refused `ms > maxMs`.
 Implement both, with `pauseCapabilities: { memory }` (whether running processes
 and memory survive). Hibernate/suspend + resume counts.
 
-### `runCommand({ timeout })`
-
-- On timeout: kill the command and **return** `exitCode: 124` (`TIMEOUT_EXIT_CODE`). Never throw for a timeout.
-- No `timeout` (core turns `0` into none): no adapter-imposed kill. If the
-  vendor API requires one, pass its maximum; if the vendor caps a single exec
-  below the caller's timeout, run it through `runCommandViaShell`.
-- Core returns 124 itself if the adapter hasn't answered by `timeout + 30s`; that
-  is a backstop, not an implementation.
-
 ### `metadata.ts`
 
 Adapters with a `./metadata` entry export the same lifetime, `extendable` and
@@ -359,8 +354,7 @@ pause declarations from it; `index.ts` imports them from there, so the two can't
 ### Tests
 
 Unit-test (mocked vendor SDK): the timeout → native field mapping (default,
-rounding, restore path), `extendLifetime`, pause/resume, and a command timeout
-returning 124.
+rounding, restore path), `extendLifetime` and pause/resume.
 
 ## 4. Optional Methods
 

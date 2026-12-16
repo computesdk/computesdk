@@ -144,12 +144,7 @@ handles. `cwd`, `env` and installs do not persist between commands.
   until those forks are deleted.
 - Exec mode: responses are truncated to ~5 MB by the Archil control plane, and
   raw `runCommand` strings are not rewritten — commands that access the disk
-  must use `/mnt/archil` themselves. Disk exec takes no time limit, so a
-  `runCommand` `timeout` runs the command under coreutils `timeout` in the
-  container (exit code 124 when it fires). Each command gets a fresh
-  container, so there is no shell-job fallback: one exec has to finish
-  within the HTTP request (Node's `fetch` stops waiting for headers after
-  300 s).
+  must use `/mnt/archil` themselves.
 
 ## Standard sizes (persistent VMs only)
 

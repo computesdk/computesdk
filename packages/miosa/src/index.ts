@@ -17,7 +17,6 @@ import {
   isUnifiedVolumeMounts,
   lifetimeSeconds,
   resolveVolumeRef,
-  TIMEOUT_EXIT_CODE,
   withVolumeSettle,
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
@@ -1141,22 +1140,6 @@ function unwrapExecResult(raw: Record<string, unknown>): MiosaExecResult {
 // queueing and final drain ride inside the slack.
 const RUNNER_EXEC_DRAIN_SLACK_MS = 120_000;
 
-/**
- * Exec `timeout` (seconds) for a command. Both execs default to 30 s when
- * none is sent, so a command without a timeout gets the API maximum (86,400 s,
- * MIOSA_MAX_TIMEOUT_MS, which is also the longest a sandbox lives).
- */
-function execTimeoutSeconds(timeoutMs: number | undefined): number {
-  return Math.ceil(Math.min(timeoutMs ?? MIOSA_MAX_TIMEOUT_MS, MIOSA_MAX_TIMEOUT_MS) / 1000);
-}
-
-/**
- * The first command rides in the runner's create request only when it
- * certainly finishes inside that request's 30 s transport deadline
- * (@miosa/sdk RunnerClient DEFAULT_TIMEOUT_MS), boot included.
- */
-const LAZY_RUN_MAX_TIMEOUT_MS = 15_000;
-
 // How long exec waits for a runner sandbox to finish launching. Runner
 // create answers while the machine is still coming up (its create result
 // reports state "stopped"), and an exec issued mid-launch parks in a
@@ -1244,15 +1227,17 @@ async function execOnRunner(
   const events = await client.execStream(sandboxId, command, {
     ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options?.env !== undefined ? { env: options.env } : {}),
-    timeout: execTimeoutSeconds(options?.timeout),
+    ...(options?.timeout !== undefined
+      ? { timeout: Math.ceil(options.timeout / 1000) }
+      : {}),
   });
 
   const stdout: string[] = [];
   const stderr: string[] = [];
   let exitCode: number | undefined;
-  let timedOut = false;
 
-  const commandBudgetMs = execTimeoutSeconds(options?.timeout) * 1000;
+  // Server-side exec timeout defaults to 30s when the caller sends none.
+  const commandBudgetMs = options?.timeout ?? 30_000;
   const deadline = Date.now() + commandBudgetMs + RUNNER_EXEC_DRAIN_SLACK_MS;
   const iterator = events[Symbol.asyncIterator]();
   const STALLED = Symbol("stalled");
@@ -1297,7 +1282,6 @@ async function execOnRunner(
         raw?.["exit_code"] ?? raw?.["exitCode"] ?? (typeof raw === "number" ? raw : undefined);
       if (typeof code === "number" && Number.isFinite(code)) {
         exitCode = code;
-        if (raw?.["timed_out"] === true || raw?.["timedOut"] === true) timedOut = true;
       } else {
         if (firstUnrecognized === undefined) firstUnrecognized = raw;
         lastUnrecognized = raw;
@@ -1305,10 +1289,7 @@ async function execOnRunner(
     }
   }
 
-  if (stalled && options?.timeout !== undefined) {
-    // Past the command's own timeout plus slack: the runner has killed it.
-    timedOut = true;
-  } else if (stalled) {
+  if (stalled) {
     stderr.push(
       `runner exec stream did not finish within ${Math.ceil(commandBudgetMs / 1000)}s + drain slack\n`,
     );
@@ -1334,7 +1315,7 @@ async function execOnRunner(
   return {
     stdout: stdout.join(""),
     stderr: stderr.join(""),
-    exit_code: timedOut ? TIMEOUT_EXIT_CODE : exitCode ?? 127,
+    exit_code: exitCode ?? 127,
   };
 }
 
@@ -2068,7 +2049,8 @@ async function execInSandbox(
   body.wait_timeout_ms = readinessTimeoutMs;
   if (options?.cwd !== undefined) body.cwd = options.cwd;
   if (options?.env !== undefined) body.env = options.env;
-  body.timeout = execTimeoutSeconds(options?.timeout);
+  if (options?.timeout !== undefined)
+    body.timeout = Math.ceil(options.timeout / 1000);
 
   try {
     let result: MiosaExecResult;
@@ -2131,11 +2113,10 @@ async function execInSandbox(
       );
       result = response.data ?? {};
     }
-    const timedOut = result["timed_out"] === true || result["timedOut"] === true;
     return {
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? "",
-      exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exit_code ?? 0,
+      exitCode: result.exit_code ?? 0,
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
@@ -2342,12 +2323,12 @@ async function runFirstCommand(
 ): Promise<CommandResult | undefined> {
   const lazy = sandbox.lazy;
   if (!lazy) return undefined;
-  const run: RunSpec | undefined =
-    canRunInCreate(options) &&
-    options?.timeout !== undefined &&
-    options.timeout <= LAZY_RUN_MAX_TIMEOUT_MS
-      ? { command, timeoutMs: options.timeout }
-      : undefined;
+  const run: RunSpec | undefined = canRunInCreate(options)
+    ? {
+        command,
+        ...(options?.timeout !== undefined ? { timeoutMs: options.timeout } : {}),
+      }
+    : undefined;
   const { starter, result } = lazy.create.begin(run);
   let created: CreatedSandbox;
   try {
@@ -2370,13 +2351,11 @@ async function runFirstCommand(
   if (!starter || !created.run) return undefined;
   if (created.run.error !== undefined) {
     // The command produced no result (deadline, spawn failure). The sandbox
-    // exists and the command has been tried; do not run it again. Past the
-    // command's timeout, the deadline is what ended it.
-    const ranMs = created.run.durationMs ?? Date.now() - startTime;
+    // exists and the command has been tried; do not run it again.
     return {
       stdout: created.run.stdout,
       stderr: created.run.error,
-      exitCode: options?.timeout !== undefined && ranMs >= options.timeout ? TIMEOUT_EXIT_CODE : 127,
+      exitCode: 127,
       durationMs: created.run.durationMs ?? Date.now() - startTime,
     };
   }
@@ -2929,7 +2908,7 @@ const createMiosaProvider = defineProvider<
           // teardown, adding latency and leaving unnecessary storage behind.
           persistent: parsePersistentOption(persistentOption),
           // `timeout_sec` tops out at 86400 s; a longer lifetime runs as
-          // `always_on` (no timeout/idle enforcement) and the platform
+          // `always_on` (no timeout enforcement until deleted) and the platform
           // enforces its own deadline. See `miosaLifetime`.
           ...(timeoutMs > MIOSA_MAX_TIMEOUT_MS
             ? { always_on: true }

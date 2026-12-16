@@ -5,7 +5,7 @@ import {
   Exec,
   type V1Pod,
 } from '@kubernetes/client-node';
-import { defineProvider, escapeShellArg, lifetimeSeconds, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -151,19 +151,12 @@ async function waitForPodRunning(core: CoreV1Api, namespace: string, podName: st
   throw new Error(`Timed out waiting for pod ${namespace}/${podName} to become Running`);
 }
 
-/**
- * One exec over the pod's websocket. `deadlineMs` only stops waiting (closes the
- * socket and reports `timedOut`); it doesn't kill the command, so it's for the
- * shell tier's own bounded helper scripts. Caller timeouts go through
- * `runCommandViaShell`, which kills in the pod.
- */
 async function execInPod(
   kc: KubeConfig,
   namespace: string,
   podName: string,
   command: string,
-  deadlineMs?: number,
-): Promise<{ stdout: string; stderr: string; timedOut: boolean }> {
+): Promise<{ stdout: string; stderr: string }> {
   const exec = new Exec(kc);
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -177,10 +170,8 @@ async function execInPod(
     err += chunk.toString('utf8');
   });
 
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   await new Promise<void>((resolve, reject) => {
-    const socket = exec.exec(
+    exec.exec(
       namespace,
       podName,
       'sandbox',
@@ -196,20 +187,12 @@ async function execInPod(
           resolve();
         }
       },
-    );
-    socket.catch(reject);
-    if (deadlineMs !== undefined) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        socket.then(ws => ws.close(), () => undefined);
-        resolve();
-      }, deadlineMs);
-    }
-  }).finally(() => clearTimeout(timer));
+    ).catch(reject);
+  });
 
   await new Promise(r => setTimeout(r, 25));
 
-  return { stdout: out, stderr: err, timedOut };
+  return { stdout: out, stderr: err };
 }
 
 function loadKubeConfigFromHandle(sandbox: K8sSandboxHandle): KubeConfig {
@@ -271,27 +254,6 @@ function parseExitCode(stdout: string, stderr: string): { stdout: string; stderr
 function deadlineMsOf(pod: V1Pod): number {
   const seconds = pod.spec?.activeDeadlineSeconds;
   return typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : 0;
-}
-
-/** One exec, waiting for the command's exit; `options.timeout` only stops waiting (exit 124). */
-async function execPlain(sandbox: K8sSandboxHandle, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const start = Date.now();
-  const fullCommand = withCommandOptions(command, options);
-  const wrappedCommand = `(${fullCommand}); __ec=$?; printf '\n__COMPUTESDK_EXIT_CODE__=%s\n' "$__ec"`;
-
-  const kc = loadKubeConfigFromHandle(sandbox);
-  const result = await execInPod(kc, sandbox.namespace, getPodName(sandbox), wrappedCommand, options?.timeout || undefined);
-  if (result.timedOut) {
-    return { stdout: result.stdout, stderr: result.stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - start };
-  }
-  const parsed = parseExitCode(result.stdout, result.stderr);
-
-  return {
-    stdout: parsed.stdout,
-    stderr: parsed.stderr,
-    exitCode: parsed.exitCode,
-    durationMs: Date.now() - start,
-  };
 }
 
 const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
@@ -452,13 +414,20 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
       },
 
       runCommand: async (sandbox: K8sSandboxHandle, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        // A pod exec has no deadline of its own, and closing the websocket doesn't stop
-        // the command, so a caller timeout runs as a shell job killed in the pod (124).
-        if (options?.timeout && options.timeout > 0 && !options.background) {
-          return runCommandViaShell((cmd, opts) => execPlain(sandbox, cmd, opts), command, options);
-        }
-        // No timeout: the exec waits for the command, however long it runs.
-        return execPlain(sandbox, command, options);
+        const start = Date.now();
+        const fullCommand = withCommandOptions(command, options);
+        const wrappedCommand = `(${fullCommand}); __ec=$?; printf '\n__COMPUTESDK_EXIT_CODE__=%s\n' "$__ec"`;
+
+        const kc = loadKubeConfigFromHandle(sandbox);
+        const result = await execInPod(kc, sandbox.namespace, getPodName(sandbox), wrappedCommand);
+        const parsed = parseExitCode(result.stdout, result.stderr);
+
+        return {
+          stdout: parsed.stdout,
+          stderr: parsed.stderr,
+          exitCode: parsed.exitCode,
+          durationMs: Date.now() - start,
+        };
       },
 
       getInfo: async (sandbox: K8sSandboxHandle): Promise<InstanceInfo> => {

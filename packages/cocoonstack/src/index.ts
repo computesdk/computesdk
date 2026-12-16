@@ -4,7 +4,7 @@ import https from 'node:https';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import tls from 'node:tls';
-import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateSandboxOptions,
@@ -19,8 +19,6 @@ const DEFAULT_TTL_SECONDS = 300;
 const MAX_TTL_SECONDS = 86_400;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const COMMAND_HTTP_TIMEOUT_BUFFER_MS = 5_000;
-/** How long the kill sent to a timed-out relay command may take. */
-const KILL_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_BYTES = 16 << 20;
 const SIZES = [
   { size: 'small', cpu: 1, memoryMb: 512 },
@@ -413,9 +411,6 @@ function relay(
     });
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
-    let stdout = '';
-    let stderr = '';
-    let pid: number | undefined;
     const finish = (outcome: () => void) => {
       if (settled) return;
       settled = true;
@@ -424,12 +419,7 @@ function relay(
     };
     if (options.timeoutMs) {
       timer = setTimeout(() => {
-        // Stop the command in the guest (silkd also kills it once the relay's next write fails),
-        // then answer as timeout(1) does, with what it printed so far.
-        if (pid !== undefined && !options.detach) {
-          relay(sandbox, resolved, { op: 'kill', pid, signal: 9 }, { timeoutMs: KILL_TIMEOUT_MS }).catch(() => undefined);
-        }
-        finish(() => fulfill({ exitCode: TIMEOUT_EXIT_CODE, stdout, stderr }));
+        finish(() => reject(new Error(`Command timed out after ${options.timeoutMs} ms`)));
         client.destroy();
       }, options.timeoutMs);
     }
@@ -453,6 +443,8 @@ function relay(
     client.on('upgrade', (_response, socket, head) => {
       const out = new StringDecoder('utf8');
       const err = new StringDecoder('utf8');
+      let stdout = '';
+      let stderr = '';
       let frames = 0;
       let lastOut = 0;
       let lastErr = 0;
@@ -460,7 +452,6 @@ function relay(
       const handle = (frame: Frame) => {
         switch (frame.type) {
           case 'started':
-            pid = frame.pid;
             if (options.detach) {
               finish(() => fulfill({ exitCode: 0, stdout: String(frame.pid ?? ''), stderr: '' }));
               socket.destroy();
@@ -550,8 +541,7 @@ async function exec(sandbox: CocoonstackSandbox, command: string, options?: RunC
         ...(options.background ? { detach: true } : {}),
       },
       {
-        // No timeout: the command runs until it exits.
-        timeoutMs: options.timeout,
+        timeoutMs: options.timeout ?? resolved.requestTimeoutMs,
         detach: options.background,
         onStdout: options.onStdout,
         onStderr: options.onStderr,
@@ -572,8 +562,7 @@ async function exec(sandbox: CocoonstackSandbox, command: string, options?: RunC
         ...(options?.timeout ? { timeout_seconds: Math.ceil(options.timeout / 1000) } : {}),
       },
       undefined,
-      // `timeout_seconds` absent means no limit; neither is the request then (0 = no socket timeout).
-      options?.timeout ? options.timeout + COMMAND_HTTP_TIMEOUT_BUFFER_MS : 0,
+      options?.timeout ? options.timeout + COMMAND_HTTP_TIMEOUT_BUFFER_MS : resolved.requestTimeoutMs,
     );
     return {
       exitCode: result.exit_code,
@@ -582,9 +571,8 @@ async function exec(sandbox: CocoonstackSandbox, command: string, options?: RunC
       durationMs: performance.now() - started,
     };
   } catch (error: unknown) {
-    // 504: the command outlived `timeout_seconds` and sandboxd killed it.
     if (error instanceof CocoonstackApiError && error.status === 504) {
-      return { exitCode: TIMEOUT_EXIT_CODE, stdout: '', stderr: '', durationMs: performance.now() - started };
+      throw new Error(`Command timed out after ${options?.timeout} ms`);
     }
     throw error;
   }
@@ -604,6 +592,8 @@ const provider = defineProvider<CocoonstackSandbox, CocoonstackConfig>({
     sandbox: {
       // The claim lease: the node reaps the sandbox when it runs out. 300 s
       // unless configured, at most 24 hours; nothing lengthens a lease.
+      // sandboxd reaps a claim at its TTL: "`ttl_seconds` 0 means the server default (5 minutes);
+      // capped at 24h" (github.com/cocoonstack/sandbox docs/sandboxd-api.md).
       lifetime: { defaultMs: DEFAULT_TTL_SECONDS * 1000, maxMs: MAX_TTL_SECONDS * 1000 },
       create: async (config, options) => {
         const resolved = resolve(config);

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compute } from 'computesdk';
-import { AuthError, CommandTimeoutError, EnvFailedError, PreviewsUnavailableError, PromigenceError } from '@promigence/sdk';
+import { AuthError, EnvFailedError, PreviewsUnavailableError, PromigenceError } from '@promigence/sdk';
 import { promigence } from '../index';
 import type { PromigenceConfig, PromigenceInstance } from '../index';
 import { FakeClient } from './fake-client';
@@ -223,11 +223,11 @@ describe('promigence provider (unit, fake client)', () => {
     expect(after.metadata?.outcome).toBe('completed');
   });
 
-  it('getInfo: a lifetime neither the sandbox nor the config names is reported as 0', async () => {
+  it('getInfo: a lifetime neither the sandbox nor the config names is reported as not known (NaN), never 0', async () => {
     const { c } = setup();
     const sandbox = await c.instances.create();
     const info = await sandbox.getInfo();
-    expect(info.timeout).toBe(0);
+    expect(info.timeout).toBeNaN();
     expect(info.status).toBe('running');
 
     // When the sandbox does not say, the config's lifetime answers.
@@ -296,10 +296,8 @@ describe('promigence provider (unit, fake client)', () => {
     let start = arg(client.last('runs.start'), 0);
     expect(start).toMatchObject({ snapshot: 'myorg/base', timeoutMs: 120_000, spendCap: 0.5 });
 
-    // The config's timeout is the sandbox's lifetime, never a command's bound.
-    // Sent as timeoutMs 0, which the SDK turns into its no-limit bound (COMMAND_NO_LIMIT_MS, 30 days).
     await sandbox.runCommand('node -v');
-    expect(arg(client.last('sandboxes.exec'), 1).timeoutMs).toBe(30 * 86_400_000);
+    expect(arg(client.last('sandboxes.exec'), 1).timeoutMs).toBe(120_000);
     await sandbox.runCommand('node -v', { timeout: 5000 });
     expect(arg(client.last('sandboxes.exec'), 1).timeoutMs).toBe(5000);
 
@@ -420,37 +418,13 @@ describe('promigence provider (unit, fake client)', () => {
     expect(arg(client.last('sandboxes.execBackground'), 1).timeoutMs).toBe(300);
   });
 
-  it("streaming: the config's lifetime timeout does not bound a command", async () => {
+  it("streaming: a command stopped at the config's timeout is reported as exit 124 too", async () => {
     const { client, c } = setup({}, { timeout: 300 });
     const sandbox = await c.instances.create();
-    void sandbox.runCommand(`sh -c 'echo starting; sleep 60'`, { onStdout: () => {} });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(arg(client.last('sandboxes.execBackground'), 1).timeoutMs).toBeUndefined();
-  });
-
-  it('foreground: a command killed at its own timeout (137 from Promigence) is reported as exit 124', async () => {
-    const { client, c } = setup();
-    const sandbox = await c.instances.create();
-    client.sandboxes.exec = async () => {
-      throw new CommandTimeoutError({ stdout: 'partial', stderr: '', exitCode: 137 } as never, 500);
-    };
-    const r = await sandbox.runCommand('sleep 60', { timeout: 500 });
-    expect(r).toMatchObject({ exitCode: 124, stdout: 'partial' });
-  });
-
-  it('foreground: the answer for a command killed at its bound (timed_out, exit 137) is reported as exit 124', async () => {
-    const { client, c } = setup();
-    const sandbox = await c.instances.create();
-    client.sandboxes.exec = async () => ({ exec_id: 'x1', exit_code: 137, stdout: 'partial', stderr: '', timed_out: true }) as never;
-    const r = await sandbox.runCommand('sleep 60', { timeout: 500 });
-    expect(r).toMatchObject({ exitCode: 124, stdout: 'partial' });
-  });
-
-  it('foreground: an exit 137 that was not the bound (an OOM kill) stays 137', async () => {
-    const { client, c } = setup();
-    const sandbox = await c.instances.create();
-    client.sandboxes.exec = async () => ({ exec_id: 'x1', exit_code: 137, stdout: '', stderr: '' }) as never;
-    expect((await sandbox.runCommand('hog', { timeout: 60_000 })).exitCode).toBe(137);
+    const r = await sandbox.runCommand(`sh -c 'echo starting; sleep 60'`, { onStdout: () => {} });
+    expect(r.exitCode).toBe(124);
+    expect(r.stdout).toBe('starting\n');
+    expect(client.names()).not.toContain('execs.signal');
   });
 
   it('streaming: a command that ended before its timeout keeps its exit code when its result arrives late', async () => {

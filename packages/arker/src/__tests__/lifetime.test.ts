@@ -51,7 +51,7 @@ describe('Arker sandbox lifetime (mock)', () => {
   });
 
   it('declares no lifetime of its own: a sandbox without a timeout lives until it is destroyed', () => {
-    expect(arker({ apiKey: 'ark_test' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
+    expect(arker({ apiKey: 'ark_test' }).instances.lifetime).toEqual({ unknown: true, extendable: true });
   });
 });
 

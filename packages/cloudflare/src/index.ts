@@ -16,7 +16,7 @@
  */
 
 import { cloudflareLifetime } from './metadata';
-import { defineProvider, InstanceSizeError, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -53,8 +53,6 @@ export type {
 
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 const MAX_EXEC_TIMEOUT_MS = 15 * 60_000;
-/** How the bridge Worker and the direct binding word a command stopped at its deadline. */
-const TIMED_OUT = /Command timed out after \d+ ?ms/;
 // Each argv string stays under Linux's 128 KiB MAX_ARG_STRLEN once base64
 // encoded; one exec carries several of them and stays well under ARG_MAX.
 const WRITE_ARG_BYTES = 72 * 1024;
@@ -68,10 +66,7 @@ const FILE_TRANSFER_CONCURRENCY = 4;
 interface CloudflareSandbox {
   sandboxId: string;
   remote: boolean;
-  /** Deadline of the adapter's own execs (file transfer, probes). */
   timeoutMs: number;
-  /** The configured default for `runCommand` without a timeout (`config.timeout`), if any. */
-  commandTimeoutMs?: number;
   sandboxUrl?: string;
   sandboxApiKey?: string;
   pendingEnvVars?: Record<string, string>;
@@ -102,10 +97,8 @@ function sandboxOptions(
   options?: CreateInstanceOptions
 ): CloudflareSandboxOptions | undefined {
   const { vcpu, memoryMib, diskMb, image } = options ?? {};
-  // The lifetime keeps the bridge from stopping a quiet container before it ends.
-  const lifetimeMs = options?.timeout;
   const selected: CloudflareSandboxOptions = Object.fromEntries(
-    Object.entries({ vcpu, memoryMib, diskMb, image, lifetimeMs }).filter(
+    Object.entries({ vcpu, memoryMib, diskMb, image }).filter(
       ([, value]) => value !== undefined
     )
   );
@@ -309,8 +302,7 @@ function parseBridgeExecBytes(text: string): RawExecOutput {
         // keep the raw payload
       }
       stderr.push(Buffer.from(String(message)));
-      // The Worker stopped the command at its deadline: timeout(1)'s exit code.
-      exitCode ??= TIMED_OUT.test(String(message)) ? TIMEOUT_EXIT_CODE : 1;
+      exitCode ??= 1;
     }
   }
 
@@ -398,21 +390,11 @@ async function directExec(
   if (!cfSandbox.sandbox) throw new Error('Missing Cloudflare sandbox binding');
 
   const startTime = Date.now();
-  let output: CloudflareDirectExecOutput;
-  try {
-    output = await cfSandbox.sandbox.exec(
-      ['sh', '-lc', commandForSandbox(cfSandbox, command, options)],
-      options?.cwd,
-      executionTimeout(options?.timeout ?? cfSandbox.timeoutMs)
-    );
-  } catch (error) {
-    // The Durable Object aborts the command at its deadline and throws a TimeoutError.
-    const message = error instanceof Error ? error.message : String(error);
-    if ((error instanceof Error && error.name === 'TimeoutError') || TIMED_OUT.test(message)) {
-      return { stdout: '', stderr: message, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
-    }
-    throw error;
-  }
+  const output = await cfSandbox.sandbox.exec(
+    ['sh', '-lc', commandForSandbox(cfSandbox, command, options)],
+    options?.cwd,
+    executionTimeout(options?.timeout ?? cfSandbox.timeoutMs)
+  );
 
   return {
     stdout: new TextDecoder().decode(output.stdout),
@@ -430,23 +412,6 @@ function exec(
   return cfSandbox.remote
     ? bridgeExec(cfSandbox, command, options)
     : directExec(cfSandbox, command, options);
-}
-
-/**
- * The caller's command. One Cloudflare exec stops at 15 minutes, so a command
- * with no timeout (and no configured default) or a longer one runs as a shell
- * job polled by short execs: only the caller's timeout kills it (exit 124).
- */
-function runCallerCommand(
-  cfSandbox: CloudflareSandbox,
-  command: string,
-  options?: RunCommandOptions
-): Promise<CommandResult> {
-  const timeout = options?.timeout ?? cfSandbox.commandTimeoutMs;
-  if ((timeout === undefined || timeout > MAX_EXEC_TIMEOUT_MS) && !options?.background) {
-    return runCommandViaShell((cmd, opts) => exec(cfSandbox, cmd, opts), command, { ...options, timeout });
-  }
-  return exec(cfSandbox, command, { ...options, timeout });
 }
 
 async function execArgv(
@@ -668,12 +633,9 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
         options?: CreateInstanceOptions
       ) => {
         const envVars = { ...config.envVars, ...options?.envs };
-        // `config.timeout` is a command default, never the sandbox lifetime;
-        // `options.timeout` is sent as `lifetimeMs` (see cloudflareLifetime).
         const timeoutMs = executionTimeout(
           config.timeout ?? DEFAULT_EXEC_TIMEOUT_MS
         );
-        const commandTimeoutMs = config.timeout;
         const startOptions = sandboxOptions(options);
 
         if (options?.snapshotId !== undefined && !options.sandboxId) {
@@ -705,7 +667,6 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
               sandboxId,
               remote: true,
               timeoutMs,
-              commandTimeoutMs,
               sandboxUrl: config.sandboxUrl,
               sandboxApiKey,
               pendingEnvVars:
@@ -736,7 +697,6 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
               sandboxId,
               remote: false,
               timeoutMs,
-              commandTimeoutMs,
               pendingEnvVars:
                 Object.keys(envVars).length > 0 ? envVars : undefined,
             },
@@ -768,7 +728,6 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             sandboxId,
             remote: true,
             timeoutMs,
-            commandTimeoutMs: config.timeout,
             sandboxUrl: config.sandboxUrl,
             sandboxApiKey,
             pendingEnvVars,
@@ -795,7 +754,6 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
               sandboxId,
               remote: false,
               timeoutMs,
-              commandTimeoutMs: config.timeout,
               pendingEnvVars,
             },
             sandboxId,
@@ -831,7 +789,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
         options?: RunCommandOptions
       ): Promise<CommandResult> => {
         try {
-          return await runCallerCommand(cfSandbox, command, options);
+          return await exec(cfSandbox, command, options);
         } catch (error) {
           throw Object.assign(new Error(`Cloudflare runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
@@ -847,8 +805,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             provider: 'cloudflare',
             status: 'running',
             createdAt: new Date(),
-            // No fixed lifetime (see cloudflareLifetime).
-            timeout: 0,
+            timeout: 0, // no configured lifetime (see cloudflareLifetime)
             metadata: { mode: cfSandbox.remote ? 'remote' : 'direct' },
           };
         } catch (error) {
@@ -857,7 +814,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             provider: 'cloudflare',
             status: 'error',
             createdAt: new Date(),
-            timeout: 0,
+            timeout: 0, // no configured lifetime (see cloudflareLifetime)
             metadata: {
               mode: cfSandbox.remote ? 'remote' : 'direct',
               error: error instanceof Error ? error.message : String(error),

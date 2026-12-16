@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runProviderTestSuite } from '@computesdk/test-utils'
 import { cloudRun } from '../index'
-import { createGatewayServer, reapIdleSandboxes } from '../gateway'
+import { createGatewayServer } from '../gateway'
 import { createFakeSandboxCli } from './helpers/fake-sandbox-cli'
 
 // The gateway reads its binary from the env on each call, so this must be set
@@ -47,18 +47,6 @@ describe('cloudRun adapter against the local gateway', () => {
     try {
       expect((await sandbox.getInfo()).timeout).toBe(0)
     } finally {
-      await sandbox.destroy()
-    }
-  })
-
-  it('keeps a stateful sandbox from the idle reaper for the requested lifetime', async () => {
-    const sandbox = await provider.sandbox.create({ ephemeral: false, timeout: 72 * 3_600_000 })
-    process.env.CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS = '1000'
-    try {
-      expect(await reapIdleSandboxes(Date.now() + 24 * 3_600_000)).not.toContain(sandbox.sandboxId)
-      expect((await sandbox.runCommand('echo alive')).stdout).toBe('alive\n')
-    } finally {
-      delete process.env.CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS
       await sandbox.destroy()
     }
   })
@@ -232,7 +220,7 @@ describe('cloudRun adapter against a gateway without feature flags', () => {
     const sandbox = await provider.sandbox.create()
     expect(sandbox.sandboxId).toBe('gateway-generated')
     const chunks: string[] = []
-    const result = await sandbox.runCommand('echo hi', { timeout: 10_000, onStdout: data => chunks.push(data) })
+    const result = await sandbox.runCommand('echo hi', { onStdout: data => chunks.push(data) })
     expect(result).toMatchObject({ stdout: 'hi\n', exitCode: 0 })
     expect(chunks).toEqual(['hi\n'])
     await sandbox.destroy()
@@ -244,7 +232,7 @@ describe('cloudRun adapter against a gateway without feature flags', () => {
     stale.requests.length = 0
     const provider = cloudRun({ sandboxUrl: stale.url, sandboxSecret: 'x' })
     const custom = await provider.sandbox.create({ executionMode: 'stateful', allowEgress: true })
-    await custom.runCommand('true', { timeout: 10_000 })
+    await custom.runCommand('true')
     const fallback = await provider.sandbox.create()
     await fallback.runCommand('true')
     expect(stale.requests.map(r => [r.path, r.body.executionMode, r.body.allowEgress])).toEqual([
@@ -304,7 +292,7 @@ describe('cloudRun sizes', () => {
     unsized.requests.length = 0
     const provider = cloudRun({ sandboxUrl: unsized.url, sandboxSecret: 'x', executionMode: 'stateful', sizeGateways: { md: { sandboxUrl: md.url, sandboxSecret: 'md-secret' } } })
     const sandbox = await provider.sandbox.create({ sizeClass: 'md', allowEgress: true })
-    expect((await sandbox.runCommand('echo sized', { timeout: 10_000 })).stdout).toBe('sized\n')
+    expect((await sandbox.runCommand('echo sized')).stdout).toBe('sized\n')
     expect((await sandbox.getInfo()).metadata).toMatchObject({ size: 'md', vcpus: 2, memoryMiB: 4096 })
     await sandbox.destroy()
     expect(md.requests.map(r => [r.path, r.body.allowEgress])).toEqual([

@@ -420,15 +420,10 @@ describe('runCommand', () => {
   it('rejects invalid timeouts before contacting Runtime', async () => {
     const sandbox = await provider().sandbox.create()
     await expect(sandbox.runCommand('true', { timeout: Number.NaN })).rejects.toThrow(
-      /non-negative finite/,
+      /positive finite/,
     )
+    await expect(sandbox.runCommand('true', { timeout: 86_400_001 })).rejects.toThrow(/24 hours/)
     expect(calls('exec')).toHaveLength(0)
-  })
-
-  it('passes a timeout past 24 hours through, since Runtime sets no command cap', async () => {
-    const sandbox = await provider().sandbox.create()
-    await sandbox.runCommand('true', { timeout: 172_800_000 })
-    expect(calls('exec').at(-1)?.args[1]).toMatchObject({ timeoutSeconds: 172_800 })
   })
 })
 

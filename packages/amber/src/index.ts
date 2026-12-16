@@ -72,8 +72,6 @@ const FORBIDDEN_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORK_REQUEST_LABELS = 1;
 /** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
 const DEFAULT_LEASE_SECONDS = 3_600;
-/** A command whose host never answers ends with the client's frame-stream deadline: a timeout, reported as 124. */
-const TIMEOUT_EXIT_CODE = 124;
 /** Default ComputeSDK sandbox user (`V1-12`), which receives passwordless sudo inside the microVM boundary. */
 const DEFAULT_PERSON: AmberPerson = Object.freeze({ name: 'amber', home: '/home/amber' });
 
@@ -510,26 +508,6 @@ function leaseMsOf(createdAt: string | null | undefined, expiresAt: string | nul
   return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
-/**
- * Runs a command; when the caller set a timeout and the host never answered by the client's stream deadline
- * (timeout + 10 s), the command is reported as timed out (124) instead of thrown.
- */
-async function execWithTimeout(
-  sandbox: AmberSandbox,
-  command: string,
-  options: Parameters<AmberSandbox['exec']>[1] & { timeoutMs?: number },
-): Promise<CommandResult> {
-  const started = Date.now();
-  try {
-    return await sandbox.exec(command, options);
-  } catch (error) {
-    if (options.timeoutMs !== undefined && options.timeoutMs > 0 && /frame stream timed out/.test((error as Error)?.message ?? '')) {
-      return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - started };
-    }
-    throw error;
-  }
-}
-
 const makeProviderDefinition = (
   providerClientFor: (config: AmberConfig) => AmberClient,
   rawConfig: AmberConfig = {},
@@ -559,9 +537,8 @@ const makeProviderDefinition = (
         await providerClientFor(config).destroy(instanceId);
       },
 
-      // The host kills a command at `timeout_ms` and answers `timed_out`, which the client reports as exit 124.
       runCommand: async (sandbox, command, options?: RunCommandOptions): Promise<CommandResult> => {
-        return execWithTimeout(sandbox, command, {
+        return sandbox.exec(command, {
           cwd: options?.cwd,
           env: options?.env,
           timeoutMs: options?.timeout,
@@ -573,7 +550,7 @@ const makeProviderDefinition = (
 
       // Amber's frame stream hands output over while the command writes it, so callbacks need no daemon and no port.
       streamCommand: async (sandbox, command, options: RunCommandOptions): Promise<CommandResult> => {
-        return execWithTimeout(sandbox, command, {
+        return sandbox.exec(command, {
           cwd: options.cwd,
           env: options.env,
           timeoutMs: options.timeout,

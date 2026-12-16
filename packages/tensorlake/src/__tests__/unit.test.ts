@@ -5,7 +5,6 @@ const dirs = new Set<string>();
 const runCalls: string[][] = [];
 const startCalls: string[][] = [];
 let probeFails = false;
-let startFails = false;
 let mountWaitFails = false;
 const createParams: Record<string, unknown>[] = [];
 const lifecycleCalls: string[] = [];
@@ -51,7 +50,6 @@ class FakeSandbox {
 
   async startProcess(cmd: string, options?: { args?: string[] }) {
     startCalls.push([cmd, ...(options?.args ?? [])]);
-    if (startFails) throw new Error("shell tier start");
     return { pid: 1 };
   }
 
@@ -175,7 +173,6 @@ describe("tensorlake relative filesystem paths", () => {
     runCalls.length = 0;
     startCalls.length = 0;
     probeFails = false;
-    startFails = false;
   });
 
   it("resolves relative paths against a writable workdir", async () => {
@@ -246,17 +243,6 @@ describe("tensorlake relative filesystem paths", () => {
     expect(startCalls).toEqual([["sh", "-c", "sleep 100"]]);
     expect(runCalls.filter((c) => c[2] === "sleep 100")).toHaveLength(0);
   });
-
-  it("never waits on an untimed command in one request (the proxy gives up at 300 s)", async () => {
-    // The shell tier starts a job first; fail it so the test only sees the route taken.
-    startFails = true;
-    const sandbox = await tensorlake({ apiKey: "test" }).sandbox.create();
-    await expect(sandbox.runCommand("long-job")).rejects.toThrow();
-    await expect(sandbox.runCommand("long-job", { onStdout: () => {} })).rejects.toThrow();
-    expect(runCalls.filter((c) => c[2] === "long-job")).toHaveLength(0);
-    expect(startCalls.length).toBeGreaterThan(0);
-    expect(startCalls.every((c) => c[2] !== "long-job")).toBe(true);
-  });
 });
 
 describe("tensorlake pause/resume", () => {
@@ -279,15 +265,6 @@ describe("tensorlake pause/resume", () => {
 
   it("declares an unbounded lifetime (Pro/Enterprise: unlimited session duration)", () => {
     expect(tensorlake({ apiKey: "test" }).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
-  });
-
-  it("maps timeout to the idle timeoutSecs, rounding up, including a 72h request", async () => {
-    const provider = tensorlake({ apiKey: "test" });
-    await provider.sandbox.create({ timeout: 1_500 });
-    await provider.sandbox.create({ timeout: 72 * 3_600_000 });
-    await tensorlake({ apiKey: "test", timeout: 600_001 }).sandbox.create();
-    await provider.sandbox.create();
-    expect(createParams.map((p) => p.timeoutSecs)).toEqual([2, 259_200, 601, undefined]);
   });
 
   it("suspends and resumes through the native handle", async () => {

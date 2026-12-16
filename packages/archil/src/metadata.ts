@@ -127,8 +127,9 @@ export const archilSizes: InstanceSizeResolver<ArchilConfig> = (config, profile,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const archilPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
-// Persistent VM sessions pause at the 24-hour limit.
-// https://archil.com/guides/building-agents/many-agents-one-machine
+// "A session still ends after 24 hours: the sandbox pauses with its processes kept"
+// (https://archil.com/guides/building-agents/many-agents-one-machine), so a VM runs
+// at most 24 h at a stretch. Its 30-minute idle pause is idle behaviour, not this cap.
 export const archilLifetime = { maxMs: 86_400_000, defaultMs: 86_400_000 } as const;
 
 /**

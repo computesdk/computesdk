@@ -46,15 +46,11 @@ describe('shell scripts', () => {
     expect(() => runFile({ command: 'x', env: { 'BAD-KEY': '1' } })).toThrow(/env var name/)
   })
 
-  it('launches detached through nohup and a new session after probing every tool', () => {
+  it('launches detached through nohup setsid after probing every tool', () => {
     const script = launchScript({ jobId: 'j1', command: 'sleep 1', stdin: true, timeoutMs: 1500 })
     for (const tool of SHELL_TIER_TOOLS) expect(script).toContain(` ${tool}`)
     expect(script).toContain(`${REPLY_MARKER} unsupported $t`)
-    expect(script).toContain('$N sh "$D/ss" sh "$D/sup.sh" "$D" > /dev/null 2>&1 < /dev/null &')
-    // setsid, or perl's on a box without it (stock macOS); neither is unsupported.
-    expect(script).toContain('command -v setsid >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || { echo "' + REPLY_MARKER + ' unsupported setsid"')
-    expect(script).toContain('exec setsid "$@"')
-    expect(script).toContain('POSIX::setsid()')
+    expect(script).toContain('$N setsid sh "$D/sup.sh" "$D" > /dev/null 2>&1 < /dev/null &')
     expect(script).toContain('D="${TMPDIR:-/tmp}/.computesdk/jobs/j1"')
     expect(script).toContain('umask 077')
     expect(script).toContain('TIMEOUT=1.500')
@@ -70,7 +66,7 @@ describe('shell scripts', () => {
     const sup = supervisorFile()
     expect(sup).toContain('mkfifo "$D/o" "$D/e"')
     expect(sup).toContain('sleep 2147483647 1<>"$D/in"')
-    expect(sup).toContain('sh "$D/ss" sh "$D/run.sh" <&4 4<&- > "$D/o" 2> "$D/e" &')
+    expect(sup).toContain('setsid sh "$D/run.sh" <&4 4<&- > "$D/o" 2> "$D/e" &')
     expect(sup).toContain('kill -s KILL -- "-$4"')
     expect(sup.indexOf('wait "$pg"')).toBeLessThan(sup.indexOf('mv "$D/exit.tmp" "$D/exit"'))
   })

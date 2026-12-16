@@ -53,12 +53,11 @@ export const sandbox0Sizes: InstanceSizeResolver<Sandbox0Config> = (_config, pro
   };
 };
 
-// No runtime cap: `ttl` (soft, auto-pauses) and `hard_ttl` (deletes) are both
-// optional and "default: 0, disabled" — "Either limit can independently be
-// disabled with `0`" (https://sandbox0.ai/docs/sandbox#ttl-vs-hard-ttl). The
-// pricing page lists no session length limit (https://sandbox0.ai/pricing).
-// With no `timeout` the adapter sets neither TTL (unless config.ttl/hardTtl
-// does), so the sandbox runs until deleted; there is no other idle stop.
+// Unbounded: `hard_ttl` is the "Hard sandbox lifetime in seconds ... default:
+// `0`, disabled", and "Either limit can independently be disabled with `0`"
+// (https://sandbox0.ai/docs/sandbox#ttl-vs-hard-ttl). `ttl` is a soft pause
+// (resumable). With no `timeout` the adapter sets neither TTL (unless
+// config.ttl/hardTtl does).
 export const sandbox0Lifetime = { unbounded: true } as const;
 
 // https://sandbox0.ai/docs/sandbox/pause-resume#default-filesystem-only-behavior

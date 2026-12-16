@@ -14,7 +14,7 @@ import { Buffer } from 'node:buffer';
 const BRIDGE_VERSION = 1;
 // `start-ready`: start() returns once the container answers a command, and throws
 // its start failure (such as an exceeded account limit) instead of returning.
-const BRIDGE_FEATURES = ['exec-stream', 'files', 'lifetime', 'ports', 'snapshots', 'start-ready'] as const;
+const BRIDGE_FEATURES = ['exec-stream', 'files', 'ports', 'snapshots', 'start-ready'] as const;
 
 const DEFAULT_IMAGE = 'default';
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
@@ -41,8 +41,6 @@ export interface SandboxOptions {
   diskMb?: number;
   image?: string;
   snapshotId?: string;
-  /** Requested lifetime: the inactivity timeout is raised to at least this (capped at 6 h). */
-  lifetimeMs?: number;
 }
 
 export interface ExecResult {
@@ -107,8 +105,8 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
 }
 
 function sandboxOptions(options: object): SandboxOptions {
-  const { vcpu, memoryMib, diskMb, image, snapshotId, lifetimeMs } = options as Record<string, unknown>;
-  for (const [name, value] of Object.entries({ vcpu, memoryMib, diskMb, lifetimeMs })) {
+  const { vcpu, memoryMib, diskMb, image, snapshotId } = options as Record<string, unknown>;
+  for (const [name, value] of Object.entries({ vcpu, memoryMib, diskMb })) {
     if (
       value !== undefined &&
       (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
@@ -129,7 +127,7 @@ function sandboxOptions(options: object): SandboxOptions {
   if (image !== undefined && snapshotId !== undefined) {
     throw new TypeError('image and snapshotId cannot be set together');
   }
-  return { vcpu, memoryMib, diskMb, image, snapshotId, lifetimeMs } as SandboxOptions;
+  return { vcpu, memoryMib, diskMb, image, snapshotId } as SandboxOptions;
 }
 
 interface ExecRequest {
@@ -163,18 +161,11 @@ function execRequest(body: Record<string, unknown>): ExecRequest {
   return { argv: argv as string[], cwd, timeoutMs };
 }
 
-/**
- * The configured inactivity timeout, raised to the sandbox's requested
- * lifetime so a quiet container isn't stopped before it ends; at most 6 h.
- */
-function inactivityTimeout(env: BridgeEnv, lifetimeMs?: number): number {
+function inactivityTimeout(env: BridgeEnv): number {
   const value = Number(env.SANDBOX_INACTIVITY_TIMEOUT_MS ?? DEFAULT_INACTIVITY_TIMEOUT_MS);
-  const configured = !Number.isFinite(value) || value <= 0 ? DEFAULT_INACTIVITY_TIMEOUT_MS : value;
-  return Math.min(Math.max(configured, lifetimeMs ?? 0), MAX_INACTIVITY_TIMEOUT_MS);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_INACTIVITY_TIMEOUT_MS;
+  return Math.min(value, MAX_INACTIVITY_TIMEOUT_MS);
 }
-
-/** Durable Object storage key of the sandbox's requested lifetime. */
-const LIFETIME_KEY = 'lifetimeMs';
 
 function filePath(url: URL): string {
   const path = url.searchParams.get('path');
@@ -251,10 +242,8 @@ export class Sandbox extends DurableObject<BridgeEnv> {
     // A restarted Durable Object does not inherit the inactivity timeout.
     const container = ctx.container;
     if (container?.running) {
-      void ctx.blockConcurrencyWhile(async () =>
-        container.setInactivityTimeout(
-          inactivityTimeout(env, await ctx.storage.get<number>(LIFETIME_KEY))
-        )
+      void ctx.blockConcurrencyWhile(() =>
+        container.setInactivityTimeout(inactivityTimeout(env))
       );
     }
   }
@@ -268,7 +257,7 @@ export class Sandbox extends DurableObject<BridgeEnv> {
 
   async start(options: SandboxOptions = {}): Promise<void> {
     // RPC callers skip the route validation, so validate here too.
-    const { vcpu, memoryMib, diskMb, image, snapshotId, lifetimeMs } = sandboxOptions(options);
+    const { vcpu, memoryMib, diskMb, image, snapshotId } = sandboxOptions(options);
     const container = this.container;
     if (container.running) return;
 
@@ -297,9 +286,7 @@ export class Sandbox extends DurableObject<BridgeEnv> {
     container.monitor().catch((error: unknown) => {
       this.#exitError = error;
     });
-    if (lifetimeMs === undefined) await this.ctx.storage.delete(LIFETIME_KEY);
-    else await this.ctx.storage.put(LIFETIME_KEY, lifetimeMs);
-    await container.setInactivityTimeout(inactivityTimeout(this.env, lifetimeMs));
+    await container.setInactivityTimeout(inactivityTimeout(this.env));
     await this.#waitUntilStarted(container);
   }
 

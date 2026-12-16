@@ -58,7 +58,7 @@ For a named launch the adapter cleans up only when a receipt confirms a new allo
 ## Supported operations
 
 - `instances.create`, `getById`, `list` (deleted sandboxes omitted), `destroy`
-- `runCommand` with `cwd`, `env`, `timeout` and `background`; a foreground command up to 240000 ms (4 minutes: the runtime caps one exec at 10 minutes and Node's fetch waits at most 300 s for a reply) runs as one exec; a longer or untimed one runs as a shell job, killed only at its `timeout` (exit code 124); a background command has no limit unless `timeout` is set
+- `runCommand` with `cwd`, `env`, `timeout` and `background`; a foreground `timeout` defaults to 600000 ms (10 minutes), the runtime's maximum, and must be a whole number of ms from 100 to 600000; a background command has no limit unless `timeout` is set
 - `filesystem`: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`
 - `getUrl`, through the SDK's port exposure
 - `snapshot.create`, `list`, `delete` and `instances.create({ snapshotId })` capture and restore the workspace under `/home/agent`. Capture keeps the source running. Capture always saves workspace files, including when the caller supplies the optional `full` scope hint. Restored processes start fresh. The handle includes the source ID and works across SDK clients.

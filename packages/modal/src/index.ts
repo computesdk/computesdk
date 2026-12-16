@@ -2,7 +2,7 @@
  * Modal Provider - Factory-based Implementation
  */
 
-import { defineProvider, lifetimeSeconds, TIMEOUT_EXIT_CODE, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
@@ -28,11 +28,8 @@ const DEFAULT_DAEMON_SSE_PORT = 38989;
  * budget, say) still runs instead of failing before it starts.
  */
 function wholeSeconds(ms: number | undefined): number | undefined {
-  return ms === undefined ? undefined : lifetimeSeconds(ms) * 1000;
+  return ms === undefined ? undefined : Math.ceil(ms / 1000) * 1000;
 }
-
-/** Exit code Modal reports for a process ended by a signal: 128 + signal. */
-const SIGNAL_EXIT_BASE = 128;
 
 function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePort?: number | false): number[] {
   const daemonPort = daemonSsePort === false ? undefined : (daemonSsePort ?? DEFAULT_DAEMON_SSE_PORT);
@@ -331,8 +328,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             fullCommand = `${exports} ${fullCommand}`;
           }
 
-          // Modal kills the exec server-side at `timeoutMs`; omitted = no limit.
-          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout || undefined) });
+          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout) });
           // Drain both pipes while the command runs, and wait for their EOFs
           // as well as process exit so trailing output is included.
           const [stdout, stderr, exitCode] = await Promise.all([
@@ -340,18 +336,11 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             proc.stderr.readText(),
             proc.wait(),
           ]);
-          const durationMs = Date.now() - startTime;
-          // Modal's exec deadline kills the process by signal (wait() → 128 + signal).
-          if (options?.timeout && durationMs >= options.timeout && exitCode > SIGNAL_EXIT_BASE) {
-            return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs };
-          }
-          return { stdout, stderr, exitCode, durationMs };
+          return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
           // The command outlived its timeout: a command outcome, reported as a shell's `timeout` would.
-          // The SDK surfaces its client deadline as TimeoutError, or as a plain
-          // "Deadline exceeded" error from the exec wait.
-          if (options?.timeout && (error instanceof ModalTimeoutError || Date.now() - startTime >= options.timeout)) {
-            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
+          if (options?.timeout !== undefined && error instanceof ModalTimeoutError) {
+            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: 124, durationMs: Date.now() - startTime };
           }
           throw Object.assign(new Error(`Modal runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }

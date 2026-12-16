@@ -6,25 +6,13 @@ import { tangleLifetime, tanglePauseCapabilities } from './metadata';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
-import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
 const SNAPSHOT_NAME_TAG = 'computesdk-name.';
-/**
- * The most one blocking exec may run: "Allowed 100 to 600,000 ms (10 minutes)"
- * (https://docs.tangle.tools/sandbox/limits); the SDK defaults to 30 s. Longer
- * or unlimited commands run as shell jobs.
- */
+/** The most the runtime allows per command; the SDK accepts whole ms from 100 to 600000 and defaults to 30 s. */
 const EXEC_TIMEOUT_MS = 600_000;
-const EXEC_MIN_TIMEOUT_MS = 100;
-/**
- * The longest command one blocking exec request waits on: the exec answers
- * only when the command ends, and Node's fetch gives up on a response whose
- * headers take 300 s (undici's `headersTimeout`, which the SDK's keep-alive
- * agent keeps). Longer commands run as shell jobs.
- */
-const MAX_DIRECT_MS = 240_000;
 /** Every status `getById` returns; `deleted` records are history. */
 const LISTED_STATUSES: SandboxStatus[] = ['pending', 'provisioning', 'running', 'stopped', 'failed', 'expired'];
 /** Statuses a sandbox does not leave for `running` on its own. */
@@ -237,25 +225,6 @@ async function admit(sdk: Sandbox, request: CreateSandboxOptions): Promise<Sandb
   }
 }
 
-/** One blocking exec, killed by the runtime at `timeout`; a kill reads as exit 124. */
-async function runExec(sandbox: SandboxInstance, command: string, options: RunCommandOptions): Promise<CommandResult> {
-  const start = Date.now();
-  const script = options.cwd ? `cd "${escapeShellArg(options.cwd)}" || exit $?\n${command}` : command;
-  const timeoutMs = Math.min(EXEC_TIMEOUT_MS, Math.max(EXEC_MIN_TIMEOUT_MS, Math.ceil(options.timeout ?? EXEC_TIMEOUT_MS)));
-  try {
-    const result = await sandbox.exec(script, { env: options.env, timeoutMs });
-    const durationMs = Date.now() - start;
-    const killed = options.timeout !== undefined && durationMs >= options.timeout &&
-      (result.exitCode === TIMEOUT_EXIT_CODE || result.exitCode === 137 || result.exitCode < 0);
-    return { ...result, exitCode: killed ? TIMEOUT_EXIT_CODE : result.exitCode, durationMs };
-  } catch (error) {
-    if (options.timeout !== undefined && error instanceof Error && error.name === 'TimeoutError') {
-      return { stdout: '', stderr: error.message, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - start };
-    }
-    throw error;
-  }
-}
-
 function status(sandbox: SandboxInstance): InstanceInfo['status'] {
   switch (sandbox.status) {
     case 'pending':
@@ -341,18 +310,8 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
           await sandbox.process.spawn(script, { env: options.env, timeoutMs: options.timeout ?? 0 });
           return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - start };
         }
-        const timeout = options.timeout;
-        if (timeout === undefined || timeout > MAX_DIRECT_MS) {
-          // One exec is capped at 10 minutes and one fetch waits at most 300 s,
-          // so a longer or unlimited command runs as a shell job: only the
-          // caller's timeout kills it (exit 124).
-          return runCommandViaShell(
-            (cmd, opts) => runExec(sandbox, cmd, { ...opts, timeout: opts?.timeout ?? EXEC_TIMEOUT_MS }),
-            command,
-            options,
-          );
-        }
-        return runExec(sandbox, command, options);
+        const result = await sandbox.exec(script, { env: options.env, timeoutMs: options.timeout ?? EXEC_TIMEOUT_MS });
+        return { ...result, durationMs: Date.now() - start };
       },
 
       getInfo: async (sandbox): Promise<InstanceInfo> => {

@@ -68,14 +68,13 @@ export const blaxelSizes: InstanceSizeResolver<BlaxelConfig> = (_config, profile
 };
 
 /**
- * Blaxel never ends a sandbox on its own unless it carries a ttl/expires
- * (`SandboxRuntime.ttl`/`expires`, @blaxel/core types.gen.d.ts): an idle one
- * waits "on standby indefinitely", and "higher quota tiers unlock sandboxes
- * with unlimited persistence" (https://docs.blaxel.ai/Sandboxes/Overview;
- * Starter quotas enforce a TTL, which the vendor applies). The adapter sends
- * a ttl/expires only for a create `timeout`, so no defaultMs.
+ * Plan-dependent: "Starter quotas enforce time-to-live limits (TTLs), while
+ * higher quota tiers unlock sandboxes with unlimited persistence"
+ * (https://docs.blaxel.ai/Sandboxes/Overview), and the Starter TTL values are
+ * not published. So the cap for a given account is unknown. The adapter sends a
+ * ttl/expires (`SandboxRuntime.ttl`/`expires`) only for a create `timeout`.
  */
-export const blaxelLifetime = { unbounded: true } as const;
+export const blaxelLifetime = { unknown: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };

@@ -100,17 +100,13 @@ export const unoSizes: InstanceSizeResolver<UnoConfig> = (config, profile, optio
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const unoPauseCapabilities: PauseCapabilities = { memory: true };
 
-// No fixed runtime cap. A box from `POST /api/v1/boxes` is `lifecycle:
-// user_managed` — "only an explicit sleep/stop puts it down" — and its
-// `max_lifetime_s` (default 86400) is "the safety ceiling that sleeps a
-// ttl/manual box"; "`max_lifetime_s: 0` removes the ceiling entirely — the
-// setting a bot, daemon or any always-on service needs" (OpenAPI
-// https://console.uno4.dev/api/v1/openapi.json: Box.lifecycle,
-// Box.max_lifetime_s "0 = no ceiling", PATCH /boxes/{id}/sleep-policy).
-// `create` clears that ceiling when the requested `timeout` is longer than it.
-// Hard expiry (PATCH /boxes/{id}/expiry) applies only to run_managed boxes,
-// which this adapter never creates. Economy mode (idle sleep, memory kept,
-// wakes on the next command) is on only for a free-trial computer.
+// Unbounded: a box from `POST /api/v1/boxes` is `lifecycle: user_managed`,
+// "only an explicit sleep/stop puts it down"; hard expiry (PATCH
+// /boxes/{id}/expiry, "the platform deletes the machine") applies only to
+// run-managed boxes, which this adapter never creates (OpenAPI
+// https://console.uno4.dev/api/v1/openapi.json, Box.lifecycle). Idle/sleep:
+// `max_lifetime_s` (default 86400, "0 = no ceiling") is a ceiling that sleeps
+// the box, memory kept; it is not deleted.
 export const unoLifetime = { unbounded: true } as const;
 
 /**

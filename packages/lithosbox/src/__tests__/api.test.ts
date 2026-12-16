@@ -127,22 +127,15 @@ describe('create', () => {
 })
 
 describe('runCommand', () => {
-  // Streamed exec: start, then reads until `exit`.
-  const streamed = (exit: Record<string, unknown>, stdout = '') => (c: Call) => {
-    if (c.url.endsWith('/vms')) return { status: 201, body: vm() }
-    if (c.body.stream) return { status: 200, body: { exec_id: 'ex-1', next_seq: 0 } }
-    return { status: 200, body: { next_seq: 1, chunks: stdout ? [{ seq: 0, fd: 'stdout', data_b64: Buffer.from(stdout).toString('base64') }] : [], exit } }
-  }
-
-  it('streams a command without timeout, with no deadline (the synchronous exec stops at 110 s)', async () => {
-    responder = streamed({ exit_code: 0, reason: 'exited' }, 'v22.0.0\n')
+  it('runs a short command through one synchronous exec', async () => {
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: 'v22.0.0\n', stderr: '', exit_code: 0 } }
     const sb = await provider().sandbox.create()
     const r = await sb.runCommand('node -v')
     expect(r.exitCode).toBe(0)
     expect(r.stdout).toBe('v22.0.0\n')
     const exec = calls[1]
     expect(exec.url).toBe(baseUrl + '/vms/vm-1/exec')
-    expect(exec.body).toEqual({ args: ['sh', '-c', 'node -v'], stream: true })
+    expect(exec.body).toEqual({ args: ['sh', '-c', 'node -v'] })
   })
 
   it('streams a command whose timeout exceeds the synchronous budget', async () => {
@@ -176,15 +169,15 @@ describe('runCommand', () => {
     expect(r.exitCode).toBe(124)
   })
 
-  it('reads a zero timeout as none: streamed, no timeout_s', async () => {
-    responder = streamed({ exit_code: 0, reason: 'exited' })
+  it('reads a zero timeout as none and runs it synchronously', async () => {
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
     const sb = await provider().sandbox.create()
     await sb.runCommand('true', { timeout: 0 })
-    expect(calls[1].body).toEqual({ args: ['sh', '-c', 'true'], stream: true })
+    expect(calls[1].body).toEqual({ args: ['sh', '-c', 'true'] })
   })
 
   it('applies env and cwd inside the shell script', async () => {
-    responder = streamed({ exit_code: 0, reason: 'exited' })
+    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
     const sb = await provider().sandbox.create()
     await sb.runCommand('pwd', { cwd: '/tmp', env: { FOO: 'a b' } })
     expect(calls[1].body.args[2]).toBe('export FOO="a b"\ncd "/tmp" || exit $?\npwd')

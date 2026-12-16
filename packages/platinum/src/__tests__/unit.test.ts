@@ -227,12 +227,6 @@ vi.mock('@platinum-dev/sdk', () => ({
   VolumeMountSpec: sdk.VolumeMountSpec,
 }));
 
-vi.mock('@computesdk/provider', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@computesdk/provider')>();
-  return { ...actual, runCommandViaShell: vi.fn(async () => ({ stdout: 'job', stderr: '', exitCode: 0, durationMs: 1 })) };
-});
-
-import { runCommandViaShell } from '@computesdk/provider';
 import { platinum } from '../index';
 
 const provider = () => platinum({ apiKey: 'pt_test' });
@@ -369,41 +363,23 @@ describe('Platinum provider (mock-only)', () => {
 
   it('runs commands through exec and returns stdout, stderr and the exit code', async () => {
     const sandbox = await provider().instances.create();
-    const result = await sandbox.runCommand('node -v', { timeout: 10_000 });
+    const result = await sandbox.runCommand('node -v');
     expect(result).toMatchObject({ stdout: 'v22.11.0\n', stderr: '', exitCode: 0 });
     expect(typeof result.durationMs).toBe('number');
-    expect(sdk.exec).toHaveBeenCalledWith('node -v', { timeoutMs: 10_000 });
+    expect(sdk.exec).toHaveBeenCalledWith('node -v', { timeoutMs: undefined });
 
     sdk.exec.mockResolvedValueOnce({ stdout: '', stderr: '', exit_code: 124, error: 'timed out' });
     expect(await sandbox.runCommand('sleep 100', { timeout: 1000 })).toMatchObject({ stderr: 'timed out', exitCode: 124 });
     expect(sdk.exec).toHaveBeenLastCalledWith('sleep 100', { timeoutMs: 1000 });
   });
 
-  it('runs an untimed or over-85 s command as a shell job, never under exec\'s 30 s default or 85 s cap', async () => {
-    const sandbox = await provider().instances.create();
-    expect(await sandbox.runCommand('long-build')).toMatchObject({ stdout: 'job', exitCode: 0 });
-    await sandbox.runCommand('long-build', { timeout: 3_600_000 });
-    expect(vi.mocked(runCommandViaShell).mock.calls.map((c) => [c[1], c[2].timeout])).toEqual([['long-build', undefined], ['long-build', 3_600_000]]);
-    expect(sdk.exec).not.toHaveBeenCalled();
-    // The job's own execs are single timed execs.
-    const runner = vi.mocked(runCommandViaShell).mock.lastCall![0];
-    await runner('echo inner', { timeout: 55_000 });
-    expect(sdk.exec).toHaveBeenLastCalledWith('echo inner', { timeoutMs: 55_000 });
-  });
-
-  it('maps an exec that timed out to 124', async () => {
-    const sandbox = await provider().instances.create();
-    sdk.exec.mockResolvedValueOnce({ stdout: 'partial', stderr: '', exit_code: -1, error: 'command timed out' });
-    expect(await sandbox.runCommand('sleep 100', { timeout: 1000 })).toMatchObject({ stdout: 'partial', exitCode: 124 });
-  });
-
   it('applies cwd, env and background in the shell command', async () => {
     const sandbox = await provider().instances.create();
-    await sandbox.runCommand('echo $A && pwd', { cwd: '/srv/my app', env: { A: 'x"y' }, timeout: 10_000 });
+    await sandbox.runCommand('echo $A && pwd', { cwd: '/srv/my app', env: { A: 'x"y' } });
     expect(sdk.exec.mock.calls[0][0]).toBe('cd "/srv/my app" && export A="x\\"y" && echo $A && pwd');
     await sandbox.runCommand('sleep 5', { background: true });
     expect(sdk.exec.mock.calls[1][0]).toBe('setsid nohup sh -c "sleep 5" >/dev/null 2>&1 </dev/null &');
-    await expect(sandbox.runCommand('true', { env: { 'BAD-KEY': '1' }, timeout: 10_000 })).rejects.toThrow(/Invalid environment variable name/);
+    await expect(sandbox.runCommand('true', { env: { 'BAD-KEY': '1' } })).rejects.toThrow(/Invalid environment variable name/);
   });
 
   it('gets by id, treating missing and deleted sandboxes as absent', async () => {

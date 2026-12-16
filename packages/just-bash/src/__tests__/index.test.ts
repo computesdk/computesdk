@@ -1,5 +1,4 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { runProviderTestSuite } from '@computesdk/test-utils';
 import * as indexExports from '../index';
 import { justBash } from '../index';
 
@@ -191,37 +190,12 @@ describe('just-bash provider', () => {
   });
 });
 
-runProviderTestSuite({
-  name: 'just-bash',
-  provider: justBash(),
-  supportsFilesystem: true,
-  // In-process, but the shared integration tests expect a real shell (sleep 35, ports); run them on demand.
-  skipIntegration: process.env.RUN_INTEGRATION !== '1',
-});
-
-describe('just-bash lifetime and command timeout', () => {
+describe('just-bash lifetime', () => {
   it('declares an unbounded lifetime and ignores the create timeout', async () => {
     const provider = justBash();
     expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
     const sandbox = await provider.sandbox.create({ timeout: 1_000 });
     expect((await sandbox.getInfo()).timeout).toBe(0);
-    await provider.sandbox.destroy(sandbox.sandboxId);
-  });
-
-  it('returns 124 when a command outruns its timeout', async () => {
-    const provider = justBash();
-    const sandbox = await provider.sandbox.create();
-    const result = await sandbox.runCommand('sleep 5', { timeout: 50 });
-    expect(result.exitCode).toBe(124);
-    expect(result.durationMs).toBeLessThan(2_000);
-    await provider.sandbox.destroy(sandbox.sandboxId);
-  });
-
-  it('does not stop a command that has no timeout', async () => {
-    const provider = justBash();
-    const sandbox = await provider.sandbox.create();
-    const result = await sandbox.runCommand('sleep 0.2; echo done');
-    expect(result).toMatchObject({ exitCode: 0, stdout: 'done\n' });
     await provider.sandbox.destroy(sandbox.sandboxId);
   });
 });

@@ -1002,19 +1002,6 @@ describe('microsandbox provider', () => {
     }
   });
 
-  it('streams cloud commands from the detached worker, not a relay session that drops at ~2 min', async () => {
-    const sandbox = await microsandbox({ apiKey: 'key' }).instances.create({ name: 'cloud-stream' });
-    const chunks: string[] = [];
-    const result = await sandbox.runCommand('echo hello', { onStdout: (c) => chunks.push(c) });
-    expect(result).toMatchObject({ stdout: 'hello\n', exitCode: 0 });
-    expect(chunks.join('')).toBe('hello\n');
-    expect(mock.detachedLaunches).toBe(1);
-
-    mock.detachedNeverDone = true;
-    expect((await sandbox.runCommand('sleep 60', { timeout: 5, onStdout: () => {} })).exitCode).toBe(124);
-    mock.detachedNeverDone = false;
-  });
-
   it('recovers safely when a cloud detached launch drops', async () => {
     const sandbox = await microsandbox({ apiKey: 'key' }).instances.create({ name: 'racy-box' });
     vi.useFakeTimers();

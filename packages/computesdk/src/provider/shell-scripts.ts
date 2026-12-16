@@ -13,8 +13,7 @@
  *   out.log   framed output: records `O<len>\n<len bytes>` (stdout) and
  *             `E<len>\n<len bytes>` (stderr), appended in arrival order; a
  *             record's position in the file is its absolute byte offset
- *   pid       process-group id of the command (`ss`, i.e. setsid, makes it a leader)
- *   ss        starts its arguments in a new session: setsid, or perl's on macOS
+ *   pid       process-group id of the command (`setsid` makes it a leader)
  *   in        stdin FIFO, kept open by a holder process whose pid is `holder`
  *   signal    the signal a `kill` sent; `timedout` marks an in-box deadline
  *   exit      the command's exit status, written only after out.log is final
@@ -22,21 +21,9 @@
 
 /** Tools every shell-tier program needs; probed at launch. */
 export const SHELL_TIER_TOOLS = [
-  'mkfifo', 'kill', 'cat', 'dd', 'wc', 'tail', 'head', 'base64',
+  'mkfifo', 'setsid', 'kill', 'cat', 'dd', 'wc', 'tail', 'head', 'base64',
   'mkdir', 'rm', 'mv', 'sleep',
 ] as const;
-
-/**
- * `$D/ss`, run as `sh "$D/ss" cmd args…`: `setsid`, or on a box without it
- * (stock macOS) perl's POSIX::setsid, then exec. Each step execs, so the pid
- * `$!` names is the new session's process-group id, as with plain `setsid`.
- * Run with `sh`, so a noexec /tmp doesn't matter. The launch probe requires
- * one of the two.
- */
-const SETSID_FILE = [
-  'if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; fi',
-  `exec perl -MPOSIX -e 'defined(POSIX::setsid()) or die "setsid: $!\\n"; exec { $ARGV[0] } @ARGV or die "exec: $!\\n"' "$@"`,
-].join('\n') + '\n';
 
 /** First line of every program's reply; everything before it is ignored. */
 export const REPLY_MARKER = '@@computesdk-job';
@@ -155,14 +142,14 @@ export function supervisorFile(): string {
     '  [ -f "$D/go" ] || printf \'exit 125\\n\' > "$D/run.sh"',
     'fi',
     // Not a group leader here, so setsid does not fork: $! is the new pgid.
-    'sh "$D/ss" sh "$D/run.sh" <&4 4<&- > "$D/o" 2> "$D/e" &',
+    'setsid sh "$D/run.sh" <&4 4<&- > "$D/o" 2> "$D/e" &',
     'pg=$!',
     'exec 4<&-',
     'echo "$pg" > "$D/pid.tmp" && mv "$D/pid.tmp" "$D/pid"',
     'wd=',
     'if [ -n "$TIMEOUT" ]; then',
     // Its own session too, so killing the watchdog also kills its sleep.
-    '  sh "$D/ss" sh -c \'sleep "$1" 2>/dev/null || sleep "$2"; [ -f "$3/exit" ] || { : > "$3/timedout"; kill -s KILL -- "-$4" 2>/dev/null || kill -s KILL "$4"; }\' wd "$TIMEOUT" "$TIMEOUT_CEIL" "$D" "$pg" &',
+    '  setsid sh -c \'sleep "$1" 2>/dev/null || sleep "$2"; [ -f "$3/exit" ] || { : > "$3/timedout"; kill -s KILL -- "-$4" 2>/dev/null || kill -s KILL "$4"; }\' wd "$TIMEOUT" "$TIMEOUT_CEIL" "$D" "$pg" &',
     '  wd=$!',
     'fi',
     'wait "$pg"; code=$?',
@@ -182,7 +169,7 @@ export function supervisorFile(): string {
 
 /**
  * One exec that probes the tools, writes the job's files and launches the
- * supervisor detached (`nohup` + `$D/ss`). Replies `ok <pgid>` once the command
+ * supervisor detached (`nohup setsid`). Replies `ok <pgid>` once the command
  * is running, or `unsupported <tool>`.
  */
 export function launchScript(input: {
@@ -208,7 +195,6 @@ export function launchScript(input: {
   ].join('\n') + '\n';
   return [
     `for t in ${SHELL_TIER_TOOLS.join(' ')}; do command -v "$t" >/dev/null 2>&1 || { echo "${REPLY_MARKER} unsupported $t"; exit 0; }; done`,
-    `command -v setsid >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || { echo "${REPLY_MARKER} unsupported setsid"; exit 0; }`,
     'umask 077',
     'R="${TMPDIR:-/tmp}/.computesdk/jobs"',
     'mkdir -p "$R" || { echo "' + REPLY_MARKER + ' error cannot-create-job-root"; exit 0; }',
@@ -219,9 +205,8 @@ export function launchScript(input: {
     `printf '%s' ${shQuote(runFile(input))} > "$D/run.sh"`,
     `printf '%s' ${shQuote(supervisorFile())} > "$D/sup.sh"`,
     `printf '%s' ${shQuote(conf)} > "$D/conf"`,
-    `printf '%s' ${shQuote(SETSID_FILE)} > "$D/ss"`,
     'N=$(command -v nohup || true)',
-    '$N sh "$D/ss" sh "$D/sup.sh" "$D" > /dev/null 2>&1 < /dev/null &',
+    '$N setsid sh "$D/sup.sh" "$D" > /dev/null 2>&1 < /dev/null &',
     // Wait up to ~5s for the supervisor (and, unless held, the command) to start.
     `W="$D/${input.hold ? 'sup' : 'pid'}"`,
     'i=0; while [ ! -f "$W" ] && [ "$i" -lt 50 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done',

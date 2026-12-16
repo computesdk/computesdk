@@ -201,41 +201,12 @@ describe('Cloudflare direct mode', () => {
       45_000
     );
 
-    await created.runCommand('true', { timeout: 900_000 });
+    await created.runCommand('true', { timeout: 3_600_000 });
     expect(sandbox.exec).toHaveBeenLastCalledWith(
       ['sh', '-lc', 'true'],
       undefined,
       900_000
     );
-  });
-
-  it('runs a command without a timeout as a shell job, not one exec killed at 15 minutes', async () => {
-    const { binding, sandbox } = createDirectBinding();
-    const created = await cloudflare({ sandboxBinding: binding }).sandbox.create();
-    await created.runCommand('long-job').catch(() => {});
-    expect(sandbox.exec).toHaveBeenCalled();
-    for (const [argv] of sandbox.exec.mock.calls) {
-      expect(argv).not.toEqual(['sh', '-lc', 'long-job']);
-    }
-  });
-
-  it('runs a command longer than one exec as a shell job of short execs', async () => {
-    const { binding, sandbox } = createDirectBinding();
-    const created = await cloudflare({ sandboxBinding: binding }).sandbox.create();
-    await created.runCommand('long-job', { timeout: 3_600_000 }).catch(() => {});
-    expect(sandbox.exec).toHaveBeenCalled();
-    for (const [argv, , timeoutMs] of sandbox.exec.mock.calls) {
-      expect(argv).not.toEqual(['sh', '-lc', 'long-job']);
-      expect(timeoutMs).toBeLessThanOrEqual(900_000);
-    }
-  });
-
-  it('returns exit code 124 when a direct command hits its timeout', async () => {
-    const { binding } = createDirectBinding(async () => {
-      throw Object.assign(new Error('Command timed out after 1000 ms'), { name: 'TimeoutError' });
-    });
-    const created = await cloudflare({ sandboxBinding: binding }).sandbox.create();
-    await expect(created.runCommand('sleep 10', { timeout: 1_000 })).resolves.toMatchObject({ exitCode: 124 });
   });
 
   it('rejects invalid provider execution timeouts', async () => {
@@ -259,11 +230,11 @@ describe('Cloudflare direct mode', () => {
     expect(sandbox.exec).toHaveBeenCalledWith(['true'], undefined, 30_000);
     expect(result?.sandboxId).toBe(SANDBOX_ID);
 
-    await result?.runCommand('echo ready', { timeout: 60_000 });
+    await result?.runCommand('echo ready');
     expect(sandbox.exec).toHaveBeenLastCalledWith(
       ['sh', '-lc', "export RECONNECTED='yes'; echo ready"],
       undefined,
-      60_000
+      30_000
     );
   });
 
@@ -501,43 +472,6 @@ describe('Cloudflare direct mode', () => {
   });
 });
 
-describe('Cloudflare lifetime', () => {
-  it('declares the 6-hour inactivity maximum and refuses longer', async () => {
-    expect(cloudflare({ sandboxUrl: 'https://example.com', sandboxApiKey: 'k' }).sandbox.lifetime)
-      .toEqual({ maxMs: 6 * 3_600_000, extendable: false });
-    await expect(cloudflare({ sandboxUrl: 'https://example.com', sandboxApiKey: 'k' }).sandbox.create({ timeout: 72 * 3_600_000 }))
-      .rejects.toMatchObject({ name: 'InstanceLifetimeError' });
-  });
-
-  it('sends the requested lifetime to the bridge', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(bridgeCreateResponse());
-    vi.stubGlobal('fetch', withDemoInfo(fetchMock));
-    try {
-      await cloudflare({ sandboxUrl: 'https://example.com', sandboxApiKey: 'k' }).sandbox.create({ timeout: 2 * 3_600_000 });
-      expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({ lifetimeMs: 2 * 3_600_000 });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('maps a bridge command timeout to exit code 124', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(bridgeCreateResponse())
-      .mockResolvedValueOnce(bridgeExecResponse([
-        { event: 'stdout', data: Buffer.from('partial').toString('base64') },
-        { event: 'error', data: JSON.stringify({ error: 'Command timed out after 1000 ms' }) },
-      ]));
-    vi.stubGlobal('fetch', withDemoInfo(fetchMock));
-    try {
-      const created = await cloudflare({ sandboxUrl: 'https://example.com', sandboxApiKey: 'k' }).sandbox.create();
-      expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
-      await expect(created.runCommand('sleep 10', { timeout: 1_000 })).resolves.toMatchObject({ exitCode: 124, stdout: 'partial' });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-});
-
 describe('Cloudflare remote bridge mode', () => {
   it('creates a sandbox before the first remote operation', async () => {
     const fetchMock = vi
@@ -569,7 +503,7 @@ describe('Cloudflare remote bridge mode', () => {
       expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
       expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
 
-      const result = await created.runCommand('node -v', { timeout: 900_000 });
+      const result = await created.runCommand('node -v');
       expect(result.exitCode).toBe(0);
 
       const call = fetchMock.mock.calls[1];
@@ -579,7 +513,7 @@ describe('Cloudflare remote bridge mode', () => {
       const body = JSON.parse(call?.[1]?.body as string);
       expect(body).toEqual({
         argv: ['sh', '-lc', "export TEST_ENV='value'; node -v"],
-        timeout_ms: 900_000,
+        timeout_ms: 30_000,
       });
     } finally {
       vi.unstubAllGlobals();
@@ -664,7 +598,7 @@ describe('Cloudflare remote bridge mode', () => {
         sandboxApiKey: 'secret',
       });
       const created = await provider.sandbox.create();
-      const result = await created.runCommand('echo hello', { timeout: 60_000 });
+      const result = await created.runCommand('echo hello');
 
       expect(result).toMatchObject({
         stdout: 'hello\n',
@@ -696,7 +630,7 @@ describe('Cloudflare remote bridge mode', () => {
         sandboxApiKey: 'secret',
       });
       const created = await provider.sandbox.create();
-      await expect(created.runCommand('echo partial', { timeout: 60_000 })).rejects.toThrow(/Cloudflare runCommand failed: .*without an exit event/);
+      await expect(created.runCommand('echo partial')).rejects.toThrow(/Cloudflare runCommand failed: .*without an exit event/);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -715,7 +649,7 @@ describe('Cloudflare remote bridge mode', () => {
         sandboxApiKey: 'secret',
       });
       const created = await provider.sandbox.create();
-      const run = created.runCommand('node -v', { timeout: 60_000 });
+      const run = created.runCommand('node -v');
       await expect(run).rejects.toThrow(/Cloudflare runCommand failed: .*boom/);
       await expect(run).rejects.toHaveProperty('cause');
     } finally {
@@ -823,7 +757,7 @@ describe('Cloudflare remote bridge mode', () => {
       );
       expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
 
-      await sandbox?.runCommand('echo ready', { timeout: 60_000 });
+      await sandbox?.runCommand('echo ready');
       const body = JSON.parse(fetchMock.mock.calls[2]?.[1]?.body as string);
       expect(body.argv).toEqual([
         'sh',

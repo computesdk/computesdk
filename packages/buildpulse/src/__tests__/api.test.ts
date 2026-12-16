@@ -76,7 +76,7 @@ describe('buildpulse api mapping', () => {
   it('parses an exec answer that starts with keep-alive newlines', async () => {
     mockFetch([() => json(201, SBX), () => new Response('\n\n\n{"id":1,"state":"done","exitCode":0,"stdout":"ok"}', { status: 200 })]);
     const sbx = await provider().instances.create();
-    expect((await sbx.runCommand('true', { timeout: 10_000 })).stdout).toBe('ok');
+    expect((await sbx.runCommand('true')).stdout).toBe('ok');
   });
 
   it('waits for ready and retries an exec answered 409 while the host starts', async () => {
@@ -87,39 +87,14 @@ describe('buildpulse api mapping', () => {
       () => json(200, { id: 1, state: 'done', exitCode: 0, stdout: 'ok' }),
     ]);
     const sbx = await provider().instances.create();
-    expect((await sbx.runCommand('true', { timeout: 10_000 })).stdout).toBe('ok');
+    expect((await sbx.runCommand('true')).stdout).toBe('ok');
     expect(calls[2].url).toContain('?waitFor=ready&timeout=45');
-  });
-
-  it('returns 124 when the API kills a command at its timeout', async () => {
-    const calls = mockFetch([() => json(201, SBX), () => json(200, { id: 1, state: 'done', exitCode: 137, stdout: 'partial', durationMs: 2_000 })]);
-    const sbx = await provider().instances.create();
-    const result = await sbx.runCommand('sleep 99', { timeout: 2_000 });
-    expect(result).toMatchObject({ exitCode: 124, stdout: 'partial' });
-    expect((calls[1].body as { timeoutSeconds: number }).timeoutSeconds).toBe(2);
-  });
-
-  it('keeps a 137 from a command that died before its timeout', async () => {
-    mockFetch([() => json(201, SBX), () => json(200, { id: 1, state: 'done', exitCode: 137, durationMs: 100 })]);
-    const sbx = await provider().instances.create();
-    expect((await sbx.runCommand('kill -9 $$', { timeout: 60_000 })).exitCode).toBe(137);
-  });
-
-  it('runs a command with no timeout, or one over 600 s, as a shell job instead of one capped exec', async () => {
-    for (const timeout of [undefined, 3_600_000]) {
-      const calls = mockFetch([() => json(201, SBX), () => json(200, { id: 1, state: 'done', exitCode: 1, stderr: 'stop' })]);
-      const sbx = await provider().instances.create();
-      await sbx.runCommand('make build', timeout === undefined ? {} : { timeout }).catch(() => {});
-      const body = calls[1].body as { command: string };
-      expect(body.command).not.toBe('make build');
-      vi.unstubAllGlobals();
-    }
   });
 
   it('reports a command that could not run', async () => {
     mockFetch([() => json(201, SBX), () => json(200, { id: 1, state: 'failed', error: 'sandbox failed' })]);
     const sbx = await provider().instances.create();
-    await expect(sbx.runCommand('true', { timeout: 10_000 })).rejects.toThrow(/sandbox failed/);
+    await expect(sbx.runCommand('true')).rejects.toThrow(/sandbox failed/);
   });
 
   it('getById is null for a missing or deleted sandbox', async () => {

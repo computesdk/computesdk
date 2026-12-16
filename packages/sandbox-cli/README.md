@@ -96,10 +96,7 @@ never loosen it, and one it cannot honour is refused rather than weakened.
 ## Supported
 
 - Sandbox lifecycle: `create`, `getById`, `list`, `destroy`
-- `runCommand`, with `cwd`, `env`, `timeout` and `background`; a command that
-  outruns its `timeout` is killed and reported with exit code 124. A command
-  with no `timeout`, or one over 4 minutes, runs as a background shell job read
-  in short requests, since Node's fetch gives up on a request after 300 s
+- `runCommand`, with `cwd`, `env`, `timeout` and `background`
 - Lifetime: unbounded (`lifetime: { unbounded: true }`). A sandbox created
   without `timeout` has no lifetime unless the server sets
   `limits.max_lifetime_secs` (none by default). `extendLifetime(ms)` sets

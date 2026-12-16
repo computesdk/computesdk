@@ -10,7 +10,7 @@
  * is (re)applied from the provider config before every collection operation.
  */
 
-import { defineProvider, createConfigGate, createConfigStamp, runCommandViaShell } from '@computesdk/provider';
+import { defineProvider, createConfigGate, createConfigStamp } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions } from '@computesdk/provider';
 import { lightningLifetime, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
@@ -233,33 +233,6 @@ function toSnapshot(snap: LightningSnapshotData): LightningSnapshot {
 /** Lightning refuses an `extendTimeout` under one second (SDK/CLI docs: "Must be at least 1000ms"). */
 const MIN_EXTEND_MS = 1000;
 
-/** One Lightning exec, waited on with no deadline of its own. */
-async function runPlain(sandbox: LightningNativeSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const startTime = Date.now();
-  try {
-    let fullCommand = command;
-    if (options?.background) fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
-
-    const hasEnv = options?.env && Object.keys(options.env).length > 0;
-    const result = await withStamped(sandbox, () => sandbox.runCommand({
-      cmd: 'sh',
-      args: ['-c', fullCommand],
-      cwd: options?.cwd,
-      env: hasEnv ? options!.env : undefined,
-    }));
-
-    // Lightning exposes a single combined stdout/stderr stream via `output`.
-    return {
-      stdout: result.output ?? '',
-      stderr: '',
-      exitCode: result.exitCode ?? 0,
-      durationMs: Date.now() - startTime,
-    };
-  } catch (error) {
-    throw Object.assign(new Error(`Lightning runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
-  }
-}
-
 export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>({
   name: 'lightning',
   sizes: lightningSizes,
@@ -362,15 +335,29 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
       },
 
       runCommand: async (sandbox: LightningNativeSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        // Every foreground command runs as a shell job. Lightning's exec has no deadline of its
-        // own, so a caller timeout is enforced by the box (killed, exit 124); and the SDK gives up
-        // on any response that stalls past its read timeout (LIGHTNING_CLOUD_READ_TIMEOUT, default
-        // 30 s, @lightningai/sdk dist/runtime/config.js), which would cut off a longer plain exec.
-        // The shell tier's execs each finish within one 25 s long-poll.
-        if (!options?.background) {
-          return runCommandViaShell((cmd, opts) => runPlain(sandbox, cmd, opts), command, options ?? {});
+        const startTime = Date.now();
+        try {
+          let fullCommand = command;
+          if (options?.background) fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
+
+          const hasEnv = options?.env && Object.keys(options.env).length > 0;
+          const result = await withStamped(sandbox, () => sandbox.runCommand({
+            cmd: 'sh',
+            args: ['-c', fullCommand],
+            cwd: options?.cwd,
+            env: hasEnv ? options!.env : undefined,
+          }));
+
+          // Lightning exposes a single combined stdout/stderr stream via `output`.
+          return {
+            stdout: result.output ?? '',
+            stderr: '',
+            exitCode: result.exitCode ?? 0,
+            durationMs: Date.now() - startTime,
+          };
+        } catch (error) {
+          throw Object.assign(new Error(`Lightning runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
-        return runPlain(sandbox, command, options);
       },
 
       // Lightning stop() deletes a non-persistent sandbox, so only a persistent

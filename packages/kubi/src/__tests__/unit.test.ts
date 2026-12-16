@@ -102,57 +102,6 @@ describe('kubi provider', () => {
     });
   });
 
-  describe('command timeouts', () => {
-    const screen = { id: 'scr_1', name: 's', kind: 'disposable', state: 'running', labels: {}, ends_at: null, created_at: '2026-01-01T00:00:00Z' };
-    function fake(execReply: Record<string, unknown>) {
-      const execs: Array<Record<string, any>> = [];
-      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-        let body: unknown = screen;
-        if (init?.method === 'POST' && String(url).endsWith('/exec')) {
-          execs.push(JSON.parse(String(init.body)));
-          body = { id: 'ex_1', stdout: '', stderr: '', stdout_bytes: 0, stderr_bytes: 0, exit_code: null, status: 'exited', ...execReply };
-        }
-        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-      });
-      return { execs, spy };
-    }
-
-    it('sends no limit without a timeout and the timeout in seconds with one', async () => {
-      const { execs, spy } = fake({ exit_code: 0 });
-      try {
-        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
-        await sandbox.runCommand('true');
-        await sandbox.runCommand('true', { timeout: 86_400_000 });
-        expect(execs.map((e) => e.timeout_s)).toEqual([0, 86_400]);
-      } finally {
-        spy.mockRestore();
-      }
-    });
-
-    it('reports a command Kubi ended at its timeout as 124, whatever its exit code', async () => {
-      const { spy } = fake({ exit_code: 143, status: 'timed_out' });
-      try {
-        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
-        expect((await sandbox.runCommand('sleep 9', { timeout: 1_000 })).exitCode).toBe(124);
-      } finally {
-        spy.mockRestore();
-      }
-    });
-
-    it('runs a timeout past 24 h as a shell job, never a capped exec', async () => {
-      // Not a shell-tier reply, so the job start fails; only the route matters here.
-      const { execs, spy } = fake({ exit_code: 0 });
-      try {
-        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
-        await expect(sandbox.runCommand('long-job', { timeout: 48 * 3_600_000 })).rejects.toThrow();
-        expect(execs.length).toBeGreaterThan(0);
-        expect(execs.every((e) => !String(e.command).includes('long-job') && e.timeout_s <= 86_400)).toBe(true);
-      } finally {
-        spy.mockRestore();
-      }
-    });
-  });
-
   it('runs a call without envs inline', () => {
     expect(execCommand('true')).toEqual({ command: `[ -f ${ENV_FILE} ] && . ${ENV_FILE}; true`, toFile: false });
   });

@@ -1,4 +1,4 @@
-import { escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, RunCommandOptions } from 'computesdk';
 import { longCall, send } from './client';
 import type { HeavenComputer } from './client';
@@ -10,9 +10,6 @@ export function quote(value: string): string {
 
 /** How long after a command's own timeout the request is ended, if Heaven has not answered by then. */
 const TIMEOUT_GRACE_MS = 5000;
-
-/** The longest one streamed exec runs ("A command may run for an hour", README). */
-const MAX_EXEC_MS = 3_600_000;
 
 /**
  * The text Heaven's exec runs, in the Computer's login shell as `ssh NAME
@@ -98,11 +95,7 @@ async function exec(
           const line = JSON.parse(text) as StreamLine;
           if (line.stdout !== undefined) emit('stdout', decoders.stdout.decode(Buffer.from(line.stdout, 'base64'), { stream: true }));
           else if (line.stderr !== undefined) emit('stderr', decoders.stderr.decode(Buffer.from(line.stderr, 'base64'), { stream: true }));
-          // `timeout -k` ends a command that ignores TERM with KILL (137): still a timeout.
-          else if (line.exit_code !== undefined) {
-            const killedAtTimeout = timed && line.exit_code === 137 && Date.now() - start >= options.timeout!;
-            return result(killedAtTimeout ? TIMEOUT_EXIT_CODE : line.exit_code);
-          }
+          else if (line.exit_code !== undefined) return result(line.exit_code);
           else if (line.error !== undefined) throw new Error(`Heaven command on ${computer.name} failed: ${line.error}`);
         }
       }
@@ -117,25 +110,12 @@ async function exec(
   });
 }
 
-/**
- * One exec runs at most an hour, so a foreground command with no timeout or a longer one
- * runs as a shell job polled through short execs: only the caller's timeout kills it (124).
- */
-function needsShell(options: RunCommandOptions): boolean {
-  return !options.background && (options.timeout === undefined || options.timeout <= 0 || options.timeout > MAX_EXEC_MS);
-}
-
-const viaShell = (computer: HeavenComputer, command: string, options: RunCommandOptions): Promise<CommandResult> =>
-  runCommandViaShell((cmd, opts) => exec(computer, cmd, opts ?? {}), command, options);
-
 /** runCommand: the command's whole output and exit status. */
 export function run(computer: HeavenComputer, command: string, options: RunCommandOptions = {}): Promise<CommandResult> {
-  if (needsShell(options)) return viaShell(computer, command, options);
   return exec(computer, command, options);
 }
 
 /** streamCommand: the same request, with each piece of output handed to the callbacks as it arrives. */
 export function stream(computer: HeavenComputer, command: string, options: RunCommandOptions): Promise<CommandResult> {
-  if (needsShell(options)) return viaShell(computer, command, options);
   return exec(computer, command, options, (name, text) => (name === 'stdout' ? options.onStdout : options.onStderr)?.(text));
 }

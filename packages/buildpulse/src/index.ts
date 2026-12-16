@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { defineProvider, escapeShellArg, InstanceSizeError, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -315,8 +315,7 @@ async function whenReady<T>(
 /** Run one command and wait for it, polling past the API's per-call wait. */
 async function exec(sandbox: BuildPulseSandbox, command: string, options?: RunCommandOptions): Promise<CommandView> {
   const env = { ...sandbox.envs, ...(options?.env ?? {}) };
-  // Callers route a missing or longer timeout through the shell tier; this is one capped exec.
-  const timeoutSeconds = Math.min(MAX_EXEC_SECONDS, Math.max(1, Math.ceil((options?.timeout ?? MAX_EXEC_SECONDS * 1000) / 1000)));
+  const timeoutSeconds = Math.min(MAX_EXEC_SECONDS, Math.max(1, Math.ceil((options?.timeout ?? 300_000) / 1000)));
   const body = {
     command,
     ...(options?.cwd ? { cwd: options.cwd } : {}),
@@ -338,19 +337,6 @@ async function exec(sandbox: BuildPulseSandbox, command: string, options?: RunCo
   }
   if (current.state === 'failed') throw new Error(`BuildPulse command could not run in sandbox ${sandbox.id}: ${current.error ?? 'failed'}`);
   return current;
-}
-
-/** One exec. A command the API stops at its `timeoutSeconds` (SIGKILL/SIGTERM) returns 124. */
-async function runExec(sandbox: BuildPulseSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const start = Date.now();
-  const view = await exec(sandbox, wrapCommand(command, options), options);
-  const durationMs = Date.now() - start;
-  let exitCode = view.exitCode ?? 0;
-  const ran = view.durationMs ?? durationMs;
-  if (options?.timeout !== undefined && (exitCode === 137 || exitCode === 143 || exitCode === TIMEOUT_EXIT_CODE) && ran >= options.timeout) {
-    exitCode = TIMEOUT_EXIT_CODE;
-  }
-  return { stdout: view.stdout ?? '', stderr: view.stderr ?? '', exitCode, durationMs };
 }
 
 export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
@@ -414,12 +400,9 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
       },
 
       runCommand: async (sandbox: BuildPulseSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        // One exec runs at most 600 s, so a command with no timeout or a longer one runs as a
-        // shell job: only the caller's timeout kills it (exit 124).
-        if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_EXEC_SECONDS * 1000)) {
-          return runCommandViaShell((cmd, opts) => runExec(sandbox, cmd, opts), command, options ?? {});
-        }
-        return runExec(sandbox, command, options);
+        const start = Date.now();
+        const view = await exec(sandbox, wrapCommand(command, options), options);
+        return { stdout: view.stdout ?? '', stderr: view.stderr ?? '', exitCode: view.exitCode ?? 0, durationMs: Date.now() - start };
       },
 
       getInfo: async (sandbox: BuildPulseSandbox): Promise<InstanceInfo> => {

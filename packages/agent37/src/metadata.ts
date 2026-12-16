@@ -59,8 +59,10 @@ export const agent37Sizes: InstanceSizeResolver<Agent37Config> = (_config, profi
   };
 };
 
-// Agent37 instances have no lifetime limit: one runs until it is deleted.
-export const agent37Lifetime = { unbounded: true } as const;
+// Agent37's docs state no maximum instance lifetime and no "runs until deleted"
+// (https://www.agent37.com/docs/agents-api/exec.md covers only auto-sleep, an idle
+// behaviour, not a lifetime cap): unknown.
+export const agent37Lifetime = { unknown: true } as const;
 
 /**
  * The provider's declarations for a config, matching `agent37(config)`: `sizes`,

@@ -88,7 +88,7 @@ async function runCommand(
   const commandOptions = {
     cwd: options?.cwd,
     envs: options?.env,
-    timeoutMs: options?.timeout ?? 0,
+    timeoutMs: options?.timeout,
     onStdout: options?.onStdout,
     onStderr: options?.onStderr,
   };

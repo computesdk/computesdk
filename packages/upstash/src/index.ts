@@ -6,7 +6,7 @@
  */
 
 import { Box, EphemeralBox } from '@upstash/box';
-import { defineProvider, escapeShellArg, runCommandViaShell } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
@@ -39,28 +39,10 @@ export function isUpstashBoxInstance(sandbox: UpstashSandboxInstance): sandbox i
 /** Longest ephemeral box `ttl` Upstash takes, in seconds (EphemeralBoxConfig). */
 const MAX_EPHEMERAL_TTL_SECONDS = 259_200;
 
-/** A create `timeout` (ms) as an ephemeral box `ttl`: whole seconds, rounded up; longer than 3 days is refused. */
+/** A create `timeout` (ms) as an ephemeral box `ttl`: whole seconds, rounded up, at most 3 days. */
 function ephemeralTtlSeconds(timeoutMs: number | undefined): number | undefined {
   if (timeoutMs === undefined || !(timeoutMs > 0)) return undefined;
-  const ttl = Math.ceil(timeoutMs / 1000);
-  if (ttl > MAX_EPHEMERAL_TTL_SECONDS) {
-    throw new Error(
-      `An ephemeral Upstash box lives at most ${MAX_EPHEMERAL_TTL_SECONDS} s (3 days); create a full box (ephemeral: false) for a ${ttl} s timeout.`
-    );
-  }
-  return ttl;
-}
-
-/**
- * A full box with no active commands auto-pauses after 6 h on paid plans (1 h
- * on free), losing its processes. A longer requested lifetime turns on
- * `keepAlive` (paid plans), which keeps the box on until it is deleted.
- */
-const PAID_IDLE_PAUSE_MS = 6 * 3_600_000;
-
-function keepAliveFor(timeoutMs: number | undefined, explicit: unknown): { keepAlive: boolean } | {} {
-  if (typeof explicit === 'boolean') return { keepAlive: explicit };
-  return timeoutMs !== undefined && timeoutMs > PAID_IDLE_PAUSE_MS ? { keepAlive: true } : {};
+  return Math.min(MAX_EPHEMERAL_TTL_SECONDS, Math.ceil(timeoutMs / 1000));
 }
 
 /**
@@ -151,51 +133,6 @@ async function readFileNative(sandbox: UpstashSandboxInstance, path: string): Pr
   return sandbox.files.read(target);
 }
 
-/** One `exec.command` call with env, cwd and background applied. */
-async function runPlain(sandbox: UpstashSandboxInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> {
-  const startTime = Date.now();
-
-  try {
-    let fullCommand = command;
-    const envEntries = Object.entries(options?.env ?? {});
-
-    if (envEntries.length > 0) {
-      const assignments = envEntries.map(([k, v]) => `${k}=${shellQuote(String(v))}`).join(' ');
-      fullCommand = `env ${assignments} sh -c ${shellQuote(fullCommand)}`;
-    }
-
-    if (options?.cwd) {
-      fullCommand = `cd ${shellQuote(options.cwd)} && ${envEntries.length > 0 ? fullCommand : `{ ${fullCommand}\n}`}`;
-    }
-
-    if (options?.background) {
-      fullCommand = `nohup sh -c ${shellQuote(fullCommand)} > /dev/null 2>&1 &`;
-    }
-
-    const run = await sandbox.exec.command(fullCommand);
-
-    return {
-      stdout: run.stdout ?? run.result ?? '',
-      stderr: run.stderr || '',
-      exitCode: run.exitCode ?? 0,
-      durationMs: Date.now() - startTime,
-    };
-  } catch (error) {
-    const result = (error as any)?.result;
-    if (result) {
-      return {
-        stdout: typeof result === 'string' ? result : result.output || '',
-        stderr: typeof result === 'string' ? '' : result.error || '',
-        exitCode: (error as any)?.exitCode ?? 1,
-        durationMs: Date.now() - startTime,
-      };
-    }
-
-    // No command result: the API call itself failed.
-    throw Object.assign(new Error(`Upstash runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
-  }
-}
-
 /**
  * Create an Upstash Box provider instance using the factory pattern
  */
@@ -222,9 +159,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
         const ephemeral = options?.ephemeral;
         // Only an ephemeral box has a lifetime: `ttl` seconds, at most 3 days.
         // A full box has none, so a create `timeout` doesn't reach it.
-        const nativeTtl = (options as any)?.ttl as number | undefined;
-        const ttl = ephemeral === true ? nativeTtl ?? ephemeralTtlSeconds(options?.timeout) : undefined;
-        const keepAlive = keepAliveFor(options?.timeout, (options as any)?.keepAlive);
+        const ttl = ((options as any)?.ttl as number | undefined) ?? ephemeralTtlSeconds(options?.timeout);
 
         try {
           let box: UpstashSandboxInstance;
@@ -250,8 +185,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
                 timeout,
                 size: (options as any)?.size,
                 env: options?.envs,
-                ...keepAlive,
-              } as Parameters<typeof Box.fromSnapshot>[1]);
+              });
             }
           } else if (ephemeral !== true) {
             // Destructure known ComputeSDK fields, collect the rest for passthrough
@@ -275,7 +209,6 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
               timeout,
               env: envs,
               ...providerOptions,
-              ...keepAlive,
             } as Parameters<typeof Box.create>[0]);
           } else {
             // create lightweight ephemeral box (exec + files only, instant ready)
@@ -350,15 +283,47 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
       // Instance operations
 
       runCommand: async (sandbox: UpstashSandboxInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        // Upstash exec takes no timeout, and one `exec.command` request is cut
-        // off by the SDK's request timeout (600 s default) and Node fetch's 300 s
-        // headers timeout. So every foreground command runs as a shell job read
-        // in short requests: only the caller's timeout kills it (exit 124);
-        // untimed, nothing does.
-        if (!options?.background) {
-          return runCommandViaShell((cmd, opts) => runPlain(sandbox, cmd, opts), command, options ?? {});
+        const startTime = Date.now();
+
+        try {
+          let fullCommand = command;
+          const envEntries = Object.entries(options?.env ?? {});
+
+          if (envEntries.length > 0) {
+            const assignments = envEntries.map(([k, v]) => `${k}=${shellQuote(String(v))}`).join(' ');
+            fullCommand = `env ${assignments} sh -c ${shellQuote(fullCommand)}`;
+          }
+
+          if (options?.cwd) {
+            fullCommand = `cd ${shellQuote(options.cwd)} && ${envEntries.length > 0 ? fullCommand : `{ ${fullCommand}\n}`}`;
+          }
+
+          if (options?.background) {
+            fullCommand = `nohup sh -c ${shellQuote(fullCommand)} > /dev/null 2>&1 &`;
+          }
+
+          const run = await sandbox.exec.command(fullCommand);
+
+          return {
+            stdout: run.stdout ?? run.result ?? '',
+            stderr: run.stderr || '',
+            exitCode: run.exitCode ?? 0,
+            durationMs: Date.now() - startTime,
+          };
+        } catch (error) {
+          const result = (error as any)?.result;
+          if (result) {
+            return {
+              stdout: typeof result === 'string' ? result : result.output || '',
+              stderr: typeof result === 'string' ? '' : result.error || '',
+              exitCode: (error as any)?.exitCode ?? 1,
+              durationMs: Date.now() - startTime,
+            };
+          }
+
+          // No command result: the API call itself failed.
+          throw Object.assign(new Error(`Upstash runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
-        return runPlain(sandbox, command, options);
       },
 
       getInfo: async (sandbox: UpstashSandboxInstance): Promise<InstanceInfo> => {

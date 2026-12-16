@@ -165,8 +165,6 @@ async function setup() {
       '--session-affinity',
       '--cpu-boost',
       '--no-cpu-throttling',
-      // Cloud Run's longest request timeout (default 300 s), so an ephemeral exec can run an hour.
-      '--timeout', '3600',
       ...(serviceAccount ? ['--service-account', serviceAccount] : []),
       '--set-env-vars', [`SANDBOX_SECRET=${secret}`, ...(snapshotBucket ? [`CLOUD_RUN_SNAPSHOT_BUCKET=${snapshotBucket}`] : []), ...(idleTimeout ? [`CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS=${idleTimeout}`] : []), ...(size ? [`CLOUD_RUN_SANDBOX_SIZE=${size}`] : [])].join(','),
     ], { stdio: 'inherit' })

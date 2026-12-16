@@ -86,7 +86,10 @@ async function rowsForEntry(pkg: string, entry: string): Promise<Row[]> {
   try {
     mod = await import(pathToFileURL(entry).href);
   } catch (error) {
-    console.warn(`skip ${pkg}: ${(error as Error).message.split('\n')[0]}`);
+    // A native module that doesn't build on this machine (secure-exec on macOS):
+    // keep the package's committed rows so the table doesn't depend on where it ran.
+    console.warn(`kept committed rows for ${pkg}: ${(error as Error).message.split('\n')[0]}`);
+    keptRows.push(...committedRows.filter((line) => line.includes(`/packages/${pkg}/`)));
     return [];
   } finally {
     process.exit = exit;
@@ -107,6 +110,8 @@ async function rowsForEntry(pkg: string, entry: string): Promise<Row[]> {
   return rows;
 }
 
+const committedRows = readFileSync(DOC, 'utf8').split('\n').filter((line) => line.startsWith('| ['));
+const keptRows: string[] = [];
 const pkgs = readdirSync(join(ROOT, 'packages')).filter((p) => !SKIP.has(p)).sort();
 // A package that only re-exports another's adapter (agentcore → aws) yields the
 // same name twice; keep the row whose source declares the lifetime (#L anchor).
@@ -120,10 +125,12 @@ for (const pkg of pkgs) {
 const rows = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 
 const direct = rows.filter((r) => !r.lifetime.routed);
+const keptMax = (label: string) => keptRows.filter((line) => line.split('|')[2]?.trim() === label).length;
+const keptFinite = keptRows.filter((line) => !['No cap', 'Unknown', 'Router decides'].includes(line.split('|')[2]?.trim() ?? '')).length;
 const count = (f: (l: Lifetime) => boolean) => direct.filter((r) => f(r.lifetime)).length;
-const unresolved = count((l) => !!l.unknown);
-const summary = `The SDK has ${direct.length} direct sandbox adapter declarations and ${rows.length - direct.length} hosted router declaration. `
-  + `Of the direct adapters, ${count((l) => l.maxMs !== undefined)} declare a finite limit, ${count((l) => !!l.unbounded)} declare no cap, `
+const unresolved = count((l) => !!l.unknown) + keptMax('Unknown');
+const summary = `The SDK has ${direct.length + keptRows.length} direct sandbox adapter declarations and ${rows.length - direct.length} hosted router declaration. `
+  + `Of the direct adapters, ${count((l) => l.maxMs !== undefined) + keptFinite} declare a finite limit, ${count((l) => !!l.unbounded) + keptMax('No cap')} declare no cap, `
   + `and ${unresolved} still ${unresolved === 1 ? 'has' : 'have'} an unresolved limit.`;
 
 const table = [
@@ -131,7 +138,10 @@ const table = [
   '',
   '| Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check |',
   '| --- | --- | --- | --- | --- | --- |',
-  ...rows.map((r) => `| [${r.name}](${r.link}) | ${maximum(r.lifetime)} | ${duration(r.lifetime.defaultMs)} | ${r.lifetime.extendable ? 'Yes' : '—'} | ${r.pause ? 'Yes' : '—'} | ${eligibility(r.lifetime)} |`),
+  ...[
+    ...rows.map((r) => `| [${r.name}](${r.link}) | ${maximum(r.lifetime)} | ${duration(r.lifetime.defaultMs)} | ${r.lifetime.extendable ? 'Yes' : '—'} | ${r.pause ? 'Yes' : '—'} | ${eligibility(r.lifetime)} |`),
+    ...keptRows,
+  ].sort((a, b) => a.localeCompare(b)),
 ].join('\n');
 
 const doc = readFileSync(DOC, 'utf8');

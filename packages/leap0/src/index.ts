@@ -4,10 +4,10 @@
 
 import { Leap0Client } from 'leap0';
 import type { Sandbox as Leap0Sandbox } from 'leap0';
-import { defineProvider, escapeShellArg, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
 import {
-  LEAP0_DEFAULT_LIFETIME_MS, LEAP0_MAX_LIFETIME_MS, LEAP0_MIN_LIFETIME_S, leap0Lifetime, LEAP0_LIMITS, leap0Metadata, leap0PauseCapabilities, leap0Sizes,
+  LEAP0_DEFAULT_LIFETIME_MS, LEAP0_MIN_LIFETIME_S, leap0Lifetime, LEAP0_LIMITS, leap0Metadata, leap0PauseCapabilities, leap0Sizes,
 } from './metadata';
 import type { Leap0Config } from './metadata';
 
@@ -16,22 +16,6 @@ export { LEAP0_MAX_LIFETIME_MS, LEAP0_DEFAULT_LIFETIME_MS } from './metadata';
 export type { Leap0Config };
 
 const sandboxToClient = new Map<string, Leap0Client>();
-
-/**
- * The leap0 SDK aborts every request after its client timeout (DEFAULT_CLIENT_TIMEOUT 300 s,
- * leap0 dist/config/constants.js), which would cut off a longer exec. An exec with no timeout gets
- * the sandbox's longest life (8 h) as its request timeout; one with a timeout gets that plus a margin.
- */
-const EXEC_NO_TIMEOUT_REQUEST_S = Math.ceil(LEAP0_MAX_LIFETIME_MS / 1000);
-const EXEC_REQUEST_MARGIN_S = 30;
-/** The vendor's own exec timeout trails the in-box kill so the in-box kill decides the result. */
-const EXEC_VENDOR_MARGIN_S = 5;
-
-/** Runs `command` under `timeout -s KILL` when the image has it, so the command really dies at its deadline. */
-function withKillDeadline(command: string, seconds: number): string {
-  const inner = `sh -c "${escapeShellArg(command)}"`;
-  return `if command -v timeout >/dev/null 2>&1; then timeout -s KILL ${seconds} ${inner}; else ${inner}; fi`;
-}
 
 function createLeap0Client(config: Leap0Config): Leap0Client {
   const apiKey = config.apiKey ?? (typeof process !== 'undefined' && process.env?.LEAP0_API_KEY) ?? '';
@@ -130,30 +114,10 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
           if (options?.cwd) fullCommand = `cd "${escapeShellArg(options.cwd)}" && ${fullCommand}`;
           if (options?.background) fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
 
-          const timeoutMs = options?.timeout && !options.background ? options.timeout : undefined;
           const execParams: { command: string; timeout?: number } = { command: fullCommand };
-          let requestTimeoutS = EXEC_NO_TIMEOUT_REQUEST_S;
-          if (timeoutMs) {
-            const seconds = Math.ceil(timeoutMs / 1000);
-            execParams.command = withKillDeadline(fullCommand, seconds);
-            execParams.timeout = seconds + EXEC_VENDOR_MARGIN_S;
-            requestTimeoutS = seconds + EXEC_REQUEST_MARGIN_S;
-          }
-          let result: { stdout?: string; stderr?: string; exitCode: number };
-          try {
-            result = await sandbox.process.execute(execParams, { timeout: requestTimeoutS });
-          } catch (error) {
-            // The request outlived the command's deadline: report the timeout, never throw for it.
-            if (timeoutMs && Date.now() - startTime >= timeoutMs) {
-              return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
-            }
-            throw error;
-          }
-          const durationMs = Date.now() - startTime;
-          // `timeout -s KILL` exits 137 (124 without -s KILL); the vendor's own timeout reports some
-          // other failure. Past the deadline, any failure is the timeout.
-          const timedOut = timeoutMs !== undefined && result.exitCode !== 0 && durationMs >= timeoutMs;
-          return { stdout: result.stdout || '', stderr: result.stderr || '', exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exitCode, durationMs };
+          if (options?.timeout) execParams.timeout = Math.ceil(options.timeout / 1000);
+          const result = await sandbox.process.execute(execParams);
+          return { stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
           throw Object.assign(new Error(`Leap0 runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }

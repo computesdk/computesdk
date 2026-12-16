@@ -130,16 +130,17 @@ export const CREATEOS_MIN_TIMEOUT_MINUTES = 2;
 export const CREATEOS_MAX_TIMEOUT_MINUTES = 1440;
 
 /**
- * No fixed runtime cap: `timeout_minutes` is optional, and `expires_at` is set
- * only "when a lifetime was requested" (dist/types.d.ts:173-175, 214, 250), so a
- * sandbox created without it runs until destroyed. A `timeout` up to 24 h becomes
+ * Unknown: CreateOS publishes no maximum lifetime and doesn't state that a
+ * sandbox runs until destroyed. `timeout_minutes` is optional and `expires_at`
+ * is set only "when a lifetime was requested" (dist/types.d.ts:173-175, 214,
+ * 250), which implies but doesn't state no cap. A `timeout` up to 24 h becomes
  * `timeout_minutes`; a longer one creates a sandbox with no lifetime, which the
  * platform ends. There is no extend endpoint (`PatchSandboxRequest` has no
  * lifetime field). Idle auto-pause (`auto_pause_after_seconds`, 60–86400 s) is
  * off unless set ("Omit to disable", dist/types.d.ts:202-205); this adapter
  * never sets it.
  */
-export const createosSandboxLifetime = { unbounded: true } as const;
+export const createosSandboxLifetime = { unknown: true } as const;
 
 /** The `timeout_minutes` a lifetime maps to: whole minutes rounded up (at least 2),
  *  or none when unset or past the 24 h maximum (no lifetime; the platform ends it). */

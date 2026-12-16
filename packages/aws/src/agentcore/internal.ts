@@ -11,9 +11,6 @@ import type { RunCommandOptions } from 'computesdk';
 import { MAX_SESSION_TIMEOUT_SECONDS } from './metadata.js';
 export { MAX_SESSION_TIMEOUT_SECONDS };
 
-/** Seconds `timeout` waits after SIGTERM before SIGKILLing a command that ignores it. */
-export const TIMEOUT_KILL_GRACE_SECONDS = 5;
-
 /** AgentCore session timeout bounds (seconds), per the StartCodeInterpreterSession API. */
 export const MIN_SESSION_TIMEOUT_SECONDS = 1;
 
@@ -59,10 +56,8 @@ export function buildCommand(command: string, options?: RunCommandOptions): stri
     full = `${envPrefix} ${full}`;
   }
   if (options?.cwd) full = `cd ${sq(options.cwd)} && ${full}`;
-  // Bound the command's runtime with the `timeout` coreutil: SIGTERM at the
-  // deadline (exit 124), SIGKILL 5 s later if it ignores that (exit 137, which
-  // runCommand maps back to 124). No timeout → no kill.
-  if (options?.timeout) full = `timeout -k ${TIMEOUT_KILL_GRACE_SECONDS} ${Math.max(1, Math.ceil(options.timeout / 1000))} sh -c ${sq(full)}`;
+  // Bound the command's runtime with the `timeout` coreutil (exit 124 on timeout).
+  if (options?.timeout) full = `timeout ${Math.ceil(options.timeout / 1000)} sh -c ${sq(full)}`;
   // Background: detach so the call returns immediately with exit code 0. Wrap the
   // whole composed command in `sh -c` so nohup/& apply to all of it, not just the
   // first `&&` clause. Note AgentCore tears down the process tree when the

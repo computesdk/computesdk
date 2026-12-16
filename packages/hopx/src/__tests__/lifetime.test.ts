@@ -38,30 +38,3 @@ describe('hopx lifetime', () => {
     expect(mocks.setTimeout).not.toHaveBeenCalled();
   });
 });
-
-describe('hopx command timeouts', () => {
-  const run = vi.fn();
-  beforeEach(() => {
-    vi.resetAllMocks();
-    mocks.create.mockResolvedValue({ sandboxId: 'sb-1', commands: { run } });
-  });
-
-  it('runs an untimed command as a shell job, never one 30 s commands.run', async () => {
-    // Not a shell-tier reply, so the job start fails; only the route matters here.
-    run.mockResolvedValue({ stdout: 'ok', stderr: '', exit_code: 0 });
-    const sandbox: any = await provider().instances.create({});
-    await expect(sandbox.runCommand('long-job')).rejects.toThrow();
-    expect(run).toHaveBeenCalled();
-    for (const [cmd, opts] of run.mock.calls) {
-      expect(cmd).not.toContain('long-job');
-      expect(opts.timeout).toBeGreaterThan(0);
-    }
-  });
-
-  it('passes a given timeout in seconds and reports the agent\'s 408 as exit code 124', async () => {
-    run.mockRejectedValue(Object.assign(new Error('Command timeout'), { statusCode: 408, code: 'EXECUTION_TIMEOUT' }));
-    const sandbox: any = await provider().instances.create({});
-    await expect(sandbox.runCommand('sleep 99', { timeout: 1_500 })).resolves.toMatchObject({ exitCode: 124 });
-    expect(run).toHaveBeenCalledWith('sleep 99', { timeout: 2 });
-  });
-});

@@ -338,15 +338,6 @@ export class UnoClient {
   }
 
   /**
-   * Partly update how a box goes to sleep (`PATCH /boxes/{id}/sleep-policy`).
-   * `max_lifetime_s: 0` removes the automatic sleep ceiling.
-   */
-  async setSleepPolicy(id: string | number, policy: { max_lifetime_s?: number }): Promise<UnoBox> {
-    const path = `/api/v1/boxes/${encodeURIComponent(String(id))}/sleep-policy`
-    return (await this.request<UnoBox>('PATCH', path, policy)).body
-  }
-
-  /**
    * Put a box to sleep: its memory and disk are saved on the node and the
    * machine stops using CPU and RAM. Sleeping an already sleeping box is a
    * no-op. Retries briefly while the box is busy (a command or a start is

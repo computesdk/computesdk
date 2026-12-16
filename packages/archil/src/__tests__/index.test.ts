@@ -99,34 +99,6 @@ describe('archil create semantics', () => {
   });
 });
 
-describe('archil exec-mode command timeouts', () => {
-  function respondWith(exitCode: number) {
-    const fetchMock = vi.fn(async (_input: unknown, _init?: RequestInit) =>
-      new Response(
-        JSON.stringify({ success: true, data: { stdout: '', stderr: '', exitCode, timing: { totalMs: 0, queueMs: 0, executeMs: 0 } } }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-    global.fetch = adaptFetchMock(fetchMock as typeof fetch);
-    return () => fetchMock.mock.calls.map((call) => (JSON.parse(String(call[1]?.body)) as { command: string }).command);
-  }
-
-  it('sends a command with no timeout unwrapped, so nothing kills it', async () => {
-    const sent = respondWith(0);
-    const sandbox = await archil({ apiKey: 'key_test', region: 'aws-us-east-1', execution: 'exec' }).sandbox.create({ diskId: 'disk_abc123' });
-    await expect(sandbox.runCommand('make')).resolves.toMatchObject({ exitCode: 0 });
-    expect(sent()[0]).not.toContain('timeout');
-    expect(sent()[0]).toMatch(/; make$/);
-  });
-
-  it('kills a command at its timeout in the container and returns 124', async () => {
-    const sent = respondWith(124);
-    const sandbox = await archil({ apiKey: 'key_test', region: 'aws-us-east-1', execution: 'exec' }).sandbox.create({ diskId: 'disk_abc123' });
-    await expect(sandbox.runCommand('sleep 60', { timeout: 1500 })).resolves.toMatchObject({ exitCode: 124 });
-    expect(sent()[0]).toMatch(/^timeout -k 5 1\.5 sh -c '.*sleep 60'$/);
-  });
-});
-
 describe('archil filesystem mapping', () => {
   function execResponse(
     stdout = '',

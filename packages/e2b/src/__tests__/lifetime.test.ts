@@ -1,23 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { e2b, e2bMetadata } from '../index';
 
-const { setTimeout, create, run } = vi.hoisted(() => {
+const { setTimeout, create } = vi.hoisted(() => {
   const setTimeout = vi.fn(async (_ms: number) => {});
-  const run = vi.fn();
-  return { setTimeout, run, create: vi.fn(async (..._args: unknown[]) => ({ sandboxId: 'sbx-1', setTimeout, commands: { run } })) };
+  return { setTimeout, create: vi.fn(async (..._args: unknown[]) => ({ sandboxId: 'sbx-1', setTimeout })) };
 });
 vi.mock('e2b', async (importOriginal) => {
   const actual = await importOriginal<typeof import('e2b')>();
   return { ...actual, Sandbox: { ...actual.Sandbox, create: (...args: unknown[]) => create(...args) } };
 });
 
-/** A background envd command that never exits on its own. */
-function hangingHandle() {
-  return { pid: 42, stdout: 'partial', stderr: '', wait: () => new Promise(() => {}), disconnect: vi.fn(async () => {}) };
-}
-
 describe('E2B lifetime (mock-only)', () => {
-  afterEach(() => { setTimeout.mockClear(); create.mockClear(); run.mockReset(); });
+  afterEach(() => { setTimeout.mockClear(); create.mockClear(); });
 
   it('declares the default and Pro-plan maximum lifetime', () => {
     expect(e2b({ apiKey: 'e2b_test' }).instances.lifetime).toMatchObject({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
@@ -58,29 +52,5 @@ describe('E2B lifetime (mock-only)', () => {
     await instance.extendLifetime!(86_400_000);
     expect(setTimeout).toHaveBeenLastCalledWith(86_400_000);
     await expect(instance.extendLifetime!(86_400_001)).rejects.toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' });
-  });
-
-  it('kills a command that outruns its timeout and returns 124', async () => {
-    const handle = hangingHandle();
-    run.mockImplementation(async (cmd: string) => (cmd.startsWith('p=') ? { exitCode: 0 } : handle));
-    const instance = await e2b({ apiKey: 'e2b_test' }).instances.create();
-    const result = await instance.runCommand('sleep 60', { timeout: 50 });
-    expect(result.exitCode).toBe(124);
-    expect(result.stdout).toBe('partial');
-    expect(run).toHaveBeenCalledWith(expect.stringContaining('kill -s KILL'), expect.anything());
-    // envd's own 60s command default is disabled.
-    expect(run.mock.calls[0][1]).toMatchObject({ timeoutMs: 0 });
-  });
-
-  it('does not kill a command that has no timeout', async () => {
-    let finish!: (r: unknown) => void;
-    const handle = { ...hangingHandle(), wait: () => new Promise((r) => { finish = r; }) };
-    run.mockImplementation(async () => handle);
-    const instance = await e2b({ apiKey: 'e2b_test' }).instances.create();
-    const pending = instance.runCommand('sleep 1');
-    await new Promise((r) => globalThis.setTimeout(r, 100));
-    finish({ stdout: 'done', stderr: '', exitCode: 0 });
-    expect((await pending).exitCode).toBe(0);
-    expect(run).toHaveBeenCalledTimes(1);
   });
 });

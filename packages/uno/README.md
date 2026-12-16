@@ -67,7 +67,7 @@ interface UnoConfig {
 ## How commands run
 
 - Commands run as user `uno` in a login `bash` shell, in the home directory. Use `sudo` for root.
-- One command runs as one Uno run of up to 1 hour (Uno's maximum, used when no `timeout` is given); a longer `timeout` runs it as a shell job killed at that timeout (exit code 124). A create `timeout` longer than the box's 24 h sleep ceiling clears the ceiling, so the box runs until deleted. Long commands are long-polled, so no single HTTP response hangs on proxy time limits. Retries use an idempotency key, so a dropped connection never starts a command twice.
+- A command can run for up to 1 hour (`timeout`, default 5 minutes). Long commands are long-polled, so no single HTTP response hangs on proxy time limits. Retries use an idempotency key, so a dropped connection never starts a command twice.
 - Up to 256 KiB of stdout and 64 KiB of stderr are returned per command; if either was cut, `stderr` ends with an `[uno] … truncated` line. Command text is limited to 64 KiB: write bigger inputs with `filesystem.writeFile` first.
 - `filesystem.readFile` and `writeFile` use Uno's file API (one request per file; files over 64 MiB go as parts) where the API offers it, and shell commands otherwise: then a small file is one command, a large one moves in chunks. Either way there is no size limit, and `writeFile` replaces the file atomically: a failed write never leaves a partial file.
 - One command runs on a machine at a time. Concurrent `runCommand` calls on the same machine from one provider instance are queued and start the moment the previous one ends; a command from elsewhere waits while the machine reports `BOX_BUSY`. For truly parallel jobs use one machine per job, or `background: true`.
