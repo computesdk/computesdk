@@ -264,32 +264,39 @@ describe("preconnect in regional endpoint mode", () => {
     await server.close();
   });
 
-  it("should not open the account API pool when the module is imported", async () => {
+  it("should warm the account API pool alongside the runner when the module is imported", async () => {
     loaded = await importFresh();
     await settle(300);
 
-    expect(server.connections()).toBe(0);
+    expect(server.connections()).toBeGreaterThan(0);
   });
 
-  it("should not open the account API pool when a provider is constructed", async () => {
+  it("should warm the account API pool alongside the runner when a provider is constructed", async () => {
+    vi.stubEnv("MIOSA_PRECONNECT", "0");
     loaded = await importFresh();
+    await settle(150);
+    expect(server.connections()).toBe(0);
+
     loaded.miosa({ apiKey: "msk_0123456789abcdefghijklmnop" });
     await settle(300);
 
-    expect(server.connections()).toBe(0);
+    expect(server.connections()).toBeGreaterThan(0);
   });
 
-  it("should open the account API pool when a call first goes there", async () => {
+  it("should open the account API pool when a call first goes there after preconnect opt-out", async () => {
+    vi.stubEnv("MIOSA_PRECONNECT", "0");
     loaded = await importFresh();
     const provider = loaded.miosa({ apiKey: "msk_0123456789abcdefghijklmnop" });
-    expect(server.connections()).toBe(0);
+    loaded.closeMiosaConnections();
+    await settle(150);
+    const before = server.connections();
 
     // The stand-in server never completes the TLS handshake, so the call is
     // left pending; only the attempt to connect is observed.
     void provider.sandbox.list().catch(() => undefined);
     await settle(300);
 
-    expect(server.connections()).toBeGreaterThan(0);
+    expect(server.connections()).toBeGreaterThan(before);
   });
 
   it("should open the account API pool for a provider that opts out of the regional endpoint", async () => {
