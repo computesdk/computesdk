@@ -6,8 +6,9 @@ import { tangleCommandLimit, tangleLifetime, tanglePauseCapabilities } from './m
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+import type { Volume, VolumeMount } from 'computesdk';
 
 const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
 const SNAPSHOT_NAME_TAG = 'computesdk-name.';
@@ -182,8 +183,43 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
     ...(options.ephemeral !== undefined ? { ephemeral: options.ephemeral } : {}),
     ...(options.envs ? { env: options.envs } : {}),
     ...(options.metadata ? { metadata: options.metadata } : {}),
+    ...(options.volumes?.length ? { volumes: options.volumes.map(volumeMount) } : {}),
     idempotencyKey,
   };
+}
+
+/** A ComputeSDK mount names a volume by handle, id or name; the API takes the id or name as volumeId. */
+function volumeMount(mount: VolumeMount): { volumeId: string; mountPath: string; readOnly?: true } {
+  const ref = resolveVolumeRef(mount.volume);
+  const volumeId = ref.id ?? ref.name;
+  if (!volumeId) throw new TypeError('A Tangle volume mount needs a volume id or name.');
+  return { volumeId, mountPath: mount.mountPath, ...(mount.readOnly ? { readOnly: true as const } : {}) };
+}
+
+interface TangleVolume extends Volume {
+  id: string;
+  name: string;
+  /** The volume's size cap in bytes. */
+  sizeBytes: number;
+  /** Bytes currently stored. */
+  storedBytes: number;
+  /** The sandbox that holds the volume's single writer slot, if any. */
+  attachedSandboxId: string | null;
+  createdAt: string;
+}
+
+async function volumeAnswer(response: Response, what: string): Promise<unknown> {
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new Error(`Tangle could not ${what} (HTTP ${response.status}${body ? `: ${body.slice(0, 300)}` : ''}).`);
+  }
+  return response.json();
+}
+
+function toVolume(row: unknown): TangleVolume {
+  const v = row as Partial<TangleVolume> | null;
+  if (!v || typeof v.id !== 'string' || typeof v.name !== 'string') throw new Error('Tangle returned no usable volume.');
+  return { ...v, id: v.id, name: v.name, sizeBytes: Number(v.sizeBytes), storedBytes: Number(v.storedBytes ?? 0), attachedSandboxId: v.attachedSandboxId ?? null, createdAt: String(v.createdAt) };
 }
 
 /** A sandbox that is already gone counts as deleted. */
@@ -385,6 +421,39 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
         if (receipt.outcome !== 'deleted' && receipt.outcome !== 'already_absent') {
           throw new Error(`Tangle did not confirm deletion of snapshot ${id}.`);
         }
+      },
+    },
+    volume: {
+      create: async (config, options) => {
+        const body = { name: options.name, ...(options.sizeBytes !== undefined ? { sizeBytes: options.sizeBytes } : {}) };
+        const response = await client(config).fetch('/v1/volumes', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        return toVolume(await volumeAnswer(response, `create volume ${options.name}`));
+      },
+      get: async (config, idOrName) => {
+        const response = await client(config).fetch(`/v1/volumes/${encodeURIComponent(idOrName)}`);
+        if (response.status === 404) { await response.body?.cancel(); return null; }
+        return toVolume(await volumeAnswer(response, `read volume ${idOrName}`));
+      },
+      list: async (config) => {
+        const response = await client(config).fetch('/v1/volumes');
+        const answer = await volumeAnswer(response, 'list volumes') as { volumes?: unknown[] };
+        return (answer.volumes ?? []).map(toVolume);
+      },
+      // A volume is busy (409) until the sandbox that last wrote it has been destroyed and its bytes saved.
+      delete: async (config, idOrName) => {
+        await withVolumeSettle(async () => {
+          const response = await client(config).fetch(`/v1/volumes/${encodeURIComponent(idOrName)}`, { method: 'DELETE' });
+          if (response.status === 404) { await response.body?.cancel(); return; }
+          if (response.status === 409) {
+            await response.body?.cancel();
+            throw Object.assign(new Error(`Tangle volume ${idOrName} is still attached.`), { status: 409 });
+          }
+          await volumeAnswer(response, `delete volume ${idOrName}`);
+        }, { deadlineMs: 60_000, intervalMs: 500 });
       },
     },
   },
