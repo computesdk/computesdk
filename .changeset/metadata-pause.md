@@ -1,19 +1,8 @@
 ---
-"@computesdk/archil": patch
 "@computesdk/arker": patch
-"@computesdk/blaxel": patch
-"@computesdk/boat": patch
-"@computesdk/boxlite": patch
-"@computesdk/buddy": patch
-"@computesdk/codesandbox": patch
 "@computesdk/codewire": patch
 "@computesdk/createos-sandbox": patch
-"@computesdk/daytona": patch
 "@computesdk/e2b": patch
-"@computesdk/freestyle": patch
-"@computesdk/gravixlayer": patch
-"@computesdk/groundbox": patch
-"@computesdk/heaven": patch
 "@computesdk/isorun": patch
 "@computesdk/kubi": patch
 "@computesdk/lithosbox": patch
