@@ -13,6 +13,8 @@ runProviderTestSuite({
   expectProcessRuntime: live ? { streaming: 'shell', processes: 'shell' } : undefined,
   skipIntegration: !live,
   failFastOnCreateError: true,
+  shareSandbox: true,
+  skipLifecycle: process.env.COMPUTESDK_SKIP_SLOW_LIFECYCLE === '1',
   supportsPauseResume: true,
   supportsSnapshots: true,
   // Filesystem snapshots take ~5-8 minutes to become active.
