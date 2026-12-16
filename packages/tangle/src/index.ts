@@ -431,12 +431,12 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
         });
-        return toVolume(await volumeAnswer(response, `create volume ${options.name}`));
+        return toVolume((await volumeAnswer(response, `create volume ${options.name}`) as { volume?: unknown }).volume);
       },
       get: async (config, idOrName) => {
         const response = await client(config).fetch(`/v1/volumes/${encodeURIComponent(idOrName)}`);
         if (response.status === 404) { await response.body?.cancel(); return null; }
-        return toVolume(await volumeAnswer(response, `read volume ${idOrName}`));
+        return toVolume((await volumeAnswer(response, `read volume ${idOrName}`) as { volume?: unknown }).volume);
       },
       list: async (config) => {
         const response = await client(config).fetch('/v1/volumes');
