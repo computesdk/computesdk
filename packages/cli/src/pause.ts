@@ -10,6 +10,7 @@
 import pc from 'picocolors';
 import type { SandboxDetail } from '@computesdk/platform';
 import { formatUsd } from './rate-display.js';
+import { safeTerm } from './term.js';
 
 /** `files`: any native pause (the filesystem survives). `memory`: running processes and memory survive too. */
 export const PAUSE_MODES = ['files', 'memory'] as const;
@@ -54,9 +55,13 @@ export interface ResumeResponse {
   storage: { chargedUsd: number } | null;
 }
 
+// Every field below comes from the API; a platform the operator doesn't control
+// (a preview behind --allow-untrusted-host) could put control sequences in it.
+const termTime = (formatTime: (iso: string) => string, iso: string): string => safeTerm(formatTime(iso));
+
 export function printPause({ sandbox, hold }: PauseResponse, formatTime: (iso: string) => string): void {
-  const since = sandbox.pausedAt ? `  since ${formatTime(sandbox.pausedAt)}` : '';
-  console.log(`${pc.cyan(sandbox.id)}  paused${since}`);
+  const since = sandbox.pausedAt ? `  since ${termTime(formatTime, sandbox.pausedAt)}` : '';
+  console.log(`${pc.cyan(safeTerm(sandbox.id))}  paused${since}`);
   console.log(pc.dim('  no compute is billed and its timeout is stopped; it is destroyed after 7 days paused'));
   if (hold) {
     console.log(`  reserved ${formatUsd(hold.reservedUsd)} of credit for 7 days of storage; resume or destroy charges the time actually paused`);
@@ -67,14 +72,14 @@ export function printPause({ sandbox, hold }: PauseResponse, formatTime: (iso: s
 
 export function printResume({ sandbox, storage }: ResumeResponse, formatTime: (iso: string) => string): void {
   const until = runsUntil(sandbox);
-  console.log(`${pc.cyan(sandbox.id)}  ${sandbox.status}${until ? `  runs until ${formatTime(until)}` : ''}`);
+  console.log(`${pc.cyan(safeTerm(sandbox.id))}  ${safeTerm(sandbox.status)}${until ? `  runs until ${termTime(formatTime, until)}` : ''}`);
   if (storage) console.log(`  storage while paused: ${formatUsd(storage.chargedUsd)}`);
 }
 
 /** `paused since …` and the totals of completed pauses, for the instance view. */
 export function pauseLines(s: PauseClock & Pick<SandboxDetail, 'pausedStorageUsd'>, formatTime: (iso: string) => string): string[] {
   const lines: string[] = [];
-  if (s.pausedAt) lines.push(`  paused since ${formatTime(s.pausedAt)}  ${pc.dim('(resume with `compute instances resume`)')}`);
+  if (s.pausedAt) lines.push(`  paused since ${termTime(formatTime, s.pausedAt)}  ${pc.dim('(resume with `compute instances resume`)')}`);
   const pausedMs = s.pausedMs ?? 0;
   if (pausedMs > 0 || (s.pausedStorageUsd ?? 0) > 0) {
     const storage = (s.pausedStorageUsd ?? 0) > 0 ? `, storage ${formatUsd(s.pausedStorageUsd!)}` : '';

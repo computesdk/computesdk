@@ -105,7 +105,7 @@ function billedBy(source: string | undefined, provider: string): string {
 /** `2026-10-27 14:02` — a timestamp in the viewer's local time. */
 function formatLocalTime(iso: string): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+  if (Number.isNaN(d.getTime())) return safeTerm(iso);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
@@ -1300,7 +1300,7 @@ function registerSandboxOperations(cmd: Command): void {
     .command('extend [sandboxId]')
     .description('Keep a running instance alive longer: --for adds time from now, --to sets its total running time (paused time never counts)')
     .option('--for <duration>', 'keep it running at least this long from now, e.g. 2h')
-    .option('--to <duration>', 'its total running time since it was created, e.g. 6h (at or below the current one, nothing changes)')
+    .option('--to <duration>', 'its total running time, e.g. 6h; paused time never counts (at or below the current one, nothing changes)')
     .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
     .option('--json', 'print the raw response')
     .action(async (argId: string | undefined, opts: QuietOpts & { for?: string; to?: string }) => {

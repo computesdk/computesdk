@@ -252,7 +252,7 @@ function printPauseRule(r: LaneRouting): void {
   if (pause === undefined) return;
   const what = pause === null
     ? `none  ${pc.dim('(any provider, whether or not it can pause)')}`
-    : `${pause}  ${pc.dim(pause === 'memory' ? '(only providers whose pause keeps running processes and memory)' : '(only providers that can pause; the filesystem survives)')}`;
+    : `${safeTerm(pause)}  ${pc.dim(pause === 'memory' ? '(only providers whose pause keeps running processes and memory)' : '(only providers that can pause; the filesystem survives)')}`;
   console.log(`${'Pause'.padEnd(12)} ${what}`);
 }
 

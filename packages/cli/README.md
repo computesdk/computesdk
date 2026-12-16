@@ -426,7 +426,7 @@ Durations need a unit: `ms`, `s`, `m`, `h` or `d`.
 compute instances route --min-lifetime 72h     # where a 72-hour sandbox would land
 compute instances create --min-lifetime 72h    # also on run and new
 compute instances extend --for 2h              # keep the selected instance alive 2 more hours from now
-compute instances extend <id> --to 6h          # total lifetime of 6 hours since it was created
+compute instances extend <id> --to 6h          # 6 hours of running time in total
 ```
 
 `extend` (`POST /api/v1/sandboxes/{id}/extend`) takes exactly one of `--for` or
