@@ -709,7 +709,7 @@ export const codewire = defineProvider<
       ): Promise<ProcessHandle> =>
         startCodewireProcess(await ensureSandbox(handle), command, options),
 
-      // Unknown: inherited idle timers can stop a sandbox (see codewireLifetime).
+      // No documented cap (see codewireLifetime).
       // The adapter sends a one-hour TTL unless the caller sets
       // `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
       lifetime: codewireLifetime,

@@ -59,10 +59,10 @@ export const agent37Sizes: InstanceSizeResolver<Agent37Config> = (_config, profi
   };
 };
 
-// Agent37's docs state no maximum instance lifetime and no "runs until deleted"
-// (https://www.agent37.com/docs/agents-api/exec.md covers only auto-sleep, an idle
-// behaviour, not a lifetime cap): unknown.
-export const agent37Lifetime = { unknown: true } as const;
+// Agent37 has no lifetime field: "A running instance is never deleted", and `auto_delete_seconds`
+// "`null`, the default, keeps the instance until you delete it"
+// (https://www.agent37.com/docs/agents-api/instance-auto-delete.md).
+export const agent37Lifetime = { unbounded: true } as const;
 
 // Exec is one non-streaming POST answered when the command ends (exec() in index.ts), so Node's
 // fetch gives up after 300 s waiting for the response headers; Agent37's exec itself answers 504

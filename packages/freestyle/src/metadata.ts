@@ -91,19 +91,16 @@ export const freestyleSizes: InstanceSizeResolver<FreestyleMetadataConfig> = (co
 export const freestylePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
- * No fixed runtime cap. Every Freestyle deadline is optional: `ttlSeconds`
+ * Unbounded. Every Freestyle deadline is optional: `ttlSeconds`
  * ("Delete the VM this many seconds after it is created ... -1 (or omitting
  * this) means no deadline"), `maxRunSeconds` and `maxRunTotalSeconds` ("-1 (or
  * omitting this) means no cap") — freestyle SDK dist/vms/types.d.ts:281-299
  * (`CreateVmOptions`); https://www.freestyle.sh/docs/vms/lifecycle and
  * /docs/vms/pricing-and-limits list no run-time limit on any plan. A `timeout`
  * becomes `ttlSeconds` (no documented maximum; `extendLifetime` moves it), and
- * none sets no deadline. Unknown all the same: a default create (neither
- * `ephemeral` nor `persistent`) idle-stops after `idleTimeoutSeconds` and then
- * deletes the VM `autoDeleteSeconds` (300 s, index.ts `AUTO_DELETE_AFTER_STOP_SECS`)
- * later, and an ephemeral one is deleted on stop, so a quiet VM can end within minutes.
+ * none sets no deadline.
  */
-export const freestyleLifetime = { unknown: true } as const;
+export const freestyleLifetime = { unbounded: true } as const;
 
 /**
  * `vm.exec` is `POST /exec-await` with `timeoutMs` clamped to 24 h, and 300 s

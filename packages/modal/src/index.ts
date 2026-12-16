@@ -9,7 +9,7 @@ import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, Run
 import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
-import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime, MODAL_MAX_LIFETIME_MS } from './metadata';
+import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
 import type { ModalConfig } from './metadata';
 
 export { modalMetadata };
@@ -248,11 +248,9 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) sandboxOptions.encryptedPorts = ports;
 
-          // Absolute lifetime (Modal terminates the Sandbox when it runs out).
-          // Core already refused a create `timeout` above the max; clamp the config one.
-          const configTimeout = config.timeout !== undefined && config.timeout > 0
-            ? Math.min(config.timeout, MODAL_MAX_LIFETIME_MS)
-            : undefined;
+          // Absolute lifetime (Modal terminates the Sandbox when it runs out), sent
+          // unchanged; Modal rejects one past its maximum.
+          const configTimeout = config.timeout !== undefined && config.timeout > 0 ? config.timeout : undefined;
           const lifetimeMs = wholeSeconds(optTimeout ?? configTimeout ?? modalLifetime.defaultMs)!;
           sandboxOptions.timeoutMs = lifetimeMs;
 

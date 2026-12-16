@@ -74,19 +74,15 @@ export const DAYTONA_V0_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass
  * https://www.daytona.com/docs/lifecycle: default "the project's lifecycle
  * default ... otherwise 300"; maximum "86400, unless the organization or its plan
  * sets a different maximum", and the plans' "Session length" is 24 hours on
- * Starter, 48 on Team, custom on Enterprise (https://www.daytona.com/docs/limits),
- * so 24h holds on every plan. The timeout can't be disabled (SDK v2/types.d.ts
+ * Starter, 48 on Team, custom on Enterprise (https://www.daytona.com/docs/limits).
+ * The timeout can't be disabled (SDK v2/types.d.ts
  * `DISABLED`). When it fires, `onTimeout` deletes the sandbox, or pauses a
  * persistent Linux one; a resume or `updateLifecyclePolicy` re-arms the full
  * budget. A pause still ends the running stretch, so 24h is the cap on one
  * continuous run. The adapter always sends `timeoutSeconds` (300s when the
  * caller and config set none), so a project lifecycle default is not inherited.
- * The idle timeout is the other timer, and a background command doesn't count as
- * activity "once the request that started it returns" (docs/lifecycle, Activity
- * table), so a project idle default could fire on a busy sandbox. Every create
- * therefore sends `idleExpirySeconds: DISABLED` unless the caller arms one with
- * `autoStopInterval` ("Pass `DISABLED` as `idleExpirySeconds` to opt out of an
- * inherited idle timeout", SDK v2/types.d.ts `LifecyclePolicyOptions`).
+ * A `timeout` or extension is sent as given; Daytona rejects one above the
+ * organization's maximum.
  */
 export const DEFAULT_LIFETIME_S = 300;
 export const MAX_LIFETIME_S = 86_400;
@@ -123,6 +119,7 @@ export const daytonaSizes: InstanceSizeResolver<DaytonaConfig> = (config, profil
 export const daytonaLifetime = {
   defaultMs: DEFAULT_LIFETIME_S * 1000,
   maxMs: MAX_LIFETIME_S * 1000,
+  maxMsByPlan: { starter: MAX_LIFETIME_S * 1000, team: 2 * MAX_LIFETIME_S * 1000 },
 } as const;
 
 /**
@@ -189,15 +186,11 @@ export const daytonaV0Sizes: InstanceSizeResolver<DaytonaV0Config> = (config, pr
 };
 
 /**
- * Unknown. v0 has no default wall-clock deadline (`ttlMinutes` "0 means disabled"), but
- * its idle timers are on by default and the adapter doesn't turn them off:
- * `autoStopInterval` "Default is 15 minutes (for sandbox classes that support pausing,
- * auto-pause defaults to 60 minutes instead and auto-stop is disabled)" (@daytona/sdk
- * 2.15.0 dist/cjs/v0/Daytona.d.ts `CreateSandboxBaseParams`). The v0 API documents no
- * activity rule that keeps a sandbox running a background job from stopping, and no
- * maximum `ttlMinutes`.
+ * Unbounded. v0 has no default wall-clock deadline: `ttlMinutes` "0 means disabled"
+ * and auto-delete is "disabled" by default (@daytona/sdk dist/cjs/v0/Daytona.d.ts
+ * `CreateSandboxBaseParams`), and no maximum `ttlMinutes` is documented.
  */
-export const daytonaV0Lifetime = { unknown: true } as const;
+export const daytonaV0Lifetime = { unbounded: true } as const;
 
 /**
  * v0 `process.executeCommand` is one buffered toolbox request over axios's Node

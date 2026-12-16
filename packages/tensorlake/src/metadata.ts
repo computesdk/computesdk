@@ -62,14 +62,14 @@ export const tensorlakeSizes: InstanceSizeResolver<TensorlakeConfig> = (_config,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const tensorlakePauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
-// Unknown: maximum session duration depends on the plan, Free "2 hours", Usage
-// Credits "24 hours", Pro and Enterprise "Unlimited"
-// (https://docs.tensorlake.ai/platform/billing.md#plans-and-limits), and the
-// adapter can't tell which plan a key is on. Create also sends `timeout` as
-// `timeout_secs`, "an idle threshold, not a wall-clock lifetime", and an ephemeral
-// sandbox "terminates on timeout" and can't be resumed
-// (https://docs.tensorlake.ai/sandboxes/lifecycle.md#timeout).
-export const tensorlakeLifetime = { unknown: true } as const;
+// "Maximum session duration": Free "2 hours", Usage Credits "24 hours", Pro and
+// Enterprise "Unlimited" (https://docs.tensorlake.ai/platform/billing.md#plans-and-limits).
+// The config can't name the plan, so `maxMs` is Free's. Pro's "Unlimited" has no
+// number to list in `maxMsByPlan`, so it is left out.
+export const tensorlakeLifetime = {
+  maxMs: 7_200_000,
+  maxMsByPlan: { free: 7_200_000, 'usage-credits': 86_400_000 },
+} as const;
 
 // Unknown: untimed commands run as one streaming `POST /api/v1/processes/run`
 // through the SDK's native proxy client, created with no request timeout

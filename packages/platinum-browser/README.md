@@ -37,7 +37,7 @@ environment variable changes what the provider does.
 
 | ComputeSDK option | `POST /v1/browsers` field |
 |---|---|
-| `timeout` (seconds) | `max_duration_minutes` (rounded up, at most 10080) with `on_expire: "delete"` |
+| `timeout` (seconds) | `max_duration_minutes` (rounded up; sent as is past Platinum's 10080, which the API rejects) with `on_expire: "delete"` |
 | no `timeout` | 15 minutes, then the browser is deleted, so a caller that crashed never leaves one running for long |
 | `viewport` | `viewport` (500 to 1920 wide, 300 to 1080 high) |
 | `region` | `region`, as given. Another vendor's name ending in a number, such as `us-east-1`, is dropped with one warning. No `region` is sent unless you name one. |

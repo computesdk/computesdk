@@ -127,13 +127,15 @@ export const archilSizes: InstanceSizeResolver<ArchilConfig> = (config, profile,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const archilPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
-// Unknown. A session pauses after at most 24 hours, but "On the Free plan, a session lasts at most
-// 30 minutes", and the idle timeout pauses a sandbox after "30 minutes without a process connection by
-// default": "Detached processes and service-port traffic do not keep the idle" timer going
-// (https://docs.archil.com/compute/sandboxes/introduction, "Setting a time to live"). The adapter sends
-// `maxTtlSeconds` but never `idleTtlSeconds: 0`, so a busy sandbox running a background job can pause
-// after 30 idle minutes on any plan.
-export const archilLifetime = { unknown: true } as const;
+// `maxTtlSeconds` is "60–86,400 seconds" (a session pauses after at most 24 hours), and "On the Free
+// plan, a session lasts at most 30 minutes ... a longer `maxTtlSeconds` ... is refused with `403`"
+// (https://docs.archil.com/compute/sandboxes/introduction, "Setting a time to live";
+// https://docs.archil.com/reference/limits, "Max session length"). No `defaultMs`: Archil's own
+// default (24 h, 30 min on Free) applies when no `timeout` is sent, and it depends on the plan.
+export const archilLifetime = {
+  maxMs: 1_800_000,
+  maxMsByPlan: { free: 1_800_000, developer: 86_400_000, team: 86_400_000 },
+} as const;
 
 // Persistent VMs (the default) run commands over Archil's process WebSocket (`disk` SDK
 // vm.processes.start), with no client deadline unless `timeout` is given; Archil documents no

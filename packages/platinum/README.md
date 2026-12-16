@@ -60,7 +60,7 @@ With the hosted API (`https://api.platinum.dev`), calls about a sandbox go strai
 | `sizeClass` | `cpu`, `ram_mb` | `sm` 1/2048, `md` 2/4096, `lg` 4/8192, `xl` 8/16384 (vCPU/MiB). Works with any template. `xs` and `2xl` are `unknown`. |
 | `envs` | `env` | Environment variables set at boot. |
 | `name`, `metadata` | `name`, `metadata` | `name` must be unique among the org's live sandboxes. |
-| `timeout` | `ttl_seconds` | Hard lifetime: the sandbox is **deleted** this long after create, in whole seconds rounded up, and at least 60 s. A timeout over 24 h, Platinum's longest lifetime, is refused. Without `timeout` a sandbox has no lifetime. |
+| `timeout` | `ttl_seconds` | Hard lifetime: the sandbox is **deleted** this long after create, in whole seconds rounded up, and at least 60 s. A timeout over 24 h, Platinum's longest lifetime, is sent as is, and Platinum rejects it. Without `timeout` a sandbox has no lifetime. |
 | `volumes` | `volumes` | `[{ volume, mountPath, readOnly? }]`; `volume` is what `compute.volume.create()` returned, or a volume id or name. |
 | `snapshotId` | `POST /v1/sandboxes/from-snapshot` | A new sandbox from a snapshot. Takes `name` and `timeout` (set before it boots); it boots the snapshot's disk at its source's size, so template, image, envs, metadata, volumes, size and placement options are refused. A sandbox that does not come up is deleted. |
 | Platinum's own fields (`cpu`, `ram_mb`, `disk_gb`, `region`, `network`, `auto_stop_minutes`, ...) | same | Sent as given: see [Platinum create options](#platinum-create-options). |

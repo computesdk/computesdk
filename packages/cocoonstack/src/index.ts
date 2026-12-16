@@ -372,8 +372,8 @@ function sizeFor(resolved: Resolved, options?: CreateSandboxOptions): Cocoonstac
 }
 
 function ttlFor(resolved: Resolved, options?: CreateSandboxOptions): number {
-  if (!options?.timeout) return Math.min(MAX_TTL_SECONDS, resolved.ttlSeconds);
-  return Math.min(MAX_TTL_SECONDS, Math.ceil(options.timeout / 1000));
+  if (!options?.timeout) return resolved.ttlSeconds;
+  return Math.ceil(options.timeout / 1000);
 }
 
 function fromRow(config: CocoonstackConfig, row: SandboxRow, token: string): CocoonstackSandbox {
@@ -592,7 +592,7 @@ const provider = defineProvider<CocoonstackSandbox, CocoonstackConfig>({
     sandbox: {
       // The claim lease: the node reaps the sandbox when it runs out. 300 s
       // unless configured, at most 24 hours. `ttlFor` sends every create's lease
-      // as `ttl_seconds` on POST /v1/claim, clamped to 24 h.
+      // as `ttl_seconds` on POST /v1/claim as given; sandboxd enforces its cap.
       // sandboxd reaps a claim at its TTL: "`ttl_seconds` 0 means the server default (5 minutes);
       // capped at 24h" (github.com/cocoonstack/sandbox docs/sandboxd-api.md).
       // The only idle timer is the node's `idle_hibernate_seconds`, "0 (off)" by default, and an

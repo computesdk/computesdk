@@ -101,20 +101,13 @@ export const unoSizes: InstanceSizeResolver<UnoConfig> = (config, profile, optio
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const unoPauseCapabilities: PauseCapabilities = { memory: true };
 
-// Unknown. A box from `POST /api/v1/boxes` is `lifecycle: user_managed` ("only
-// an explicit sleep/stop puts it down"), and hard expiry only applies to
-// run-managed boxes, which this adapter never creates. But every box carries
-// `max_lifetime_s` ("default": 86400, "0 = no ceiling"), described as "the
-// safety ceiling that sleeps a ttl/manual box regardless of activity", and
-// only `always_on` promises "no automatic ceiling can sleep this box"; the
-// adapter sends neither, and the docs don't say whether the ceiling can sleep
-// a user_managed box whose runs use the default `keep`. Economy mode (on by
-// default for the free trial computer) sleeps an idle computer and stops
-// counting commands that run "past the hold limit" (unstated), and a plan's
-// monthly CU-hour pool can run out (POOL_EXHAUSTED). (OpenAPI
-// https://console.uno4.dev/api/v1/openapi.json: Box, PATCH /boxes/{id},
-// BoxEconomy, POST /boxes.)
-export const unoLifetime = { unknown: true } as const;
+// Unbounded: a box from `POST /api/v1/boxes` is `lifecycle: user_managed`,
+// "only an explicit sleep/stop puts it down"; hard expiry (PATCH
+// /boxes/{id}/expiry, "the platform deletes the machine") applies only to
+// run-managed boxes, which this adapter never creates. `max_lifetime_s`
+// (default 86400, "0 = no ceiling") only sleeps the box, memory kept (OpenAPI
+// https://console.uno4.dev/api/v1/openapi.json, Box).
+export const unoLifetime = { unbounded: true } as const;
 
 // `timeout_s` is clamped to 3600 (index.ts `runCommand`; the API's per-run max),
 // and untimed commands get `DEFAULT_COMMAND_TIMEOUT_MS` (300 s). The run is

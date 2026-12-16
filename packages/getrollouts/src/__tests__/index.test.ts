@@ -63,7 +63,7 @@ describe('getrollouts lifetime and extend (mocked API)', () => {
     expect(createBody().timeout).toBe(300);
   });
 
-  it('rounds the requested timeout up to whole seconds, up to 24 h', async () => {
+  it('rounds the requested timeout up to whole seconds', async () => {
     await getrollouts({ apiKey: 'k' }).sandbox.create({ timeout: 1_500 });
     expect(createBody().timeout).toBe(2);
     calls.length = 0;
@@ -71,9 +71,12 @@ describe('getrollouts lifetime and extend (mocked API)', () => {
     expect(createBody().timeout).toBe(86_400);
   });
 
-  it('clamps a configured timeout to 24 h', async () => {
+  it('sends a configured or requested timeout past 24 h unchanged', async () => {
     await getrollouts({ apiKey: 'k', timeout: 100 * 3_600_000 }).sandbox.create();
-    expect(createBody().timeout).toBe(86_400);
+    expect(createBody().timeout).toBe(360_000);
+    calls.length = 0;
+    await getrollouts({ apiKey: 'k' }).sandbox.create({ timeout: 48 * 3_600_000 });
+    expect(createBody().timeout).toBe(172_800);
   });
 
   it('treats a configured timeout of 0 or less as unset', async () => {

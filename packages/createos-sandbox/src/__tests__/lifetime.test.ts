@@ -23,10 +23,10 @@ function fakeSandbox(data: Record<string, unknown> = {}) {
 }
 
 describe("createos-sandbox lifetime", () => {
-  it("declares an unknown lifetime, not extendable, with memory-preserving pause", () => {
-    expect(createosSandboxLifetime).toEqual({ unknown: true });
-    expect(createosSandbox({ apiKey: "k" }).instances.lifetime).toEqual({ unknown: true, extendable: false });
-    expect(createosSandboxMetadata().sandbox).toEqual({ lifetime: { unknown: true, extendable: false }, pause: { memory: true }, commandLimit: { unknown: true, defaultMs: 60_000 } });
+  it("declares an unbounded lifetime, not extendable, with memory-preserving pause", () => {
+    expect(createosSandboxLifetime).toEqual({ unbounded: true });
+    expect(createosSandbox({ apiKey: "k" }).instances.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(createosSandboxMetadata().sandbox).toEqual({ lifetime: { unbounded: true, extendable: false }, pause: { memory: true }, commandLimit: { unknown: true, defaultMs: 60_000 } });
   });
 
   it.each([

@@ -42,7 +42,7 @@ describe('cloudRun adapter against the local gateway', () => {
   const provider = cloudRun({ sandboxUrl: gatewayUrl, sandboxSecret: SECRET })
 
   it('declares no fixed lifetime and reports none', async () => {
-    expect(provider.sandbox.lifetime).toEqual({ unknown: true, extendable: false })
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
     const sandbox = await provider.sandbox.create({ ephemeral: false })
     try {
       expect((await sandbox.getInfo()).timeout).toBe(0)

@@ -501,8 +501,8 @@ describe('lifecycle', () => {
 })
 
 describe('lifetime', () => {
-  it('declares an unknown lifetime with a 30-minute default', () => {
-    expect(provider().instances.lifetime).toEqual({ unknown: true, defaultMs: 1_800_000, extendable: true })
+  it('declares an unbounded lifetime with a 30-minute default', () => {
+    expect(provider().instances.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true })
   })
 
   it('sends a long timeout as deleteAfterSeconds, and one past ten years as 0 (kept until deleted)', async () => {
@@ -528,13 +528,13 @@ describe('lifetime', () => {
     expect(calls('resume').map((c) => c.args)).toEqual([['sbx_new']])
   })
 
-  it('renews the lifetime from now in whole seconds, at most ten years per call', async () => {
+  it('renews the lifetime from now in whole seconds, and takes the end off past ten years', async () => {
     const sandbox = await provider().sandbox.create({ timeout: 60_000 })
     await sandbox.extendLifetime!(1_500)
     await sandbox.extendLifetime!(20 * 365 * 86_400_000)
     expect(calls('update').map((call) => call.args)).toEqual([
       ['sbx_new', { deleteAfterSeconds: 2 }],
-      ['sbx_new', { deleteAfterSeconds: 315_360_000 }],
+      ['sbx_new', { deleteAfterSeconds: 0 }],
     ])
     // getInfo then reads the renewed lifetime from deleteAt, not the create timeout.
     expect((await sandbox.getInfo()).timeout).toBe(1_800_000)

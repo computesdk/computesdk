@@ -44,14 +44,13 @@ export const heavenSizes: InstanceSizeResolver<HeavenConfig> = (_config, profile
 };
 
 /**
- * Unverified, because the service is closing: Heaven Computers and pools "are scheduled to close at
- * 00:00 UTC on December 24, 2026 ... Computers, disks, snapshots and websites will be deleted"
- * (https://heaven.dev/docs/pools). Until then there is no cap on a Computer's life: "Installed software and files stay across restarts, and the
+ * No cap on a Computer's life: "Installed software and files stay across restarts, and the
  * Computer runs until you stop it" (https://pools.heaven.dev/docs, Overview; Computers are
  * "persistent Linux virtual machines", https://pools.heaven.dev/docs/reference/computers).
- * `/v1/computer/create` takes no lifetime field, so `create` ignores `timeout`; the platform
- * enforces its own deadline. There is no idle stop.
+ * `/v1/computer/create` takes no lifetime field, so `create` ignores `timeout`.
  *
+ * Unknown anyway: Heaven Computers and pools "are scheduled to close at 00:00 UTC on December 24,
+ * 2026" (https://heaven.dev/docs/pools), which ends every Computer on that date.
  * Heaven Runtime's sandbox API (`POST /v1/sandboxes`,
  * a `seconds` time limit up to a per-project limit) is a different API this adapter does
  * not speak.

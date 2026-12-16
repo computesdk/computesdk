@@ -70,7 +70,7 @@ interface OffstageConfig {
 
 `create` is one request and returns at once. The sandbox starts out waiting for a free Mac slot, and its first command or file call waits for that slot on Offstage's side, so there is nothing to poll.
 
-Offstage ends every sandbox within 24 hours of its create, so `extendLifetime` is not available. A sandbox also closes after 30 minutes with no API call (Offstage's `idleTimeoutMs`), whatever runs in it, so the provider declares its lifetime as unknown.
+Offstage ends every sandbox within 24 hours of its create, so the provider declares `maxMs` 24 hours, and `extendLifetime` is not available. A longer `timeout` is sent as is, for Offstage to judge. A sandbox also closes after 30 minutes with no API call (Offstage's `idleTimeoutMs`), whatever runs in it.
 
 ### Lazy create
 

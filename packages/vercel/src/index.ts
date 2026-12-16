@@ -6,7 +6,6 @@ import { Sandbox as VercelSandbox, Snapshot as VercelSnapshot, Drive as VercelDr
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import { vercelCommandLimit,
   DEFAULT_TIMEOUT_MS,
-  MAX_LIFETIME_MS,
   resolveVercelSize,
   vercelLifetime,
   vercelRegions,
@@ -294,8 +293,8 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
 
       commandLimit: vercelCommandLimit,
       // extendTimeout ADDS to the running session's timeout (which counts from
-      // the session start), so add only what reaches now + ms, capped at the
-      // session start + 24h. Without a running session there is nothing to
+      // the session start), so add only what reaches now + ms; Vercel refuses
+      // more than the plan allows. Without a running session there is nothing to
       // keep alive, and extendTimeout would resume a stopped sandbox.
       extendLifetime: async (sandbox: VercelSandbox, ms: number) => {
         let session: ReturnType<VercelSandbox['currentSession']>;
@@ -305,8 +304,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
         } catch { return; /* no session */ }
         const start = (session.startedAt ?? session.createdAt).getTime();
         const deadline = start + session.timeout;
-        const target = Math.min(Date.now() + ms, start + MAX_LIFETIME_MS);
-        const add = Math.ceil(target - deadline);
+        const add = Math.ceil(Date.now() + ms - deadline);
         if (add > 0) await sandbox.extendTimeout(add);
       },
 

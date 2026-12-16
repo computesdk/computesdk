@@ -18,8 +18,8 @@ describe('hopx lifetime', () => {
     });
   });
 
-  it('declares an unverified lifetime: the timeout has an unpublished per-plan limit', () => {
-    expect(provider().instances.lifetime).toEqual({ unknown: true, extendable: true });
+  it('declares no maximum lifetime', () => {
+    expect(provider().instances.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
   it('declares an unknown command limit with the 30 s untimed default', () => {

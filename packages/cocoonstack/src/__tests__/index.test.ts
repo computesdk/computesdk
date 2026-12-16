@@ -284,12 +284,12 @@ describe('Cocoon Stack ComputeSDK provider', () => {
     const provider = cocoonstack(config());
     await provider.sandbox.create({ timeout: 600_000 });
     await provider.sandbox.create({ timeout: 1_500 });
-    await expect(provider.sandbox.create({ timeout: 10 * 86_400_000 })).rejects.toMatchObject({ code: 'exceeds' });
+    await provider.sandbox.create({ timeout: 10 * 86_400_000 });
     await provider.sandbox.create({ timeout: 86_400_000 });
     await cocoonstack({ ...config(), ttlSeconds: 900 }).sandbox.create();
     await cocoonstack({ ...config(), ttlSeconds: 2 * 86_400 }).sandbox.create();
 
-    expect(fake.calls.map((call) => call.body?.ttl_seconds)).toEqual([600, 2, 86_400, 900, 86_400]);
+    expect(fake.calls.map((call) => call.body?.ttl_seconds)).toEqual([600, 2, 864_000, 86_400, 900, 172_800]);
   });
 
   it('boots the template the caller names, else the configured default', async () => {

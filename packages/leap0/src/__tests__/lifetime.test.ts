@@ -52,9 +52,9 @@ describe('leap0 lifetime and pause (mocked SDK)', () => {
     expect((await sandbox.getInfo()).timeout).toBe(300_000);
   });
 
-  it('refuses a timeout past 8 hours before creating', async () => {
-    await expect(provider().sandbox.create({ timeout: 8 * 3_600_000 + 1 })).rejects.toMatchObject({ name: 'InstanceLifetimeError' });
-    expect(created).toHaveLength(0);
+  it('passes a timeout past 8 hours through for Leap0 to accept or reject', async () => {
+    await provider().sandbox.create({ timeout: 9 * 3_600_000 });
+    expect(created.map((c) => c.timeout)).toEqual([32_400]);
   });
 
   it('pauses through the API and resumes with a request', async () => {

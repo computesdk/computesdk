@@ -42,7 +42,7 @@ describe('vercel lifetime', () => {
     expect(provider.instances.lifetime).toEqual({
       defaultMs: 300_000,
       maxMs: 2_700_000,
-      maxMsByPlan: { hobby: 2_700_000, pro: 86_400_000, enterprise: 86_400_000 },
+      maxMsByPlan: { hobby: 2_700_000, pro: 86_400_000 },
       extendable: true,
     });
   });
@@ -60,12 +60,11 @@ describe('vercel lifetime', () => {
     expect(state.extendTimeout).not.toHaveBeenCalled();
   });
 
-  it('clamps to 24h from the session start', async () => {
+  it('passes an extension past 24h through for Vercel to decide', async () => {
     const sandbox = await provider.sandbox.create();
-    await expect(sandbox.extendLifetime!(48 * 3_600_000)).rejects.toMatchObject({ code: 'exceeds' });
-    await sandbox.extendLifetime!(24 * 3_600_000);
-    // max deadline = start + 24h; current deadline = start + 5m
-    expect(state.extendTimeout).toHaveBeenCalledWith(86_400_000 - 300_000);
+    await sandbox.extendLifetime!(48 * 3_600_000);
+    // the session ends 4 minutes from now
+    expect(state.extendTimeout).toHaveBeenCalledWith(48 * 3_600_000 - 240_000);
   });
 
   it('does nothing without a running session (extending would resume a stopped sandbox)', async () => {

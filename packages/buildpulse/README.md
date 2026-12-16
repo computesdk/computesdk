@@ -56,7 +56,7 @@ Create options:
 | --- | --- |
 | `name` | the sandbox's `name` (64 characters) |
 | `templateId` | `template` (`default` is the CI runner image) |
-| `timeout` (ms) | `timeoutSeconds`: the sandbox is deleted this long after create (at most 24 hours) |
+| `timeout` (ms) | `timeoutSeconds`: the sandbox is deleted this long after create (sent as given; BuildPulse runs a sandbox at most 24 hours continuously) |
 | `metadata` | `metadata` (16 string values) |
 | `envs` | applied to every command (the API takes environment per command) |
 | `sizeClass: 'md'` | `size: 'x64-2x'` |
@@ -64,7 +64,7 @@ Create options:
 
 ## Lifetime
 
-A sandbox is deleted `timeout` after create, 24 hours at most. BuildPulse cannot lengthen it, so `extendLifetime` is not available. BuildPulse also pauses a sandbox after 15 minutes with no command (a background process does not count) or at its spend cap, so the lifetime is declared unknown.
+A sandbox is deleted `timeout` after create. The adapter sends the `timeout` as given; BuildPulse runs a sandbox at most 24 hours continuously, so the declared maximum is 24 hours. BuildPulse cannot lengthen the lifetime, so `extendLifetime` is not available.
 
 ## Sizes
 

@@ -197,9 +197,14 @@ describe('Boat lifecycle', () => {
     await expect(instance.pause!()).rejects.toThrow('snapshot upload failed');
   });
 
-  it('declares an unknown lifetime with a one-hour default and renews it from now in whole seconds', async () => {
+  it('declares an unbounded lifetime with a one-hour default and renews it from now in whole seconds', async () => {
     const sdk = provider();
-    expect(sdk.instances.lifetime).toEqual({ unknown: true, defaultMs: 3_600_000, extendable: true });
+    expect(sdk.instances.lifetime).toEqual({
+      maxMs: 7_200_000,
+      defaultMs: 3_600_000,
+      maxMsByPlan: { trial: 7_200_000, paid: 2_592_000_000 },
+      extendable: true,
+    });
     const instance = await sdk.instances.create();
     api.update.mockResolvedValue({ sandbox: info });
     await instance.extendLifetime!(1_500);

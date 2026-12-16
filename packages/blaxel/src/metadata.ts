@@ -68,13 +68,16 @@ export const blaxelSizes: InstanceSizeResolver<BlaxelConfig> = (_config, profile
 };
 
 /**
- * Plan-dependent: "Starter quotas enforce time-to-live limits (TTLs), while
- * higher quota tiers unlock sandboxes with unlimited persistence"
- * (https://docs.blaxel.ai/Sandboxes/Overview), and the Starter TTL values are
- * not published. So the cap for a given account is unknown. The adapter sends a
- * ttl/expires (`SandboxRuntime.ttl`/`expires`) only for a create `timeout`.
+ * Plan-dependent: "Some quota tiers enforce expiration dates (Tier 0 and 1, with
+ * respectively up to 7 and 30 days). In higher tiers, unlimited persistence is
+ * permitted" (https://docs.blaxel.ai/Sandboxes/Expiration). Tiers above 1 have no
+ * maximum, which `maxMsByPlan` cannot express, so they are left out. The adapter
+ * sends a ttl/expires (`SandboxRuntime.ttl`/`expires`) only for a create `timeout`.
  */
-export const blaxelLifetime = { unknown: true } as const;
+export const blaxelLifetime = {
+	maxMs: 604_800_000,
+	maxMsByPlan: { 'tier-0': 604_800_000, 'tier-1': 2_592_000_000 },
+} as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };

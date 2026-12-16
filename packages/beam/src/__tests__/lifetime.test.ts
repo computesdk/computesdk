@@ -21,8 +21,8 @@ function mockBeam() {
 describe('Beam lifetime (mock-only)', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('declares an unknown lifetime with the five-minute keep-warm the adapter sends by default', () => {
-    expect(beam({}).instances.lifetime).toEqual({ unknown: true, defaultMs: 300_000, extendable: true });
+  it('declares an unbounded lifetime with the five-minute keep-warm the adapter sends by default', () => {
+    expect(beam({}).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: true });
   });
 
   it('sends the default keep-warm, rounding a create timeout up to whole seconds', async () => {

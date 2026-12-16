@@ -202,19 +202,12 @@ function at(client: Platinum, origin: string | null | undefined): Platinum {
 
 /**
  * ComputeSDK's `timeout` (ms) as Platinum's hard lifetime, `ttl_seconds`: the sandbox is deleted that long after it
- * is created, never sooner than asked (whole seconds, rounded up; at least Platinum's 60 s). Platinum's longest
- * lifetime is 24 h, so a longer timeout is refused rather than cut short or dropped.
+ * is created, never sooner than asked (whole seconds, rounded up; at least Platinum's 60 s). A ttl past Platinum's
+ * 24 h is sent as is, for the API to judge.
  */
 function ttlOf(timeoutMs: unknown): number | undefined {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined;
-  const seconds = Math.ceil(timeoutMs / 1000);
-  if (seconds > TTL_MAX_S) {
-    throw new RangeError(
-      `Platinum sandboxes live at most 24 h (${TTL_MAX_S * 1000} ms); timeout ${timeoutMs} ms is longer. ` +
-        'Leave timeout out for a sandbox with no lifetime.',
-    );
-  }
-  return Math.max(TTL_MIN_S, seconds);
+  return Math.max(TTL_MIN_S, Math.ceil(timeoutMs / 1000));
 }
 
 /** ComputeSDK mounts as Platinum's `volumes` map, keyed by mount path. A non-array value is Platinum's own map, passed through. */

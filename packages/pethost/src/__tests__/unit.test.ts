@@ -125,8 +125,8 @@ describe('pethost lifetime and idle timeout', () => {
     expect(await lifecycleOf({ timeout: 600_000 }, { timeout: 60_000 })).toEqual({ deleteAfterSeconds: 60 });
   });
 
-  it("clamps a config timeout to the largest deleteAfterSeconds Pethost takes", async () => {
-    expect(await lifecycleOf({ timeout: 1e13 })).toEqual({ deleteAfterSeconds: 0xffffffff });
+  it("sends a very long config timeout unchanged, for Pethost to judge", async () => {
+    expect(await lifecycleOf({ timeout: 1e13 })).toEqual({ deleteAfterSeconds: 1e10 });
   });
 
   it("lets a create's native lifecycle replace the config's timers, 0 included", async () => {
@@ -193,8 +193,8 @@ describe('pethost extendLifetime', () => {
     return { provider, instance, sent: () => update.mock.calls.map(([request]) => request as UpdateSandboxRequest) };
   }
 
-  it('declares an unknown lifetime with no default, and extends', async () => {
-    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ unknown: true, extendable: true });
+  it('declares an unbounded lifetime with no default, and extends', async () => {
+    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
   it('reports the lifetime (deleteAfterSeconds) as getInfo().timeout, 0 without one', async () => {
@@ -211,10 +211,10 @@ describe('pethost extendLifetime', () => {
     expect(sent()).toEqual([{ sandboxId: 'sbx-1', ifRevision: 7n, settings: { lifecycle: { ...lifecycle, deleteAfterSeconds: 1601 } } }]);
   });
 
-  it('clamps to the largest deleteAfterSeconds Pethost takes', async () => {
+  it('sends a very long extension unchanged, for Pethost to judge', async () => {
     const { instance, sent } = await setup(3600);
     await instance.extendLifetime!(1e13);
-    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBe(0xffffffff);
+    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBeGreaterThanOrEqual(1e10);
   });
 
   it('changes nothing for a sandbox without a lifetime', async () => {

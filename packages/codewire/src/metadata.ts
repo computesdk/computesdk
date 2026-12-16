@@ -89,18 +89,13 @@ export const codewireSizes: InstanceSizeResolver<CodewireConfig> = (_config, pro
 };
 
 /**
- * Unknown, with the adapter's one-hour TTL default. Codewire docs
+ * Unbounded, with the adapter's one-hour TTL default. Codewire docs
  * (https://codewire.sh/docs/environments/resources, "Defaults" table): a cloud sandbox
- * "Runs until stopped or `--ttl` expires", and the TTL (`ttl_seconds?: number | null`,
- * @codewire/sdk dist/esm/types.d.ts) has no documented maximum, so any `timeout` becomes
- * the TTL as is. But a sandbox can also be stopped without the TTL: `stop_reason` is
- * "`user`, `credit` or `idle`" (types.d.ts), and the idle timers (`idle_stop_seconds`,
- * `idle_suspend_seconds`, `idle_hibernate_seconds`) are per-environment settings that
- * `CreateEnvironmentRequest` can't set or turn off, so one inherited from a preset or org
- * default can fire. Codewire does not document whether a running process counts as
- * activity, so no running interval is guaranteed.
+ * "Runs until stopped or `--ttl` expires", and the TTL is optional
+ * (`ttl_seconds?: number | null`, @codewire/sdk dist/esm/types.d.ts `CreateEnvironmentRequest`)
+ * with no documented maximum, so any `timeout` becomes the TTL as is.
  */
-export const codewireLifetime = { unknown: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
+export const codewireLifetime = { unbounded: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
 
 /**
  * Unknown, with a five-minute default. `runCodewireCommand` (process.ts) sends the caller's

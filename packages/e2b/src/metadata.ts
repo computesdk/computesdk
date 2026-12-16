@@ -139,7 +139,7 @@ export const e2bLifetime = {
 /**
  * The lifetime for a config. A stated plan (`lifetimePlan`) or verified account limit
  * (`maxLifetimeMs`) is the guarantee itself, so no per-plan limits are listed then.
- * The config default is clamped to the guarantee.
+ * The config default is sent as given; E2B rejects one above the account's limit.
  */
 export function e2bLifetimeFor(config: E2BConfig = {}): { defaultMs: number; maxMs: number; maxMsByPlan?: Readonly<Record<string, number>> } {
   const planKnown = config.maxLifetimeMs !== undefined || config.lifetimePlan !== undefined;
@@ -149,7 +149,7 @@ export function e2bLifetimeFor(config: E2BConfig = {}): { defaultMs: number; max
   if (!Number.isSafeInteger(maxMs) || maxMs <= 0) {
     throw new Error('E2B maxLifetimeMs must be a positive integer');
   }
-  const defaultMs = Math.min(config.timeout ?? E2B_DEFAULT_TIMEOUT_MS, maxMs);
+  const defaultMs = config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
   return planKnown ? { defaultMs, maxMs } : { defaultMs, maxMs, maxMsByPlan: e2bLifetime.maxMsByPlan };
 }
 

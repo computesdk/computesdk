@@ -621,7 +621,7 @@ describe('run-cloud provider', () => {
 
   it('declares its lifetime and restarts the window from now in whole seconds', async () => {
     const provider = runCloud({ apiKey: 'rc_test' });
-    expect(provider.instances.lifetime).toEqual({ unknown: true, defaultMs: 300_000, extendable: true });
+    expect(provider.instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: true });
     const sandbox = await provider.instances.create();
     setTimeoutMock.mockImplementation(async (_id: string, seconds: number) =>
       nativeSandbox({ timeoutSeconds: seconds }),

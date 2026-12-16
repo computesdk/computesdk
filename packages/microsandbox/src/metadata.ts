@@ -42,17 +42,19 @@ export interface MicrosandboxMetadataConfig {
 }
 
 /**
- * Local: the runtime's default policy has no max duration (`microsandbox-runtime`
- * policy.rs: `max_duration_secs: None`), but the adapter sends `timeout` (default
- * 15 min) as `idleTimeoutSeconds`, and sandboxes default to `ephemeral: true`, which
- * are deleted when they stop, so a quiet local sandbox ends after its idle timeout.
- * The local lifetime is therefore unknown.
- * Cloud: "Cloud sandboxes keep running until stopped or removed, subject to their
- * lifetime limits" (https://docs.microsandbox.dev/sandboxes/lifecycle.md), and the
- * docs don't state those limits, so the cloud lifetime is unknown.
- * No API moves a running sandbox's deadline, so neither is extendable.
+ * No maximum timeout. The lifetime is the caller's optional max duration: "Cap the
+ * sandbox's total runtime ... Zero means unlimited" (https://docs.microsandbox.dev/sdk/go/sandbox,
+ * `WithMaxDuration`; `SandboxBuilder.maxDurationSeconds` in microsandbox/native/index.d.ts),
+ * and the "lifetime limits" cloud sandboxes are subject to are those caller-set policies
+ * ("Cloud sandboxes keep running until stopped or removed, subject to their lifetime
+ * limits", https://docs.microsandbox.dev/sandboxes/lifecycle.md#automatic-lifecycle-policies).
+ * Local runs on the caller's machine, and the runtime's default policy has no max
+ * duration (`microsandbox-runtime` policy.rs: `max_duration_secs: None`). The adapter
+ * sends no max duration; its `timeout` goes to `idleTimeoutSeconds`, an idle stop that
+ * the declaration ignores. No API moves a running sandbox's deadline, so neither backend
+ * is extendable.
  */
-export const microsandboxLifetime = { unknown: true } as const;
+export const microsandboxLifetime = { unbounded: true } as const;
 
 /**
  * One foreground command.

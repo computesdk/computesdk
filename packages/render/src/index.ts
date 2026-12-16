@@ -39,7 +39,7 @@ export interface RenderSandbox {
   ownerId?: OwnerId;
 }
 
-/** Render's runtime timeout range for nonzero values, in seconds. */
+/** Render's runtime timeout range for nonzero values, in seconds; 0 is no limit. */
 const MIN_TIMEOUT_S = 60;
 const MAX_TIMEOUT_S = 30 * 86400;
 
@@ -108,7 +108,9 @@ export function createInput(config: RenderConfig, options: CreateInstanceOptions
   if (options.snapshotId) input.snapshotId = options.snapshotId;
   else if (options.image ?? options.templateId) input.image = options.image ?? options.templateId;
   if (typeof options.timeout === 'number' && options.timeout > 0) {
-    input.timeoutSeconds = Math.min(MAX_TIMEOUT_S, Math.max(MIN_TIMEOUT_S, Math.ceil(options.timeout / 1000)));
+    const seconds = Math.max(MIN_TIMEOUT_S, Math.ceil(options.timeout / 1000));
+    // Past the 30 day range, no runtime limit (0): the sandbox runs at least as long as asked.
+    input.timeoutSeconds = seconds > MAX_TIMEOUT_S ? 0 : seconds;
   }
   if (typeof options.idleTimeoutSeconds === 'number') input.idleTimeoutSeconds = options.idleTimeoutSeconds;
   if (options.networkPolicy) input.networkPolicy = options.networkPolicy;
@@ -212,15 +214,12 @@ export const render = defineProvider<RenderSandbox, RenderConfig>({
   name: 'render',
   methods: {
     instances: {
-      // Unknown. `timeoutSeconds` ends the sandbox after that long running (86400 s
-      // when unset, at most 30 days), but the idle timeout, "900 (15 minutes)" by
-      // default, suspends it when "no command execution or file transfer is in
-      // progress. Background processes ... do not keep a sandbox active"
-      // (https://render.com/docs/sandboxes-creating#timeouts). This adapter sends
-      // `idleTimeoutSeconds` only when the caller does, so a busy sandbox can be
-      // suspended before its timeout. The SDK has no call to lengthen a running
-      // sandbox's timeout.
-      lifetime: { unknown: true, defaultMs: 86_400_000 },
+      // Unbounded: `timeoutSeconds` ends the sandbox after that long running (86400 s
+      // when unset, positive values at most 30 days), and "To run a sandbox
+      // indefinitely, set both of these timeouts to `0`"
+      // (https://render.com/docs/sandboxes-creating#timeouts). A timeout past 30 days
+      // is sent as 0. The SDK has no call to lengthen a running sandbox's timeout.
+      lifetime: { unbounded: true, defaultMs: 86_400_000 },
       commandLimit: RENDER_COMMAND_LIMIT,
       create: async (config: RenderConfig, options?: CreateInstanceOptions) => {
         const auth = resolveClient(config);

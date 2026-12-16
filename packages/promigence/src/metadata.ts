@@ -137,7 +137,7 @@ export const promigenceSizes: InstanceSizeResolver<PromigenceMetadataConfig> = (
   };
 };
 
-/** Longest session on Promigence's best plan (Dedicated): "Sessions that run up to 24 hours" (https://www.promigence.ai/pricing). The config's `timeout` is clamped to it. */
+/** Longest session on Promigence's best plan (Dedicated): "Sessions that run up to 24 hours" (https://www.promigence.ai/pricing). */
 export const PROMIGENCE_MAX_LIFETIME_MS = 86_400_000;
 
 /**

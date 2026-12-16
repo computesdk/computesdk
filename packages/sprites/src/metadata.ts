@@ -49,11 +49,11 @@ export const spritesSizes: InstanceSizeResolver<SpritesConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { config: { max_cpus: vcpus, max_ram_gb: ramGb } } };
 };
 
-// Unknown: the docs call a sprite "a persistent Linux environment that sleeps
-// when nothing is using it" and list no lifetime limit
-// (https://docs.fly.io/sprites/sprites-2/overview.md), but never state that it
-// runs until deleted or has no maximum. Idle only sleeps it (filesystem kept).
-export const spritesLifetime = { unknown: true } as const;
+// Unbounded: a sprite is "a persistent Linux environment that sleeps when
+// nothing is using it", has no lifetime setting, and its limits table lists no
+// run-time limit; always-on sprites keep "running until you stop it"
+// (https://docs.fly.io/sprites/sprites-2/overview.md). Sleep keeps the filesystem.
+export const spritesLifetime = { unbounded: true } as const;
 
 // 600 s: S2 caps exec at 600 s and v1/HTTP exec is sent `timeout_ms` of at most
 // that (`S2_MAX_EXEC_TIMEOUT_MS`, index.ts `execTimeoutMs`). v1's streamed HTTP exec

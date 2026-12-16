@@ -51,10 +51,11 @@ export const railwaySizes: InstanceSizeResolver<RailwayConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { resources: { cpu: profile.vcpus, memoryGB } } };
 };
 
-// Unknown: the docs state no maximum lifetime and no "runs until deleted"
-// (https://docs.railway.com/sandboxes). Idle: `idleTimeoutMinutes` destroys an
-// idle sandbox (0 disables it on Hobby and Pro).
-export const railwayLifetime = { unknown: true } as const;
+// Unbounded: a sandbox has no lifetime field, only an idle timer, and "On Hobby
+// and Pro, set `idleTimeoutMinutes: 0` for an infinite TTL"
+// (https://docs.railway.com/sandboxes#disable-the-idle-timeout). The idle timer
+// itself does not count as a maximum timeout.
+export const railwayLifetime = { unbounded: true } as const;
 
 // Unknown: commands stream over the SDK's exec WebSocket (`sandbox.exec`, no
 // `timeoutSec` sent; railway 3.23.1 dist/index.js) and the docs state no limit on

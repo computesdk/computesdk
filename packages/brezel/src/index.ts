@@ -116,11 +116,6 @@ function createTimeout(options: CreateInstanceOptions | undefined): { timeoutMs:
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error('Brezel sandbox timeout must be a positive finite number of milliseconds')
   }
-  if (timeoutMs > MAX_SANDBOX_TTL_MS) {
-    throw new Error(
-      `Brezel sandbox timeout cannot exceed ${MAX_SANDBOX_TTL_MS} milliseconds (30 days)`,
-    )
-  }
   return {
     timeoutMs,
     ttlSeconds: Math.ceil(Math.max(timeoutMs, MIN_SANDBOX_TTL_MS) / 1000),
@@ -177,7 +172,7 @@ export const brezel = defineProvider<Sandbox, ConfigWithClient>({
   methods: {
     instances: {
       // Every create sends ttlSeconds (5 minutes unless `timeout` says otherwise)
-      // and refuses more than 30 days: `expires_after_seconds` "must be between 30
+      // and Brezel refuses more than 30 days: `expires_after_seconds` "must be between 30
       // and 2592000" (github.com/infercrane/brezel internal/domain/validation.go,
       // spec/v1alpha1/sandbox.schema.json). The client has no call to extend it. Automatic standby is
       // off unless `standby_after_seconds` > 0 (schema default 0), and this adapter never sets it.

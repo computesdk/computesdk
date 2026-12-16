@@ -59,13 +59,13 @@ export const upstashSizes: InstanceSizeResolver<UpstashConfig> = (_config, profi
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const upstashPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { ephemeral: false } };
 
-// Unknown: the docs state no maximum lifetime for a full box and never say it
-// runs until deleted (https://upstash.com/docs/box/overall/how-it-works,
-// https://upstash.com/docs/box/overall/keep-alive). An ephemeral box
+// Unbounded: a full box (the default) has no lifetime setting; its states are
+// creating, idle, running, paused, error and deleted, an idle one only pauses
+// (files kept) and "can be resumed days or even weeks later"
+// (https://upstash.com/docs/box/overall/how-it-works). An ephemeral box
 // (`ephemeral: true`) ends at its `ttl`, "Max 259200 (3 days)"
-// (EphemeralBoxConfig.ttl). Idle: a full box auto-pauses after 1 h (free) or
-// 6 h (paid), files kept; `keepAlive: true` keeps it on.
-export const upstashLifetime = { unknown: true } as const;
+// (EphemeralBoxConfig.ttl in @upstash/box).
+export const upstashLifetime = { unbounded: true } as const;
 
 // `box.exec.command` is one buffered POST /v2/box/{id}/exec through Node fetch
 // (@upstash/box 0.8.3 dist/client.js `_execCommand`, `_request`), aborted at the

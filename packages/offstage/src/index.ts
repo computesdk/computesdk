@@ -363,12 +363,9 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
   sizes: () => ({ status: 'unsupported', reason: FIXED_SHAPE_REASON }),
   methods: {
     instances: {
-      // Unknown. `timeoutMs` is "How long it may live ... 24 h at most", but a sandbox also
-      // "closes after `idleTimeoutMs` with no op (30 min by default ...)", closeReason `idle`
-      // (https://api.offstage.cloud/llms.txt, "Create a sandbox" and the close reasons). Only ops
-      // count, not processes running in the sandbox, and this adapter sends no idleTimeoutMs, so
-      // a busy sandbox can close before its timeout.
-      lifetime: { unknown: true },
+      // `timeoutMs` is "How long it may live ... 24 h at most" (https://api.offstage.cloud/llms.txt,
+      // "Create a sandbox"); the API has no call to lengthen a sandbox's life. `timeout` is sent as is.
+      lifetime: { maxMs: SANDBOX_LIFETIME_MS },
       commandLimit: OFFSTAGE_COMMAND_LIMIT,
       // One request. The sandbox comes back `pending`; its first op waits for the slot.
       // With lazyCreate, none: the first op creates it.

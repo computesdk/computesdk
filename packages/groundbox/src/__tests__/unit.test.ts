@@ -487,9 +487,11 @@ describe('groundbox pause, resume and lifetime', () => {
     });
     await instance.extendLifetime!(600_000);
     expect(api.last().body).toEqual({ timeout_minutes: 10 });
-    await expect(instance.extendLifetime!(60 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
     await instance.extendLifetime!(30 * 86_400_000);
     expect(api.last().body).toEqual({ timeout_minutes: 43_200 });
+    // Past the documented 30 days it is sent unchanged; the API decides.
+    await instance.extendLifetime!(60 * 86_400_000);
+    expect(api.last().body).toEqual({ timeout_minutes: 86_400 });
   });
 });
 

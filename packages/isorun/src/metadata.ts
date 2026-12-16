@@ -82,12 +82,11 @@ export const isorunSizes: InstanceSizeResolver<IsorunConfig> = (_config, profile
 }
 
 /**
- * Unverified. Every sandbox has an auto-destroy timer, "default 300 seconds, configurable
- * per-create via `timeoutSec`", and `setTimeout(0)` disables it
- * (https://docs.isorun.ai/sandboxes/lifecycle). But the adapter always sends a `timeoutSec`,
- * and Isorun documents no maximum for it, so a long timeout isn't proven to be kept.
+ * No maximum: the only expiry is the auto-destroy timer the caller sets (`timeoutSec`, default
+ * 300 s), no maximum is documented for it, and "`sandbox.setTimeout(seconds)` ... 0 disables
+ * auto-destroy" (https://docs.isorun.ai/sandboxes/lifecycle; isorun SDK README "Sandbox methods").
  */
-export const isorunLifetime = { unknown: true, defaultMs: DEFAULT_TIMEOUT_MS } as const
+export const isorunLifetime = { unbounded: true, defaultMs: DEFAULT_TIMEOUT_MS } as const
 
 /**
  * One command: index.ts runs it detached in the guest and polls for its exit code in

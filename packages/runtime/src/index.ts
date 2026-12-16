@@ -90,9 +90,8 @@ const TIMEOUT_EXIT_CODE = 124
 const DEFAULT_LIFETIME_MS = 1_800_000
 /**
  * The most one `deleteAfterSeconds` may be, in seconds (ten years): "At most
- * 315360000" (withruntime 1.22.5, dist/generated/sandboxes.d.ts). An update
- * counts it from now and can be sent again, so it is no cap on the whole
- * lifetime; a create timeout past it is sent as 0, "kept until deleted".
+ * 315360000" (withruntime 1.22.5, dist/generated/sandboxes.d.ts). A create
+ * timeout or an extension past it is sent as 0, "kept until deleted".
  */
 const MAX_DELETE_AFTER_SECONDS = 315_360_000
 /** The longest a command may run through Runtime's exec: 24 hours. */
@@ -431,25 +430,17 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         }
       },
 
-      // Unknown. `deleteAfterSeconds` "0 or omitted: kept until deleted"
+      // Unbounded: `deleteAfterSeconds` "0 or omitted: kept until deleted"
       // (withruntime 1.22.5, dist/generated/sandboxes.d.ts `SandboxCreate`), and
-      // renewals have no total cap. With no timeout this adapter gives a sandbox
-      // 30 minutes. But `idlePauseSeconds` ("its product's default when omitted
-      // (60 for a sandbox)") pauses one with "almost no CPU, nothing sent, no API
-      // call or door open in it" (https://withruntime.com/docs/pause-and-resume):
-      // a running process that waits quietly does not count, and "A job that
-      // sleeps for minutes between steps ... the sandbox pauses under it"
-      // (https://withruntime.com/how-to/pause-when-idle). This adapter does not
-      // turn the idle pause off, and `maxCost` (from a key's caps when omitted)
-      // also pauses a sandbox.
-      lifetime: { unknown: true, defaultMs: DEFAULT_LIFETIME_MS },
+      // on update "0 takes its end off". With no timeout this adapter gives a
+      // sandbox 30 minutes.
+      lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
       commandLimit: RUNTIME_COMMAND_LIMIT,
       // `deleteAfterSeconds` on update counts from now and renews the end.
       extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {
-        const seconds = Math.min(
-          Math.ceil(positiveMs(ms, 'lifetime extension') / 1000),
-          MAX_DELETE_AFTER_SECONDS,
-        )
+        const wanted = Math.ceil(positiveMs(ms, 'lifetime extension') / 1000)
+        // Past the most one update takes, take the end off: kept until deleted.
+        const seconds = wanted > MAX_DELETE_AFTER_SECONDS ? 0 : wanted
         // No deleteAt: kept until deleted, so there is no end to move.
         if (!sandbox.info.deleteAt) return
         await sandbox.update({ deleteAfterSeconds: seconds })

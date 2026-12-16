@@ -18,9 +18,6 @@ import { pethostCommandLimit, pethostLifetime, pethostRegions, pethostSizes, pet
 export { pethostMetadata } from './metadata';
 export type { PethostMetadataConfig } from './metadata';
 
-/** Largest deleteAfterSeconds Pethost takes: a uint32 of seconds. */
-const MAX_DELETE_AFTER_SECONDS = 0xffffffff;
-
 /** Create options of other providers that would otherwise be ignored without a word. */
 const UNSUPPORTED_OPTIONS = ['cpu', 'cpuLimit', 'cpus', 'vcpus', 'memory', 'memoryMiB', 'memMiB', 'memoryMb', 'diskMiB', 'diskMb',
   'resources', 'launch_parameters', 'deploymentPlan', 'vmTier', 'gpu', 'region'];
@@ -66,13 +63,13 @@ function settings(config: PethostConfig, options?: CreateInstanceOptions): Sandb
   // The lifetime: `timeout` (ms) over the native deleteAfterSeconds, the create's over the config's.
   const fromConfig = call?.lifecycle?.deleteAfterSeconds === undefined;
   const lifetime = options?.timeout !== undefined
-    ? Math.min(lifetimeSeconds(options.timeout), MAX_DELETE_AFTER_SECONDS)
+    ? lifetimeSeconds(options.timeout)
     : options?.deleteAfterSeconds !== undefined
       ? wholeSeconds(options.deleteAfterSeconds as number, 'deleteAfterSeconds')
       : !fromConfig
         ? undefined
         : config.timeout !== undefined && config.timeout !== 0
-          ? Math.min(seconds(config.timeout, 'timeout')!, MAX_DELETE_AFTER_SECONDS)
+          ? seconds(config.timeout, 'timeout')
           : wholeSeconds(config.deleteAfterSeconds, 'deleteAfterSeconds');
   const timers = lifecycle(native, idle, lifetime);
   const env = (options?.envs ?? options?.env) as Record<string, string> | undefined;
@@ -161,7 +158,7 @@ async function extendLifetime(sandbox: PethostSandbox, ms: number): Promise<void
     if (!current?.deleteAfterSeconds) return;
     if (!record.createTime) throw new Error(`Pethost did not answer when sandbox ${sandbox.sandboxId} was created, so its lifetime cannot be extended.`);
     const age = Date.now() - record.createTime.getTime();
-    const deleteAfterSeconds = Math.min(Math.max(Math.ceil((age + Math.max(ms, 0)) / 1000), 1), MAX_DELETE_AFTER_SECONDS);
+    const deleteAfterSeconds = Math.max(Math.ceil((age + Math.max(ms, 0)) / 1000), 1);
     try {
       await sandbox.client.updateSandbox({
         sandboxId: sandbox.sandboxId,
@@ -255,7 +252,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       },
       resume,
       pauseCapabilities: pethostPauseCapabilities,
-      // Unknown (see metadata.ts): `timeout` sets deleteAfterSeconds, but the idle timers can pause a busy sandbox.
+      // Unbounded (see metadata.ts): `timeout` sets deleteAfterSeconds; without one a sandbox runs until deleted.
       lifetime: pethostLifetime,
       commandLimit: pethostCommandLimit,
       extendLifetime,

@@ -106,8 +106,12 @@ describe('Blaxel lifetime declaration and extendLifetime (mock-only)', () => {
 		return calls.length ? (calls[0][0] as { path: unknown; body: { spec: { runtime: Record<string, unknown> } } }) : undefined;
 	}
 
-	it('declares no default lifetime and no limit', () => {
-		expect(blaxel({}).instances.lifetime).toEqual({ unknown: true, extendable: true });
+	it('declares no default lifetime and the Tier 0 / Tier 1 TTL limits', () => {
+		expect(blaxel({}).instances.lifetime).toEqual({
+			maxMs: 604_800_000,
+			maxMsByPlan: { 'tier-0': 604_800_000, 'tier-1': 2_592_000_000 },
+			extendable: true,
+		});
 	});
 
 	it('sets the ttl, which counts from creation, to the age plus ms in whole seconds', async () => {

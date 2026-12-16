@@ -14,8 +14,8 @@ function mockCreate() {
 describe('buddy lifetime (mock-only)', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('declares an unknown lifetime (the idle stop can fire on a busy sandbox)', () => {
-    expect(buddy(creds).instances.lifetime).toEqual({ unknown: true, extendable: false });
+  it('declares no fixed cap', () => {
+    expect(buddy(creds).instances.lifetime).toEqual({ unbounded: true, extendable: false });
   });
 
   it('keeps the one-hour idle stop by default', async () => {

@@ -48,9 +48,9 @@ describe('styneMetadata', () => {
     expect(declarations(styneMetadata as never, config)).toEqual(declarations(styne as never, config));
   });
 
-  it('declares the lifetime unknown because plan limits depend on time already used', () => {
+  it('declares the documented 24-hour maximum timeout', () => {
     expect(styne({ apiKey: 'k' } as never).sandbox.lifetime).toEqual({
-      unknown: true,
+      maxMs: 86_400_000,
       defaultMs: 300_000,
       extendable: true,
     });

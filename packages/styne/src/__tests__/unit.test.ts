@@ -69,12 +69,12 @@ describe('createBody', () => {
     });
   });
 
-  it('prefers a snapshot over an image over a template and refuses a lifetime over 24 hours', () => {
+  it('prefers a snapshot over an image over a template and passes the lifetime through', () => {
     expect(createBody({}, { snapshotId: 's', image: 'alpine', templateId: 't' })).toEqual({ snapshot: 's' });
     expect(createBody({}, { image: 'alpine', templateId: 't' })).toEqual({ image: 'alpine' });
     expect(createBody({}, { timeout: 86_400_000 }).timeout).toBe(86_400);
-    expect(() => createBody({}, { timeout: 10 * 86_400_000 })).toThrow(expect.objectContaining({ code: 'exceeds' }));
-    expect(createBody({ timeout: 10 * 86_400_000 } as never, {}).timeout).toBe(86_400);
+    expect(createBody({}, { timeout: 10 * 86_400_000 }).timeout).toBe(864_000);
+    expect(createBody({ timeout: 10 * 86_400_000 } as never, {}).timeout).toBe(864_000);
     expect(createBody({}, {})).toEqual({});
   });
 });
@@ -283,13 +283,12 @@ describe('provider over HTTP/2', () => {
     const sandbox = await provider().instances.create();
     requests.length = 0;
     await sandbox.extendLifetime!(90_500);
-    await expect(sandbox.extendLifetime!(10 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
-    await sandbox.extendLifetime!(86_400_000);
+    await sandbox.extendLifetime!(10 * 86_400_000);
     await sandbox.pause!();
     await sandbox.resume!();
     expect(requests.map((r) => [r.path, r.body])).toEqual([
       ['/sandboxes/sbx-1/refreshes', '{"duration":91}'],
-      ['/sandboxes/sbx-1/refreshes', '{"duration":86400}'],
+      ['/sandboxes/sbx-1/refreshes', '{"duration":864000}'],
       ['/sandboxes/sbx-1/pause', '{"tier":"memory"}'],
       ['/sandboxes/sbx-1/resume', ''],
     ]);

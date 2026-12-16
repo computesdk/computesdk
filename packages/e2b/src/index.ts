@@ -126,8 +126,7 @@ export const e2b = (config: E2BConfig & ProcessRuntimeOptions = {}) => definePro
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        // Absolute sandbox lifetime (`timeoutMs`). Core has already refused an
-        // options.timeout above the maximum; a config default is clamped to it.
+        // Absolute sandbox lifetime (`timeoutMs`), sent as given.
         const timeout = options?.timeout
           ?? e2bLifetimeFor(config).defaultMs;
 

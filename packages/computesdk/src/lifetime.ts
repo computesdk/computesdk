@@ -1,8 +1,9 @@
 /**
- * Instance lifetime: what a create's `timeout` / `minLifetimeMs` may ask of a
- * provider, checked against the provider's declared {@link LifetimeCapabilities}
- * before anything is created, so compute's fallback can move on to a provider
- * that fits (the same way sizes and regions do).
+ * Instance lifetime. A `timeout` or extension goes to the provider unchanged:
+ * the declared {@link LifetimeCapabilities} are the known limits, and an
+ * account may have higher ones. Only `minLifetimeMs`, a caller's explicit
+ * requirement, is checked against the declaration before anything is created,
+ * so compute's fallback can move on to a provider that fits.
  */
 
 import type { CreateInstanceOptions, LifetimeCapabilities } from './types/universal-instance';
@@ -10,7 +11,7 @@ import type { CreateInstanceOptions, LifetimeCapabilities } from './types/univer
 export type InstanceLifetimeErrorCode =
   /** A `timeout`, `minLifetimeMs` or extend value that isn't a positive number of ms. */
   | 'invalid'
-  /** The provider declares a `maxMs` below the requested `timeout` or extend. */
+  /** An adapter's vendor limit is below the requested `timeout` or extend. */
   | 'exceeds'
   /** The provider declares a `maxMs` below the requested `minLifetimeMs`. */
   | 'insufficient'
@@ -42,11 +43,7 @@ function requireMs(name: string, value: unknown): number | undefined {
   return value;
 }
 
-/**
- * The longest `timeout` or extension the provider accepts on any plan: the
- * highest of `maxMs` and `maxMsByPlan`. A timeout is a budget, not a promise,
- * so it is refused only above what no plan allows; promises use `maxMs`.
- */
+/** The highest known maximum timeout on any plan: the largest of `maxMs` and `maxMsByPlan`. */
 export function lifetimeCeilingMs(lifetime: LifetimeCapabilities | undefined): number | undefined {
   if (lifetime?.maxMs === undefined) return undefined;
   return Math.max(lifetime.maxMs, ...Object.values(lifetime.maxMsByPlan ?? {}));
@@ -68,8 +65,9 @@ export function lifetimeFits(lifetime: LifetimeCapabilities | undefined, ms: num
  * `minLifetimeMs` is consumed here (it fills an omitted `timeout`), except on a
  * routed provider, which forwards it to the backend that does the routing.
  *
- * Throws {@link InstanceLifetimeError} before any create when the provider
- * can't serve the request.
+ * Throws {@link InstanceLifetimeError} before any create for an invalid value,
+ * or a `minLifetimeMs` the declaration can't meet. A `timeout` is never
+ * refused for its length.
  */
 export function resolveLifetimeOptions(
   providerName: string,
@@ -104,30 +102,14 @@ export function resolveLifetimeOptions(
     }
   }
   const effective = timeout ?? minLifetimeMs;
-  const ceiling = lifetimeCeilingMs(lifetime);
-  if (effective !== undefined && ceiling !== undefined && effective > ceiling) {
-    throw new InstanceLifetimeError(
-      'exceeds',
-      `${providerName} keeps an instance running at most ${ceiling} ms; timeout ${effective} ms is longer`,
-      ceiling,
-    );
-  }
   const { minLifetimeMs: _consumed, ...rest } = options;
   return effective === undefined ? rest : { ...rest, timeout: effective };
 }
 
-/** Validates an `extendLifetime(ms)` argument against the declared lifetime. */
-export function validateExtendMs(providerName: string, lifetime: LifetimeCapabilities | undefined, ms: unknown): number {
+/** Validates an `extendLifetime(ms)` argument: a positive duration, of any length. */
+export function validateExtendMs(_providerName: string, _lifetime: LifetimeCapabilities | undefined, ms: unknown): number {
   const value = requireMs('extendLifetime(ms)', ms);
   if (value === undefined) throw new InstanceLifetimeError('invalid', 'extendLifetime(ms) requires a duration');
-  const ceiling = lifetimeCeilingMs(lifetime);
-  if (ceiling !== undefined && value > ceiling) {
-    throw new InstanceLifetimeError(
-      'exceeds',
-      `${providerName} keeps an instance running at most ${ceiling} ms; can't extend by ${value} ms`,
-      ceiling,
-    );
-  }
   return value;
 }
 

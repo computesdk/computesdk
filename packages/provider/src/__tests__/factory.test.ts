@@ -850,14 +850,13 @@ describe('lifetime contract', () => {
     expect(() => capped({ commandLimit: { maxMs: 1, unbounded: true } }).provider.sandbox).toThrow(/exactly one/)
   })
 
-  it('refuses a timeout above maxMs, or not positive, before calling create', async () => {
+  it('passes a timeout above maxMs to the provider and refuses only a non-positive one', async () => {
     const { sandbox, provider } = capped()
-    expect(await refusal(provider.sandbox.create({ timeout: 3600001 }))).toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' })
-    expect(await refusal(provider.sandbox.create({ timeout: 0 }))).toMatchObject({ code: 'invalid' })
+    expect(await refusal(provider.sandbox.create({ timeout: 0 }))).toMatchObject({ name: 'InstanceLifetimeError', code: 'invalid' })
     expect(await refusal(provider.sandbox.create({ timeout: Number.NaN }))).toMatchObject({ code: 'invalid' })
     expect(sandbox.create).not.toHaveBeenCalled()
-    await provider.sandbox.create({ timeout: 3600000 })
-    expect(sandbox.create).toHaveBeenCalledWith({}, { timeout: 3600000 })
+    await provider.sandbox.create({ timeout: 3600001 })
+    expect(sandbox.create).toHaveBeenCalledWith({}, { timeout: 3600001 })
   })
 
   it('consumes minLifetimeMs: fills an omitted timeout, refuses a provider that cannot fit', async () => {
@@ -879,7 +878,7 @@ describe('lifetime contract', () => {
     expect(unknown.create).not.toHaveBeenCalled()
   })
 
-  it('promises only the guaranteed maxMs when plans differ, but accepts a timeout up to the best plan', async () => {
+  it('checks minLifetimeMs against maxMs when plans differ, and passes any timeout through', async () => {
     const planned = { ...base(), lifetime: { maxMs: 3600000, maxMsByPlan: { hobby: 3600000, pro: 86400000 } } as const }
     const provider = defineProvider({ name: 'planned', methods: { sandbox: planned } })({})
     expect(await refusal(provider.sandbox.create({ minLifetimeMs: 2 * 3600000 }))).toMatchObject({ code: 'insufficient' })
@@ -887,7 +886,8 @@ describe('lifetime contract', () => {
     expect(planned.create).toHaveBeenLastCalledWith({}, { timeout: 3600000 })
     await provider.sandbox.create({ timeout: 86400000 })
     expect(planned.create).toHaveBeenLastCalledWith({}, { timeout: 86400000 })
-    expect(await refusal(provider.sandbox.create({ timeout: 86400001 }))).toMatchObject({ code: 'exceeds' })
+    await provider.sandbox.create({ timeout: 86400001 })
+    expect(planned.create).toHaveBeenLastCalledWith({}, { timeout: 86400001 })
   })
 
   it('passes timeout and minLifetimeMs through to a routed provider', async () => {
@@ -898,14 +898,13 @@ describe('lifetime contract', () => {
     expect(routed.create).toHaveBeenCalledWith({}, { minLifetimeMs: 72 * 3600000 })
   })
 
-  it('validates extendLifetime against maxMs before asking the adapter', async () => {
+  it('refuses only a non-positive extendLifetime and passes a long one to the adapter', async () => {
     const extendLifetime = vi.fn().mockResolvedValue(undefined)
     const { provider } = capped({ extendLifetime })
     const instance = await provider.sandbox.create()
-    expect(await refusal(instance.extendLifetime!(3600001))).toMatchObject({ code: 'exceeds' })
     expect(await refusal(instance.extendLifetime!(-1))).toMatchObject({ code: 'invalid' })
     expect(extendLifetime).not.toHaveBeenCalled()
-    await instance.extendLifetime!(600000)
-    expect(extendLifetime).toHaveBeenCalledWith({ id: 'v1' }, 600000)
+    await instance.extendLifetime!(3600001)
+    expect(extendLifetime).toHaveBeenCalledWith({ id: 'v1' }, 3600001)
   })
 })

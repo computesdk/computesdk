@@ -40,9 +40,11 @@ export const kubiSizes: InstanceSizeResolver<KubiConfig> = (_config, profile) =>
     : { status: 'unsupported', reason: 'Kubi has one size: 4 vCPU, 8 GiB, a 50 GB disk.' };
 
 // A disposable screen ends at its end time, set from `timeout` at create; it can be moved later.
-// Kubi takes at most 30 days at create. Whether that also caps the total
-// after extends isn't stated, so 30 days is the max we promise.
-export const kubiLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_S * 1000 } as const;
+// No maximum: `ends_in_s` is "minimum 60, maximum 2592000 ... Default: no end time", and PATCH
+// `ends_at` can "set, move or (null) clear the end time" with no maximum stated
+// (https://docs.trykubi.com/api/2026-10-22/openapi.json, CreateScreen / UpdateScreen). A create
+// `timeout` past 30 days is sent as no end time.
+export const kubiLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, unbounded: true } as const;
 
 // Kubi stops a command at `timeout_s`, which runCommand (index.ts) clamps to 86,400 s, so a longer `timeout`
 // still ends at 24 h. With no `timeout` it sends `timeout_s: 0`, which runs "until you kill it"

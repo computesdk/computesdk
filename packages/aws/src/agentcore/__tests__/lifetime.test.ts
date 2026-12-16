@@ -35,12 +35,15 @@ describe('agentcore lifetime', () => {
     expect(sessionTimeout()).toBe(3601);
   });
 
-  it('prefers create timeout over config and clamps config to 8 h', async () => {
+  it('prefers create timeout over config and sends either past 8 h unchanged', async () => {
     await agentcore({ region: 'us-west-2', sessionTimeoutSeconds: 1200 }).sandbox.create({ timeout: 60_000 });
     expect(sessionTimeout()).toBe(60);
     client.resetHistory();
     await agentcore({ region: 'us-west-2', sessionTimeoutSeconds: 99_999 }).sandbox.create();
-    expect(sessionTimeout()).toBe(28_800);
+    expect(sessionTimeout()).toBe(99_999);
+    client.resetHistory();
+    await agentcore({ region: 'us-west-2' }).sandbox.create({ timeout: 9 * 3_600_000 });
+    expect(sessionTimeout()).toBe(32_400);
   });
 
   it('reports the session timeout from getInfo', async () => {

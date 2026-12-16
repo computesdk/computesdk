@@ -25,7 +25,6 @@ import {
   promigenceSizes,
   promigenceLifetime,
   promigenceCommandLimit,
-  PROMIGENCE_MAX_LIFETIME_MS,
   show,
   promigencePauseCapabilities,
 } from './metadata';
@@ -71,7 +70,7 @@ export interface PromigenceConfig {
    */
   snapshot?: string;
   /**
-   * Sandbox lifetime in milliseconds (running time) when `create()` sets none, clamped to 24 h;
+   * Sandbox lifetime in milliseconds (running time) when `create()` sets none, sent as is;
    * also the bound on a command that sets none. Default: your account's (15 minutes unless raised).
    */
   timeout?: number;
@@ -297,8 +296,8 @@ const MIN_TIMEOUT_HEADROOM_MS = 60_000;
 
 /**
  * Keeps a sandbox `ms` more from now. Its timeout is a total of running time (paused time does
- * not count), so it becomes what the sandbox has run plus `ms`, clamped to the account's session
- * limit (`me().limits.max_session_s`) when it names one. Without the running time, the sandbox's
+ * not count), so it becomes what the sandbox has run plus `ms`, sent as is: Promigence rejects one
+ * past the account's session limit (`me().limits.max_session_s`). Without the running time, the sandbox's
  * age stands in: it is never less, so the sandbox lives at least `ms` more.
  */
 async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<void> {
@@ -323,8 +322,6 @@ async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<voi
   }
   let timeoutMs = Math.ceil(ran + Math.max(ms, MIN_TIMEOUT_HEADROOM_MS));
   try {
-    const maxSessionS = (await inst.client.me()).limits?.max_session_s;
-    if (typeof maxSessionS === 'number' && maxSessionS > 0) timeoutMs = Math.min(timeoutMs, maxSessionS * 1000);
     await inst.sandbox.setTimeout(timeoutMs);
   } catch (e) {
     rethrow(e, 'lifetime extension');
@@ -478,8 +475,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
             'Pass one of them.'
           );
         }
-        // Core has refused a create timeout past the highest plan's limit; the config's is clamped to it here.
-        const timeoutMs = o.timeout ?? (config.timeout === undefined ? undefined : Math.min(config.timeout, PROMIGENCE_MAX_LIFETIME_MS));
+        const timeoutMs = o.timeout ?? config.timeout;
         const spendCap = spendCapFor(o.spendCap, config);
         const tier = o.tier ?? config.tier;
         const optimizeFor = o.optimizeFor ?? config.optimizeFor;

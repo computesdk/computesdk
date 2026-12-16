@@ -97,9 +97,9 @@ never loosen it, and one it cannot honour is refused rather than weakened.
 
 - Sandbox lifecycle: `create`, `getById`, `list`, `destroy`
 - `runCommand`, with `cwd`, `env`, `timeout` and `background`
-- Lifetime: unknown (`lifetime: { unknown: true }`), because of the idle
-  timeout below. A sandbox created without `timeout` has no lifetime unless the server sets
-  `limits.max_lifetime_secs` (none by default). `extendLifetime(ms)` sets
+- Lifetime: unbounded (`lifetime: { unbounded: true }`): a self-hosted server whose
+  `limits.max_lifetime_secs` is none by default. A sandbox created without `timeout` has no lifetime unless the server sets
+  that limit. `extendLifetime(ms)` sets
   `lifetime_secs` to the sandbox's age plus `ms`. A sandbox with no process
   running and no request using it is ended after the server's idle timeout
   (1800 s by default)

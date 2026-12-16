@@ -66,13 +66,14 @@ export const boatSizes: InstanceSizeResolver<BoatMetadataConfig> = (config, prof
 };
 
 /**
- * Unknown. Every `timeout` maps to Boat's auto-stop (`ttlSeconds`), which stops the sandbox, and its
- * limit depends on the account: "Auto-stop | Default 1 hour. Maximum 30 days, or off. Trial: 2 hours
- * maximum" (https://docs.boat.dev/limits), gifted fair-use accounts carry their own `maxTtlSeconds`
- * (@boatdev/sdk src/models/LimitsFieldsGiftLimit.ts), and CI sandboxes (`ci: true`) cap it at 6 hours
- * (CreateSandboxRequest.ts). The config does not say which account it is.
+ * Every `timeout` maps to Boat's auto-stop (`ttlSeconds`): "Auto-stop | Default 1 hour. Maximum 30
+ * days, or off. Trial: 2 hours maximum" (https://docs.boat.dev/limits).
  */
-export const boatLifetime: DeclaredLifetime = { unknown: true, defaultMs: DEFAULT_LIFETIME_MS };
+export const boatLifetime: DeclaredLifetime = {
+  maxMs: 7_200_000,
+  defaultMs: DEFAULT_LIFETIME_MS,
+  maxMsByPlan: { trial: 7_200_000, paid: 2_592_000_000 },
+};
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boatPauseCapabilities: PauseCapabilities = { memory: false };

@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, DeclaredCommandLimit, DeclaredLifetime, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
 
 export interface Ec2SpotOptions {
   /** Max total Spot price per hour, e.g. "0.05". */
@@ -52,21 +52,11 @@ export interface Ec2MetadataConfig {
 
 export const PROVIDER = 'aws-ec2';
 
-// An on-demand instance has no AWS deadline or idle timer: it stays `running` until it is stopped or
-// terminated (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html), in the
-// caller's own account and launch template, so it is treated as self-hosted. The adapter sets no shutdown
-// timer, so a create `timeout` is not sent and the platform enforces it. No extend (nothing to move).
+// EC2 sets no deadline on an instance: it runs until it is stopped or terminated
+// (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html). The adapter sets
+// no shutdown timer, so a create `timeout` is ignored and the platform enforces it. Spot instances can
+// be reclaimed by AWS at any time, but that is capacity, not a lifetime limit. No extend (nothing to move).
 export const ec2Lifetime = { unbounded: true } as const;
-
-// A Spot instance can be taken back at any time, busy or not: "Amazon EC2 can interrupt your Spot
-// Instance when it needs it back" (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-interruptions.html).
-// No running time can be promised, so a Spot config declares unknown.
-export const ec2SpotLifetime = { unknown: true } as const;
-
-/** The lifetime for a config: unbounded on-demand, unknown when `spot` is set. */
-export function ec2LifetimeFor(config: { spot?: unknown } = {}): DeclaredLifetime {
-  return config.spot ? ec2SpotLifetime : ec2Lifetime;
-}
 
 // pause/resume = StopInstances/StartInstances: EBS disk survives, memory and processes don't.
 // (Hibernation would keep memory but needs a hibernation-enabled launch template; not used.)
@@ -92,6 +82,6 @@ export function ec2Metadata(config: Ec2MetadataConfig = {}): {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...ec2LifetimeFor(config), extendable: false }, commandLimit: ec2CommandLimit, pause: ec2PauseCapabilities },
+    sandbox: { lifetime: { ...ec2Lifetime, extendable: false }, commandLimit: ec2CommandLimit, pause: ec2PauseCapabilities },
   };
 }

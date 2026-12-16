@@ -88,10 +88,11 @@ export const arkerSizes: InstanceSizeResolver<ArkerConfig> = (config, profile, o
   return { status: 'supported', nativeOptions: { templateId: golden, ...sized } };
 };
 
-// Arker deletes a VM by a schedule rule (`after_created`, up to 2592000 s / 30 days,
-// @arker-ai/sdk dist/index.d.ts). Without a rule nothing in the SDK schedules an end,
-// but Arker does not state that a VM runs until deleted or that there is no maximum: unknown.
-export const arkerLifetime = { unknown: true } as const;
+// Arker ends a VM only by a schedule rule the caller writes (`after_created`, "up to 30 days",
+// https://arker.ai/docs/api/policies); the rule is optional, and "`sleep infinity`" keeps "a VM
+// alive forever" (https://arker.ai/docs/api/vms). A `timeout` past 30 days gets no rule, so the
+// VM lives until it is destroyed.
+export const arkerLifetime = { unbounded: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const arkerPauseCapabilities: PauseCapabilities = { memory: true };

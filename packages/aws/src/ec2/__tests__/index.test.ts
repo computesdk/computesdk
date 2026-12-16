@@ -722,14 +722,8 @@ describe('helpers', () => {
 });
 
 describe('ec2 lifetime', () => {
-  it('declares no lifetime limit on-demand: an instance runs until it is terminated', () => {
-    expect(ec2(makeConfig({ spot: undefined })).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
-    expect(ec2(makeConfig({ spot: false })).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
-  });
-
-  it('declares an unknown lifetime for Spot, which AWS can reclaim at any time', () => {
-    expect(ec2(makeConfig({ spot: true })).sandbox.lifetime).toEqual({ unknown: true, extendable: false });
-    expect(ec2(makeConfig()).sandbox.lifetime).toEqual({ unknown: true, extendable: false });
+  it('declares no lifetime limit: an instance runs until it is terminated', () => {
+    expect(ec2(makeConfig()).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
   });
 });
 

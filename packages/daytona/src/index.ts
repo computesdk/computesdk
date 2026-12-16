@@ -16,7 +16,6 @@ import type {
 } from '@computesdk/provider';
 import {
   DEFAULT_LIFETIME_S,
-  MAX_LIFETIME_S,
   daytonaCommandLimit,
   daytonaLifetime,
   daytonaMetadata,
@@ -110,10 +109,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         }
 
         // Absolute lifetime (`lifecyclePolicy.timeoutSeconds`) on every create path,
-        // snapshot restore included. Core refused an options.timeout above the
-        // maximum; a config default is clamped to it.
+        // snapshot restore included, sent as given.
         const timeout = options?.timeout
-          ?? (config.timeout !== undefined && config.timeout > 0 ? Math.min(config.timeout, MAX_LIFETIME_S * 1000) : DEFAULT_LIFETIME_S * 1000);
+          ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_LIFETIME_S * 1000);
 
         try {
           const d = client({ ...config, apiKey });
@@ -191,10 +189,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'pause' : 'delete';
           const policy: Record<string, unknown> = {
             timeoutSeconds: lifetimeSeconds(timeout),
-            // DISABLED (-1) opts out of a project idle default, which would not see a background job.
-            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 ? {
+            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
               idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: idleAction,
-            } : { idleExpirySeconds: -1 }),
+            }),
             ...lifecyclePolicy,
           };
           if (Object.keys(policy).length > 0) createOptions.lifecyclePolicy = policy;
@@ -390,8 +387,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       commandLimit: daytonaCommandLimit,
       // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).
       extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
-        const timeoutSeconds = Math.min(lifetimeSeconds(ms), MAX_LIFETIME_S);
-        await sandbox.updateLifecyclePolicy({ timeoutSeconds });
+        await sandbox.updateLifecyclePolicy({ timeoutSeconds: lifetimeSeconds(ms) });
       },
     },
 

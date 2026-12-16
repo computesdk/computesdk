@@ -298,34 +298,26 @@ interface InstanceInfo {
 
 ## 3a. Lifetime and Pause (required)
 
-The router places sandboxes by these declarations ("I need 72 hours" only goes to
-a provider that can run 72 hours), so every adapter declares them, and the
-adapter's behaviour must match what it declares. The conformance suite
+The router uses these declarations to decide where a job can go ("I need 72
+hours" only goes to a provider whose maximum timeout is at least 72 hours), so
+every adapter declares them. The declaration is information only: the SDK never
+refuses or shortens a `timeout` because of it. The conformance suite
 (`runProviderTestSuite`) checks the declaration offline. See the
 [adapter lifetime and lifecycle table](docs/reference/sandbox-lifetimes.md) for current coverage.
 That table is generated from the declarations: run `pnpm lifetimes:table` after changing one (CI checks it).
 
 ### `lifetime` — always declared
 
-| Declare | When |
-|---|---|
-A declaration is a promise. The router sends a job that needs X hours only to a
-provider whose declaration guarantees X, so declare only what you can prove holds
-for every customer of the adapter. When in doubt, declare `unknown`.
+The question it answers: if a caller sets a 48-hour timeout, will the provider
+end the sandbox earlier (say at 24 hours) anyway? Only the provider's maximum
+timeout counts. Idle stops, spend caps and credit pools don't.
 
 | Declare | When |
 |---|---|
-| `{ maxMs, defaultMs?, maxMsByPlan? }` | The vendor documents a hard maximum (docs, SDK validation, API schema). `maxMs` is what every plan gets: if plans differ and the adapter's config doesn't name the plan, it's the lowest plan's limit, with each plan's limit in `maxMsByPlan`. Core refuses a `timeout` only above the highest plan's limit. |
-| `{ unbounded: true, defaultMs? }` | The vendor explicitly states a sandbox runs until it is deleted (e.g. "runs until you delete it", "0 = never") on every plan, or the infrastructure is self-hosted, **and** nothing else can end a busy sandbox (see below). |
+| `{ maxMs, defaultMs?, maxMsByPlan? }` | The vendor documents a maximum timeout (docs, SDK validation, API schema). If it depends on the plan, list every plan's limit in `maxMsByPlan` (keys are plan names a user would recognise) and set `maxMs` to the lowest one, unless the adapter's config names the plan. |
+| `{ unbounded: true, defaultMs? }` | The vendor documents no maximum timeout, or a setting for no deadline ("runs until you delete it", "0 = never"), or the infrastructure is self-hosted. |
 | `{ routed: true }` | Only the hosted platform provider. |
-| `{ unknown: true, defaultMs? }` | Anything else. No lifetime field, no listed ceiling, a plan you can't tell, or silence in the docs is not evidence of no cap. Unknown providers never satisfy a minimum-lifetime request. |
-
-A job that is paused, stopped or deleted before it finishes wasn't given its
-lifetime. So an idle timer (stop, pause, hibernate, delete) is a cap when it can
-fire on a sandbox that is running a job, including one with no API traffic. It
-isn't a cap only when the vendor counts running processes as activity, or the
-adapter turns the timer off on every create that requests a lifetime. Otherwise
-declare the idle limit as `maxMs` or declare `unknown`.
+| `{ unknown: true, defaultMs? }` | The vendor doesn't document its maximum timeout. Silence in the docs is not evidence of no cap. Unknown providers never satisfy a minimum-lifetime request. |
 
 - Cite the source (docs URL or SDK type) next to every `maxMs` / `unbounded`.
 - `defaultMs` = what the adapter applies when the caller passes no `timeout`.
@@ -333,25 +325,26 @@ declare the idle limit as `maxMs` or declare `unknown`.
 
 ### `create({ timeout })`
 
-- Core refuses `timeout <= 0` and `timeout > maxMs` before your `create` runs
-  (`InstanceLifetimeError`), and turns `minLifetimeMs` into `timeout`. The adapter
+- Core refuses only `timeout <= 0` (`InstanceLifetimeError`), and turns
+  `minLifetimeMs` into `timeout` after checking it against `maxMs`. The adapter
   never sees `minLifetimeMs`.
 - Map `options.timeout ?? config.timeout ?? <default>` to the vendor's
   **absolute** lifetime field, in every create path (fresh, template, snapshot
   restore). Use `lifetimeSeconds(ms)` / `lifetimeMinutes(ms)` from
-  `@computesdk/provider` (rounds up, at least 1). Clamp `config.timeout` to `maxMs`.
+  `@computesdk/provider` (rounds up, at least 1).
+- Send the timeout as given. Never shorten it to a cap: an account may allow
+  more than the published limit, and the vendor rejects what it won't honor.
+  Converting it to the vendor's no-deadline setting is fine when that gives at
+  least the requested time.
 - Never use `timeout` as an idle timer, a readiness/poll deadline, or an HTTP
   timeout. Those get their own config fields.
-- If the vendor's timed field is shorter than the requested timeout but the vendor
-  has its own no-expiry setting (no TTL, `0 = never`), use that setting. The
-  platform enforces its own deadline.
 
 ### `extendLifetime(instance, ms)` — when the vendor can move the deadline
 
 The deadline becomes **now + ms**. A vendor that counts from creation gets
 `age + ms`; a vendor that only adds time adds what reaches now + ms (nothing if
-the deadline is already later). Core has already refused `ms > maxMs`.
-
+the deadline is already later). Pass long values through rather than
+shortening them; a vendor that takes at most N per call may be called repeatedly.
 ### `pause` / `resume` — when the vendor has them
 
 Implement both, with `pauseCapabilities: { memory }` (whether running processes

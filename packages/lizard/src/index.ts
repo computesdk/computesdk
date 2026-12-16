@@ -1,6 +1,6 @@
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
-import { defineProvider, escapeShellArg, InstanceLifetimeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, DeclaredCommandLimit, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 export interface LizardConfig {
@@ -241,20 +241,17 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
       // command and lifetime limits"), but on the Pro trial `timeoutMs` is "at most
       // 3,600,000 (1 hour): `0` gets 1 hour, longer fails with 403
       // TRIAL_SANDBOX_LIFETIME" (https://github.com/lizard-build/lizard-sdk/blob/main/docs/sandboxes.md,
-      // create options). The config can't state the plan, so the guarantee is the
-      // trial's hour; a paid plan takes any deadline up to MAX_TIMEOUT_MS, which the
-      // adapter sends as-is. The idle pause (`idleTimeoutMs`) is off by default and
+      // create options). The config can't state the plan, so maxMs is the trial's hour;
+      // a paid plan takes any deadline up to MAX_TIMEOUT_MS, and a longer create
+      // timeout is sent as 0 (no deadline). The idle pause (`idleTimeoutMs`) is off by default and
       // never sent. This adapter applies the SDK's five-minute default when no timeout is given.
       lifetime: { maxMs: TRIAL_MAX_LIFETIME_MS, defaultMs: DEFAULT_LIFETIME_MS, maxMsByPlan: { trial: TRIAL_MAX_LIFETIME_MS, paid: MAX_TIMEOUT_MS } },
       commandLimit: lizardCommandLimit,
       extendLifetime: async (sandbox, ms) => {
         // A sandbox made without a deadline has none; setTimeout would give it one.
         if (!Number.isFinite(Date.parse((await sandbox.getInfo()).endAt))) return;
-        // setTimeout counts from now and takes 1000 through 2147483647 ms; refuse more rather than
-        // clamp, since the deadline can't then be removed.
-        if (ms > MAX_TIMEOUT_MS) {
-          throw new InstanceLifetimeError('exceeds', `Lizard can extend a sandbox by at most ${MAX_TIMEOUT_MS} ms`, MAX_TIMEOUT_MS);
-        }
+        // setTimeout counts from now and takes 1000 through 2147483647 ms; a longer request is sent
+        // as-is for Lizard to accept or reject.
         await sandbox.setTimeout(Math.max(Math.ceil(ms), MIN_TIMEOUT_MS));
       },
       // Pause keeps memory and running processes (SDK `Sandbox.pause` doc).

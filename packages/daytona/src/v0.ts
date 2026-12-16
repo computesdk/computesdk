@@ -338,8 +338,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       },
       pauseCapabilities: daytonaV0PauseCapabilities,
 
-      // v0 sets no TTL and no auto-delete unless asked, but auto-stop/auto-pause are on by
-      // default (SDK v0/Daytona.d.ts CreateSandboxBaseParams), so the lifetime is unknown.
+      // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams).
       lifetime: daytonaV0Lifetime,
       commandLimit: daytonaV0CommandLimit,
       // `setTtl` re-anchors the deadline from now in whole minutes; 0 would turn the TTL off.

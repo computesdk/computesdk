@@ -31,14 +31,6 @@ export interface BeadConfig {
 export const BEAD_DOMAIN = 'bead.run';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
-/**
- * bead's create takes `timeout` in whole seconds as an int32 with no maximum
- * (`NewSandboxV2.timeout`: `format: int32, minimum: 1`, https://docs.bead.run/openapi.json);
- * the billing limits table names no create cap either, only the funds reserved for it
- * (https://docs.bead.run/billing.md). Restores and forks through bead's own routes take at
- * most 86 400 s, but this adapter restores through create.
- */
-const MAX_TIMEOUT_MS = 2_147_483_647 * 1000;
 const MIN_CONNECT_TIMEOUT_MS = 1_000;
 
 /**
@@ -137,7 +129,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         const createOpts: SandboxOpts = {
           template, cpuCount, allowInternetAccess, network, iam, mcp, volumeMounts, lifecycle,
           idempotencyKey, requestTimeoutMs, retries, signal,
-          timeoutMs: timeout ?? Math.min(config.timeout ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS), envs, metadata,
+          timeoutMs: timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS, envs, metadata,
           ...connectionOptions(config),
         };
         try {
@@ -248,9 +240,10 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
       pauseCapabilities: { memory: true },
 
-      // Unknown: bead publishes no maximum lifetime. The int32 seconds of its `timeout` field
-      // (MAX_TIMEOUT_MS) is a field width, not a documented cap. At the deadline the machine is
-      // deleted (https://docs.bead.run/sandbox.md).
+      // Unknown: bead publishes no maximum lifetime for create. `NewSandboxV2.timeout` is whole
+      // seconds, `format: int32, minimum: 1` (https://docs.bead.run/openapi.json): a field width,
+      // not a documented cap; the billing limits table names none either (https://docs.bead.run/billing.md).
+      // At the deadline the machine is deleted (https://docs.bead.run/sandbox.md).
       lifetime: { unknown: true, defaultMs: DEFAULT_TIMEOUT_MS },
       // Commands run through the e2b SDK's envd stream with its 60 s default disabled
       // (`timeoutMs: 0`, launch() in process.ts); untimed commands run until they exit.

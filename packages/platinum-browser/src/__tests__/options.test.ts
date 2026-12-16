@@ -133,15 +133,13 @@ describe('platinum-browser create', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('caps a timeout past seven days and warns once', async () => {
+  it('passes a timeout past seven days through unchanged, without a warning', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const provider = await fresh();
     const calls = mockFetch();
     await provider.session.create({ timeout: 30 * 86400 });
-    await provider.session.create({ timeout: 30 * 86400 });
-    expect(calls[0].body.max_duration_minutes).toBe(10080);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain("'timeout'");
+    expect(calls[0].body.max_duration_minutes).toBe(30 * 1440);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('passes a region through, and drops another vendor\'s region name with one warning', async () => {

@@ -503,7 +503,7 @@ describe('snapshots and templates', () => {
 });
 
 describe('lifetime and pause', () => {
-  it('declares an unverified lifetime (the service closes on December 24, 2026) and no extend', () => {
+  it('declares an unknown lifetime (the service closes on a fixed date) and no extend', () => {
     expect(provider().sandbox.lifetime).toEqual({ unknown: true, extendable: false });
   });
 

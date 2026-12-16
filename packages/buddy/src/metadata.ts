@@ -132,14 +132,12 @@ export const buddySizes: InstanceSizeResolver<BuddyConfig> = (_config, profile) 
 export const buddyPauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
- * Unknown. Buddy "does not delete Sandboxes on a fixed schedule", but this adapter
- * always sets Buddy's inactivity stop (`idleTimeout`, one hour by default), and a busy
- * sandbox can hit it: "Executing a command resets the countdown at the moment it runs;
- * a process left running in the background afterwards does not keep resetting it"
- * (https://buddy.works/docs/sandboxes/lifecycle.md, "Sandbox timeout"). A create
- * `timeout` is not sent.
+ * No fixed runtime cap: Buddy "does not delete Sandboxes on a fixed schedule";
+ * its only automatic stop is `timeout`, "the number of seconds of inactivity
+ * after which it stops automatically" (https://buddy.works/docs/sandboxes/lifecycle.md).
+ * That idle stop (disk kept) is not a lifetime cap, so a create `timeout` is not sent.
  */
-export const buddyLifetime = { unknown: true } as const;
+export const buddyLifetime = { unbounded: true } as const;
 
 // Untimed foreground commands use `POST .../exec`, which stops waiting after 60 s; timed ones use
 // `execs`, which Buddy stops after 90 minutes (commands.ts header, Buddy sandbox API docs).

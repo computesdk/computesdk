@@ -404,10 +404,10 @@ export const hopx = defineProvider<HopxSandbox, HopxConfig>({
         return sandbox;
       },
 
-      // Unverified. `timeoutSeconds` on create: "Auto-kill sandbox after specified seconds (default: no
-      // timeout)", but "There's no maximum timeout limit (subject to your plan)"
-      // (https://docs.hopx.ai/api/control-plane/set-timeout), and no plan's limit is published.
-      lifetime: { unknown: true },
+      // No maximum: `timeoutSeconds` on create: "Auto-kill sandbox after specified seconds (default: no
+      // timeout)", and "No maximum - There's no maximum timeout limit (subject to your plan)"
+      // (https://docs.hopx.ai/api/control-plane/set-timeout); no plan publishes a lower one.
+      lifetime: { unbounded: true },
       // `/commands/run` "timeout: Command timeout in seconds (default: 30)"
       // (https://docs.hopx.ai/api/vm-agent/run-command.md); @hopx-ai/sdk 0.5.1 Commands.run sends
       // `timeout || 30` with an axios (not fetch) deadline of timeout + 30 s. No maximum is documented.

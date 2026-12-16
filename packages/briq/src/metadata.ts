@@ -46,16 +46,12 @@ export const briqSizes: InstanceSizeResolver<BriqConfig> = (_config, profile, op
 };
 
 /**
- * Unknown. This adapter sets no `ttl` (a create `timeout` is accepted and not
- * sent) and leaves `sleep` at its default, "1h": the machine stops after an hour
- * without use, and use is API calls, URL requests and `async` execs while they
- * run, not a process the briq runs on its own. A key's daily spend cap (default
- * `dailySpendCapCents: 1000`) also stops briqs in use: "The spend cap and the
- * credits are what bound a briq in use".
- * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("Sleep", "What counts as use", "Other stops");
- * https://briq.cloud/docs/concepts/keys-and-policy.md
+ * No maximum: "Only a `ttl`, which you set, ends a briq at a given time", and
+ * "Without it, a briq lives until it is destroyed". This adapter sets none (a
+ * create `timeout` is accepted and not sent).
+ * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("Maximum lifetime", "Other stops")
  */
-export const briqLifetime = { unknown: true } as const;
+export const briqLifetime = { unbounded: true } as const;
 
 /**
  * `pause` is Briq's stop: "Machine stopped, disk kept"; `resume` starts it and

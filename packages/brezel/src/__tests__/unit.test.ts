@@ -129,11 +129,11 @@ describe('Brezel provider lifecycle boundaries', () => {
     expect((await sandbox.getInfo()).timeout).toBe(5_000)
   })
 
-  it('rejects lifetimes above Brezel maximum before provisioning', async () => {
-    await expect(
-      provider().sandbox.create({ timeout: 2_592_000_001 }),
-    ).rejects.toMatchObject({ code: 'exceeds' })
-    expect(h.state.createOptions).toHaveLength(0)
+  it('sends lifetimes above Brezel maximum unchanged, for Brezel to refuse', async () => {
+    await provider().sandbox.create({ timeout: 2_592_000_001 })
+    expect(h.state.createOptions).toEqual([
+      expect.objectContaining({ ttlSeconds: 2_592_001 }),
+    ])
   })
 
   it('lets the ComputeSDK factory clean up a sandbox created after abort', async () => {

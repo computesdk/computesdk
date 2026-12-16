@@ -183,8 +183,8 @@ describe('snapshots', () => {
 });
 
 describe('lifetime', () => {
-  it('declares an unverified lifetime: the idle pause can fire on a silent busy machine, and Free caps a run', () => {
-    expect(provider.instances.lifetime).toEqual({ unknown: true, extendable: false });
+  it('declares the Free max-run pause as the maximum', () => {
+    expect(provider.instances.lifetime).toEqual({ maxMs: 7_200_000, maxMsByPlan: { free: 7_200_000 }, extendable: false });
   });
 
   it('declares the command limit: 60 s untimed, 300 s at most through one fetch', () => {

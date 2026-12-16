@@ -226,11 +226,11 @@ describe('modal lifetime', () => {
     expect((await sandbox.getInfo()).timeout).toBe(91_000);
   });
 
-  it('uses config.timeout, clamped to the 24h max', async () => {
+  it('uses config.timeout, sent unchanged past the 24h max', async () => {
     await modal({ tokenId: 't', tokenSecret: 's', timeout: 120_000 }).sandbox.create();
     expect(sentTimeout()).toBe(120_000);
     await modal({ tokenId: 't', tokenSecret: 's', timeout: 7 * 86_400_000 }).sandbox.create();
-    expect(sentTimeout()).toBe(86_400_000);
+    expect(sentTimeout()).toBe(7 * 86_400_000);
   });
 
   it('forwards the lifetime when restoring a snapshot', async () => {
@@ -238,9 +238,9 @@ describe('modal lifetime', () => {
     expect(sentTimeout()).toBe(3_600_000);
   });
 
-  it('refuses a create timeout above 24h before creating', async () => {
-    await expect(modal({ tokenId: 't', tokenSecret: 's' }).sandbox.create({ timeout: 86_400_001 })).rejects.toThrow(/at most/);
-    expect(createSandbox).not.toHaveBeenCalled();
+  it('passes a create timeout above 24h through for Modal to accept or reject', async () => {
+    await modal({ tokenId: 't', tokenSecret: 's' }).sandbox.create({ timeout: 86_401_000 });
+    expect(sentTimeout()).toBe(86_401_000);
   });
 });
 

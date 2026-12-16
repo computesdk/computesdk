@@ -66,9 +66,9 @@ describe('lightning lifetime', () => {
     expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
-  it('is unknown on spot capacity, which can end a sandbox early', () => {
-    expect(lightning({ apiKey: 'k', spot: true }).instances.lifetime).toEqual({ unknown: true, extendable: true });
-    expect(lightningMetadata({ spot: true }).sandbox.lifetime).toEqual({ unknown: true, extendable: true });
+  it('stays unbounded on spot capacity (interruption is not a timeout)', () => {
+    expect(lightning({ apiKey: 'k', spot: true }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
+    expect(lightningMetadata({ spot: true }).sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
   it('sends no timeout when none is given, so the sandbox runs until deleted', async () => {

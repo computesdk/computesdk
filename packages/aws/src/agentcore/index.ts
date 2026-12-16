@@ -27,7 +27,7 @@ import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-
 import { randomUUID } from 'node:crypto';
 import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
-import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, clampSessionTimeout } from './internal.js';
+import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, toSessionTimeoutSeconds } from './internal.js';
 import { agentcoreLifetime, agentcoreCommandLimit, DEFAULT_SESSION_TIMEOUT_SECONDS } from './metadata.js';
 
 export { agentcoreMetadata } from './metadata.js';
@@ -186,12 +186,11 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
         const client = createClient(config);
         const codeInterpreterIdentifier = config.codeInterpreterIdentifier || DEFAULT_CODE_INTERPRETER;
         // sessionTimeoutSeconds is AgentCore's absolute session TTL. Per-create
-        // `timeout` (ms, already checked against maxMs by core) wins over config;
-        // config is clamped into AgentCore's accepted range (≤ 8 h) so an
-        // out-of-bounds value doesn't fail with a raw ValidationException.
+        // `timeout` (ms) wins over config. Neither is lowered to the 8 h maximum:
+        // AgentCore refuses a longer one.
         const sessionTimeoutSeconds = options?.timeout
-          ? clampSessionTimeout(lifetimeSeconds(options.timeout))
-          : clampSessionTimeout(config.sessionTimeoutSeconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS);
+          ? toSessionTimeoutSeconds(lifetimeSeconds(options.timeout))
+          : toSessionTimeoutSeconds(config.sessionTimeoutSeconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS);
 
         try {
           const response = await client.send(

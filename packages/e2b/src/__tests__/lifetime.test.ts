@@ -40,15 +40,17 @@ describe('E2B lifetime (mock-only)', () => {
     expect(setTimeout).toHaveBeenLastCalledWith(timeout);
   });
 
-  it('maps timeout to timeoutMs: option, config default (clamped to the guarantee), adapter default, template path', async () => {
+  it('maps timeout to timeoutMs as given: option, config default, adapter default, template path', async () => {
     await e2b({ apiKey: 'e2b_test' }).instances.create();
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 300_000 }));
     await e2b({ apiKey: 'e2b_test', timeout: 3_600_000 }).instances.create();
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 3_600_000 }));
     await e2b({ apiKey: 'e2b_test', timeout: 10 * 86_400_000 }).instances.create();
-    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 3_600_000 }));
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 10 * 86_400_000 }));
     await e2b({ apiKey: 'e2b_test', lifetimePlan: 'pro', timeout: 10 * 86_400_000 }).instances.create();
-    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 86_400_000 }));
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 10 * 86_400_000 }));
+    await e2b({ apiKey: 'e2b_test' }).instances.create({ timeout: 10 * 86_400_000 });
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 10 * 86_400_000 }));
     await e2b({ apiKey: 'e2b_test', timeout: 60_000 }).instances.create({ timeout: 7_200_000 });
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 7_200_000 }));
     await e2b({ apiKey: 'e2b_test' }).instances.create({ templateId: 'tpl', timeout: 900_000 });
@@ -61,6 +63,7 @@ describe('E2B lifetime (mock-only)', () => {
     expect(setTimeout).toHaveBeenLastCalledWith(600_000);
     await instance.extendLifetime!(86_400_000);
     expect(setTimeout).toHaveBeenLastCalledWith(86_400_000);
-    await expect(instance.extendLifetime!(86_400_001)).rejects.toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' });
+    await instance.extendLifetime!(86_400_001);
+    expect(setTimeout).toHaveBeenLastCalledWith(86_400_001);
   });
 });

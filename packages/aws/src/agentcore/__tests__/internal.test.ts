@@ -10,7 +10,7 @@ import {
   wrapForCapture,
   parseWrappedResult,
   friendlyError,
-  clampSessionTimeout,
+  toSessionTimeoutSeconds,
   MIN_SESSION_TIMEOUT_SECONDS,
   MAX_SESSION_TIMEOUT_SECONDS,
 } from '../internal';
@@ -37,24 +37,20 @@ describe('sq (POSIX single-quote)', () => {
   });
 });
 
-describe('clampSessionTimeout', () => {
-  it('passes through in-range values (rounding up)', () => {
-    expect(clampSessionTimeout(900)).toBe(900);
-    expect(clampSessionTimeout(0.4)).toBe(MIN_SESSION_TIMEOUT_SECONDS);
+describe('toSessionTimeoutSeconds', () => {
+  it('passes through values (rounding up)', () => {
+    expect(toSessionTimeoutSeconds(900)).toBe(900);
+    expect(toSessionTimeoutSeconds(900.2)).toBe(901);
   });
 
-  it('clamps above the maximum', () => {
-    expect(clampSessionTimeout(99999)).toBe(MAX_SESSION_TIMEOUT_SECONDS);
+  it('never lowers a value above the maximum', () => {
+    expect(toSessionTimeoutSeconds(MAX_SESSION_TIMEOUT_SECONDS + 1)).toBe(MAX_SESSION_TIMEOUT_SECONDS + 1);
   });
 
-  it('clamps below the minimum', () => {
-    expect(clampSessionTimeout(0)).toBe(MIN_SESSION_TIMEOUT_SECONDS);
-    expect(clampSessionTimeout(-5)).toBe(MIN_SESSION_TIMEOUT_SECONDS);
-  });
-
-  it('defaults non-finite input to the maximum', () => {
-    expect(clampSessionTimeout(NaN)).toBe(MAX_SESSION_TIMEOUT_SECONDS);
-    expect(clampSessionTimeout(Infinity)).toBe(MAX_SESSION_TIMEOUT_SECONDS);
+  it('raises values below the minimum', () => {
+    expect(toSessionTimeoutSeconds(0.4)).toBe(MIN_SESSION_TIMEOUT_SECONDS);
+    expect(toSessionTimeoutSeconds(0)).toBe(MIN_SESSION_TIMEOUT_SECONDS);
+    expect(toSessionTimeoutSeconds(-5)).toBe(MIN_SESSION_TIMEOUT_SECONDS);
   });
 });
 

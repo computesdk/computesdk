@@ -33,9 +33,9 @@ describe('LumiCage lifetime (mock-only)', () => {
     expect(optsOf(create.mock.calls[0]).timeoutMs).toBe(7_200_000);
   });
 
-  it('clamps a config timeout to the 24 h maximum', async () => {
+  it('sends a config timeout past the 24 h maximum unchanged', async () => {
     await lumicage({ apiKey: 'e2b_test', timeout: 48 * 3_600_000 }).instances.create();
-    expect(optsOf(create.mock.calls[0]).timeoutMs).toBe(86_400_000);
+    expect(optsOf(create.mock.calls[0]).timeoutMs).toBe(48 * 3_600_000);
   });
 
   it('sets the timeout to ms from now', async () => {
@@ -44,10 +44,11 @@ describe('LumiCage lifetime (mock-only)', () => {
     expect(setTimeout).toHaveBeenLastCalledWith(600_000);
   });
 
-  it('refuses a create or extension past the 24 h maximum (core)', async () => {
-    await expect(lumicage({ apiKey: 'e2b_test' }).instances.create({ timeout: 25 * 3_600_000 })).rejects.toThrow();
+  it('passes a create or extension past the 24 h maximum through to LumiCage', async () => {
+    await lumicage({ apiKey: 'e2b_test' }).instances.create({ timeout: 25 * 3_600_000 });
+    expect(optsOf(create.mock.calls.at(-1)!).timeoutMs).toBe(25 * 3_600_000);
     const instance = await lumicage({ apiKey: 'e2b_test' }).instances.create();
-    await expect(instance.extendLifetime!(2 * 86_400_000)).rejects.toThrow();
-    expect(setTimeout).not.toHaveBeenCalled();
+    await instance.extendLifetime!(2 * 86_400_000);
+    expect(setTimeout).toHaveBeenLastCalledWith(2 * 86_400_000);
   });
 });

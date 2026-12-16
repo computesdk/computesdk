@@ -43,13 +43,12 @@ export const boxliteSizes: InstanceSizeResolver<BoxLiteConfig> = (_config, profi
 };
 
 /**
- * BoxLite's create takes no lifetime/TTL field, only `auto_stop` (an idle timer, default 900 s,
- * auto-resumed on access) and `auto_delete` (disabled by default)
- * (github.com/boxlite-ai/boxlite apps/api/src/box/constants/box-lifecycle.constants.ts,
- * apps/api/src/boxlite-rest/dto/create-box.dto.ts). Idle stop is not a lifetime cap. The hosted
- * service documents no maximum lifetime and no statement that boxes run until deleted: unknown.
+ * No maximum: BoxLite has no lifetime/TTL field. The controls that "decide when a Cloud box stops
+ * ... and when it is deleted" are `auto_stop` (an idle timer, which does not count), `auto_resume`
+ * and `auto_delete` ("Time spent stopped before the box is deleted", default `Never`)
+ * (https://docs.boxlite.ai/cloud/box-lifecycle.md). Self-hosted runtimes set no deadline either.
  */
-export const boxliteLifetime: DeclaredLifetime = { unknown: true };
+export const boxliteLifetime: DeclaredLifetime = { unbounded: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boxlitePauseCapabilities: PauseCapabilities = { memory: false };

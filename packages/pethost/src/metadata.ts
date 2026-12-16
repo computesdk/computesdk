@@ -66,17 +66,12 @@ export const pethostSizes: InstanceSizeResolver<PethostMetadataConfig> = (_confi
 };
 
 /**
- * Unknown. lifecycle.deleteAfterSeconds is "Absent = never in createSandbox" and "0 = never"
- * (pethost SDK 0.11.1, dist/sandboxes/index.d.ts `LifecycleInput.deleteAfterSeconds`), and
- * `timeout` maps to it. But idle timers can stop a busy sandbox's job: "pauseAfterIdleSeconds ...
- * Absent = 300", "stopAfterIdleSeconds ... Absent = 1800", and a sandbox is idle with "no command
- * running that was started with keepAwake" (index.d.ts `Lifecycle`, `Sandbox`); "A background
- * process alone does not keep it awake: when the sandbox pauses, the process is frozen with it"
- * (https://pethost.dev/sandboxes/auto-pause/). This adapter neither sends keepAwake nor turns those
- * timers off, and an idle sandbox "may pause sooner, whatever its lifecycle, when its server's
- * memory runs short". No default applied here.
+ * No cap: lifecycle.deleteAfterSeconds is "Absent = never in createSandbox" and "0 = never"
+ * (pethost SDK 0.11.1, dist/sandboxes/index.d.ts `LifecycleInput.deleteAfterSeconds`; a uint32 of
+ * seconds when set). `timeout` maps to it; without one the sandbox runs until deleted, unless its
+ * template sets one. No default applied here.
  */
-export const pethostLifetime = { unknown: true } as const;
+export const pethostLifetime = { unbounded: true } as const;
 
 /**
  * One foreground command: `timeoutSeconds` "Kills it after this long. Absent = never" (pethost SDK

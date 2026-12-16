@@ -533,14 +533,11 @@ export function defineProviderTests(config: ProviderTestConfig) {
         const kinds = [lifetime!.maxMs !== undefined, lifetime!.unbounded === true, lifetime!.routed === true, lifetime!.unknown === true].filter(Boolean);
         expect(kinds.length, `${name} lifetime must state exactly one of maxMs / unbounded / routed / unknown`).toBe(1);
         if (lifetime!.maxMs !== undefined) expect(lifetime!.maxMs).toBeGreaterThan(0);
-        // maxMs is the guarantee: no plan may get less than it promises.
+        // maxMs is the lowest plan's limit when it depends on the plan.
         for (const [plan, planMs] of Object.entries(lifetime!.maxMsByPlan ?? {})) {
-          expect(planMs, `${name} maxMsByPlan.${plan} is below the guaranteed maxMs`).toBeGreaterThanOrEqual(lifetime!.maxMs!);
+          expect(planMs, `${name} maxMsByPlan.${plan} is below maxMs`).toBeGreaterThanOrEqual(lifetime!.maxMs!);
         }
-        if (lifetime!.defaultMs !== undefined) {
-          expect(lifetime!.defaultMs).toBeGreaterThan(0);
-          if (lifetime!.maxMs !== undefined) expect(lifetime!.maxMs).toBeGreaterThanOrEqual(lifetime!.defaultMs);
-        }
+        if (lifetime!.defaultMs !== undefined) expect(lifetime!.defaultMs).toBeGreaterThan(0);
       });
 
       it('should refuse a non-positive timeout before create', async () => {
@@ -558,13 +555,6 @@ export function defineProviderTests(config: ProviderTestConfig) {
       }
 
       if (lifetime?.maxMs !== undefined) {
-        it('should refuse a timeout above the best plan\'s maximum before create', async () => {
-          const ceiling = Math.max(lifetime.maxMs!, ...Object.values(lifetime.maxMsByPlan ?? {}));
-          const error = await lifetimeError({ timeout: ceiling + 1 });
-          expect(error.name).toBe('InstanceLifetimeError');
-          expect(error.code).toBe('exceeds');
-        });
-
         it('should refuse a minLifetimeMs above maxMs before create', async () => {
           const error = await lifetimeError({ minLifetimeMs: lifetime.maxMs! + 1 });
           expect(error.name).toBe('InstanceLifetimeError');
@@ -579,9 +569,6 @@ export function defineProviderTests(config: ProviderTestConfig) {
         it('should declare a consistent lifetime', () => {
           if (lifetime.defaultMs !== undefined) expect(lifetime.defaultMs).toBeGreaterThan(0);
           expect(lifetime.unbounded && lifetime.maxMs !== undefined).toBeFalsy();
-          if (lifetime.maxMs !== undefined && lifetime.defaultMs !== undefined) {
-            expect(lifetime.maxMs).toBeGreaterThanOrEqual(lifetime.defaultMs);
-          }
           expect(typeof sandbox.extendLifetime === 'function').toBe(lifetime.extendable);
         });
 

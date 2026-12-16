@@ -102,13 +102,9 @@ export const styneSizes: InstanceSizeResolver<StyneConfig> = (_config, profile, 
 
 /**
  * The create `timeout` is the sandbox's absolute lifetime, "1 to 86,400 seconds on every plan and trial ... **300
- * seconds when a create leaves it out**" (https://docs.styne.ai/limits), and "a plan may allow less"
- * (https://docs.styne.ai/pause-tiers#timeouts). An account made by an agent sign-up and not claimed yet gets "300
- * seconds of sandbox time ... in total" (https://docs.styne.ai/billing#accounts-without-a-plan), and the plan isn't
- * known from config. The Starter trial's 20 VM hours are a shared pool (https://docs.styne.ai/billing). Each of these
- * limits depends on time the account has already used, so no exact lifetime can be promised: unknown.
+ * seconds when a create leaves it out**" (https://docs.styne.ai/limits).
  */
-export const styneLifetime = { unknown: true, defaultMs: DEFAULT_LIFETIME_MS } as const;
+export const styneLifetime = { maxMs: MAX_LIFETIME_MS, defaultMs: DEFAULT_LIFETIME_MS } as const;
 
 /**
  * One foreground command streams NDJSON frames over the adapter's own HTTP/2 client

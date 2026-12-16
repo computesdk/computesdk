@@ -131,17 +131,16 @@ export const CREATEOS_MIN_TIMEOUT_MINUTES = 2;
 export const CREATEOS_MAX_TIMEOUT_MINUTES = 1440;
 
 /**
- * Unknown: CreateOS publishes no maximum lifetime and doesn't state that a
- * sandbox runs until destroyed. `timeout_minutes` is optional and `expires_at`
- * is set only "when a lifetime was requested" (dist/types.d.ts:173-175, 214,
- * 250), which implies but doesn't state no cap. A `timeout` up to 24 h becomes
- * `timeout_minutes`; a longer one creates a sandbox with no lifetime, which the
- * platform ends. There is no extend endpoint (`PatchSandboxRequest` has no
+ * Unbounded: `timeout_minutes` is optional and `expires_at` is set only "when a
+ * lifetime was requested" (@nodeops-createos/sandbox dist/types.d.ts
+ * `CreateSandboxRequest`, `Sandbox`), so a create without one has no lifetime.
+ * A `timeout` up to 24 h becomes `timeout_minutes`; a longer one creates a sandbox
+ * with no lifetime, which runs at least as long. There is no extend endpoint (`PatchSandboxRequest` has no
  * lifetime field). Idle auto-pause (`auto_pause_after_seconds`, 60–86400 s) is
  * off unless set ("Omit to disable", dist/types.d.ts:202-205); this adapter
  * never sets it.
  */
-export const createosSandboxLifetime = { unknown: true } as const;
+export const createosSandboxLifetime = { unbounded: true } as const;
 
 /**
  * One foreground command is one buffered `POST /v1/sandboxes/:id/exec`
@@ -155,7 +154,7 @@ export const createosSandboxLifetime = { unknown: true } as const;
 export const createosSandboxCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 60_000 };
 
 /** The `timeout_minutes` a lifetime maps to: whole minutes rounded up (at least 2),
- *  or none when unset or past the 24 h maximum (no lifetime; the platform ends it). */
+ *  or none when unset or past the 24 h field maximum (no lifetime). */
 export function createosTimeoutMinutes(ms: number | undefined): number | undefined {
   if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return undefined;
   const minutes = Math.max(CREATEOS_MIN_TIMEOUT_MINUTES, Math.ceil(ms / 60_000));

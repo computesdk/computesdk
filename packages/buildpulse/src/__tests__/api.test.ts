@@ -33,8 +33,8 @@ afterEach(() => {
 });
 
 describe('buildpulse api mapping', () => {
-  it('declares an unknown lifetime that cannot be extended', () => {
-    expect(provider().sandbox.lifetime).toEqual({ unknown: true, extendable: false });
+  it('declares a 24 hour maximum lifetime that cannot be extended', () => {
+    expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
   });
 
   it('creates with the bearer token and maps options', async () => {

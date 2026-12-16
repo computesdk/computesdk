@@ -235,34 +235,26 @@ export interface SnapshotCapabilities {
 }
 
 /**
- * How long an instance may live, and whether that can be extended.
+ * The provider's known maximum timeout: the longest `timeout` it honors before
+ * ending the instance, so a router knows where a job of a given length can go.
  *
- * A declaration is a promise the router relies on: a create that needs X ms
- * only goes to a provider whose declaration guarantees X. `maxMs` is the
- * guaranteed limit, `unbounded: true` says there is none, and anything not
- * proven is `unknown`. Never read a missing `maxMs` alone as "no limit".
- *
- * Anything that can stop, pause or delete an instance while a job is running
- * counts against the promise: a fixed deadline, a plan's session cap, and an
- * idle timer that fires on a busy instance (unless the vendor counts running
- * processes as activity, or the adapter turns the timer off whenever a lifetime
- * is requested).
+ * Information only. The SDK passes a caller's `timeout` and extensions to the
+ * provider unchanged, since an account may have a higher limit than the one
+ * published; the provider accepts or rejects it. Idle stops, spend caps and
+ * credit pools are not part of the maximum timeout. A maximum that isn't
+ * documented is `unknown`; never read a missing `maxMs` alone as "no limit".
  */
 export interface LifetimeCapabilities {
   /** Lifetime when the caller sets no timeout, in ms. */
   defaultMs?: number;
   /**
-   * Longest continuous running interval the adapter guarantees for one create
-   * request, in ms, including extensions completed during create, on every
-   * plan the credential could be on. When the plan isn't known from config,
-   * this is the lowest plan's limit; higher plans go in `maxMsByPlan`.
+   * Longest timeout the provider honors, in ms, including extensions the
+   * adapter completes during create. When it depends on the plan and the plan
+   * isn't known from config, this is the lowest plan's limit; every plan's
+   * limit goes in `maxMsByPlan`.
    */
   maxMs?: number;
-  /**
-   * The provider never ends a running instance on its own: no deadline, no
-   * plan cap, and no idle stop, pause or delete that can fire while a job runs.
-   * Never with `maxMs`.
-   */
+  /** The provider has no maximum timeout. Never with `maxMs`. */
   unbounded?: true;
   /**
    * The provider routes each create to a backend that does its own lifetime
@@ -270,12 +262,11 @@ export interface LifetimeCapabilities {
    * unchecked, and the backend answers for them.
    */
   routed?: true;
-  /** The provider's lifetime limit is unverified. */
+  /** The provider doesn't document its maximum timeout. */
   unknown?: true;
   /**
-   * Published maximum continuous lifetime by vendor plan. Promised only to a
-   * caller that has verified the plan; `maxMs` is the guarantee otherwise.
-   * A `timeout` or extension is refused only above the highest of these.
+   * Published maximum timeout by vendor plan, keyed by plan name. A router that
+   * knows the account's plan uses that plan's limit; `maxMs` otherwise.
    */
   maxMsByPlan?: Readonly<Record<string, number>>;
   /** A bounded extension restarts the window from now when set to `remaining`. */
@@ -285,9 +276,8 @@ export interface LifetimeCapabilities {
 }
 
 /**
- * The lifetime an adapter declares. Every adapter states its limit: the
- * longest running interval (`maxMs`) it can arrange on create, `unbounded`,
- * or `unknown`. `defaultMs` is what the adapter applies when the caller sets
+ * The lifetime an adapter declares. Every adapter states its known maximum
+ * timeout (`maxMs`), `unbounded`, or `unknown`. `defaultMs` is what the adapter applies when the caller sets
  * no `timeout`.
  */
 export type DeclaredLifetime = (

@@ -32,7 +32,7 @@ export interface GetrolloutsConfig {
   domain?: string;
   /**
    * Sandbox lifetime in milliseconds when a create passes no `timeout` (default 300000).
-   * Clamped to {@link GETROLLOUTS_MAX_LIFETIME_MS}.
+   * Sent as given; the platform refuses one longer than the account's plan allows.
    */
   timeout?: number;
   /** Template used when `create()` gets no `templateId` (default `base`). */
@@ -121,9 +121,9 @@ function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number):
 
 const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
 
-/** Lifetime for a create: the request's `timeout`, else the configured one (clamped), else the default. */
+/** Lifetime for a create: the request's `timeout`, else the configured one, else the default. */
 const lifetimeOf = (config: GetrolloutsConfig, options?: CreateInstanceOptions): number =>
-  options?.timeout ?? Math.min(config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS, GETROLLOUTS_MAX_LIFETIME_MS);
+  options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS);
 
 type FsRunCommand = (sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
@@ -273,7 +273,7 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
       getInstance: (sandbox: GetrolloutsSandbox) => sandbox,
 
       // E2B API `POST /sandboxes/{id}/timeout`: the sandbox now ends `timeout` seconds from now
-      // (the `sbx.set_timeout()` the long-sessions guide uses). Core has already refused ms > maxMs.
+      // (the `sbx.set_timeout()` the long-sessions guide uses). `ms` is sent as given.
       extendLifetime: async (sandbox: GetrolloutsSandbox, ms: number): Promise<void> => {
         await apiRequest(sandbox.apiOrigin, 'POST', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/timeout`, {
           apiKey: sandbox.apiKey,
@@ -292,7 +292,7 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
       resume: async (sandbox: GetrolloutsSandbox) => {
         await apiRequest(sandbox.apiOrigin, 'POST', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/resume`, {
           apiKey: sandbox.apiKey,
-          body: { timeout: seconds(Math.min(sandbox.timeoutMs, GETROLLOUTS_MAX_LIFETIME_MS)) },
+          body: { timeout: seconds(sandbox.timeoutMs) },
           timeoutMs: 300_000,
         });
       },

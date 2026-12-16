@@ -106,12 +106,12 @@ describe('daytona-v0 sizeClass', () => {
 describe('daytona-v0 lifetime', () => {
   beforeEach(() => { vi.resetAllMocks(); });
 
-  it('declares an unknown lifetime (v0 idle auto-stop) and re-arms an existing TTL from now in whole minutes', async () => {
+  it('declares no default deadline and re-arms an existing TTL from now in whole minutes', async () => {
     const setTtl = vi.fn().mockResolvedValue(undefined);
     const refreshData = vi.fn().mockResolvedValue(undefined);
     mocks.create.mockResolvedValue({ id: 'sb-test', autoDestroyAt: '2026-01-01T00:05:00Z', setTtl, refreshData });
     const p = provider();
-    expect(p.instances.lifetime).toEqual({ unknown: true, extendable: true });
+    expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true });
     const sandbox: any = await p.instances.create({ timeout: 300_000 });
     await sandbox.extendLifetime(90_000);
     expect(refreshData).toHaveBeenCalled();

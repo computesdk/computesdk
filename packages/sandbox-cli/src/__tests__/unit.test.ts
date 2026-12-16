@@ -164,8 +164,8 @@ describe('lifetime', () => {
   const bodyOf = (calls: Array<{ key: string; body?: string }>, key: string) =>
     calls.filter((c) => c.key === key).map((c) => (c.body ? JSON.parse(c.body) : undefined));
 
-  it('declares an unknown lifetime (idle termination) that can be extended', () => {
-    expect(sandboxCli({ endpoint: 'http://127.0.0.1:7444', token: 't' }).instances.lifetime).toEqual({ unknown: true, extendable: true });
+  it('declares an unbounded lifetime (self-hosted, no maximum by default) that can be extended', () => {
+    expect(sandboxCli({ endpoint: 'http://127.0.0.1:7444', token: 't' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
   it('sends timeout as lifetime_secs, rounded up, including a long one; none sends none', async () => {

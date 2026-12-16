@@ -73,7 +73,7 @@ Without a key, the first call fails with the setup steps.
 |---|---|
 | `sizeClass` | `xs`, `sm`, `md`, `lg` or `xl`. See Sizes |
 | `cpus`, `memory_gb`, `disk_gb` | Groundbox's own size fields: 1 to 16 vCPUs, whole GB of memory up to 4 GB per vCPU, disk 1 to 100 GB. Default 2 vCPUs, 4 GB, 20 GB disk. A team runs at most two sandboxes of more than 8 vCPUs at once |
-| `timeout` | Lifetime in milliseconds, rounded up to whole minutes. Default one hour, 30 days at most |
+| `timeout` | Lifetime in milliseconds, rounded up to whole minutes and sent unchanged. Default one hour; Groundbox allows 30 days at most |
 | `on_timeout` | What the auto-stop does: `delete` (the default), or `stop` (keep the disk) or `pause` (keep memory too) so the sandbox can come back. Paid plan |
 | `envs` | Environment variables for every command |
 | `metadata` | Labels. Values that are not strings are stored as JSON. `name` is stored as the `name` label |

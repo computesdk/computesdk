@@ -19,11 +19,17 @@ describe('Novita lifetime (mock-only)', () => {
     });
   });
 
-  it('sets the timeout to ms from now', async () => {
+  it('sets the timeout to ms from now, passing one past every plan through for Novita to judge', async () => {
     const instance = await novita({ apiKey: 'sk_test' }).instances.create();
     await instance.extendLifetime!(600_000);
     expect(setTimeout).toHaveBeenLastCalledWith(600_000);
-    await expect(instance.extendLifetime!(2 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
-    expect(setTimeout).toHaveBeenCalledOnce();
+    await instance.extendLifetime!(2 * 86_400_000);
+    expect(setTimeout).toHaveBeenLastCalledWith(2 * 86_400_000);
+  });
+
+  it('sends a config timeout past every plan unchanged', async () => {
+    create.mockClear();
+    await novita({ apiKey: 'sk_test', timeout: 2 * 86_400_000 }).instances.create();
+    expect(create.mock.calls[0]).toContainEqual(expect.objectContaining({ timeoutMs: 2 * 86_400_000 }));
   });
 });

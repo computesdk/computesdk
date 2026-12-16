@@ -18,11 +18,11 @@ function run(exec: { command: string; env?: Record<string, string> }, envFile: s
 }
 
 describe('kubi provider', () => {
-  it('turns a ComputeSDK timeout into a Kubi end time, within 60 s and 30 days', () => {
+  it('turns a ComputeSDK timeout into a Kubi end time, at least 60 s, with no upper clamp', () => {
     expect(lifetimeSeconds(300_000)).toBe(300);
     expect(lifetimeSeconds(1_500)).toBe(60);
     expect(lifetimeSeconds(90_001)).toBe(91);
-    expect(lifetimeSeconds(10 * 2_592_000_000)).toBe(2_592_000);
+    expect(lifetimeSeconds(10 * 2_592_000_000)).toBe(25_920_000);
   });
 
   it('names itself kubi', () => {
@@ -77,11 +77,11 @@ describe('kubi provider', () => {
       return { patches, spy };
     }
 
-    it('declares a 30-day max', () => {
-      expect(kubi({ apiKey: 'test' }).instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 2_592_000_000, extendable: true });
+    it('declares no maximum, with a five-minute default', () => {
+      expect(kubi({ apiKey: 'test' }).instances.lifetime).toEqual({ defaultMs: 300_000, unbounded: true, extendable: true });
     });
 
-    it('extends to now + ms, not the old deadline + ms, never earlier, and within 30 days', async () => {
+    it('extends to now + ms, not the old deadline + ms, never earlier, and passes a long extension through', async () => {
       const now = Date.now();
       const { patches, spy } = fake(new Date(now + 600_000).toISOString());
       try {
@@ -93,9 +93,10 @@ describe('kubi provider', () => {
         // A deadline already later than now + ms is left where it is.
         await sandbox.extendLifetime!(60_000);
         expect(patches).toHaveLength(1);
-        await expect(sandbox.extendLifetime!(90 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
         await sandbox.extendLifetime!(30 * 86_400_000);
         expect(Date.parse(patches[1].ends_at) - now).toBeLessThan(2_592_000_000 + 5_000);
+        await sandbox.extendLifetime!(90 * 86_400_000);
+        expect(Date.parse(patches[2].ends_at) - now).toBeGreaterThanOrEqual(90 * 86_400_000);
       } finally {
         spy.mockRestore();
       }

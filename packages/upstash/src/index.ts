@@ -36,13 +36,10 @@ export function isUpstashBoxInstance(sandbox: UpstashSandboxInstance): sandbox i
 
 
 
-/** Longest ephemeral box `ttl` Upstash takes, in seconds (EphemeralBoxConfig). */
-const MAX_EPHEMERAL_TTL_SECONDS = 259_200;
-
-/** A create `timeout` (ms) as an ephemeral box `ttl`: whole seconds, rounded up, at most 3 days. */
+/** A create `timeout` (ms) as an ephemeral box `ttl`: whole seconds, rounded up. */
 function ephemeralTtlSeconds(timeoutMs: number | undefined): number | undefined {
   if (timeoutMs === undefined || !(timeoutMs > 0)) return undefined;
-  return Math.min(MAX_EPHEMERAL_TTL_SECONDS, Math.ceil(timeoutMs / 1000));
+  return Math.ceil(timeoutMs / 1000);
 }
 
 /**
@@ -158,7 +155,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
         const timeout = config.timeout;
         const optRuntime = (options as any)?.runtime as string | undefined;
         const ephemeral = options?.ephemeral;
-        // Only an ephemeral box has a lifetime: `ttl` seconds, at most 3 days.
+        // Only an ephemeral box has a lifetime: `ttl` seconds (Upstash takes at most 3 days).
         // A full box has none, so a create `timeout` doesn't reach it.
         const ttl = ((options as any)?.ttl as number | undefined) ?? ephemeralTtlSeconds(options?.timeout);
 

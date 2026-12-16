@@ -689,9 +689,9 @@ describe('codewire lifetime', () => {
     return { provider, instance, extendTtl, sandboxCreate, environmentCreate, restore: () => spies.forEach((s) => s.mockRestore()) };
   }
 
-  it('declares an unknown lifetime with a one-hour default, extendable', () => {
-    expect(codewire({}).instances.lifetime).toEqual({ unknown: true, defaultMs: 3_600_000, extendable: true });
-    expect(codewireMetadata().sandbox.lifetime).toEqual({ unknown: true, defaultMs: 3_600_000, extendable: true });
+  it('declares unbounded with a one-hour default, extendable', () => {
+    expect(codewire({}).instances.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
+    expect(codewireMetadata().sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
   });
 
   it('declares an unknown command limit with the adapter default exec deadline', () => {

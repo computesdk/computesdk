@@ -252,13 +252,6 @@ describe('daytona v2 create options', () => {
     expect(mocks.create.mock.calls[1][1].lifecyclePolicy.timeoutSeconds).toBe(300);
   });
 
-  it('turns off an inherited project idle timeout unless autoStopInterval arms one', async () => {
-    await daytona({ apiKey: 'test-key' }).instances.create({ timeout: 7_200_000 });
-    await daytona({ apiKey: 'test-key' }).instances.create({ autoStopInterval: 0 } as any);
-    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ timeoutSeconds: 7_200, idleExpirySeconds: -1 });
-    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: -1 });
-  });
-
   it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);
@@ -356,15 +349,16 @@ describe('daytona v2 sandbox calls', () => {
     ]);
   });
 
-  it('declares its lifetime and re-arms it from now in whole seconds, at most a day', async () => {
+  it('declares its lifetime and re-arms it from now in whole seconds, sent as given', async () => {
     const updateLifecyclePolicy = vi.fn().mockResolvedValue({});
     mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started', updateLifecyclePolicy });
     const p = provider();
-    expect(p.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+    expect(p.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, maxMsByPlan: { starter: 86_400_000, team: 172_800_000 }, extendable: true });
     const sandbox: any = await p.instances.create({} as any);
     await sandbox.extendLifetime(90_500);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 91 });
-    await expect(sandbox.extendLifetime(2 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
+    await sandbox.extendLifetime(2 * 86_400_000);
+    expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 172_800 });
     await sandbox.extendLifetime(86_400_000);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 86_400 });
     await sandbox.extendLifetime(1);
