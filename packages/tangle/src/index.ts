@@ -189,11 +189,13 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
 }
 
 /** A ComputeSDK mount names a volume by handle, id or name; the API takes the id or name as volumeId. */
-function volumeMount(mount: VolumeMount): { volumeId: string; mountPath: string; readOnly?: true } {
+function volumeMount(mount: VolumeMount): { volumeId: string; mountPath: string } {
   const ref = resolveVolumeRef(mount.volume);
   const volumeId = ref.id ?? ref.name;
   if (!volumeId) throw new TypeError('A Tangle volume mount needs a volume id or name.');
-  return { volumeId, mountPath: mount.mountPath, ...(mount.readOnly ? { readOnly: true as const } : {}) };
+  // A Tangle volume has one writer and mounts read-write.
+  if (mount.readOnly) throw new TypeError('Tangle volumes mount read-write only.');
+  return { volumeId, mountPath: mount.mountPath };
 }
 
 interface TangleVolume extends Volume {
