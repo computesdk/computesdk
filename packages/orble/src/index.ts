@@ -9,7 +9,7 @@
  */
 
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { orbleSizes } from './metadata';
+import { orbleSizes, orblePauseCapabilities } from './metadata';
 import type { OrbleConfig, OrbleUser } from './metadata';
 
 export { ORBLE_SIZES, orbleMetadata } from './metadata';
@@ -337,7 +337,7 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
         if (!data) throw new Error(`Orble box ${sandbox.id} not found`);
         return toSandbox(sandbox, data);
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: orblePauseCapabilities,
 
       getInstance: (sandbox: OrbleSandbox): OrbleSandbox => sandbox,
 

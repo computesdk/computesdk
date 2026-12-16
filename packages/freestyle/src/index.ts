@@ -28,7 +28,7 @@ import type {
   FileEntry,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { freestyleSizes } from './metadata';
+import { freestyleSizes, freestylePauseCapabilities } from './metadata';
 
 export { freestyleMetadata, type FreestyleMetadataConfig } from './metadata';
 
@@ -550,7 +550,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         await sandbox.start();
       },
       // Live-checked: files in /tmp and /root and running processes survive.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: freestylePauseCapabilities,
 
       getInstance: (sandbox: Vm): Vm => sandbox,
     },

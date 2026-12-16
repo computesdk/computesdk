@@ -12,6 +12,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface CodesandboxConfig {
@@ -85,21 +86,24 @@ export const codesandboxSizes: InstanceSizeResolver<CodesandboxConfig> = (config
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const codesandboxPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `codesandbox(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function codesandboxMetadata(config: CodesandboxConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'codesandbox',
     sizes: createInstanceSizeManager(config, codesandboxSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { pause: codesandboxPauseCapabilities },
   };
 }

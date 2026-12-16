@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface StyneConfig {
@@ -100,21 +101,24 @@ export const styneSizes: InstanceSizeResolver<StyneConfig> = (_config, profile, 
 
 export const styneLifetime = { defaultMs: DEFAULT_LIFETIME_MS, maxMs: MAX_LIFETIME_MS } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `provider.ts` declares the same. */
+export const stynePauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `styne(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them.
  */
 export function styneMetadata(config: StyneConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'styne',
     sizes: createInstanceSizeManager(config, styneSizes),
     regions: createRegionManager(config, styneRegions),
-    sandbox: { lifetime: { ...styneLifetime, extendable: true } },
+    sandbox: { lifetime: { ...styneLifetime, extendable: true }, pause: stynePauseCapabilities },
   };
 }

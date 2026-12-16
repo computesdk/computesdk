@@ -32,6 +32,7 @@ import {
   buddyMetadata,
   buddyRegions,
   buddySizes,
+  buddyPauseCapabilities,
 } from './metadata.js';
 import { createSnapshot, deleteSnapshot, listSnapshots } from './snapshots.js';
 import {
@@ -197,7 +198,7 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
       // is cleared on boot; running processes do not.
       pause: (sandbox: BuddySandboxHandle) => sandbox.stop(),
       resume: (sandbox: BuddySandboxHandle) => sandbox.start(),
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: buddyPauseCapabilities,
 
       filesystem: {
         readFile: (sandbox: BuddySandboxHandle, path: string) => fs.readFile(sandbox, path),

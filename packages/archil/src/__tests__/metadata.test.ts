@@ -20,7 +20,7 @@ function declarations(
     name: string;
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -40,6 +40,7 @@ function declarations(
     regions: read(() => built.regions?.support()),
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
+    pause: read(() => built.sandbox?.pause),
   };
 }
 

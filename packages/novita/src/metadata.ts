@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface NovitaConfig {
@@ -87,21 +88,24 @@ export const novitaSizes: InstanceSizeResolver<NovitaConfig> = (config, profile,
 // Novita's SDK states no maximum lifetime, so none is declared.
 export const novitaLifetime = { defaultMs: 300_000 } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const novitaPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `novita(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function novitaMetadata(config: NovitaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'novita',
     sizes: createInstanceSizeManager(config, novitaSizes),
     regions: createRegionManager(config, novitaRegions),
-    sandbox: { lifetime: { ...novitaLifetime, extendable: true } },
+    sandbox: { lifetime: { ...novitaLifetime, extendable: true }, pause: novitaPauseCapabilities },
   };
 }

@@ -11,6 +11,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 /** BoxLite-specific configuration options. */
@@ -40,21 +41,24 @@ export const boxliteSizes: InstanceSizeResolver<BoxLiteConfig> = (_config, profi
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const boxlitePauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `boxlite(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them.
  */
 export function boxliteMetadata(config: BoxLiteConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'boxlite',
     sizes: createInstanceSizeManager(config, boxliteSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { pause: boxlitePauseCapabilities },
   };
 }

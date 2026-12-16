@@ -40,6 +40,7 @@ import {
   styneLifetime,
   styneRegions,
   styneSizes,
+  stynePauseCapabilities,
 } from './metadata';
 import type { StyneConfig, StyneSize } from './metadata';
 
@@ -772,7 +773,7 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
         expectStatus(reply, 'resume sandbox', [200, 201]);
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: stynePauseCapabilities,
 
       lifetime: styneLifetime,
 

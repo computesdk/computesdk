@@ -12,6 +12,7 @@ import {
   novitaRegions,
   novitaSizes,
   sizeTemplateOf,
+  novitaPauseCapabilities,
 } from './metadata';
 import type { NovitaConfig } from './metadata';
 
@@ -230,7 +231,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
       pause: async (sandbox) => { await sandbox.pause(); },
       // Connecting resumes a paused sandbox and refreshes its traffic token.
       resume: (sandbox) => sandbox.connect({ timeoutMs: sandboxTimeouts.get(sandbox) }),
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: novitaPauseCapabilities,
 
       lifetime: novitaLifetime,
       // setTimeout posts E2B's POST /sandboxes/{id}/timeout, which sets the expiry to `ms` from now

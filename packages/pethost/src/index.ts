@@ -13,7 +13,7 @@ import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
 import { snapshotMethods, templateMethods } from './templates';
 import type { PethostCreateTemplateOptions, PethostSnapshot, PethostTemplate } from './templates';
-import { pethostLifetime, pethostRegions, pethostSizes } from './metadata';
+import { pethostLifetime, pethostRegions, pethostSizes, pethostPauseCapabilities } from './metadata';
 
 export { pethostMetadata } from './metadata';
 export type { PethostMetadataConfig } from './metadata';
@@ -246,7 +246,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
         await sandbox.client.pauseSandbox({ sandboxId: sandbox.sandboxId });
       },
       resume,
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: pethostPauseCapabilities,
       // No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
       // the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
       lifetime: pethostLifetime,

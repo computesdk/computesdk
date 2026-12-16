@@ -12,7 +12,7 @@ import type {
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { runCloudLifetime } from './metadata';
+import { runCloudLifetime, runCloudPauseCapabilities } from './metadata';
 import type { RunCloudConfig } from './metadata';
 
 export { runCloudMetadata } from './metadata';
@@ -666,7 +666,7 @@ const _provider = defineProvider<
       },
 
       // Pause halts the microVM with memory intact: /tmp and processes survive.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: runCloudPauseCapabilities,
 
       // No maxMs: each window is at most 24h, but setTimeout restarts it from
       // now and 0 removes the timer, so nothing caps the total.

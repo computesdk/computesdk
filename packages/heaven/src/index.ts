@@ -4,7 +4,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { defineProvider } from '@computesdk/provider';
-import { heavenLifetime, heavenRegions, heavenSizes } from './metadata';
+import { heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities } from './metadata';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
@@ -234,7 +234,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
       pause: computer => power(computer, 'pause'),
       resume: computer => power(computer, 'resume'),
       // A paused Computer keeps its memory and processes.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: heavenPauseCapabilities,
       lifetime: heavenLifetime,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: computer => computer,

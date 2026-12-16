@@ -25,6 +25,7 @@ import {
   promigenceSizes,
   promigenceLifetime,
   show,
+  promigencePauseCapabilities,
 } from './metadata';
 
 export { PROMIGENCE_SIZE_TIERS, PROMIGENCE_SIZE_SNAPSHOTS, promigenceMetadata } from './metadata';
@@ -720,7 +721,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         }
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: promigencePauseCapabilities,
 
       // Neither a default nor a cap to declare: both are account limits (`me().limits`
       // default_timeout_s and max_session_s), not fixed by Promigence.

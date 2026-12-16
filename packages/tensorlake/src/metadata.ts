@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB } from "@computesdk/provider";
-import type { InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager } from "@computesdk/provider";
+import type { InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
 
 export interface TensorlakeConfig {
   /** Tensorlake API key — falls back to TENSORLAKE_API_KEY environment variable */
@@ -59,21 +59,24 @@ export const tensorlakeSizes: InstanceSizeResolver<TensorlakeConfig> = (_config,
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const tensorlakePauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
+
 /**
  * The provider's declarations for a config, matching `tensorlake(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function tensorlakeMetadata(config: TensorlakeConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "tensorlake",
     sizes: createInstanceSizeManager(config, tensorlakeSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { pause: tensorlakePauseCapabilities },
   };
 }

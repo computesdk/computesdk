@@ -24,7 +24,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { spritesLifetime, spritesSizes } from './metadata';
+import { spritesLifetime, spritesSizes, spritesPauseCapabilities } from './metadata';
 import type { SpritesConfig } from './metadata';
 
 export { spritesMetadata } from './metadata';
@@ -983,7 +983,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
       resume: async (sandbox: SpritesSandbox): Promise<void> => {
         await postNdjson(sandbox._token, spriteUrl(sandbox._baseUrl, sandbox.name, '/start'), {}, 'resume');
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: spritesPauseCapabilities,
 
       getInfo: async (sandbox: SpritesSandbox): Promise<InstanceInfo> => {
         const token = sandbox._token;

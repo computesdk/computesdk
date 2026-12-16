@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 export interface BoatPreviewDefaults {
   public?: boolean;
@@ -63,21 +63,24 @@ export const boatSizes: InstanceSizeResolver<BoatMetadataConfig> = (config, prof
 
 export const boatLifetime = { defaultMs: DEFAULT_LIFETIME_MS } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const boatPauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `boat(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `@boatdev/sdk`.
  */
 export function boatMetadata(config: BoatMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'boat',
     sizes: createInstanceSizeManager(config, boatSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...boatLifetime, extendable: true } },
+    sandbox: { lifetime: { ...boatLifetime, extendable: true }, pause: boatPauseCapabilities },
   };
 }

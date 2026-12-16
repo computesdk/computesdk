@@ -44,6 +44,7 @@ import {
   codewireMetadata,
   codewireRegions,
   codewireSizes,
+  codewirePauseCapabilities,
 } from './metadata';
 import type { CodewireConfig, CodewireIsolationTier } from './metadata';
 
@@ -769,7 +770,7 @@ export const codewire = defineProvider<
         handle.state = 'running';
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: codewirePauseCapabilities,
 
       filesystem: {
         readFile: async (

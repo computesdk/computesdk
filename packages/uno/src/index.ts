@@ -20,7 +20,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { pickDiskGb, unoRegions, unoSizes } from './metadata.js'
+import { pickDiskGb, unoRegions, unoSizes, unoPauseCapabilities } from './metadata.js'
 import type { UnoConfig } from './metadata.js'
 
 export { unoMetadata } from './metadata.js'
@@ -296,7 +296,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       resume: async (sandbox: UnoSandbox): Promise<void> => {
         await sandbox.client.wakeBox(sandbox.id)
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: unoPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<string> => {

@@ -2,7 +2,7 @@ import { BoatApi, Configuration, ResponseError } from '@boatdev/sdk';
 import type { CreateSandboxRequest, InitOverrideFunction, RequestOpts, Sandbox } from '@boatdev/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { Provider, ProviderSnapshotManager, ProviderTemplateManager, CreateTemplateOptions, InstanceSizeManager } from '@computesdk/provider';
-import { boatLifetime, boatSizes } from './metadata';
+import { boatLifetime, boatSizes, boatPauseCapabilities } from './metadata';
 import type { BoatPreviewDefaults } from './metadata';
 
 export { boatMetadata } from './metadata';
@@ -256,7 +256,7 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
       // files survive and running processes do not. Resume wakes the same sandbox id.
       pause: stopAndWait,
       resume: resumeAndWait,
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: boatPauseCapabilities,
       // Boat's TTL stops (archives) the sandbox, which can be resumed; no total cap is published.
       lifetime: boatLifetime,
       // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds. extendOnly never moves it

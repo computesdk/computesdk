@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 // Persistent sandbox limits: vcpu_count 1-32, mem_size_mib 256-65536 (integers).
 export const ARCHIL_MAX_VCPUS = 32;
@@ -124,21 +124,24 @@ export const archilSizes: InstanceSizeResolver<ArchilConfig> = (config, profile,
   return { status: 'supported', nativeOptions: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB } };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const archilPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
+
 /**
  * The provider's declarations for a config, matching `archil(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `disk`.
  */
 export function archilMetadata(config: ArchilConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'archil',
     sizes: createInstanceSizeManager(config, archilSizes),
     regions: createRegionManager(config, archilRegions),
-    sandbox: {},
+    sandbox: { pause: archilPauseCapabilities },
   };
 }

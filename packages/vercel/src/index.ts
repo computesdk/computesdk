@@ -10,6 +10,7 @@ import {
   resolveVercelSize,
   vercelLifetime,
   vercelRegions,
+  vercelPauseCapabilities,
 } from './metadata';
 import type { VercelConfig } from './metadata';
 
@@ -287,7 +288,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
         return track(resumed, creds);
       },
 
-      pauseCapabilities: { memory: false, createOptions: { persistent: true } },
+      pauseCapabilities: vercelPauseCapabilities,
 
       lifetime: vercelLifetime,
       // extendTimeout ADDS to the running session's timeout (which counts from

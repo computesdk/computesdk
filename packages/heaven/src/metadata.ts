@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface HeavenConfig {
@@ -44,21 +45,24 @@ export const heavenSizes: InstanceSizeResolver<HeavenConfig> = (_config, profile
 // No cap on a Computer's life: it is deleted when asked.
 export const heavenLifetime = {} as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const heavenPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `heaven(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without operational modules.
  */
 export function heavenMetadata(config: HeavenConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'heaven',
     sizes: createInstanceSizeManager(config, heavenSizes),
     regions: createRegionManager(config, heavenRegions),
-    sandbox: { lifetime: { ...heavenLifetime, extendable: false } },
+    sandbox: { lifetime: { ...heavenLifetime, extendable: false }, pause: heavenPauseCapabilities },
   };
 }

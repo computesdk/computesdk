@@ -14,6 +14,7 @@ import type {
   RegionClass,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface E2BConfig {
@@ -115,21 +116,24 @@ export const e2bSizes: InstanceSizeResolver<E2BConfig> = (config, profile, optio
 
 export const e2bLifetime = { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const e2bPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `e2b(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function e2bMetadata(config: E2BConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'e2b',
     sizes: createInstanceSizeManager(config, e2bSizes),
     regions: createRegionManager(config, e2bRegions),
-    sandbox: { lifetime: { ...e2bLifetime, extendable: true } },
+    sandbox: { lifetime: { ...e2bLifetime, extendable: true }, pause: e2bPauseCapabilities },
   };
 }

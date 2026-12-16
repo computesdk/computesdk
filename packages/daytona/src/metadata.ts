@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -105,22 +106,25 @@ export const daytonaLifetime = {
   maxMs: MAX_LIFETIME_S * 1000,
 } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const daytonaPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `daytona(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function daytonaMetadata(config: DaytonaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'daytona',
     sizes: createInstanceSizeManager(config, daytonaSizes),
     regions: createRegionManager(config, daytonaRegions),
-    sandbox: { lifetime: { ...daytonaLifetime, extendable: true } },
+    sandbox: { lifetime: { ...daytonaLifetime, extendable: true }, pause: daytonaPauseCapabilities },
   };
 }
 
@@ -157,21 +161,24 @@ export const daytonaV0Sizes: InstanceSizeResolver<DaytonaV0Config> = (config, pr
 
 export const daytonaV0Lifetime = { unbounded: true } as const;
 
+/** What survives `pause`/`resume` on v0 (`provider.sandbox.pause`); `v0.ts` declares the same. */
+export const daytonaV0PauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `daytonaV0(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function daytonaV0Metadata(config: DaytonaV0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'daytona-v0',
     sizes: createInstanceSizeManager(config, daytonaV0Sizes),
     regions: createRegionManager(config, daytonaV0Regions),
-    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true } },
+    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities },
   };
 }
