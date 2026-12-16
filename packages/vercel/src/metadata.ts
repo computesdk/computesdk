@@ -85,7 +85,17 @@ export const vercelRegions: RegionResolver<VercelConfig> = {
   nativeOptions: region => ({ region }),
 };
 
-export const vercelLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS, maxMsByPlan: { hobby: 2_700_000, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS } } as const;
+/**
+ * "Max Session Duration | 45 minutes | 24 hours | 24 hours" for Hobby / Pro / Enterprise
+ * (https://vercel.com/docs/vercel-sandbox/pricing#runtime-limits). The config can't name the plan, so
+ * `maxMs` is the Hobby limit; `timeout` is sent as the absolute session timeout on every create path.
+ */
+export const HOBBY_MAX_LIFETIME_MS = 45 * 60_000;
+export const vercelLifetime = {
+  defaultMs: DEFAULT_TIMEOUT_MS,
+  maxMs: HOBBY_MAX_LIFETIME_MS,
+  maxMsByPlan: { hobby: HOBBY_MAX_LIFETIME_MS, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS },
+} as const;
 
 // Unknown: `sandbox.runCommand` streams NDJSON through an undici Agent with
 // `bodyTimeout: 0` (@vercel/sandbox 4.1.0 dist/api-client/base-client.js), and

@@ -183,8 +183,8 @@ describe('snapshots', () => {
 });
 
 describe('lifetime', () => {
-  it('declares no lifetime limit: sandboxes have had no lifetime timeout since SDK 0.6.0', () => {
-    expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
+  it('declares an unverified lifetime: the idle pause can fire on a silent busy machine, and Free caps a run', () => {
+    expect(provider.instances.lifetime).toEqual({ unknown: true, extendable: false });
   });
 
   it('declares the command limit: 60 s untimed, 300 s at most through one fetch', () => {

@@ -98,7 +98,7 @@ interface Kosa8Config {
 - **Command output**: `runCommand` results also carry `truncated`, `stdoutTruncated`, `stderrTruncated`, `stdoutBytes` and `stderrBytes` when the API reports them, so output cut off at the API's limit is not mistaken for the whole.
 - **Snapshots**: `snapshot.create(sandboxId)` saves the sandbox's memory and disk while it keeps running; `sandbox.create({ snapshotId })` restores it, as many times as you like, including after the source is destroyed. `snapshot.list()` and `snapshot.delete(id)` manage them.
 - **Pause and resume**: `pause()` puts the sandbox to sleep (memory and disk are snapshotted, its RAM is freed) and `resume()` wakes it. A command or file call sent to a sleeping sandbox also wakes it, so `getInfo()` reports a sleeping sandbox as `running`.
-- **Lifetime**: `extendLifetime(ms)` moves the delete time of a sandbox created with `timeout` to `ms` from now (at most 90 days ahead), never earlier. A sandbox created without `timeout` has no delete time, so `instances.lifetime` declares no limit (`unbounded: true`).
+- **Lifetime**: `extendLifetime(ms)` moves the delete time of a sandbox created with `timeout` to `ms` from now (at most 90 days ahead), never earlier. A sandbox created without `timeout` has no delete time. `instances.lifetime` still declares `unknown`: an idle sandbox sleeps after 300 s unless you pass `sleepAfterSeconds: 0`, kosa8 doesn't say whether a running process keeps it awake, and accounts still on the Starter plan have 60-minute sessions.
 - **Templates**: `template.list()` returns the templates your organization can start, with their size and regions
 
 ## Limitations

@@ -73,7 +73,7 @@ interface LumiCageConfig {
   domain?: string;
   /** Template to boot per standard sizeClass (the template fixes CPU and memory). */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
-  /** Sandbox lifetime in milliseconds (default 300000, at most 24 h) */
+  /** Sandbox lifetime in milliseconds (default 300000; at most 1 h on Base, 24 h on Pro) */
   timeout?: number;
 }
 ```

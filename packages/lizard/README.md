@@ -68,10 +68,11 @@ Create options can override `templateId`, `timeout` and `size`; they also accept
 `envs`, string-valued `metadata` and `snapshotId`.
 
 Sandbox lifetime and command timeout are separate. The sandbox lifetime accepts
-`0` (no deadline) or 1000–2147483647 ms. Command `timeout` accepts 1000–600000 ms,
+`0` (no deadline) or 1000–2147483647 ms; on the Pro trial it is at most 1 hour, so
+the adapter declares a guaranteed 1 hour (`maxMsByPlan` lists the paid limit). Command `timeout` accepts 1000–600000 ms,
 with the SDK's 60-second default when omitted. Commands do not extend the sandbox
 lifetime. `sandbox.extendLifetime(ms)` sets the deadline to `ms` from now
-(1000–2147483647 ms per call, with no total maximum) and leaves a sandbox
+(1000–2147483647 ms per call, with no total maximum on paid plans; the Pro trial caps it at 1 hour from creation) and leaves a sandbox
 without a deadline alone. Always destroy sandboxes when you finish.
 
 ## Commands and files

@@ -685,7 +685,10 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, Platinum
       },
       pauseCapabilities: { memory: true },
 
-      // A lifetime is optional (none without `timeout`) and at most 24 h.
+      // `ttl_seconds` is a hard lifetime of "60 to 86,400 (24 hours)" that "deletes a sandbox at a fixed time,
+      // whatever it is doing"; none without `timeout`. The idle stop is off unless asked for:
+      // "`auto_stop_minutes` | `0`: never" by default (https://www.platinum.dev/docs/sandboxes-auto-stop).
+      // Fresh, template and snapshot creates all carry the ttl (specOf, createFromSnapshot).
       lifetime: { maxMs: TTL_MAX_S * 1000 },
       commandLimit: PLATINUM_COMMAND_LIMIT,
       // Alive for at least `ms` more: PATCH ttl_seconds counts from now. A sandbox with no lifetime, or a longer one,

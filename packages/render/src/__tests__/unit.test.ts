@@ -101,8 +101,8 @@ describe('render provider', () => {
     files.clear();
   });
 
-  it("declares Render's 24 hour default and 30 day cap, not extendable", () => {
-    expect(render(config).sandbox.lifetime).toEqual({ defaultMs: 86_400_000, maxMs: 2_592_000_000, extendable: false });
+  it("declares an unknown lifetime (the idle suspend) with Render's 24 hour default, not extendable", () => {
+    expect(render(config).sandbox.lifetime).toEqual({ unknown: true, defaultMs: 86_400_000, extendable: false });
   });
 
   it('requires an API key and workspace ID', async () => {

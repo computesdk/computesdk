@@ -515,7 +515,7 @@ export const codewire = defineProvider<
           cpuMillicores !== undefined || memoryMiB !== undefined || diskGiB !== undefined;
 
         // `timeout` is the sandbox lifetime: it becomes the TTL (auto-delete), which
-        // has no cap (see codewireLifetime), so any length is sent as is. Readiness
+        // has no documented cap (see codewireLifetime), so any length is sent as is. Readiness
         // waits its own budget, never the lifetime.
         const readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS;
         const ttlSeconds =
@@ -709,9 +709,9 @@ export const codewire = defineProvider<
       ): Promise<ProcessHandle> =>
         startCodewireProcess(await ensureSandbox(handle), command, options),
 
-      // No runtime cap: TTL is optional and extendable without limit (see
-      // codewireLifetime). The adapter sends a one-hour TTL unless the caller
-      // sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+      // Unknown: inherited idle timers can stop a sandbox (see codewireLifetime).
+      // The adapter sends a one-hour TTL unless the caller sets
+      // `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
       lifetime: codewireLifetime,
       // See codewireCommandLimit (metadata.ts).
       commandLimit: codewireCommandLimit,

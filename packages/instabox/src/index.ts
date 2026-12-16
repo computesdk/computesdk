@@ -153,9 +153,13 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
   },
   methods: {
     instances: {
-      // No lifetime timeout since SDK 0.6.0: a sandbox only pauses when idle
-      // (or archives, if asked) and is deleted only by kill().
-      lifetime: { unbounded: true },
+      // Unverified. No lifetime timeout since SDK 0.6.0, but the idle pause can fire on a busy
+      // machine: "a task that waits on a model API ... looks idle from the outside, so the machine
+      // can still be paused under it" (https://instabox.sh/docs/machines/auto-pause), and on the
+      // Free plan it can't be turned off ("Idle pause | Free: 30 minutes, fixed") and "each run
+      // starts at 120 minutes and grows while the machine is in use, up to 480 minutes"
+      // (https://instabox.sh/docs/limits).
+      lifetime: { unknown: true },
       // "A command runs at most 10 minutes (`--timeout`, 60 seconds by default)"
       // (https://instabox.sh/docs/limits). But runCommand answers in one non-streaming request
       // (`commands.exec` in @insforge/instabox-sdk 0.11, global fetch), and Node's fetch waits at

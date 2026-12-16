@@ -49,9 +49,9 @@ describe('getrollouts lifetime and extend (mocked API)', () => {
 
   const createBody = () => calls.find((c) => c.path === '/sandboxes')!.body;
 
-  it('declares a 24 h maximum, the 300 s default and extend', () => {
+  it('guarantees the 1 h trial cap, with 24 h by plan, the 300 s default and extend', () => {
     expect(getrollouts({}).sandbox.lifetime).toEqual({
-      maxMs: GETROLLOUTS_MAX_LIFETIME_MS,
+      maxMs: 3_600_000,
       defaultMs: 300_000,
       maxMsByPlan: { trial: 3_600_000, paid: 86_400_000 },
       extendable: true,

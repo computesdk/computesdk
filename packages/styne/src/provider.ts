@@ -9,7 +9,7 @@
  * sandboxes.
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, ShellFileSystem } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceLifetimeError, InstanceSizeError, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -242,6 +242,9 @@ export function createBody(config: StyneConfig, options: CreateInstanceOptions =
   else if (options.templateId) body.templateID = options.templateId;
   if (size !== undefined) body.size = size;
 
+  if (typeof options.timeout === 'number' && options.timeout > MAX_LIFETIME_MS) {
+    throw new InstanceLifetimeError('exceeds', `Styne accepts a sandbox lifetime of at most ${MAX_LIFETIME_MS} ms`, MAX_LIFETIME_MS);
+  }
   const timeout = options.timeout ?? config.timeout;
   if (typeof timeout === 'number' && timeout > 0) {
     body.timeout = Math.ceil(Math.min(timeout, MAX_LIFETIME_MS) / 1000);
@@ -781,8 +784,11 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
 
       // `/refreshes` keeps the sandbox alive for at least `duration` more seconds and never shortens its life.
       extendLifetime: async (instance, ms) => {
+        if (ms > MAX_LIFETIME_MS) {
+          throw new InstanceLifetimeError('exceeds', `Styne can extend a sandbox by at most ${MAX_LIFETIME_MS} ms`, MAX_LIFETIME_MS);
+        }
         const reply = await sandboxRequest(instance, 'POST', sandboxPath(instance.id, '/refreshes'), {
-          body: JSON.stringify({ duration: Math.ceil(Math.min(ms, MAX_LIFETIME_MS) / 1000) }),
+          body: JSON.stringify({ duration: Math.ceil(ms / 1000) }),
         });
         expectStatus(reply, 'extend sandbox lifetime', [200, 204]);
       },

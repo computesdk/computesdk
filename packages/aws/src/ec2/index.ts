@@ -36,7 +36,7 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
-import { ec2Lifetime, ec2CommandLimit, ec2PauseCapabilities, PROVIDER } from './metadata.js';
+import { ec2LifetimeFor, ec2CommandLimit, ec2PauseCapabilities, PROVIDER } from './metadata.js';
 import type { Ec2SpotOptions } from './metadata.js';
 
 export { ec2Metadata } from './metadata.js';
@@ -490,7 +490,7 @@ async function createSandbox(config: Ec2Config, options?: CreateInstanceOptions)
   options?.signal?.throwIfAborted();
 
   const instanceId = await launchInstance(context, options);
-  // The create `timeout` is a lifetime, and EC2 has no lifetime field (ec2Lifetime is unbounded): the
+  // The create `timeout` is a lifetime, and EC2 has no lifetime field (see ec2LifetimeFor): the
   // platform enforces it. Readiness has its own deadline.
   const timeoutMs = config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   try {
@@ -848,12 +848,12 @@ function mapStatus(state: string): InstanceInfo['status'] {
   return 'error';
 }
 
-export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
+export const ec2 = (config: Ec2Config) => defineProvider<Ec2Sandbox, Ec2Config>({
   name: PROVIDER,
   methods: {
     instances: {
-      // EC2 sets no deadline on an instance: it runs until it is terminated.
-      lifetime: ec2Lifetime,
+      // On-demand: no deadline, runs until terminated. Spot: unknown (AWS can reclaim it).
+      lifetime: ec2LifetimeFor(config),
       commandLimit: ec2CommandLimit,
       create: createSandbox,
 
@@ -909,7 +909,7 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
           provider: PROVIDER,
           status: mapStatus(state),
           createdAt: sandbox.launchTime,
-          // EC2 sets no lifetime (unbounded).
+          // EC2 sets no lifetime deadline.
           timeout: 0,
           metadata: {
             region: sandbox.region,
@@ -935,4 +935,4 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
       getInstance: (sandbox) => sandbox,
     },
   },
-});
+})(config);

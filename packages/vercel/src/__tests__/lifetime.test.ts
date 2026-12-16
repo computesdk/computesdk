@@ -38,8 +38,13 @@ describe('vercel lifetime', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('declares the default and the 24h plan cap', () => {
-    expect(provider.instances.lifetime).toMatchObject({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+  it('declares the default, the Hobby limit as maxMs and every plan limit', () => {
+    expect(provider.instances.lifetime).toEqual({
+      defaultMs: 300_000,
+      maxMs: 2_700_000,
+      maxMsByPlan: { hobby: 2_700_000, pro: 86_400_000, enterprise: 86_400_000 },
+      extendable: true,
+    });
   });
 
   it('adds only what it takes to reach now + ms', async () => {

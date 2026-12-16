@@ -186,7 +186,7 @@ export function briq(config: BriqConfig = {}) {
             'directory',
             'ephemeral',
             'size',
-            // Accepted and not sent: Briq has no lifetime cap (see briqLifetime).
+            // Accepted and not sent: Briq has no lifetime field (see briqLifetime).
             'timeout',
           ]);
           for (const [key, value] of Object.entries(options)) {
@@ -278,7 +278,7 @@ export function briq(config: BriqConfig = {}) {
             status:
               row.state === 'running' ? 'running' : row.state === 'error' ? 'error' : 'stopped',
             createdAt: new Date(row.createdAt),
-            // No fixed lifetime (see briqLifetime).
+            // No lifetime deadline is set (see briqLifetime).
             timeout: 0,
             metadata: JSON.parse(row.labels[META] ?? '{}'),
           };

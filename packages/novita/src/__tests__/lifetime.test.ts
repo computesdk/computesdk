@@ -13,8 +13,10 @@ vi.mock('novita-sandbox', async () => {
 describe('Novita lifetime (mock-only)', () => {
   afterEach(() => { setTimeout.mockClear(); });
 
-  it('declares the default lifetime and the paid tier maximum', () => {
-    expect(novita({ apiKey: 'sk_test' }).instances.lifetime).toMatchObject({ maxMs: 86_400_000, defaultMs: 300_000, extendable: true });
+  it('declares the free tier maximum, with the paid tier in maxMsByPlan', () => {
+    expect(novita({ apiKey: 'sk_test' }).instances.lifetime).toMatchObject({
+      maxMs: 3_600_000, defaultMs: 300_000, maxMsByPlan: { free: 3_600_000, paid: 86_400_000 }, extendable: true,
+    });
   });
 
   it('sets the timeout to ms from now', async () => {

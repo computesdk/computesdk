@@ -166,10 +166,13 @@ function withCommandOptions(command: string, options?: RunCommandOptions): strin
 }
 
 /**
- * Northflank deployment services run until deleted: "You can run an image built on
- * Northflank continuously using a deployment service"
- * (https://northflank.com/docs/v1/application/run/run-an-image-continuously); the
- * service API has no lifetime/TTL field (`@northflank/js-client` `api-client.d.ts`).
+ * Northflank deployment services run until deleted: "Is there a time limit? No. A sandbox can
+ * run for seconds or for weeks" (https://northflank.com/product/sandboxes), and "You can run an
+ * image built on Northflank continuously using a deployment service"
+ * (https://northflank.com/docs/v1/application/run/run-an-image-continuously). No plan sleeps a
+ * service: the free Sandbox plan is "Always on, no sleeping" (https://northflank.com/pricing).
+ * The service API has no lifetime/TTL field (`@northflank/js-client` `api-client.d.ts`), and only
+ * an explicit `pause.service` scales one to zero.
  */
 export const northflankLifetime: DeclaredLifetime = { unbounded: true };
 /**

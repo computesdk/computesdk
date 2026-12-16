@@ -521,7 +521,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
         };
       },
 
-      // Beam ends a sandbox when its keep-warm runs out; -1 never times out and no cap is published (see metadata.ts).
+      // Beam ends a sandbox when its keep-warm runs out; the largest finite keep-warm is unpublished (see metadata.ts).
       lifetime: beamLifetime,
       commandLimit: beamCommandLimit,
       // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).

@@ -83,11 +83,17 @@ export const lightningSizes: InstanceSizeResolver<LightningConfig> = (_config, p
  * default and no published maximum ("The maximum lifetime in milliseconds")
  * - https://lightning.ai/docs/platform/build/sandbox.md,
  * https://lightning.ai/docs/platform/developers/reference/cli/sandbox.md#lightning-sandbox-create.
- * The adapter forwards a requested `timeout` as-is and sends none otherwise.
- * No idle stop is documented. `spot: true` runs on interruptible capacity,
- * which can end a sandbox early.
+ * The adapter forwards a requested `timeout` as-is and sends none otherwise,
+ * on every create path (fresh and snapshot). `spot: true` runs on
+ * interruptible capacity, which can end a running sandbox at any time, so a
+ * spot config promises nothing (`lightningLifetimeFor`).
  */
 export const lightningLifetime = { unbounded: true } as const;
+
+/** The lifetime `lightning(config)` declares: unknown on spot capacity, else unbounded. */
+export function lightningLifetimeFor(config: LightningConfig = {}): { readonly unbounded: true } | { readonly unknown: true } {
+  return config.spot ? { unknown: true } : lightningLifetime;
+}
 
 // runCommand (index.ts) ignores `timeout` and makes one buffered POST /v1/core/sandboxes/{id}/commands
 // (@lightningai/sdk 2026.12.16 dist/sandbox.js _runCommandRaw), whose transport destroys a request
@@ -117,6 +123,6 @@ export function lightningMetadata(config: LightningConfig = {}): {
     name: 'lightning',
     sizes: createInstanceSizeManager(config, lightningSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...lightningLifetime, extendable: true }, pause: lightningPauseCapabilities, commandLimit: lightningCommandLimit },
+    sandbox: { lifetime: { ...lightningLifetimeFor(config), extendable: true }, pause: lightningPauseCapabilities, commandLimit: lightningCommandLimit },
   };
 }

@@ -431,13 +431,18 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         }
       },
 
-      // Unbounded: `deleteAfterSeconds` "0 or omitted: kept until deleted"
+      // Unknown. `deleteAfterSeconds` "0 or omitted: kept until deleted"
       // (withruntime 1.22.5, dist/generated/sandboxes.d.ts `SandboxCreate`), and
       // renewals have no total cap. With no timeout this adapter gives a sandbox
-      // 30 minutes. Idle (nothing happening for `idlePauseSeconds`, 60 s by
-      // default; 0 never) Runtime pauses it with its memory kept, and any call
-      // resumes it where it was.
-      lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
+      // 30 minutes. But `idlePauseSeconds` ("its product's default when omitted
+      // (60 for a sandbox)") pauses one with "almost no CPU, nothing sent, no API
+      // call or door open in it" (https://withruntime.com/docs/pause-and-resume):
+      // a running process that waits quietly does not count, and "A job that
+      // sleeps for minutes between steps ... the sandbox pauses under it"
+      // (https://withruntime.com/how-to/pause-when-idle). This adapter does not
+      // turn the idle pause off, and `maxCost` (from a key's caps when omitted)
+      // also pauses a sandbox.
+      lifetime: { unknown: true, defaultMs: DEFAULT_LIFETIME_MS },
       commandLimit: RUNTIME_COMMAND_LIMIT,
       // `deleteAfterSeconds` on update counts from now and renews the end.
       extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {

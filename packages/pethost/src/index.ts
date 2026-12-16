@@ -255,7 +255,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       },
       resume,
       pauseCapabilities: pethostPauseCapabilities,
-      // Unbounded (see metadata.ts): `timeout` sets deleteAfterSeconds; without one a sandbox runs until deleted.
+      // Unknown (see metadata.ts): `timeout` sets deleteAfterSeconds, but the idle timers can pause a busy sandbox.
       lifetime: pethostLifetime,
       commandLimit: pethostCommandLimit,
       extendLifetime,

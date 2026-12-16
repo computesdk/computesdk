@@ -501,8 +501,8 @@ describe('lifecycle', () => {
 })
 
 describe('lifetime', () => {
-  it('declares an unbounded lifetime with a 30-minute default', () => {
-    expect(provider().instances.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true })
+  it('declares an unknown lifetime with a 30-minute default', () => {
+    expect(provider().instances.lifetime).toEqual({ unknown: true, defaultMs: 1_800_000, extendable: true })
   })
 
   it('sends a long timeout as deleteAfterSeconds, and one past ten years as 0 (kept until deleted)', async () => {

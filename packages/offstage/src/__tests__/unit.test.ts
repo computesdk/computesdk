@@ -29,8 +29,8 @@ describe('Offstage provider (local API)', () => {
     api = await startApi();
   });
 
-  it('declares the 24 hour lifetime cap, not extendable', () => {
-    expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+  it('declares an unknown lifetime (the idle close can end a busy sandbox), not extendable', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unknown: true, extendable: false });
   });
 
   it('declares its command limit: 10 min by default, 30 min at most', () => {

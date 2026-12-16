@@ -43,7 +43,11 @@ const PAUSE_SETTLE_TIMEOUT_MS = 60_000;
  * shellIds, env`; the only TTL is a pool lease (`leaseTtlSeconds`), not a VM field
  * (https://github.com/SteelCrab/firecrab/blob/main/public-docs/reference/api.md).
  * A VM runs until stopped or its host goes away, so `timeout` is not sent; the
- * platform enforces its own deadline.
+ * platform enforces its own deadline. firecrab's only idle shutdown, Sleepy, is a
+ * Windows/macOS microManager setting that "defaults to off" and shuts the
+ * management VM down "only when no MicroVM has a live runtime"
+ * (https://github.com/SteelCrab/firecrab/blob/main/public-docs/guides/micromanager-settings.md),
+ * so it never ends a running VM on an EC2 host.
  */
 export const ec2FirecrabLifetime: DeclaredLifetime = { unbounded: true };
 

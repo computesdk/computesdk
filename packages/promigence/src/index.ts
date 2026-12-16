@@ -478,7 +478,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
             'Pass one of them.'
           );
         }
-        // Core has refused a create timeout past maxMs; the config's is clamped to it here.
+        // Core has refused a create timeout past the highest plan's limit; the config's is clamped to it here.
         const timeoutMs = o.timeout ?? (config.timeout === undefined ? undefined : Math.min(config.timeout, PROMIGENCE_MAX_LIFETIME_MS));
         const spendCap = spendCapFor(o.spendCap, config);
         const tier = o.tier ?? config.tier;

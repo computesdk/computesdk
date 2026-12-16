@@ -168,24 +168,23 @@ export const MIOSA_DEFAULT_TIMEOUT_MS = 300_000;
 export const MIOSA_MAX_TIMEOUT_MS = 86_400_000;
 
 /**
- * MIOSA has no absolute lifetime. `timeout_sec` is idle-anchored ("counts
- * from the last activity, not from when the session started"; at expiry a
- * non-persistent sandbox is destroyed, a persistent one stopped), and
- * `always_on: true` "disables timeout and idle-timeout enforcement until an
- * explicit lifecycle action" - https://miosa.ai/docs/develop/sandboxes/timeouts.md,
- * https://miosa.ai/docs/develop/sandboxes/long-running-tasks.md. So a sandbox
- * can run until deleted: a create `timeout` up to 24 h is sent as
- * `timeout_sec` (an idle timer of T cannot fire before T has passed, so the
- * sandbox lives at least T), and a longer one as `always_on` with the
- * deadline left to the caller / platform. `always_on` is "subject to tenant
- * policy" (long-running-tasks.md); a tenant that forbids it gets MIOSA's error.
- * Idle stop: accounts created on or after 2026-10-11 stop a *persistent*
- * sandbox after 30 min idle unless `idle_timeout_sec` is set
- * (https://miosa.ai/docs/develop/sandboxes/sizing.md); `always_on` disables
- * that too, and the adapter's sandboxes are non-persistent by default. The
- * regional endpoint accepts `always_on` as well (sizing.md, "Regional runner").
+ * Unknown. MIOSA has no absolute lifetime: `timeout_sec` (1-86400) is
+ * idle-anchored ("counts from the last activity"), and the activity that
+ * resets it is "exec calls, file operations, preview HTTP traffic, terminal
+ * stdin" - not a running process (https://miosa.ai/docs/develop/sandboxes/lifecycle.md,
+ * https://miosa.ai/docs/develop/sandboxes/timeouts.md). The adapter sends a
+ * `timeout` up to 24 h as `timeout_sec` and a longer one as `always_on`.
+ * Neither is a promise on every account:
+ * - `always_on` is "subject to tenant policy" and set "only when policy
+ *   permits" (long-running-tasks.md, timeouts.md), so > 24 h isn't guaranteed.
+ * - Accounts created on or after 2026-10-11 get a 30-minute idle stop when
+ *   `idle_timeout_sec` is unset ("sandboxes without `idle_timeout_sec` stop
+ *   after 30 minutes idle", lifecycle.md, sizing.md). The adapter never sends
+ *   `idle_timeout_sec`, and the docs describe the idle stop under persistent
+ *   sandboxes without saying it spares non-persistent ones, so a busy sandbox
+ *   with no API traffic may be stopped after 30 minutes.
  */
-export const miosaLifetime = { unbounded: true, defaultMs: MIOSA_DEFAULT_TIMEOUT_MS } as const;
+export const miosaLifetime = { unknown: true, defaultMs: MIOSA_DEFAULT_TIMEOUT_MS } as const;
 
 
 /**

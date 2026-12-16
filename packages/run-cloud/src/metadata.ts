@@ -42,13 +42,17 @@ export interface RunCloudConfig {
   tunnelTtlSeconds?: number;
 }
 
-// Unbounded: `timeoutSeconds` is "Max lifetime of a run in seconds (Modal-style),
+// Unknown. `timeoutSeconds` is "Max lifetime of a run in seconds (Modal-style),
 // ceiling 24h ... 0 disables the timer (persistent workloads)", and `setTimeout`
 // "restart[s] its window from now ... `0` removes the limit" (@run-cloud/sdk
-// dist/index.d.ts `SandboxCreateOptions.timeoutSeconds`, `sandboxes.setTimeout`).
-// A timeout past the 24h ceiling is sent as 0.
+// dist/index.d.ts `SandboxCreateOptions.timeoutSeconds`, `sandboxes.setTimeout`);
+// a timeout past the 24h ceiling is sent as 0. But "Idle sandboxes pause
+// themselves after `idlePauseSeconds`" (`sandboxes.pause`), whose default and
+// notion of idle Run Cloud does not document, and this adapter sends it only when
+// configured; a host short of memory "can pause a sandbox that is above its
+// reservation" (SDK README, `memoryLimit`). So a busy sandbox may be paused.
 export const RUN_CLOUD_MAX_TIMEOUT_SECONDS = 86_400;
-export const runCloudLifetime = { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS } as const;
+export const runCloudLifetime = { unknown: true, defaultMs: DEFAULT_LIFETIME_MS } as const;
 
 // Unknown: the caller's timeout goes to the exec stream as `timeout_seconds`
 // (@run-cloud/sdk dist/index.js `sandboxes.exec`, a WebSocket) with no documented

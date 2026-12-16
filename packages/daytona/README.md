@@ -136,7 +136,7 @@ const sandbox = await compute.sandbox.create({ sizeClass: 'md', timeout: 30 * 60
 
 - `sizeClass` covers `xs` to `lg` (v0 caps a sandbox at 4 vCPU / 8 GiB) and boots `sizeImage` (default `node:22`) with those resources. `lg` gets 20 GiB of disk, v0's per-sandbox maximum.
 - `timeout` becomes v0's wall-clock `ttlMinutes`, rounded up to whole minutes.
-- Without `timeout` a v0 sandbox has no deadline. `extendLifetime(ms)` resets an existing TTL to `ms` from now (whole minutes) and does nothing on a sandbox without one.
+- Without `timeout` a v0 sandbox has no wall-clock deadline, but v0's default idle auto-stop (15 minutes, or auto-pause after 60) still applies, so the v0 lifetime is declared unknown. `extendLifetime(ms)` resets an existing TTL to `ms` from now (whole minutes) and does nothing on a sandbox without one.
 - Regions: `us` (sent as v0 `target`).
 
 ## Error Handling

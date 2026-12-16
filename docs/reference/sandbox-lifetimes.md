@@ -7,95 +7,95 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 84 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 22 declare a finite limit, 36 declare no cap, and 26 still have an unresolved limit.
+The SDK has 84 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 19 declare a finite limit, 15 declare no cap, and 50 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
 | [agent37](../../packages/agent37/src/metadata.ts#L65) | Unknown | — | — | — | Excluded | 5 min |
 | [agentcore](../../packages/aws/src/agentcore/metadata.ts#L40) | 8 h | 15 min | — | — | Excluded | 15 min |
 | [agentuity](../../packages/agentuity/src/index.ts#L222) | Unknown | — | — | Yes | Excluded | 2 min |
-| [amber](../../packages/amber/src/metadata.ts#L103) | No cap | 1 h | Yes | Yes | Eligible | No cap |
-| [archil](../../packages/archil/src/metadata.ts#L133) | 1 d | 1 d | — | Yes | Excluded | Unknown |
+| [amber](../../packages/amber/src/metadata.ts#L106) | No cap | 1 h | Yes | Yes | Eligible | No cap |
+| [archil](../../packages/archil/src/metadata.ts#L136) | Unknown | — | — | Yes | Excluded | Unknown |
 | [arker](../../packages/arker/src/metadata.ts#L94) | Unknown | — | Yes | Yes | Excluded | No cap |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [bead](../../packages/bead/src/index.ts#L254) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
-| [beam](../../packages/beam/src/metadata.ts#L80) | No cap | 5 min | Yes | — | Eligible | Unknown (untimed 30 s) |
+| [beam](../../packages/beam/src/metadata.ts#L79) | Unknown | 5 min | Yes | — | Excluded | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L77) | Unknown | — | Yes | Yes | Excluded | Unknown (untimed 5 min) |
-| [boat](../../packages/boat/src/metadata.ts#L76) | No cap | 1 h | Yes | Yes | Eligible | Unknown |
+| [boat](../../packages/boat/src/metadata.ts#L75) | Unknown | 1 h | Yes | Yes | Excluded | Unknown |
 | [boxlite](../../packages/boxlite/src/metadata.ts#L52) | Unknown | — | — | Yes | Excluded | 5 min (untimed 30 s) |
-| [brezel](../../packages/brezel/src/index.ts#L183) | 30 d | 5 min | — | — | Eligible | 1 h (untimed 5 min) |
-| [briq](../../packages/briq/src/metadata.ts#L54) | No cap | — | — | Yes | Eligible | 1 h (untimed 30 s) |
-| [buddy](../../packages/buddy/src/metadata.ts#L140) | No cap | — | — | Yes | Eligible | 90 min (untimed 1 min) |
-| [buildpulse](../../packages/buildpulse/src/index.ts#L358) | 1 d | — | — | — | Excluded | 10 min (untimed 5 min) |
+| [brezel](../../packages/brezel/src/index.ts#L184) | 30 d | 5 min | — | — | Eligible | 1 h (untimed 5 min) |
+| [briq](../../packages/briq/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 1 h (untimed 30 s) |
+| [buddy](../../packages/buddy/src/metadata.ts#L142) | Unknown | — | — | Yes | Excluded | 90 min (untimed 1 min) |
+| [buildpulse](../../packages/buildpulse/src/index.ts#L360) | Unknown | — | — | — | Excluded | 10 min (untimed 5 min) |
 | [cloud-run](../../packages/gcp/src/cloud-run/metadata.ts#L131) | Unknown | — | — | — | Excluded | 5 min |
 | [cloudflare](../../packages/cloudflare/src/metadata.ts#L151) | Unknown | — | — | — | Excluded | 15 min (untimed 30 s) |
-| [cocoonstack](../../packages/cocoonstack/src/index.ts#L597) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
+| [cocoonstack](../../packages/cocoonstack/src/index.ts#L602) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
 | [codesandbox](../../packages/codesandbox/src/metadata.ts#L98) | Unknown | — | — | Yes | Excluded | Unknown |
-| [codewire](../../packages/codewire/src/metadata.ts#L105) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 5 min) |
-| [collimate](../../packages/collimate/src/index.ts#L54) | 1 d | — | — | Yes | Excluded | 5 min |
+| [codewire](../../packages/codewire/src/metadata.ts#L103) | Unknown | 1 h | Yes | Yes | Excluded | Unknown (untimed 5 min) |
+| [collimate](../../packages/collimate/src/index.ts#L55) | 1 h | — | — | Yes | Excluded | 5 min |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L144) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
-| [daytona-v0](../../packages/daytona/src/metadata.ts#L115) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
-| [daytona](../../packages/daytona/src/metadata.ts#L115) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
+| [daytona-v0](../../packages/daytona/src/metadata.ts#L123) | Unknown | — | Yes | Yes | Excluded | 1 d (untimed 10 s) |
+| [daytona](../../packages/daytona/src/metadata.ts#L123) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |
 | [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
-| [e2b](../../packages/e2b/src/metadata.ts#L125) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
-| [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L48) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
+| [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L52) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
 | [freestyle](../../packages/freestyle/src/metadata.ts#L106) | Unknown | — | Yes | Yes | Excluded | 1 d (untimed 5 min) |
-| [getrollouts](../../packages/getrollouts/src/index.ts#L197) | 1 d | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
-| [givemeanode](../../packages/givemeanode/src/metadata.ts#L108) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
-| [gravixlayer](../../packages/gravixlayer/src/metadata.ts#L69) | No cap | — | Yes | Yes | Eligible | Unknown (untimed 1 min) |
-| [groundbox](../../packages/groundbox/src/metadata.ts#L68) | 30 d | 1 h | Yes | Yes | Eligible | 5 min (untimed 1 min) |
-| [heaven](../../packages/heaven/src/metadata.ts#L58) | No cap | — | — | Yes | Eligible | 1 h |
-| [hopx](../../packages/hopx/src/index.ts#L408) | No cap | — | Yes | — | Eligible | Unknown (untimed 30 s) |
-| [inis](../../packages/inis/src/index.ts#L492) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
-| [instabox](../../packages/instabox/src/index.ts#L158) | No cap | — | — | Yes | Eligible | 5 min (untimed 1 min) |
-| [isorun](../../packages/isorun/src/metadata.ts#L90) | No cap | 5 min | Yes | Yes | Eligible | Unknown (untimed 5 min) |
+| [getrollouts](../../packages/getrollouts/src/index.ts#L199) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
+| [givemeanode](../../packages/givemeanode/src/metadata.ts#L110) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
+| [gravixlayer](../../packages/gravixlayer/src/metadata.ts#L77) | Unknown | — | Yes | Yes | Excluded | Unknown (untimed 1 min) |
+| [groundbox](../../packages/groundbox/src/metadata.ts#L77) | 1 h | 1 h | Yes | Yes | Excluded | 5 min (untimed 1 min) |
+| [heaven](../../packages/heaven/src/metadata.ts#L59) | Unknown | — | — | Yes | Excluded | 1 h |
+| [hopx](../../packages/hopx/src/index.ts#L410) | Unknown | — | Yes | — | Excluded | Unknown (untimed 30 s) |
+| [inis](../../packages/inis/src/index.ts#L494) | 6 h | — | — | Yes | Excluded | 5 min (untimed 30 s) |
+| [instabox](../../packages/instabox/src/index.ts#L162) | Unknown | — | — | Yes | Excluded | 5 min (untimed 1 min) |
+| [isorun](../../packages/isorun/src/metadata.ts#L90) | Unknown | 5 min | Yes | Yes | Excluded | Unknown (untimed 5 min) |
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
 | [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
 | [kedge](../../packages/kedge/src/index.ts#L258) | Unknown | — | — | Yes | Excluded | 10 min |
-| [kosa8](../../packages/kosa8/src/index.ts#L652) | No cap | — | Yes | Yes | Eligible | 90 s |
+| [kosa8](../../packages/kosa8/src/index.ts#L654) | Unknown | — | Yes | Yes | Excluded | 90 s |
 | [kubi](../../packages/kubi/src/metadata.ts#L45) | 30 d | 5 min | Yes | Yes | Eligible | 1 d |
 | [leap0](../../packages/leap0/src/metadata.ts#L68) | 8 h | 5 min | — | Yes | Excluded | 5 min |
 | [lelantos](../../packages/lelantos/src/index.ts#L396) | Unknown | 5 min | Yes | — | Excluded | 1 min |
-| [lightning](../../packages/lightning/src/metadata.ts#L90) | No cap | — | Yes | Yes | Eligible | 30 s |
+| [lightning](../../packages/lightning/src/metadata.ts#L91) | No cap | — | Yes | Yes | Eligible | 30 s |
 | [lithosbox](../../packages/lithosbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
-| [lizard](../../packages/lizard/src/index.ts#L241) | No cap | 5 min | Yes | Yes | Eligible | 5 min (untimed 1 min) |
-| [lumicage](../../packages/lumicage/src/index.ts#L44) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
-| [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
+| [lizard](../../packages/lizard/src/index.ts#L248) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
+| [lumicage](../../packages/lumicage/src/index.ts#L47) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [maritime](../../packages/maritime/src/index.ts#L382) | Unknown | — | — | Yes | Excluded | 1 h |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L55) | Unknown | — | — | — | Excluded | Unknown |
-| [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
+| [miosa](../../packages/miosa/src/metadata.ts#L187) | Unknown | 5 min | — | Yes | Excluded | Unknown (untimed 30 s) |
 | [modal](../../packages/modal/src/metadata.ts#L43) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L163) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
 | [namespace](../../packages/namespace/src/metadata.ts#L136) | Unknown | 1 h | Yes | — | Excluded | 5 min |
-| [neevcloud](../../packages/neevcloud/src/index.ts#L48) | No cap | — | Yes | Yes | Eligible | Unknown |
-| [northflank](../../packages/northflank/src/index.ts#L174) | No cap | — | — | Yes | Eligible | Unknown |
-| [novita](../../packages/novita/src/metadata.ts#L90) | 1 d | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
-| [offstage](../../packages/offstage/src/index.ts#L368) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
+| [neevcloud](../../packages/neevcloud/src/index.ts#L53) | Unknown | — | Yes | Yes | Excluded | Unknown |
+| [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
+| [novita](../../packages/novita/src/metadata.ts#L98) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
+| [offstage](../../packages/offstage/src/index.ts#L371) | Unknown | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
-| [pethost](../../packages/pethost/src/metadata.ts#L75) | No cap | — | Yes | Yes | Eligible | Unknown |
+| [pethost](../../packages/pethost/src/metadata.ts#L79) | Unknown | — | Yes | Yes | Excluded | Unknown |
 | [platform](../../packages/platform/src/index.ts) | Router decides | — | Yes | — | Router decides | Router decides |
-| [platinum](../../packages/platinum/src/index.ts#L689) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
-| [promigence](../../packages/promigence/src/metadata.ts#L152) | 1 d | — | Yes | Yes | Excluded | Unknown |
+| [platinum](../../packages/platinum/src/index.ts#L692) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
+| [promigence](../../packages/promigence/src/metadata.ts#L156) | 1 h | — | Yes | Yes | Excluded | Unknown |
 | [quilt](../../packages/quilt/src/index.ts#L480) | Unknown | — | — | — | Excluded | 5 min |
 | [railway](../../packages/railway/src/metadata.ts#L57) | Unknown | — | — | — | Excluded | Unknown |
-| [render](../../packages/render/src/index.ts#L220) | 30 d | 1 d | — | — | Eligible | Unknown |
-| [run-cloud](../../packages/run-cloud/src/metadata.ts#L51) | No cap | 5 min | Yes | Yes | Eligible | Unknown (untimed 5 min) |
-| [runloop](../../packages/runloop/src/metadata.ts#L73) | 2 d | 30 min | — | — | Excluded | Unknown |
-| [runtime](../../packages/runtime/src/index.ts#L440) | No cap | 30 min | Yes | Yes | Eligible | No cap |
-| [sail](../../packages/sail/src/metadata.ts#L76) | No cap | — | — | Yes | Eligible | Unknown |
+| [render](../../packages/render/src/index.ts#L223) | Unknown | 1 d | — | — | Excluded | Unknown |
+| [run-cloud](../../packages/run-cloud/src/metadata.ts#L55) | Unknown | 5 min | Yes | Yes | Excluded | Unknown (untimed 5 min) |
+| [runloop](../../packages/runloop/src/metadata.ts#L77) | 2 d | 30 min | — | — | Excluded | Unknown |
+| [runtime](../../packages/runtime/src/index.ts#L445) | Unknown | 30 min | Yes | Yes | Excluded | No cap |
+| [sail](../../packages/sail/src/metadata.ts#L85) | No cap | — | — | Yes | Eligible | Unknown |
 | [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L296) | Unknown | — | Yes | Yes | Excluded | 5 min |
-| [sandbox0](../../packages/sandbox0/src/metadata.ts#L62) | No cap | — | Yes | Yes | Eligible | Unknown |
+| [sandbox0](../../packages/sandbox0/src/metadata.ts#L66) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [secure-exec](../../packages/secure-exec/src/index.ts#L125) | No cap | — | — | — | Eligible | Unknown |
 | [sprites](../../packages/sprites/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | 10 min |
-| [styne](../../packages/styne/src/metadata.ts#L103) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
-| [superserve](../../packages/superserve/src/metadata.ts#L124) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
+| [styne](../../packages/styne/src/metadata.ts#L111) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
+| [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
-| [tenki](../../packages/tenki/src/metadata.ts#L97) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
+| [tenki](../../packages/tenki/src/metadata.ts#L105) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L72) | Unknown | — | — | Yes | Excluded | Unknown |
-| [uno](../../packages/uno/src/metadata.ts#L111) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
+| [uno](../../packages/uno/src/metadata.ts#L117) | Unknown | — | — | Yes | Excluded | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | Unknown | — | — | Yes | Excluded | 5 min |
-| [vercel](../../packages/vercel/src/metadata.ts#L88) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
+| [vercel](../../packages/vercel/src/metadata.ts#L94) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |
 <!-- lifetimes-table:end -->
 
 ## How a limit is declared

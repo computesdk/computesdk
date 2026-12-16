@@ -92,7 +92,7 @@ interface RenderConfig {
 
 ## Lifetime
 
-A sandbox ends after `timeoutSeconds` of running: 24 hours by default, 30 days at most. Render cannot lengthen it, so `extendLifetime` is not available.
+A sandbox ends after `timeoutSeconds` of running: 24 hours by default, 30 days at most. Render cannot lengthen it, so `extendLifetime` is not available. Render also suspends a sandbox after `idleTimeoutSeconds` (15 minutes by default) with no command or file transfer in progress, whatever runs in the background, so the provider declares its lifetime as unknown. Pass `idleTimeoutSeconds: 0` to turn that off.
 
 ## Features
 

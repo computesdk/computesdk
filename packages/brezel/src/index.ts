@@ -179,7 +179,8 @@ export const brezel = defineProvider<Sandbox, ConfigWithClient>({
       // Every create sends ttlSeconds (5 minutes unless `timeout` says otherwise)
       // and refuses more than 30 days: `expires_after_seconds` "must be between 30
       // and 2592000" (github.com/infercrane/brezel internal/domain/validation.go,
-      // spec/v1alpha1/sandbox.schema.json). The client has no call to extend it.
+      // spec/v1alpha1/sandbox.schema.json). The client has no call to extend it. Automatic standby is
+      // off unless `standby_after_seconds` > 0 (schema default 0), and this adapter never sets it.
       lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_SANDBOX_TTL_MS },
       // Brezel's node relay has "one hour for command output and duration" as a hard ceiling
       // (https://github.com/infercrane/brezel/blob/main/docs/API.md). An untimed command is sent

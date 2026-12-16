@@ -54,11 +54,15 @@ export const sandbox0Sizes: InstanceSizeResolver<Sandbox0Config> = (_config, pro
   };
 };
 
-// Unbounded: `hard_ttl` is the "Hard sandbox lifetime in seconds ... default:
-// `0`, disabled", and "Either limit can independently be disabled with `0`"
-// (https://sandbox0.ai/docs/sandbox#ttl-vs-hard-ttl). `ttl` is a soft pause
-// (resumable). With no `timeout` the adapter sets neither TTL (unless
-// config.ttl/hardTtl does).
+// Unbounded: `ttl` is "Time to live in seconds (soft limit, triggers
+// auto-pause; default: `0`, disabled)" and `hard_ttl` is "Hard sandbox lifetime
+// in seconds (deletes identity and durable state; default: `0`, disabled)";
+// "Either limit can independently be disabled with `0`"
+// (https://sandbox0.ai/docs/sandbox#sandbox-configuration, #ttl-vs-hard-ttl).
+// No plan caps a sandbox's runtime (https://sandbox0.ai/pricing: "No monthly
+// plan fee"). With no `timeout` the adapter sends neither TTL (unless
+// config.ttl/hardTtl does); with one, both are set to it on every claim
+// (fresh, template and snapshot), so nothing pauses the sandbox earlier.
 export const sandbox0Lifetime = { unbounded: true } as const;
 
 // Unknown: a command starts as a context (`ttlSec` = the caller's timeout, none

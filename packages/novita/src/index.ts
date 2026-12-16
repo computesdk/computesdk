@@ -142,7 +142,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
         }
         const sdk = client(config);
         const createOptions: SandboxOpts = {
-          timeoutMs: options?.timeout ?? Math.min(config.timeout ?? novitaLifetime.defaultMs, novitaLifetime.maxMs),
+          timeoutMs: options?.timeout ?? Math.min(config.timeout ?? novitaLifetime.defaultMs, novitaLifetime.maxMsByPlan.paid),
           envs: options?.envs,
           metadata: options?.metadata,
           secure: options?.secure,

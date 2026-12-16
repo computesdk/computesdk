@@ -89,9 +89,12 @@ export const AMBER_MAX_LEASE_MS = 604_800_000;
 
 /**
  * Amber never has to end a sandbox: "Pass `ttlSeconds: null` for a box that stays until you delete it", and a
- * lease can be renewed without limit (https://sandbox.agent.cloud/guide.md, "Leases and TTL"). So the lifetime is
- * unbounded; a `timeout` up to 7 days becomes the box's lease, and a longer one a box with no lease, which the
- * platform ends. `defaultMs` follows the config's `ttlSeconds` (one hour when unset, none when null).
+ * lease can be renewed without limit (https://sandbox.agent.cloud/guide.md, "Leases and TTL"). Its idle sleep
+ * counts running processes: "A sandbox sleeps automatically when nothing inside it is running"
+ * (https://sandbox.agent.cloud/pricing.md, "When does a box sleep?"), and at the monthly spending cap "running
+ * boxes keep running" (guide.md, "Set a monthly limit"). So the lifetime is unbounded; a `timeout` up to 7 days
+ * becomes the box's lease on create and restore alike, and a longer one a box with no lease, which the platform
+ * ends. `defaultMs` follows the config's `ttlSeconds` (one hour when unset, none when null).
  */
 export function amberLifetimeFor(config: AmberConfig = {}): DeclaredLifetime {
   const ttl = config.ttlSeconds;

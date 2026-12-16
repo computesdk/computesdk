@@ -68,16 +68,15 @@ export const beamSizes: InstanceSizeResolver<BeamConfig> = (
 };
 
 /**
- * Beam ends a sandbox when its keep-warm (`keepWarmSeconds`, reset by
- * `updateTtl`) runs out; `-1` means it never times out and runs until
- * terminated. beam-js `Sandbox` doc ("Use -1 for sandboxes that never
- * timeout", dist/lib/resources/abstraction/sandbox.d.ts:35) and
- * https://docs.beam.cloud/v2/sandbox/overview publish no maximum, so any
- * lifetime can be requested: unbounded. `defaultMs` is the keep-warm this
- * adapter sends when neither create nor config sets `timeout` (a
- * `config.timeout` replaces it for that provider instance).
+ * Unknown. `keepWarmSeconds` is an absolute TTL ("not an idle timeout",
+ * https://docs.beam.cloud/v2/sandbox/configuration, "Lifetime"), and only `-1`
+ * is documented to run until terminated. The adapter always sends a finite
+ * `keepWarmSeconds` (or `updateTtl`), and neither beam-js nor the docs say what
+ * the largest accepted finite value is, so no lifetime can be promised.
+ * `defaultMs` is the keep-warm this adapter sends when neither create nor
+ * config sets `timeout` (a `config.timeout` replaces it for that provider instance).
  */
-export const beamLifetime = { unbounded: true, defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
+export const beamLifetime = { unknown: true, defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
 
 // An untimed command is one exec call with `wait: true`, which the gateway holds until the command
 // ends, on beam-js's axios client whose timeout is `requestTimeout` (DEFAULT_REQUEST_TIMEOUT_MS,

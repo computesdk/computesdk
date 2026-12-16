@@ -43,7 +43,7 @@ vi.mock('@lightningai/sdk', () => {
   return { Sandbox };
 });
 
-import { lightning } from '../index';
+import { lightning, lightningMetadata } from '../index';
 
 describe('lightning lifetime', () => {
   const provider = lightning({ apiKey: 'k' });
@@ -64,6 +64,11 @@ describe('lightning lifetime', () => {
 
   it('is unbounded and extendable, with no default', () => {
     expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: true });
+  });
+
+  it('is unknown on spot capacity, which can end a sandbox early', () => {
+    expect(lightning({ apiKey: 'k', spot: true }).instances.lifetime).toEqual({ unknown: true, extendable: true });
+    expect(lightningMetadata({ spot: true }).sandbox.lifetime).toEqual({ unknown: true, extendable: true });
   });
 
   it('sends no timeout when none is given, so the sandbox runs until deleted', async () => {

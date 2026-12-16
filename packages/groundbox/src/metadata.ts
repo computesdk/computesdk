@@ -65,9 +65,19 @@ export const groundboxSizes: InstanceSizeResolver<GroundboxConfig> = (_config, p
   return { status: 'supported', nativeOptions: { cpus: profile.vcpus, memory_gb: memoryGb } };
 };
 
+/** Until a card is on file, "Each sandbox lives at most 60 minutes from its start" (https://groundbox.dev/docs/api#agent-trial). */
+export const NO_CARD_MAX_LIFETIME_MS = 60 * 60_000;
+
+/**
+ * `timeout_minutes` is the sandbox's lifetime: "The longest timeout is 720 hours (43,200 minutes)"
+ * (https://groundbox.dev/docs/sandboxes). A team with no card on file gets 60 minutes at most, and
+ * the adapter can't tell which a key belongs to, so 60 minutes is all it guarantees. The idle pause
+ * (`idle_timeout_seconds`) is opt-in and the adapter never sets it.
+ */
 export const groundboxLifetime = {
   defaultMs: DEFAULT_LIFETIME_MINUTES * 60_000,
-  maxMs: MAX_LIFETIME_MINUTES * 60_000,
+  maxMs: NO_CARD_MAX_LIFETIME_MS,
+  maxMsByPlan: { 'no-card': NO_CARD_MAX_LIFETIME_MS, 'card-on-file': MAX_LIFETIME_MINUTES * 60_000 },
 } as const;
 
 /**

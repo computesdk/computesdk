@@ -711,8 +711,6 @@ const createGravixLayerProvider = defineProvider<
       // Pause freezes memory: files and running processes survive resume.
       pauseCapabilities: gravixlayerPauseCapabilities,
 
-      // A runtime "runs until you stop it, or until a timeout you set expires"
-      // (gravixlayer README, Runtimes); the adapter sets none unless asked.
       lifetime: gravixlayerLifetime,
       commandLimit: gravixlayerCommandLimit,
       // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);

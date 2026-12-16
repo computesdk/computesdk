@@ -309,12 +309,23 @@ That table is generated from the declarations: run `pnpm lifetimes:table` after 
 
 | Declare | When |
 |---|---|
-| `{ maxMs, defaultMs? }` | The vendor documents a hard maximum lifetime (docs, SDK validation, API schema) on its best generally available plan. Document plan differences. |
-| `{ unbounded: true, defaultMs? }` | The vendor explicitly states a sandbox runs until it is deleted (e.g. "runs until you delete it", "0 = never"), or the infrastructure is self-hosted. |
-| `{ routed: true }` | Only the hosted platform provider. |
-| `{ unknown: true, defaultMs? }` | Anything else. No lifetime field, no listed ceiling, or silence in the docs is not evidence of no cap: the vendor may end sandboxes automatically. Unknown providers never satisfy a minimum-lifetime request. |
+A declaration is a promise. The router sends a job that needs X hours only to a
+provider whose declaration guarantees X, so declare only what you can prove holds
+for every customer of the adapter. When in doubt, declare `unknown`.
 
-The declaration is the hard deadline only. Idle pause, sleep or hibernation is not a lifetime cap; mention it in a comment, don't work around it.
+| Declare | When |
+|---|---|
+| `{ maxMs, defaultMs?, maxMsByPlan? }` | The vendor documents a hard maximum (docs, SDK validation, API schema). `maxMs` is what every plan gets: if plans differ and the adapter's config doesn't name the plan, it's the lowest plan's limit, with each plan's limit in `maxMsByPlan`. Core refuses a `timeout` only above the highest plan's limit. |
+| `{ unbounded: true, defaultMs? }` | The vendor explicitly states a sandbox runs until it is deleted (e.g. "runs until you delete it", "0 = never") on every plan, or the infrastructure is self-hosted, **and** nothing else can end a busy sandbox (see below). |
+| `{ routed: true }` | Only the hosted platform provider. |
+| `{ unknown: true, defaultMs? }` | Anything else. No lifetime field, no listed ceiling, a plan you can't tell, or silence in the docs is not evidence of no cap. Unknown providers never satisfy a minimum-lifetime request. |
+
+A job that is paused, stopped or deleted before it finishes wasn't given its
+lifetime. So an idle timer (stop, pause, hibernate, delete) is a cap when it can
+fire on a sandbox that is running a job, including one with no API traffic. It
+isn't a cap only when the vendor counts running processes as activity, or the
+adapter turns the timer off on every create that requests a lifetime. Otherwise
+declare the idle limit as `maxMs` or declare `unknown`.
 
 - Cite the source (docs URL or SDK type) next to every `maxMs` / `unbounded`.
 - `defaultMs` = what the adapter applies when the caller passes no `timeout`.

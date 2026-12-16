@@ -188,9 +188,9 @@ describe('sandbox', () => {
 });
 
 describe('lifetime and pause', () => {
-  it('declares an unbounded, extendable lifetime with pause', () => {
+  it('declares an unknown, extendable lifetime with pause', () => {
     const provider = neevcloud({});
-    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+    expect(provider.sandbox.lifetime).toEqual({ unknown: true, extendable: true });
     expect(provider.sandbox.pause).toEqual({ memory: false });
   });
 

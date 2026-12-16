@@ -223,7 +223,7 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
           if (options?.[key] !== undefined) (native as Record<string, unknown>)[key] = options[key];
         }
         // A lifetime over 24 h can't be a Maritime time limit, so the sandbox gets none
-        // (it runs until deleted; the ComputeSDK platform enforces the deadline).
+        // (no deadline, though the idle timer still applies; the ComputeSDK platform enforces the deadline).
         const timeLimitSeconds = maritimeTimeLimitSeconds(timeout ?? config.timeout);
         const from = snapshotId ?? templateId ?? image;
         try {
@@ -371,12 +371,15 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
       // A resume may restore only the disk (`restoredFrom: 'disk_only'`), so running processes are not promised.
       pauseCapabilities: { memory: false },
 
-      // Without `timeLimitSeconds` a Maritime sandbox never ends by itself (maritime-sdk
-      // README: "`expiresAt` is null for a sandbox that never ends by itself (an idle
-      // timer, ...)"; `CreateSandboxParams.timeLimitSeconds` is optional). The idle
-      // timer pauses by default and the next call resumes it. Maritime has no call that
-      // moves a standard sandbox's time limit (`UpdateSandboxParams` has none), so no extend.
-      lifetime: { unbounded: true },
+      // Unknown. Without `timeLimitSeconds` there is no deadline, but every sandbox
+      // has an idle timer (`idleTimeoutSeconds` "60 to 86,400. Default 300", `onIdle`
+      // "Default `pause`"), and idle means "no data plane call, no foreground command,
+      // open terminal, or port connection" (maritime-sdk dist/index.d.ts
+      // `CreateSandboxParams`, `SandboxLifecycle`): a background job with no API
+      // traffic is paused after 5 minutes, and a resume may restore only the disk. The
+      // adapter doesn't set `keepAwake`. Maritime has no call that moves a standard
+      // sandbox's time limit (`UpdateSandboxParams` has none), so no extend.
+      lifetime: { unknown: true },
       commandLimit: maritimeCommandLimit,
 
       getInstance: (sandbox: MaritimeSandbox): MaritimeSandbox => sandbox,

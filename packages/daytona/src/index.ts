@@ -191,9 +191,10 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'pause' : 'delete';
           const policy: Record<string, unknown> = {
             timeoutSeconds: lifetimeSeconds(timeout),
-            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
+            // DISABLED (-1) opts out of a project idle default, which would not see a background job.
+            ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 ? {
               idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: idleAction,
-            }),
+            } : { idleExpirySeconds: -1 }),
             ...lifecyclePolicy,
           };
           if (Object.keys(policy).length > 0) createOptions.lifecyclePolicy = policy;

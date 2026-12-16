@@ -353,9 +353,11 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
   },
   methods: {
     instances: {
-      // `timeoutSeconds` deletes the sandbox that long after create, at most
-      // 24 hours. The API has no call to lengthen it.
-      lifetime: { maxMs: MAX_TIMEOUT_SECONDS * 1000 },
+      // Unknown. `timeoutSeconds` deletes the sandbox that long after create (at most 24 h), but
+      // BuildPulse also pauses a busy sandbox: "Paused automatically after 15 minutes with no
+      // command. A background process alone does not count", and at its spend cap ($5 unless
+      // the create names another) (https://buildpulse.io/docs/sandboxes, "Limits").
+      lifetime: { unknown: true },
       // One command runs at most 600 s (MAX_EXEC_SECONDS, the API's limit); an untimed command is
       // sent with 300 s (runCommand's `options?.timeout ?? 300_000`).
       commandLimit: { maxMs: MAX_EXEC_SECONDS * 1000, defaultMs: 300_000 },

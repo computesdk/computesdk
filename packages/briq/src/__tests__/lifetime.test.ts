@@ -38,12 +38,12 @@ describe('briq lifetime (mock-only)', () => {
     state.destroy.mockClear();
   });
 
-  it('declares no fixed cap and stop/start pause without memory, in index and metadata alike', () => {
+  it('declares an unknown lifetime and stop/start pause without memory, in index and metadata alike', () => {
     const provider = briq({ apiKey: 'fixture' });
-    expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(provider.instances.lifetime).toEqual({ unknown: true, extendable: false });
     expect(provider.instances.pause).toEqual({ memory: false });
     expect(briqMetadata().sandbox).toEqual({
-      lifetime: { unbounded: true, extendable: false },
+      lifetime: { unknown: true, extendable: false },
       pause: { memory: false },
       commandLimit: { maxMs: 3_600_000, defaultMs: 30_000 },
     });

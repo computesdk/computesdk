@@ -291,9 +291,9 @@ describe('uno provider', () => {
     expect(calls[4]).toMatchObject({ method: 'DELETE', url: 'https://api.test/api/v1/boxes/42?purge=now' })
   })
 
-  it('declares an unbounded lifetime with in-memory pause', () => {
+  it('declares an unknown lifetime with in-memory pause', () => {
     const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
-    expect(compute.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    expect(compute.sandbox.lifetime).toEqual({ unknown: true, extendable: false })
     expect(compute.sandbox.pause).toEqual({ memory: true })
   })
 

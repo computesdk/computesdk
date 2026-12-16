@@ -12,6 +12,8 @@ const CONFIGS: Record<string, unknown>[] = [
   { domain: 'custom.example' },
   { apiUrl: 'https://custom.invalid' },
   { sizeTemplates: { xs: 'custom-xs', sm: 'custom-sm' } },
+  { lifetimePlan: 'pro', timeout: 7_200_000 },
+  { maxLifetimeMs: 259_200_000 },
 ];
 
 function declarations(

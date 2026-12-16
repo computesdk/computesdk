@@ -41,11 +41,16 @@ export interface NeevCloudConfig {
 }
 
 /**
- * NeevCloud has no platform cap on a sandbox's lifetime: `max_lifetime_seconds` "0 for no
- * lifetime limit" (@neevcloud/sdk 0.8.2 `dist/index.d.ts:417`, `SandboxLifecycle`). With no
- * `timeout` the adapter sends no lifecycle and the account default applies.
+ * Unknown. `max_lifetime_seconds` takes "0 for no lifetime limit", but every sandbox also
+ * has an idle window: `idle_timeout_seconds` "Omit to use the account default, or send 0
+ * for no idle limit" (@neevcloud/sdk 0.8.2 dist/index.d.ts, `SandboxLifecycle` create
+ * fields). The adapter never sends `idle_timeout_seconds`, so the account's idle default
+ * applies, with `on_idle: "delete"` whenever a `timeout` is given; with no `timeout` it
+ * sends no lifecycle and the account defaults apply to both windows. The SDK README says to
+ * "Reset the idle timer while work is in progress" with `keepalive()`, so a running process
+ * alone isn't known to count as activity.
  */
-export const neevcloudLifetime: DeclaredLifetime = { unbounded: true };
+export const neevcloudLifetime: DeclaredLifetime = { unknown: true };
 
 /**
  * One foreground command: `sandbox.exec` reads an NDJSON stream from `POST /v1/exec`

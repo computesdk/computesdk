@@ -40,8 +40,8 @@ describe('Isorun lifetime (mock-only)', () => {
     h.state.creates.length = 0
   })
 
-  it('declares unbounded with a five-minute default', () => {
-    expect(isorun({ apiKey: 'iso_test' }).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: true })
+  it('declares an unverified lifetime with a five-minute default', () => {
+    expect(isorun({ apiKey: 'iso_test' }).instances.lifetime).toEqual({ unknown: true, defaultMs: 300_000, extendable: true })
   })
 
   it('maps timeout to timeoutSec, rounding up; config.timeout then the 300 s default', async () => {

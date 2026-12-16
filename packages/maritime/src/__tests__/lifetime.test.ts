@@ -30,8 +30,8 @@ describe('maritime lifetime (mock-only)', () => {
     mocks.run.mockResolvedValue({ stdout: 'ok', stderr: '', exitCode: 0, signal: null });
   });
 
-  it('declares an unbounded lifetime with no extend', () => {
-    expect(maritime({ apiKey: 'mk_test' }).instances.lifetime).toEqual({ unbounded: true, extendable: false });
+  it('declares an unknown lifetime (the idle timer can pause a busy sandbox) with no extend', () => {
+    expect(maritime({ apiKey: 'mk_test' }).instances.lifetime).toEqual({ unknown: true, extendable: false });
   });
 
   it.each([

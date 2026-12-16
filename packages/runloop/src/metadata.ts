@@ -66,10 +66,14 @@ export const runloopSizes: InstanceSizeResolver<RunloopConfig> = (_config, { siz
   };
 };
 
-// keep_alive_time_seconds shuts the devbox down for good: this adapter sends
-// 1800 s unless told otherwise, and Runloop allows at most 48 hours
-// (LaunchParameters in @runloop/api-client resources/shared.d.ts).
-// `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
+// keep_alive_time_seconds shuts the devbox down for good: "Use
+// `keep_alive_time_seconds` when you want a fixed maximum lifetime for the
+// Devbox", and "By default, Runloop will do nothing if your Devbox is idle"
+// (https://docs.runloop.ai/docs/devboxes/start-stop). This adapter sends
+// 1800 s unless told otherwise, on fresh, blueprint and snapshot creates, and
+// Runloop allows "Maximum is 48 hours (172800 seconds)" (LaunchParameters in
+// @runloop/api-client 1.30.0 resources/shared.d.ts). `keepAlive` only resets an
+// idle timer; nothing lengthens the keep-alive.
 export const runloopLifetime = { defaultMs: 1_800_000, maxMs: 172_800_000 } as const;
 
 // Unknown: commands start an execution and long-poll it (`devbox.cmd.exec` /

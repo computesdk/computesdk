@@ -242,8 +242,8 @@ describe('kosa8 lifecycle', () => {
     ]);
   });
 
-  it('declares no lifetime limit', () => {
-    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+  it('declares an unverified lifetime: the default idle sleep and the Starter session cap can end a run', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unknown: true, extendable: true });
   });
 
   it('extends delete_after to now + ms (not the old deadline + ms), never earlier, and leaves an unbounded sandbox alone', async () => {

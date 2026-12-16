@@ -591,9 +591,14 @@ const provider = defineProvider<CocoonstackSandbox, CocoonstackConfig>({
   methods: {
     sandbox: {
       // The claim lease: the node reaps the sandbox when it runs out. 300 s
-      // unless configured, at most 24 hours; nothing lengthens a lease.
+      // unless configured, at most 24 hours. `ttlFor` sends every create's lease
+      // as `ttl_seconds` on POST /v1/claim, clamped to 24 h.
       // sandboxd reaps a claim at its TTL: "`ttl_seconds` 0 means the server default (5 minutes);
       // capped at 24h" (github.com/cocoonstack/sandbox docs/sandboxd-api.md).
+      // The only idle timer is the node's `idle_hibernate_seconds`, "0 (off)" by default, and an
+      // open buffered exec holds its clock: "the clock restarts when the last connection closes,
+      // so a long command is never cut short" (docs/deploy.md, Configuration). It is a
+      // self-hosted operator opt-in that hibernates (processes kept) rather than reaps.
       lifetime: { defaultMs: DEFAULT_TTL_SECONDS * 1000, maxMs: MAX_TTL_SECONDS * 1000 },
       // Self-hosted sandboxd: buffered exec `timeout_seconds` "0 means no limit beyond the
       // request itself" (github.com/cocoonstack/sandbox docs/sandboxd-api.md, POST /exec), and

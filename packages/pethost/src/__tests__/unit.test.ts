@@ -193,8 +193,8 @@ describe('pethost extendLifetime', () => {
     return { provider, instance, sent: () => update.mock.calls.map(([request]) => request as UpdateSandboxRequest) };
   }
 
-  it('declares an unbounded lifetime with no default, and extends', async () => {
-    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
+  it('declares an unknown lifetime with no default, and extends', async () => {
+    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ unknown: true, extendable: true });
   });
 
   it('reports the lifetime (deleteAfterSeconds) as getInfo().timeout, 0 without one', async () => {

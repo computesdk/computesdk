@@ -43,6 +43,16 @@ function requireMs(name: string, value: unknown): number | undefined {
 }
 
 /**
+ * The longest `timeout` or extension the provider accepts on any plan: the
+ * highest of `maxMs` and `maxMsByPlan`. A timeout is a budget, not a promise,
+ * so it is refused only above what no plan allows; promises use `maxMs`.
+ */
+export function lifetimeCeilingMs(lifetime: LifetimeCapabilities | undefined): number | undefined {
+  if (lifetime?.maxMs === undefined) return undefined;
+  return Math.max(lifetime.maxMs, ...Object.values(lifetime.maxMsByPlan ?? {}));
+}
+
+/**
  * Whether the declared lifetime can keep an instance running `ms`:
  * `unbounded` always, `maxMs` when at least `ms`, unknown (no declaration) never.
  */
@@ -94,11 +104,12 @@ export function resolveLifetimeOptions(
     }
   }
   const effective = timeout ?? minLifetimeMs;
-  if (effective !== undefined && lifetime?.maxMs !== undefined && effective > lifetime.maxMs) {
+  const ceiling = lifetimeCeilingMs(lifetime);
+  if (effective !== undefined && ceiling !== undefined && effective > ceiling) {
     throw new InstanceLifetimeError(
       'exceeds',
-      `${providerName} keeps an instance running at most ${lifetime.maxMs} ms; timeout ${effective} ms is longer`,
-      lifetime.maxMs,
+      `${providerName} keeps an instance running at most ${ceiling} ms; timeout ${effective} ms is longer`,
+      ceiling,
     );
   }
   const { minLifetimeMs: _consumed, ...rest } = options;
@@ -109,11 +120,12 @@ export function resolveLifetimeOptions(
 export function validateExtendMs(providerName: string, lifetime: LifetimeCapabilities | undefined, ms: unknown): number {
   const value = requireMs('extendLifetime(ms)', ms);
   if (value === undefined) throw new InstanceLifetimeError('invalid', 'extendLifetime(ms) requires a duration');
-  if (lifetime?.maxMs !== undefined && value > lifetime.maxMs) {
+  const ceiling = lifetimeCeilingMs(lifetime);
+  if (ceiling !== undefined && value > ceiling) {
     throw new InstanceLifetimeError(
       'exceeds',
-      `${providerName} keeps an instance running at most ${lifetime.maxMs} ms; can't extend by ${value} ms`,
-      lifetime.maxMs,
+      `${providerName} keeps an instance running at most ${ceiling} ms; can't extend by ${value} ms`,
+      ceiling,
     );
   }
   return value;

@@ -66,14 +66,13 @@ export const boatSizes: InstanceSizeResolver<BoatMetadataConfig> = (config, prof
 };
 
 /**
- * Boat's auto-stop (`ttlSeconds`) archives the sandbox, but it is optional and has no published cap:
- * `null` disables it (@boatdev/sdk 1.17.0 src/models/CreateSandboxRequest.ts:51 "`null` disables
- * auto-stop"; UpdateSandboxRequest.ts:35 sets the deadline to now + ttlSeconds with no maximum). Only
- * gifted fair-use accounts carry a `maxTtlSeconds` (LimitsFieldsGiftLimit.ts:33), and CI sandboxes
- * (`ci: true`, CreateSandboxRequest.ts:87) cap it at 6 hours. Any requested `timeout` maps to that
- * TTL, so a standard sandbox can run as long as asked.
+ * Unknown. Every `timeout` maps to Boat's auto-stop (`ttlSeconds`), which stops the sandbox, and its
+ * limit depends on the account: "Auto-stop | Default 1 hour. Maximum 30 days, or off. Trial: 2 hours
+ * maximum" (https://docs.boat.dev/limits), gifted fair-use accounts carry their own `maxTtlSeconds`
+ * (@boatdev/sdk src/models/LimitsFieldsGiftLimit.ts), and CI sandboxes (`ci: true`) cap it at 6 hours
+ * (CreateSandboxRequest.ts). The config does not say which account it is.
  */
-export const boatLifetime: DeclaredLifetime = { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS };
+export const boatLifetime: DeclaredLifetime = { unknown: true, defaultMs: DEFAULT_LIFETIME_MS };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boatPauseCapabilities: PauseCapabilities = { memory: false };

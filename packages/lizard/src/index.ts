@@ -49,6 +49,8 @@ const DEFAULT_LIFETIME_MS = 300000;
 const MAX_TIMEOUT_MS = 2147483647;
 /** Smallest positive deadline Lizard accepts. */
 const MIN_TIMEOUT_MS = 1000;
+/** Longest lifetime on the Pro trial (docs/sandboxes.md, `timeoutMs`). */
+const TRIAL_MAX_LIFETIME_MS = 3_600_000;
 
 /** ms → Lizard's create `timeoutMs`: rounded up, at least 1 s; beyond the largest deadline, none (0). */
 function lifetime(value: number): number {
@@ -235,10 +237,15 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
         return (await sandbox.exposePort(port)).url;
       },
       getInstance: sandbox => sandbox,
-      // Create `timeoutMs: 0` means no deadline (SDK README "Current command and
-      // lifetime limits"), so a sandbox can run until deleted; this adapter applies
-      // the SDK's five-minute default when no timeout is given.
-      lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
+      // Create `timeoutMs: 0` means no deadline on paid plans (SDK README "Current
+      // command and lifetime limits"), but on the Pro trial `timeoutMs` is "at most
+      // 3,600,000 (1 hour): `0` gets 1 hour, longer fails with 403
+      // TRIAL_SANDBOX_LIFETIME" (https://github.com/lizard-build/lizard-sdk/blob/main/docs/sandboxes.md,
+      // create options). The config can't state the plan, so the guarantee is the
+      // trial's hour; a paid plan takes any deadline up to MAX_TIMEOUT_MS, which the
+      // adapter sends as-is. The idle pause (`idleTimeoutMs`) is off by default and
+      // never sent. This adapter applies the SDK's five-minute default when no timeout is given.
+      lifetime: { maxMs: TRIAL_MAX_LIFETIME_MS, defaultMs: DEFAULT_LIFETIME_MS, maxMsByPlan: { trial: TRIAL_MAX_LIFETIME_MS, paid: MAX_TIMEOUT_MS } },
       commandLimit: lizardCommandLimit,
       extendLifetime: async (sandbox, ms) => {
         // A sandbox made without a deadline has none; setTimeout would give it one.

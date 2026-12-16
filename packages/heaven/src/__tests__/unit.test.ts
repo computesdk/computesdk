@@ -503,8 +503,8 @@ describe('snapshots and templates', () => {
 });
 
 describe('lifetime and pause', () => {
-  it('declares no runtime cap and no extend', () => {
-    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  it('declares an unverified lifetime (the service closes on December 24, 2026) and no extend', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unknown: true, extendable: false });
   });
 
   it('creates a Computer for a long request with no lifetime field (it runs until deleted)', async () => {

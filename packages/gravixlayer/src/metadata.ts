@@ -65,8 +65,16 @@ export const gravixlayerSizes: InstanceSizeResolver<GravixLayerConfig> = (config
   return { status: 'supported', nativeOptions: { templateId } }
 }
 
-/** A runtime runs until stopped or until a requested timeout expires. */
-export const gravixlayerLifetime = { unbounded: true } as const
+/**
+ * Unverified. A runtime "runs until you stop it, or until a timeout you set expires"
+ * (gravixlayer README 0.1.66, Runtimes), and idle auto-pause is off unless asked for
+ * (https://docs.gravixlayer.ai/documentation/agentruntime/sandbox-management/idle-auto-pause).
+ * But a create with `timeout` sends it as the runtime's `timeout` seconds, and GravixLayer
+ * documents no maximum for that field
+ * (https://docs.gravixlayer.ai/documentation/agentruntime/sandbox-management/create-sandbox),
+ * so a long timeout isn't proven to be kept.
+ */
+export const gravixlayerLifetime = { unknown: true } as const
 
 /**
  * One foreground command: runCommand in index.ts calls `Runtime.runCmd` (gravixlayer SDK 0.1.66,

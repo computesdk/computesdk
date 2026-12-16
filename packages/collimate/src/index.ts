@@ -44,15 +44,16 @@ export interface CollimateConfig {
  * Pro 24 hours, Enterprise unlimited ("limit `0` = no cap in the key record");
  * "a sandbox that outlives your tier's max session is reaped"
  * (https://docs.collimate.ai/reference/limits/, https://collimate.ai/pricing).
- * `maxMs` is Pro, the best self-serve plan; Enterprise (custom contract) is not
- * declared. The create API has no lifetime field and no extend endpoint
+ * The config can't name the tier, so `maxMs` is Demo's, the lowest; Pro is in
+ * `maxMsByPlan` and Enterprise (custom contract) is not declared. The create API
+ * has no lifetime field and no extend endpoint
  * (https://docs.collimate.ai/openapi.yaml, `CreateSandboxRequest`), so the cap is
  * the key's and `timeout` is not sent; the platform enforces shorter deadlines.
  * No idle reaping is documented (`idle_secs` is reported only). Whether a
  * suspended sandbox's time counts toward the cap is not documented.
  */
 export const collimateLifetime = {
-  maxMs: 86_400_000,
+  maxMs: 3_600_000,
   maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 },
 } as const;
 

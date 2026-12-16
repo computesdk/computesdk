@@ -13,7 +13,7 @@
 import { defineProvider, createConfigGate, createConfigStamp } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { lightningLifetime, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
+import { lightningLifetimeFor, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
 import type { LightningConfig } from './metadata';
 
 export { LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata };
@@ -233,12 +233,12 @@ function toSnapshot(snap: LightningSnapshotData): LightningSnapshot {
 /** Lightning refuses an `extendTimeout` under one second (SDK/CLI docs: "Must be at least 1000ms"). */
 const MIN_EXTEND_MS = 1000;
 
-export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>({
+export const lightning = (config: LightningConfig = {}) => defineProvider<LightningNativeSandbox, LightningConfig>({
   name: 'lightning',
   sizes: lightningSizes,
   methods: {
     instances: {
-      lifetime: lightningLifetime,
+      lifetime: lightningLifetimeFor(config),
       commandLimit: lightningCommandLimit,
       create: async (config: LightningConfig, options?: CreateInstanceOptions) => {
         const {
@@ -375,7 +375,7 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
       }),
       pauseCapabilities: lightningPauseCapabilities,
 
-      // No `maxMs`: Lightning publishes no lifetime cap (see lightningLifetime).
+      // No `maxMs`: Lightning publishes no lifetime cap (see lightningLifetimeFor).
       // extendTimeout ADDS ms to the sandbox's timeout, which runs from
       // createdAt, so add only what reaches now + ms. A timeout of 0 means
       // none was set and nothing ends the sandbox, so it is left alone: adding
@@ -502,4 +502,4 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
       },
     },
   },
-});
+})(config);

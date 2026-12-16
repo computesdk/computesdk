@@ -247,7 +247,9 @@ describe('Lizard provider', () => {
     expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 1501 }));
     await provider.instances.create({ timeout: 10 });
     expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 1000 }));
-    await provider.instances.create({ timeout: 30 * 86_400_000 });
+    // Core refuses a create timeout above the highest plan limit; a config default past it runs with no deadline.
+    await expect(provider.instances.create({ timeout: 30 * 86_400_000 })).rejects.toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' });
+    await lizard({ ...config, timeout: 30 * 86_400_000 }).instances.create();
     expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 0 }));
     await lizard({ ...config, timeout: 3_600_000 }).instances.create();
     expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 3_600_000 }));
@@ -267,7 +269,9 @@ describe('Lizard provider', () => {
   });
 
   it('declares its lifetime and resets the deadline from now in milliseconds', async () => {
-    expect(lizard(config).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300000, extendable: true });
+    expect(lizard(config).instances.lifetime).toEqual({
+      maxMs: 3600000, defaultMs: 300000, maxMsByPlan: { trial: 3600000, paid: 2147483647 }, extendable: true,
+    });
     const instance = await lizard(config).instances.create();
     await instance.extendLifetime!(600000);
     expect(native.setTimeout).toHaveBeenLastCalledWith(600000);

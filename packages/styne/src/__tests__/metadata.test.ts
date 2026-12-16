@@ -48,6 +48,14 @@ describe('styneMetadata', () => {
     expect(declarations(styneMetadata as never, config)).toEqual(declarations(styne as never, config));
   });
 
+  it('declares the lifetime unknown because plan limits depend on time already used', () => {
+    expect(styne({ apiKey: 'k' } as never).sandbox.lifetime).toEqual({
+      unknown: true,
+      defaultMs: 300_000,
+      extendable: true,
+    });
+  });
+
   it('declares its command limit', () => {
     expect(styneMetadata().sandbox.commandLimit).toEqual({ unknown: true });
     expect(styne({ apiKey: 'k' } as never).sandbox.commandLimit).toEqual({ unknown: true });

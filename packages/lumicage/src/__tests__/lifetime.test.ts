@@ -16,9 +16,9 @@ describe('LumiCage lifetime (mock-only)', () => {
   afterEach(() => { setTimeout.mockClear(); create.mockClear(); });
 
   // "Longest run": Base 1 h, Pro 24 h (https://lumicage.com/pricing.md).
-  it('declares the 24 h Pro maximum, the Base plan limit and the 5-minute default', () => {
+  it('guarantees the 1 h Base limit, lists the 24 h Pro limit and the 5-minute default', () => {
     expect(lumicage({ apiKey: 'e2b_test' }).instances.lifetime).toEqual({
-      maxMs: 86_400_000, defaultMs: 300_000, maxMsByPlan: { base: 3_600_000, pro: 86_400_000 }, extendable: true,
+      maxMs: 3_600_000, defaultMs: 300_000, maxMsByPlan: { base: 3_600_000, pro: 86_400_000 }, extendable: true,
     });
   });
 

@@ -89,20 +89,18 @@ export const codewireSizes: InstanceSizeResolver<CodewireConfig> = (_config, pro
 };
 
 /**
- * No fixed runtime cap. Codewire docs (https://codewire.sh/docs/environments/resources,
- * "Defaults" table): a cloud sandbox "Runs until stopped or `--ttl` expires", and TTL
- * expiry deletes it; the only plan limit listed is the active sandbox count. The TTL
- * is optional (`ttl_seconds?: number | null`, @codewire/sdk dist/esm/types.d.ts:231)
- * with no documented maximum, and `extendTtl` may be repeated
- * (https://codewire.sh/docs/environments/lifecycle: `cw extend` "postpone auto-deletion").
- * So any `timeout` becomes the TTL as is. Idle timers (`idle_stop_seconds`,
- * `idle_suspend_seconds`, `idle_hibernate_seconds`, 0 = off; SDK types.d.ts:99-107;
- * CLI "5m to 7d, on, or off", docs/reference/cli/environments) are per-environment
- * settings `CreateEnvironmentRequest` can't set; one inherited from a preset or org
- * default can stop, suspend or hibernate a sandbox with no activity (`stop_reason: idle`). The adapter sends a one-hour TTL
- * unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+ * Unknown, with the adapter's one-hour TTL default. Codewire docs
+ * (https://codewire.sh/docs/environments/resources, "Defaults" table): a cloud sandbox
+ * "Runs until stopped or `--ttl` expires", and the TTL (`ttl_seconds?: number | null`,
+ * @codewire/sdk dist/esm/types.d.ts) has no documented maximum, so any `timeout` becomes
+ * the TTL as is. But a sandbox can also be stopped without the TTL: `stop_reason` is
+ * "`user`, `credit` or `idle`" (types.d.ts), and the idle timers (`idle_stop_seconds`,
+ * `idle_suspend_seconds`, `idle_hibernate_seconds`) are per-environment settings that
+ * `CreateEnvironmentRequest` can't set or turn off, so one inherited from a preset or org
+ * default can fire. Codewire does not document whether a running process counts as
+ * activity, so no running interval is guaranteed.
  */
-export const codewireLifetime = { unbounded: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
+export const codewireLifetime = { unknown: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
 
 /**
  * Unknown, with a five-minute default. `runCodewireCommand` (process.ts) sends the caller's

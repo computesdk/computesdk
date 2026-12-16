@@ -124,9 +124,9 @@ describe("miosa provider", () => {
       expect(sandbox.provider).toBe("miosa");
     });
 
-    it("declares an unbounded lifetime with the 5-minute default", () => {
+    it("declares an unknown lifetime with the 5-minute default", () => {
       const provider = miosa({ apiKey: API_KEY });
-      expect(provider.sandbox.lifetime).toMatchObject({ unbounded: true, defaultMs: 300_000 });
+      expect(provider.sandbox.lifetime).toMatchObject({ unknown: true, defaultMs: 300_000 });
       expect("maxMs" in (provider.sandbox.lifetime ?? {})).toBe(false);
     });
 

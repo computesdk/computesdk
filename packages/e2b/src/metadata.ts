@@ -48,10 +48,13 @@ export interface E2BConfig {
 /** Sandbox lifetime when neither the create options nor the config set `timeout`. */
 export const E2B_DEFAULT_TIMEOUT_MS = 300_000;
 /**
- * Longest an E2B sandbox can be kept alive. The e2b SDK's `Sandbox.setTimeout` doc states 24 hours on
- * the Pro plan (1 hour on Hobby); this is the Pro plan limit.
+ * Longest an E2B sandbox can be kept alive: "Maximum time a sandbox can be kept alive is 24 hours
+ * (86_400_000 milliseconds) for Pro users and 1 hour (3_600_000 milliseconds) for Hobby users"
+ * (e2b SDK dist/index.d.ts, `SandboxOpts.timeoutMs` and `Sandbox.setTimeout`). This is the Pro limit.
  */
 export const E2B_MAX_LIFETIME_MS = 86_400_000;
+/** The Hobby limit (see E2B_MAX_LIFETIME_MS), the guarantee when the config doesn't name the plan. */
+export const E2B_HOBBY_MAX_LIFETIME_MS = 3_600_000;
 
 /** The disk every E2B team gets at least (Hobby's 10 GiB), declared when `diskMiB` isn't set. */
 export const E2B_DEFAULT_DISK_MIB = 10240;
@@ -122,16 +125,32 @@ export const e2bSizes: InstanceSizeResolver<E2BConfig> = (config, profile, optio
   };
 };
 
-export const e2bLifetime = { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS, maxMsByPlan: { hobby: 3_600_000, pro: E2B_MAX_LIFETIME_MS } } as const;
+/**
+ * With no plan in the config, the guarantee is Hobby's hour and each plan's limit is
+ * listed by plan. `timeoutMs` is the absolute lifetime on every create path (fresh,
+ * template, snapshot).
+ */
+export const e2bLifetime = {
+  defaultMs: E2B_DEFAULT_TIMEOUT_MS,
+  maxMs: E2B_HOBBY_MAX_LIFETIME_MS,
+  maxMsByPlan: { hobby: E2B_HOBBY_MAX_LIFETIME_MS, pro: E2B_MAX_LIFETIME_MS },
+} as const;
 
-export function e2bLifetimeFor(config: E2BConfig = {}) {
+/**
+ * The lifetime for a config. A stated plan (`lifetimePlan`) or verified account limit
+ * (`maxLifetimeMs`) is the guarantee itself, so no per-plan limits are listed then.
+ * The config default is clamped to the guarantee.
+ */
+export function e2bLifetimeFor(config: E2BConfig = {}): { defaultMs: number; maxMs: number; maxMsByPlan?: Readonly<Record<string, number>> } {
+  const planKnown = config.maxLifetimeMs !== undefined || config.lifetimePlan !== undefined;
   const maxMs = config.maxLifetimeMs ?? (config.lifetimePlan === undefined
     ? e2bLifetime.maxMs
     : e2bLifetime.maxMsByPlan[config.lifetimePlan]);
   if (!Number.isSafeInteger(maxMs) || maxMs <= 0) {
     throw new Error('E2B maxLifetimeMs must be a positive integer');
   }
-  return { ...e2bLifetime, maxMs, defaultMs: Math.min(config.timeout ?? E2B_DEFAULT_TIMEOUT_MS, maxMs) };
+  const defaultMs = Math.min(config.timeout ?? E2B_DEFAULT_TIMEOUT_MS, maxMs);
+  return planKnown ? { defaultMs, maxMs } : { defaultMs, maxMs, maxMsByPlan: e2bLifetime.maxMsByPlan };
 }
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */

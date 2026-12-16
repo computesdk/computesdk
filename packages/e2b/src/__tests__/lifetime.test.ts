@@ -13,8 +13,16 @@ vi.mock('e2b', async (importOriginal) => {
 describe('E2B lifetime (mock-only)', () => {
   afterEach(() => { setTimeout.mockClear(); create.mockClear(); });
 
-  it('declares the default and Pro-plan maximum lifetime', () => {
-    expect(e2b({ apiKey: 'e2b_test' }).instances.lifetime).toMatchObject({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+  it('guarantees the Hobby hour with both plans listed when the config names no plan', () => {
+    const expected = { defaultMs: 300_000, maxMs: 3_600_000, maxMsByPlan: { hobby: 3_600_000, pro: 86_400_000 }, extendable: true };
+    expect(e2b({ apiKey: 'e2b_test' }).instances.lifetime).toEqual(expected);
+    expect(e2bMetadata().sandbox.lifetime).toEqual(expected);
+  });
+
+  it('declares only the stated plan or account limit, with no per-plan list', () => {
+    expect(e2b({ apiKey: 'e2b_test', lifetimePlan: 'pro' }).instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+    expect(e2b({ apiKey: 'e2b_test', lifetimePlan: 'hobby' }).instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 3_600_000, extendable: true });
+    expect(e2bMetadata({ maxLifetimeMs: 7_200_000 }).sandbox.lifetime).toEqual({ defaultMs: 300_000, maxMs: 7_200_000, extendable: true });
   });
 
   it('uses the configured account limit for placement, create and extend', async () => {
@@ -32,12 +40,14 @@ describe('E2B lifetime (mock-only)', () => {
     expect(setTimeout).toHaveBeenLastCalledWith(timeout);
   });
 
-  it('maps timeout to timeoutMs: option, config default (clamped), adapter default, template path', async () => {
+  it('maps timeout to timeoutMs: option, config default (clamped to the guarantee), adapter default, template path', async () => {
     await e2b({ apiKey: 'e2b_test' }).instances.create();
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 300_000 }));
     await e2b({ apiKey: 'e2b_test', timeout: 3_600_000 }).instances.create();
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 3_600_000 }));
     await e2b({ apiKey: 'e2b_test', timeout: 10 * 86_400_000 }).instances.create();
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 3_600_000 }));
+    await e2b({ apiKey: 'e2b_test', lifetimePlan: 'pro', timeout: 10 * 86_400_000 }).instances.create();
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 86_400_000 }));
     await e2b({ apiKey: 'e2b_test', timeout: 60_000 }).instances.create({ timeout: 7_200_000 });
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: 7_200_000 }));

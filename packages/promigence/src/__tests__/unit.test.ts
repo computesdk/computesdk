@@ -715,9 +715,9 @@ describe('promigence provider (unit, fake client)', () => {
     expect(new TextDecoder().decode(client.fs.get('/tmp/job.sh')?.data)).toBe(script);
   });
 
-  it('lifetime: declares the 24 h Dedicated cap, 1 h on Pay as you go, and extends', () => {
+  it('lifetime: declares the 1 h every account gets, 24 h on Dedicated in maxMsByPlan, and extends', () => {
     expect(setup().provider.instances.lifetime).toEqual({
-      maxMs: 86_400_000,
+      maxMs: 3_600_000,
       maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: 86_400_000 },
       extendable: true,
     });

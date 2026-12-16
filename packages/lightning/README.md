@@ -183,7 +183,7 @@ await sandbox.destroy();
 const native = sandbox.getInstance();
 ```
 
-Lifetime: unbounded. `timeout` is sent only when set (Lightning publishes no maximum); without it the sandbox runs until deleted. `pause()`/`resume()` stop and resume a persistent sandbox (files kept, processes not). `sandbox.extendLifetime(ms)` adds just enough time (via `extendTimeout`) to keep the sandbox alive until now + `ms`, and leaves a sandbox with no timeout alone.
+Lifetime: unbounded, or unknown with `spot: true` (spot capacity can end a sandbox early). `timeout` is sent only when set (Lightning publishes no maximum); without it the sandbox runs until deleted. `pause()`/`resume()` stop and resume a persistent sandbox (files kept, processes not). `sandbox.extendLifetime(ms)` adds just enough time (via `extendTimeout`) to keep the sandbox alive until now + `ms`, and leaves a sandbox with no timeout alone.
 
 ## Error Handling
 

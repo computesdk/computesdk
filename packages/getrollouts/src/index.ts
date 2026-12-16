@@ -60,12 +60,13 @@ export const GETROLLOUTS_DOMAIN = 'getrollouts.dev';
 const DEFAULT_TIMEOUT_MS = 300_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 /**
- * Longest a sandbox can run: "24 hours on every paid account"; free-trial sessions are
- * capped at 1 hour until the first top-up (https://getrollouts.dev/guides/long-sessions,
- * https://getrollouts.dev — "Maximum session length: 24 hours per session, on any plan").
- * A sandbox stops when its timeout expires.
+ * Longest a sandbox can run on a paid account: "that limit is 24 hours on every paid
+ * account"; "On the free trial sessions last up to 1 hour; any top-up unlocks 24 hours"
+ * (https://getrollouts.dev/guides/long-sessions). A sandbox stops when its timeout expires.
  */
 export const GETROLLOUTS_MAX_LIFETIME_MS = 86_400_000;
+/** The free-trial session cap, the only limit every account gets (see GETROLLOUTS_MAX_LIFETIME_MS). */
+export const GETROLLOUTS_TRIAL_MAX_LIFETIME_MS = 3_600_000;
 /** Longest single command the REST endpoint accepts, in seconds. */
 const MAX_COMMAND_TIMEOUT_S = 600;
 /** Base64 text per write step, kept well below the kernel's single-argument limit. */
@@ -194,10 +195,11 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
   methods: {
     instances: {
       // 24 h on paid accounts, 1 h on the free trial (https://getrollouts.dev/guides/long-sessions).
+      // The config can't name the account's plan, so the guarantee is the trial's hour.
       lifetime: {
-        maxMs: GETROLLOUTS_MAX_LIFETIME_MS,
+        maxMs: GETROLLOUTS_TRIAL_MAX_LIFETIME_MS,
         defaultMs: DEFAULT_TIMEOUT_MS,
-        maxMsByPlan: { trial: 3_600_000, paid: GETROLLOUTS_MAX_LIFETIME_MS },
+        maxMsByPlan: { trial: GETROLLOUTS_TRIAL_MAX_LIFETIME_MS, paid: GETROLLOUTS_MAX_LIFETIME_MS },
       },
       commandLimit: GETROLLOUTS_COMMAND_LIMIT,
       create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {

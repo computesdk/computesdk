@@ -101,9 +101,11 @@ export const givemeanodeSizes: InstanceSizeResolver<GivemeanodeMetadataConfig> =
  * until you delete it", and the sandbox limits table lists no lifetime
  * (https://givemeanode.com/docs → https://autoresearch.sfcompute.com/docs#sandbox-quickstart,
  * #sandbox-limits). The create call has no lifetime field; the platform enforces its own
- * deadline. Idle sandboxes park (unused memory handed back after ~1.5 s without a command)
- * and wake on the next command or inbound request with state, memory and processes kept, so
- * parking does not interrupt a running sandbox. A zero credit balance parks sandboxes too.
+ * deadline. Idle sandboxes park, which hands back only spare memory: "Parking never costs
+ * state. ... Processes, files, sockets and warm caches stay", and "A process that grows while
+ * the sandbox is parked gets its memory back. The sandbox then wakes by itself, with no
+ * command" (same page, sandbox billing), so parking does not stop a running job. A zero
+ * credit balance parks sandboxes too ("Nothing is deleted for non-payment", #billing-credit).
  */
 export const givemeanodeLifetime = { unbounded: true } as const;
 

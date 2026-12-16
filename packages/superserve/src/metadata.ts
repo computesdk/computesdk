@@ -113,7 +113,8 @@ export const superserveSizes: InstanceSizeResolver<SuperserveConfig> = (config, 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const superservePauseCapabilities: PauseCapabilities = { memory: true };
 
-// No runtime cap. `timeoutSeconds` is an auto-pause timer on active time, and
+// No runtime cap: every plan lists "Unlimited runtime" (https://superserve.ai/pricing).
+// `timeoutSeconds` is an auto-pause timer on active time, and
 // "Leave it unset (the default) to disable auto-pause; the sandbox stays active
 // until you pause or kill it" (https://docs.superserve.ai/sandbox/lifecycle.md#auto-pause).
 // `idleTimeoutSeconds` (idle pause) is also off when omitted

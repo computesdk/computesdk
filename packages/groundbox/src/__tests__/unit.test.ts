@@ -479,7 +479,12 @@ describe('groundbox pause, resume and lifetime', () => {
 
   it('declares its lifetime and renews it in whole minutes', async () => {
     const { api, provider, instance } = await setup({ 'PATCH /sandboxes/:id': sandbox() });
-    expect(provider.instances.lifetime).toEqual({ defaultMs: 3_600_000, maxMs: 30 * 86_400_000, extendable: true });
+    expect(provider.instances.lifetime).toEqual({
+      defaultMs: 3_600_000,
+      maxMs: 3_600_000,
+      maxMsByPlan: { 'no-card': 3_600_000, 'card-on-file': 30 * 86_400_000 },
+      extendable: true,
+    });
     await instance.extendLifetime!(600_000);
     expect(api.last().body).toEqual({ timeout_minutes: 10 });
     await expect(instance.extendLifetime!(60 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });

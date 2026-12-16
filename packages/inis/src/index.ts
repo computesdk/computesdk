@@ -484,12 +484,14 @@ const createInisProvider = defineProvider<InisInstance, InisConfig, InisTemplate
       },
       pauseCapabilities: { memory: true },
 
-      // No default lifetime and no maximum: a session "lives until you destroy it, it idles
-      // out, or its own opt-in `max_lifetime_ms` fires", and "there is no default cap on total
-      // age" (https://inis.run/docs/session-lifecycle#limits). `timeout` on create sets
-      // `max_lifetime_ms` (capped at 24 hours); a longer one sets none. Every session is
-      // paused and resumed after 24 hours continuously live, which "never destroys" it.
-      lifetime: { unbounded: true },
+      // No default lifetime: a session "lives until you destroy it, it idles out, or its own opt-in
+      // `max_lifetime_ms` fires" (https://inis.run/docs/session-lifecycle#limits; idle pause is off
+      // by default and the adapter sets it only when asked). `timeout` on create sets
+      // `max_lifetime_ms` (capped at 24 hours). But the "Continuous-live backstop" is "Always on —
+      // 24 hours continuously live (6 hours on a new, unverified trial account)": it force-pauses the
+      // session, "closing any attached PTY, tunnel, or in-flight operation", then resumes it. That
+      // pause interrupts a running job, so 6 hours is what every account gets.
+      lifetime: { maxMs: 6 * 3_600_000, maxMsByPlan: { trial: 6 * 3_600_000, verified: 24 * 3_600_000 } },
 
       // runCommand answers in one non-streaming request (`Session.exec` in @inis-run/sdk 0.8.1,
       // dist/client.js request(): global fetch), and Node's fetch waits at most 300 s for the

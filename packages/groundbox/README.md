@@ -130,6 +130,8 @@ await sandbox.extendLifetime(30 * 60_000); // auto-stop 30 minutes from now
 
 A sandbox with volumes cannot be paused.
 
+Until a card is on file, a sandbox lives at most 60 minutes from its start, so `instances.lifetime` guarantees 60 minutes (`maxMs`) and lists 30 days for a team with a card under `maxMsByPlan`.
+
 ## Templates
 
 ```typescript

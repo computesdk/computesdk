@@ -64,13 +64,13 @@ interface OffstageConfig {
 
 | Option | Maps to | Notes |
 | --- | --- | --- |
-| `timeout` | `timeoutMs` | How long the sandbox may live, in milliseconds. 15 minutes by default, 24 hours at most. |
+| `timeout` | `timeoutMs` | How long the sandbox may live, in milliseconds. 1 hour by default (15 minutes on a low prepaid balance), 24 hours at most. |
 | `name` | `name` | 1 to 48 lowercase letters, digits and inner hyphens, like `ios-build`. |
 | `session` | `session` | `'headless'` or `'gui'`; overrides the provider's `session` for this sandbox. |
 
 `create` is one request and returns at once. The sandbox starts out waiting for a free Mac slot, and its first command or file call waits for that slot on Offstage's side, so there is nothing to poll.
 
-Offstage ends every sandbox within 24 hours of its create and cannot lengthen one, so `extendLifetime` is not available.
+Offstage ends every sandbox within 24 hours of its create, so `extendLifetime` is not available. A sandbox also closes after 30 minutes with no API call (Offstage's `idleTimeoutMs`), whatever runs in it, so the provider declares its lifetime as unknown.
 
 ### Lazy create
 

@@ -26,8 +26,8 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const provider = () => collimate({ apiKey: 'col_test', templateId: 'python', serverUrl: 'https://api.example' });
 
 describe('collimate lifetime', () => {
-  it('declares the Pro 24-hour session cap with Demo at one hour, not extendable', () => {
-    expect(collimateLifetime).toEqual({ maxMs: 86_400_000, maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 } });
+  it('guarantees the Demo one-hour session cap, with Pro at 24 hours by plan, not extendable', () => {
+    expect(collimateLifetime).toEqual({ maxMs: 3_600_000, maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 } });
     expect(provider().instances.lifetime).toEqual({ ...collimateLifetime, extendable: false });
   });
 

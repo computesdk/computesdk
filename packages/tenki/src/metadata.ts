@@ -89,10 +89,18 @@ export const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, o
   };
 };
 
-// Unbounded: "Total lifetime across repeated `extend`s | Not capped"; "Max
-// duration at create or update: 24 hours" and one `extend` adds "Up to 24
-// hours" (https://luxor.ai/docs/sandbox/sessions#session-lifetime). A longer
-// create timeout is reached by extending during create.
+// Unbounded (any create `timeout` is delivered): one create makes a non-sticky
+// session with `maxDurationMs` = min(timeout, 24 h) and, for a longer timeout,
+// extends it during create until its deadline is at least now + timeout
+// (`extendSessionFromNow`), so the session runs at least `timeout` and is
+// paused or ended at that deadline. With no timeout it gets Luxor's fixed
+// 30-minute default (`defaultMs`). Luxor documents "Max duration at create or
+// update | 24 hours", "Time added by one `extend` call | Up to 24 hours",
+// "Total lifetime across repeated `extend`s | Not capped", and "The lifetime
+// is fixed: running commands or keeping connections open does not extend it"
+// (https://luxor.ai/docs/sandbox/sessions#session-lifetime), so no idle timer
+// cuts it short; plans set concurrency limits, not session length
+// (https://luxor.ai/docs/pricing). The adapter never creates sticky sessions.
 export const LUXOR_MAX_INITIAL_LIFETIME_MS = 24 * 3_600_000;
 export const luxorLifetime = { unbounded: true, defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
 

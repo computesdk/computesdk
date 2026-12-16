@@ -64,7 +64,7 @@ Create options:
 
 ## Lifetime
 
-A sandbox is deleted `timeout` after create, 24 hours at most. BuildPulse cannot lengthen it, so `extendLifetime` is not available.
+A sandbox is deleted `timeout` after create, 24 hours at most. BuildPulse cannot lengthen it, so `extendLifetime` is not available. BuildPulse also pauses a sandbox after 15 minutes with no command (a background process does not count) or at its spend cap, so the lifetime is declared unknown.
 
 ## Sizes
 

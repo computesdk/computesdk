@@ -646,10 +646,12 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
 
       pauseCapabilities: { memory: true },
 
-      // No default lifetime: `ttl_s` is "60 s to 90 days, or `null` for never" (https://docs.kosa8.com/concepts/sandboxes/;
-      // https://docs.kosa8.com/limits/: "60 s to 90 days, or none"), so a sandbox lives until it is destroyed unless
-      // created with `timeout`. Each extend reaches up to 90 days from now. Idle sleep (`sleep_after_s`) keeps memory.
-      lifetime: { unbounded: true },
+      // Unverified. `ttl_s` is "60 s to 90 days, or `null` for never" (https://docs.kosa8.com/limits/), but
+      // `sleep_after_s` ("Idle seconds before it sleeps; 0 never; default 300", https://docs.kosa8.com/api/sandboxes/)
+      // isn't sent unless asked, and "A sleeping sandbox does not run" (https://docs.kosa8.com/concepts/sleep/); kosa8
+      // doesn't say whether a running process counts as activity. Accounts still on Starter also have
+      // "60-minute sessions" (https://docs.kosa8.com/limits/).
+      lifetime: { unknown: true },
       commandLimit: KOSA8_COMMAND_LIMIT,
 
       // Moves the sandbox's delete time later by `ms`. A sandbox with no delete time has no limit to extend.

@@ -39,12 +39,15 @@ const LUMICAGE_DEFAULT_TIMEOUT_MS = 300_000;
 /**
  * "Longest run": 1 hour on Base, 24 hours on Pro - https://lumicage.com/pricing.md (Plans),
  * https://lumicage.com/docs/limits-and-billing.md. Pause/resume starts a new run, as on E2B.
+ * The config can't state the plan, so the guarantee is Base's hour; Pro's 24 h is in maxMsByPlan.
+ * `timeoutMs` is sent on every create (fresh, template, snapshot).
  */
 const LUMICAGE_MAX_LIFETIME_MS = 24 * 3_600_000;
+const LUMICAGE_BASE_MAX_LIFETIME_MS = 3_600_000;
 const lumicageLifetime = {
-  maxMs: LUMICAGE_MAX_LIFETIME_MS,
+  maxMs: LUMICAGE_BASE_MAX_LIFETIME_MS,
   defaultMs: LUMICAGE_DEFAULT_TIMEOUT_MS,
-  maxMsByPlan: { base: 3_600_000, pro: LUMICAGE_MAX_LIFETIME_MS },
+  maxMsByPlan: { base: LUMICAGE_BASE_MAX_LIFETIME_MS, pro: LUMICAGE_MAX_LIFETIME_MS },
 } as const;
 
 /**

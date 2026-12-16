@@ -1,0 +1,55 @@
+---
+"@computesdk/amber": patch
+"@computesdk/archil": patch
+"@computesdk/aws": patch
+"@computesdk/beam": patch
+"@computesdk/boat": patch
+"@computesdk/brezel": patch
+"@computesdk/briq": patch
+"@computesdk/buddy": patch
+"@computesdk/buildpulse": patch
+"@computesdk/cocoonstack": patch
+"@computesdk/codewire": patch
+"@computesdk/collimate": patch
+"computesdk": patch
+"@computesdk/daytona": patch
+"@computesdk/e2b": patch
+"@computesdk/ec2-firecrab": patch
+"@computesdk/getrollouts": patch
+"@computesdk/givemeanode": patch
+"@computesdk/gravixlayer": patch
+"@computesdk/groundbox": patch
+"@computesdk/heaven": patch
+"@computesdk/hopx": patch
+"@computesdk/inis": patch
+"@computesdk/instabox": patch
+"@computesdk/isorun": patch
+"@computesdk/kosa8": patch
+"@computesdk/lightning": patch
+"@computesdk/lizard": patch
+"@computesdk/lumicage": patch
+"@computesdk/maritime": patch
+"@computesdk/miosa": patch
+"@computesdk/neevcloud": patch
+"@computesdk/northflank": patch
+"@computesdk/novita": patch
+"@computesdk/offstage": patch
+"@computesdk/pethost": patch
+"@computesdk/platinum": patch
+"@computesdk/promigence": patch
+"@computesdk/provider": patch
+"@computesdk/render": patch
+"@computesdk/run-cloud": patch
+"@computesdk/runloop": patch
+"@computesdk/runtime": patch
+"@computesdk/sail": patch
+"@computesdk/sandbox0": patch
+"@computesdk/styne": patch
+"@computesdk/superserve": patch
+"@computesdk/tenki": patch
+"@computesdk/test-utils": patch
+"@computesdk/uno": patch
+"@computesdk/vercel": patch
+---
+
+Lifetime declarations are now promises. `maxMs` is the running time guaranteed on every plan (the lowest plan when the plan is unknown; higher plans go in `maxMsByPlan`), and `unbounded` means no deadline, plan cap or idle stop can end or pause a busy sandbox. Any provider whose exact limit isn't proven declares `unknown`. Core refuses a timeout or extension only above the highest plan limit (`lifetimeCeilingMs`). Daytona now turns off an inherited idle timer on create unless one is configured, and Styne refuses lifetimes over 24 hours instead of clamping them.

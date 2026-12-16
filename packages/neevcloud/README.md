@@ -114,7 +114,7 @@ const url = await sandbox.getUrl({ port: 3000 });
 const sandbox = await compute.instances.create({ templateId: 'sb-ubuntu-24-04-minimal' });
 const sandbox = await compute.instances.create({ image: 'docker.io/library/python:3.12' });
 
-// Name, env vars, size (cpu cores, memory in MB) and lifetime (ms from create; deleted when it elapses; no platform maximum)
+// Name, env vars, size (cpu cores, memory in MB) and lifetime (ms from create; deleted when it elapses; the account's idle window still applies)
 const sandbox = await compute.instances.create({
   name: 'build-42',
   envs: { NODE_ENV: 'production' },

@@ -879,6 +879,17 @@ describe('lifetime contract', () => {
     expect(unknown.create).not.toHaveBeenCalled()
   })
 
+  it('promises only the guaranteed maxMs when plans differ, but accepts a timeout up to the best plan', async () => {
+    const planned = { ...base(), lifetime: { maxMs: 3600000, maxMsByPlan: { hobby: 3600000, pro: 86400000 } } as const }
+    const provider = defineProvider({ name: 'planned', methods: { sandbox: planned } })({})
+    expect(await refusal(provider.sandbox.create({ minLifetimeMs: 2 * 3600000 }))).toMatchObject({ code: 'insufficient' })
+    await provider.sandbox.create({ minLifetimeMs: 3600000 })
+    expect(planned.create).toHaveBeenLastCalledWith({}, { timeout: 3600000 })
+    await provider.sandbox.create({ timeout: 86400000 })
+    expect(planned.create).toHaveBeenLastCalledWith({}, { timeout: 86400000 })
+    expect(await refusal(provider.sandbox.create({ timeout: 86400001 }))).toMatchObject({ code: 'exceeds' })
+  })
+
   it('passes timeout and minLifetimeMs through to a routed provider', async () => {
     const routed = { ...base(), lifetime: { routed: true } as const }
     const provider = defineProvider({ name: 'router', methods: { sandbox: routed } })({})

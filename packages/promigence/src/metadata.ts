@@ -137,20 +137,24 @@ export const promigenceSizes: InstanceSizeResolver<PromigenceMetadataConfig> = (
   };
 };
 
-/** Longest session on Promigence's best plan (Dedicated): "Sessions that run up to 24 hours" (https://www.promigence.ai/pricing). */
+/** Longest session on Promigence's best plan (Dedicated): "Sessions that run up to 24 hours" (https://www.promigence.ai/pricing). The config's `timeout` is clamped to it. */
 export const PROMIGENCE_MAX_LIFETIME_MS = 86_400_000;
 
 /**
  * A sandbox's timeout is a total of running time; paused time does not count (@promigence/sdk
  * 0.1.0-beta.27, client.d.ts `SandboxRecord.timeout_ms`). The cap is the account's session limit
- * (`me().limits.max_session_s`, "The longest a sandbox may live, extensions included"), published
- * per plan on https://www.promigence.ai/pricing: Pay as you go "sessions up to an hour to start,
- * raised on request"; Dedicated "Sessions that run up to 24 hours". Default when none is asked
- * for: 15 minutes (https://www.promigence.ai/docs/limits), an account setting (default_timeout_s),
- * so not declared as `defaultMs`.
+ * (`me().limits.max_session_s`, "The longest a sandbox may live, extensions included"): "A new
+ * account runs 20 sandboxes at once, each for up to an hour (15 minutes unless `--timeout` asks for
+ * more)" (https://www.promigence.ai/docs/limits); Dedicated "Sessions that run up to 24 hours"
+ * (https://www.promigence.ai/pricing). The config doesn't name the plan, so maxMs is the hour every
+ * account gets. Idle pause is opt-in ("Auto-pause on idle is opt-in", pricing FAQ), and the default
+ * spend cap is the run's quote, priced "as if every sandbox ran for its whole timeout" (pricing FAQ;
+ * client.d.ts `default_spend_cap`: "`0` names none (the run is capped at its quote)"). Default when
+ * none is asked for: an account setting (default_timeout_s, 15 minutes unless changed), so not
+ * declared as `defaultMs`.
  */
 export const promigenceLifetime = {
-  maxMs: PROMIGENCE_MAX_LIFETIME_MS,
+  maxMs: 3_600_000,
   maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: PROMIGENCE_MAX_LIFETIME_MS },
 } as const;
 

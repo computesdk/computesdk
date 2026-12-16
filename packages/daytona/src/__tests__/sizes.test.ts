@@ -252,6 +252,13 @@ describe('daytona v2 create options', () => {
     expect(mocks.create.mock.calls[1][1].lifecyclePolicy.timeoutSeconds).toBe(300);
   });
 
+  it('turns off an inherited project idle timeout unless autoStopInterval arms one', async () => {
+    await daytona({ apiKey: 'test-key' }).instances.create({ timeout: 7_200_000 });
+    await daytona({ apiKey: 'test-key' }).instances.create({ autoStopInterval: 0 } as any);
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ timeoutSeconds: 7_200, idleExpirySeconds: -1 });
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: -1 });
+  });
+
   it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);

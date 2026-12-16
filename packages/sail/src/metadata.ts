@@ -72,7 +72,16 @@ export const sailSizes: InstanceSizeResolver<SailMetadataConfig> = (_config, pro
   };
 };
 
-/** maxLifetimeSeconds is sent only for a create `timeout`; omitted, Sail's lifetime is unlimited. */
+// Unbounded: `maxLifetimeSeconds` is sent only for a create `timeout` ("Omit for
+// unlimited lifetime", @sailresearch/sdk native/index.d.ts `CreateSailboxRequest`;
+// "Omit the option for no fixed lifetime. It also works when creating a Sailbox
+// from a checkpoint", https://docs.sailresearch.com/sailboxes-lifecycle#limit-the-lifetime).
+// Sailboxes have "infinite runtimes" on every plan (https://docs.sailresearch.com/sailboxes).
+// Idle termination (`terminateAfterIdleSeconds`) is opt-in and never sent, and
+// autosleep is turned off on every create path (`autoSleep: { automatic: false }`
+// on a fresh create, `setAutoSleep` after a checkpoint restore); "`never` keeps
+// the Sailbox running until you sleep, pause, or terminate it yourself"
+// (https://docs.sailresearch.com/sailboxes-autosleep).
 export const sailLifetime = { unbounded: true } as const;
 
 // Unknown: `sandbox.run` streams the command through the native client and sends

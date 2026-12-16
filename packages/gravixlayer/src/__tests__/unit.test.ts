@@ -780,9 +780,9 @@ describe('lifetime', () => {
     vi.useRealTimers()
   })
 
-  it('declares no deadline of its own; counted from now, it overshoots first and then sets now + ms in whole seconds', async () => {
+  it('declares an unverified lifetime; counted from now, it overshoots first and then sets now + ms in whole seconds', async () => {
     const p = provider()
-    expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true })
+    expect(p.instances.lifetime).toEqual({ unknown: true, extendable: true })
     const sandbox = await p.sandbox.create({ timeout: 60_000 })
     await sandbox.extendLifetime!(90_500)
     // The runtime started an hour ago: the first value is safe under either

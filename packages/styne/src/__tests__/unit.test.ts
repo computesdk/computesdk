@@ -69,10 +69,12 @@ describe('createBody', () => {
     });
   });
 
-  it('prefers a snapshot over an image over a template and caps the lifetime', () => {
+  it('prefers a snapshot over an image over a template and refuses a lifetime over 24 hours', () => {
     expect(createBody({}, { snapshotId: 's', image: 'alpine', templateId: 't' })).toEqual({ snapshot: 's' });
     expect(createBody({}, { image: 'alpine', templateId: 't' })).toEqual({ image: 'alpine' });
-    expect(createBody({}, { timeout: 10 * 86_400_000 }).timeout).toBe(86_400);
+    expect(createBody({}, { timeout: 86_400_000 }).timeout).toBe(86_400);
+    expect(() => createBody({}, { timeout: 10 * 86_400_000 })).toThrow(expect.objectContaining({ code: 'exceeds' }));
+    expect(createBody({ timeout: 10 * 86_400_000 } as never, {}).timeout).toBe(86_400);
     expect(createBody({}, {})).toEqual({});
   });
 });

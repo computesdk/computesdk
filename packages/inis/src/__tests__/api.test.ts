@@ -106,16 +106,16 @@ describe('create', () => {
     expect(String(body.name)).toMatch(/^bench-/);
   });
 
-  it('sets no lifetime unless the caller asks for one of up to 24 hours', async () => {
+  it('sets no lifetime unless the caller asks for one, and refuses one over 24 hours before create', async () => {
     sessionThenExec();
     await provider().sandbox.create();
-    await provider().sandbox.create({ timeout: 24 * 3600_000 + 1 });
+    await expect(provider().sandbox.create({ timeout: 24 * 3600_000 + 1 })).rejects.toMatchObject({ code: 'exceeds' });
     await provider().sandbox.create({ timeout: 24 * 3600_000 });
-    expect(calls.map((c) => c.body!.max_lifetime_ms)).toEqual([undefined, undefined, 24 * 3600_000]);
+    expect(calls.map((c) => c.body!.max_lifetime_ms)).toEqual([undefined, 24 * 3600_000]);
   });
 
-  it('declares an unbounded lifetime with no default, and its command limit', () => {
-    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  it('declares the continuous-live backstop as its lifetime, with no default, and its command limit', () => {
+    expect(provider().sandbox.lifetime).toEqual({ maxMs: 6 * 3600_000, maxMsByPlan: { trial: 6 * 3600_000, verified: 24 * 3600_000 }, extendable: false });
     expect(provider().sandbox.commandLimit).toEqual({ maxMs: 300_000, defaultMs: 30_000 });
   });
 
