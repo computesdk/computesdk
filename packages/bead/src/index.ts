@@ -11,6 +11,7 @@
 import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
+import { createNestedKvmSandbox } from './nested-kvm';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions, StartProcessOptions,
@@ -25,6 +26,8 @@ export interface BeadConfig {
   timeout?: number;
   /** Guest user for commands, processes and filesystem operations. Defaults to the sandbox user. */
   user?: 'root' | 'user';
+  /** Request bead's opt-in nested-KVM guest capability for every create. */
+  nestedKvm?: boolean;
 }
 
 /** The domain used when none is configured. */
@@ -124,6 +127,10 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           allowInternetAccess, network, iam, mcp, volumeMounts, lifecycle,
           idempotencyKey, requestTimeoutMs, retries, signal,
         } = options || {};
+        const templateOrSnapshot = templateId || snapshotId;
+        if (config.nestedKvm !== undefined) {
+          return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
+        }
         // Forward only sandbox settings and request controls. Connection identity
         // and transport come from the provider, never from the create options.
         const createOpts: SandboxOpts = {
@@ -133,7 +140,6 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           ...connectionOptions(config),
         };
         try {
-          const templateOrSnapshot = templateId || snapshotId;
           const sandbox = templateOrSnapshot
             ? await E2BSandbox.create(templateOrSnapshot, createOpts)
             : await E2BSandbox.create(createOpts);

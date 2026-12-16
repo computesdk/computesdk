@@ -41,6 +41,15 @@ console.log(result.stdout);
 await sandbox.destroy();
 ```
 
+Nested KVM is an explicit opt-in. Configure `bead({ nestedKvm: true })` or
+`bead({ nestedKvm: false })`, independently of `user` and at the same tariff.
+```typescript
+compute.setConfig({ provider: bead({ nestedKvm: true, user: 'root' }) });
+const nested = await compute.instances.create();
+```
+The branch accepts template/snapshot, metadata, environment, CPU, timeout,
+internet, idempotency and request controls. IAM, MCP, network rules, volumes and
+lifecycle options are refused before allocation.
 ## Configuration
 
 ```typescript
@@ -53,6 +62,7 @@ interface BeadConfig {
   timeout?: number;
   /** Guest user for commands, processes and filesystem operations. Defaults to the sandbox user. */
   user?: 'root' | 'user';
+  nestedKvm?: boolean;
 }
 ```
 
