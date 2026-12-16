@@ -1,3 +1,4 @@
+/// <reference lib="es2022.error" />
 /**
  * bead Provider - Factory-based Implementation
  *
@@ -128,9 +129,6 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           idempotencyKey, requestTimeoutMs, retries, signal,
         } = options || {};
         const templateOrSnapshot = templateId || snapshotId;
-        if (config.nestedKvm !== undefined) {
-          return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
-        }
         // Forward only sandbox settings and request controls. Connection identity
         // and transport come from the provider, never from the create options.
         const createOpts: SandboxOpts = {
@@ -140,13 +138,16 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           ...connectionOptions(config),
         };
         try {
+          if (config.nestedKvm !== undefined) {
+            return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
+          }
           const sandbox = templateOrSnapshot
             ? await E2BSandbox.create(templateOrSnapshot, createOpts)
             : await E2BSandbox.create(createOpts);
           if (!sandbox.sandboxId) throw new Error('bead create() returned a sandbox without an ID');
           return opened(sandbox, config);
         } catch (error) {
-          throw new Error(`Failed to create bead sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw new Error(`Failed to create bead sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       },
 

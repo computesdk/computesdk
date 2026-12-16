@@ -42,14 +42,18 @@ await sandbox.destroy();
 ```
 
 Nested KVM is an explicit opt-in. Configure `bead({ nestedKvm: true })` or
-`bead({ nestedKvm: false })`, independently of `user` and at the same tariff.
+`bead({ nestedKvm: false })`, independently of `user`. Omit it to inherit the
+template or snapshot's capability.
+
 ```typescript
 compute.setConfig({ provider: bead({ nestedKvm: true, user: 'root' }) });
 const nested = await compute.instances.create();
 ```
-The branch accepts template/snapshot, metadata, environment, CPU, timeout,
+
+With explicit nested KVM, bead accepts template/snapshot, metadata, environment, CPU, timeout,
 internet, idempotency and request controls. IAM, MCP, network rules, volumes and
 lifecycle options are refused before allocation.
+
 ## Configuration
 
 ```typescript

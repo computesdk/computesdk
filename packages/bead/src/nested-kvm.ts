@@ -54,15 +54,18 @@ export async function createNestedKvmSandbox(config: Config, options: CreateInst
       body: { templateID: templateOrSnapshot || options.template || 'base', metadata: options.metadata, envVars: options.envs, timeout: Math.ceil(timeout / 1000), cpuCount: options.cpuCount, allow_internet_access: options.allowInternetAccess, nestedKvm } as never,
       params: { header: { 'Idempotency-Key': idempotencyKey } }, signal: sdk.getSignal(options.requestTimeoutMs, options.signal),
     });
-  } catch { throw new Error('nestedKvm create failed: transport error'); }
+  } catch (error) {
+    throw new Error('nestedKvm create failed: transport error', { cause: error });
+  }
   if (!response.response.ok) {
     const code = ['sandbox_capacity_unavailable', 'sandbox_no_compatible_node', 'snapshot_incompatible', 'snapshot_unavailable'].includes(response.error?.error_code) ? ` (${response.error.error_code})` : '';
     throw new Error(`nestedKvm create refused: HTTP ${response.response.status}${code}`);
   }
   const receipt = response.data as Receipt | undefined;
-  const ownedId = !callerKey && isUuid(receipt?.sandboxID) ? receipt.sandboxID : undefined;
+  const sandboxId = isUuid(receipt?.sandboxID) ? receipt.sandboxID : undefined;
   let failure = `nestedKvm create failed: response did not acknowledge ${nestedKvm}`;
   if (receipt?.nestedKvm === nestedKvm) try { return sandbox(receipt, connection); } catch { failure = 'nestedKvm create failed: invalid sandbox receipt'; }
-  const removed = ownedId === undefined ? false : await cleanup(ownedId, connection);
-  throw new Error(`${failure}${ownedId === undefined ? '' : removed ? ', owned sandbox deleted' : ', owned sandbox cleanup unverified'}`);
+  if (sandboxId === undefined) throw new Error(failure);
+  const cleanupStatus = callerKey ? 'left running' : await cleanup(sandboxId, connection) ? 'deleted' : 'cleanup unverified';
+  throw new Error(`${failure}, sandbox ${sandboxId}: ${cleanupStatus}`);
 }
