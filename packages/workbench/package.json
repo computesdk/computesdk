@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/workbench",
-  "version": "34.0.7",
+  "version": "34.0.8",
   "description": "Interactive REPL for trying ComputeSDK sandbox commands and filesystem operations.",
   "author": "Garrison",
   "license": "MIT",
