@@ -11,7 +11,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
 } from '@computesdk/provider';
-import { upstashLifetime, upstashSizes, upstashPauseCapabilities } from './metadata';
+import { upstashCommandLimit, upstashLifetime, upstashSizes, upstashPauseCapabilities } from './metadata';
 import type { UpstashConfig } from './metadata';
 
 export { UPSTASH_BOX_SIZES, upstashMetadata } from './metadata';
@@ -142,6 +142,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
   methods: {
     instances: {
       lifetime: upstashLifetime,
+      commandLimit: upstashCommandLimit,
       // Collection operations (map to compute.sandbox.*)
       create: async (config: UpstashConfig, options?: CreateInstanceOptions) => {
         const apiKey = config.apiKey || (typeof process !== 'undefined' && process.env?.UPSTASH_BOX_API_KEY) || '';

@@ -5,7 +5,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import type { DeclaredCommandLimit, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
 
 export interface OpenComputerConfig {
   /** OpenComputer API key - falls back to OPENCOMPUTER_API_KEY. */
@@ -56,6 +56,14 @@ export interface OpenComputerConfig {
 export const opencomputerLifetime = { unknown: true } as const;
 
 /**
+ * One foreground command: `exec.run` POSTs /exec/run-async and polls /exec/:id/result with short
+ * requests, so no HTTP timeout caps it (@opencomputer/sdk 2.3.1 dist/exec.js `Exec.run`). The
+ * server-side `timeout` is "in seconds (default 60)" (dist/exec.d.ts `RunOpts.timeout`), and runCommand
+ * sends one only when the caller passes `timeout`. OpenComputer documents no maximum, so it is unknown.
+ */
+export const opencomputerCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 60_000 };
+
+/**
  * Pause = `hibernate()`, resume = `wake()` (@opencomputer/sdk dist/sandbox.d.ts).
  * The SDK does not say whether running processes and memory survive (mounts do
  * not: dist/mounts.d.ts "Returns empty after hibernate/wake"), so memory is
@@ -72,12 +80,12 @@ export function opencomputerMetadata(config: OpenComputerConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'opencomputer',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...opencomputerLifetime, extendable: false }, pause: opencomputerPauseCapabilities },
+    sandbox: { lifetime: { ...opencomputerLifetime, extendable: false }, pause: opencomputerPauseCapabilities, commandLimit: opencomputerCommandLimit },
   };
 }

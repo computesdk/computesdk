@@ -8,6 +8,7 @@
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from "@computesdk/provider";
 import type {
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -142,6 +143,17 @@ export const CREATEOS_MAX_TIMEOUT_MINUTES = 1440;
  */
 export const createosSandboxLifetime = { unknown: true } as const;
 
+/**
+ * One foreground command is one buffered `POST /v1/sandboxes/:id/exec`
+ * (`Sandbox.runCommand`, @nodeops-createos/sandbox 0.8.5 dist/sandbox.js), sent
+ * over the SDK's own node:http2 session (dist/http.js `h2Fetch`), so Node's
+ * fetch timeouts don't apply. A command without a `timeout` is abandoned at the
+ * SDK's default per-request timeout of 60 s (dist/config.js `DEFAULT_TIMEOUT_MS`,
+ * "Per-request timeout in ms. Default 60000", dist/types.d.ts); with one, the
+ * request is bounded by it. CreateOS documents no exec time limit of its own.
+ */
+export const createosSandboxCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 60_000 };
+
 /** The `timeout_minutes` a lifetime maps to: whole minutes rounded up (at least 2),
  *  or none when unset or past the 24 h maximum (no lifetime; the platform ends it). */
 export function createosTimeoutMinutes(ms: number | undefined): number | undefined {
@@ -159,12 +171,12 @@ export function createosSandboxMetadata(config: CreateosConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: PROVIDER_NAME,
     sizes: createInstanceSizeManager(config, createosSandboxSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...createosSandboxLifetime, extendable: false }, pause: createosSandboxPauseCapabilities },
+    sandbox: { lifetime: { ...createosSandboxLifetime, extendable: false }, pause: createosSandboxPauseCapabilities, commandLimit: createosSandboxCommandLimit },
   };
 }

@@ -21,6 +21,7 @@ import type {
 } from '@computesdk/provider'
 import {
   DEFAULT_TIMEOUT_MS,
+  isorunCommandLimit,
   isorunLifetime,
   isorunRegions,
   isorunSizes,
@@ -294,6 +295,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
       pauseCapabilities: isorunPauseCapabilities,
 
       lifetime: isorunLifetime,
+      commandLimit: isorunCommandLimit,
       // `setTimeout` resets the auto-destroy timer from now. 0 would disable it, so send at least 1 s.
       extendLifetime: async (sandbox: Sandbox, ms: number) => {
         await sandbox.setTimeout(lifetimeSeconds(ms))

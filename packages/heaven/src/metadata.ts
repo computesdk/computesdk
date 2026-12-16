@@ -10,6 +10,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -56,24 +57,31 @@ export const heavenSizes: InstanceSizeResolver<HeavenConfig> = (_config, profile
  */
 export const heavenLifetime = { unbounded: true } as const;
 
+/**
+ * One command runs through Heaven's streamed exec (`Accept: application/x-ndjson`, commands.ts):
+ * "The streamed API allows an hour with unlimited output" (https://pools.heaven.dev/docs/reference/exec/run;
+ * inline exec allows 30 s, SSH has no limit). An untimed command gets the same hour.
+ */
+export const heavenCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000 };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const heavenPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
  * The provider's declarations for a config, matching `heaven(config)`: `sizes`,
- * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime`, `sandbox.pause` and `sandbox.commandLimit`, built the same way `defineProvider` builds
  * them, without operational modules.
  */
 export function heavenMetadata(config: HeavenConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'heaven',
     sizes: createInstanceSizeManager(config, heavenSizes),
     regions: createRegionManager(config, heavenRegions),
-    sandbox: { lifetime: { ...heavenLifetime, extendable: false }, pause: heavenPauseCapabilities },
+    sandbox: { lifetime: { ...heavenLifetime, extendable: false }, pause: heavenPauseCapabilities, commandLimit: heavenCommandLimit },
   };
 }

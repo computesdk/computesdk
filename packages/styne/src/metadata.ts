@@ -8,6 +8,7 @@
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -101,6 +102,15 @@ export const styneSizes: InstanceSizeResolver<StyneConfig> = (_config, profile, 
 
 export const styneLifetime = { defaultMs: DEFAULT_LIFETIME_MS, maxMs: MAX_LIFETIME_MS } as const;
 
+/**
+ * One foreground command streams NDJSON frames over the adapter's own HTTP/2 client
+ * (provider.ts `runCommand`), which sets no request limit when the command is untimed (client.ts
+ * `timeoutMs` 0); a caller's `timeout` is sent to the API as `timeoutMs` (provider.ts
+ * `execRequest`). Styne documents no exec maximum (https://docs.styne.ai/limits), and silence is
+ * no evidence of none, so: unknown.
+ */
+export const styneCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `provider.ts` declares the same. */
 export const stynePauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -113,12 +123,12 @@ export function styneMetadata(config: StyneConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'styne',
     sizes: createInstanceSizeManager(config, styneSizes),
     regions: createRegionManager(config, styneRegions),
-    sandbox: { lifetime: { ...styneLifetime, extendable: true }, pause: stynePauseCapabilities },
+    sandbox: { lifetime: { ...styneLifetime, extendable: true }, pause: stynePauseCapabilities, commandLimit: styneCommandLimit },
   };
 }

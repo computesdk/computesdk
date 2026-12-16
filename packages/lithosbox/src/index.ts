@@ -24,7 +24,7 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { lithosboxLifetime, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
+import { lithosboxLifetime, lithosboxCommandLimit, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
 import type { LithosBoxConfig } from './metadata'
 
 export { lithosboxMetadata }
@@ -480,6 +480,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
   methods: {
     instances: {
       lifetime: lithosboxLifetime,
+      commandLimit: lithosboxCommandLimit,
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {
         const api = getApi(config)
         const native = (options ?? {}) as CreateInstanceOptions & Record<string, unknown>

@@ -10,6 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -122,6 +123,12 @@ export const superservePauseCapabilities: PauseCapabilities = { memory: true };
 // natively opts into Superserve pausing the sandbox when they fire.
 export const superserveLifetime = { unbounded: true } as const;
 
+// Without callbacks `commands.run` is one buffered POST /exec (@superserve/sdk
+// 0.13.0 dist/index.js `_runSync`), so Node fetch's 300 s ends it whatever
+// `timeoutMs` says; untimed, the SDK's request default `DEFAULT_TIMEOUT_MS` (30 s)
+// applies. With callbacks it streams (`_runStreaming`, 300 s when untimed).
+export const superserveCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 30_000 };
+
 /**
  * The provider's declarations for a config, matching `superserve(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
@@ -131,12 +138,12 @@ export function superserveMetadata(config: SuperserveConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'superserve',
     sizes: createInstanceSizeManager(config, superserveSizes),
     regions: createRegionManager(config, superserveRegions),
-    sandbox: { lifetime: { ...superserveLifetime, extendable: false }, pause: superservePauseCapabilities },
+    sandbox: { lifetime: { ...superserveLifetime, extendable: false }, commandLimit: superserveCommandLimit, pause: superservePauseCapabilities },
   };
 }

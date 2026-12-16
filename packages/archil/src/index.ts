@@ -13,7 +13,7 @@
  * `execution: "exec"` (or ARCHIL_EXECUTION=exec) plus a disk id.
  */
 
-import { archilLifetime } from './metadata';
+import { archilLifetime, archilCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import {
   archilRegions,
@@ -590,6 +590,7 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
   methods: {
     instances: {
       lifetime: archilLifetime,
+      commandLimit: archilCommandLimit,
       create: async (config: ArchilConfig, options?: ArchilCreateOptions) => {
         const resolved = resolveConfig(config);
         const client = createClient(config, resolved);

@@ -6,7 +6,7 @@
  * `gcloud beta run deploy --sandbox-launcher`.
  */
 
-import { cloudRunLifetime } from './metadata'
+import { cloudRunCommandLimit, cloudRunLifetime } from './metadata'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access } from 'node:fs/promises'
@@ -461,6 +461,7 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
   methods: {
     instances: {
       lifetime: cloudRunLifetime,
+      commandLimit: cloudRunCommandLimit,
       create: async (config: CloudRunConfig = {}, options?: CloudRunCreateOptions) => {
         const snapshotId = options?.snapshotId
         const sized = await resolveSizedGateway(config, options?.vcpus, options?.memoryMiB)

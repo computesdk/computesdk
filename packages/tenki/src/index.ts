@@ -15,7 +15,7 @@
  */
 
 import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
-import { LUXOR_MAX_INITIAL_LIFETIME_MS, luxorLifetime, luxorSizes, luxorPauseCapabilities } from "./metadata";
+import { luxorCommandLimit, LUXOR_MAX_INITIAL_LIFETIME_MS, luxorLifetime, luxorSizes, luxorPauseCapabilities } from "./metadata";
 import type { LuxorConfig } from "./metadata";
 
 export { luxorMetadata, tenkiMetadata } from "./metadata";
@@ -490,6 +490,8 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
       pauseCapabilities: luxorPauseCapabilities,
 
       lifetime: luxorLifetime,
+
+      commandLimit: luxorCommandLimit,
       extendLifetime: extendSessionFromNow,
 
       attachVolume: async (sandbox, volume, mountPath) => {

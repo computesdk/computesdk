@@ -125,6 +125,13 @@ const FILE_READ_ATTEMPTS = 3;
 const TTL_MIN_S = 60;
 const TTL_MAX_S = 86_400;
 
+/**
+ * One foreground command is one buffered POST /v1/sandboxes/:id/exec (@platinum-dev/sdk 0.13.7
+ * dist/index.js `PlatinumSandbox.exec`): `timeoutMs` defaults to 30 000, and the API clamps a longer one
+ * to `MAX_EXEC_TIMEOUT_MS = 85000` (dist/index.d.ts), past which the result comes back timed out.
+ */
+const PLATINUM_COMMAND_LIMIT = { maxMs: 85_000, defaultMs: 30_000 } as const;
+
 /** How long create waits for a sandbox from a snapshot to reach `running`, unless `config.timeout` says otherwise. */
 const RESTORE_WAIT_MS = 120_000;
 /** The longest the API holds a create, pause or resume for its `wait_for_state`. */
@@ -680,6 +687,7 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, Platinum
 
       // A lifetime is optional (none without `timeout`) and at most 24 h.
       lifetime: { maxMs: TTL_MAX_S * 1000 },
+      commandLimit: PLATINUM_COMMAND_LIMIT,
       // Alive for at least `ms` more: PATCH ttl_seconds counts from now. A sandbox with no lifetime, or a longer one,
       // is left as it is, so an extension never shortens a lifetime.
       extendLifetime: async (sandbox: PlatinumSandbox, ms: number): Promise<void> => {

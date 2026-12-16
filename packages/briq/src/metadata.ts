@@ -9,7 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
@@ -60,6 +60,10 @@ export const briqLifetime = { unbounded: true } as const;
  */
 export const briqPauseCapabilities: PauseCapabilities = { memory: false };
 
+// @briq-cloud/sdk refuses a command `timeoutMs` above 3600000 (validate() in dist/index.js);
+// untimed commands are sent with COMMAND_TIMEOUT, 30 s (index.ts).
+export const briqCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 30_000 };
+
 /**
  * The provider's declarations for a config, matching `briq(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -69,12 +73,12 @@ export function briqMetadata(config: BriqConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'briq',
     sizes: createInstanceSizeManager(config, briqSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...briqLifetime, extendable: false }, pause: briqPauseCapabilities },
+    sandbox: { lifetime: { ...briqLifetime, extendable: false }, commandLimit: briqCommandLimit, pause: briqPauseCapabilities },
   };
 }

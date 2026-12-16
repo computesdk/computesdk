@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 // Persistent sandbox limits: vcpu_count 1-32, mem_size_mib 256-65536 (integers).
 export const ARCHIL_MAX_VCPUS = 32;
@@ -132,6 +132,11 @@ export const archilPauseCapabilities: PauseCapabilities = { memory: true, create
 // at most 24 h at a stretch. Its 30-minute idle pause is idle behaviour, not this cap.
 export const archilLifetime = { maxMs: 86_400_000, defaultMs: 86_400_000 } as const;
 
+// Persistent VMs (the default) run commands over Archil's process WebSocket (`disk` SDK
+// vm.processes.start), with no client deadline unless `timeout` is given; Archil documents no
+// per-command maximum. Opt-in exec mode is one HTTP request (disks.exec) on the SDK's undici agent.
+export const archilCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /**
  * The provider's declarations for a config, matching `archil(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -141,12 +146,12 @@ export function archilMetadata(config: ArchilConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'archil',
     sizes: createInstanceSizeManager(config, archilSizes),
     regions: createRegionManager(config, archilRegions),
-    sandbox: { lifetime: { ...archilLifetime, extendable: false }, pause: archilPauseCapabilities },
+    sandbox: { lifetime: { ...archilLifetime, extendable: false }, commandLimit: archilCommandLimit, pause: archilPauseCapabilities },
   };
 }

@@ -635,6 +635,7 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
       // The platform routes each create to a provider whose lifetime fits
       // (`minLifetimeMs`) and enforces `timeout` itself.
       lifetime: { routed: true },
+      commandLimit: { routed: true },
       // `/extend` takes the new total lifetime from creation; the SDK's `ms` counts from now.
       extendLifetime: async (inst: PlatformInstance, ms: number) => {
         const createdAt = Date.parse(inst.detail.createdAt);

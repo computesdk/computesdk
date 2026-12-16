@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   InstanceSizeSupport,
@@ -102,6 +103,17 @@ export const freestylePauseCapabilities: PauseCapabilities = { memory: true };
 export const freestyleLifetime = { unbounded: true } as const;
 
 /**
+ * `vm.exec` is `POST /exec-await` with `timeoutMs` clamped to 24 h, and 300 s
+ * when the caller passes none (index.ts `runCommand`, `MAX_EXEC_TIMEOUT_MS`,
+ * `DEFAULT_TIMEOUT_MS`): Freestyle accepts exec timeouts up to 24 h on the current
+ * guest agent. The freestyle SDK (0.2.26 src/client.ts `request`) backgrounds a
+ * long exec-await and polls its result, so no HTTP timeout cuts it short. VMs
+ * booted from snapshots with an older guest agent accept at most 300 s, and the
+ * adapter retries there at that cap.
+ */
+export const freestyleCommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000, defaultMs: 300_000 };
+
+/**
  * The provider's declarations for a config, matching `freestyle(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -110,12 +122,12 @@ export function freestyleMetadata(config: FreestyleMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'freestyle',
     sizes: createInstanceSizeManager(config, freestyleSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...freestyleLifetime, extendable: true }, pause: freestylePauseCapabilities },
+    sandbox: { lifetime: { ...freestyleLifetime, extendable: true }, pause: freestylePauseCapabilities, commandLimit: freestyleCommandLimit },
   };
 }

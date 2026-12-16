@@ -32,6 +32,7 @@ import type {
   PauseCapabilities,
   LifetimeCapabilities,
   DeclaredLifetime,
+  DeclaredCommandLimit,
   CreateVolumeOptions,
   ListVolumesOptions,
   ProcessRuntimeOptions,
@@ -372,6 +373,8 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
    * `minLifetimeMs`.
    */
   lifetime?: DeclaredLifetime;
+  /** How long one foreground command can run (`maxMs`, `unbounded`, `unknown`); a declaration only. */
+  commandLimit?: DeclaredCommandLimit;
   /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
    * Keeps the instance alive for `ms` more from now, within `lifetime.maxMs`:
@@ -1161,6 +1164,7 @@ function abortPromise(signal?: AbortSignal): Promise<never> {
 class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceManager<TInstance> {
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
+  readonly commandLimit?: DeclaredCommandLimit;
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
   constructor(
     private config: TConfig,
@@ -1177,6 +1181,11 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     }
     if (methods.lifetime?.routed && (methods.lifetime.maxMs !== undefined || methods.lifetime.unbounded)) {
       throw new Error(`${providerName}: a routed lifetime declares no maxMs or unbounded of its own`);
+    }
+    if (methods.commandLimit) {
+      const kinds = ['maxMs', 'unbounded', 'routed', 'unknown'].filter((k) => (methods.commandLimit as Record<string, unknown>)[k] !== undefined);
+      if (kinds.length !== 1) throw new Error(`${providerName}: commandLimit declares exactly one of maxMs / unbounded / routed / unknown`);
+      this.commandLimit = methods.commandLimit;
     }
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...(methods.lifetime as Omit<LifetimeCapabilities, 'extendable'> | undefined), extendable: !!methods.extendLifetime };

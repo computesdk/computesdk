@@ -13,7 +13,7 @@
  * @see https://buddy.works/docs/api/sandboxes
  */
 
-import { buddyLifetime } from './metadata';
+import { buddyLifetime, buddyCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
@@ -103,6 +103,7 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
   methods: {
     instances: {
       lifetime: buddyLifetime,
+      commandLimit: buddyCommandLimit,
       create: async (config: BuddyConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const created = await getClient(resolved).addSandbox({

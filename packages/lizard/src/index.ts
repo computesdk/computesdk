@@ -1,7 +1,7 @@
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import type { CommandResult, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+import type { CommandResult, DeclaredCommandLimit, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 export interface LizardConfig {
   /** API key, or LIZARD_API_KEY. Prefer a key scoped to this project. */
@@ -58,6 +58,15 @@ function lifetime(value: number): number {
   if (value === 0 || value > MAX_TIMEOUT_MS) return 0;
   return Math.max(MIN_TIMEOUT_MS, Math.ceil(value));
 }
+
+/**
+ * One foreground command: Lizard limits command timeouts to 1-600 s (@lizard-build/sdk 0.1.60
+ * README "Current command and lifetime limits"; `runCommand` here refuses more). Without
+ * callbacks `Process.exec` is one buffered POST answered when the command ends, so Node's fetch
+ * gives up after 300 s waiting for the response headers. With no `timeout` the SDK aborts the
+ * request at 60 s (`AbortSignal.timeout(opts?.timeoutMs ?? 6e4)` in `Process.exec`).
+ */
+export const lizardCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 60_000 };
 
 function size(value: unknown): SandboxOpts['size'] {
   if (value === undefined) return undefined;
@@ -230,6 +239,7 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
       // lifetime limits"), so a sandbox can run until deleted; this adapter applies
       // the SDK's five-minute default when no timeout is given.
       lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
+      commandLimit: lizardCommandLimit,
       extendLifetime: async (sandbox, ms) => {
         // A sandbox made without a deadline has none; setTimeout would give it one.
         if (!Number.isFinite(Date.parse((await sandbox.getInfo()).endAt))) return;

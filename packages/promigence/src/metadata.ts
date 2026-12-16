@@ -12,6 +12,7 @@ import type {
   InstanceSizeManager,
   InstanceSizeResolver,
   InstanceSizeResources,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -153,6 +154,17 @@ export const promigenceLifetime = {
   maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: PROMIGENCE_MAX_LIFETIME_MS },
 } as const;
 
+/**
+ * One foreground command: `Sandbox.commands.run` (@promigence/sdk 0.1.0-beta.27, sandbox.js) sends
+ * its bound as `timeout_ms`: the caller's `timeout`, else the config's `timeout`, else the timeout
+ * the sandbox was created with, else 15 minutes (client.js `exec`, `?? 15 * 60_000`). Untimed, the
+ * command therefore stops at a bound that depends on how the sandbox was created, so no single
+ * `defaultMs` holds. With a timeout the SDK widens Node's fetch timeouts to it (dispatcher.js
+ * `longRequestDispatcher`), so no HTTP limit caps it, and Promigence documents no exec maximum of
+ * its own; a command ends with its sandbox, whose lifetime is declared above. So: unknown.
+ */
+export const promigenceCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const promigencePauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -165,12 +177,12 @@ export function promigenceMetadata(config: PromigenceMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, promigenceSizes),
     regions: createRegionManager(config, promigenceRegions),
-    sandbox: { lifetime: { ...promigenceLifetime, extendable: true }, pause: promigencePauseCapabilities },
+    sandbox: { lifetime: { ...promigenceLifetime, extendable: true }, pause: promigencePauseCapabilities, commandLimit: promigenceCommandLimit },
   };
 }

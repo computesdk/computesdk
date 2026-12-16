@@ -346,6 +346,21 @@ the deadline is already later). Core has already refused `ms > maxMs`.
 Implement both, with `pauseCapabilities: { memory }` (whether running processes
 and memory survive). Hibernate/suspend + resume counts.
 
+### `commandLimit` — always declared
+
+How long one foreground `runCommand` can run through the adapter. A declaration
+only: it doesn't change how commands run. Background commands aren't covered.
+
+| Declare | When |
+|---|---|
+| `{ maxMs, defaultMs? }` | A cap documented by the vendor or evident in code (vendor exec limit, SDK or HTTP timeout, adapter constant) that holds even with a longer `timeout`. Node's `fetch` gives up after 300 s, so a command answered in one HTTP request is capped there. |
+| `{ unbounded: true, defaultMs? }` | The vendor states commands have no time limit, or it is self-hosted and the adapter sets none. |
+| `{ routed: true }` | Only the hosted platform provider. |
+| `{ unknown: true, defaultMs? }` | Anything else. Silence in the docs is not evidence of no limit. |
+
+`defaultMs` is where a command with no `timeout` is stopped, when that is sooner
+than `maxMs` (or there is no maximum). Cite the source next to the declaration.
+
 ### `metadata.ts`
 
 Adapters with a `./metadata` entry export the same lifetime, `extendable` and

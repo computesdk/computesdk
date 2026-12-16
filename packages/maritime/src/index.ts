@@ -20,6 +20,7 @@ import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/pro
 import type {
   CommandResult,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   CreateTemplateOptions,
   FileEntry,
   InstanceInfo,
@@ -49,6 +50,13 @@ const NATIVE_CREATE_KEYS = [
 
 /** Foreground commands default to Maritime's 60s limit when no timeout is set; raise it to the API maximum. */
 const MAX_COMMAND_TIMEOUT_SECONDS = 3600;
+
+/**
+ * One foreground command: Maritime's `timeoutSeconds` is "1 to 3,600" (maritime-sdk 0.12.0
+ * `RunCommandOptions.timeoutSeconds`), and `runCommand` here clamps to it and sends 3600 when no
+ * `timeout` is given. Output streams over SSE, with an SDK attempt timeout of timeoutSeconds + 30.
+ */
+export const maritimeCommandLimit: DeclaredCommandLimit = { maxMs: MAX_COMMAND_TIMEOUT_SECONDS * 1000 };
 
 /**
  * `timeLimitSeconds` is 60 to 86,400 (maritime-sdk `CreateSandboxParams.timeLimitSeconds`);
@@ -369,6 +377,7 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
       // timer pauses by default and the next call resumes it. Maritime has no call that
       // moves a standard sandbox's time limit (`UpdateSandboxParams` has none), so no extend.
       lifetime: { unbounded: true },
+      commandLimit: maritimeCommandLimit,
 
       getInstance: (sandbox: MaritimeSandbox): MaritimeSandbox => sandbox,
     },

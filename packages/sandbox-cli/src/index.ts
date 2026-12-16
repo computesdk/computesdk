@@ -11,6 +11,7 @@ import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   InstanceInfo,
   CreateInstanceOptions,
   FileEntry,
@@ -272,6 +273,13 @@ async function stream(instance: SandboxCliInstance, command: string, options: Ru
 /**
  * Create a sandbox-cli provider instance using the factory pattern
  */
+/**
+ * One foreground command is one buffered `POST /v1/sandboxes/{id}/run` answered when the command
+ * ends (`run`, plain `fetch` in `ApiClient.request`), so Node's fetch gives up after 300 s
+ * waiting for the response headers, whatever `timeout` (sent as `timeout_secs`) asks for.
+ */
+const SANDBOX_CLI_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 300_000 };
+
 export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
@@ -285,6 +293,7 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
       // idle_action "suspend", suspended) after idle_timeout_secs, the server's
       // default (1800 s out of the box) unless the create asks otherwise.
       lifetime: { unbounded: true },
+      commandLimit: SANDBOX_CLI_COMMAND_LIMIT,
       create: async (config: SandboxCliConfig, options?: CreateInstanceOptions) => {
         const client = new ApiClient(config);
         const o = options || {};

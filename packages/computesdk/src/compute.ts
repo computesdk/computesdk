@@ -16,6 +16,7 @@ import type {
   CreateInstanceOptions as UniversalCreateInstanceOptions,
   Volume,
   LifetimeCapabilities,
+  DeclaredCommandLimit,
   CreateVolumeOptions,
   ListVolumesOptions,
 } from './types/universal-instance';
@@ -44,6 +45,7 @@ export interface ComputeCreateVolumeOptions extends CreateVolumeOptions {
 
 interface ProviderInstanceManager {
   readonly lifetime?: LifetimeCapabilities;
+  readonly commandLimit?: DeclaredCommandLimit;
   create(options?: CreateInstanceOptions): Promise<InstanceInterface>;
   getById(instanceId: string): Promise<InstanceInterface | null>;
   list?(): Promise<InstanceInterface[]>;

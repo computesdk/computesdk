@@ -2,6 +2,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   FileEntry,
@@ -461,6 +462,13 @@ async function createPublishedService(
   return created;
 }
 
+/**
+ * One foreground command is one buffered `POST /api/containers/{id}/exec` answered when the command
+ * ends (`runCommand` -> `requestJson`, plain `fetch`), so Node's fetch gives up after 300 s waiting
+ * for the response headers, whatever `timeout` (sent as `timeout_ms`) asks for.
+ */
+const QUILT_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 300_000 };
+
 export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snapshot>({
   name: PROVIDER,
   methods: {
@@ -470,6 +478,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
       // (github.com/ariacomputecompany/quilt-core proto), but Quilt states no "runs until
       // deleted" either, so the limit is unknown. `timeout` sets nothing.
       lifetime: { unknown: true },
+      commandLimit: QUILT_COMMAND_LIMIT,
       create: async (config: QuiltConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const {

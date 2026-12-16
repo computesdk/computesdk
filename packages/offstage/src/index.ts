@@ -95,6 +95,12 @@ const RATE_LIMIT_WAIT_MS = 120_000;
 const RETRY_AFTER_CODES = new Set(['rate-limit', 'uploads-busy']);
 /** Methods the server treats a second copy of as the same request. A POST is one only when the caller says so. */
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE']);
+/**
+ * One foreground command: Offstage's command `timeoutMs` is "10 min by default, 30 min at most"
+ * (https://api.offstage.cloud/llms.txt, "Run a command"). runForeground() long-polls the result
+ * (`?wait=50`), so no HTTP timeout is reached first.
+ */
+const OFFSTAGE_COMMAND_LIMIT = { maxMs: 1_800_000, defaultMs: 600_000 } as const;
 /** Exit code reported for a command Offstage killed at its timeout (the API reports `exitCode: null`). */
 const TIMEOUT_EXIT_CODE = 124;
 
@@ -360,6 +366,7 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
       // Offstage ends every sandbox within 24 hours of its create and refuses a
       // timeout past that; the API has no call to lengthen a sandbox's life.
       lifetime: { maxMs: SANDBOX_LIFETIME_MS },
+      commandLimit: OFFSTAGE_COMMAND_LIMIT,
       // One request. The sandbox comes back `pending`; its first op waits for the slot.
       // With lazyCreate, none: the first op creates it.
       create: async (config: OffstageConfig, options?: CreateInstanceOptions) => {

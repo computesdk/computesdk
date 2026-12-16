@@ -114,8 +114,9 @@ describe('create', () => {
     expect(calls.map((c) => c.body!.max_lifetime_ms)).toEqual([undefined, undefined, 24 * 3600_000]);
   });
 
-  it('declares an unbounded lifetime with no default', () => {
+  it('declares an unbounded lifetime with no default, and its command limit', () => {
     expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 300_000, defaultMs: 30_000 });
   });
 
   it('maps a standard size class to exact vCPU and memory', async () => {

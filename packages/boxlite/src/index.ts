@@ -20,7 +20,7 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-import { boxliteLifetime, boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
+import { boxliteLifetime, boxliteCommandLimit, boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
 import type { BoxLiteConfig } from './metadata';
 export { boxliteMetadata };
 export type { BoxLiteConfig };
@@ -507,6 +507,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       },
       pauseCapabilities: boxlitePauseCapabilities,
       lifetime: boxliteLifetime,
+      commandLimit: boxliteCommandLimit,
 
       getInstance: (sandbox: BoxLiteSandbox): BoxLiteSandbox => sandbox,
 

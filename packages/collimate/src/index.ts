@@ -16,7 +16,7 @@
 
 import { defineProvider } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, FileEntry } from "computesdk";
-import type { PauseCapabilities } from "@computesdk/provider";
+import type { DeclaredCommandLimit, PauseCapabilities } from "@computesdk/provider";
 import {
   CollimateClient,
   CollimateError,
@@ -55,6 +55,14 @@ export const collimateLifetime = {
   maxMs: 86_400_000,
   maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 },
 } as const;
+
+/**
+ * One exec is one non-streaming `fetch` (client.ts `request`), so Node's fetch, which waits
+ * at most 300 s for response headers, ends any command past five minutes even though the
+ * API takes `timeout_seconds` "<= 3600" (https://docs.collimate.ai/openapi.yaml,
+ * https://docs.collimate.ai/core/exec/). No default for an untimed exec is documented.
+ */
+export const collimateCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
 
 /** Suspend snapshots "the exact process memory and filesystem" (https://docs.collimate.ai/core/suspend-resume/). */
 export const collimatePauseCapabilities: PauseCapabilities = { memory: true };
@@ -157,6 +165,7 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
   methods: {
     instances: {
       lifetime: collimateLifetime,
+      commandLimit: collimateCommandLimit,
       async create(config, options) {
         const { client, serverUrl } = makeClient(config);
         const templateId =

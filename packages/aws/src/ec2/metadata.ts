@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
 
 export interface Ec2SpotOptions {
   /** Max total Spot price per hour, e.g. "0.05". */
@@ -62,6 +62,11 @@ export const ec2Lifetime = { unbounded: true } as const;
 // (Hibernation would keep memory but needs a hibernation-enabled launch template; not used.)
 export const ec2PauseCapabilities = { memory: false } as const;
 
+// Commands run through SSM AWS-RunShellScript: `executionTimeout` defaults to 3600 s and accepts
+// at most 172800 s (48 h) (AWS-RunShellScript document parameters; DEFAULT_EXECUTION_TIMEOUT_S in index.ts).
+// Untimed commands send no executionTimeout, so SSM's 3600 s default applies.
+export const ec2CommandLimit: DeclaredCommandLimit = { maxMs: 172_800_000, defaultMs: 3_600_000 };
+
 /**
  * The provider's declarations for a config, matching `ec2(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -71,12 +76,12 @@ export function ec2Metadata(config: Ec2MetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...ec2Lifetime, extendable: false }, pause: ec2PauseCapabilities },
+    sandbox: { lifetime: { ...ec2Lifetime, extendable: false }, commandLimit: ec2CommandLimit, pause: ec2PauseCapabilities },
   };
 }

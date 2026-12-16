@@ -13,7 +13,7 @@
 import { defineProvider, createConfigGate, createConfigStamp } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { lightningLifetime, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
+import { lightningLifetime, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
 import type { LightningConfig } from './metadata';
 
 export { LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata };
@@ -239,6 +239,7 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
   methods: {
     instances: {
       lifetime: lightningLifetime,
+      commandLimit: lightningCommandLimit,
       create: async (config: LightningConfig, options?: CreateInstanceOptions) => {
         const {
           timeout: optTimeout,

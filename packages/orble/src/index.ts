@@ -9,7 +9,7 @@
  */
 
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { orbleLifetime, orbleSizes, orblePauseCapabilities } from './metadata';
+import { orbleCommandLimit, orbleLifetime, orbleSizes, orblePauseCapabilities } from './metadata';
 import type { OrbleConfig, OrbleUser } from './metadata';
 
 export { ORBLE_SIZES, orbleMetadata } from './metadata';
@@ -256,6 +256,7 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
   methods: {
     instances: {
       lifetime: orbleLifetime,
+      commandLimit: orbleCommandLimit,
       create: async (config: OrbleConfig, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const data = await request<OrbleBoxData>(auth, 'POST', '/v1/boxes', createBody(options));

@@ -519,6 +519,15 @@ export function defineProviderTests(config: ProviderTestConfig) {
         throw new Error(`create(${JSON.stringify(options)}) should have been refused before create`);
       };
 
+      it('should declare its command limit: maxMs, unbounded, routed, or unknown', () => {
+        const commandLimit = (provider.sandbox as { commandLimit?: Record<string, unknown> }).commandLimit;
+        expect(commandLimit, `${name} declares no sandbox.commandLimit`).toBeDefined();
+        const kinds = ['maxMs', 'unbounded', 'routed', 'unknown'].filter((k) => commandLimit![k] !== undefined);
+        expect(kinds.length, `${name} commandLimit must state exactly one of maxMs / unbounded / routed / unknown`).toBe(1);
+        if (commandLimit!.maxMs !== undefined) expect(commandLimit!.maxMs).toBeGreaterThan(0);
+        if (commandLimit!.defaultMs !== undefined) expect(commandLimit!.defaultMs).toBeGreaterThan(0);
+      });
+
       it('should declare its lifetime: maxMs, unbounded, routed, or unknown', () => {
         expect(lifetime, `${name} declares no sandbox.lifetime`).toBeDefined();
         const kinds = [lifetime!.maxMs !== undefined, lifetime!.unbounded === true, lifetime!.routed === true, lifetime!.unknown === true].filter(Boolean);

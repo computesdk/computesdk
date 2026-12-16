@@ -356,6 +356,9 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig>({
       // `timeoutSeconds` deletes the sandbox that long after create, at most
       // 24 hours. The API has no call to lengthen it.
       lifetime: { maxMs: MAX_TIMEOUT_SECONDS * 1000 },
+      // One command runs at most 600 s (MAX_EXEC_SECONDS, the API's limit); an untimed command is
+      // sent with 300 s (runCommand's `options?.timeout ?? 300_000`).
+      commandLimit: { maxMs: MAX_EXEC_SECONDS * 1000, defaultMs: 300_000 },
       create: async (config: BuildPulseConfig, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const body = createBody(options);

@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { CreateInstanceOptions, InstanceSizeManager, InstanceSizeProfile, InstanceSizeResolver, InstanceSizeSupport, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
+import type { CreateInstanceOptions, InstanceSizeManager, InstanceSizeProfile, InstanceSizeResolver, InstanceSizeSupport, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
 
 export interface BeamConfig {
   token?: string;
@@ -79,6 +79,12 @@ export const beamSizes: InstanceSizeResolver<BeamConfig> = (
  */
 export const beamLifetime = { unbounded: true, defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
 
+// An untimed command is one exec call with `wait: true`, which the gateway holds until the command
+// ends, on beam-js's axios client whose timeout is `requestTimeout` (DEFAULT_REQUEST_TIMEOUT_MS,
+// 30 s): the call gives up there. A timed command launches with `wait: false` and polls, and Beam
+// documents no per-command maximum.
+export const beamCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: DEFAULT_REQUEST_TIMEOUT_MS };
+
 /**
  * The provider's declarations for a config, matching `beam(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -88,12 +94,12 @@ export function beamMetadata(config: BeamConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'beam',
     sizes: createInstanceSizeManager(config, beamSizes),
     regions: createRegionManager(config, beamRegions),
-    sandbox: { lifetime: { ...beamLifetime, extendable: true } },
+    sandbox: { lifetime: { ...beamLifetime, extendable: true }, commandLimit: beamCommandLimit },
   };
 }

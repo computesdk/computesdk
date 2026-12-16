@@ -406,6 +406,10 @@ export const hopx = defineProvider<HopxSandbox, HopxConfig>({
 
       // `timeoutSeconds` on create: "Auto-kill sandbox after specified seconds (default: no timeout)".
       lifetime: { unbounded: true },
+      // `/commands/run` "timeout: Command timeout in seconds (default: 30)"
+      // (https://docs.hopx.ai/api/vm-agent/run-command.md); @hopx-ai/sdk 0.5.1 Commands.run sends
+      // `timeout || 30` with an axios (not fetch) deadline of timeout + 30 s. No maximum is documented.
+      commandLimit: { unknown: true, defaultMs: 30_000 },
       // `setTimeout(seconds)` ends the sandbox that many seconds from now (must be > 0).
       extendLifetime: async (sandbox: HopxSandbox, ms: number): Promise<void> => {
         if ((await sandbox.getTimeToExpiry()) === null) return;

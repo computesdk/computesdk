@@ -27,7 +27,8 @@ const NEEDED_MS = 72 * 3_600_000;
 const SKIP = new Set(['computesdk', 'provider', 'test-utils', 'cmd', 'daemond', 'events', 'workbench', 'create-compute', 'cli']);
 
 interface Lifetime { maxMs?: number; defaultMs?: number; unbounded?: true; routed?: true; unknown?: true; extendable?: boolean }
-interface Row { name: string; link: string; lifetime: Lifetime; pause: boolean }
+interface CommandLimit { maxMs?: number; defaultMs?: number; unbounded?: true; routed?: true; unknown?: true }
+interface Row { name: string; link: string; lifetime: Lifetime; pause: boolean; command?: CommandLimit }
 
 function duration(ms: number | undefined): string {
   if (ms === undefined) return '—';
@@ -41,6 +42,16 @@ function maximum(l: Lifetime): string {
   if (l.unbounded) return 'No cap';
   if (l.unknown) return 'Unknown';
   return duration(l.maxMs);
+}
+
+/** One foreground command's limit: the cap, and where an untimed command stops when sooner. */
+function commandCell(c: CommandLimit | undefined): string {
+  if (c === undefined) return 'Undeclared';
+  const untimed = c.defaultMs === undefined ? '' : ` (untimed ${duration(c.defaultMs)})`;
+  if (c.routed) return 'Router decides';
+  if (c.unbounded) return `No cap${untimed}`;
+  if (c.unknown) return `Unknown${untimed}`;
+  return `${duration(c.maxMs)}${untimed}`;
 }
 
 function eligibility(l: Lifetime): string {
@@ -105,7 +116,7 @@ async function rowsForEntry(pkg: string, entry: string): Promise<Row[]> {
     const name: unknown = provider?.name;
     if (!lifetime || typeof name !== 'string' || seen.has(name)) continue;
     seen.add(name);
-    rows.push({ name, link: declarationLink(srcDir), lifetime, pause: provider.sandbox.pause !== undefined });
+    rows.push({ name, link: declarationLink(srcDir), lifetime, pause: provider.sandbox.pause !== undefined, command: provider.sandbox.commandLimit });
   }
   return rows;
 }
@@ -136,10 +147,10 @@ const summary = `The SDK has ${direct.length + keptRows.length} direct sandbox a
 const table = [
   summary,
   '',
-  '| Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check |',
-  '| --- | --- | --- | --- | --- | --- |',
+  '| Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |',
+  '| --- | --- | --- | --- | --- | --- | --- |',
   ...[
-    ...rows.map((r) => `| [${r.name}](${r.link}) | ${maximum(r.lifetime)} | ${duration(r.lifetime.defaultMs)} | ${r.lifetime.extendable ? 'Yes' : '—'} | ${r.pause ? 'Yes' : '—'} | ${eligibility(r.lifetime)} |`),
+    ...rows.map((r) => `| [${r.name}](${r.link}) | ${maximum(r.lifetime)} | ${duration(r.lifetime.defaultMs)} | ${r.lifetime.extendable ? 'Yes' : '—'} | ${r.pause ? 'Yes' : '—'} | ${eligibility(r.lifetime)} | ${commandCell(r.command)} |`),
     ...keptRows,
   ].sort((a, b) => a.localeCompare(b)),
 ].join('\n');

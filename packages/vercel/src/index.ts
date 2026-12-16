@@ -4,7 +4,7 @@
 
 import { Sandbox as VercelSandbox, Snapshot as VercelSnapshot, Drive as VercelDrive } from '@vercel/sandbox';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import {
+import { vercelCommandLimit,
   DEFAULT_TIMEOUT_MS,
   MAX_LIFETIME_MS,
   resolveVercelSize,
@@ -291,6 +291,8 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
       pauseCapabilities: vercelPauseCapabilities,
 
       lifetime: vercelLifetime,
+
+      commandLimit: vercelCommandLimit,
       // extendTimeout ADDS to the running session's timeout (which counts from
       // the session start), so add only what reaches now + ms, capped at the
       // session start + 24h. Without a running session there is nothing to

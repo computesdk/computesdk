@@ -21,6 +21,7 @@ import { defineProvider } from '@computesdk/provider';
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   InstanceInfo,
   CreateInstanceOptions,
   FileEntry,
@@ -78,6 +79,15 @@ function captureStdio() {
   return { stdout, stderr, onStdio };
 }
 
+/**
+ * One foreground command runs as `spawnSync` inside `NodeRuntime.exec` (secure-exec 0.1.1-rc.3),
+ * which stops an exec at the runtime's `cpuTimeLimitMs` (this adapter's config, 30 s by default;
+ * @secure-exec/node isolate.js `getExecutionDeadlineMs`, @secure-exec/v8 session "CPU time limit").
+ * The limit follows the config, and whether time spent blocked in the child counts against the
+ * V8 runtime's budget is not documented, so: unknown. `timeout` is not applied.
+ */
+const SECURE_EXEC_COMMAND_LIMIT: DeclaredCommandLimit = { unknown: true };
+
 export const secureExec = defineProvider<SecureExecInstance, SecureExecConfig>({
   name: 'secure-exec',
   methods: {
@@ -113,6 +123,7 @@ export const secureExec = defineProvider<SecureExecInstance, SecureExecConfig>({
       // Unbounded: a local isolate in this process; nothing ends it but
       // destroy() or the process exiting.
       lifetime: { unbounded: true },
+      commandLimit: SECURE_EXEC_COMMAND_LIMIT,
 
       getById: async (_config: SecureExecConfig, _sandboxId: string) => null,
       list: async (_config: SecureExecConfig) => [],

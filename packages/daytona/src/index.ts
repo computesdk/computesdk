@@ -17,6 +17,7 @@ import type {
 import {
   DEFAULT_LIFETIME_S,
   MAX_LIFETIME_S,
+  daytonaCommandLimit,
   daytonaLifetime,
   daytonaMetadata,
   daytonaRegions,
@@ -385,6 +386,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       pauseCapabilities: daytonaPauseCapabilities,
 
       lifetime: daytonaLifetime,
+      commandLimit: daytonaCommandLimit,
       // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).
       extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
         const timeoutSeconds = Math.min(lifetimeSeconds(ms), MAX_LIFETIME_S);

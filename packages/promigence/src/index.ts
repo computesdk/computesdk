@@ -24,6 +24,7 @@ import {
   promigenceRegions,
   promigenceSizes,
   promigenceLifetime,
+  promigenceCommandLimit,
   PROMIGENCE_MAX_LIFETIME_MS,
   show,
   promigencePauseCapabilities,
@@ -727,6 +728,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
 
       // 24 h on Dedicated, 1 h on Pay as you go (see metadata.ts).
       lifetime: promigenceLifetime,
+      commandLimit: promigenceCommandLimit,
       extendLifetime,
 
       filesystem: {

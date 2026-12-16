@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { DeclaredCommandLimit, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 export interface OrbleConfig {
   /** Orble API key - if not provided, will fallback to ORBLE_API_KEY environment variable */
@@ -58,6 +58,13 @@ export const orblePauseCapabilities: PauseCapabilities = { memory: true };
 export const orbleLifetime = { unknown: true } as const;
 
 /**
+ * "Up to 600 seconds per command" (https://orble.tech/docs/limits; docs.md: "Maximum timeout: 600
+ * seconds; exit code on timeout: 124"). exec() in index.ts clamps `timeout_s` to 600 and long-polls a
+ * job, so no HTTP timeout is reached first. Orble does not document the default without `timeout_s`.
+ */
+export const orbleCommandLimit: DeclaredCommandLimit = { maxMs: 600_000 };
+
+/**
  * The provider's declarations for a config, matching `orble(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -66,12 +73,12 @@ export function orbleMetadata(config: OrbleConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'orble',
     sizes: createInstanceSizeManager(config, orbleSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...orbleLifetime, extendable: false }, pause: orblePauseCapabilities },
+    sandbox: { lifetime: { ...orbleLifetime, extendable: false }, pause: orblePauseCapabilities, commandLimit: orbleCommandLimit },
   };
 }

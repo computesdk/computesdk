@@ -11,6 +11,7 @@ import type {
   InstanceSizeManager,
   InstanceSizeResolver,
   InstanceSizeResources,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -66,6 +67,12 @@ export const upstashPauseCapabilities: PauseCapabilities = { memory: false, crea
 // 6 h (paid), files kept; `keepAlive: true` keeps it on.
 export const upstashLifetime = { unknown: true } as const;
 
+// `box.exec.command` is one buffered POST /v2/box/{id}/exec through Node fetch
+// (@upstash/box 0.8.3 dist/client.js `_execCommand`, `_request`), aborted at the
+// SDK `timeout` (600 s default) but cut first by Node fetch's 300 s. The adapter
+// sends no per-command timeout.
+export const upstashCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `upstash(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -75,12 +82,12 @@ export function upstashMetadata(config: UpstashConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'upstash',
     sizes: createInstanceSizeManager(config, upstashSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...upstashLifetime, extendable: false }, pause: upstashPauseCapabilities },
+    sandbox: { lifetime: { ...upstashLifetime, extendable: false }, commandLimit: upstashCommandLimit, pause: upstashPauseCapabilities },
   };
 }

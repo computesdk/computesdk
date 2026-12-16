@@ -42,7 +42,11 @@ describe('briq lifetime (mock-only)', () => {
     const provider = briq({ apiKey: 'fixture' });
     expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
     expect(provider.instances.pause).toEqual({ memory: false });
-    expect(briqMetadata().sandbox).toEqual({ lifetime: { unbounded: true, extendable: false }, pause: { memory: false } });
+    expect(briqMetadata().sandbox).toEqual({
+      lifetime: { unbounded: true, extendable: false },
+      pause: { memory: false },
+      commandLimit: { maxMs: 3_600_000, defaultMs: 30_000 },
+    });
   });
 
   it('accepts a create timeout without sending it (no lifetime field)', async () => {

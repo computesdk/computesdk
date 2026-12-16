@@ -8,6 +8,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider'
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -128,6 +129,17 @@ export const cloudRunSizes: InstanceSizeResolver<CloudRunConfig> = (config, prof
 export const cloudRunLifetime = { unbounded: true } as const;
 
 /**
+ * One foreground command. Remote mode (the deployed gateway) answers `runCommand` with one
+ * buffered `fetch` POST to /v1/sandbox/exec or /v1/sandbox/do (execInSandbox in index.ts,
+ * gatewayRequest, no AbortSignal), so Node's fetch (undici) gives up after its 300 s
+ * headers timeout even when a longer `timeout` is sent. Without a `timeout` the gateway
+ * stops the command at its DEFAULT_TIMEOUT_MS of 300 s (gateway.ts commandTimeout), the
+ * same point. Local CLI mode (runSandboxCli) also defaults to 300 s but honours a longer
+ * `timeout`.
+ */
+export const cloudRunCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
+/**
  * The provider's declarations for a config, matching `cloudRun(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without gateway or CLI code.
@@ -136,12 +148,12 @@ export function cloudRunMetadata(config: CloudRunConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, cloudRunSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...cloudRunLifetime, extendable: false } },
+    sandbox: { lifetime: { ...cloudRunLifetime, extendable: false }, commandLimit: cloudRunCommandLimit },
   }
 }

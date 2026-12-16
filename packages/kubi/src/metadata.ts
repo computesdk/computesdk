@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -43,6 +44,11 @@ export const kubiSizes: InstanceSizeResolver<KubiConfig> = (_config, profile) =>
 // after extends isn't stated, so 30 days is the max we promise.
 export const kubiLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_S * 1000 } as const;
 
+// Kubi stops a command at `timeout_s`, which runCommand (index.ts) clamps to 86,400 s, so a longer `timeout`
+// still ends at 24 h. With no `timeout` it sends `timeout_s: 0`, which runs "until you kill it"
+// (https://docs.trykubi.com/guides/commands-and-files); output is polled (`wait_s` 25 s), so no HTTP timeout applies.
+export const kubiCommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000 };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const kubiPauseCapabilities: PauseCapabilities = { memory: false };
 
@@ -55,12 +61,12 @@ export function kubiMetadata(config: KubiConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'kubi',
     sizes: createInstanceSizeManager(config, kubiSizes),
     regions: createRegionManager(config, kubiRegions),
-    sandbox: { lifetime: { ...kubiLifetime, extendable: true }, pause: kubiPauseCapabilities },
+    sandbox: { lifetime: { ...kubiLifetime, extendable: true }, pause: kubiPauseCapabilities, commandLimit: kubiCommandLimit },
   };
 }

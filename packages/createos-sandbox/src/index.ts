@@ -26,7 +26,7 @@
  * Auth, network, validation, and server errors propagate.
  */
 
-import { createosSandboxLifetime } from './metadata';
+import { createosSandboxCommandLimit, createosSandboxLifetime } from './metadata';
 import { randomUUID } from "node:crypto";
 
 import { CreateosSandboxClient, CreateosSandboxNotFoundError, pollUntil, Sandbox } from "@nodeops-createos/sandbox";
@@ -408,6 +408,7 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
   methods: {
     instances: {
       lifetime: createosSandboxLifetime,
+      commandLimit: createosSandboxCommandLimit,
       create: async (config: CreateosConfig, options?: CreateInstanceOptions) => {
         const client = resolveClient(config);
         const raw = (options ?? {}) as CreateosCreateOptions;

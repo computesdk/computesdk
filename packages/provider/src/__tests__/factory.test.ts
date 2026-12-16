@@ -843,6 +843,13 @@ describe('lifetime contract', () => {
     throw new Error('expected a refusal')
   }
 
+  it('exposes the declared command limit and rejects an ambiguous one', () => {
+    const { provider } = capped({ commandLimit: { maxMs: 600000, defaultMs: 60000 } })
+    expect(provider.sandbox.commandLimit).toEqual({ maxMs: 600000, defaultMs: 60000 })
+    expect(capped().provider.sandbox.commandLimit).toBeUndefined()
+    expect(() => capped({ commandLimit: { maxMs: 1, unbounded: true } }).provider.sandbox).toThrow(/exactly one/)
+  })
+
   it('refuses a timeout above maxMs, or not positive, before calling create', async () => {
     const { sandbox, provider } = capped()
     expect(await refusal(provider.sandbox.create({ timeout: 3600001 }))).toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' })

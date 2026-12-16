@@ -9,7 +9,7 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, namespaceMetadata, namespaceSizes, plainObject } from './metadata';
+import { namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, namespaceMetadata, namespaceSizes, plainObject } from './metadata';
 import type { NamespaceConfig, NamespaceSnapshotVolumeOptions } from './metadata';
 
 export { namespaceMetadata };
@@ -623,6 +623,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
   methods: {
     instances: {
       lifetime: namespaceLifetime,
+      commandLimit: namespaceCommandLimit,
       create: async (config: NamespaceConfig, options?: CreateInstanceOptions) => {
         const { token } = await getAndValidateCredentials(config);
         const containerName = config.targetContainerName || 'main-container';

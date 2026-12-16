@@ -117,6 +117,10 @@ describe('Brezel provider lifecycle boundaries', () => {
     expect(provider().sandbox.lifetime).toEqual({ defaultMs: 300_000, maxMs: 2_592_000_000, extendable: false })
   })
 
+  it('declares the one-hour relay command ceiling and the 5 minute untimed default', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 3_600_000, defaultMs: 300_000 })
+  })
+
   it('clamps short sandbox lifetimes to Brezel minimum', async () => {
     const sandbox = await provider().sandbox.create({ timeout: 5_000 })
     expect(h.state.createOptions).toEqual([

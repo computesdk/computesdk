@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -86,6 +87,11 @@ export const vercelRegions: RegionResolver<VercelConfig> = {
 
 export const vercelLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS, maxMsByPlan: { hobby: 2_700_000, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS } } as const;
 
+// Unknown: `sandbox.runCommand` streams NDJSON through an undici Agent with
+// `bodyTimeout: 0` (@vercel/sandbox 4.1.0 dist/api-client/base-client.js), and
+// Vercel documents no limit on one command apart from the sandbox's own timeout.
+export const vercelCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const vercelPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };
 
@@ -98,12 +104,12 @@ export function vercelMetadata(config: VercelConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'vercel',
     sizes: createInstanceSizeManager(config, resolveVercelSize),
     regions: createRegionManager(config, vercelRegions),
-    sandbox: { lifetime: { ...vercelLifetime, extendable: true }, pause: vercelPauseCapabilities },
+    sandbox: { lifetime: { ...vercelLifetime, extendable: true }, commandLimit: vercelCommandLimit, pause: vercelPauseCapabilities },
   };
 }

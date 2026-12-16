@@ -220,6 +220,9 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
           // Idle sandboxes are cleaned up after the idle timeout; that is idle
           // behaviour, not a lifetime cap.
           lifetime: { unknown: true },
+          // Every command is sent with Agentuity's `timeout: '2m'` and polled for at most 120 s
+          // (runCommand and waitForExecution below), whatever `timeout` the caller passes.
+          commandLimit: { maxMs: 120_000 },
             // ── Lifecycle ─────────────────────────────────────────────────────
 
             /**

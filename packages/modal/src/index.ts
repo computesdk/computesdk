@@ -9,7 +9,7 @@ import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, Run
 import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
-import { modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime, MODAL_MAX_LIFETIME_MS } from './metadata';
+import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime, MODAL_MAX_LIFETIME_MS } from './metadata';
 import type { ModalConfig } from './metadata';
 
 export { modalMetadata };
@@ -191,6 +191,8 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   methods: {
     instances: {
       lifetime: modalLifetime,
+      // See metadata.ts: exec streams over gRPC; Modal states no exec limit of its own.
+      commandLimit: modalCommandLimit,
       create: async (config: ModalInternalConfig, options?: CreateInstanceOptions) => {
         try {
           const client = config._client;

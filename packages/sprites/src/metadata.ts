@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -54,6 +55,12 @@ export const spritesSizes: InstanceSizeResolver<SpritesConfig> = (_config, profi
 // runs until deleted or has no maximum. Idle only sleeps it (filesystem kept).
 export const spritesLifetime = { unknown: true } as const;
 
+// 600 s: S2 caps exec at 600 s and v1/HTTP exec is sent `timeout_ms` of at most
+// that (`S2_MAX_EXEC_TIMEOUT_MS`, index.ts `execTimeoutMs`). v1's streamed HTTP exec
+// also loses a command silent for 300 s (Node fetch), and S2's WebSocket exec sends
+// no `timeout_ms`, so the 600 s cap there is the documented S2 limit, not a sent one.
+export const spritesCommandLimit: DeclaredCommandLimit = { maxMs: 600_000 };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const spritesPauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -66,12 +73,12 @@ export function spritesMetadata(config: SpritesConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'sprites',
     sizes: createInstanceSizeManager(config, spritesSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...spritesLifetime, extendable: false }, pause: spritesPauseCapabilities },
+    sandbox: { lifetime: { ...spritesLifetime, extendable: false }, commandLimit: spritesCommandLimit, pause: spritesPauseCapabilities },
   };
 }

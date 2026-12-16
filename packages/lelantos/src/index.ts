@@ -21,9 +21,14 @@
 import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
-import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
+import type { CommandResult, InstanceInfo, CreateInstanceOptions, DeclaredCommandLimit, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
 
 type E2BExecutionResult = { stdout?: string; stderr?: string; exitCode?: number };
+
+// runCommand calls `sandbox.commands.run(fullCommand)` without `timeoutMs`, so the e2b SDK (2.30.1,
+// dist/index.mjs Commands.start) ends the command after its defaultProcessConnectionTimeout of 60 s,
+// whatever `timeout` was asked for.
+const LELANTOS_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 60_000 };
 
 /** Drains an E2B-compatible paginator (`hasNext` / `nextItems`) into one list. */
 async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
@@ -389,6 +394,7 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
       // Settled by a published sandbox time limit from Lelantos (docs or support@), including whether
       // `timeoutMs` has a cap and whether `setTimeout` renews a window or extends one total cap.
       lifetime: { unknown: true, defaultMs: 300_000 },
+      commandLimit: LELANTOS_COMMAND_LIMIT,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

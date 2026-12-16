@@ -8,6 +8,7 @@ import type {
 import {
   NOVITA_SIZE_TEMPLATES,
   novitaLifetime,
+  novitaCommandLimit,
   novitaMetadata,
   novitaRegions,
   novitaSizes,
@@ -234,6 +235,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
       pauseCapabilities: novitaPauseCapabilities,
 
       lifetime: novitaLifetime,
+      commandLimit: novitaCommandLimit,
       // setTimeout posts E2B's POST /sandboxes/{id}/timeout, which sets the expiry to `ms` from now
       // (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox, ms) => {

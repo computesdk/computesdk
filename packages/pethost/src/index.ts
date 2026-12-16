@@ -13,7 +13,7 @@ import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
 import { snapshotMethods, templateMethods } from './templates';
 import type { PethostCreateTemplateOptions, PethostSnapshot, PethostTemplate } from './templates';
-import { pethostLifetime, pethostRegions, pethostSizes, pethostPauseCapabilities } from './metadata';
+import { pethostCommandLimit, pethostLifetime, pethostRegions, pethostSizes, pethostPauseCapabilities } from './metadata';
 
 export { pethostMetadata } from './metadata';
 export type { PethostMetadataConfig } from './metadata';
@@ -257,6 +257,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       pauseCapabilities: pethostPauseCapabilities,
       // Unbounded (see metadata.ts): `timeout` sets deleteAfterSeconds; without one a sandbox runs until deleted.
       lifetime: pethostLifetime,
+      commandLimit: pethostCommandLimit,
       extendLifetime,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: sandbox => sandbox,

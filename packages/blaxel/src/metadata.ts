@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 /**
  * Blaxel-specific configuration options
@@ -79,6 +79,11 @@ export const blaxelLifetime = { unknown: true } as const;
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };
 
+// An untimed command whose exec returns while still running is polled for DEFAULT_PROCESS_WAIT_MS
+// (5 min, index.ts) and then killed; a timed one is polled until its `timeout`. Blaxel documents
+// no per-command maximum.
+export const blaxelCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `blaxel(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -88,12 +93,12 @@ export function blaxelMetadata(config: BlaxelConfig = {}): {
 	readonly name: string;
 	readonly sizes: InstanceSizeManager;
 	readonly regions: RegionManager;
-	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
 	return {
 		name: 'blaxel',
 		sizes: createInstanceSizeManager(config, blaxelSizes),
 		regions: createRegionManager(config, blaxelRegions),
-		sandbox: { lifetime: { ...blaxelLifetime, extendable: true }, pause: blaxelPauseCapabilities },
+		sandbox: { lifetime: { ...blaxelLifetime, extendable: true }, commandLimit: blaxelCommandLimit, pause: blaxelPauseCapabilities },
 	};
 }

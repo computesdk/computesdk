@@ -26,7 +26,7 @@ describe("createos-sandbox lifetime", () => {
   it("declares an unknown lifetime, not extendable, with memory-preserving pause", () => {
     expect(createosSandboxLifetime).toEqual({ unknown: true });
     expect(createosSandbox({ apiKey: "k" }).instances.lifetime).toEqual({ unknown: true, extendable: false });
-    expect(createosSandboxMetadata().sandbox).toEqual({ lifetime: { unknown: true, extendable: false }, pause: { memory: true } });
+    expect(createosSandboxMetadata().sandbox).toEqual({ lifetime: { unknown: true, extendable: false }, pause: { memory: true }, commandLimit: { unknown: true, defaultMs: 60_000 } });
   });
 
   it.each([

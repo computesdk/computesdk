@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
 import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
-import { arkerLifetime, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
+import { arkerLifetime, arkerCommandLimit, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
 import type { ArkerConfig } from './metadata';
 
 export { arkerMetadata } from './metadata';
@@ -889,6 +889,7 @@ export const arker = defineProvider<VM, ArkerConfig>({
       // A timeout up to 30 days becomes an `after_created` delete rule; a longer
       // one (or none) sets no rule. See arkerLifetime.
       lifetime: arkerLifetime,
+      commandLimit: arkerCommandLimit,
       extendLifetime,
 
       // --- Filesystem: file bodies over Arker's native sync API, the rest over runCommand ---

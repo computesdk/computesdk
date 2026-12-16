@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities, PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
@@ -60,6 +61,11 @@ export const sandbox0Sizes: InstanceSizeResolver<Sandbox0Config> = (_config, pro
 // config.ttl/hardTtl does).
 export const sandbox0Lifetime = { unbounded: true } as const;
 
+// Unknown: a command starts as a context (`ttlSec` = the caller's timeout, none
+// when untimed) and is followed over a WebSocket with a polling fallback
+// (index.ts `observeCommandCompletion`); sandbox0 0.9.5 documents no maximum.
+export const sandbox0CommandLimit: DeclaredCommandLimit = { unknown: true };
+
 // https://sandbox0.ai/docs/sandbox/pause-resume#default-filesystem-only-behavior
 export const sandbox0PauseCapabilities: PauseCapabilities = { memory: false };
 
@@ -72,12 +78,12 @@ export function sandbox0Metadata(config: Sandbox0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'sandbox0',
     sizes: createInstanceSizeManager(config, sandbox0Sizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...sandbox0Lifetime, extendable: true }, pause: sandbox0PauseCapabilities },
+    sandbox: { lifetime: { ...sandbox0Lifetime, extendable: true }, commandLimit: sandbox0CommandLimit, pause: sandbox0PauseCapabilities },
   };
 }

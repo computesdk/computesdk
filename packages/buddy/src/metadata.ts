@@ -10,7 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   RegionManager,
   RegionResolver,
   PauseCapabilities,
@@ -139,6 +139,10 @@ export const buddyPauseCapabilities: PauseCapabilities = { memory: false };
  */
 export const buddyLifetime = { unbounded: true } as const;
 
+// Untimed foreground commands use `POST .../exec`, which stops waiting after 60 s; timed ones use
+// `execs`, which Buddy stops after 90 minutes (commands.ts header, Buddy sandbox API docs).
+export const buddyCommandLimit: DeclaredCommandLimit = { maxMs: 5_400_000, defaultMs: 60_000 };
+
 /**
  * The provider's declarations for a config, matching `buddy(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -148,12 +152,12 @@ export function buddyMetadata(config: BuddyConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, buddySizes),
     regions: createRegionManager(config, buddyRegions),
-    sandbox: { lifetime: { ...buddyLifetime, extendable: false }, pause: buddyPauseCapabilities },
+    sandbox: { lifetime: { ...buddyLifetime, extendable: false }, commandLimit: buddyCommandLimit, pause: buddyPauseCapabilities },
   };
 }

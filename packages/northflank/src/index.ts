@@ -13,6 +13,7 @@ import type {
   InstanceInfo,
   CreateInstanceOptions,
   RunCommandOptions,
+  DeclaredCommandLimit,
   DeclaredLifetime,
   PauseCapabilities,
 } from '@computesdk/provider';
@@ -171,6 +172,13 @@ function withCommandOptions(command: string, options?: RunCommandOptions): strin
  * service API has no lifetime/TTL field (`@northflank/js-client` `api-client.d.ts`).
  */
 export const northflankLifetime: DeclaredLifetime = { unbounded: true };
+/**
+ * One foreground command runs over the exec WebSocket (`execServiceCommand`, @northflank/js-client
+ * 0.9.5), which sets no command timeout, and `runCommand` here sends none (`timeout` is not
+ * passed on). Northflank documents no exec time limit
+ * (https://northflank.com/docs/v1/api/execute-command). So the command limit is unknown.
+ */
+export const northflankCommandLimit: DeclaredCommandLimit = { unknown: true };
 /** `pause.service` scales the service to zero; `resume.service` starts a fresh container. */
 export const northflankPauseCapabilities: PauseCapabilities = { memory: false };
 
@@ -464,6 +472,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
       getInstance: (sandbox: NorthflankSandboxHandle) => sandbox,
 
       lifetime: northflankLifetime,
+      commandLimit: northflankCommandLimit,
 
       pause: async (sandbox: NorthflankSandboxHandle) => {
         await sandbox.api.pause.service({ parameters: serviceParams(sandbox.config, sandbox.serviceId) });

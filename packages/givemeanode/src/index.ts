@@ -23,7 +23,7 @@ import type {
   RunCommandOptions,
   InstanceInfo,
 } from '@computesdk/provider'
-import { givemeanodeLifetime, givemeanodeRegions, givemeanodeSizes } from './metadata'
+import { givemeanodeCommandLimit, givemeanodeLifetime, givemeanodeRegions, givemeanodeSizes } from './metadata'
 
 export { GIVEMEANODE_SIZE_TYPES, givemeanodeMetadata, type GivemeanodeMetadataConfig } from './metadata'
 
@@ -152,6 +152,7 @@ const provider = defineProvider<
   methods: {
     instances: {
       lifetime: givemeanodeLifetime,
+      commandLimit: givemeanodeCommandLimit,
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         const sandbox = await ops.createSandbox(
           getClient(config),

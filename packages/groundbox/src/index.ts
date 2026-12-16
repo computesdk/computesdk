@@ -24,6 +24,7 @@ import {
   MAX_LIFETIME_MINUTES,
   MAX_MEMORY_GB_PER_VCPU,
   MAX_VCPUS,
+  groundboxCommandLimit,
   groundboxLifetime,
   groundboxSizes,
   type GroundboxConfig,
@@ -545,6 +546,7 @@ export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Temp
       pauseCapabilities: groundboxPauseCapabilities,
 
       lifetime: groundboxLifetime,
+      commandLimit: groundboxCommandLimit,
       extendLifetime: async (instance, ms) => {
         await instance.client.update_sandbox(instance.id, { timeout_minutes: toMinutes(ms) });
       },

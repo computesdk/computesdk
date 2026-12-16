@@ -20,6 +20,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   MAX_LIFETIME_S,
   kubiLifetime,
+  kubiCommandLimit,
   kubiMetadata,
   kubiRegions,
   kubiSizes,
@@ -436,6 +437,7 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
       pauseCapabilities: kubiPauseCapabilities,
 
       lifetime: kubiLifetime,
+      commandLimit: kubiCommandLimit,
       extendLifetime: async (sandbox: KubiSandbox, ms: number): Promise<void> => {
         const current = await call<KubiScreen>(sandbox, 'GET', `/screens/${sandbox.screen.id}`);
         sandbox.screen = current;

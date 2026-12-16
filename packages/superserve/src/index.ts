@@ -4,7 +4,7 @@
  * Wraps `@superserve/sdk` to expose the ComputeSDK provider interface.
  */
 
-import { superserveLifetime } from './metadata';
+import { superserveCommandLimit, superserveLifetime } from './metadata';
 import { randomUUID } from 'node:crypto';
 import {
   AuthenticationError,
@@ -350,6 +350,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
   methods: {
     instances: {
       lifetime: superserveLifetime,
+      commandLimit: superserveCommandLimit,
       create: async (config: SuperserveConfig, options?: CreateInstanceOptions) => {
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);

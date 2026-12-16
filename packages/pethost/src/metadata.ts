@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -73,6 +74,16 @@ export const pethostSizes: InstanceSizeResolver<PethostMetadataConfig> = (_confi
  */
 export const pethostLifetime = { unbounded: true } as const;
 
+/**
+ * One foreground command: `timeoutSeconds` "Kills it after this long. Absent = never" (pethost SDK
+ * 0.11.1, dist/sandboxes/index.d.ts `RunCommandRequest.timeoutSeconds`), and run() in commands.ts
+ * follows a long command over `watchCommand`'s stream rather than one buffered request. But that stream
+ * fails after five minutes with nothing received (dist/transport/exchange.js `quietMs = 300_000`), and
+ * run() then stops the command; Pethost does not say whether it sends anything while a command is
+ * silent. So the limit is unknown.
+ */
+export const pethostCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const pethostPauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -85,12 +96,12 @@ export function pethostMetadata(config: PethostMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'pethost',
     sizes: createInstanceSizeManager(config, pethostSizes),
     regions: createRegionManager(config, pethostRegions),
-    sandbox: { lifetime: { ...pethostLifetime, extendable: true }, pause: pethostPauseCapabilities },
+    sandbox: { lifetime: { ...pethostLifetime, extendable: true }, pause: pethostPauseCapabilities, commandLimit: pethostCommandLimit },
   };
 }

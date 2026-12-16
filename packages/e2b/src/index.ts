@@ -11,6 +11,7 @@ import type {
 } from '@computesdk/provider';
 import {
   E2B_SIZE_TEMPLATES,
+  e2bCommandLimit,
   e2bLifetimeFor,
   e2bRegions,
   e2bSizes,
@@ -278,6 +279,7 @@ export const e2b = (config: E2BConfig = {}) => defineProvider<E2BSandbox, E2BCon
       pauseCapabilities: e2bPauseCapabilities,
 
       lifetime: e2bLifetimeFor(config),
+      commandLimit: e2bCommandLimit,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

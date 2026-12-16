@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /**
  * Catalog bounds of public ArkerHQ goldens (https://arker.ai/docs/vms). A fork
@@ -96,6 +96,11 @@ export const arkerLifetime = { unknown: true } as const;
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const arkerPauseCapabilities: PauseCapabilities = { memory: true };
 
+// Arker's run `timeout`: "Omitted means no limit; the run is killed only if you set a `timeout`"
+// (@arker-ai/sdk RunRequest, dist/index.d.ts). The SDK's synchronous run() polls a backgrounded run
+// with no deadline when untimed (VM._awaitRun in dist/chunk-Q23QPIG3.js).
+export const arkerCommandLimit: DeclaredCommandLimit = { unbounded: true };
+
 /**
  * The provider's declarations for a config, matching `arker(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -105,12 +110,12 @@ export function arkerMetadata(config: ArkerConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'arker',
     sizes: createInstanceSizeManager(config, arkerSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...arkerLifetime, extendable: true }, pause: arkerPauseCapabilities },
+    sandbox: { lifetime: { ...arkerLifetime, extendable: true }, commandLimit: arkerCommandLimit, pause: arkerPauseCapabilities },
   };
 }

@@ -11,6 +11,7 @@ import { defineProvider } from '@computesdk/provider'
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   FileEntry,
@@ -332,6 +333,16 @@ async function runCommand(
   }
 }
 
+/**
+ * One foreground command: `Sandbox.exec` / `execStream` (withruntime 1.22.5). A command with no
+ * `timeoutSeconds` "runs to its end when omitted or 0" (dist/generated/sandboxes.d.ts `ExecRequest`), and
+ * the SDK's request then has no limit of its own (dist/generated/runtime.js `request`: "Undefined:
+ * no limit, the call waits for the run to end"); the answer begins at once and sends a space every
+ * few seconds, so no fetch timeout fires. MAX_COMMAND_TIMEOUT_MS only refuses a longer explicit
+ * `timeout`. A command ends with its sandbox, whose lifetime is declared below.
+ */
+const RUNTIME_COMMAND_LIMIT: DeclaredCommandLimit = { unbounded: true }
+
 export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, RuntimeSnapshot>({
   name: 'runtime',
   methods: {
@@ -427,6 +438,7 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
       // default; 0 never) Runtime pauses it with its memory kept, and any call
       // resumes it where it was.
       lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
+      commandLimit: RUNTIME_COMMAND_LIMIT,
       // `deleteAfterSeconds` on update counts from now and renews the end.
       extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {
         const seconds = Math.min(

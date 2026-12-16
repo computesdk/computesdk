@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -134,6 +135,11 @@ export const NAMESPACE_DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
  */
 export const namespaceLifetime = { unknown: true, defaultMs: NAMESPACE_DEFAULT_TIMEOUT_MS } as const;
 
+// One foreground command is one buffered CommandService/RunCommandSync POST answered when the
+// command ends (`runCommand` in index.ts), so Node's fetch gives up after 300 s waiting for the
+// response headers, whatever `timeout` (Connect-Timeout-Ms) asks for.
+export const namespaceCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `namespace(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
@@ -143,12 +149,12 @@ export function namespaceMetadata(config: NamespaceConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'namespace',
     sizes: createInstanceSizeManager(config, namespaceSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...namespaceLifetime, extendable: true } },
+    sandbox: { lifetime: { ...namespaceLifetime, extendable: true }, commandLimit: namespaceCommandLimit },
   };
 }

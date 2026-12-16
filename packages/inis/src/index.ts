@@ -491,6 +491,13 @@ const createInisProvider = defineProvider<InisInstance, InisConfig, InisTemplate
       // paused and resumed after 24 hours continuously live, which "never destroys" it.
       lifetime: { unbounded: true },
 
+      // runCommand answers in one non-streaming request (`Session.exec` in @inis-run/sdk 0.8.1,
+      // dist/client.js request(): global fetch), and Node's fetch waits at most 300 s for the
+      // response headers, so a command past 300 s loses its result even though internal.ts
+      // MAX_COMMAND_TIMEOUT_MS lets the API run it for an hour. Untimed commands get
+      // DEFAULT_COMMAND_TIMEOUT_MS (30 s, inis.run's own default; `commandTimeoutMs` changes it).
+      commandLimit: { maxMs: 300_000, defaultMs: 30_000 },
+
       // Paths resolve against /workspace. Under it, the native file API serves
       // them; elsewhere, or where the API refuses a path it does not serve
       // (a symlink), the shell does.

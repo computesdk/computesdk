@@ -15,6 +15,7 @@ import {
   sizeTemplateOf,
   codesandboxPauseCapabilities,
   codesandboxLifetime,
+  codesandboxCommandLimit,
 } from './metadata';
 import type { CodesandboxConfig } from './metadata';
 
@@ -237,6 +238,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
   methods: {
     instances: {
       lifetime: codesandboxLifetime,
+      commandLimit: codesandboxCommandLimit,
       create: async (config: CodesandboxConfig, options?: CreateInstanceOptions) => {
         const sdk = sdkFor(config);
         try {

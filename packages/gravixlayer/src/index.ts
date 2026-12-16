@@ -30,6 +30,7 @@ import { GravixLayer, Runtime, TemplateBuilder, type RuntimeInfo, type StorageBu
 
 import {
   GRAVIXLAYER_SIZE_TEMPLATES,
+  gravixlayerCommandLimit,
   gravixlayerLifetime,
   gravixlayerSizes,
   nonempty,
@@ -713,6 +714,7 @@ const createGravixLayerProvider = defineProvider<
       // A runtime "runs until you stop it, or until a timeout you set expires"
       // (gravixlayer README, Runtimes); the adapter sets none unless asked.
       lifetime: gravixlayerLifetime,
+      commandLimit: gravixlayerCommandLimit,
       // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);
       // the SDK takes a positive whole number of seconds and returns the new `timeoutAt`.
       // It doesn't say whether the seconds count from now or from the start, so the

@@ -14,6 +14,7 @@ import { defineProvider } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   DeclaredLifetime,
   InstanceInfo,
   PauseCapabilities,
@@ -45,6 +46,15 @@ const PAUSE_SETTLE_TIMEOUT_MS = 60_000;
  * platform enforces its own deadline.
  */
 export const ec2FirecrabLifetime: DeclaredLifetime = { unbounded: true };
+
+/**
+ * Self-hosted: one foreground command runs over the caller's own ssh to the
+ * guest (ssh.ts `runSshCommand`), with no HTTP or vendor limit. The only deadline
+ * is the one the adapter sends: the caller's `timeout`, else `config.timeout`,
+ * else 15 min (`DEFAULT_TIMEOUT_MS`, `execViaSsh`), enforced in the guest by
+ * `timeout -s KILL`. `defaultMs` is that 15 min default for a config without `timeout`.
+ */
+export const ec2FirecrabCommandLimit: DeclaredCommandLimit = { unbounded: true, defaultMs: DEFAULT_TIMEOUT_MS };
 
 /**
  * Pause keeps "the same VMM, RAM, disks, and network identity" and resume
@@ -361,6 +371,7 @@ const _ec2Firecrab = defineProvider<Ec2FirecrabInstance, Ec2FirecrabConfig, neve
   methods: {
     instances: {
       lifetime: ec2FirecrabLifetime,
+      commandLimit: ec2FirecrabCommandLimit,
       create: async (config, options?: CreateInstanceOptions) => {
         options?.signal?.throwIfAborted();
         const access = pickAccess(await ensureAccesses(config));

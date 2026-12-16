@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { APIError, Client } from 'sandbox0';
 import type { Sandbox as Sandbox0Sandbox } from 'sandbox0';
 import { defineProvider, lifetimeSeconds, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { sandbox0Lifetime, sandbox0PauseCapabilities, sandbox0Sizes } from './metadata';
+import { sandbox0CommandLimit, sandbox0Lifetime, sandbox0PauseCapabilities, sandbox0Sizes } from './metadata';
 import type { Sandbox0Config } from './metadata';
 
 export { sandbox0Metadata } from './metadata';
@@ -409,6 +409,7 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
   methods: {
     instances: {
       lifetime: sandbox0Lifetime,
+      commandLimit: sandbox0CommandLimit,
       create: createSandbox,
 
       getById: async (config, sandboxId) => {

@@ -16,7 +16,7 @@ import {
   SandboxNotFoundError,
 } from 'railway';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { railwayLifetime, railwayRegions, railwaySizes } from './metadata';
+import { railwayCommandLimit, railwayLifetime, railwayRegions, railwaySizes } from './metadata';
 import type { RailwayConfig } from './metadata';
 
 export { railwayMetadata } from './metadata';
@@ -380,6 +380,7 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
   methods: {
     instances: {
       lifetime: railwayLifetime,
+      commandLimit: railwayCommandLimit,
       create: async (config: RailwayConfig, options?: CreateInstanceOptions) => {
         const client = resolveClientOptions(config);
 

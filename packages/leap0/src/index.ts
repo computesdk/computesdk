@@ -7,7 +7,7 @@ import type { Sandbox as Leap0Sandbox } from 'leap0';
 import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
 import {
-  LEAP0_DEFAULT_LIFETIME_MS, LEAP0_MIN_LIFETIME_S, leap0Lifetime, LEAP0_LIMITS, leap0Metadata, leap0PauseCapabilities, leap0Sizes,
+  LEAP0_DEFAULT_LIFETIME_MS, LEAP0_MIN_LIFETIME_S, leap0Lifetime, leap0CommandLimit, LEAP0_LIMITS, leap0Metadata, leap0PauseCapabilities, leap0Sizes,
 } from './metadata';
 import type { Leap0Config } from './metadata';
 
@@ -38,6 +38,7 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
   methods: {
     instances: {
       lifetime: leap0Lifetime,
+      commandLimit: leap0CommandLimit,
       create: async (config: Leap0Config, options?: CreateInstanceOptions) => {
         const client = createLeap0Client(config);
 

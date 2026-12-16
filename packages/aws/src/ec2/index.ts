@@ -36,7 +36,7 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
-import { ec2Lifetime, ec2PauseCapabilities, PROVIDER } from './metadata.js';
+import { ec2Lifetime, ec2CommandLimit, ec2PauseCapabilities, PROVIDER } from './metadata.js';
 import type { Ec2SpotOptions } from './metadata.js';
 
 export { ec2Metadata } from './metadata.js';
@@ -854,6 +854,7 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
     instances: {
       // EC2 sets no deadline on an instance: it runs until it is terminated.
       lifetime: ec2Lifetime,
+      commandLimit: ec2CommandLimit,
       create: createSandbox,
 
       getById: async (config, instanceId) => {

@@ -10,12 +10,18 @@ import type {
   CommandResult,
   InstanceInfo,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   RunCommandOptions,
 } from '@computesdk/provider';
 
 const PROVIDER = 'k8s' as const;
 /** How long `create` waits for the pod to reach Running when `readyTimeout` isn't set. */
 export const DEFAULT_READY_TIMEOUT_MS = 120_000;
+/**
+ * Self-hosted: execInPod runs a command over the @kubernetes/client-node `Exec` websocket and
+ * waits for its status with no timer, and runCommand ignores `timeout`.
+ */
+const K8S_COMMAND_LIMIT: DeclaredCommandLimit = { unbounded: true };
 const LABEL_MANAGED = 'computesdk.io/managed';
 const LABEL_RUNTIME = 'computesdk.io/runtime';
 const LABEL_SID = 'computesdk.io/sandbox-id';
@@ -268,6 +274,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
       // `timeout` becomes that deadline; without one the pod has none. The field can't
       // be raised on a running pod (only set or lowered), so there's no extendLifetime.
       lifetime: { unbounded: true },
+      commandLimit: K8S_COMMAND_LIMIT,
       create: async (config: K8sConfig, options?: CreateInstanceOptions) => {
         const namespace = getNamespace(config, options);
         const runtime = parseRuntime(options?.runtime || config.runtime || 'node');

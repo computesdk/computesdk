@@ -17,7 +17,7 @@ function declarations(
     name: string;
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown; pause?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -37,6 +37,7 @@ function declarations(
     restoreRegions: read(() => built.regions?.support({ snapshotId: 'snap' } as never)),
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
+    commandLimit: read(() => built.sandbox?.commandLimit),
     pause: read(() => built.sandbox?.pause),
   };
 }
@@ -50,5 +51,11 @@ describe('unoMetadata', () => {
     const source = readFileSync(join(__dirname, '../metadata.ts'), 'utf8');
     const specifiers = [...source.matchAll(/(?:^import\s+(?:[^;'"]*?from\s+)?|^export\s+[^;'"]*?from\s+|\bimport\s*\(\s*)['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     expect(specifiers.filter((s) => !['@computesdk/provider', 'computesdk'].includes(s))).toEqual([]);
+  });
+
+  it('declares its command limit', () => {
+    const expected = { maxMs: 3_600_000, defaultMs: 300_000 };
+    expect(unoMetadata().sandbox.commandLimit).toEqual(expected);
+    expect(uno({} as never).sandbox.commandLimit).toEqual(expected);
   });
 });

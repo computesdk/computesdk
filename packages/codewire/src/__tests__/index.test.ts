@@ -13,6 +13,7 @@ import { runProviderCrudTest, runProviderTestSuite } from '@computesdk/test-util
 import { codewire } from '../index';
 import { codewireMetadata } from '../metadata';
 import {
+  DEFAULT_EXEC_TIMEOUT_MS,
   runCodewireCommand,
   startCodewireProcess,
   streamCodewireCommand,
@@ -691,6 +692,11 @@ describe('codewire lifetime', () => {
   it('declares unbounded with a one-hour default, extendable', () => {
     expect(codewire({}).instances.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
     expect(codewireMetadata().sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
+  });
+
+  it('declares an unknown command limit with the adapter default exec deadline', () => {
+    expect(codewire({}).instances.commandLimit).toEqual({ unknown: true, defaultMs: DEFAULT_EXEC_TIMEOUT_MS });
+    expect(codewireMetadata().sandbox.commandLimit).toEqual({ unknown: true, defaultMs: 300_000 });
   });
 
   it.each([

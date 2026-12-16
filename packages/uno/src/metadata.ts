@@ -11,6 +11,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -109,6 +110,11 @@ export const unoPauseCapabilities: PauseCapabilities = { memory: true };
 // the box, memory kept; it is not deleted.
 export const unoLifetime = { unbounded: true } as const;
 
+// `timeout_s` is clamped to 3600 (index.ts `runCommand`; the API's per-run max),
+// and untimed commands get `DEFAULT_COMMAND_TIMEOUT_MS` (300 s). The run is
+// waited on and polled (client.ts `runNow`), so no single request bounds it.
+export const unoCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `uno(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -118,12 +124,12 @@ export function unoMetadata(config: UnoConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities }
 } {
   return {
     name: 'uno',
     sizes: createInstanceSizeManager(config, unoSizes),
     regions: createRegionManager(config, unoRegions),
-    sandbox: { lifetime: { ...unoLifetime, extendable: false }, pause: unoPauseCapabilities },
+    sandbox: { lifetime: { ...unoLifetime, extendable: false }, commandLimit: unoCommandLimit, pause: unoPauseCapabilities },
   }
 }

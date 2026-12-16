@@ -156,6 +156,11 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       // No lifetime timeout since SDK 0.6.0: a sandbox only pauses when idle
       // (or archives, if asked) and is deleted only by kill().
       lifetime: { unbounded: true },
+      // "A command runs at most 10 minutes (`--timeout`, 60 seconds by default)"
+      // (https://instabox.sh/docs/limits). But runCommand answers in one non-streaming request
+      // (`commands.exec` in @insforge/instabox-sdk 0.11, global fetch), and Node's fetch waits at
+      // most 300 s for the response headers, so 300 s is the most a command's result survives.
+      commandLimit: { maxMs: 300_000, defaultMs: 60_000 },
       // `templateId` is a template (default `agent-browser`); `snapshotId` is a snapshot ID (`sn_...`) or name.
       create: async (config: InstaboxConfig, options?: CreateInstanceOptions) => {
         const conn = connection(config);

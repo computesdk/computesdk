@@ -2,7 +2,7 @@ import { BoatApi, Configuration, ResponseError } from '@boatdev/sdk';
 import type { CreateSandboxRequest, InitOverrideFunction, RequestOpts, Sandbox } from '@boatdev/sdk';
 import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type { Provider, ProviderSnapshotManager, ProviderTemplateManager, CreateTemplateOptions, InstanceSizeManager } from '@computesdk/provider';
-import { boatLifetime, boatSizes, boatPauseCapabilities, DEFAULT_LIFETIME_MS } from './metadata';
+import { boatLifetime, boatCommandLimit, boatSizes, boatPauseCapabilities, DEFAULT_LIFETIME_MS } from './metadata';
 import type { BoatPreviewDefaults } from './metadata';
 
 export { boatMetadata } from './metadata';
@@ -270,6 +270,7 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
       pauseCapabilities: boatPauseCapabilities,
       // Boat's TTL stops (archives) the sandbox and can be disabled; see boatLifetime for sources.
       lifetime: boatLifetime,
+      commandLimit: boatCommandLimit,
       // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds. extendOnly never moves it
       // earlier and leaves a sandbox with auto-stop disabled as it is (UpdateSandboxRequest).
       extendLifetime: async (sandbox, ms) => {

@@ -37,6 +37,7 @@ import {
   STYNE_SIZES,
   STYNE_SIZE_SHAPES,
   sizeFieldsIn,
+  styneCommandLimit,
   styneLifetime,
   styneRegions,
   styneSizes,
@@ -776,6 +777,7 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
       pauseCapabilities: stynePauseCapabilities,
 
       lifetime: styneLifetime,
+      commandLimit: styneCommandLimit,
 
       // `/refreshes` keeps the sandbox alive for at least `duration` more seconds and never shortens its life.
       extendLifetime: async (instance, ms) => {

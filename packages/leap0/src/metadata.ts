@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
@@ -66,6 +67,12 @@ export const LEAP0_MIN_LIFETIME_S = 60;
 
 export const leap0Lifetime = { maxMs: LEAP0_MAX_LIFETIME_MS, defaultMs: LEAP0_DEFAULT_LIFETIME_MS } as const;
 
+// runCommand (index.ts) is one buffered POST /v1/sandbox/{id}/process/execute (leap0 0.6.0
+// dist/services/process.js), which the SDK's transport aborts after its client timeout (default
+// DEFAULT_CLIENT_TIMEOUT = 300 s, dist/core/transport.js) and Node's fetch gives up on after 300 s
+// waiting for the response, whatever `timeout` the command is given.
+export const leap0CommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
 /**
  * Pause saves "memory and disk state" and the sandbox "resumes automatically when it receives
  * a request" (https://leap0.dev/docs/sandboxes#lifecycle, #pause-a-sandbox).
@@ -81,12 +88,12 @@ export function leap0Metadata(config: Leap0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'leap0',
     sizes: createInstanceSizeManager(config, leap0Sizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...leap0Lifetime, extendable: false }, pause: leap0PauseCapabilities },
+    sandbox: { lifetime: { ...leap0Lifetime, extendable: false }, pause: leap0PauseCapabilities, commandLimit: leap0CommandLimit },
   };
 }

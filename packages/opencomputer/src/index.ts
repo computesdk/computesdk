@@ -5,7 +5,7 @@
  * through the ComputeSDK provider interface.
  */
 
-import { opencomputerLifetime, opencomputerPauseCapabilities } from './metadata';
+import { opencomputerCommandLimit, opencomputerLifetime, opencomputerPauseCapabilities } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import type { OpenComputerConfig } from './metadata';
 export { opencomputerMetadata } from './metadata';
@@ -329,6 +329,7 @@ const _provider = defineProvider<OpenComputerNativeSandbox, OpenComputerConfig, 
   methods: {
     instances: {
       lifetime: opencomputerLifetime,
+      commandLimit: opencomputerCommandLimit,
       create: createSandbox,
 
       getById: async (config: OpenComputerConfig, sandboxId: string) => {

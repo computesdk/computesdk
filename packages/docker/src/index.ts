@@ -3,6 +3,7 @@ import { PassThrough } from 'stream';
 import { defineProvider } from '@computesdk/provider';
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   RunCommandOptions,
   CreateInstanceOptions,
   InstanceInfo,
@@ -18,6 +19,16 @@ import type {
 } from './types/types';
 
 const PROVIDER = 'docker' as const;
+
+/**
+ * Self-hosted: one foreground command is a Docker exec whose hijacked stream is
+ * read until it ends (`runExec`), on the user's own daemon. The adapter sets no
+ * deadline and ignores `timeout`. The connection `timeout` (60 s by default) is
+ * docker-modem 5.x's `req.setTimeout` (lib/modem.js `buildRequest`), which no
+ * longer applies once the exec stream is upgraded and handed off, so nothing
+ * stops a command.
+ */
+export const dockerCommandLimit: DeclaredCommandLimit = { unbounded: true };
 const LABEL_KEY = 'com.computesdk.sandbox';
 const LABEL_RUNTIME = 'com.computesdk.runtime';
 const KEEPALIVE_CMD = ['/bin/sh', '-c', 'while :; do sleep 3600; done'];
@@ -130,6 +141,7 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
       // A container runs a keep-alive loop until it is stopped or removed.
       // Self-hosted: containers on the user's own Docker daemon run until removed.
       lifetime: { unbounded: true },
+      commandLimit: dockerCommandLimit,
       create: async (config: DockerConfig, options?: CreateInstanceOptions) => {
         const cfg: DockerConfig = { ...defaultDockerConfig, ...config };
         const effectiveRuntime: string = ((options as any)?.runtime ?? cfg.runtime ?? 'python') as string;

@@ -181,6 +181,10 @@ export const brezel = defineProvider<Sandbox, ConfigWithClient>({
       // and 2592000" (github.com/infercrane/brezel internal/domain/validation.go,
       // spec/v1alpha1/sandbox.schema.json). The client has no call to extend it.
       lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_SANDBOX_TTL_MS },
+      // Brezel's node relay has "one hour for command output and duration" as a hard ceiling
+      // (https://github.com/infercrane/brezel/blob/main/docs/API.md). An untimed command is sent
+      // with the sandbox's own timeout, DEFAULT_TIMEOUT_MS (300 s) unless create set one.
+      commandLimit: { maxMs: 3_600_000, defaultMs: DEFAULT_TIMEOUT_MS },
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         validateCreateOptions(options)
         const { timeoutMs, ttlSeconds } = createTimeout(options)

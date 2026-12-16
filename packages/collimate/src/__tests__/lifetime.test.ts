@@ -31,6 +31,10 @@ describe('collimate lifetime', () => {
     expect(provider().instances.lifetime).toEqual({ ...collimateLifetime, extendable: false });
   });
 
+  it('declares the 300 s fetch ceiling as its command limit', () => {
+    expect(provider().instances.commandLimit).toEqual({ maxMs: 300_000 });
+  });
+
   it.each([undefined, 60_000, 86_400_000])('creates with only the template for timeout %s', async (timeout) => {
     await provider().instances.create(timeout === undefined ? {} : { timeout });
     expect(calls[0]).toEqual({ method: 'POST', url: 'https://api.example/v1/sessions', body: { template_id: 'python' } });

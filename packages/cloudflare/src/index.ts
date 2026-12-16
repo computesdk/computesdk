@@ -15,7 +15,7 @@
  * native files, preview URLs and snapshots are used only when it lists them.
  */
 
-import { cloudflareLifetime } from './metadata';
+import { cloudflareLifetime, cloudflareCommandLimit } from './metadata';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -628,6 +628,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
   methods: {
     instances: {
       lifetime: cloudflareLifetime,
+      commandLimit: cloudflareCommandLimit,
       create: async (
         config: CloudflareConfig,
         options?: CreateInstanceOptions

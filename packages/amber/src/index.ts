@@ -56,7 +56,7 @@ export {
   type PlacementAnswer,
 } from './client.js';
 
-import { amberLeaseSeconds, amberLifetimeFor, amberPauseCapabilities, amberSizes } from './metadata.js';
+import { amberLeaseSeconds, amberLifetimeFor, amberCommandLimit, amberPauseCapabilities, amberSizes } from './metadata.js';
 export { amberMetadata } from './metadata.js';
 
 /** Labels that mark a snapshot: a persistent fork that holds the source's memory and disk. */
@@ -587,6 +587,7 @@ const makeProviderDefinition = (
       },
 
       lifetime: amberLifetimeFor(rawConfig),
+      commandLimit: amberCommandLimit,
       // The lease endpoint sets the lease from now; beyond the longest lease (7 days) the box gets no lease at all.
       extendLifetime: async (sandbox, ms) => {
         await sandbox.extendLease(amberLeaseSeconds(ms));

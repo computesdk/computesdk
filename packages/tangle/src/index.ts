@@ -2,7 +2,7 @@
  * Tangle Sandbox provider for ComputeSDK, a thin adapter over @tangle-network/sandbox.
  */
 
-import { tangleLifetime, tanglePauseCapabilities } from './metadata';
+import { tangleCommandLimit, tangleLifetime, tanglePauseCapabilities } from './metadata';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
@@ -277,6 +277,7 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
   methods: {
     instances: {
       lifetime: tangleLifetime,
+      commandLimit: tangleCommandLimit,
       create: (config, options: TangleCreateOptions = {}) => {
         const launch = createInstance(config, options);
         if (!hasLaunchOptions(options)) return launch;

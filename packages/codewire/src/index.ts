@@ -42,6 +42,7 @@ import {
   CODEWIRE_SIZE_SHAPES,
   DEFAULT_TTL_SECONDS,
   codewireLifetime,
+  codewireCommandLimit,
   codewireMetadata,
   codewireRegions,
   codewireSizes,
@@ -712,6 +713,8 @@ export const codewire = defineProvider<
       // codewireLifetime). The adapter sends a one-hour TTL unless the caller
       // sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
       lifetime: codewireLifetime,
+      // See codewireCommandLimit (metadata.ts).
+      commandLimit: codewireCommandLimit,
       extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
         // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
         // add what it takes to reach now + ms from the current deadline.

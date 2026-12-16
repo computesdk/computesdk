@@ -286,6 +286,29 @@ export type DeclaredLifetime = (
 );
 
 /**
+ * How long one foreground `runCommand` can run through the adapter. A
+ * declaration only: it doesn't change how commands run, and background
+ * commands (`background: true`) aren't covered.
+ *
+ * - `maxMs`: a cap documented by the vendor or evident in code (vendor exec
+ *   limit, SDK or HTTP timeout, adapter constant) that holds even when the
+ *   caller passes a longer `timeout`.
+ * - `unbounded`: the vendor states commands have no time limit, or the
+ *   infrastructure is self-hosted and the adapter sets none.
+ * - `unknown`: anything else. Silence in the docs is not evidence of no limit.
+ * - `routed`: only the hosted platform provider.
+ *
+ * `defaultMs` is where a command with no `timeout` is stopped, when that is
+ * sooner than `maxMs` (or when there is no maximum).
+ */
+export type DeclaredCommandLimit = (
+  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly unbounded: true; readonly defaultMs?: number; readonly maxMs?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
+  | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
+);
+
+/**
  * What `instance.pause()`/`resume()` keep, and what the instance needs.
  */
 export interface PauseCapabilities {

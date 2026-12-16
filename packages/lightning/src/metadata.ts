@@ -10,6 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
@@ -88,6 +89,12 @@ export const lightningSizes: InstanceSizeResolver<LightningConfig> = (_config, p
  */
 export const lightningLifetime = { unbounded: true } as const;
 
+// runCommand (index.ts) ignores `timeout` and makes one buffered POST /v1/core/sandboxes/{id}/commands
+// (@lightningai/sdk 2026.12.16 dist/sandbox.js _runCommandRaw), whose transport destroys a request
+// that waits longer than readTimeoutMs for its response: 30 s by default (dist/runtime/config.js,
+// LIGHTNING_CLOUD_READ_TIMEOUT overrides it; dist/runtime/transport.js send()).
+export const lightningCommandLimit: DeclaredCommandLimit = { maxMs: 30_000 };
+
 /**
  * Pause = `stop()` + `resume()`. Only a persistent sandbox can be resumed
  * (its files come back from an auto-snapshot; processes and memory do not);
@@ -104,12 +111,12 @@ export function lightningMetadata(config: LightningConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'lightning',
     sizes: createInstanceSizeManager(config, lightningSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...lightningLifetime, extendable: true }, pause: lightningPauseCapabilities },
+    sandbox: { lifetime: { ...lightningLifetime, extendable: true }, pause: lightningPauseCapabilities, commandLimit: lightningCommandLimit },
   };
 }

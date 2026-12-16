@@ -12,7 +12,7 @@ import type {
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities } from './metadata';
+import { runCloudCommandLimit, RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities } from './metadata';
 import type { RunCloudConfig } from './metadata';
 
 export { runCloudMetadata } from './metadata';
@@ -669,6 +669,8 @@ const _provider = defineProvider<
       pauseCapabilities: runCloudPauseCapabilities,
 
       lifetime: runCloudLifetime,
+
+      commandLimit: runCloudCommandLimit,
       extendLifetime: async (handle, ms): Promise<void> => {
         handle.sandbox = await handle.client.sandboxes.get(handle.sandbox.id);
         // timeoutSeconds 0: no timer, so there is nothing to extend.

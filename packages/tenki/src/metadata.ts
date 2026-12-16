@@ -10,6 +10,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -95,6 +96,11 @@ export const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, o
 export const LUXOR_MAX_INITIAL_LIFETIME_MS = 24 * 3_600_000;
 export const luxorLifetime = { unbounded: true, defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
 
+// Unknown: `timeoutMs` is "omitted or `0` means unbounded. Enforced by the
+// guest-agent, which caps it at its own maximum" (@luxorai/sandbox 1.12.2
+// dist/esm/options.d.ts); that maximum is not stated.
+export const luxorCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const luxorPauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -107,13 +113,13 @@ export function luxorMetadata(config: LuxorConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "tenki",
     sizes: createInstanceSizeManager(config, luxorSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...luxorLifetime, extendable: true }, pause: luxorPauseCapabilities },
+    sandbox: { lifetime: { ...luxorLifetime, extendable: true }, commandLimit: luxorCommandLimit, pause: luxorPauseCapabilities },
   };
 }
 

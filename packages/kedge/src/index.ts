@@ -4,6 +4,7 @@ import type {
   CreateInstanceOptions,
   CreateVolumeOptions,
   CreateTemplateOptions,
+  DeclaredCommandLimit,
   ProviderTemplateManager,
   FileEntry,
   InstanceInfo,
@@ -20,6 +21,12 @@ const PROVIDER = 'kedge' as const
 const DEFAULT_TIMEOUT_MS = 300_000
 const MAX_KEDGE_VCPUS = 32
 const MAX_KEDGE_MEMORY_MIB = 65536
+
+// Kedge gives "Each command ... a separate 10-minute limit" (https://kedge.dev/docs/sandboxes.md);
+// runCommand sends `timeout` (seconds) only when given. The exec answer is one buffered response,
+// read over HTTP/2 with no client timeout (http2.ts requestHttp2); with `http2: false` or a replaced
+// global fetch it goes through fetch (client.ts request), which gives up after 300 s.
+const KEDGE_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 600_000 }
 
 export interface KedgeCreateOptions extends CreateInstanceOptions {
   /** Select a preview-capable backend without opening any ports. */
@@ -249,6 +256,7 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
       // and Kedge documents no maximum total lifetime for a sandbox kept active
       // (https://kedge.dev/docs/sandboxes). `hard_deadline: true` makes `ttl_seconds` fixed.
       lifetime: { unknown: true },
+      commandLimit: KEDGE_COMMAND_LIMIT,
       pauseCapabilities: { memory: true },
 
       create: async (config: KedgeConfig, options?: KedgeCreateOptions) => {

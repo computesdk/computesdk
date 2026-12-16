@@ -28,7 +28,7 @@ import type {
   FileEntry,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { freestyleLifetime, freestyleSizes, freestylePauseCapabilities } from './metadata';
+import { freestyleCommandLimit, freestyleLifetime, freestyleSizes, freestylePauseCapabilities } from './metadata';
 
 export { freestyleMetadata, type FreestyleMetadataConfig } from './metadata';
 
@@ -346,6 +346,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
   methods: {
     instances: {
       lifetime: freestyleLifetime,
+      commandLimit: freestyleCommandLimit,
       // ── Collection operations (compute.sandbox.*) ──────────────────────
       create: async (config: FreestyleConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);

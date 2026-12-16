@@ -14,6 +14,7 @@ import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/p
 import type {
   CommandResult,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
@@ -165,6 +166,13 @@ async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: R
   return { stdout, stderr, exitCode, durationMs: data.durationMs ?? Date.now() - startTime };
 }
 
+/**
+ * One foreground command: runRest sends the commands endpoint `timeout` capped at
+ * MAX_COMMAND_TIMEOUT_S (600 s, the longest the REST endpoint accepts) and defaulting to
+ * DEFAULT_COMMAND_TIMEOUT_MS (60 s); the HTTP/2 stream waits that plus 30 s (client.ts apiRequest).
+ */
+const GETROLLOUTS_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: MAX_COMMAND_TIMEOUT_S * 1000, defaultMs: DEFAULT_COMMAND_TIMEOUT_MS };
+
 export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
   name: 'getrollouts',
   sizes: (config, profile, options) => {
@@ -191,6 +199,7 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
         defaultMs: DEFAULT_TIMEOUT_MS,
         maxMsByPlan: { trial: 3_600_000, paid: GETROLLOUTS_MAX_LIFETIME_MS },
       },
+      commandLimit: GETROLLOUTS_COMMAND_LIMIT,
       create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {
         const apiKey = requireKey(config);
         if (options?.snapshotId) {

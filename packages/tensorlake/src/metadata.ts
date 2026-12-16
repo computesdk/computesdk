@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB } from "@computesdk/provider";
-import type { InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
+import type { InstanceSizeResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
 
 export interface TensorlakeConfig {
   /** Tensorlake API key — falls back to TENSORLAKE_API_KEY environment variable */
@@ -69,6 +69,12 @@ export const tensorlakePauseCapabilities: PauseCapabilities = { memory: true, cr
 // (https://docs.tensorlake.ai/sandboxes/lifecycle.md#timeout).
 export const tensorlakeLifetime = { unbounded: true } as const;
 
+// Unknown: untimed commands run as one streaming `POST /api/v1/processes/run`
+// through the SDK's native proxy client, created with no request timeout
+// (tensorlake 0.5.165 dist/index.js `run`, `proxyRequestTimeoutSec`); timed ones
+// start a process and follow it (streaming.ts). No documented maximum.
+export const tensorlakeCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /**
  * The provider's declarations for a config, matching `tensorlake(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -78,12 +84,12 @@ export function tensorlakeMetadata(config: TensorlakeConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "tensorlake",
     sizes: createInstanceSizeManager(config, tensorlakeSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...tensorlakeLifetime, extendable: false }, pause: tensorlakePauseCapabilities },
+    sandbox: { lifetime: { ...tensorlakeLifetime, extendable: false }, commandLimit: tensorlakeCommandLimit, pause: tensorlakePauseCapabilities },
   };
 }

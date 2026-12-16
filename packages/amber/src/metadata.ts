@@ -10,7 +10,7 @@ import type {
   DeclaredLifetime,
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
@@ -113,6 +113,11 @@ export function amberLeaseSeconds(ms: number): number | null {
   return ms > AMBER_MAX_LEASE_MS ? null : Math.max(1, Math.ceil(ms / 1_000));
 }
 
+// A command with no timeout runs until it ends: exec streams frames and sets no stream deadline
+// when untimed (AmberClient.exec in client.ts, `timeoutMs: null`); only 90 s of silence drops it,
+// and the host sends a keepalive every 30 s (README.md "A command with no timeout runs until it ends").
+export const amberCommandLimit: DeclaredCommandLimit = { unbounded: true };
+
 /**
  * The provider's declarations for a config, matching `amber(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -122,12 +127,12 @@ export function amberMetadata(config: AmberConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'amber',
     sizes: createInstanceSizeManager(config, amberSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...amberLifetimeFor(config), extendable: true }, pause: amberPauseCapabilities },
+    sandbox: { lifetime: { ...amberLifetimeFor(config), extendable: true }, commandLimit: amberCommandLimit, pause: amberPauseCapabilities },
   };
 }

@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
 } from '@computesdk/provider';
@@ -71,6 +72,12 @@ export const runloopSizes: InstanceSizeResolver<RunloopConfig> = (_config, { siz
 // `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
 export const runloopLifetime = { defaultMs: 1_800_000, maxMs: 172_800_000 } as const;
 
+// Unknown: commands start an execution and long-poll it (`devbox.cmd.exec` /
+// `execAsync` + `result()`, @runloop/api-client 1.30.0 sdk/devbox.js,
+// lib/polling.js), so no single HTTP request bounds them, and the docs state no
+// limit on one command.
+export const runloopCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /**
  * The provider's declarations for a config, matching `runloop(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -80,12 +87,12 @@ export function runloopMetadata(config: RunloopConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'runloop',
     sizes: createInstanceSizeManager(config, runloopSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runloopLifetime, extendable: false } },
+    sandbox: { lifetime: { ...runloopLifetime, extendable: false }, commandLimit: runloopCommandLimit },
   };
 }

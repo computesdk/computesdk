@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import type { DeclaredCommandLimit, InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
 
 export interface MicrosandboxPort {
   /** Host TCP port. Local backend only. */
@@ -56,6 +56,20 @@ export function microsandboxLifetime(backend: 'local' | 'cloud' | undefined) {
 }
 
 /**
+ * One foreground command.
+ * Local: the runtime runs on the caller's machine, and `execWith` gets a timeout only when the
+ * caller passes one (process.ts `configureExec`), so nothing caps a command.
+ * Cloud: `runMicrosandboxCommand` launches the command detached and polls it with short execs
+ * (process.ts `runCloudRelaySafeCommand`, no deadline without a caller `timeout`), so the relay's
+ * ~2 min session drop doesn't end it, and microsandbox states no exec limit, so it is unknown.
+ * (`streamCommand`, used when output callbacks are passed, holds one exec stream open, which the
+ * cloud relay drops at about 2 min, observed.)
+ */
+export function microsandboxCommandLimit(backend: 'local' | 'cloud' | undefined) {
+  return backend === 'local' ? ({ unbounded: true } as const) : ({ unknown: true } as const);
+}
+
+/**
  * Local-only: "Pause freezes a local sandbox in memory … The local VM and its
  * RAM remain resident"; "Pause and resume are not supported on cloud"
  * (https://docs.microsandbox.dev/sandboxes/lifecycle.md).
@@ -92,7 +106,7 @@ export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'microsandbox',
@@ -100,6 +114,7 @@ export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
     regions: createRegionManager(config),
     sandbox: {
       lifetime: { ...microsandboxLifetime(config.backend), extendable: false },
+      commandLimit: microsandboxCommandLimit(config.backend),
       ...(config.backend === 'local' ? { pause: microsandboxLocalPauseCapabilities } : {}),
     },
   };

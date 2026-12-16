@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -137,6 +138,16 @@ export function e2bLifetimeFor(config: E2BConfig = {}) {
 export const e2bPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * One foreground command streams over envd (`commands.run` in the background
+ * with `timeoutMs: 0`, process.ts `launch`), which the e2b SDK documents as not
+ * limiting the command connection time; the adapter enforces a caller `timeout`
+ * itself and otherwise waits for the exit (process.ts `runE2BCommand`). E2B
+ * states no exec time limit of its own beyond the sandbox lifetime declared
+ * above, so the command limit is unknown.
+ */
+export const e2bCommandLimit: DeclaredCommandLimit = { unknown: true };
+
+/**
  * The provider's declarations for a config, matching `e2b(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -145,12 +156,12 @@ export function e2bMetadata(config: E2BConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'e2b',
     sizes: createInstanceSizeManager(config, e2bSizes),
     regions: createRegionManager(config, e2bRegions),
-    sandbox: { lifetime: { ...e2bLifetimeFor(config), extendable: true }, pause: e2bPauseCapabilities },
+    sandbox: { lifetime: { ...e2bLifetimeFor(config), extendable: true }, pause: e2bPauseCapabilities, commandLimit: e2bCommandLimit },
   };
 }

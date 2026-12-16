@@ -20,7 +20,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
-import { miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
+import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
 import type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
 
 export { DEFAULT_BASE_URL, MIOSA_SIZE_CONTRACTS, miosaMetadata } from "./metadata";
@@ -2863,6 +2863,8 @@ const createMiosaProvider = defineProvider<
   methods: {
     instances: {
       lifetime: miosaLifetime,
+      // See metadata.ts: 30 s server default for an untimed command; no published maximum.
+      commandLimit: miosaCommandLimit,
       create: async (config: MiosaConfig, options?: CreateInstanceOptions) => {
         const rawVolumes: unknown = options?.volumes;
         const hasVolumes =

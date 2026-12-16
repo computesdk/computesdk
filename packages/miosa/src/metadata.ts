@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from "@computesdk/provider";
-import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
+import type { DeclaredCommandLimit, InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
 
 export type MiosaRuntime = "firecracker" | "soma" | "auto";
 export type MiosaRuntimeProfile = "standard" | "soma" | "auto";
@@ -187,6 +187,17 @@ export const MIOSA_MAX_TIMEOUT_MS = 86_400_000;
  */
 export const miosaLifetime = { unbounded: true, defaultMs: MIOSA_DEFAULT_TIMEOUT_MS } as const;
 
+
+/**
+ * One foreground command. Both exec paths take the caller's `timeout` as the server-side
+ * command timeout, which defaults to 30 s when none is sent (`@miosa/sdk`
+ * runner-client.d.ts `RunnerExecOptions.timeout`: "Defaults to 30 on the runner if omitted";
+ * index.ts `execOnRunner`). The runner path streams (exec/stream) and the account-API path
+ * goes over HTTP/2 with no request timeout, so no HTTP cap applies; MIOSA publishes no maximum
+ * exec timeout, so the maximum is unknown.
+ */
+export const miosaCommandLimit = { unknown: true, defaultMs: 30_000 } as const;
+
 /**
  * What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same.
  * Firecracker only: "A paused sandbox stays resident for at most 30 minutes,
@@ -203,12 +214,12 @@ export function miosaMetadata(config: MiosaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: "miosa",
     sizes: createInstanceSizeManager(config, miosaSizes),
     regions: createRegionManager(config, miosaRegions),
-    sandbox: { lifetime: { ...miosaLifetime, extendable: false }, pause: miosaPauseCapabilities },
+    sandbox: { lifetime: { ...miosaLifetime, extendable: false }, pause: miosaPauseCapabilities, commandLimit: miosaCommandLimit },
   };
 }

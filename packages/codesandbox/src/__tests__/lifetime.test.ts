@@ -22,6 +22,11 @@ describe('codesandbox lifetime', () => {
     expect(codesandboxMetadata().sandbox.lifetime).toEqual({ unknown: true, extendable: false });
   });
 
+  it('declares an unknown command limit', () => {
+    expect(provider().instances.commandLimit).toEqual({ unknown: true });
+    expect(codesandboxMetadata().sandbox.commandLimit).toEqual({ unknown: true });
+  });
+
   it('reports no configured lifetime in getInfo', async () => {
     const instance = await provider().instances.create();
     expect((await instance.getInfo()).timeout).toBe(0);

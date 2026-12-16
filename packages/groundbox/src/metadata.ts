@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -69,6 +70,15 @@ export const groundboxLifetime = {
   maxMs: MAX_LIFETIME_MINUTES * 60_000,
 } as const;
 
+/**
+ * One foreground command: runCommand in index.ts calls `run_command` (@groundbox/sdk 0.6.44,
+ * one buffered POST /sandboxes/{id}/exec through the global `fetch`), so Node's fetch (undici)
+ * gives up after its 300 s headers timeout, short of the API's 3600 s `timeout_s` maximum
+ * (SDK EXEC_MAX_TIMEOUT_S). A command with no `timeout` gets `timeout_s` 60 (the adapter's
+ * DEFAULT_COMMAND_TIMEOUT_S, the SDK's EXEC_DEFAULT_TIMEOUT_S).
+ */
+export const groundboxCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 60_000 };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const groundboxPauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -81,12 +91,12 @@ export function groundboxMetadata(config: GroundboxConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'groundbox',
     sizes: createInstanceSizeManager(config, groundboxSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...groundboxLifetime, extendable: true }, pause: groundboxPauseCapabilities },
+    sandbox: { lifetime: { ...groundboxLifetime, extendable: true }, pause: groundboxPauseCapabilities, commandLimit: groundboxCommandLimit },
   };
 }

@@ -9,7 +9,7 @@ import {
 } from '@computesdk/provider';
 import { protect, sanitized } from './factory-errors';
 import { DAEMON_SHA256, IMAGE, daemonPayload, launch } from './launcher';
-import { briqLifetime, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
+import { briqLifetime, briqCommandLimit, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
 import type { BriqConfig, BriqInstance } from './types';
 export { briqMetadata };
 export type { BriqConfig, BriqInstance } from './types';
@@ -175,6 +175,7 @@ export function briq(config: BriqConfig = {}) {
     methods: {
       instances: {
         lifetime: briqLifetime,
+        commandLimit: briqCommandLimit,
         async create(_config, options: CreateInstanceOptions = {}) {
           const supported = new Set([
             'provider',
@@ -388,6 +389,7 @@ export function briq(config: BriqConfig = {}) {
   };
   const manager = {
     lifetime: original.lifetime,
+    commandLimit: original.commandLimit,
     pause: original.pause,
     create: protect(async (options?: CreateInstanceOptions) =>
       facade(await original.create(options)),

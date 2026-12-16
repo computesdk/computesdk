@@ -22,6 +22,10 @@ describe('hopx lifetime', () => {
     expect(provider().instances.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
+  it('declares an unknown command limit with the 30 s untimed default', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ unknown: true, defaultMs: 30_000 });
+  });
+
   it('resets an existing timeout to the given time from now, in whole seconds', async () => {
     mocks.getTimeToExpiry.mockResolvedValue(120);
     const sandbox: any = await provider().instances.create({ timeout: 300_000 });

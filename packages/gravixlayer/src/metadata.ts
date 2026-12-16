@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider'
 import type {
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -67,6 +68,17 @@ export const gravixlayerSizes: InstanceSizeResolver<GravixLayerConfig> = (config
 /** A runtime runs until stopped or until a requested timeout expires. */
 export const gravixlayerLifetime = { unbounded: true } as const
 
+/**
+ * One foreground command: runCommand in index.ts calls `Runtime.runCmd` (gravixlayer SDK 0.1.66,
+ * POST runtime/{id}/commands/run over the SDK's own node:http/http2 transport, not undici fetch).
+ * With a `timeout` the SDK holds the request for that deadline plus 30 s
+ * (timeoutForGuestDeadline); GravixLayer documents no maximum for the deadline
+ * (https://docs.gravixlayer.ai/documentation/agentruntime/command-execution/run-command).
+ * Without one the server's default is 300 s, but the SDK's request timeout (GravixLayer
+ * client DEFAULT_TIMEOUT_MS, 60 000, unless `timeout` is configured) ends the call at 60 s.
+ */
+export const gravixlayerCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 60_000 }
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const gravixlayerPauseCapabilities: PauseCapabilities = { memory: true }
 
@@ -79,12 +91,12 @@ export function gravixlayerMetadata(config: GravixLayerConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: 'gravixlayer',
     sizes: createInstanceSizeManager(config, gravixlayerSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...gravixlayerLifetime, extendable: true }, pause: gravixlayerPauseCapabilities },
+    sandbox: { lifetime: { ...gravixlayerLifetime, extendable: true }, pause: gravixlayerPauseCapabilities, commandLimit: gravixlayerCommandLimit },
   }
 }

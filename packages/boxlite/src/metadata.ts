@@ -10,7 +10,7 @@ import type {
   DeclaredLifetime,
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
 } from '@computesdk/provider';
@@ -54,6 +54,10 @@ export const boxliteLifetime: DeclaredLifetime = { unknown: true };
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boxlitePauseCapabilities: PauseCapabilities = { memory: false };
 
+// Sync exec takes `timeout_seconds` 0.1-300 s (MAX_EXEC_TIMEOUT_S in index.ts); a longer `timeout`
+// is clamped to 300 s. Untimed commands use the config `timeout`, 30 s by default (DEFAULT_TIMEOUT_MS).
+export const boxliteCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 30_000 };
+
 /**
  * The provider's declarations for a config, matching `boxlite(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
@@ -63,12 +67,12 @@ export function boxliteMetadata(config: BoxLiteConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'boxlite',
     sizes: createInstanceSizeManager(config, boxliteSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...boxliteLifetime, extendable: false }, pause: boxlitePauseCapabilities },
+    sandbox: { lifetime: { ...boxliteLifetime, extendable: false }, commandLimit: boxliteCommandLimit, pause: boxlitePauseCapabilities },
   };
 }

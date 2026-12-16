@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -72,6 +73,12 @@ export const LITHOSBOX_MAX_TIMEOUT_MS = 3_153_600_000_000
  */
 export const lithosboxLifetime = { unbounded: true } as const;
 
+// With no `timeout` (and no output callbacks), runCommand (index.ts) uses the synchronous exec, which
+// stops a command after "about 110 seconds" (https://docs.sandbox.lithosai.cloud/reference/limits,
+// "Synchronous command"). With a `timeout` it uses the streamed exec, read by long poll, which has no
+// time limit and kills the command when `timeout_s` passes (README "Commands", streamedExec).
+export const lithosboxCommandLimit: DeclaredCommandLimit = { unbounded: true, defaultMs: 110_000 }
+
 /**
  * The provider's declarations for a config, matching `lithosbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
@@ -81,12 +88,12 @@ export function lithosboxMetadata(config: LithosBoxConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: 'lithosbox',
     sizes: createInstanceSizeManager(config, lithosboxSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...lithosboxLifetime, extendable: false }, pause: lithosboxPauseCapabilities },
+    sandbox: { lifetime: { ...lithosboxLifetime, extendable: false }, pause: lithosboxPauseCapabilities, commandLimit: lithosboxCommandLimit },
   }
 }

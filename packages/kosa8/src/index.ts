@@ -23,6 +23,7 @@ import type {
   CommandResult,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  DeclaredCommandLimit,
   InstanceInfo,
   InstanceSizeClass,
   RunCommandOptions,
@@ -165,6 +166,12 @@ const MAX_TTL_S = 90 * 86400;
 
 /** Exit code reported when `runCommand`'s timeout stops a command (as coreutils `timeout` does). */
 const TIMEOUT_EXIT = 124;
+
+// runCommand sends the buffered exec (POST /v1/sandboxes/{id}/exec, one answer when the command ends),
+// whose "Longest run" is 90 s (https://docs.kosa8.com/concepts/exec.md; https://docs.kosa8.com/limits/:
+// "Buffered exec | 90 s (`timeout_s` up to 90)"). A longer `timeout` only sets the in-sandbox
+// GNU `timeout` (execArgv), so the 90 s cap still holds.
+const KOSA8_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 90_000 };
 
 /** Names the marker file a timed command creates once it returns (see execArgv). */
 const DONE_ENV = 'KOSA8_DONE';
@@ -643,6 +650,7 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
       // https://docs.kosa8.com/limits/: "60 s to 90 days, or none"), so a sandbox lives until it is destroyed unless
       // created with `timeout`. Each extend reaches up to 90 days from now. Idle sleep (`sleep_after_s`) keeps memory.
       lifetime: { unbounded: true },
+      commandLimit: KOSA8_COMMAND_LIMIT,
 
       // Moves the sandbox's delete time later by `ms`. A sandbox with no delete time has no limit to extend.
       extendLifetime: async (sandbox: Kosa8Sandbox, ms: number): Promise<void> => {

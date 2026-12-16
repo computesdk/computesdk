@@ -322,6 +322,11 @@ describe('Platinum provider (mock-only)', () => {
     expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
   });
 
+  it('declares its command limit: 30 s by default, clamped to 85 s', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 85_000, defaultMs: 30_000 });
+    expect(provider().instances.commandLimit).toEqual({ maxMs: 85_000, defaultMs: 30_000 });
+  });
+
   it('extends a lifetime from now, and never shortens or adds one', async () => {
     const p = provider();
     const soon = new Date(Date.now() + 60_000).toISOString();

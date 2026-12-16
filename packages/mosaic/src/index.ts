@@ -24,6 +24,7 @@ import {
   mosaicSizes,
   PROVIDER,
   mosaicLifetime,
+  mosaicCommandLimit,
   mosaicPauseCapabilities,
 } from './metadata';
 import type { MosaicConfig } from './metadata';
@@ -1188,6 +1189,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       },
       pauseCapabilities: mosaicPauseCapabilities,
       lifetime: mosaicLifetime,
+      commandLimit: mosaicCommandLimit,
     },
 
     snapshot: {

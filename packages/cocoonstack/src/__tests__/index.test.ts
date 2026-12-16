@@ -276,6 +276,10 @@ describe('Cocoon Stack ComputeSDK provider', () => {
     expect(cocoonstack(config()).sandbox.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: false });
   });
 
+  it('declares its command limit: no sandboxd cap, untimed commands end with the 120 s request timeout', () => {
+    expect(cocoonstack(config()).sandbox.commandLimit).toEqual({ unbounded: true, defaultMs: 120_000 });
+  });
+
   it('turns the create timeout into the claim lease', async () => {
     const provider = cocoonstack(config());
     await provider.sandbox.create({ timeout: 600_000 });

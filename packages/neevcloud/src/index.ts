@@ -1,4 +1,5 @@
 import {
+  type DeclaredCommandLimit,
   type DeclaredLifetime,
   type InstanceMethods,
   type PauseCapabilities,
@@ -45,6 +46,15 @@ export interface NeevCloudConfig {
  * `timeout` the adapter sends no lifecycle and the account default applies.
  */
 export const neevcloudLifetime: DeclaredLifetime = { unbounded: true };
+
+/**
+ * One foreground command: `sandbox.exec` reads an NDJSON stream from `POST /v1/exec`
+ * (@neevcloud/sdk 0.8.2 `SandboxConnection.exec`/`execStream`), and the SDK's request timeout
+ * (`requestTimeoutMs`, default 60 s) is cleared once the response headers arrive. `timeout` is
+ * sent as `timeout_ms` only when given; NeevCloud documents no exec limit or server default. So the
+ * command limit is unknown.
+ */
+export const neevcloudCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
  * `sandbox.pause()` scales the sandbox to zero replicas and keeps its state for `resume()`
@@ -325,6 +335,7 @@ const sandboxMethods: InstanceMethods<Sandbox, NeevCloudConfig> = {
   getInstance: (sandbox) => sandbox,
 
   lifetime: neevcloudLifetime,
+  commandLimit: neevcloudCommandLimit,
   // max_lifetime_seconds counts from creation, so the new deadline (now + ms) is age + ms.
   extendLifetime: async (sandbox, ms) => {
     const ageMs = Math.max(0, Date.now() - new Date(sandbox.data.created_at).getTime());

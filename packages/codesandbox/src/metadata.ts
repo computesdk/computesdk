@@ -10,6 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -97,20 +98,28 @@ export const codesandboxPauseCapabilities: PauseCapabilities = { memory: true };
 export const codesandboxLifetime = { unknown: true } as const;
 
 /**
+ * Unknown: `runCommand` starts the command with `commands.runBackground` and waits on
+ * `waitUntilComplete()` (no SDK timeout, @codesandbox/sdk dist/esm/index.js:7124) or its
+ * result file; only the caller's `timeout` (via `timeout(1)`) stops it. CodeSandbox documents
+ * no per-command limit, and no statement that commands run unbounded.
+ */
+export const codesandboxCommandLimit: DeclaredCommandLimit = { unknown: true };
+
+/**
  * The provider's declarations for a config, matching `codesandbox(config)`:
- * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.pause` and `sandbox.commandLimit`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function codesandboxMetadata(config: CodesandboxConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'codesandbox',
     sizes: createInstanceSizeManager(config, codesandboxSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...codesandboxLifetime, extendable: false }, pause: codesandboxPauseCapabilities },
+    sandbox: { lifetime: { ...codesandboxLifetime, extendable: false }, pause: codesandboxPauseCapabilities, commandLimit: codesandboxCommandLimit },
   };
 }

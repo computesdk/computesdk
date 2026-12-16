@@ -27,7 +27,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
-import { tensorlakeLifetime, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import { tensorlakeCommandLimit, tensorlakeLifetime, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
 import type { TensorlakeConfig } from "./metadata";
 
 export { tensorlakeMetadata } from "./metadata";
@@ -250,6 +250,7 @@ export const tensorlake = defineProvider<
   methods: {
     instances: {
       lifetime: tensorlakeLifetime,
+      commandLimit: tensorlakeCommandLimit,
       create: async (
         config: TensorlakeConfig,
         options?: CreateInstanceOptions,

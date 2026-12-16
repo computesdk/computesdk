@@ -11,6 +11,7 @@ import type { Sandbox as RenderSandboxData, SandboxesClient, SandboxSnapshot } f
 import { defineProvider, escapeShellArg, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   InstanceInfo,
@@ -198,6 +199,15 @@ type Runner = (sandbox: RenderSandbox, command: string, options?: RunCommandOpti
 const shellFs = (sandbox: RenderSandbox, run: Runner) =>
   new ShellFileSystem((command, options) => run(sandbox, command, options));
 
+/**
+ * One foreground command streams SSE events from the exec endpoint (`execute` ->
+ * `@renderinc/sdk` 1.16.0 `SandboxesClient.exec`, a streamed `fetch`). Untimed, no abort signal is
+ * set; timed, the command is stopped in the sandbox by `timeout(1)` (`buildCommand`) and the stream
+ * aborted 30 s later. Render documents no exec maximum, and a stream silent for 300 s may hit Node's
+ * fetch body timeout, so: unknown.
+ */
+const RENDER_COMMAND_LIMIT: DeclaredCommandLimit = { unknown: true };
+
 export const render = defineProvider<RenderSandbox, RenderConfig>({
   name: 'render',
   methods: {
@@ -208,6 +218,7 @@ export const render = defineProvider<RenderSandbox, RenderConfig>({
       // sent: this adapter clamps `timeout` into 60 s - 30 days. The SDK has no
       // call to lengthen a running sandbox's timeout.
       lifetime: { defaultMs: 86_400_000, maxMs: MAX_TIMEOUT_S * 1000 },
+      commandLimit: RENDER_COMMAND_LIMIT,
       create: async (config: RenderConfig, options?: CreateInstanceOptions) => {
         const auth = resolveClient(config);
         const data = await auth.client.create(createInput(config, options) as Parameters<SandboxesClient['create']>[0]);

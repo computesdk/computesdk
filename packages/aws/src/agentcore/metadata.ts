@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
 
 /** Subset of `AgentCoreConfig` without `@aws-sdk/types` types. */
 export interface AgentCoreMetadataConfig {
@@ -42,6 +42,11 @@ export const agentcoreLifetime = {
   maxMs: MAX_SESSION_TIMEOUT_SECONDS * 1000,
 } as const;
 
+// Code Interpreter invocation limits: "Request timeout | 15 mins | Maximum time for synchronous
+// requests" (https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html).
+// runCommand is one synchronous executeCommand invocation. The session's own lifetime may end it sooner.
+export const agentcoreCommandLimit: DeclaredCommandLimit = { maxMs: 900_000 };
+
 /**
  * The provider's declarations for a config, matching `agentcore(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way
@@ -51,12 +56,12 @@ export function agentcoreMetadata(config: AgentCoreMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'agentcore',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...agentcoreLifetime, extendable: false } },
+    sandbox: { lifetime: { ...agentcoreLifetime, extendable: false }, commandLimit: agentcoreCommandLimit },
   };
 }

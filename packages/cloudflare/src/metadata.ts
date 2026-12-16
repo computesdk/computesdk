@@ -10,7 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -150,6 +150,11 @@ export const cloudflareSizes: InstanceSizeResolver<CloudflareConfig> = (config, 
  */
 export const cloudflareLifetime = { unknown: true } as const;
 
+// Cloudflare stops a command at 15 minutes (MAX_EXEC_TIMEOUT_MS in index.ts and in the bridge
+// Worker's execRequest); the bridge streams with a heartbeat. Untimed commands use the config
+// `timeout`, 30 s by default (DEFAULT_EXEC_TIMEOUT_MS).
+export const cloudflareCommandLimit: DeclaredCommandLimit = { maxMs: 900_000, defaultMs: 30_000 };
+
 /**
  * The provider's declarations for a config, matching `cloudflare(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way
@@ -159,12 +164,12 @@ export function cloudflareMetadata(config: CloudflareConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'cloudflare',
     sizes: createInstanceSizeManager(config, cloudflareSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...cloudflareLifetime, extendable: false } },
+    sandbox: { lifetime: { ...cloudflareLifetime, extendable: false }, commandLimit: cloudflareCommandLimit },
   };
 }
