@@ -58,7 +58,10 @@ export async function createNestedKvmSandbox(config: Config, options: CreateInst
     throw new Error('nestedKvm create failed: transport error', { cause: error });
   }
   if (!response.response.ok) {
-    const code = ['sandbox_capacity_unavailable', 'sandbox_no_compatible_node', 'snapshot_incompatible', 'snapshot_unavailable'].includes(response.error?.error_code) ? ` (${response.error.error_code})` : '';
+    const errorCode = response.error?.error_code;
+    const code = errorCode && ['sandbox_capacity_unavailable', 'sandbox_no_compatible_node', 'snapshot_incompatible', 'snapshot_unavailable'].includes(errorCode)
+      ? ` (${errorCode})`
+      : '';
     throw new Error(`nestedKvm create refused: HTTP ${response.response.status}${code}`);
   }
   const receipt = response.data as Receipt | undefined;
