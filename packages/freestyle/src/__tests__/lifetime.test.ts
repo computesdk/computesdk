@@ -40,9 +40,9 @@ describe('freestyle lifetime', () => {
     vi.useRealTimers();
   });
 
-  it('declares unbounded (every deadline is optional) and extendable', () => {
-    expect(freestyle({ apiKey: 'test-key' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
-    expect(freestyleMetadata().sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+  it('declares unknown (idle stop then auto-delete can end a quiet VM) and extendable', () => {
+    expect(freestyle({ apiKey: 'test-key' }).instances.lifetime).toEqual({ unknown: true, extendable: true });
+    expect(freestyleMetadata().sandbox.lifetime).toEqual({ unknown: true, extendable: true });
   });
 
   it.each([

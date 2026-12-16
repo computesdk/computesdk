@@ -263,8 +263,8 @@ describe("tensorlake pause/resume", () => {
     expect(createParams[2].name).toBe("mine");
   });
 
-  it("declares an unbounded lifetime (Pro/Enterprise: unlimited session duration)", () => {
-    expect(tensorlake({ apiKey: "test" }).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  it("declares an unknown lifetime (plan-dependent cap, idle termination)", () => {
+    expect(tensorlake({ apiKey: "test" }).sandbox.lifetime).toEqual({ unknown: true, extendable: false });
   });
 
   it("suspends and resumes through the native handle", async () => {

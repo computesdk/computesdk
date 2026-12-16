@@ -245,6 +245,13 @@ describe('daytona v2 create options', () => {
     expect(params).not.toHaveProperty('autoArchiveInterval');
   });
 
+  it('treats a config timeout of 0 or less as unset, not a 1 s lifetime', async () => {
+    await daytona({ apiKey: 'test-key', timeout: 0 }).instances.create();
+    await daytona({ apiKey: 'test-key', timeout: -1 }).instances.create();
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy.timeoutSeconds).toBe(300);
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy.timeoutSeconds).toBe(300);
+  });
+
   it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);

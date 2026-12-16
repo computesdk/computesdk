@@ -273,8 +273,8 @@ describe('Lizard provider', () => {
     expect(native.setTimeout).toHaveBeenLastCalledWith(600000);
     await instance.extendLifetime!(1.5);
     expect(native.setTimeout).toHaveBeenLastCalledWith(1000);
-    await instance.extendLifetime!(1e12);
-    expect(native.setTimeout).toHaveBeenLastCalledWith(2147483647);
+    await expect(instance.extendLifetime!(1e12)).rejects.toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds', maxMs: 2147483647 });
+    expect(native.setTimeout).toHaveBeenLastCalledWith(1000);
   });
 
   it('leaves a sandbox without a deadline alone', async () => {

@@ -1,6 +1,6 @@
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceLifetimeError } from '@computesdk/provider';
 import type { CommandResult, DeclaredCommandLimit, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 export interface LizardConfig {
@@ -243,8 +243,12 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
       extendLifetime: async (sandbox, ms) => {
         // A sandbox made without a deadline has none; setTimeout would give it one.
         if (!Number.isFinite(Date.parse((await sandbox.getInfo()).endAt))) return;
-        // setTimeout counts from now and takes 1000 through 2147483647 ms.
-        await sandbox.setTimeout(Math.min(Math.max(Math.ceil(ms), MIN_TIMEOUT_MS), MAX_TIMEOUT_MS));
+        // setTimeout counts from now and takes 1000 through 2147483647 ms; refuse more rather than
+        // clamp, since the deadline can't then be removed.
+        if (ms > MAX_TIMEOUT_MS) {
+          throw new InstanceLifetimeError('exceeds', `Lizard can extend a sandbox by at most ${MAX_TIMEOUT_MS} ms`, MAX_TIMEOUT_MS);
+        }
+        await sandbox.setTimeout(Math.max(Math.ceil(ms), MIN_TIMEOUT_MS));
       },
       // Pause keeps memory and running processes (SDK `Sandbox.pause` doc).
       pause: async (sandbox) => {

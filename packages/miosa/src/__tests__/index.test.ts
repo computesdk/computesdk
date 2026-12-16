@@ -164,6 +164,12 @@ describe("miosa provider", () => {
       expect(requestBody(fetchMock).always_on).toBe(true);
     });
 
+    it("treats a config timeout of 0 as unset, not a 1 s sandbox", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY, timeout: 0 }).sandbox.create();
+      expect(requestBody(fetchMock).timeout_sec).toBe(300);
+    });
+
     it("uses always_on on the snapshot restore path too", async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
       await miosa({ apiKey: API_KEY }).sandbox.create({ snapshotId: "snap-1", timeout: 30 * 3_600_000 });

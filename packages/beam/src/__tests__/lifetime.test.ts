@@ -46,6 +46,14 @@ describe('Beam lifetime (mock-only)', () => {
     expect(beamOpts.timeout).toBe(5_000);
   });
 
+  it('treats a config timeout of 0 or -1 as unset, not a 1 s keep-warm', async () => {
+    const { keepWarm } = mockBeam();
+    await beam({ ...credentials, timeout: 0 }).instances.create({ name: 'zero' });
+    expect(keepWarm.at(-1)).toBe(300);
+    await beam({ ...credentials, timeout: -1 }).instances.create({ name: 'neg' });
+    expect(keepWarm.at(-1)).toBe(300);
+  });
+
   it('gives a snapshot restore its lifetime through updateTtl', async () => {
     const { updateTtl } = mockBeam();
     const provider = beam(credentials);

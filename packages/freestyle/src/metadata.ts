@@ -98,9 +98,12 @@ export const freestylePauseCapabilities: PauseCapabilities = { memory: true };
  * (`CreateVmOptions`); https://www.freestyle.sh/docs/vms/lifecycle and
  * /docs/vms/pricing-and-limits list no run-time limit on any plan. A `timeout`
  * becomes `ttlSeconds` (no documented maximum; `extendLifetime` moves it), and
- * none sets no deadline. Idle pause (`idleTimeoutSeconds`) is not a lifetime cap.
+ * none sets no deadline. Unknown all the same: a default create (neither
+ * `ephemeral` nor `persistent`) idle-stops after `idleTimeoutSeconds` and then
+ * deletes the VM `autoDeleteSeconds` (300 s, index.ts `AUTO_DELETE_AFTER_STOP_SECS`)
+ * later, and an ephemeral one is deleted on stop, so a quiet VM can end within minutes.
  */
-export const freestyleLifetime = { unbounded: true } as const;
+export const freestyleLifetime = { unknown: true } as const;
 
 /**
  * `vm.exec` is `POST /exec-await` with `timeoutMs` clamped to 24 h, and 300 s

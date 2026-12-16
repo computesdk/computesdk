@@ -632,7 +632,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         const unifiedMounts = isUnifiedVolumeMounts(mounts) ? mounts : [];
         const instanceOptions = plainObject(options?.instanceOptions) as Record<string, any>;
         const containerOptions = plainObject(options?.containerOptions) as Record<string, any>;
-        const lifetimeMs = options?.timeout ?? config.timeout ?? NAMESPACE_DEFAULT_TIMEOUT_MS;
+        const lifetimeMs = options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : NAMESPACE_DEFAULT_TIMEOUT_MS);
 
         try {
           // Snapshot volume: opt-in (config or per-create `snapshotVolume`),

@@ -571,7 +571,7 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
         provider: PROVIDER,
         status: 'running',
         createdAt: sandbox.createdAt,
-        // No fixed lifetime (see cloudRunLifetime).
+        // No fixed deadline (see cloudRunLifetime).
         timeout: 0,
         metadata: {
           remote: sandbox.remote,

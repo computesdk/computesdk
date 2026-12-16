@@ -2890,7 +2890,8 @@ const createMiosaProvider = defineProvider<
         }
 
         const timeoutMs =
-          options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+          options?.timeout ??
+          (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS);
         const persistentOption = (
           options as { persistent?: unknown } | undefined
         )?.persistent;

@@ -7,7 +7,7 @@ import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSett
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
-  ListTemplatesOptions, RunCommandOptions, StartProcessOptions,
+  ListTemplatesOptions, ProcessRuntimeOptions, RunCommandOptions, StartProcessOptions,
 } from '@computesdk/provider';
 import {
   E2B_SIZE_TEMPLATES,
@@ -113,7 +113,7 @@ function isRateLimited(error: unknown): boolean {
   return error.name === 'RateLimitError' || status === 429 || /rate.?limit|too many requests|\b429\b/i.test(error.message);
 }
 
-export const e2b = (config: E2BConfig = {}) => defineProvider<E2BSandbox, E2BConfig>({
+export const e2b = (config: E2BConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, E2BConfig>({
   name: 'e2b',
   regions: e2bRegions,
   sizes: e2bSizes,

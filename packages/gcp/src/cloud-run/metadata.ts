@@ -123,10 +123,12 @@ export const cloudRunSizes: InstanceSizeResolver<CloudRunConfig> = (config, prof
  * time limit (https://docs.cloud.google.com/run/docs/reference/sandbox-cli,
  * https://docs.cloud.google.com/run/docs/code-execution: neither names one); an
  * ephemeral sandbox holds no state between commands. Sandboxes run in a gateway
- * service the user deploys (setup.ts), so the lifetime is the user's. The gateway's
- * idle reaper (CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS) is idle behaviour, not a cap.
+ * service the user deploys (setup.ts), so the lifetime is the user's. Unknown all
+ * the same: the gateway's idle reaper deletes a stateful sandbox idle for
+ * CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS (1 h default, gateway.ts), and nothing a create
+ * asks for holds it off; only a deployment that sets it to 0 has no cap.
  */
-export const cloudRunLifetime = { unbounded: true } as const;
+export const cloudRunLifetime = { unknown: true } as const;
 
 /**
  * One foreground command. Remote mode (the deployed gateway) answers `runCommand` with one

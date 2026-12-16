@@ -42,18 +42,17 @@ export interface MicrosandboxMetadataConfig {
 }
 
 /**
- * Local: the runtime runs on the caller's machine and its default policy has no
- * max duration (`microsandbox-runtime` policy.rs: `max_duration_secs: None`), so a
- * sandbox runs until stopped. The adapter's `timeout` is the idle timeout, not a
- * deadline.
+ * Local: the runtime's default policy has no max duration (`microsandbox-runtime`
+ * policy.rs: `max_duration_secs: None`), but the adapter sends `timeout` (default
+ * 15 min) as `idleTimeoutSeconds`, and sandboxes default to `ephemeral: true`, which
+ * are deleted when they stop, so a quiet local sandbox ends after its idle timeout.
+ * The local lifetime is therefore unknown.
  * Cloud: "Cloud sandboxes keep running until stopped or removed, subject to their
  * lifetime limits" (https://docs.microsandbox.dev/sandboxes/lifecycle.md), and the
  * docs don't state those limits, so the cloud lifetime is unknown.
  * No API moves a running sandbox's deadline, so neither is extendable.
  */
-export function microsandboxLifetime(backend: 'local' | 'cloud' | undefined) {
-  return backend === 'local' ? ({ unbounded: true } as const) : ({ unknown: true } as const);
-}
+export const microsandboxLifetime = { unknown: true } as const;
 
 /**
  * One foreground command.
@@ -113,7 +112,7 @@ export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
     sizes: createInstanceSizeManager(config, microsandboxSizes),
     regions: createRegionManager(config),
     sandbox: {
-      lifetime: { ...microsandboxLifetime(config.backend), extendable: false },
+      lifetime: { ...microsandboxLifetime, extendable: false },
       commandLimit: microsandboxCommandLimit(config.backend),
       ...(config.backend === 'local' ? { pause: microsandboxLocalPauseCapabilities } : {}),
     },

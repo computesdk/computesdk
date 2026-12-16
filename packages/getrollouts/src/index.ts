@@ -122,7 +122,7 @@ const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
 
 /** Lifetime for a create: the request's `timeout`, else the configured one (clamped), else the default. */
 const lifetimeOf = (config: GetrolloutsConfig, options?: CreateInstanceOptions): number =>
-  options?.timeout ?? Math.min(config.timeout ?? DEFAULT_TIMEOUT_MS, GETROLLOUTS_MAX_LIFETIME_MS);
+  options?.timeout ?? Math.min(config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS, GETROLLOUTS_MAX_LIFETIME_MS);
 
 type FsRunCommand = (sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 

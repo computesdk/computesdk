@@ -574,7 +574,7 @@ function makeProvider(backend: 'local' | 'cloud') {
     sizes: microsandboxSizes,
     methods: {
       instances: {
-        lifetime: microsandboxLifetime(backend),
+        lifetime: microsandboxLifetime,
         // See metadata.ts: local is uncapped; cloud polls a detached command, limit unknown.
         commandLimit: microsandboxCommandLimit(backend),
         create: async (config, options) => {

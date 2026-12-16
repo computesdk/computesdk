@@ -113,7 +113,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
         // snapshot restore included. Core refused an options.timeout above the
         // maximum; a config default is clamped to it.
         const timeout = options?.timeout
-          ?? (config.timeout !== undefined ? Math.min(config.timeout, MAX_LIFETIME_S * 1000) : DEFAULT_LIFETIME_S * 1000);
+          ?? (config.timeout !== undefined && config.timeout > 0 ? Math.min(config.timeout, MAX_LIFETIME_S * 1000) : DEFAULT_LIFETIME_S * 1000);
 
         try {
           const d = client({ ...config, apiKey });

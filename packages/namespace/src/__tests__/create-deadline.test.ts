@@ -74,6 +74,16 @@ describe('namespace create deadline', () => {
     expect((await sandbox.getInfo()).timeout).toBe(2 * 60 * 60 * 1000);
   });
 
+  it('treats a config timeout of 0 or less as unset, not a deadline of now', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-02T15:30:00Z'));
+    const calls = mockFetch();
+    await namespace({ token: 'ns_test', timeout: 0 }).sandbox.create();
+    await namespace({ token: 'ns_test', timeout: -5 }).sandbox.create();
+    expect(calls[0].body.deadline).toBe('2026-10-02T16:30:00.000Z');
+    expect(calls.at(-1)!.body.deadline).toBe('2026-10-02T16:30:00.000Z');
+  });
+
   it('rounds a fractional-ms lifetime up', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-02T15:30:00Z'));

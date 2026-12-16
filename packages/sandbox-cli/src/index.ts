@@ -284,15 +284,16 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
     instances: {
-      // Unbounded: a self-hosted server, and "a sandbox without a lifetime has neither [lifetime_secs nor
+      // Unknown: a self-hosted server, and "a sandbox without a lifetime has neither [lifetime_secs nor
       // expires_at]", and `limits.max_lifetime_secs` defaults to "0 (none)"
       // (github.com/Amitgb14/sandbox-cli docs/api/v1.md "Also on create",
       // docs/sandboxd.md). An operator may set a cap (or a gateway user policy);
       // a request past it is refused 400 by the server. Idle: with no process
       // running and no request using it, a sandbox is terminated (or, with
       // idle_action "suspend", suspended) after idle_timeout_secs, the server's
-      // default (1800 s out of the box) unless the create asks otherwise.
-      lifetime: { unbounded: true },
+      // default (1800 s out of the box) unless the create asks otherwise, and this
+      // create doesn't, so a quiet sandbox can end after 30 min.
+      lifetime: { unknown: true },
       commandLimit: SANDBOX_CLI_COMMAND_LIMIT,
       create: async (config: SandboxCliConfig, options?: CreateInstanceOptions) => {
         const client = new ApiClient(config);

@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 84 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 22 declare a finite limit, 40 declare no cap, and 22 still have an unresolved limit.
+The SDK has 84 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 22 declare a finite limit, 36 declare no cap, and 26 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -27,7 +27,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [briq](../../packages/briq/src/metadata.ts#L54) | No cap | — | — | Yes | Eligible | 1 h (untimed 30 s) |
 | [buddy](../../packages/buddy/src/metadata.ts#L140) | No cap | — | — | Yes | Eligible | 90 min (untimed 1 min) |
 | [buildpulse](../../packages/buildpulse/src/index.ts#L358) | 1 d | — | — | — | Excluded | 10 min (untimed 5 min) |
-| [cloud-run](../../packages/gcp/src/cloud-run/metadata.ts#L129) | No cap | — | — | — | Eligible | 5 min |
+| [cloud-run](../../packages/gcp/src/cloud-run/metadata.ts#L131) | Unknown | — | — | — | Excluded | 5 min |
 | [cloudflare](../../packages/cloudflare/src/metadata.ts#L151) | Unknown | — | — | — | Excluded | 15 min (untimed 30 s) |
 | [cocoonstack](../../packages/cocoonstack/src/index.ts#L597) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
 | [codesandbox](../../packages/codesandbox/src/metadata.ts#L98) | Unknown | — | — | Yes | Excluded | Unknown |
@@ -40,7 +40,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L125) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
 | [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L48) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
-| [freestyle](../../packages/freestyle/src/metadata.ts#L103) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 5 min) |
+| [freestyle](../../packages/freestyle/src/metadata.ts#L106) | Unknown | — | Yes | Yes | Excluded | 1 d (untimed 5 min) |
 | [getrollouts](../../packages/getrollouts/src/index.ts#L197) | 1 d | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
 | [givemeanode](../../packages/givemeanode/src/metadata.ts#L108) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
 | [gravixlayer](../../packages/gravixlayer/src/metadata.ts#L69) | No cap | — | Yes | Yes | Eligible | Unknown (untimed 1 min) |
@@ -62,7 +62,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [lizard](../../packages/lizard/src/index.ts#L241) | No cap | 5 min | Yes | Yes | Eligible | 5 min (untimed 1 min) |
 | [lumicage](../../packages/lumicage/src/index.ts#L44) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
-| [microsandbox](../../packages/microsandbox/src/metadata.ts#L116) | Unknown | — | — | — | Excluded | Unknown |
+| [microsandbox](../../packages/microsandbox/src/metadata.ts#L55) | Unknown | — | — | — | Excluded | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
 | [modal](../../packages/modal/src/metadata.ts#L43) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L163) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
@@ -84,7 +84,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [runloop](../../packages/runloop/src/metadata.ts#L73) | 2 d | 30 min | — | — | Excluded | Unknown |
 | [runtime](../../packages/runtime/src/index.ts#L440) | No cap | 30 min | Yes | Yes | Eligible | No cap |
 | [sail](../../packages/sail/src/metadata.ts#L76) | No cap | — | — | Yes | Eligible | Unknown |
-| [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L295) | No cap | — | Yes | Yes | Eligible | 5 min |
+| [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L296) | Unknown | — | Yes | Yes | Excluded | 5 min |
 | [sandbox0](../../packages/sandbox0/src/metadata.ts#L62) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [secure-exec](../../packages/secure-exec/src/index.ts#L125) | No cap | — | — | — | Eligible | Unknown |
 | [sprites](../../packages/sprites/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | 10 min |
@@ -92,7 +92,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [superserve](../../packages/superserve/src/metadata.ts#L124) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
 | [tenki](../../packages/tenki/src/metadata.ts#L97) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
-| [tensorlake](../../packages/tensorlake/src/metadata.ts#L70) | No cap | — | — | Yes | Eligible | Unknown |
+| [tensorlake](../../packages/tensorlake/src/metadata.ts#L72) | Unknown | — | — | Yes | Excluded | Unknown |
 | [uno](../../packages/uno/src/metadata.ts#L111) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | Unknown | — | — | Yes | Excluded | 5 min |
 | [vercel](../../packages/vercel/src/metadata.ts#L88) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |

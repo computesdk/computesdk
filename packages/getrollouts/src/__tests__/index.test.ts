@@ -76,6 +76,14 @@ describe('getrollouts lifetime and extend (mocked API)', () => {
     expect(createBody().timeout).toBe(86_400);
   });
 
+  it('treats a configured timeout of 0 or less as unset', async () => {
+    await getrollouts({ apiKey: 'k', timeout: 0 }).sandbox.create();
+    expect(createBody().timeout).toBe(300);
+    calls.length = 0;
+    await getrollouts({ apiKey: 'k', timeout: -1 }).sandbox.create();
+    expect(createBody().timeout).toBe(300);
+  });
+
   it('extends through POST /sandboxes/{id}/timeout with now + ms', async () => {
     const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
     await sandbox.extendLifetime!(7_200_000);

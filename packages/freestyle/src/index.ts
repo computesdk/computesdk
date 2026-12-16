@@ -372,7 +372,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
               ? AUTO_DELETE_NEVER
               : AUTO_DELETE_AFTER_STOP_SECS;
         // `timeout` is the VM's absolute lifetime: `ttlSeconds` deletes it that
-        // long after creation. No timeout: no deadline (freestyleLifetime).
+        // long after creation. No timeout: no deadline (idle deletion still applies; see freestyleLifetime).
         const timeout = options?.timeout;
         const ttlSeconds = timeout !== undefined ? lifetimeSeconds(timeout) : undefined;
 
@@ -504,7 +504,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         };
       },
 
-      // Unbounded (see freestyleLifetime): a VM created with a `timeout` gets
+      // A VM created with a `timeout` gets
       // `ttlSeconds`, which this moves; one without has no deadline to move.
       extendLifetime: async (sandbox: Vm, ms: number) => {
         const data = await sandbox.data();

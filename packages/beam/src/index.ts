@@ -341,7 +341,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           // boots a new sandbox from the checkpoint, not from an image.
           // createFromSnapshot takes no keep-warm, so the restored sandbox
           // gets its lifetime through updateTtl straight after.
-          const lifetimeMs = optTimeout ?? config.timeout ?? DEFAULT_KEEP_WARM_SECONDS * 1000;
+          const lifetimeMs = optTimeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_KEEP_WARM_SECONDS * 1000);
           if (snapshotId) {
             const restored = await Sandbox.createFromSnapshot(snapshotId);
             try {
