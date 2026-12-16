@@ -11,6 +11,7 @@ export type {
   CommandResult,
   InstanceInfo,
   FileEntry,
+  FileWrite,
   RunCommandOptions,
   StartProcessOptions,
   ProcessStatus,

@@ -83,6 +83,7 @@ export {
 } from './shell-process';
 export type { CommandRunner, ShellProcessHandle, ShellProcessOptions, ShellJobRead, ShellLogRecord } from './shell-process';
 export { ShellFileSystem } from './shell-filesystem';
+export { BatchFileSystem } from './file-batch';
 export { SHELL_TIER_TOOLS } from './shell-scripts';
 
 // Export all types

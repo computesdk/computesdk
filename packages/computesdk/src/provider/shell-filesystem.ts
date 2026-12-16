@@ -5,9 +5,10 @@
  * base64 so binary content, newlines and odd filenames survive.
  */
 import { randomBytes } from 'node:crypto';
-import type { FileEntry, InstanceFileSystem } from '../index';
+import type { FileEntry } from '../index';
 import type { CommandRunner } from './shell-process';
 import { shQuote } from './shell-scripts';
+import { BatchFileSystem } from './file-batch';
 
 /** base64 characters sent per write exec, well under common ARG_MAX limits. */
 const WRITE_CHUNK_CHARS = 48 * 1024;
@@ -18,8 +19,10 @@ function decode(stdout: string): string {
   return Buffer.from(stdout.replace(/\s+/g, ''), 'base64').toString('utf8');
 }
 
-export class ShellFileSystem implements InstanceFileSystem {
-  constructor(private readonly run: CommandRunner) {}
+export class ShellFileSystem extends BatchFileSystem {
+  constructor(private readonly run: CommandRunner) {
+    super();
+  }
 
   private async exec(command: string, what: string, path: string): Promise<string> {
     const result = await this.run(command);

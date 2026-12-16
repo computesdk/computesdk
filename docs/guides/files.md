@@ -43,6 +43,20 @@ try {
 per call. Use CLI transfers for larger files or directories. See
 [SDK limits](../sdk/errors.md#limits).
 
+For several files, use the batch methods instead of a loop:
+
+```typescript
+await sandbox.filesystem.writeFileMany([
+  { path: '/tmp/a.txt', content: 'a' },
+  { path: '/tmp/b.txt', content: 'b' },
+]);
+const contents = await sandbox.filesystem.readFileMany(['/tmp/a.txt', '/tmp/b.txt']);
+await sandbox.filesystem.deleteFileMany(['/tmp/a.txt', '/tmp/b.txt']);
+```
+
+Batch calls keep the order of `readFileMany` results and run a bounded number
+of operations at a time.
+
 {% endtab %}
 {% endtabs %}
 
