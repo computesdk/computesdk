@@ -7,7 +7,7 @@
  * has no SDK dependency.
  */
 
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -175,10 +175,24 @@ async function run(instance: SandboxCliInstance, command: string, options?: RunC
   return {
     stdout: fromB64(r.stdout),
     stderr: fromB64(r.stderr),
-    exitCode: r.timed_out && r.exit_code === 0 ? -1 : r.exit_code,
+    // A timed-out command comes back `timed_out: true`, `exit_code: -1` (docs/api/v1.md, Processes).
+    exitCode: r.timed_out ? TIMEOUT_EXIT_CODE : r.exit_code,
     durationMs: Date.now() - startTime,
   };
 }
+
+/**
+ * The longest command one request waits on. `/run` answers only when the
+ * command ends, and Node's fetch gives up on a response whose headers take
+ * 300 s (undici's default `headersTimeout`); the output stream likewise fails
+ * after 300 s with no output (`bodyTimeout`). A command with no timeout, or a
+ * longer one, runs as a shell job read in short requests; only the caller's
+ * timeout kills it (exit 124).
+ */
+const MAX_DIRECT_MS = 240_000;
+
+const viaShell = (options: RunCommandOptions | undefined) =>
+  !options?.background && (options?.timeout === undefined || options.timeout > MAX_DIRECT_MS);
 
 /** How long after a timeout's KILL the output stream may take to end. */
 const KILL_GRACE_MS = 2_000;
@@ -265,7 +279,8 @@ async function stream(instance: SandboxCliInstance, command: string, options: Ru
   emit('stdout', decoders.stdout.decode());
   emit('stderr', decoders.stderr.decode());
 
-  if (exitCode === undefined || (timedOut && exitCode === 0)) exitCode = -1;
+  if (timedOut) exitCode = TIMEOUT_EXIT_CODE;
+  else if (exitCode === undefined) exitCode = -1;
   return { stdout: out.stdout, stderr: out.stderr, exitCode, durationMs: Date.now() - startTime };
 }
 
@@ -276,6 +291,15 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
     instances: {
+      // Unbounded: "a sandbox without a lifetime has neither [lifetime_secs nor
+      // expires_at]", and `limits.max_lifetime_secs` defaults to "0 (none)"
+      // (github.com/Amitgb14/sandbox-cli docs/api/v1.md "Also on create",
+      // docs/sandboxd.md). An operator may set a cap (or a gateway user policy);
+      // a request past it is refused 400 by the server. Idle: with no process
+      // running and no request using it, a sandbox is terminated (or, with
+      // idle_action "suspend", suspended) after idle_timeout_secs, the server's
+      // default (1800 s out of the box) unless the create asks otherwise.
+      lifetime: { unbounded: true },
       create: async (config: SandboxCliConfig, options?: CreateInstanceOptions) => {
         const client = new ApiClient(config);
         const o = options || {};
@@ -298,7 +322,7 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         const diskMb = pick(o.diskMb, o.diskMiB);
         if (diskMb !== undefined) req.disk_mb = diskMb;
         const lifetimeMs = o.timeout ?? config.timeout;
-        if (lifetimeMs) req.lifetime_secs = Math.max(1, Math.ceil(lifetimeMs / 1000));
+        if (lifetimeMs) req.lifetime_secs = lifetimeSeconds(lifetimeMs);
 
         try {
           const sandbox = await client.json<ApiSandbox>('POST', '/v1/sandboxes', req);
@@ -344,9 +368,15 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         }
       },
 
-      runCommand: run,
+      runCommand: (instance, command, options) =>
+        viaShell(options)
+          ? runCommandViaShell((cmd, opts) => run(instance, cmd, opts), command, options ?? {})
+          : run(instance, command, options),
 
-      streamCommand: stream,
+      streamCommand: (instance, command, options) =>
+        viaShell(options)
+          ? runCommandViaShell((cmd, opts) => run(instance, cmd, opts), command, options)
+          : stream(instance, command, options),
 
       getInfo: async (instance: SandboxCliInstance): Promise<InstanceInfo> => {
         const { client, sandbox } = instance;
@@ -362,6 +392,37 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
           metadata: { state: s.state, image: s.image, cpus: s.cpus, memoryMb: s.memory_mb, name: s.name, labels: s.labels },
         };
       },
+
+      /**
+       * Keeps the sandbox `ms` more from now. `lifetime_secs` counts from
+       * `created_at` (PATCH /v1/sandboxes/{ref}, docs/api/v1.md), so it becomes
+       * the sandbox's age plus `ms`, rounded up. One without a lifetime has no
+       * end to move. The server refuses (400/403) a lifetime past its
+       * `max_lifetime_secs` or, through a gateway, a longer one from a non-admin key.
+       */
+      extendLifetime: async (instance: SandboxCliInstance, ms: number): Promise<void> => {
+        const { client, sandbox } = instance;
+        const s = await client.json<ApiSandbox>('GET', client.sbx(sandbox.id));
+        if (!s.lifetime_secs) return;
+        const age = Math.max(Date.now() - new Date(s.created_at).getTime(), 0);
+        const lifetime_secs = lifetimeSeconds(age + ms);
+        const updated = await client.json<ApiSandbox>('PATCH', client.sbx(sandbox.id), { lifetime_secs });
+        instance.sandbox = updated ?? { ...s, lifetime_secs };
+      },
+
+      // POST …/suspend keeps "memory, processes and disk"; …/resume "brings it
+      // back as it was" (docs/api/v1.md "Suspend, resume and snapshots"). Needs
+      // the server's `suspend` capability: without it the server answers 501.
+      pause: async (instance: SandboxCliInstance): Promise<void> => {
+        const { client, sandbox } = instance;
+        await client.json('POST', client.sbx(sandbox.id) + '/suspend');
+      },
+      resume: async (instance: SandboxCliInstance): Promise<SandboxCliInstance> => {
+        const { client, sandbox } = instance;
+        const resumed = await client.json<ApiSandbox>('POST', client.sbx(sandbox.id) + '/resume');
+        return { client, sandbox: resumed?.id ? resumed : sandbox };
+      },
+      pauseCapabilities: { memory: true },
 
       getUrl: async (): Promise<string> => {
         // A port is reached through the API's tunnel (an upgraded connection to

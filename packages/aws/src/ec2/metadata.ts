@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
 
 export interface Ec2SpotOptions {
   /** Max total Spot price per hour, e.g. "0.05". */
@@ -52,8 +52,15 @@ export interface Ec2MetadataConfig {
 
 export const PROVIDER = 'aws-ec2';
 
-// EC2 sets no deadline on an instance: it runs until it is terminated.
+// EC2 sets no deadline on an instance: it runs until it is stopped or terminated
+// (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html). The adapter sets
+// no shutdown timer, so a create `timeout` is ignored and the platform enforces it. Spot instances can
+// be reclaimed by AWS at any time, but that is capacity, not a lifetime limit. No extend (nothing to move).
 export const ec2Lifetime = { unbounded: true } as const;
+
+// pause/resume = StopInstances/StartInstances: EBS disk survives, memory and processes don't.
+// (Hibernation would keep memory but needs a hibernation-enabled launch template; not used.)
+export const ec2PauseCapabilities = { memory: false } as const;
 
 /**
  * The provider's declarations for a config, matching `ec2(config)`: `sizes`,
@@ -64,12 +71,12 @@ export function ec2Metadata(config: Ec2MetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...ec2Lifetime, extendable: false } },
+    sandbox: { lifetime: { ...ec2Lifetime, extendable: false }, pause: ec2PauseCapabilities },
   };
 }

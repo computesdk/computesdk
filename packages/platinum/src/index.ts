@@ -13,7 +13,7 @@ import {
 import type {
   SandboxSnapshotRow, SandboxSpec, SandboxState, SandboxUpdate, SnapshotResult, VolumeData, VolumeMountInput,
 } from '@platinum-dev/sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError, resolveVolumeRef, runCommandViaShell, TIMEOUT_EXIT_CODE, withVolumeSettle } from '@computesdk/provider';
 
 import type {
   CommandResult, CreateInstanceOptions, CreateSnapshotOptions, CreateTemplateOptions, CreateVolumeOptions, FileEntry,
@@ -137,6 +137,12 @@ const LIFECYCLE_WAIT_MS = 120_000;
  * outlast that hold: it is not retried, since a resend would take a second snapshot.
  */
 const SNAPSHOT_REQUEST_TIMEOUT_MS = 210_000;
+/**
+ * The longest one exec runs: the SDK's MAX_EXEC_TIMEOUT_MS (85 s, the hosted edge's budget; a longer timeout is
+ * clamped), and exec defaults to 30 s when given none (@platinum-dev/sdk Sandbox.exec). An untimed or longer
+ * command runs through runCommandViaShell.
+ */
+const MAX_EXEC_TIMEOUT_MS = 85_000;
 /** A snapshot that outlasts the hold is the host's to finish within its command's 15 min limit. */
 const SNAPSHOT_COMMAND_LIMIT_MS = 15 * 60_000;
 const SNAPSHOT_POLL_MS = 3_000;
@@ -612,13 +618,19 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, Platinum
         sandboxOrigins.delete(sandboxId);
       },
 
-      runCommand: async (sandbox: PlatinumSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
+      runCommand: async function runCommand(sandbox: PlatinumSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+        // One exec stops at 30 s when untimed and 85 s at most, so an untimed or longer foreground command runs as a
+        // shell job that only its own timeout kills (exit 124). The job's own execs are short and always timed.
+        if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_EXEC_TIMEOUT_MS)) {
+          return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, opts), command, options ?? {});
+        }
         const startTime = Date.now();
         const result = await sandbox.exec(wrapCommand(command, options), { timeoutMs: options?.timeout });
+        const timedOut = /timed? ?out/i.test(result.error ?? '');
         return {
           stdout: result.stdout,
           stderr: result.stderr || result.error || '',
-          exitCode: result.exit_code,
+          exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exit_code,
           durationMs: Date.now() - startTime,
         };
       },

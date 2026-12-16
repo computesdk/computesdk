@@ -96,6 +96,17 @@ export const givemeanodeSizes: InstanceSizeResolver<GivemeanodeMetadataConfig> =
 }
 
 /**
+ * A sandbox has no runtime cap: "A sandbox is handed over running. It bills for its RAM
+ * until you delete it", and the sandbox limits table lists no lifetime
+ * (https://givemeanode.com/docs → https://autoresearch.sfcompute.com/docs#sandbox-quickstart,
+ * #sandbox-limits). The create call has no lifetime field; the platform enforces its own
+ * deadline. Idle sandboxes park (unused memory handed back after ~1.5 s without a command)
+ * and wake on the next command or inbound request with state, memory and processes kept, so
+ * parking does not interrupt a running sandbox. A zero credit balance parks sandboxes too.
+ */
+export const givemeanodeLifetime = { unbounded: true } as const;
+
+/**
  * The provider's declarations for a config, matching `givemeanode(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
  * builds them, without opening a connection.
@@ -110,6 +121,6 @@ export function givemeanodeMetadata(config: GivemeanodeMetadataConfig = {}): {
     name: 'givemeanode',
     sizes: createInstanceSizeManager(config, givemeanodeSizes),
     regions: createRegionManager(config, givemeanodeRegions),
-    sandbox: {},
+    sandbox: { lifetime: { ...givemeanodeLifetime, extendable: false } },
   }
 }

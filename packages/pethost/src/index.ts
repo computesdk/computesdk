@@ -1,4 +1,4 @@
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 import type {
   InstanceSizeManager,
   Provider,
@@ -17,6 +17,9 @@ import { pethostLifetime, pethostRegions, pethostSizes, pethostPauseCapabilities
 
 export { pethostMetadata } from './metadata';
 export type { PethostMetadataConfig } from './metadata';
+
+/** Largest deleteAfterSeconds Pethost takes: a uint32 of seconds. */
+const MAX_DELETE_AFTER_SECONDS = 0xffffffff;
 
 /** Create options of other providers that would otherwise be ignored without a word. */
 const UNSUPPORTED_OPTIONS = ['cpu', 'cpuLimit', 'cpus', 'vcpus', 'memory', 'memoryMiB', 'memMiB', 'memoryMb', 'diskMiB', 'diskMb',
@@ -40,10 +43,16 @@ function environment(native: SandboxSettingsInput, env: Record<string, string>):
   return { variables: [...variables, ...Object.entries(env).map(([name, value]) => ({ name, value }))] };
 }
 
-/** The native lifecycle with the idle timeout and the lifetime over it; undefined when neither is set. */
-function lifecycle(native: SandboxSettingsInput, idle?: number, lifetime?: number): SandboxSettingsInput['lifecycle'] {
+/**
+ * The native lifecycle with the idle timeout and the lifetime over it; undefined when neither is set.
+ * A requested lifetime (`keepRunning`) also turns off the idle pause and stop the caller didn't set:
+ * Pethost counts a sandbox with no API traffic as idle, and its default idle stop (1800 s) ends
+ * processes, which would cut short a quiet job well before its lifetime.
+ */
+function lifecycle(native: SandboxSettingsInput, idle?: number, lifetime?: number, keepRunning = false): SandboxSettingsInput['lifecycle'] {
   if (idle === undefined && lifetime === undefined) return undefined;
   return {
+    ...(keepRunning ? { pauseAfterIdleSeconds: 0, stopAfterIdleSeconds: 0 } : {}),
     ...native.lifecycle,
     ...(idle === undefined ? {} : { deleteAfterIdleSeconds: idle }),
     ...(lifetime === undefined ? {} : { deleteAfterSeconds: lifetime }),
@@ -56,15 +65,22 @@ function settings(config: PethostConfig, options?: CreateInstanceOptions): Sandb
   const native = { ...config.settings, ...call };
   const size = (options?.size as Size | undefined) ?? call?.size ?? config.size ?? config.settings?.size;
   const idle = seconds(
-    options?.timeout ?? (call?.lifecycle?.deleteAfterIdleSeconds === undefined ? config.timeout : undefined),
-    'timeout',
+    (options?.idleTimeout as number | undefined)
+      ?? (call?.lifecycle?.deleteAfterIdleSeconds === undefined ? config.idleTimeout : undefined),
+    'idleTimeout',
   );
-  const lifetime = wholeSeconds(
-    (options?.deleteAfterSeconds as number | undefined)
-      ?? (call?.lifecycle?.deleteAfterSeconds === undefined ? config.deleteAfterSeconds : undefined),
-    'deleteAfterSeconds',
-  );
-  const timers = lifecycle(native, idle, lifetime);
+  // The lifetime: `timeout` (ms) over the native deleteAfterSeconds, the create's over the config's.
+  const fromConfig = call?.lifecycle?.deleteAfterSeconds === undefined;
+  const lifetime = options?.timeout !== undefined
+    ? Math.min(lifetimeSeconds(options.timeout), MAX_DELETE_AFTER_SECONDS)
+    : options?.deleteAfterSeconds !== undefined
+      ? wholeSeconds(options.deleteAfterSeconds as number, 'deleteAfterSeconds')
+      : !fromConfig
+        ? undefined
+        : config.timeout !== undefined && config.timeout !== 0
+          ? Math.min(seconds(config.timeout, 'timeout')!, MAX_DELETE_AFTER_SECONDS)
+          : wholeSeconds(config.deleteAfterSeconds, 'deleteAfterSeconds');
+  const timers = lifecycle(native, idle, lifetime, options?.timeout !== undefined);
   const env = (options?.envs ?? options?.env) as Record<string, string> | undefined;
   return {
     ...native,
@@ -137,9 +153,6 @@ async function resume(sandbox: PethostSandbox): Promise<PethostSandbox> {
   if (record.state !== 'RUNNING') throw new Error(`Pethost sandbox ${sandbox.sandboxId} did not resume: ${record.stateMessage || record.state}`);
   return { ...sandbox, record };
 }
-
-/** Largest deleteAfterSeconds Pethost takes: a uint32 of seconds. */
-const MAX_DELETE_AFTER_SECONDS = 0xffffffff;
 
 /**
  * Keeps a sandbox `ms` more from now: deleteAfterSeconds counts from its create, so it becomes the
@@ -224,7 +237,8 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
           provider: 'pethost',
           status: status(record),
           createdAt: record.createTime ?? new Date(0),
-          timeout: (record.settings?.lifecycle?.deleteAfterIdleSeconds ?? 0) * 1000,
+          // The lifetime (deleteAfterSeconds); 0 when the sandbox has none.
+          timeout: (record.settings?.lifecycle?.deleteAfterSeconds ?? 0) * 1000,
           metadata: {
             name: record.name,
             state: record.state,
@@ -247,8 +261,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       },
       resume,
       pauseCapabilities: pethostPauseCapabilities,
-      // No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
-      // the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
+      // Unbounded (see metadata.ts): `timeout` sets deleteAfterSeconds; without one a sandbox runs until deleted.
       lifetime: pethostLifetime,
       extendLifetime,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },

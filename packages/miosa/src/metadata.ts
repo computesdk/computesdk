@@ -1,5 +1,5 @@
 /**
- * What MIOSA declares — sizes and regions — without the MIOSA SDK or its
+ * What MIOSA declares — sizes, regions, lifetime and pause — without the MIOSA SDK or its
  * runner. `index.ts` passes these to `defineProvider`; `miosaMetadata` is
  * published as `@computesdk/miosa/metadata` for callers that only need to
  * price, size or route (importing the full adapter loads the SDK and opens
@@ -17,7 +17,11 @@ export interface MiosaConfig {
   apiKey?: string;
   /** API base URL. Defaults to https://api.miosa.ai/api/v1 (override for white-label control planes). */
   baseUrl?: string;
-  /** Default sandbox lifetime in milliseconds (maps to MIOSA timeout_sec). */
+  /**
+   * Default sandbox lifetime in milliseconds, used when a create passes no
+   * `timeout`. Up to 24 h it is sent as MIOSA `timeout_sec`; longer as
+   * `always_on` (see `miosaLifetime`).
+   */
   timeout?: number;
   /**
    * Routes create/exec/destroy through MIOSA's regional sandbox endpoint
@@ -150,7 +154,44 @@ export const miosaSizes: InstanceSizeResolver<MiosaConfig> = (_config, profile, 
   };
 };
 
-/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+/** Sandbox lifetime when neither the create options nor the config set `timeout`. */
+export const MIOSA_DEFAULT_TIMEOUT_MS = 300_000;
+
+/**
+ * Largest MIOSA `timeout_sec` (create, extend) and exec `timeout`: 86400 s.
+ * https://miosa.ai/docs/develop/sandboxes/timeouts.md ("accepts values from
+ * 1 through 86400"), https://miosa.ai/docs/api-reference/sandboxes/manage.md
+ * (extend), https://miosa.ai/docs/develop/sandboxes/long-running-tasks.md
+ * (exec "timeout of 1 to 86,400 seconds"); @miosa/sdk dist/index.js
+ * ("Exec timeout must be ... at most 86400 seconds").
+ */
+export const MIOSA_MAX_TIMEOUT_MS = 86_400_000;
+
+/**
+ * MIOSA has no absolute lifetime. `timeout_sec` is idle-anchored ("counts
+ * from the last activity, not from when the session started"; at expiry a
+ * non-persistent sandbox is destroyed, a persistent one stopped), and
+ * `always_on: true` "disables timeout and idle-timeout enforcement until an
+ * explicit lifecycle action" - https://miosa.ai/docs/develop/sandboxes/timeouts.md,
+ * https://miosa.ai/docs/develop/sandboxes/long-running-tasks.md. So a sandbox
+ * can run until deleted: a create `timeout` up to 24 h is sent as
+ * `timeout_sec` (an idle timer of T cannot fire before T has passed, so the
+ * sandbox lives at least T), and a longer one as `always_on` with the
+ * deadline left to the caller / platform. `always_on` is "subject to tenant
+ * policy" (long-running-tasks.md); a tenant that forbids it gets MIOSA's error.
+ * Idle stop: accounts created on or after 2026-10-11 stop a *persistent*
+ * sandbox after 30 min idle unless `idle_timeout_sec` is set
+ * (https://miosa.ai/docs/develop/sandboxes/sizing.md); `always_on` disables
+ * that too, and the adapter's sandboxes are non-persistent by default. The
+ * regional endpoint accepts `always_on` as well (sizing.md, "Regional runner").
+ */
+export const miosaLifetime = { unbounded: true, defaultMs: MIOSA_DEFAULT_TIMEOUT_MS } as const;
+
+/**
+ * What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same.
+ * Firecracker only: "A paused sandbox stays resident for at most 30 minutes,
+ * with memory and processes intact" (https://miosa.ai/docs/develop/sandboxes/lifecycle.md).
+ */
 export const miosaPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { runtime: "firecracker" } };
 
 /**
@@ -168,6 +209,6 @@ export function miosaMetadata(config: MiosaConfig = {}): {
     name: "miosa",
     sizes: createInstanceSizeManager(config, miosaSizes),
     regions: createRegionManager(config, miosaRegions),
-    sandbox: { pause: miosaPauseCapabilities },
+    sandbox: { lifetime: { ...miosaLifetime, extendable: false }, pause: miosaPauseCapabilities },
   };
 }

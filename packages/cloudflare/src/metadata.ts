@@ -30,6 +30,12 @@ export interface CloudflareSandboxOptions {
   diskMb?: number;
   /** Name of an image declared by the sandbox Worker, for example `builder`. */
   image?: string;
+  /**
+   * Requested lifetime in ms. The bridge raises the container's inactivity
+   * timeout to at least this (at most 6 h), so a quiet container isn't stopped
+   * before it. Bridges without the `lifetime` feature ignore it.
+   */
+  lifetimeMs?: number;
   /** Snapshot to restore instead of an image. Bridge Worker only. */
   snapshotId?: string;
 }
@@ -63,7 +69,11 @@ export interface CloudflareConfig {
   sandboxSecret?: string;
   /** Durable Object namespace of the Worker's Sandbox class. */
   sandboxBinding?: CloudflareSandboxBinding;
-  /** Default execution timeout in milliseconds. */
+  /**
+   * Default timeout in milliseconds for `runCommand` calls that pass none
+   * (otherwise Cloudflare's 15-minute exec maximum), and the deadline of the
+   * adapter's own execs (default 30 s). Not a sandbox lifetime.
+   */
   timeout?: number;
   /** Environment variables passed to every command. */
   envVars?: Record<string, string>;
@@ -142,6 +152,24 @@ export const cloudflareSizes: InstanceSizeResolver<CloudflareConfig> = (config, 
   };
 };
 
+/** Cloudflare's longest container inactivity timeout: 6 h. */
+export const CLOUDFLARE_MAX_LIFETIME_MS = 6 * 60 * 60_000;
+
+/**
+ * 6 hours of guaranteed running. A Cloudflare container has no fixed deadline,
+ * but it stops (processes and disk lost) after its inactivity timeout: requests,
+ * streamed responses and alarms count as activity, work running only inside the
+ * container does not. The timeout is at most 6 h
+ * (https://developers.cloudflare.com/sandbox/concepts/lifetime/), so that is
+ * the longest a quiet job is sure to run. `create({ timeout })` is sent as
+ * `lifetimeMs`, and the bridge Worker (feature `lifetime`) sets the inactivity
+ * timeout to at least that; an older bridge keeps its
+ * SANDBOX_INACTIVITY_TIMEOUT_MS (10 min by default). A container that keeps
+ * getting requests can run longer. Cloudflare "does not guarantee that an
+ * instance runs for a set time" (host maintenance can restart it).
+ */
+export const cloudflareLifetime = { maxMs: CLOUDFLARE_MAX_LIFETIME_MS } as const;
+
 /**
  * The provider's declarations for a config, matching `cloudflare(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way
@@ -157,6 +185,6 @@ export function cloudflareMetadata(config: CloudflareConfig = {}): {
     name: 'cloudflare',
     sizes: createInstanceSizeManager(config, cloudflareSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...cloudflareLifetime, extendable: false } },
   };
 }

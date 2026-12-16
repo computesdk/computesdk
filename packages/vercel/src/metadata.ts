@@ -84,7 +84,7 @@ export const vercelRegions: RegionResolver<VercelConfig> = {
   nativeOptions: region => ({ region }),
 };
 
-export const vercelLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS } as const;
+export const vercelLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS, maxMsByPlan: { hobby: 2_700_000, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS } } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const vercelPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };

@@ -112,6 +112,11 @@ const result = await sandbox.runCommand('ls', { cwd: '/workspace/home/myproject'
 const result = await sandbox.runCommand('node server.js', { background: true });
 ```
 
+Foreground commands run as a background shell job in the box, read in short
+requests, so a long command is not cut off by a request timeout. A command
+with `timeout` is killed at it and returns exit code 124; without one it runs
+until it finishes.
+
 ### Filesystem Operations
 
 ```typescript
@@ -281,7 +286,7 @@ await sandbox.destroy();
 
 1. **Resource Management**: Always destroy sandboxes when done to free resources
 2. **Error Handling**: Use try-catch blocks for robust error handling
-3. **Timeouts**: Pass `timeout` to `runCommand` for long-running tasks. A create `timeout` only applies to an ephemeral box (`ephemeral: true`), as its `ttl`: rounded up to whole seconds, at most 3 days
+3. **Timeouts**: Pass `timeout` to `runCommand` for long-running tasks. A create `timeout` on an ephemeral box (`ephemeral: true`) becomes its `ttl`: rounded up to whole seconds, at most 3 days (longer is refused). On a full box, a `timeout` over 6 hours turns on `keepAlive` (paid plans) so the box does not auto-pause when idle
 4. **File Paths**: All paths are resolved relative to `/workspace/home`
 5. **Snapshots**: Use snapshots to save and restore sandbox state for reproducible environments
 6. **API Key Security**: Never commit API keys to version control

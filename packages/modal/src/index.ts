@@ -2,14 +2,14 @@
  * Modal Provider - Factory-based Implementation
  */
 
-import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds, TIMEOUT_EXIT_CODE, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
 import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
-import { modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
+import { modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime, MODAL_MAX_LIFETIME_MS } from './metadata';
 import type { ModalConfig } from './metadata';
 
 export { modalMetadata };
@@ -28,8 +28,11 @@ const DEFAULT_DAEMON_SSE_PORT = 38989;
  * budget, say) still runs instead of failing before it starts.
  */
 function wholeSeconds(ms: number | undefined): number | undefined {
-  return ms === undefined ? undefined : Math.ceil(ms / 1000) * 1000;
+  return ms === undefined ? undefined : lifetimeSeconds(ms) * 1000;
 }
+
+/** Exit code Modal reports for a process ended by a signal: 128 + signal. */
+const SIGNAL_EXIT_BASE = 128;
 
 function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePort?: number | false): number[] {
   const daemonPort = daemonSsePort === false ? undefined : (daemonSsePort ?? DEFAULT_DAEMON_SSE_PORT);
@@ -123,6 +126,8 @@ function sharedResources(config: ModalConfig, appName: string): ModalResources {
 
 interface ModalSandbox {
   instance: ModalNativeSandbox; instanceId: string;
+  /** Lifetime sent on create, in ms; unknown for a sandbox attached by id. */
+  lifetimeMs?: number;
 }
 
 /** The framework-supplied command runner handed to filesystem callbacks. */
@@ -188,6 +193,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   sizes: modalSizes,
   methods: {
     instances: {
+      lifetime: modalLifetime,
       create: async (config: ModalInternalConfig, options?: CreateInstanceOptions) => {
         try {
           const client = config._client;
@@ -243,8 +249,13 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) sandboxOptions.encryptedPorts = ports;
 
-          const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxOptions.timeoutMs = wholeSeconds(timeout);
+          // Absolute lifetime (Modal terminates the Sandbox when it runs out).
+          // Core already refused a create `timeout` above the max; clamp the config one.
+          const configTimeout = config.timeout !== undefined && config.timeout > 0
+            ? Math.min(config.timeout, MODAL_MAX_LIFETIME_MS)
+            : undefined;
+          const lifetimeMs = wholeSeconds(optTimeout ?? configTimeout ?? modalLifetime.defaultMs)!;
+          sandboxOptions.timeoutMs = lifetimeMs;
 
           if (envs && Object.keys(envs).length > 0) sandboxOptions.env = envs;
           if (name) sandboxOptions.name = name;
@@ -266,7 +277,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const sandbox = await client.sandboxes.create(app, image, sandboxOptions);
           const sandboxId = sandbox.sandboxId;
 
-          return { instance: { instance: sandbox, instanceId: sandboxId }, instanceId: sandboxId };
+          return { instance: { instance: sandbox, instanceId: sandboxId, lifetimeMs }, instanceId: sandboxId };
         } catch (error) {
           // gRPC RESOURCE_EXHAUSTED is Modal's rate limit: a retry-later answer, not a
           // quota. Keep it recognisable (message and the SDK error as `cause`).
@@ -320,7 +331,8 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             fullCommand = `${exports} ${fullCommand}`;
           }
 
-          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout) });
+          // Modal kills the exec server-side at `timeoutMs`; omitted = no limit.
+          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout || undefined) });
           // Drain both pipes while the command runs, and wait for their EOFs
           // as well as process exit so trailing output is included.
           const [stdout, stderr, exitCode] = await Promise.all([
@@ -328,11 +340,18 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             proc.stderr.readText(),
             proc.wait(),
           ]);
-          return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
+          const durationMs = Date.now() - startTime;
+          // Modal's exec deadline kills the process by signal (wait() → 128 + signal).
+          if (options?.timeout && durationMs >= options.timeout && exitCode > SIGNAL_EXIT_BASE) {
+            return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs };
+          }
+          return { stdout, stderr, exitCode, durationMs };
         } catch (error) {
           // The command outlived its timeout: a command outcome, reported as a shell's `timeout` would.
-          if (options?.timeout !== undefined && error instanceof ModalTimeoutError) {
-            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: 124, durationMs: Date.now() - startTime };
+          // The SDK surfaces its client deadline as TimeoutError, or as a plain
+          // "Deadline exceeded" error from the exec wait.
+          if (options?.timeout && (error instanceof ModalTimeoutError || Date.now() - startTime >= options.timeout)) {
+            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
           }
           throw Object.assign(new Error(`Modal runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
@@ -350,7 +369,8 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           provider: 'modal',
           status,
           createdAt: new Date(),
-          timeout: 300000,
+          // Configured lifetime; 0 when unknown (a sandbox attached by id).
+          timeout: modalSandbox.lifetimeMs ?? 0,
           metadata: { modalSandboxId: modalSandbox.instanceId, realModalImplementation: true, runtime: 'node' }
         };
       },

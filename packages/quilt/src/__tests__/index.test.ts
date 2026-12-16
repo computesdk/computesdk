@@ -60,6 +60,7 @@ describe('quilt provider unit behavior', () => {
     const result = await sandbox!.runCommand('echo hello', {
       cwd: '/workspace',
       env: { APP_ENV: 'test' },
+      timeout: 60_000,
     });
 
     expect(result.stdout).toBe('hello\n');
@@ -74,6 +75,30 @@ describe('quilt provider unit behavior', () => {
       command: ['/bin/sh', '-lc', 'APP_ENV="test" echo hello'],
       workdir: '/workspace',
     });
+  });
+
+  it('declares an unbounded lifetime and sends no lifetime field for a long timeout', async () => {
+    const fetchMock = mockQuiltApi({ stdout: '', stderr: '', exit_code: 0 });
+    const provider = quilt({});
+    expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
+    const sandbox = await provider.instances.create({ timeout: 72 * 3_600_000, name: 'long' });
+    const createCall = fetchMock.mock.calls.find(([url, init]) =>
+      String(url) === 'https://quilt.example.test/api/containers' && (init as RequestInit).method === 'POST');
+    const body = JSON.parse(String((createCall![1] as RequestInit).body));
+    expect(body).toEqual({ name: 'long', image: 'prod' });
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
+  it('passes a command timeout as timeout_ms and maps timed_out to 124', async () => {
+    const fetchMock = mockQuiltApi({ stdout: '', stderr: '', exit_code: 143, timed_out: true });
+    const sandbox = await quilt({}).sandbox.getById('ctr_123');
+    const result = await sandbox!.runCommand('sleep 60', { timeout: 5_000 });
+    expect(result.exitCode).toBe(124);
+    const bodies = () => fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith('/exec'))
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+      .filter((b) => String(b.command[2]).includes('sleep 60'));
+    expect(bodies()[0].timeout_ms).toBe(5_000);
   });
 
   it('reuses or creates published services for getUrl', async () => {

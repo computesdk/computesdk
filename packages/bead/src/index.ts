@@ -31,6 +31,14 @@ export interface BeadConfig {
 export const BEAD_DOMAIN = 'bead.run';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
+/**
+ * bead's create takes `timeout` in whole seconds as an int32 with no maximum
+ * (`NewSandboxV2.timeout`: `format: int32, minimum: 1`, https://docs.bead.run/openapi.json);
+ * the billing limits table names no create cap either, only the funds reserved for it
+ * (https://docs.bead.run/billing.md). Restores and forks through bead's own routes take at
+ * most 86 400 s, but this adapter restores through create.
+ */
+const MAX_TIMEOUT_MS = 2_147_483_647 * 1000;
 const MIN_CONNECT_TIMEOUT_MS = 1_000;
 
 /**
@@ -129,7 +137,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         const createOpts: SandboxOpts = {
           template, cpuCount, allowInternetAccess, network, iam, mcp, volumeMounts, lifecycle,
           idempotencyKey, requestTimeoutMs, retries, signal,
-          timeoutMs: timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS, envs, metadata,
+          timeoutMs: timeout ?? Math.min(config.timeout ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS), envs, metadata,
           ...connectionOptions(config),
         };
         try {
@@ -240,8 +248,11 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
       pauseCapabilities: { memory: true },
 
-      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not bead's.
+      // The 24-hour limit in the e2b SDK docs is E2B's plan limit, not bead's: bead's only cap is
+      // the int32 seconds of its `timeout` field (MAX_TIMEOUT_MS). At the deadline the machine is
+      // deleted (https://docs.bead.run/sandbox.md); a long run reserves its cost from the balance up
+      // front, and a balance that can't cover it is bead's own 402.
+      lifetime: { maxMs: MAX_TIMEOUT_MS, defaultMs: DEFAULT_TIMEOUT_MS },
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

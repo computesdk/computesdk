@@ -332,10 +332,32 @@ describe('create', () => {
 });
 
 describe('commands', () => {
+  // Within one exec's hour, so these run as one streamed exec.
+  const T = { timeout: 60_000 };
+
+  it('runs an untimed or over-an-hour command as a shell job, never one exec', async () => {
+    const commands: string[] = [];
+    // Not a shell-tier reply, so the job start fails; only the route matters here.
+    fakeHeaven({ exec: command => { commands.push(command); return [exit(0)]; } });
+    const computer = await provider().instances.create();
+    await expect(computer.runCommand('long-job')).rejects.toThrow();
+    await expect(computer.runCommand('long-job', { timeout: 2 * 3_600_000 })).rejects.toThrow();
+    expect(commands.length).toBe(2);
+    expect(commands.every(command => !command.includes('long-job') && command.includes('base64'))).toBe(true);
+  });
+
+  it('runs a timed command under timeout(1) and reports its KILL at the deadline as 124', async () => {
+    const commands: string[] = [];
+    fakeHeaven({ exec: command => { commands.push(command); return [exit(137)]; }, execMs: 30 });
+    const computer = await provider().instances.create();
+    expect((await computer.runCommand('sleep 9', { timeout: 10 })).exitCode).toBe(124);
+    expect(commands[0]).toMatch(/^timeout -k 2 0\.010 /);
+  });
+
   it('keeps stdout and stderr apart and reports the exit status', async () => {
     fakeHeaven({ exec: () => [out('one\n'), err('oops\n'), out('two\n'), exit(3)] });
     const computer = await provider().instances.create();
-    const result = await computer.runCommand('anything');
+    const result = await computer.runCommand('anything', T);
     expect(result).toMatchObject({ stdout: 'one\ntwo\n', stderr: 'oops\n', exitCode: 3 });
   });
 
@@ -344,22 +366,22 @@ describe('commands', () => {
     const e = Buffer.from('é');
     const bytes = (values: number[]) => `${JSON.stringify({ stdout: Buffer.from(values).toString('base64') })}\n`;
     fakeHeaven({
-      exec: command => (command === 'lines'
+      exec: command => (command.includes('lines')
         // One line of the answer in three pieces of the response.
         ? [text.slice(0, 11), text.slice(11, 30), text.slice(30)]
         // One character in two pieces of output.
         : [bytes([0x68, e[0]]), bytes([e[1]]), exit(0)]),
     });
     const computer = await provider().instances.create();
-    expect((await computer.runCommand('lines')).stdout).toBe('héllo wörld\n');
-    expect((await computer.runCommand('character')).stdout).toBe('hé');
+    expect((await computer.runCommand('lines', T)).stdout).toBe('héllo wörld\n');
+    expect((await computer.runCommand('character', T)).stdout).toBe('hé');
   });
 
   it('hands output to the callbacks as it arrives', async () => {
     fakeHeaven({ exec: () => [out('a'), err('b'), out('c'), exit(0)] });
     const computer = await provider().instances.create();
     const seen: string[] = [];
-    const result = await computer.runCommand('anything', { onStdout: text => seen.push(`out:${text}`), onStderr: text => seen.push(`err:${text}`) });
+    const result = await computer.runCommand('anything', { ...T, onStdout: text => seen.push(`out:${text}`), onStderr: text => seen.push(`err:${text}`) });
     expect(seen).toEqual(['out:a', 'err:b', 'out:c']);
     expect(result.stdout).toBe('ac');
   });
@@ -367,7 +389,7 @@ describe('commands', () => {
   it('runs 512 at once for an account and starts the next as one ends, so Heaven refuses none', async () => {
     const fake = fakeHeaven({ execMs: 30, commandsAtOnce: 512 });
     const computer = await provider().instances.create();
-    const results = await Promise.all(Array.from({ length: 600 }, () => computer.runCommand('anything')));
+    const results = await Promise.all(Array.from({ length: 600 }, () => computer.runCommand('anything', T)));
     expect(results.every(result => result.exitCode === 0)).toBe(true);
     expect(fake.counts.mostCommandsAtOnce).toBe(512);
     expect(fake.counts.execRefused).toBe(0);
@@ -376,7 +398,7 @@ describe('commands', () => {
   it('fails when the answer ends without an exit status', async () => {
     fakeHeaven({ exec: () => [out('partial')] });
     const computer = await provider().instances.create();
-    await expect(computer.runCommand('anything')).rejects.toThrow(/without its exit status/);
+    await expect(computer.runCommand('anything', T)).rejects.toThrow(/without its exit status/);
   });
 });
 
@@ -499,5 +521,35 @@ describe('snapshots and templates', () => {
     expect(fake.deleted).toEqual([template.name]);
     expect((await compute.template.list()).map(listed => listed.id)).toEqual(['go']);
     expect(fake.computers.has(made.instanceId)).toBe(true);
+  });
+});
+
+describe('lifetime and pause', () => {
+  it('declares no runtime cap and no extend', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+
+  it('creates a Computer for a long request with no lifetime field (it runs until deleted)', async () => {
+    const fake = fakeHeaven();
+    const inner = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', async (input: any, init?: any) => {
+      if (String(input).includes('/v1/computer/create') && typeof init?.body === 'string') bodies.push(JSON.parse(init.body));
+      return inner(input, init);
+    });
+    const computer = await provider().instances.create({ timeout: 72 * 3_600_000, name: 'long-one' });
+    expect(fake.computers.get(computer.instanceId)?.state).toBe('running');
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) expect(Object.keys(body).filter(k => /time|ttl|expir|life/i.test(k))).toEqual([]);
+    expect((await computer.getInfo()).timeout).toBe(0);
+  });
+
+  it('pauses and resumes a Computer', async () => {
+    const fake = fakeHeaven();
+    const computer = await provider().instances.create();
+    await computer.pause!();
+    expect(fake.computers.get(computer.instanceId)?.state).toBe('paused');
+    await computer.resume!();
+    expect(fake.computers.get(computer.instanceId)?.state).toBe('running');
   });
 });

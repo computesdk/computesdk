@@ -410,10 +410,9 @@ describe('Mosaic ComputeSDK provider', () => {
       return json({ id: 'sbx-timeout', state: 'running', tti_ms: 4 });
     }) as typeof fetch;
 
-    const provider = mosaic({ ...config, maxConcurrentRequests: 1 });
-    const first = provider.sandbox.create({});
+    const first = mosaic({ ...config, maxConcurrentRequests: 1 }).sandbox.create({});
     // Queued behind a request that outlives the second caller's own deadline.
-    const second = provider.sandbox.create({ timeout: 300 });
+    const second = mosaic({ ...config, maxConcurrentRequests: 1, requestTimeoutMs: 300 }).sandbox.create({});
 
     await expect(second).resolves.toMatchObject({ sandboxId: 'sbx-timeout' });
     released();
@@ -823,7 +822,7 @@ describe('Mosaic ComputeSDK provider', () => {
     expect(transientCalls).toBe(6);
   });
 
-  it('kills the detached process and rejects when the command timeout expires', async () => {
+  it('kills the detached process and returns exit code 124 when the command timeout expires', async () => {
     vi.useFakeTimers();
     let killed = false;
 
@@ -840,9 +839,9 @@ describe('Mosaic ComputeSDK provider', () => {
       }
       if (url.pathname === '/v1/sandboxes/sbx-to/processes/proc-to/logs') {
         return json({
-          stdout: '',
+          stdout: url.searchParams.get('stdout_offset') === '0' ? 'partial\n' : '',
           stderr: '',
-          next_stdout_offset: 0,
+          next_stdout_offset: 8,
           next_stderr_offset: 0,
           state: 'running',
         });
@@ -856,10 +855,64 @@ describe('Mosaic ComputeSDK provider', () => {
 
     const sandbox = await mosaic(config).sandbox.create();
     const runPromise = sandbox.runCommand('sleep 120', { timeout: 60_000 });
-    const rejection = expect(runPromise).rejects.toThrow(/timed out after 60000ms/);
     await vi.runAllTimersAsync();
-    await rejection;
+    const result = await runPromise;
+    expect(result.exitCode).toBe(124);
+    expect(result.stdout).toBe('partial\n');
     expect(killed).toBe(true);
+  });
+
+  it('returns 124 when the guest reports the detached process timed out', async () => {
+    gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-tf', state: 'running', tti_ms: 5 }),
+      'POST /v1/sandboxes/sbx-tf/processes': () => json({ id: 'p', state: 'finished', exit_code: 137 }),
+      'GET /v1/sandboxes/sbx-tf/processes/p/logs': () =>
+        json({ stdout: '', stderr: '', next_stdout_offset: 0, next_stderr_offset: 0, state: 'finished' }),
+      'GET /v1/sandboxes/sbx-tf/processes/p': () =>
+        json({ id: 'p', state: 'finished', exit_code: 137, termination: { signal: 'SIGKILL', timed_out: true } }),
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    const result = await sandbox.runCommand('sleep 120', { timeout: 60_000 });
+    expect(result.exitCode).toBe(124);
+  });
+
+  it('returns 124 when a short synchronous exec outlives its timeout', async () => {
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes') return json({ id: 'sbx-st', state: 'running', tti_ms: 1 });
+      // The exec never answers; only our abort ends it.
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+      });
+    }) as typeof fetch;
+    const sandbox = await mosaic(config).sandbox.create();
+    vi.useFakeTimers();
+    const run = sandbox.runCommand('sleep 5', { timeout: 10 });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect((await run).exitCode).toBe(124);
+  });
+
+  it('maps a signal exit after the deadline on synchronous exec to 124', async () => {
+    gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-sk', state: 'running', tti_ms: 1 }),
+      'POST /v1/sandboxes/sbx-sk/exec': () => new Promise<Response>((resolve) =>
+        setTimeout(() => resolve(json({ stdout: '', stderr: '', exit_code: 137, tti_ms: 1 })), 30)) as unknown as Response,
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    expect((await sandbox.runCommand('sleep 5', { timeout: 20 })).exitCode).toBe(124);
+  });
+
+  it('puts no deadline on a command run without a timeout', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-nt', state: 'running', tti_ms: 1 }),
+      'POST /v1/sandboxes/sbx-nt/exec': () => json({ stdout: 'ok', stderr: '', exit_code: 0, tti_ms: 1 }),
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    setTimeoutSpy.mockClear();
+    expect((await sandbox.runCommand('long')).exitCode).toBe(0);
+    expect(calls[1].body).not.toHaveProperty('timeout_ms');
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
   });
 
   it('falls back to /exec when POST /processes is refused before launch for keep_no_output or isolated live recovery', async () => {
@@ -1115,18 +1168,32 @@ describe('Mosaic ComputeSDK provider', () => {
     expect(calls[0].body.max_lifetime_seconds).toBe(expected);
   });
 
-  it('omits max_lifetime_seconds when create timeout is non-positive or absent', async () => {
+  it('omits max_lifetime_seconds when create has no timeout, and refuses a non-positive one before create', async () => {
     const calls = gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-no-deadline', state: 'running', tti_ms: 8 }),
+      'GET /v1/sandboxes/sbx-no-deadline': () =>
+        json({ id: 'sbx-no-deadline', template: 'node-20', state: 'running', memory_mb: 4096, vcpu: 2 }),
     });
 
     const provider = mosaic(config);
-    await provider.sandbox.create({ templateId: 'node-20' });
-    await provider.sandbox.create({ templateId: 'node-20', timeout: 0 });
-    await provider.sandbox.create({ templateId: 'node-20', timeout: -5_000 });
+    const sandbox = await provider.sandbox.create({ templateId: 'node-20' });
+    await expect(provider.sandbox.create({ templateId: 'node-20', timeout: 0 })).rejects.toMatchObject({ name: 'InstanceLifetimeError' });
+    await expect(provider.sandbox.create({ templateId: 'node-20', timeout: -5_000 })).rejects.toMatchObject({ name: 'InstanceLifetimeError' });
+    expect(calls).toHaveLength(1);
     expect(calls[0].body).not.toHaveProperty('max_lifetime_seconds');
-    expect(calls[1].body).not.toHaveProperty('max_lifetime_seconds');
-    expect(calls[2].body).not.toHaveProperty('max_lifetime_seconds');
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
+  it('reports the configured lifetime from getInfo and declares itself unbounded', async () => {
+    gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-life', state: 'running', tti_ms: 8 }),
+      'GET /v1/sandboxes/sbx-life': () =>
+        json({ id: 'sbx-life', template: 'node-20', state: 'running', memory_mb: 4096, vcpu: 2 }),
+    });
+    const provider = mosaic(config);
+    expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
+    const sandbox = await provider.sandbox.create({ snapshotId: 'snap-1', timeout: 5_100 });
+    expect((await sandbox.getInfo()).timeout).toBe(6_000);
   });
 
   it('volume.list returns empty array when gateway omits volumes field', async () => {
@@ -1135,30 +1202,26 @@ describe('Mosaic ComputeSDK provider', () => {
     });
 
     const sdk = mosaic(config);
-    expect(await sdk.volume.list()).toEqual([]);
+    expect(await sdk.volume!.list()).toEqual([]);
   });
 
-  it('does not shorten create HTTP wait below caller timeout or requestTimeoutMs floor', async () => {
+  it('waits on create by requestTimeoutMs (or the image default), never by the sandbox lifetime', async () => {
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-    gateway({
+    const calls = gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-long-create', state: 'running', tti_ms: 8 }),
     });
 
     await mosaic(config).sandbox.create({ image: 'python:3.12-slim', timeout: 600_000 });
-    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(true);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 210_000)).toBe(true);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(false);
+    expect(calls[0].body.max_lifetime_seconds).toBe(600);
 
     setTimeoutSpy.mockClear();
     await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
       image: 'python:3.12-slim',
       timeout: 600_000,
     });
-    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(true);
-
-    setTimeoutSpy.mockClear();
-    await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
-      image: 'python:3.12-slim',
-      timeout: 10_000,
-    });
     expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 45_000)).toBe(true);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(false);
   });
 });

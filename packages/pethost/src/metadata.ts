@@ -27,9 +27,11 @@ export interface PethostMetadataConfig {
   template?: string;
   /** Size of new sandboxes: SMALL, DEFAULT, LARGE or XLARGE. */
   size?: unknown;
-  /** Idle timeout in milliseconds. */
+  /** Lifetime in milliseconds: deletes a sandbox this long after its create (lifecycle.deleteAfterSeconds). */
   timeout?: number;
-  /** Deletes a sandbox this many seconds after its create. */
+  /** Idle timeout in milliseconds (lifecycle.deleteAfterIdleSeconds). */
+  idleTimeout?: number;
+  /** Deletes a sandbox this many seconds after its create; `timeout` wins when both are set. */
   deleteAfterSeconds?: number;
   /** Who commands run as when a command names none. */
   user?: string;
@@ -62,9 +64,18 @@ export const pethostSizes: InstanceSizeResolver<PethostMetadataConfig> = (_confi
   };
 };
 
-// No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
-// the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
-export const pethostLifetime = {} as const;
+/**
+ * No cap: lifecycle.deleteAfterSeconds is "Absent = never in createSandbox" and "0 = never"
+ * (pethost SDK 0.11.1, dist/sandboxes/index.d.ts `LifecycleInput.deleteAfterSeconds`; a uint32 of
+ * seconds when set). `timeout` maps to it; without one the sandbox runs until deleted, unless its
+ * template sets one. No default applied here.
+ * Idle (no runtime call, stream, SSH session, port request, or command started with keepAwake):
+ * Pethost pauses a sandbox after pauseAfterIdleSeconds (default 300; memory and processes kept, any
+ * call resumes it) and stops it after stopAfterIdleSeconds (default 1800; processes end, disk kept).
+ * A create `timeout` sets both to 0 unless `settings.lifecycle` sets them, so the sandbox keeps
+ * running unattended for its lifetime; without a `timeout` the defaults apply.
+ */
+export const pethostLifetime = { unbounded: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const pethostPauseCapabilities: PauseCapabilities = { memory: true };

@@ -600,7 +600,7 @@ describe('sandbox creation', () => {
       .mockResolvedValue(undefined as any); // eslint-disable-line @typescript-eslint/no-explicit-any
 
     const provider = buddy({ token: 't', workspace: 'w', project: 'p' });
-    await expect(provider.sandbox.create({ snapshotId: 'snap', timeout: 300_000 }))
+    await expect(provider.sandbox.create({ snapshotId: 'snap', timeout: 7_200_000 }))
       .rejects.toThrow(/quota exceeded/);
     expect(remove).toHaveBeenCalledTimes(2);
     expect(remove).toHaveBeenCalledWith({ path: { id: 'sb-new' } });

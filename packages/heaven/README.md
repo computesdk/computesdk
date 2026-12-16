@@ -82,7 +82,7 @@ A Computer without a size shares all of its pool's vCPUs and memory with the poo
 
 ## Features
 
-- **Commands** - `runCommand` runs in the login shell, as `ssh <name>@heaven.dev <command>` does, and takes `cwd`, `env`, `timeout` and `background`. A command may run for an hour and its output has no limit. A command stopped by its timeout reports exit code 124, and everything it started is stopped with it.
+- **Commands** - `runCommand` runs in the login shell, as `ssh <name>@heaven.dev <command>` does, and takes `cwd`, `env`, `timeout` and `background`. One exec runs for at most an hour, so a command with no `timeout`, or a longer one, runs as a background shell job that only its own `timeout` stops; its output has no limit. A command stopped by its timeout reports exit code 124, and everything it started is stopped with it.
 - **Live output** - with `onStdout`/`onStderr`, output arrives from Heaven's streamed exec as the command writes it.
 - **Processes** - `startProcess` uses ComputeSDK's shell process runtime.
 - **Filesystem** - files are read and written through Heaven's upload and download, whole at any size. Directory operations run as shell commands.

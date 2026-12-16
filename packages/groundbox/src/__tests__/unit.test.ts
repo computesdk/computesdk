@@ -267,12 +267,42 @@ describe('groundbox commands', () => {
     expect(result).toMatchObject({ stdout: 'out', stderr: 'err', exitCode: 0 });
   });
 
-  it('uses the 60 second default and the one hour maximum', async () => {
-    const { api, instance } = await setup({ 'POST /sandboxes/:id/exec': exec });
+  it('runs a command with no timeout or one over an hour on the exec stream, never the capped exec call', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    class Socket extends EventTarget {
+      readyState = 0;
+      constructor() {
+        super();
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.dispatchEvent(new Event('open'));
+        });
+      }
+      send(text: string) {
+        const message = JSON.parse(text) as Record<string, unknown>;
+        sent.push(message);
+        if (message.type !== 'start') return;
+        for (const reply of [
+          { type: 'started', exec_id: 'ex_0123456789abcdef' },
+          { type: 'exit', exit_code: 0, duration_ms: 20, timed_out: false },
+        ]) {
+          this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(reply) }));
+        }
+      }
+      close() {}
+    }
+    const { api, instance } = await setup({ 'POST /sandboxes/:id/exec': exec }, { WebSocket: Socket as unknown as typeof WebSocket });
     await instance.runCommand('true');
-    expect(api.last().body).toEqual({ cmd: 'true', timeout_s: 60 });
     await instance.runCommand('true', { timeout: 24 * 3_600_000 });
+    await instance.runCommand('true', { timeout: 3_600_000 });
+    expect(sent.map((m) => m.timeout_s)).toEqual([30 * 24 * 3600, 24 * 3600]);
     expect(api.last().body).toEqual({ cmd: 'true', timeout_s: 3600 });
+  });
+
+  it('sends a background command with no timeout the 30 day maximum, not the one hour default', async () => {
+    const { api, instance } = await setup({ 'POST /sandboxes/:id/commands': { id: 'ex_0123456789abcdef', state: 'running' } });
+    await instance.runCommand('serve', { background: true });
+    expect(api.last().body).toEqual({ cmd: 'serve', timeout_s: 30 * 24 * 3600 });
   });
 
   it('starts a background command with nobody waiting for it', async () => {
@@ -283,10 +313,10 @@ describe('groundbox commands', () => {
     expect(result).toMatchObject({ stdout: '', stderr: '', exitCode: 0 });
   });
 
-  it('never reports a command killed at its timeout as a success', async () => {
+  it('reports a command killed at its timeout as exit code 124', async () => {
     const answers = [{ ...exec, exit_code: 137, timed_out: true }, { ...exec, exit_code: 0, timed_out: true }];
     const { instance } = await setup({ 'POST /sandboxes/:id/exec': () => answers.shift() });
-    expect((await instance.runCommand('sleep 9', { timeout: 1000 })).exitCode).toBe(137);
+    expect((await instance.runCommand('sleep 9', { timeout: 1000 })).exitCode).toBe(124);
     expect((await instance.runCommand('sleep 9', { timeout: 1000 })).exitCode).toBe(124);
   });
 
@@ -482,7 +512,8 @@ describe('groundbox pause, resume and lifetime', () => {
     expect(provider.instances.lifetime).toEqual({ defaultMs: 3_600_000, maxMs: 30 * 86_400_000, extendable: true });
     await instance.extendLifetime!(600_000);
     expect(api.last().body).toEqual({ timeout_minutes: 10 });
-    await instance.extendLifetime!(60 * 86_400_000);
+    await expect(instance.extendLifetime!(60 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
+    await instance.extendLifetime!(30 * 86_400_000);
     expect(api.last().body).toEqual({ timeout_minutes: 43_200 });
   });
 });

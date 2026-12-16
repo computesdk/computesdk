@@ -31,6 +31,7 @@ import type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
   CreateVolumeOptions,
   ListVolumesOptions,
   ProcessRuntimeOptions,
@@ -51,6 +52,8 @@ import { ShellFileSystem } from './shell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
+import { resolveLifetimeOptions, validateExtendMs } from '../lifetime';
+import { TIMEOUT_EXIT_CODE } from './stream-process.js';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
 import type { SandboxPlan } from '../router/types.js';
 
@@ -363,8 +366,13 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   resume?: (instance: TInstance) => Promise<TInstance | void>;
   pauseCapabilities?: PauseCapabilities;
 
-  /** How long instances may live. `extendable` is derived from `extendLifetime`. */
-  lifetime?: Omit<LifetimeCapabilities, 'extendable'>;
+  /**
+   * The configured running interval: `maxMs`, `unbounded`, or `unknown`.
+   * `extendable` is derived
+   * from `extendLifetime`. An undeclared or unknown limit never qualifies for
+   * `minLifetimeMs`.
+   */
+  lifetime?: DeclaredLifetime;
   /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
    * Keeps the instance alive for `ms` more from now, within `lifetime.maxMs`:
@@ -574,7 +582,10 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     }
     if (methods.extendLifetime) {
       const extend = methods.extendLifetime.bind(methods);
-      this.extendLifetime = (ms) => extend(this.instance, ms);
+      this.extendLifetime = async (ms) => {
+        const declared = methods.lifetime ? { ...methods.lifetime, extendable: true } : undefined;
+        await extend(this.instance, validateExtendMs(providerName, declared, ms));
+      };
     }
   }
 
@@ -627,6 +638,7 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     command: string,
     options?: RunCommandOptions
   ): Promise<CommandResult> {
+    options = normalizeCommandTimeout(options);
     if (options?.onStdout || options?.onStderr) {
       if (options.background) {
         throw new Error('runCommand with streaming callbacks does not support background mode.');
@@ -729,9 +741,13 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
       }
     }
 
-    // Pass command and options directly to provider - no preprocessing
-    // Provider is responsible for handling cwd, env, background, etc.
-    return await this.methods.runCommand(this.instance, command, options);
+    // Pass command and options directly to provider - no preprocessing.
+    // The provider handles cwd, env, background and the timeout itself (kill,
+    // exit 124); the backstop only stops a provider that never returns from
+    // holding the caller past its deadline.
+    const run = this.methods.runCommand(this.instance, command, options);
+    if (options?.timeout === undefined || options.background) return await run;
+    return await withCommandBackstop(run, options.timeout);
   }
 
   /**
@@ -1165,8 +1181,11 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     if (methods.lifetime?.unbounded && methods.lifetime.maxMs !== undefined) {
       throw new Error(`${providerName}: lifetime declares both maxMs and unbounded; a provider has a limit or it doesn't`);
     }
+    if (methods.lifetime?.routed && (methods.lifetime.maxMs !== undefined || methods.lifetime.unbounded)) {
+      throw new Error(`${providerName}: a routed lifetime declares no maxMs or unbounded of its own`);
+    }
     if (methods.lifetime || methods.extendLifetime) {
-      this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
+      this.lifetime = { ...(methods.lifetime as Omit<LifetimeCapabilities, 'extendable'> | undefined), extendable: !!methods.extendLifetime };
     }
     const plan = methods.plan;
     if (plan) {
@@ -1199,6 +1218,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const standardRequest = hasInstanceSizeRequest(options);
     if (standardRequest) validateInstanceSizeOptions(options!);
     throwIfAborted(options?.signal);
+    options = resolveLifetimeOptions(this.providerName, this.lifetime, options);
     let sizing: InstanceSizeMetadata | undefined;
     if (standardRequest && options) {
       const resolution = this.providerInstance.sizes!.resolve(options.sizeClass!, options);
@@ -1487,4 +1507,53 @@ export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnaps
   return (config: TConfig & ProcessRuntimeOptions) => {
     return new GeneratedProvider(config, providerConfig);
   };
+}
+
+
+/** Client-side margin past a command's timeout before the backstop gives up on the provider. */
+const COMMAND_BACKSTOP_GRACE_MS = 30_000;
+
+/** `timeout: 0` means no timeout. Drop it so every adapter sees the same thing. */
+function normalizeCommandTimeout(options?: RunCommandOptions): RunCommandOptions | undefined {
+  if (!options || options.timeout === undefined) return options;
+  if (!Number.isFinite(options.timeout) || options.timeout < 0) {
+    throw new RangeError('Command timeout must be a non-negative finite number of milliseconds');
+  }
+  if (options.timeout > 0) return options;
+  const { timeout: _none, ...rest } = options;
+  return rest;
+}
+
+/**
+ * Resolves with the provider's result, or with exit 124 once the command's
+ * timeout plus a grace period has passed without one. The provider is still
+ * responsible for killing the command; this only bounds how long the caller waits.
+ */
+async function withCommandBackstop(run: Promise<CommandResult>, timeoutMs: number): Promise<CommandResult> {
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs + COMMAND_BACKSTOP_GRACE_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const backstop = new Promise<CommandResult>((resolve) => {
+    const schedule = () => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        resolve({
+          stdout: '',
+          stderr: `computesdk: the provider did not return within the ${timeoutMs} ms timeout (+${COMMAND_BACKSTOP_GRACE_MS} ms); the command may still be running`,
+          exitCode: TIMEOUT_EXIT_CODE,
+          durationMs: Date.now() - startedAt,
+        });
+        return;
+      }
+      // Node schedules delays greater than a signed 32-bit integer for 1 ms.
+      timer = setTimeout(schedule, Math.min(Math.ceil(remaining), 2_147_483_647));
+      (timer as { unref?: () => void }).unref?.();
+    };
+    schedule();
+  });
+  try {
+    return await Promise.race([run, backstop]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

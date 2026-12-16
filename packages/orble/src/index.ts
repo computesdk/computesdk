@@ -8,8 +8,8 @@
  * endpoint; mkdir, readdir, exists and remove run as shell commands.
  */
 
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { orbleSizes, orblePauseCapabilities } from './metadata';
+import { defineProvider, escapeShellArg, runCommandViaShell } from '@computesdk/provider';
+import { orbleLifetime, orbleSizes, orblePauseCapabilities } from './metadata';
 import type { OrbleConfig, OrbleUser } from './metadata';
 
 export { ORBLE_SIZES, orbleMetadata } from './metadata';
@@ -72,9 +72,12 @@ interface ExecResponse {
 type FsRunCommand = (sandbox: OrbleSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
 
-// Orble stops a command after at most 600 s. Exec answers within about 50 s; a command still running then comes back
-// as a job, which exec() polls until it ends.
+// Orble stops a command after at most 600 s, and one sent without timeout_s too ("Maximum timeout: 600 seconds; exit
+// code on timeout: 124", orble.tech/docs/typescript). Exec answers within about 50 s; a command still running then
+// comes back as a job, which exec() polls until it ends. An untimed or longer command runs through runCommandViaShell.
 const EXEC_MAX_TIMEOUT_S = 600;
+/** Filesystem helpers are short: one exec each, bounded by the exec cap. */
+const FS_COMMAND_OPTIONS: RunCommandOptions = { timeout: EXEC_MAX_TIMEOUT_S * 1000 };
 
 function resolveConfig(config: OrbleConfig) {
   const env = typeof process !== 'undefined' ? process.env : undefined;
@@ -184,8 +187,9 @@ function createBody(options: CreateInstanceOptions = {}): Record<string, unknown
   const from = options.snapshotId ?? options.templateId;
   if (from) body.from = from;
   if (options.name) body.name = options.name;
-  // Orble sets it before create returns, and deletes the box if that fails.
-  if (options.keepAwake === true) body.keep_awake = true;
+  // Orble sets it before create returns, and deletes the box if that fails. A requested lifetime
+  // keeps the box awake too: idle suspension would freeze a quiet job (orbleLifetime).
+  if (options.keepAwake === true || (options.keepAwake === undefined && options.timeout !== undefined)) body.keep_awake = true;
   return body;
 }
 
@@ -245,7 +249,7 @@ async function deleteSnapshot(config: OrbleConfig, name: string): Promise<void> 
 }
 
 async function mustSucceed(run: FsRunCommand, sandbox: OrbleSandbox, command: string, what: string): Promise<CommandResult> {
-  const result = await run(sandbox, command);
+  const result = await run(sandbox, command, FS_COMMAND_OPTIONS);
   if (result.exitCode !== 0) throw new Error(`Failed to ${what}: ${result.stderr.trim() || `exit code ${result.exitCode}`}`);
   return result;
 }
@@ -255,6 +259,7 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
   sizes: orbleSizes,
   methods: {
     instances: {
+      lifetime: orbleLifetime,
       create: async (config: OrbleConfig, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const data = await request<OrbleBoxData>(auth, 'POST', '/v1/boxes', createBody(options));
@@ -279,7 +284,13 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
         await request(auth, 'DELETE', boxPath(instanceId));
       },
 
-      runCommand: async (sandbox: OrbleSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
+      runCommand: async function runCommand(sandbox: OrbleSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+        // One exec stops at 600 s, so an untimed or longer command runs as a shell job that only its own timeout kills
+        // (exit 124). The job's own execs are short and always carry a timeout.
+        if (!options?.background && (options?.timeout === undefined || options.timeout > EXEC_MAX_TIMEOUT_S * 1000)) {
+          const user = userFor(sandbox, options);
+          return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, { ...opts, user } as RunCommandOptions), command, options ?? {});
+        }
         const start = Date.now();
         const data = await exec(sandbox, wrapCommand(command, options), options);
         return { stdout: data.stdout ?? '', stderr: data.stderr ?? '', exitCode: data.exit_code, durationMs: Date.now() - start };
@@ -366,7 +377,7 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
             });
         },
         exists: async (sandbox: OrbleSandbox, path: string, run: FsRunCommand): Promise<boolean> => {
-          const result = await run(sandbox, `test -e ${shellPath(path)}`);
+          const result = await run(sandbox, `test -e ${shellPath(path)}`, FS_COMMAND_OPTIONS);
           return result.exitCode === 0;
         },
         remove: async (sandbox: OrbleSandbox, path: string, run: FsRunCommand): Promise<void> => {

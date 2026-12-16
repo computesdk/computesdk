@@ -58,6 +58,19 @@ export const upstashSizes: InstanceSizeResolver<UpstashConfig> = (_config, profi
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const upstashPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { ephemeral: false } };
 
+// Unbounded with `keepAlive: true` on a paid plan: "the box stays on between
+// sessions instead of auto-pausing when idle" (Idle behavior: "Stays on";
+// node_modules/@upstash/box/docs/overall/keep-alive.mdx,
+// https://upstash.com/docs/box/overall/keep-alive). Keep-alive needs a paid
+// plan ("On the free plan, creating a box with `keepAlive: true` fails with a
+// `403`"). Without it a box with no active commands auto-pauses "after 1 hour
+// on the free plan and 6 hours on paid plans" (files kept, processes not;
+// docs/overall/how-it-works.mdx), so `create` turns keep-alive on when the
+// requested timeout is longer than that 6 h idle window. An ephemeral box
+// (`ephemeral: true`) is capped at its `ttl`, "Max 259200 (3 days)"
+// (EphemeralBoxConfig.ttl); a longer ephemeral request is refused.
+export const upstashLifetime = { unbounded: true } as const;
+
 /**
  * The provider's declarations for a config, matching `upstash(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -73,6 +86,6 @@ export function upstashMetadata(config: UpstashConfig = {}): {
     name: 'upstash',
     sizes: createInstanceSizeManager(config, upstashSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: upstashPauseCapabilities },
+    sandbox: { lifetime: { ...upstashLifetime, extendable: false }, pause: upstashPauseCapabilities },
   };
 }

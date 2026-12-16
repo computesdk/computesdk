@@ -50,6 +50,10 @@ export const railwaySizes: InstanceSizeResolver<RailwayConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { resources: { cpu: profile.vcpus, memoryGB } } };
 };
 
+// Hobby and Pro can disable idle deletion. Free and Trial require it.
+// https://docs.railway.com/sandboxes#disable-the-idle-timeout
+export const railwayLifetime = { unbounded: true } as const;
+
 /**
  * The provider's declarations for a config, matching `railway(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -65,6 +69,6 @@ export function railwayMetadata(config: RailwayConfig = {}): {
     name: 'railway',
     sizes: createInstanceSizeManager(config, railwaySizes),
     regions: createRegionManager(config, railwayRegions),
-    sandbox: {},
+    sandbox: { lifetime: { ...railwayLifetime, extendable: false } },
   };
 }

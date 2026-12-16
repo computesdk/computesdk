@@ -24,6 +24,7 @@ import {
   promigenceRegions,
   promigenceSizes,
   promigenceLifetime,
+  PROMIGENCE_MAX_LIFETIME_MS,
   show,
   promigencePauseCapabilities,
 } from './metadata';
@@ -69,8 +70,8 @@ export interface PromigenceConfig {
    */
   snapshot?: string;
   /**
-   * Sandbox lifetime in milliseconds when `create()` sets none; also the bound on a command that
-   * sets none. Default: your account's.
+   * Sandbox lifetime in milliseconds (running time) when `create()` sets none, clamped to 24 h.
+   * Default: your account's (15 minutes unless raised).
    */
   timeout?: number;
   /** Size of a sandbox created from an `image`. Rejected without an image: a snapshot keeps its size. */
@@ -263,19 +264,28 @@ function labelsOf(metadata: unknown): Record<string, string> | undefined {
   return Object.keys(labels).length > 0 ? labels : undefined;
 }
 
-/** The SDK options for one command: its own timeout, else the provider config's. */
-function runOpts(options: RunCommandOptions | undefined, config: PromigenceConfig): Omit<CommandRunOpts, 'background'> {
-  const timeoutMs = options?.timeout ?? config.timeout;
+/**
+ * The SDK options for one command. Only its own timeout bounds it: without one it sends
+ * `timeoutMs: 0` ("no bound of its own: the command lives as long as the sandbox"), since the SDK
+ * otherwise bounds it by the sandbox's timeout, else 15 minutes (core.d.ts `CommandRunOpts`).
+ */
+function runOpts(options: RunCommandOptions | undefined): Omit<CommandRunOpts, 'background'> {
   return {
     throwOnExit: false,
     ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(options?.env && Object.keys(options.env).length > 0 ? { envs: options.env } : {}),
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    timeoutMs: options?.timeout ?? 0,
   };
 }
 
-function toComputeResult(r: PromigenceCommandResult, startedAt: number): CommandResult {
-  return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, durationMs: Date.now() - startedAt };
+/**
+ * With `throwOnExit: false` a command killed at its own bound resolves with `timedOut: true` (exit 137
+ * from Promigence, core.d.ts `CommandResult.timedOut`); that is 124 here. `killedAtDeadline` is our own
+ * streaming watchdog's kill.
+ */
+function toComputeResult(r: PromigenceCommandResult, startedAt: number, killedAtDeadline = false): CommandResult {
+  const exitCode = r.timedOut || killedAtDeadline ? TIMEOUT_EXIT_CODE : r.exitCode;
+  return { stdout: r.stdout, stderr: r.stderr, exitCode, durationMs: Date.now() - startedAt };
 }
 
 function toFileEntry(e: EntryInfo): FileEntry {
@@ -476,7 +486,8 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
             'Pass one of them.'
           );
         }
-        const timeoutMs = o.timeout ?? config.timeout;
+        // Core has refused a create timeout past maxMs; the config's is clamped to it here.
+        const timeoutMs = o.timeout ?? (config.timeout === undefined ? undefined : Math.min(config.timeout, PROMIGENCE_MAX_LIFETIME_MS));
         const spendCap = spendCapFor(o.spendCap, config);
         const tier = o.tier ?? config.tier;
         const optimizeFor = o.optimizeFor ?? config.optimizeFor;
@@ -576,18 +587,20 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         if (options?.background) {
           // Started and left running; its output is not collected.
           try {
-            await inst.sandbox.commands.run(command, { ...runOpts(options, inst.config), background: true });
+            await inst.sandbox.commands.run(command, { ...runOpts(options), background: true });
             return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startedAt };
           } catch (e) {
             rethrow(e, 'background command');
           }
         }
         try {
-          const r = await inst.sandbox.commands.run(command, runOpts(options, inst.config));
+          const r = await inst.sandbox.commands.run(command, runOpts(options));
           return toComputeResult(r, startedAt);
         } catch (e) {
           if (e instanceof CommandExitError) {
-            return { stdout: e.stdout, stderr: e.stderr, exitCode: e.exitCode, durationMs: Date.now() - startedAt };
+            // Killed at its own timeout: 137 from Promigence, 124 here.
+            const exitCode = e instanceof CommandTimeoutError ? TIMEOUT_EXIT_CODE : e.exitCode;
+            return { stdout: e.stdout, stderr: e.stderr, exitCode, durationMs: Date.now() - startedAt };
           }
           rethrow(e, 'command');
         }
@@ -603,7 +616,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         let handle: CommandHandle;
         try {
           handle = await inst.sandbox.commands.run(command, {
-            ...runOpts(options, inst.config),
+            ...runOpts(options),
             background: true,
             ...(options.onStdout ? { onStdout: options.onStdout } : {}),
             ...(options.onStderr ? { onStderr: options.onStderr } : {}),
@@ -629,7 +642,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         const timer =
           options.timeout === undefined ? undefined : setTimeout(() => void atDeadline(), options.timeout);
         try {
-          return toComputeResult(await handle.wait(), startedAt);
+          const r = await handle.wait();
+          // Killed by the watchdog below: its result is the kill's 137, which is a timeout.
+          return toComputeResult(r, startedAt, timedOut && r.exitCode !== 0);
         } catch (e) {
           if (e instanceof CommandExitError) {
             const pastTimeout = timedOut || e instanceof CommandTimeoutError;
@@ -659,9 +674,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
           provider: PROVIDER,
           status: rec.state === 'ended' ? 'stopped' : 'running',
           createdAt: createdAtOf(rec),
-          // The sandbox's own lifetime, else the config's. When neither names one, your account's
-          // default applies and is not known here, so it is NaN: 0 would read as a real lifetime.
-          timeout: typeof rec.timeout_ms === 'number' ? rec.timeout_ms : (inst.config.timeout ?? Number.NaN),
+          // The sandbox's own lifetime, else the config's; 0 when neither names one (your account's
+          // default applies and is not known here).
+          timeout: typeof rec.timeout_ms === 'number' ? rec.timeout_ms : (inst.config.timeout ?? 0),
           metadata: {
             state: rec.state,
             runId: inst.sandbox.runId,
@@ -723,8 +738,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
 
       pauseCapabilities: promigencePauseCapabilities,
 
-      // Neither a default nor a cap to declare: both are account limits (`me().limits`
-      // default_timeout_s and max_session_s), not fixed by Promigence.
+      // 24 h on Dedicated, 1 h on Pay as you go (see metadata.ts).
       lifetime: promigenceLifetime,
       extendLifetime,
 

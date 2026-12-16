@@ -802,7 +802,7 @@ describe('pause/resume and snapshot capabilities', () => {
     expect(forever.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
     // A max and "no limit" contradict each other; the declaration is a bug.
     expect(() =>
-      defineProvider({ name: 'mock', methods: { sandbox: { ...base(), lifetime: { maxMs: 3600000, unbounded: true } } } })({}),
+      defineProvider({ name: 'mock', methods: { sandbox: { ...base(), lifetime: { maxMs: 3600000, unbounded: true } as any } } })({}),
     ).toThrow(/maxMs.*unbounded/)
   })
 
@@ -820,5 +820,94 @@ describe('pause/resume and snapshot capabilities', () => {
     })({ token: 't' })
     await provider.snapshot!.waitUntilReady!('snap-1', { timeoutMs: 1000 })
     expect(waitUntilReady).toHaveBeenCalledWith({ token: 't' }, 'snap-1', { timeoutMs: 1000 })
+  })
+})
+
+describe('lifetime contract', () => {
+  const base = () => ({
+    create: vi.fn().mockResolvedValue({ sandbox: { id: 'v1' }, sandboxId: 'p-1' }),
+    getById: vi.fn().mockResolvedValue(null),
+    list: vi.fn().mockResolvedValue([]),
+    destroy: vi.fn().mockResolvedValue(undefined),
+    runCommand: vi.fn().mockResolvedValue({ stdout: '', stderr: '', exitCode: 0, durationMs: 1 } as CommandResult),
+    getInfo: vi.fn(),
+    getUrl: vi.fn(),
+    getInstance: (native: any) => native,
+  })
+  const capped = (extra: Record<string, unknown> = {}) => {
+    const sandbox = { ...base(), lifetime: { defaultMs: 300000, maxMs: 3600000 } as const, ...extra }
+    return { sandbox, provider: defineProvider({ name: 'capped', methods: { sandbox } })({}) }
+  }
+  const refusal = async (promise: Promise<unknown>) => {
+    try { await promise } catch (error) { return error as { name: string; code: string } }
+    throw new Error('expected a refusal')
+  }
+
+  it('refuses a timeout above maxMs, or not positive, before calling create', async () => {
+    const { sandbox, provider } = capped()
+    expect(await refusal(provider.sandbox.create({ timeout: 3600001 }))).toMatchObject({ name: 'InstanceLifetimeError', code: 'exceeds' })
+    expect(await refusal(provider.sandbox.create({ timeout: 0 }))).toMatchObject({ code: 'invalid' })
+    expect(await refusal(provider.sandbox.create({ timeout: Number.NaN }))).toMatchObject({ code: 'invalid' })
+    expect(sandbox.create).not.toHaveBeenCalled()
+    await provider.sandbox.create({ timeout: 3600000 })
+    expect(sandbox.create).toHaveBeenCalledWith({}, { timeout: 3600000 })
+  })
+
+  it('consumes minLifetimeMs: fills an omitted timeout, refuses a provider that cannot fit', async () => {
+    const { sandbox, provider } = capped()
+    await provider.sandbox.create({ minLifetimeMs: 1800000 })
+    expect(sandbox.create).toHaveBeenLastCalledWith({}, { timeout: 1800000 })
+    await provider.sandbox.create({ minLifetimeMs: 600000, timeout: 1200000 })
+    expect(sandbox.create).toHaveBeenLastCalledWith({}, { timeout: 1200000 })
+    expect(await refusal(provider.sandbox.create({ minLifetimeMs: 72 * 3600000 }))).toMatchObject({ code: 'insufficient' })
+    expect(await refusal(provider.sandbox.create({ minLifetimeMs: 600000, timeout: 60000 }))).toMatchObject({ code: 'invalid' })
+
+    const forever = { ...base(), lifetime: { unbounded: true } as const }
+    await defineProvider({ name: 'forever', methods: { sandbox: forever } })({}).sandbox.create({ minLifetimeMs: 72 * 3600000 })
+    expect(forever.create).toHaveBeenCalledWith({}, { timeout: 72 * 3600000 })
+
+    const unknown = base()
+    const undeclared = defineProvider({ name: 'unknown', methods: { sandbox: unknown } })({})
+    expect(await refusal(undeclared.sandbox.create({ minLifetimeMs: 60000 }))).toMatchObject({ code: 'unknown' })
+    expect(unknown.create).not.toHaveBeenCalled()
+  })
+
+  it('passes timeout and minLifetimeMs through to a routed provider', async () => {
+    const routed = { ...base(), lifetime: { routed: true } as const }
+    const provider = defineProvider({ name: 'router', methods: { sandbox: routed } })({})
+    expect(provider.sandbox.lifetime).toEqual({ routed: true, extendable: false })
+    await provider.sandbox.create({ minLifetimeMs: 72 * 3600000 })
+    expect(routed.create).toHaveBeenCalledWith({}, { minLifetimeMs: 72 * 3600000 })
+  })
+
+  it('validates extendLifetime against maxMs before asking the adapter', async () => {
+    const extendLifetime = vi.fn().mockResolvedValue(undefined)
+    const { provider } = capped({ extendLifetime })
+    const instance = await provider.sandbox.create()
+    expect(await refusal(instance.extendLifetime!(3600001))).toMatchObject({ code: 'exceeds' })
+    expect(await refusal(instance.extendLifetime!(-1))).toMatchObject({ code: 'invalid' })
+    expect(extendLifetime).not.toHaveBeenCalled()
+    await instance.extendLifetime!(600000)
+    expect(extendLifetime).toHaveBeenCalledWith({ id: 'v1' }, 600000)
+  })
+
+  it('treats a command timeout of 0 as no timeout', async () => {
+    const { sandbox, provider } = capped()
+    const instance = await provider.sandbox.create()
+    await instance.runCommand('true', { timeout: 0, cwd: '/tmp' })
+    expect(sandbox.runCommand).toHaveBeenCalledWith({ id: 'v1' }, 'true', { cwd: '/tmp' })
+  })
+
+  it('returns exit 124 when the adapter never returns past timeout + grace', async () => {
+    vi.useFakeTimers()
+    try {
+      const { provider } = capped({ runCommand: vi.fn(() => new Promise(() => {})) })
+      const instance = await provider.sandbox.create()
+      const pending = instance.runCommand('sleep 999', { timeout: 1000 })
+      await vi.advanceTimersByTimeAsync(31001)
+      expect(await pending).toMatchObject({ exitCode: 124 })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

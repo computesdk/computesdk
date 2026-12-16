@@ -45,7 +45,7 @@ describe('Arker keep-awake (mock)', () => {
     expect(vm.listRuns).not.toHaveBeenCalled();
   });
 
-  it('holds it for what is left of the sandbox timeout, or with no limit at 0', async () => {
+  it('holds it for what is left of the sandbox timeout, or for five minutes when omitted', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     const timed = mockVm();
     const sandbox = await arker({ apiKey: 'ark_test' }).instances.create({ timeout: 90_000 });
@@ -54,10 +54,10 @@ describe('Arker keep-awake (mock)', () => {
     await vi.waitFor(() => expect(holdCalls(timed.vm)).toHaveLength(1));
     expect(holdCalls(timed.vm)[0][1]).toMatchObject({ timeout: 30 });
 
-    const unlimited = mockVm();
-    await (await arker({ apiKey: 'ark_test' }).instances.create({ timeout: 0 })).runCommand('true');
-    await vi.waitFor(() => expect(holdCalls(unlimited.vm)).toHaveLength(1));
-    expect(holdCalls(unlimited.vm)[0][1]).not.toHaveProperty('timeout');
+    const defaultHold = mockVm();
+    await (await arker({ apiKey: 'ark_test' }).instances.create()).runCommand('true');
+    await vi.waitFor(() => expect(holdCalls(defaultHold.vm)).toHaveLength(1));
+    expect(holdCalls(defaultHold.vm)[0][1]).toMatchObject({ timeout: 300 });
 
     const expired = mockVm();
     const late = await arker({ apiKey: 'ark_test' }).instances.create({ timeout: 1_000 });
@@ -135,7 +135,7 @@ describe('Arker keep-awake (mock)', () => {
 
   it('deletes the session of a hold that failed to start, and gives up after three tries', async () => {
     const { vm } = mockVm({ hold: async () => { throw new ArkerError('unavailable', 'no capacity', 503); } });
-    const sandbox = await arker({ apiKey: 'ark_test' }).instances.create({ timeout: 0 });
+    const sandbox = await arker({ apiKey: 'ark_test' }).instances.create();
     for (let i = 0; i < 5; i++) {
       await sandbox.runCommand('true');
       await new Promise((resolve) => setTimeout(resolve, 10));

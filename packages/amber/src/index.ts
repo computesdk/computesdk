@@ -56,7 +56,7 @@ export {
   type PlacementAnswer,
 } from './client.js';
 
-import { amberLifetime, amberSizes } from './metadata.js';
+import { amberLeaseSeconds, amberLifetimeFor, amberPauseCapabilities, amberSizes } from './metadata.js';
 export { amberMetadata } from './metadata.js';
 
 /** Labels that mark a snapshot: a persistent fork that holds the source's memory and disk. */
@@ -72,6 +72,8 @@ const FORBIDDEN_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORK_REQUEST_LABELS = 1;
 /** A sandbox made with no timeout and no configured ttlSeconds gets a one-hour lease, restores included. */
 const DEFAULT_LEASE_SECONDS = 3_600;
+/** A command whose host never answers ends with the client's frame-stream deadline: a timeout, reported as 124. */
+const TIMEOUT_EXIT_CODE = 124;
 /** Default ComputeSDK sandbox user (`V1-12`), which receives passwordless sudo inside the microVM boundary. */
 const DEFAULT_PERSON: AmberPerson = Object.freeze({ name: 'amber', home: '/home/amber' });
 
@@ -330,9 +332,11 @@ function amberCreateOptions(config: AmberConfig, options?: CreateInstanceOptions
       ? null
       : validateAmberPerson(rawPerson);
   // A fork with no ttl_seconds inherits its parent's lease, and a snapshot has none: so a restore names the default.
+  // A timeout past Amber's longest lease (7 days) makes a box with no lease; the platform ends it (lifetime unbounded).
+  // `config.timeout` is Amber's control-plane request timeout, not a lifetime: `ttlSeconds` is the config's lease.
   const timeoutTtl = options?.timeout === undefined
     ? (config.ttlSeconds === undefined ? DEFAULT_LEASE_SECONDS : config.ttlSeconds)
-    : Math.max(1, Math.ceil(options.timeout / 1_000));
+    : amberLeaseSeconds(options.timeout);
   return {
     size: options?.snapshotId !== undefined
       ? options.size as AmberCreateOptions['size'] | undefined
@@ -499,8 +503,36 @@ function parseDirectory(raw: string): FileEntry[] {
   });
 }
 
+/** Creation to `expires_at` in ms: the box's lease, or 0 when it has none (or the site doesn't say). */
+function leaseMsOf(createdAt: string | null | undefined, expiresAt: string | null | undefined): number {
+  if (!createdAt || !expiresAt) return 0;
+  const ms = Date.parse(expiresAt) - Date.parse(createdAt);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+/**
+ * Runs a command; when the caller set a timeout and the host never answered by the client's stream deadline
+ * (timeout + 10 s), the command is reported as timed out (124) instead of thrown.
+ */
+async function execWithTimeout(
+  sandbox: AmberSandbox,
+  command: string,
+  options: Parameters<AmberSandbox['exec']>[1] & { timeoutMs?: number },
+): Promise<CommandResult> {
+  const started = Date.now();
+  try {
+    return await sandbox.exec(command, options);
+  } catch (error) {
+    if (options.timeoutMs !== undefined && options.timeoutMs > 0 && /frame stream timed out/.test((error as Error)?.message ?? '')) {
+      return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - started };
+    }
+    throw error;
+  }
+}
+
 const makeProviderDefinition = (
   providerClientFor: (config: AmberConfig) => AmberClient,
+  rawConfig: AmberConfig = {},
 ): ProviderConfig<AmberSandbox, AmberConfig> => ({
   name: 'amber',
   sizes: amberSizes,
@@ -527,8 +559,9 @@ const makeProviderDefinition = (
         await providerClientFor(config).destroy(instanceId);
       },
 
+      // The host kills a command at `timeout_ms` and answers `timed_out`, which the client reports as exit 124.
       runCommand: async (sandbox, command, options?: RunCommandOptions): Promise<CommandResult> => {
-        return sandbox.exec(command, {
+        return execWithTimeout(sandbox, command, {
           cwd: options?.cwd,
           env: options?.env,
           timeoutMs: options?.timeout,
@@ -540,7 +573,7 @@ const makeProviderDefinition = (
 
       // Amber's frame stream hands output over while the command writes it, so callbacks need no daemon and no port.
       streamCommand: async (sandbox, command, options: RunCommandOptions): Promise<CommandResult> => {
-        return sandbox.exec(command, {
+        return execWithTimeout(sandbox, command, {
           cwd: options.cwd,
           env: options.env,
           timeoutMs: options.timeout,
@@ -556,8 +589,8 @@ const makeProviderDefinition = (
           provider: 'amber',
           status: statusOf(data.state),
           createdAt: data.created_at ? new Date(data.created_at) : new Date(),
-          // A command with no timeout has no wall-clock deadline.
-          timeout: 0,
+          // The lease left, from creation to `expires_at`; 0 for a box with no lease.
+          timeout: leaseMsOf(data.created_at, data.expires_at),
           metadata: {
             state: data.state,
             size: data.size,
@@ -576,10 +609,20 @@ const makeProviderDefinition = (
         throw new Error(`Amber Level 0 does not expose preview URLs through this provider (port ${options.port} requested).`);
       },
 
-      lifetime: amberLifetime,
+      lifetime: amberLifetimeFor(rawConfig),
+      // The lease endpoint sets the lease from now; beyond the longest lease (7 days) the box gets no lease at all.
       extendLifetime: async (sandbox, ms) => {
-        await sandbox.extendLease(Math.max(1, Math.ceil(ms / 1_000)));
+        await sandbox.extendLease(amberLeaseSeconds(ms));
       },
+
+      // A suspended box keeps its memory and files (https://sandbox.agent.cloud); resume wakes it as it was.
+      pause: async (sandbox): Promise<void> => {
+        await sandbox.pause();
+      },
+      resume: async (sandbox): Promise<void> => {
+        await sandbox.resume();
+      },
+      pauseCapabilities: amberPauseCapabilities,
 
       getInstance: (sandbox): AmberSandbox => sandbox,
 
@@ -739,7 +782,7 @@ export const amber: AmberProviderFactory = (rawConfig = {}) => {
     bound ??= eagerConfig === undefined ? new AmberClient(config) : clientFor(eagerConfig);
     return bound;
   };
-  return defineProvider<AmberSandbox, AmberConfig>(makeProviderDefinition(providerClientFor))(rawConfig);
+  return defineProvider<AmberSandbox, AmberConfig>(makeProviderDefinition(providerClientFor, rawConfig))(rawConfig);
 };
 
 function stringLabels(metadata?: Record<string, unknown>): Record<string, string> {

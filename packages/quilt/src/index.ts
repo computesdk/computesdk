@@ -1,4 +1,4 @@
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -13,7 +13,19 @@ import type { Snapshot } from 'computesdk';
 
 const PROVIDER = 'quilt' as const;
 const DEFAULT_IMAGE = 'prod';
-const DEFAULT_TIMEOUT_MS = 300000;
+/** How long create (snapshot clone) and snapshot create wait for Quilt's async operation. */
+const DEFAULT_OPERATION_TIMEOUT_MS = 300000;
+/**
+ * The longest one exec may run: "set higher timeout_ms (max 600000)" (quilt-core
+ * src/minit/main.rs, github.com/ariacomputecompany/quilt-core). Longer commands run through
+ * runCommandViaShell.
+ */
+const MAX_EXEC_TIMEOUT_MS = 600000;
+/**
+ * An exec sent without timeout_ms is killed at minit's default_timeout(), 30 s (same file), so an
+ * untimed command also runs through runCommandViaShell. Filesystem helpers are short single execs.
+ */
+const FS_EXEC_OPTIONS: RunCommandOptions = { timeout: MAX_EXEC_TIMEOUT_MS };
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 
 type QuiltAuthMode = 'apiKey' | 'accessToken';
@@ -31,7 +43,13 @@ export interface QuiltConfig {
   accessToken?: string;
   tenantId?: string;
   image?: string;
+  /**
+   * Sandbox lifetime in milliseconds. Quilt containers have no lifetime field and run until
+   * deleted, so this sets nothing; the platform enforces its own deadline.
+   */
   timeout?: number;
+  /** How long to wait for Quilt's async operations (snapshot clone, snapshot create). Default 5 minutes. */
+  operationTimeoutMs?: number;
   publishedServiceAuthMode?: QuiltServiceAuthMode;
   publishedServiceTtlSecs?: number;
   pollIntervalMs?: number;
@@ -43,7 +61,7 @@ interface QuiltResolvedConfig {
   authToken: string;
   tenantId?: string;
   image: string;
-  timeout: number;
+  operationTimeoutMs: number;
   publishedServiceAuthMode: QuiltServiceAuthMode;
   publishedServiceTtlSecs?: number;
   pollIntervalMs: number;
@@ -131,7 +149,7 @@ function resolveConfig(config: QuiltConfig): QuiltResolvedConfig {
   }
 
   const tenantId = config.tenantId ?? getEnv('QUILT_TENANT_ID');
-  const timeoutFromEnv = getEnv('QUILT_TIMEOUT_MS');
+  const operationTimeoutFromEnv = getEnv('QUILT_OPERATION_TIMEOUT_MS');
   const pollFromEnv = getEnv('QUILT_POLL_INTERVAL_MS');
   const ttlFromEnv = getEnv('QUILT_PUBLISHED_SERVICE_TTL_SECS');
   const authModeFromEnv = getEnv('QUILT_PUBLISHED_SERVICE_AUTH_MODE');
@@ -142,7 +160,8 @@ function resolveConfig(config: QuiltConfig): QuiltResolvedConfig {
     authToken: apiKey ?? accessToken ?? '',
     tenantId,
     image: config.image ?? getEnv('QUILT_IMAGE') ?? DEFAULT_IMAGE,
-    timeout: config.timeout ?? parseOptionalInt(timeoutFromEnv) ?? DEFAULT_TIMEOUT_MS,
+    operationTimeoutMs:
+      config.operationTimeoutMs ?? parseOptionalInt(operationTimeoutFromEnv) ?? DEFAULT_OPERATION_TIMEOUT_MS,
     publishedServiceAuthMode:
       config.publishedServiceAuthMode ??
       (authModeFromEnv === 'public' ? 'public' : 'service_token'),
@@ -457,10 +476,15 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
   name: PROVIDER,
   methods: {
     instances: {
+      // Containers run until deleted: CreateContainerRequest has no TTL, timeout or expiry field
+      // (quilt-sdk 0.1.0, dist/generated/platform-contract.d.ts), nor does quilt-core's create
+      // (github.com/ariacomputecompany/quilt-core proto). No idle stop for containers. So `timeout`
+      // sets nothing; the platform enforces its own deadline.
+      lifetime: { unbounded: true },
       create: async (config: QuiltConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const {
-          timeout: requestedTimeout,
+          timeout: _timeout,
           envs,
           metadata,
           templateId,
@@ -501,7 +525,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           const operation = await pollOperation(
             resolved,
             requireOperationId(cloneEnvelope, 'snapshot clone'),
-            requestedTimeout ?? resolved.timeout
+            resolved.operationTimeoutMs
           );
           const containerId = resolveContainerResultId(operation);
           if (!containerId) {
@@ -610,11 +634,16 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
         );
       },
 
-      runCommand: async (
+      runCommand: async function runCommand(
         handle: QuiltSandboxHandle,
         command: string,
         options?: RunCommandOptions
-      ): Promise<CommandResult> => {
+      ): Promise<CommandResult> {
+        // One exec runs at most 10 minutes, and 30 s when sent no timeout: an untimed or longer foreground
+        // command runs through the shell tier, whose own execs are short and always timed.
+        if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_EXEC_TIMEOUT_MS)) {
+          return runCommandViaShell((cmd, opts) => runCommand(handle, cmd, opts), command, options ?? {});
+        }
         const startTime = Date.now();
         const fullCommand = buildExecCommand(command, options);
 
@@ -643,7 +672,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
         return {
           stdout,
           stderr,
-          exitCode: response?.timed_out ? 124 : response?.exit_code ?? 0,
+          exitCode: response?.timed_out ? TIMEOUT_EXIT_CODE : response?.exit_code ?? 0,
           durationMs: Date.now() - startTime,
         };
       },
@@ -657,7 +686,8 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           provider: PROVIDER,
           status: mapStatus(container.state),
           createdAt: parseDate(container.created_at),
-          timeout: handle.config.timeout,
+          // Unbounded: no lifetime to report.
+          timeout: 0,
           metadata: {
             name: container.name,
             tenantId: container.tenant_id,
@@ -709,7 +739,8 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
         ): Promise<string> => {
           const result = await runCommand(
             handle,
-            `test -f "${escapeShellArg(path)}" && base64 < "${escapeShellArg(path)}" | tr -d '\\n'`
+            `test -f "${escapeShellArg(path)}" && base64 < "${escapeShellArg(path)}" | tr -d '\\n'`,
+            FS_EXEC_OPTIONS
           );
           if (result.exitCode !== 0) {
             throw new Error(`File not found or unreadable: ${path}`);
@@ -727,7 +758,8 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           const encoded = Buffer.from(content).toString('base64');
           const result = await runCommand(
             handle,
-            `mkdir -p "${escapeShellArg(parentDir)}" && echo "${encoded}" | base64 -d > "${escapeShellArg(path)}"`
+            `mkdir -p "${escapeShellArg(parentDir)}" && echo "${encoded}" | base64 -d > "${escapeShellArg(path)}"`,
+            FS_EXEC_OPTIONS
           );
           if (result.exitCode !== 0) {
             throw new Error(`Failed to write file ${path}: ${result.stderr}`);
@@ -739,7 +771,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           path: string,
           runCommand: QuiltCommandRunner
         ): Promise<void> => {
-          const result = await runCommand(handle, `mkdir -p "${escapeShellArg(path)}"`);
+          const result = await runCommand(handle, `mkdir -p "${escapeShellArg(path)}"`, FS_EXEC_OPTIONS);
           if (result.exitCode !== 0) {
             throw new Error(`Failed to create directory ${path}: ${result.stderr}`);
           }
@@ -750,7 +782,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           path: string,
           runCommand: QuiltCommandRunner
         ): Promise<FileEntry[]> => {
-          const result = await runCommand(handle, `ls -la "${escapeShellArg(path)}"`);
+          const result = await runCommand(handle, `ls -la "${escapeShellArg(path)}"`, FS_EXEC_OPTIONS);
           if (result.exitCode !== 0) {
             throw new Error(`Failed to list directory ${path}: ${result.stderr}`);
           }
@@ -762,7 +794,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           path: string,
           runCommand: QuiltCommandRunner
         ): Promise<boolean> => {
-          const result = await runCommand(handle, `test -e "${escapeShellArg(path)}"`);
+          const result = await runCommand(handle, `test -e "${escapeShellArg(path)}"`, FS_EXEC_OPTIONS);
           return result.exitCode === 0;
         },
 
@@ -771,7 +803,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           path: string,
           runCommand: QuiltCommandRunner
         ): Promise<void> => {
-          const result = await runCommand(handle, `rm -rf "${escapeShellArg(path)}"`);
+          const result = await runCommand(handle, `rm -rf "${escapeShellArg(path)}"`, FS_EXEC_OPTIONS);
           if (result.exitCode !== 0) {
             throw new Error(`Failed to remove ${path}: ${result.stderr}`);
           }
@@ -812,7 +844,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
         const operation = await pollOperation(
           resolved,
           requireOperationId(envelope, 'snapshot create'),
-          resolved.timeout
+          resolved.operationTimeoutMs
         );
         const snapshotId = resolveSnapshotResultId(operation);
         if (!snapshotId) {

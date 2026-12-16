@@ -34,12 +34,25 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
   return items;
 }
 
+/** Lifetime when neither the create nor the config sets `timeout` (the e2b SDK default). */
+const LUMICAGE_DEFAULT_TIMEOUT_MS = 300_000;
+/**
+ * "Longest run": 1 hour on Base, 24 hours on Pro - https://lumicage.com/pricing.md (Plans),
+ * https://lumicage.com/docs/limits-and-billing.md. Pause/resume starts a new run, as on E2B.
+ */
+const LUMICAGE_MAX_LIFETIME_MS = 24 * 3_600_000;
+const lumicageLifetime = {
+  maxMs: LUMICAGE_MAX_LIFETIME_MS,
+  defaultMs: LUMICAGE_DEFAULT_TIMEOUT_MS,
+  maxMsByPlan: { base: 3_600_000, pro: LUMICAGE_MAX_LIFETIME_MS },
+} as const;
+
 export interface LumiCageConfig {
   /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY. */
   apiKey?: string;
   /** LumiCage domain. If not provided, falls back to LUMICAGE_DOMAIN, then `lumicage.dev`. */
   domain?: string;
-  /** Sandbox timeout in milliseconds (default 300000) */
+  /** Sandbox lifetime in milliseconds (default 300000, clamped to the 24 h Pro maximum). */
   timeout?: number;
   /** Template to boot per standard `sizeClass`. A template fixes CPU and memory, so build one per size. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
@@ -108,7 +121,9 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
           throw new Error(`Invalid LumiCage API key format. LumiCage API keys start with 'e2b_'.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        // Absolute sandbox lifetime (`timeoutMs`). Core has already refused an
+        // options.timeout above the maximum; a config default is clamped to it.
+        const timeout = options?.timeout ?? Math.min(config.timeout ?? LUMICAGE_DEFAULT_TIMEOUT_MS, LUMICAGE_MAX_LIFETIME_MS);
 
         try {
           const {
@@ -229,8 +244,7 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: { memory: true },
 
-      lifetime: { defaultMs: 300_000 },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not LumiCage's.
+      lifetime: lumicageLifetime,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

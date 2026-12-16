@@ -12,7 +12,7 @@
  */
 
 import { Sandbox as HopxSandbox } from '@hopx-ai/sdk';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -36,6 +36,65 @@ export interface HopxConfig {
   template?: string;
   /** Base API URL for custom/staging environments */
   baseURL?: string;
+}
+
+/** One `commands.run` call, killed by the agent at the caller's timeout. */
+async function runOnce(sandbox: HopxSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+  const startTime = Date.now();
+  try {
+    // Build command with options
+    let fullCommand = command;
+
+    // Handle environment variables
+    if (options?.env && Object.keys(options.env).length > 0) {
+      const envPrefix = Object.entries(options.env)
+        .map(([k, v]) => `${k}="${v.replace(/"/g, '\\"')}"`)
+        .join(' ');
+      fullCommand = `${envPrefix} ${fullCommand}`;
+    }
+
+    // Handle working directory
+    if (options?.cwd) {
+      fullCommand = `cd "${options.cwd.replace(/"/g, '\\"')}" && ${fullCommand}`;
+    }
+
+    // Handle background execution
+    if (options?.background) {
+      fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
+    }
+
+    // Execute command using sandbox.commands.run()
+    const result = await sandbox.commands.run(fullCommand, {
+      timeout: options?.timeout ? Math.ceil(options.timeout / 1000) : undefined,
+    });
+
+    return {
+      stdout: result.stdout || '',
+      stderr: result.stderr || '',
+      exitCode: result.exit_code || 0,  // Note: HopX uses snake_case
+      durationMs: Date.now() - startTime
+    };
+  } catch (error) {
+    // Extract result from error if available (some errors include partial results)
+    const result = (error as any)?.result;
+    if (result) {
+      return {
+        stdout: result.stdout || '',
+        stderr: result.stderr || '',
+        exitCode: result.exit_code || 1,
+        durationMs: Date.now() - startTime
+      };
+    }
+
+    // The agent answers a command that hit its timeout with 408 EXECUTION_TIMEOUT.
+    const e = error as { statusCode?: number; code?: string } | undefined;
+    if (options?.timeout && (e?.statusCode === 408 || e?.code === 'EXECUTION_TIMEOUT')) {
+      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
+    }
+
+    // No command result: the API call itself failed.
+    throw Object.assign(new Error(`HopX runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
+  }
 }
 
 /**
@@ -229,55 +288,13 @@ export const hopx = defineProvider<HopxSandbox, HopxConfig>({
        * Arguments are properly quoted to handle special characters.
        */
       runCommand: async (sandbox: HopxSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        const startTime = Date.now();
-        try {
-          // Build command with options
-          let fullCommand = command;
-          
-          // Handle environment variables
-          if (options?.env && Object.keys(options.env).length > 0) {
-            const envPrefix = Object.entries(options.env)
-              .map(([k, v]) => `${k}="${v.replace(/"/g, '\\"')}"`)
-              .join(' ');
-            fullCommand = `${envPrefix} ${fullCommand}`;
-          }
-          
-          // Handle working directory
-          if (options?.cwd) {
-            fullCommand = `cd "${options.cwd.replace(/"/g, '\\"')}" && ${fullCommand}`;
-          }
-          
-          // Handle background execution
-          if (options?.background) {
-            fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
-          }
-      
-          // Execute command using sandbox.commands.run()
-          const result = await sandbox.commands.run(fullCommand, {
-            timeout: options?.timeout ? Math.ceil(options.timeout / 1000) : undefined,
-          });
-      
-          return {
-            stdout: result.stdout || '',
-            stderr: result.stderr || '',
-            exitCode: result.exit_code || 0,  // Note: HopX uses snake_case
-            durationMs: Date.now() - startTime
-          };
-        } catch (error) {
-          // Extract result from error if available (some errors include partial results)
-          const result = (error as any)?.result;
-          if (result) {
-            return {
-              stdout: result.stdout || '',
-              stderr: result.stderr || '',
-              exitCode: result.exit_code || 1,
-              durationMs: Date.now() - startTime
-            };
-          }
-          
-          // No command result: the API call itself failed.
-          throw Object.assign(new Error(`HopX runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
+        // Sent no timeout, the SDK asks for 30 s (POST /commands/run "default: 30",
+        // docs.hopx.ai/api/vm-agent/run-command), so an untimed command runs as a shell job:
+        // only the caller's timeout kills it (exit 124).
+        if (!options?.background && !options?.timeout) {
+          return runCommandViaShell((cmd, opts) => runOnce(sandbox, cmd, opts), command, options ?? {});
         }
+        return runOnce(sandbox, command, options);
       },
 
       /**

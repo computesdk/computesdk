@@ -9,7 +9,7 @@ import {
 } from '@daytona/sdk/v2';
 import type { CreateSandboxOptions } from '@daytona/sdk/v2';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
@@ -108,7 +108,11 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           );
         }
 
-        const timeout = options?.timeout ?? config.timeout;
+        // Absolute lifetime (`lifecyclePolicy.timeoutSeconds`) on every create path,
+        // snapshot restore included. Core refused an options.timeout above the
+        // maximum; a config default is clamped to it.
+        const timeout = options?.timeout
+          ?? (config.timeout !== undefined ? Math.min(config.timeout, MAX_LIFETIME_S * 1000) : DEFAULT_LIFETIME_S * 1000);
 
         try {
           const d = client({ ...config, apiKey });
@@ -180,11 +184,12 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             createOptions.persistent = !ephemeral && !mountsVolumes;
           }
 
-          // The lifetime ends a sandbox after 300s by default (a persistent one pauses).
+          // The lifetime fires `onTimeout`: delete, or pause for a persistent Linux
+          // sandbox (the server's class default). A resume re-arms the full budget.
           // v0 auto-stop kept the disk; a persistent sandbox pauses (resumable via resume()) unless v0 auto-delete was 0.
           const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'pause' : 'delete';
           const policy: Record<string, unknown> = {
-            ...(timeout && { timeoutSeconds: Math.ceil(timeout / 1000) }),
+            timeoutSeconds: lifetimeSeconds(timeout),
             ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
               idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: idleAction,
             }),
@@ -305,8 +310,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           id: sandbox.id,
           provider: 'daytona',
           status: state === 'error' ? 'error' : ['stopped', 'paused', 'destroyed'].includes(state) ? 'stopped' : 'running',
-          createdAt: new Date(),
-          timeout: 300000,
+          createdAt: sandbox.createdAt ? new Date(sandbox.createdAt) : new Date(),
+          // The lifetime budget the sandbox runs under (re-armed on extend and resume).
+          timeout: (sandbox.lifecyclePolicy?.timeoutSeconds ?? 0) * 1000,
           metadata: { daytonaSandboxId: sandbox.id, state }
         };
       },
@@ -381,7 +387,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       lifetime: daytonaLifetime,
       // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).
       extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
-        const timeoutSeconds = Math.min(Math.max(Math.ceil(ms / 1000), 1), MAX_LIFETIME_S);
+        const timeoutSeconds = Math.min(lifetimeSeconds(ms), MAX_LIFETIME_S);
         await sandbox.updateLifecyclePolicy({ timeoutSeconds });
       },
     },

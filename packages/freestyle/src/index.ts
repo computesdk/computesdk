@@ -18,7 +18,7 @@ import {
   type FirewallSpec,
   type SnapshotData,
 } from 'freestyle';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -28,7 +28,7 @@ import type {
   FileEntry,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { freestyleSizes, freestylePauseCapabilities } from './metadata';
+import { freestyleLifetime, freestyleSizes, freestylePauseCapabilities } from './metadata';
 
 export { freestyleMetadata, type FreestyleMetadataConfig } from './metadata';
 
@@ -46,9 +46,13 @@ export interface FreestyleConfig {
   snapshotId?: string;
   /** API base URL. Falls back to `FREESTYLE_API_URL`, then the SDK default. */
   baseUrl?: string;
-  /** Idle seconds before Freestyle stops the VM (default 300). */
+  /**
+   * Seconds without network activity before Freestyle pauses the VM (default
+   * 300; -1 never). A paused VM keeps its memory and resumes on the next start
+   * or traffic, but a CPU-only job with no network traffic counts as idle.
+   */
   idleTimeoutSeconds?: number;
-  /** Default wall-clock limit for a single command, in milliseconds (default 300000). */
+  /** Unused: a command is killed only when `runCommand` is given a `timeout`. */
   timeout?: number;
   /**
    * Keep the VM (and its disk) after it stops instead of deleting it. By default
@@ -64,16 +68,19 @@ export interface FreestyleConfig {
   firewall?: FirewallSpec;
 }
 
+/** Budget for the adapter's own short setup commands (runtime snapshot bake). */
 const DEFAULT_TIMEOUT_MS = 300_000;
 /**
  * Freestyle accepts exec timeouts up to 24h on VMs with the current guest
  * agent; VMs booted from snapshots baked with an older agent refuse anything
- * over five minutes. Callers with a longer deadline get the cap, and a legacy
- * VM gets a retry at its own cap, never a refused call.
+ * over five minutes (`ExecOptions.timeoutMs`, freestyle SDK src/vms/types.ts).
+ * A command that may run longer than one exec allows goes through the shell
+ * tier (runCommandViaShell), never a shorter cap.
  */
 const MAX_EXEC_TIMEOUT_MS = 86_400_000;
 const LEGACY_EXEC_TIMEOUT_MS = 300_000;
 const DEFAULT_IDLE_TIMEOUT_SECS = 300;
+const NO_IDLE_TIMEOUT = -1;
 /** Ephemeral VMs are deleted when they stop; `-1` keeps them. */
 const AUTO_DELETE_EPHEMERAL = 0;
 const AUTO_DELETE_NEVER = -1;
@@ -302,6 +309,54 @@ function isMissingSnapshot(error: unknown, slug: string): boolean {
  */
 const RUNTIME_USER = 'root';
 
+/** Wraps an exec failure so callers see which provider it came from. */
+function wrapExecError(error: unknown): Error {
+  return Object.assign(new Error(`Freestyle runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
+}
+
+/**
+ * One exec, or the shell tier when the command may outlive one exec: a caller
+ * timeout over 24h, or any call over five minutes (including no timeout) on a
+ * VM whose legacy guest agent refuses longer execs.
+ */
+async function runFreestyleCommand(sandbox: Vm, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+  const viaShell = () =>
+    runCommandViaShell((cmd, opts) => runFreestyleCommand(sandbox, cmd, opts), command, options ?? {});
+  if (!options?.background && options?.timeout !== undefined && options.timeout > MAX_EXEC_TIMEOUT_MS) return viaShell();
+  const startTime = Date.now();
+  // Freestyle requires a limit (default 30 s); no caller timeout gets its maximum, not a default kill.
+  const timeoutMs = options?.timeout ?? MAX_EXEC_TIMEOUT_MS;
+  const request = {
+    // Freestyle runs this through the guest's shell and applies env natively.
+    command: buildCommand(command, options),
+    linuxUser: RUNTIME_USER,
+    env: options?.env,
+    timeoutMs,
+  };
+  let result;
+  try {
+    result = await sandbox.exec(request).catch((error: unknown) => {
+      // A legacy agent refuses the request before running anything. A
+      // background launch returns at once, so its own cap is enough.
+      if (timeoutMs <= LEGACY_EXEC_TIMEOUT_MS || !isLegacyGuestAgent(error)) throw error;
+      if (options?.background) return sandbox.exec({ ...request, timeoutMs: LEGACY_EXEC_TIMEOUT_MS });
+      return null;
+    });
+  } catch (error) {
+    throw wrapExecError(error);
+  }
+  if (result === null) {
+    return viaShell().catch((shellError: unknown) => { throw wrapExecError(shellError); });
+  }
+  return {
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    // statusCode is null when Freestyle killed the command at timeoutMs.
+    exitCode: result.statusCode ?? TIMEOUT_EXIT_CODE,
+    durationMs: Date.now() - startTime,
+  };
+}
+
 /** Compose `cwd`/`background` onto a command, running it through the guest shell. */
 function buildCommand(command: string, options?: RunCommandOptions): string {
   let full = command;
@@ -345,6 +400,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
   sizes: freestyleSizes,
   methods: {
     instances: {
+      lifetime: freestyleLifetime,
       // ── Collection operations (compute.sandbox.*) ──────────────────────
       create: async (config: FreestyleConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
@@ -369,6 +425,11 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             : options?.ephemeral === false || config.persistent
               ? AUTO_DELETE_NEVER
               : AUTO_DELETE_AFTER_STOP_SECS;
+        // `timeout` is the VM's absolute lifetime: `ttlSeconds` deletes it that
+        // long after creation. No timeout: no deadline (freestyleLifetime).
+        const timeout = options?.timeout;
+        const ttlSeconds = timeout !== undefined ? lifetimeSeconds(timeout) : undefined;
+
         try {
           return await boot(snapshotId);
         } catch (error) {
@@ -394,8 +455,12 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
           const { vm, vmId } = await client.vms.create({
             snapshotId: snapshot,
             autoDeleteSeconds,
+            ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
             automaticRestart: false,
-            idleTimeoutSeconds: config.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS,
+            // A requested lifetime means the VM runs that long: the network-idle
+            // pause would freeze a quiet job and, after autoDeleteSeconds, delete
+            // it. -1 = never paused for idleness (vms/types.d.ts CreateVmOptions).
+            idleTimeoutSeconds: config.idleTimeoutSeconds ?? (ttlSeconds !== undefined ? NO_IDLE_TIMEOUT : DEFAULT_IDLE_TIMEOUT_SECS),
             // Marker last, so a caller's own metadata can never overwrite it and
             // hide the sandbox from `list`.
             metadata: { ...(options?.metadata ?? {}), purpose: SANDBOX_METADATA_MARKER },
@@ -445,37 +510,8 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
       },
 
       // ── Instance operations (Sandbox methods) ──────────────────────────
-      runCommand: async (
-        sandbox: Vm,
-        command: string,
-        options?: RunCommandOptions,
-      ): Promise<CommandResult> => {
-        const startTime = Date.now();
-        try {
-          const request = {
-            // Freestyle runs this through the guest's shell and applies env natively.
-            command: buildCommand(command, options),
-            linuxUser: RUNTIME_USER,
-            env: options?.env,
-            timeoutMs: Math.min(
-              options?.timeout ?? DEFAULT_TIMEOUT_MS,
-              MAX_EXEC_TIMEOUT_MS,
-            ),
-          };
-          const result = await sandbox.exec(request).catch((error: unknown) => {
-            if (request.timeoutMs <= LEGACY_EXEC_TIMEOUT_MS || !isLegacyGuestAgent(error)) throw error;
-            return sandbox.exec({ ...request, timeoutMs: LEGACY_EXEC_TIMEOUT_MS });
-          });
-          return {
-            stdout: result.stdout ?? '',
-            stderr: result.stderr ?? '',
-            exitCode: result.statusCode ?? 124,
-            durationMs: Date.now() - startTime,
-          };
-        } catch (error) {
-          throw Object.assign(new Error(`Freestyle runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
-        }
-      },
+      runCommand: (sandbox: Vm, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
+        runFreestyleCommand(sandbox, command, options),
 
       getInfo: async (sandbox: Vm): Promise<InstanceInfo> => {
         const data = await sandbox.data();
@@ -490,14 +526,14 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
           provider: 'freestyle',
           status,
           createdAt: data.createdAt ? new Date(data.createdAt) : new Date(),
-          timeout: (data.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS) * 1000,
+          // The VM's deadline (`ttlSeconds`, from creation); 0 when it has none.
+          timeout: typeof data.ttlSeconds === 'number' && data.ttlSeconds > 0 ? data.ttlSeconds * 1000 : 0,
           metadata: { freestyleVmId: sandbox.id, state: data.state, ...(data.metadata ?? {}) },
         };
       },
 
-      // No `lifetime` values: the adapter sets no `ttlSeconds`, so a running
-      // VM has no deadline, but Freestyle still pauses it when idle and
-      // deletes it after `autoDeleteSeconds` stopped, so it isn't unbounded.
+      // Unbounded (see freestyleLifetime): a VM created with a `timeout` gets
+      // `ttlSeconds`, which this moves; one without has no deadline to move.
       extendLifetime: async (sandbox: Vm, ms: number) => {
         const data = await sandbox.data();
         const ttl = data.ttlSeconds;

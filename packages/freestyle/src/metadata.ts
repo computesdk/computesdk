@@ -90,6 +90,23 @@ export const freestyleSizes: InstanceSizeResolver<FreestyleMetadataConfig> = (co
 export const freestylePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * No fixed runtime cap. Every Freestyle deadline is optional: `ttlSeconds`
+ * ("Delete the VM this many seconds after it is created ... -1 (or omitting
+ * this) means no deadline"), `maxRunSeconds` and `maxRunTotalSeconds` ("-1 (or
+ * omitting this) means no cap") — freestyle SDK dist/vms/types.d.ts:281-299
+ * (`CreateVmOptions`); https://www.freestyle.sh/docs/vms/lifecycle and
+ * /docs/vms/pricing-and-limits list no run-time limit on any plan. A `timeout`
+ * becomes `ttlSeconds` (no documented maximum; `extendLifetime` moves it), and
+ * none sets no deadline. Idle behaviour: with no `timeout`, `idleTimeoutSeconds`
+ * (adapter default 300) pauses a VM with no network activity, memory kept,
+ * resumed on the next start or traffic; while paused, `autoDeleteSeconds`
+ * (adapter default 300 s, plan-capped on some plans) deletes it unless
+ * `persistent`/`ephemeral: false`. A `timeout` turns the idle pause off (-1)
+ * unless `config.idleTimeoutSeconds` is set, so the VM runs for its lifetime.
+ */
+export const freestyleLifetime = { unbounded: true } as const;
+
+/**
  * The provider's declarations for a config, matching `freestyle(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -104,6 +121,6 @@ export function freestyleMetadata(config: FreestyleMetadataConfig = {}): {
     name: 'freestyle',
     sizes: createInstanceSizeManager(config, freestyleSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { extendable: true }, pause: freestylePauseCapabilities },
+    sandbox: { lifetime: { ...freestyleLifetime, extendable: true }, pause: freestylePauseCapabilities },
   };
 }

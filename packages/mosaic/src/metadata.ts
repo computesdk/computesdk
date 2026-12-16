@@ -152,6 +152,15 @@ export const mosaicSizes: InstanceSizeResolver<MosaicConfig> = (
   return { status: 'unsupported', reason: `The configured Mosaic template '${config.template}' serves only 1, 2 and 4 vCPU; configure template '${LARGE_SHAPE_TEMPLATE}' or pass templateId '${LARGE_SHAPE_TEMPLATE}' for ${profile.vcpus} vCPU.` };
 };
 
+/**
+ * Mosaic never ends a running sandbox on its own: "Sandboxes keep running, and
+ * billing, until destroyed" (docs/providers/mosaic.md:38). A create's `timeout`
+ * becomes the optional `max_lifetime_seconds` deadline on `POST /v1/sandboxes`
+ * (CHANGELOG e3e15cd); Mosaic publishes no upper bound for it and no API that
+ * moves it, so the adapter is not extendable.
+ */
+export const mosaicLifetime = { unbounded: true } as const;
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const mosaicPauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -170,6 +179,6 @@ export function mosaicMetadata(config: MosaicConfig = {}): {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, mosaicSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: mosaicPauseCapabilities },
+    sandbox: { lifetime: { ...mosaicLifetime, extendable: false }, pause: mosaicPauseCapabilities },
   };
 }

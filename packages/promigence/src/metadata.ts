@@ -136,9 +136,22 @@ export const promigenceSizes: InstanceSizeResolver<PromigenceMetadataConfig> = (
   };
 };
 
-// Neither a default nor a cap to declare: both are account limits (`me().limits`
-// default_timeout_s and max_session_s), not fixed by Promigence.
-export const promigenceLifetime = {} as const;
+/** Longest session on Promigence's best plan (Dedicated): "Sessions that run up to 24 hours" (https://www.promigence.ai/pricing). */
+export const PROMIGENCE_MAX_LIFETIME_MS = 86_400_000;
+
+/**
+ * A sandbox's timeout is a total of running time; paused time does not count (@promigence/sdk
+ * 0.1.0-beta.27, client.d.ts `SandboxRecord.timeout_ms`). The cap is the account's session limit
+ * (`me().limits.max_session_s`, "The longest a sandbox may live, extensions included"), published
+ * per plan on https://www.promigence.ai/pricing: Pay as you go "sessions up to an hour to start,
+ * raised on request"; Dedicated "Sessions that run up to 24 hours". Default when none is asked
+ * for: 15 minutes (https://www.promigence.ai/docs/limits), an account setting (default_timeout_s),
+ * so not declared as `defaultMs`.
+ */
+export const promigenceLifetime = {
+  maxMs: PROMIGENCE_MAX_LIFETIME_MS,
+  maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: PROMIGENCE_MAX_LIFETIME_MS },
+} as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const promigencePauseCapabilities: PauseCapabilities = { memory: true };

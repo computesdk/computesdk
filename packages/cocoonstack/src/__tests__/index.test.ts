@@ -161,6 +161,10 @@ async function fakeSandboxd(): Promise<Fake> {
     const onLine = (line: string) => {
       const request = JSON.parse(line) as Record<string, unknown>;
       rpcs.push({ auth: req.headers.authorization, request });
+      if (request.op === 'kill') {
+        socket.write(frame({ type: 'ok' }));
+        return;
+      }
       if (request.detach) {
         socket.write(frame({ type: 'started', pid: 42 }));
         return;
@@ -280,7 +284,8 @@ describe('Cocoon Stack ComputeSDK provider', () => {
     const provider = cocoonstack(config());
     await provider.sandbox.create({ timeout: 600_000 });
     await provider.sandbox.create({ timeout: 1_500 });
-    await provider.sandbox.create({ timeout: 10 * 86_400_000 });
+    await expect(provider.sandbox.create({ timeout: 10 * 86_400_000 })).rejects.toMatchObject({ code: 'exceeds' });
+    await provider.sandbox.create({ timeout: 86_400_000 });
     await cocoonstack({ ...config(), ttlSeconds: 900 }).sandbox.create();
     await cocoonstack({ ...config(), ttlSeconds: 2 * 86_400 }).sandbox.create();
 
@@ -378,15 +383,16 @@ describe('Cocoon Stack ComputeSDK provider', () => {
   it('times out a buffered command that never exits', async () => {
     const sandbox = await cocoonstack(config()).sandbox.create();
 
-    await expect(sandbox.runCommand('hang', { timeout: 1_000 })).rejects.toThrow(/timed out after 1000 ms/);
+    await expect(sandbox.runCommand('hang', { timeout: 1_000 })).resolves.toMatchObject({ exitCode: 124 });
+    expect(fake.calls.at(-1)?.body).toMatchObject({ timeout_seconds: 1 });
   });
 
   it('times out a streamed command that never exits', async () => {
     const sandbox = await cocoonstack(config()).sandbox.create();
 
-    await expect(sandbox.runCommand('hang', { timeout: 100, onStdout: () => undefined })).rejects.toThrow(
-      /timed out after 100 ms/,
-    );
+    await expect(sandbox.runCommand('hang', { timeout: 100, onStdout: () => undefined })).resolves.toMatchObject({ exitCode: 124 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.rpcs.at(-1)?.request).toMatchObject({ op: 'kill', pid: 7, signal: 9 });
   });
 
   it('surfaces a guest-side exec failure with its status', async () => {
@@ -450,10 +456,17 @@ describe('Cocoon Stack ComputeSDK provider', () => {
     ]);
   });
 
-  it('bounds a streamed command by the request timeout when none is given', async () => {
+  it('never cuts off a command with no timeout at the request timeout', async () => {
     const sandbox = await cocoonstack({ ...config(), requestTimeoutMs: 200 }).sandbox.create();
 
-    await expect(sandbox.runCommand('hang', { onStdout: () => undefined })).rejects.toThrow(/timed out after 200 ms/);
+    const streamed = sandbox.runCommand('hang', { onStdout: () => undefined });
+    const buffered = sandbox.runCommand('hang');
+    const outcome = await Promise.race([
+      Promise.allSettled([streamed, buffered]).then(() => 'settled'),
+      new Promise((resolve) => setTimeout(() => resolve('running'), 600)),
+    ]);
+    expect(outcome).toBe('running');
+    expect(fake.calls.at(-1)?.body).not.toHaveProperty('timeout_seconds');
   });
 
   it('refuses a response larger than 16 MiB', async () => {

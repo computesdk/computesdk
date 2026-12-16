@@ -88,10 +88,10 @@ export const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, o
   };
 };
 
-// README of @luxorai/sandbox: "Without maxDurationMs, a session times
-// out 30 minutes after creation"; extend() "can be called repeatedly;
-// total lifetime is not capped", so there is no maxMs.
-export const luxorLifetime = { defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
+// https://luxor.ai/docs/sandbox/sessions#session-lifetime
+// Create caps the initial deadline at 24h, with no total cap across extensions.
+export const LUXOR_MAX_INITIAL_LIFETIME_MS = 24 * 3_600_000;
+export const luxorLifetime = { unbounded: true, defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const luxorPauseCapabilities: PauseCapabilities = { memory: true };

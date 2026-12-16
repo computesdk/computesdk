@@ -5,7 +5,8 @@
  * through the ComputeSDK provider interface.
  */
 
-import { defineProvider } from '@computesdk/provider';
+import { opencomputerLifetime, opencomputerPauseCapabilities } from './metadata';
+import { defineProvider, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { OpenComputerConfig } from './metadata';
 export { opencomputerMetadata } from './metadata';
 export type { OpenComputerConfig } from './metadata';
@@ -84,6 +85,7 @@ interface OpenComputerNativeSandbox {
   readonly exec?: {
     run(command: string, opts?: { cwd?: string; env?: Record<string, string>; timeout?: number; timeoutMs?: number }): Promise<OpenComputerProcessResult>;
     background?(command: string, opts?: { cwd?: string; env?: Record<string, string>; timeout?: number; timeoutMs?: number }): Promise<OpenComputerExecSession>;
+    kill?(sessionId: string, signal?: number): Promise<void>;
   };
   readonly files: {
     read(path: string): Promise<string>;
@@ -98,6 +100,8 @@ interface OpenComputerNativeSandbox {
   listPreviewURLs(): Promise<OpenComputerPreviewURLResult[]>;
   kill(): Promise<void>;
   isRunning(): Promise<boolean>;
+  hibernate(): Promise<void>;
+  wake(opts?: { timeout?: number }): Promise<void>;
   createCheckpoint(name: string, opts?: { kind?: 'full' | 'disk_only'; promoteToFull?: boolean; retentionPolicy?: unknown }): Promise<OpenComputerCheckpointInfo>;
   listCheckpoints(): Promise<OpenComputerCheckpointInfo[]>;
   deleteCheckpoint(checkpointId: string): Promise<void>;
@@ -155,6 +159,48 @@ function toSeconds(milliseconds: number | undefined): number | undefined {
   return milliseconds == null ? undefined : Math.ceil(milliseconds / 1000);
 }
 
+/** Margin past the command's own timeout before the client stops waiting and kills it. */
+const CLIENT_WAIT_MARGIN_MS = 30_000;
+
+/**
+ * One exec with a timeout: the server kills the command at `timeout` (whole seconds,
+ * rounded up). The SDK's client wait (`timeoutMs`) only stops waiting and leaves the
+ * command running, so a wait that runs out kills it here. Either way the result is 124.
+ */
+async function runExec(
+  sandbox: OpenComputerNativeSandbox,
+  command: string,
+  options: RunCommandOptions | undefined,
+  timeout: number,
+): Promise<CommandResult> {
+  const startTime = Date.now();
+  const exec = sandbox.exec ?? sandbox.commands;
+  try {
+    const result = await exec.run(command, {
+      cwd: options?.cwd,
+      env: options?.env,
+      timeout: toSeconds(timeout),
+      timeoutMs: timeout + CLIENT_WAIT_MARGIN_MS,
+    });
+    const durationMs = Date.now() - startTime;
+    const exitCode = result.exitCode ?? 0;
+    return {
+      stdout: result.stdout || '',
+      stderr: result.stderr || '',
+      // The server reports its timeout kill as a failed exit; past the deadline that is a timeout.
+      exitCode: exitCode !== 0 && durationMs >= timeout ? TIMEOUT_EXIT_CODE : exitCode,
+      durationMs,
+    };
+  } catch (error) {
+    const execId = (error as { execId?: unknown } | null)?.execId;
+    if (error instanceof Error && error.name === 'ExecTimeoutError' && typeof execId === 'string') {
+      await sandbox.exec?.kill?.(execId, 9).catch(() => {});
+      return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
+    }
+    throw new Error(`OpenComputer command execution failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function stringifyMetadata(metadata: Record<string, unknown> | undefined): Record<string, string> | undefined {
   if (!metadata) return undefined;
   const out: Record<string, string> = {};
@@ -194,7 +240,8 @@ function createOpts(config: OpenComputerConfig, options?: CreateInstanceOptions)
   return {
     ...baseOpts(config),
     template: options?.templateId || config.template,
-    timeout: toSeconds(options?.timeout ?? config.timeout),
+    // Idle auto-hibernate timer, never the lifetime: 0 = never hibernate.
+    timeout: toSeconds(config.idleTimeout) ?? 0,
     envs: { ...config.envs, ...options?.envs },
     metadata: { ...config.metadata, ...stringifyMetadata(options?.metadata) },
     cpuCount: (options as any)?.cpuCount ?? config.cpuCount,
@@ -290,7 +337,16 @@ async function createFromCheckpointWithRetry(
   }
 }
 
+/** The idle auto-hibernate timer (seconds) each handle was created with, re-sent on wake. */
+const idleSeconds = new WeakMap<OpenComputerNativeSandbox, number>();
+
 async function createSandbox(config: OpenComputerConfig, options?: CreateInstanceOptions) {
+  const result = await createNativeSandbox(config, options);
+  idleSeconds.set(result.instance, toSeconds(config.idleTimeout) ?? 0);
+  return result;
+}
+
+async function createNativeSandbox(config: OpenComputerConfig, options?: CreateInstanceOptions) {
   const Sandbox = await loadSandbox();
   const opts = createOpts(config, options);
 
@@ -315,6 +371,7 @@ const _provider = defineProvider<OpenComputerNativeSandbox, OpenComputerConfig, 
   name: 'opencomputer',
   methods: {
     instances: {
+      lifetime: opencomputerLifetime,
       create: createSandbox,
 
       getById: async (config: OpenComputerConfig, sandboxId: string) => {
@@ -348,35 +405,38 @@ const _provider = defineProvider<OpenComputerNativeSandbox, OpenComputerConfig, 
       },
 
       runCommand: async (sandbox: OpenComputerNativeSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        const startTime = Date.now();
-        try {
-          const runOptions = {
-            cwd: options?.cwd,
-            env: options?.env,
-            timeout: toSeconds(options?.timeout),
-            timeoutMs: options?.timeout,
-          };
-          if (options?.background && sandbox.exec?.background) {
-            const session = await sandbox.exec.background(command, runOptions);
-            return {
-              stdout: session.sessionId,
-              stderr: '',
-              exitCode: 0,
-              durationMs: Date.now() - startTime,
-            };
+        if (options?.background && sandbox.exec?.background) {
+          const startTime = Date.now();
+          try {
+            const session = await sandbox.exec.background(command, {
+              cwd: options.cwd,
+              env: options.env,
+              timeout: toSeconds(options.timeout),
+              timeoutMs: options.timeout,
+            });
+            return { stdout: session.sessionId, stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
+          } catch (error) {
+            throw new Error(`OpenComputer command execution failed: ${error instanceof Error ? error.message : String(error)}`);
           }
-
-          const result = await (sandbox.exec ?? sandbox.commands).run(command, runOptions);
-          return {
-            stdout: result.stdout || '',
-            stderr: result.stderr || '',
-            exitCode: result.exitCode ?? 0,
-            durationMs: Date.now() - startTime,
-          };
-        } catch (error) {
-          throw new Error(`OpenComputer command execution failed: ${error instanceof Error ? error.message : String(error)}`);
         }
+        // exec.run always sends a server-side timeout (the SDK's default is 60 s), so a
+        // command with no timeout runs as a shell job that only finishes when it does.
+        if (options?.timeout === undefined) {
+          // The shell tier's own execs are short and always carry a timeout.
+          return runCommandViaShell((cmd, opts) => runExec(sandbox, cmd, opts, opts?.timeout ?? 60_000), command, options ?? {});
+        }
+        return runExec(sandbox, command, options, options.timeout);
       },
+
+      pause: async (sandbox: OpenComputerNativeSandbox): Promise<void> => {
+        await sandbox.hibernate();
+      },
+      // wake's `timeout` is the idle auto-hibernate timer again (0 = never).
+      resume: async (sandbox: OpenComputerNativeSandbox): Promise<OpenComputerNativeSandbox> => {
+        await sandbox.wake({ timeout: idleSeconds.get(sandbox) ?? 0 });
+        return sandbox;
+      },
+      pauseCapabilities: opencomputerPauseCapabilities,
 
       getInfo: async (sandbox: OpenComputerNativeSandbox): Promise<InstanceInfo> => {
         let status = sandbox.status;

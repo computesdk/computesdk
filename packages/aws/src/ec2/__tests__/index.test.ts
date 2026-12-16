@@ -4,6 +4,8 @@ import {
   DescribeInstancesCommand,
   EC2Client,
   RunInstancesCommand,
+  StartInstancesCommand,
+  StopInstancesCommand,
   TerminateInstancesCommand,
   type Instance,
 } from '@aws-sdk/client-ec2';
@@ -23,6 +25,7 @@ import {
   Ec2FleetError,
   Ec2ReadyTimeoutError,
   MANAGED_TAG_KEY,
+  MAX_EXECUTION_TIMEOUT_S,
   SANDBOX_NAME_TAG_KEY,
   SPILL_MARKER,
   SSM_INLINE_OUTPUT_LIMIT,
@@ -179,7 +182,7 @@ describe('create', () => {
     expect(native).not.toHaveProperty('clients');
 
     const info = await sandbox.getInfo();
-    expect(info).toMatchObject({ id: INSTANCE_ID, provider: 'aws-ec2', status: 'running', timeout: 3_600_000 });
+    expect(info).toMatchObject({ id: INSTANCE_ID, provider: 'aws-ec2', status: 'running', timeout: 0 });
     expect(info.metadata).toMatchObject({
       instanceType: 'c5d.large',
       availabilityZone: 'us-east-2a',
@@ -248,11 +251,19 @@ describe('create', () => {
     expect(terminations[0].args[0].input.InstanceIds).toEqual([INSTANCE_ID]);
   });
 
-  it('prefers options.timeout over readyTimeoutMs', async () => {
+  it('waits readyTimeoutMs for SSM, never the create timeout (a lifetime EC2 has no field for)', async () => {
     mockLaunch();
     ssm.on(DescribeInstanceInformationCommand).resolves({ InstanceInformationList: [] });
-    const error = await ec2(makeConfig({ readyTimeoutMs: 60_000 })).sandbox.create({ timeout: 10 }).catch((e: unknown) => e);
-    expect((error as Ec2ReadyTimeoutError).timeoutMs).toBe(10);
+    const error = await ec2(makeConfig({ readyTimeoutMs: 20 })).sandbox.create({ timeout: 3_600_000 }).catch((e: unknown) => e);
+    expect((error as Ec2ReadyTimeoutError).timeoutMs).toBe(20);
+  });
+
+  it('ignores the create timeout: nothing in the launch carries it', async () => {
+    mockLaunch();
+    const sandbox = await ec2(makeConfig()).sandbox.create({ timeout: 7_200_000 });
+    expect(sandbox.sandboxId).toBe(INSTANCE_ID);
+    const input = ec2Mock.commandCalls(CreateFleetCommand)[0].args[0].input;
+    expect(JSON.stringify(input)).not.toMatch(/7200|InstanceInitiatedShutdownBehavior/);
   });
 
   it('terminates the instance when the SSM wait fails', async () => {
@@ -363,6 +374,14 @@ describe('runCommand', () => {
     );
     expect(input.Parameters!.commands![0]).toContain('a \\"quoted\\" \\$HOME \\`x\\` \\\\ value');
     expect(input).not.toHaveProperty('OutputS3BucketName');
+  });
+
+  it('sends SSM\'s 48 h maximum executionTimeout when the caller set no timeout', async () => {
+    const sandbox = await launch();
+    mockCommand({ Status: 'Success', ResponseCode: 0, StandardOutputContent: 'ok\n', StandardErrorContent: '' });
+    await sandbox.runCommand('echo ok');
+    expect(ssm.commandCalls(SendCommandCommand)[0].args[0].input.Parameters!.executionTimeout).toEqual([String(MAX_EXECUTION_TIMEOUT_S)]);
+    expect(MAX_EXECUTION_TIMEOUT_S).toBe(172_800);
   });
 
   it('rejects invalid environment variable names', () => {
@@ -590,7 +609,7 @@ describe('runCommand', () => {
     expect(outputS3Key('a/b', 'c', 'i', 'stdout')).toBe('a/b/c/i/awsrunShellScript/0.awsrunShellScript/stdout');
   });
 
-  it('cancels and throws when the command outlives the client deadline', async () => {
+  it('cancels and returns 124 when a timed command outlives the client deadline', async () => {
     const sandbox = await launch();
     ssm.on(SendCommandCommand).resolves({ Command: { CommandId: COMMAND_ID } });
     ssm.on(GetCommandInvocationCommand).resolves({ Status: 'InProgress' });
@@ -601,7 +620,7 @@ describe('runCommand', () => {
     try {
       const pending = sandbox.runCommand('sleep 999', { timeout: 1_000 });
       offset = 10 * 60_000;
-      await expect(pending).rejects.toThrow('cancelled');
+      await expect(pending).resolves.toMatchObject({ exitCode: 124 });
     } finally {
       Date.now = realNow;
     }
@@ -645,7 +664,7 @@ describe('list', () => {
     expect(sandboxes.map((sandbox) => sandbox.sandboxId)).toEqual([INSTANCE_ID, 'i-second']);
     expect(ec2Mock.commandCalls(DescribeInstancesCommand)[0].args[0].input.Filters).toEqual([
       { Name: `tag:${MANAGED_TAG_KEY}`, Values: ['true'] },
-      { Name: 'instance-state-name', Values: ['pending', 'running'] },
+      { Name: 'instance-state-name', Values: ['pending', 'running', 'stopping', 'stopped'] },
     ]);
   });
 });
@@ -714,5 +733,30 @@ describe('helpers', () => {
 describe('ec2 lifetime', () => {
   it('declares no lifetime limit: an instance runs until it is terminated', () => {
     expect(ec2(makeConfig()).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});
+
+describe('pause / resume', () => {
+  it('stops the instance and waits for stopped, then starts it and waits for SSM', async () => {
+    const sandbox = await launch();
+    ec2Mock.on(StopInstancesCommand).resolves({});
+    ec2Mock.on(DescribeInstancesCommand)
+      .resolvesOnce({ Reservations: [{ Instances: [ec2Instance({ State: { Name: 'stopping' } })] }] })
+      .resolves({ Reservations: [{ Instances: [ec2Instance({ State: { Name: 'stopped' } })] }] });
+    await sandbox.pause!();
+    expect(ec2Mock.commandCalls(StopInstancesCommand)[0].args[0].input).toEqual({ InstanceIds: [INSTANCE_ID] });
+    expect((sandbox.getInstance() as Ec2Sandbox).state).toBe('stopped');
+
+    ec2Mock.on(StartInstancesCommand).resolves({});
+    ec2Mock.on(DescribeInstancesCommand).resolves({ Reservations: [{ Instances: [ec2Instance()] }] });
+    const ssmCallsBefore = ssm.commandCalls(DescribeInstanceInformationCommand).length;
+    await sandbox.resume!();
+    expect(ec2Mock.commandCalls(StartInstancesCommand)[0].args[0].input).toEqual({ InstanceIds: [INSTANCE_ID] });
+    expect(ssm.commandCalls(DescribeInstanceInformationCommand).length).toBeGreaterThan(ssmCallsBefore);
+    expect((sandbox.getInstance() as Ec2Sandbox).state).toBe('running');
+  });
+
+  it('declares pause without memory', () => {
+    expect(ec2(makeConfig()).sandbox.pause).toEqual({ memory: false });
   });
 });

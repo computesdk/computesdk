@@ -284,11 +284,86 @@ describe('uno provider', () => {
       url: 'https://api.test/api/v1/boxes?wait_ready_s=30',
       body: { template: 'ubuntu-24.04', vcpu: 8, ram_mb: 16384, disk_gb: 10, region: 'us' },
     })
-    const r = await sandbox.runCommand('node -v', { cwd: '/tmp', env: { A: '1' } } as any)
+    const r = await sandbox.runCommand('node -v', { cwd: '/tmp', env: { A: '1' }, timeout: 60_000 } as any)
     expect(r).toMatchObject({ stdout: 'v24.0.0\n', exitCode: 0 })
-    expect(calls[3].body).toMatchObject({ cmd: 'cd "/tmp" && node -v', env: { A: '1' }, timeout_s: 300 })
+    expect(calls[3].body).toMatchObject({ cmd: 'cd "/tmp" && node -v', env: { A: '1' }, timeout_s: 60 })
     await sandbox.destroy()
     expect(calls[4]).toMatchObject({ method: 'DELETE', url: 'https://api.test/api/v1/boxes/42?purge=now' })
+  })
+
+  it('declares an unbounded lifetime with in-memory pause', () => {
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
+    expect(compute.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    expect(compute.sandbox.pause).toEqual({ memory: true })
+  })
+
+  it('leaves the sleep ceiling alone for a timeout within it', async () => {
+    const calls = mockFetch([() => [201, box({ max_lifetime_s: 86_400 })]])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ timeout: 3_600_000 })
+    expect(calls).toHaveLength(1)
+    expect((await (async () => { mockFetch([() => [200, box({ max_lifetime_s: 86_400 })]]); return sandbox.getInfo() })()).timeout).toBe(86_400_000)
+  })
+
+  it('clears the sleep ceiling for a 72h timeout so the box runs until deleted', async () => {
+    const calls = mockFetch([
+      () => [201, box({ max_lifetime_s: 86_400 })],
+      () => [200, box({ max_lifetime_s: 0, always_on: true })],
+    ])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ timeout: 72 * 3_600_000 })
+    expect(calls[1]).toMatchObject({
+      method: 'PATCH',
+      url: 'https://api.test/api/v1/boxes/42/sleep-policy',
+      body: { max_lifetime_s: 0 },
+    })
+    expect((sandbox.getInstance() as any).box.max_lifetime_s).toBe(0)
+  })
+
+  it('deletes the box when the ceiling cannot be cleared', async () => {
+    const calls = mockFetch([
+      () => [201, box({ max_lifetime_s: 86_400 })],
+      () => [400, { error: 'INVALID_SHAPE' }],
+      () => [200, { status: 'deleted' }],
+    ])
+    await expect(uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ timeout: 100 * 3_600_000 })).rejects.toThrow()
+    expect(calls[2]).toMatchObject({ method: 'DELETE' })
+  })
+
+  it('never runs an untimed or over-an-hour command as one capped run', async () => {
+    // The shell tier starts a job first; fail it so the test only sees the route taken.
+    const calls = mockFetch([
+      () => [201, box()],
+      ...Array.from({ length: 20 }, () => () => [400, { error: 'shell tier start' }] as [number, unknown]),
+    ])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
+    await expect(sandbox.runCommand('long-job')).rejects.toThrow()
+    await expect(sandbox.runCommand('long-job', { timeout: 2 * 3_600_000 })).rejects.toThrow()
+    const runs = calls.slice(1).map((c) => c.body as { cmd: string; timeout_s: number })
+    expect(runs.length).toBeGreaterThan(0)
+    expect(runs.every((r) => r.cmd !== 'long-job' && r.timeout_s <= 3600)).toBe(true)
+  })
+
+  it('passes a short timeout through and reports a kill at it as exit 124', async () => {
+    const calls = mockFetch([
+      () => [201, box()],
+      () => [200, { run_id: 'r', status: 'finished', exit_code: 143, duration_ms: 2_000, stdout: '', stderr: '' }],
+    ])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
+    const r = await sandbox.runCommand('sleep 99', { timeout: 1_500 })
+    expect(calls[1].body).toMatchObject({ timeout_s: 2 })
+    expect(r.exitCode).toBe(124)
+  })
+
+  it('pauses in memory and resumes through wake', async () => {
+    const calls = mockFetch([
+      () => [201, box()],
+      () => [200, { status: 'paused_ram' }],
+      () => [200, { status: 'running' }],
+    ])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
+    await sandbox.pause!()
+    await sandbox.resume!()
+    expect(calls[1].url).toMatch(/\/boxes\/42\/sleep\?mode=ram&ram_s=300$/)
+    expect(calls[2].url).toMatch(/\/boxes\/42\/wake$/)
   })
 
   it('deletes the machine when it fails to start', async () => {
@@ -307,7 +382,7 @@ describe('uno provider', () => {
     const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
     const sandbox = await compute.sandbox.create({ memory: 1000, cpus: 1 } as any)
     expect(calls[0].body).toMatchObject({ ram_mb: 1024, vcpu: 1 })
-    await expect(sandbox.runCommand('true', { env: { 'x; rm': '1' } } as any)).rejects.toThrow(/Invalid environment/)
+    await expect(sandbox.runCommand('true', { env: { 'x; rm': '1' }, timeout: 60_000 } as any)).rejects.toThrow(/Invalid environment/)
   })
 })
 
@@ -322,7 +397,7 @@ describe('create waits on the server', () => {
     const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
     expect(calls.map(c => `${c.method} ${c.url}`)).toEqual(['POST https://api.test/api/v1/boxes?wait_ready_s=30'])
     expect(calls[0].body.comment).toMatch(/^computesdk [0-9a-f-]{36}$/)
-    expect((await sandbox.runCommand('true')).stdout).toBe('ok')
+    expect((await sandbox.runCommand('true', { timeout: 60_000 })).stdout).toBe('ok')
   })
 
   it('polls as before when the server answers create at once', async () => {
@@ -451,7 +526,7 @@ describe('safety and status', () => {
   it('says when command output was cut at the API cap', async () => {
     mockFetch([() => [201, box()], () => [200, { status: 'finished', exit_code: 0, stdout: 'x', stderr: '', stdout_truncated: true }]])
     const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
-    expect((await sandbox.runCommand('yes | head -c 1000000')).stderr).toMatch(/stdout truncated/)
+    expect((await sandbox.runCommand('yes | head -c 1000000', { timeout: 60_000 })).stderr).toMatch(/stdout truncated/)
   })
 })
 

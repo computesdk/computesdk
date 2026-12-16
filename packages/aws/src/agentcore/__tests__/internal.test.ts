@@ -89,8 +89,8 @@ describe('buildCommand', () => {
   });
 
   it('bounds runtime with the timeout coreutil (ms -> seconds, rounded up)', () => {
-    expect(buildCommand('slow', { timeout: 5000 })).toBe("timeout 5 sh -c 'slow'");
-    expect(buildCommand('slow', { timeout: 1500 })).toBe("timeout 2 sh -c 'slow'");
+    expect(buildCommand('slow', { timeout: 5000 })).toBe("timeout -k 5 5 sh -c 'slow'");
+    expect(buildCommand('slow', { timeout: 1500 })).toBe("timeout -k 5 2 sh -c 'slow'");
   });
 });
 

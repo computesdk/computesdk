@@ -9,8 +9,8 @@ import { randomUUID } from 'node:crypto';
 
 import { APIError, Client } from 'sandbox0';
 import type { Sandbox as Sandbox0Sandbox } from 'sandbox0';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { sandbox0Sizes } from './metadata';
+import { defineProvider, lifetimeSeconds, TIMEOUT_EXIT_CODE, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { sandbox0Lifetime, sandbox0PauseCapabilities, sandbox0Sizes } from './metadata';
 import type { Sandbox0Config } from './metadata';
 
 export { sandbox0Metadata } from './metadata';
@@ -25,6 +25,7 @@ import type {
 
 
 interface SandboxObservation {
+  client: Client;
   status: string;
   createdAt: Date;
   expiresAt?: Date;
@@ -32,6 +33,8 @@ interface SandboxObservation {
   templateId?: string;
   clusterId?: string | null;
   commandTimeout?: number;
+  /** Lifetime (hard TTL) requested at create, in ms; 0 when none (unbounded). */
+  lifetimeMs?: number;
 }
 
 interface Sandbox0ClaimOptions {
@@ -103,11 +106,13 @@ function buildClaimOptions(
   options?: CreateInstanceOptions,
 ): Sandbox0ClaimOptions | undefined {
   const providerOptions = options as Record<string, unknown> | undefined;
-  // The unified `timeout` is the sandbox lifetime; without it a claim ends at
-  // the platform default TTL. Native ttl/hardTtl still win.
+  // The unified `timeout` is the sandbox lifetime → both `ttl` and `hardTtl`
+  // (seconds). Without it (and without config.ttl/hardTtl) neither is sent:
+  // Sandbox0 defaults both to 0 = disabled, so the sandbox runs until deleted.
+  // Native ttl/hardTtl provider options still win.
   const timeoutSeconds =
     typeof options?.timeout === 'number' && Number.isFinite(options.timeout) && options.timeout > 0
-      ? Math.ceil(options.timeout / 1000)
+      ? lifetimeSeconds(options.timeout)
       : undefined;
   const ttl = optionalPositiveSeconds('ttl', providerOptions?.ttl ?? timeoutSeconds ?? config.ttl);
   const hardTtl = optionalPositiveSeconds(
@@ -155,7 +160,7 @@ function buildClaimOptions(
 
 function observe(
   sandbox: Sandbox0Sandbox,
-  observation: Partial<SandboxObservation> & Pick<SandboxObservation, 'status' | 'createdAt'>,
+  observation: Partial<SandboxObservation> & Pick<SandboxObservation, 'client' | 'status' | 'createdAt'>,
 ): Sandbox0Sandbox {
   observations.set(sandbox, {
     ...observations.get(sandbox),
@@ -387,11 +392,13 @@ async function createSandbox(config: Sandbox0Config, options?: CreateInstanceOpt
   }
 
   observe(sandbox, {
+    client,
     status: sandbox.status || 'running',
     createdAt: new Date(),
     templateId: sandbox.template || template,
     clusterId: sandbox.clusterId,
     commandTimeout: config.commandTimeout,
+    lifetimeMs: (claimOptions?.config?.hardTtl ?? 0) * 1000,
   });
   return { instance: sandbox, instanceId: sandbox.id };
 }
@@ -401,6 +408,7 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
   sizes: sandbox0Sizes,
   methods: {
     instances: {
+      lifetime: sandbox0Lifetime,
       create: createSandbox,
 
       getById: async (config, sandboxId) => {
@@ -409,6 +417,7 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
           const details = await client.sandboxes.get(sandboxId);
           const sandbox = client.sandbox(sandboxId);
           observe(sandbox, {
+            client,
             status: details.status,
             createdAt: details.createdAt,
             expiresAt: details.expiresAt,
@@ -433,6 +442,7 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
           for (const summary of page.sandboxes) {
             const sandbox = client.sandbox(summary.id);
             observe(sandbox, {
+              client,
               status: summary.status,
               createdAt: summary.createdAt,
               expiresAt: summary.expiresAt,
@@ -452,6 +462,26 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
 
       destroy: async (config, sandboxId) => {
         await deleteWithRetry(createClient(config), sandboxId);
+      },
+
+      pauseCapabilities: sandbox0PauseCapabilities,
+      pause: async (sandbox) => {
+        const current = observations.get(sandbox)!;
+        const detail = await current.client.sandboxes.pauseAndWait(sandbox.id);
+        current.status = detail.status;
+      },
+      resume: async (sandbox) => {
+        const current = observations.get(sandbox)!;
+        const detail = await current.client.sandboxes.resumeAndWait(sandbox.id);
+        current.status = detail.status;
+        current.expiresAt = detail.expiresAt;
+        current.hardExpiresAt = detail.hardExpiresAt;
+      },
+      extendLifetime: async (sandbox, ms) => {
+        const current = observations.get(sandbox)!;
+        const result = await current.client.sandboxes.refresh(sandbox.id, { duration: lifetimeSeconds(ms) });
+        current.expiresAt = result.expiresAt;
+        current.hardExpiresAt = result.hardExpiresAt;
       },
 
       runCommand: async (
@@ -614,6 +644,16 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
           };
         } catch (error) {
           deleteContextBestEffort(sandbox, started.contextId);
+          // Our deadline fired: the context is deleted (killing the command)
+          // and the caller gets the conventional timeout exit code.
+          if (error instanceof Sandbox0CommandTimeoutError) {
+            return {
+              stdout: '',
+              stderr: error.message,
+              exitCode: TIMEOUT_EXIT_CODE,
+              durationMs: Date.now() - startedAt,
+            };
+          }
           throw error;
         }
       },
@@ -626,7 +666,7 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
           provider: 'sandbox0',
           status: mapStatus(status),
           createdAt: observation?.createdAt || new Date(),
-          timeout: observation?.commandTimeout || 0,
+          timeout: observation?.lifetimeMs ?? 0,
           metadata: {
             sandbox0Status: status,
             templateId: observation?.templateId || sandbox.template || undefined,

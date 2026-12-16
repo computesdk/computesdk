@@ -18,7 +18,9 @@
  * A foreground call without streaming callbacks and without a `timeout` takes
  * the first route (one request instead of three). Anything else — callbacks,
  * `background`, any `timeout` — takes the second, where a timeout can kill the
- * command by its id.
+ * command by its id. The provider's `runCommand` sends a foreground shell
+ * command with no timeout, or one over 90 minutes, through the shell tier
+ * instead (index.ts), so this untimed `exec` route only carries short calls.
  */
 
 import { Command, type ExecView, type SandboxCommandResultView } from '@buddy-works/sandbox-sdk';

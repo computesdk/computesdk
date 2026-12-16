@@ -88,12 +88,12 @@ const TIMEOUT_EXIT_CODE = 124
  */
 const DEFAULT_LIFETIME_MS = 1_800_000
 /**
- * The most one lifetime update may set, in seconds (ten years). It counts
- * from now and can be sent again, so it is no cap on the whole lifetime.
+ * The most one `deleteAfterSeconds` may be, in seconds (ten years): "At most
+ * 315360000" (withruntime 1.22.5, dist/generated/sandboxes.d.ts). An update
+ * counts it from now and can be sent again, so it is no cap on the whole
+ * lifetime; a create timeout past it is sent as 0, "kept until deleted".
  */
 const MAX_DELETE_AFTER_SECONDS = 315_360_000
-/** The longest a command may run through Runtime's exec: 24 hours. */
-const MAX_COMMAND_TIMEOUT_MS = 86_400_000
 const MIB_PER_GB = 1024
 
 /**
@@ -239,7 +239,9 @@ function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}):
   const labels = toLabels(options.metadata)
   if (labels) body.labels = { ...body.labels, ...labels }
   if (options.timeout !== undefined) {
-    body.deleteAfterSeconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
+    const seconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
+    // Past the most Runtime takes, no lifetime at all: kept until deleted.
+    body.deleteAfterSeconds = seconds > MAX_DELETE_AFTER_SECONDS ? 0 : seconds
   }
   body.deleteAfterSeconds ??= DEFAULT_LIFETIME_MS / 1000
   const vcpu = firstNumber(options.vcpus, options.vcpu)
@@ -280,9 +282,8 @@ async function runCommand(
   const state = sandboxState.get(sandbox)
   const timeoutMs =
     options.timeout === undefined ? undefined : positiveMs(options.timeout, 'command timeout')
-  if (timeoutMs !== undefined && timeoutMs > MAX_COMMAND_TIMEOUT_MS) {
-    throw new Error('Runtime command timeout cannot exceed 86400000 milliseconds (24 hours)')
-  }
+  // ExecRequest.timeoutSeconds has no maximum ("it runs to its end when omitted or 0", withruntime
+  // openapi.json), and the SDK's call waits timeoutSeconds plus a margin, or without limit when unset.
   const env = { ...state?.env, ...validateEnvironment(options.env) }
   const shared = {
     ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -402,7 +403,8 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
           provider: 'runtime',
           status: status(info.state),
           createdAt: new Date(info.createdAt ?? Date.now()),
-          timeout: sandboxState.get(sandbox)?.timeoutMs ?? lifetimeMs ?? DEFAULT_LIFETIME_MS,
+          // 0 for one kept until deleted (no deleteAt).
+          timeout: sandboxState.get(sandbox)?.timeoutMs ?? lifetimeMs ?? 0,
           metadata: {
             name: info.name,
             labels: info.labels,
@@ -415,9 +417,13 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         }
       },
 
-      // With no timeout Runtime keeps a sandbox until deleted; this adapter
-      // gives it 30 minutes. Renewals have no total cap.
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      // Unbounded: `deleteAfterSeconds` "0 or omitted: kept until deleted"
+      // (withruntime 1.22.5, dist/generated/sandboxes.d.ts `SandboxCreate`), and
+      // renewals have no total cap. With no timeout this adapter gives a sandbox
+      // 30 minutes. Idle (nothing happening for `idlePauseSeconds`, 60 s by
+      // default; 0 never) Runtime pauses it with its memory kept, and any call
+      // resumes it where it was.
+      lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
       // `deleteAfterSeconds` on update counts from now and renews the end.
       extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {
         const seconds = Math.min(
@@ -431,6 +437,18 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         const state = sandboxState.get(sandbox)
         if (state) state.timeoutMs = undefined
       },
+
+      // "Pauses a sandbox with its memory and disk kept"; resume brings it back
+      // "where it was, its memory and processes as they were" (withruntime
+      // 1.22.5, dist/generated/sandboxes.d.ts `Sandbox.pause` / `resume`).
+      pause: async (sandbox: RuntimeSandbox) => {
+        await sandbox.pause()
+      },
+      resume: async (sandbox: RuntimeSandbox) => {
+        await sandbox.resume()
+        return sandbox
+      },
+      pauseCapabilities: { memory: true },
 
       getUrl: async (sandbox: RuntimeSandbox, options: { port: number; protocol?: string }) => {
         const { port } = options

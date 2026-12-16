@@ -10,7 +10,7 @@
  * status-polling fallback for servers that predate sync exec.
  */
 
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, runCommandViaShell } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -20,7 +20,7 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-import { boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
+import { boxliteLifetime, boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
 import type { BoxLiteConfig } from './metadata';
 export { boxliteMetadata };
 export type { BoxLiteConfig };
@@ -63,17 +63,15 @@ export interface BoxLiteSandbox {
   baseUrl: string;
   /** Routing-slot prefix discovered from GET /v1/me ('' when the deployment has none). */
   prefix: string;
-  /** Default command timeout in milliseconds. */
-  timeoutMs: number;
 }
 
 const DEFAULT_BASE_URL = 'https://api.boxlite.ai';
 const DEFAULT_IMAGE = 'node:22-alpine';
 const DEFAULT_CPUS = 1;
 const DEFAULT_MEMORY_MIB = 512;
-const DEFAULT_TIMEOUT_MS = 30_000;
 /** BoxLite sync-exec bounds: timeout 0.1-300 s, output capture up to 10 MiB per stream. */
 const MAX_EXEC_TIMEOUT_S = 300;
+const MAX_EXEC_TIMEOUT_MS = MAX_EXEC_TIMEOUT_S * 1000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 /**
  * Raw bytes per writeFile chunk (base64-inflated 4/3 into the `sh -c` command
@@ -94,7 +92,6 @@ interface ResolvedConfig extends BoxLiteAuth {
   cpus: number;
   memoryMib: number;
   image: string;
-  timeoutMs: number;
 }
 
 // The routing-slot prefix is per credential and stable; remember it per process.
@@ -119,7 +116,6 @@ export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
     cpus: config.cpus ?? DEFAULT_CPUS,
     memoryMib: Math.max(128, Math.round(config.memoryMib ?? DEFAULT_MEMORY_MIB)),
     image: config.image ?? DEFAULT_IMAGE,
-    timeoutMs: config.timeout ?? DEFAULT_TIMEOUT_MS,
   };
 }
 
@@ -253,8 +249,9 @@ async function pollExecution(
   while (Date.now() < deadline) {
     const execution = await request<BoxLiteExecution>(sandbox, 'GET', path);
     if (!execution) throw new Error(`BoxLite execution ${executionId} not found`);
-    if (execution.status === 'completed' || execution.status === 'killed' || execution.status === 'timed_out') {
-      return { exitCode: execution.exit_code ?? (execution.status === 'completed' ? 0 : 137), timedOut: execution.status === 'timed_out' };
+    if (execution.status === 'timed_out') return { exitCode: 124, timedOut: true };
+    if (execution.status === 'completed' || execution.status === 'killed') {
+      return { exitCode: execution.exit_code ?? (execution.status === 'completed' ? 0 : 137), timedOut: false };
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
@@ -267,7 +264,7 @@ function timeoutSeconds(ms: number): number {
 }
 
 function toSandbox(auth: ResolvedConfig & { prefix: string }, data: BoxLiteBox): BoxLiteSandbox {
-  return { id: data.box_id, data, apiKey: auth.apiKey, baseUrl: auth.baseUrl, prefix: auth.prefix, timeoutMs: auth.timeoutMs };
+  return { id: data.box_id, data, apiKey: auth.apiKey, baseUrl: auth.baseUrl, prefix: auth.prefix };
 }
 
 export function instanceStatus(status: string): InstanceInfo['status'] {
@@ -328,7 +325,9 @@ async function runShellCommandRaw(
   options?: RunCommandOptions,
 ): Promise<ShellResult> {
   const start = Date.now();
-  const timeoutMs = options?.timeout ?? sandbox.timeoutMs;
+  // Sync exec needs a timeout; with none requested, the API's maximum (runCommand sends anything
+  // longer, or unbounded, through runCommandViaShell, so this only bounds the adapter's own execs).
+  const timeoutMs = options?.timeout ?? MAX_EXEC_TIMEOUT_MS;
   const body: Record<string, unknown> = {
     // BoxLite takes a program plus argv, while ComputeSDK's runCommand passes a
     // shell command line — run it under `sh -c` (busybox-safe on alpine images).
@@ -460,11 +459,15 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       },
 
       runCommand: async (sandbox: BoxLiteSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        let cmd = command;
         if (options?.background) {
-          cmd = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`;
+          return runShellCommand(sandbox, `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`, options);
         }
-        return runShellCommand(sandbox, cmd, options);
+        // One sync exec lives at most 300 s. No timeout (no kill wanted) or a longer one runs as a
+        // shell job polled by short execs, killed in the box at the caller's deadline (exit 124).
+        if (options?.timeout === undefined || options.timeout > MAX_EXEC_TIMEOUT_MS) {
+          return runCommandViaShell((cmd, opts) => runShellCommand(sandbox, cmd, opts), command, options ?? {});
+        }
+        return runShellCommand(sandbox, command, options);
       },
 
       getInfo: async (sandbox: BoxLiteSandbox): Promise<InstanceInfo> => {
@@ -476,7 +479,8 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
           provider: 'boxlite',
           status: data ? instanceStatus(current.status) : 'stopped',
           createdAt: current.created_at ? new Date(current.created_at) : new Date(),
-          timeout: sandbox.timeoutMs,
+          // Unbounded: BoxLite sets no lifetime, so there is none to report.
+          timeout: 0,
           metadata: {
             boxliteStatus: current.status,
             image: current.image,
@@ -505,6 +509,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
       },
       pauseCapabilities: boxlitePauseCapabilities,
+      lifetime: boxliteLifetime,
 
       getInstance: (sandbox: BoxLiteSandbox): BoxLiteSandbox => sandbox,
 

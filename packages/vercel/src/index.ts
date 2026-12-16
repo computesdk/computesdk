@@ -113,7 +113,10 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
         stdout: stdout?.sink, stderr: stderr?.sink,
         signal: controller?.signal,
       });
-      return { stdout: stdout?.value() ?? '', stderr: stderr?.value() ?? '', exitCode: result.exitCode ?? 0, durationMs: Date.now() - startTime };
+      const exitCode = result.exitCode ?? 0;
+      // The watchdog's SIGKILL reads as 137 (128 + 9); at the deadline that is a timeout.
+      const killed = deadline !== undefined && exitCode === 137 && Date.now() - startTime >= deadline;
+      return { stdout: stdout?.value() ?? '', stderr: stderr?.value() ?? '', exitCode: killed ? 124 : exitCode, durationMs: Date.now() - startTime };
     } catch (error) {
       if (controller?.signal.aborted) {
         return { stdout: stdout?.value() ?? '', stderr: `${stderr?.value() ?? ''}Command timed out after ${deadline}ms`, exitCode: 124, durationMs: Date.now() - startTime };

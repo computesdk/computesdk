@@ -120,6 +120,14 @@ describe('ExecOutput', () => {
     expect(output.failure).toBeUndefined();
   });
 
+  it('reports a command_timeout error without an exit frame as the timeout exit code, not a failure', () => {
+    const output = new ExecOutput();
+    output.push(frame({ error: { error_code: 'command_timeout', message: 'timed out' } }));
+    output.end();
+    expect(output.exitCode).toBe(TIMEOUT_EXIT_CODE);
+    expect(output.failure).toBeUndefined();
+  });
+
   it('rejects a line that is not JSON with a StyneApiError', () => {
     const output = new ExecOutput();
     expect(() => output.push(Buffer.from('<html>proxy error</html>\n'))).toThrow(StyneApiError);
@@ -281,7 +289,8 @@ describe('provider over HTTP/2', () => {
     const sandbox = await provider().instances.create();
     requests.length = 0;
     await sandbox.extendLifetime!(90_500);
-    await sandbox.extendLifetime!(10 * 86_400_000);
+    await expect(sandbox.extendLifetime!(10 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
+    await sandbox.extendLifetime!(86_400_000);
     await sandbox.pause!();
     await sandbox.resume!();
     expect(requests.map((r) => [r.path, r.body])).toEqual([

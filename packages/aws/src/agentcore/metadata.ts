@@ -22,7 +22,7 @@ export interface AgentCoreMetadataConfig {
   profile?: string;
   /** Explicit credentials. If omitted, the default AWS credential chain is used. */
   credentials?: unknown;
-  /** Session idle timeout in seconds (max 28800 / 8h). Overridden by per-create `timeout`. */
+  /** Session lifetime (absolute TTL, not idle) in seconds, default 900, max 28800 / 8h. Overridden by per-create `timeout`. */
   sessionTimeoutSeconds?: number;
 }
 
@@ -32,7 +32,11 @@ export const DEFAULT_SESSION_TIMEOUT_SECONDS = 900;
 export const MAX_SESSION_TIMEOUT_SECONDS = 28800; // 8 hours
 
 // StartCodeInterpreterSession's sessionTimeoutSeconds ends the session
-// regardless of activity: 900 s by default, 28,800 s (8 h) at most.
+// regardless of activity: 900 s by default, 28,800 s (8 h) at most
+// (@aws-sdk/client-bedrock-agentcore StartCodeInterpreterSessionRequest JSDoc,
+// dist-types/models/models_0.d.ts; https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_StartCodeInterpreterSession.html).
+// No API moves a running session's deadline and there is no pause/resume, so
+// neither extendLifetime nor pause is implemented.
 export const agentcoreLifetime = {
   defaultMs: DEFAULT_SESSION_TIMEOUT_SECONDS * 1000,
   maxMs: MAX_SESSION_TIMEOUT_SECONDS * 1000,

@@ -331,6 +331,7 @@ vi.mock('gravixlayer', async (importOriginal) => {
     GravixLayer: h.GravixLayer,
     TemplateBuilder: h.TemplateBuilder,
     Runtime: actual.Runtime,
+    GravixLayerTimeoutError: actual.GravixLayerTimeoutError,
   }
 })
 
@@ -511,20 +512,9 @@ describe('create', () => {
     expect(calls('runtime.create')).toHaveLength(0)
   })
 
-  it('rejects a negative or non-finite timeout', async () => {
-    await expect(provider().sandbox.create({ timeout: -1 })).rejects.toThrow(/non-negative finite/)
-    await expect(provider().sandbox.create({ timeout: Number.NaN })).rejects.toThrow(
-      /non-negative finite/,
-    )
+  it.each([-1, 0, Number.NaN])('rejects an invalid lifetime (%s) before creating', async (timeout) => {
+    await expect(provider().sandbox.create({ timeout })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls('runtime.create')).toHaveLength(0)
-  })
-
-  it('allows a zero timeout and passes lifetime 0', async () => {
-    await provider().sandbox.create({ timeout: 0 })
-    expect(calls('runtime.create')[0].args[0]).toMatchObject({
-      timeout: 0,
-      requestTimeoutMs: 180_000,
-    })
   })
 
   it('sends the boot budget as requestTimeoutMs, keeping the lifetime field free', async () => {
@@ -598,6 +588,30 @@ describe('runCommand', () => {
     expect(result).toEqual({ stdout: 'ok\n', stderr: '', exitCode: 0, durationMs: 7 })
   })
 
+  it('runs an untimed foreground command as a shell job, not one exec with the 300 s server default', async () => {
+    const sandbox = await provider().sandbox.create()
+    // The mock's reply is not a shell-tier reply, so the job start fails; only the route matters here.
+    await expect(sandbox.runCommand('long-job')).rejects.toThrow()
+    const runs = calls('runCmd')
+    expect(runs.length).toBeGreaterThan(0)
+    expect(runs.every((c) => c.args[0] !== 'long-job' && typeof (c.args[1] as any).timeout === 'number')).toBe(true)
+  })
+
+  it('reports a command the server killed at its deadline as exit code 124', async () => {
+    h.state.cmdResult = { stdout: 'partial', stderr: '', exitCode: 137, durationMs: 2_000, timedOut: true } as any
+    const sandbox = await provider().sandbox.create()
+    const result = await sandbox.runCommand('sleep 99', { timeout: 2_000 })
+    expect(result).toMatchObject({ stdout: 'partial', exitCode: 124 })
+    expect(calls('runCmd')[0].args[1]).toMatchObject({ timeout: 2 })
+  })
+
+  it('reports the SDK request deadline as exit code 124 instead of throwing', async () => {
+    const { GravixLayerTimeoutError } = await vi.importActual<typeof import('gravixlayer')>('gravixlayer')
+    const sandbox = await provider().sandbox.create()
+    ;(sandbox.getInstance() as any).runCmd.mockRejectedValueOnce(new GravixLayerTimeoutError('Request timed out after 32000ms.'))
+    await expect(sandbox.runCommand('sleep 99', { timeout: 2_000 })).resolves.toMatchObject({ exitCode: 124 })
+  })
+
   it('starts background commands and returns empty output with exitCode 0', async () => {
     const sandbox = await provider().sandbox.create()
     const result = await sandbox.runCommand('sleep 1', { background: true })
@@ -621,6 +635,7 @@ describe('runCommand', () => {
     const chunks: string[] = []
     const result = await sandbox.runCommand('printf ok', {
       onStdout: (text) => chunks.push(text),
+      timeout: 5_000,
     })
 
     expect(chunks).toEqual(['ok\n'])
@@ -630,7 +645,7 @@ describe('runCommand', () => {
 
   it('rejects invalid command env names before contacting the API', async () => {
     const sandbox = await provider().sandbox.create()
-    await expect(sandbox.runCommand('true', { env: { '1bad': 'x' } })).rejects.toThrow(
+    await expect(sandbox.runCommand('true', { env: { '1bad': 'x' }, timeout: 5_000 })).rejects.toThrow(
       /Invalid environment variable name/,
     )
     expect(calls('runCmd')).toHaveLength(0)
@@ -639,7 +654,7 @@ describe('runCommand', () => {
   it('falls back to local elapsed time when durationMs is missing', async () => {
     h.state.cmdResult = { stdout: '', stderr: '', exitCode: 0, durationMs: undefined }
     const sandbox = await provider().sandbox.create()
-    const result = await sandbox.runCommand('true')
+    const result = await sandbox.runCommand('true', { timeout: 5_000 })
     expect(typeof result.durationMs).toBe('number')
     expect(result.durationMs).toBeGreaterThanOrEqual(0)
   })

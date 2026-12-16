@@ -25,6 +25,8 @@ function nativeSandbox() {
       read: vi.fn(), write: vi.fn(), makeDir: vi.fn(), list: vi.fn(),
       stat: vi.fn(), remove: vi.fn(),
     },
+    pause: vi.fn().mockResolvedValue(true), resume: vi.fn().mockResolvedValue(true),
+    waitForStatus: vi.fn().mockResolvedValue({}),
     getInfo: vi.fn().mockResolvedValue({
       sandboxId: 'sb-test', status: 'running', template: 'interpreter',
       startedAt: '2026-10-14T00:00:00Z', endAt: '2026-10-14T00:05:00Z',
@@ -58,9 +60,9 @@ describe('Lizard provider', () => {
     expect(Sandbox.create).not.toHaveBeenCalled();
   });
 
-  it('maps creation settings and keeps zero lifetime', async () => {
-    const instance = await lizard({ ...config, apiUrl: 'https://api.example.test', size: 'small' })
-      .instances.create({ timeout: 0, templateId: 'base', envs: { TASK: 'one' }, metadata: { task: 'one' } });
+  it('maps creation settings and keeps a configured zero lifetime', async () => {
+    const instance = await lizard({ ...config, apiUrl: 'https://api.example.test', size: 'small', timeout: 0 })
+      .instances.create({ templateId: 'base', envs: { TASK: 'one' }, metadata: { task: 'one' } });
     expect(instance.instanceId).toBe('sb-test');
     expect(instance.getInstance()).toBe(native);
     expect(Sandbox.create).toHaveBeenCalledWith('base', expect.objectContaining({
@@ -94,6 +96,7 @@ describe('Lizard provider', () => {
   it('rejects invalid options before creating a sandbox', async () => {
     const provider = lizard(config);
     await expect(provider.instances.create({ timeout: -1 })).rejects.toThrow('timeout');
+    await expect(lizard({ ...config, timeout: -1 }).instances.create()).rejects.toThrow('timeout');
     await expect(provider.instances.create({ size: 'enormous' })).rejects.toThrow('size');
     await expect(provider.instances.create({ metadata: { task: 1 } })).rejects.toThrow('strings');
     expect(Sandbox.create).not.toHaveBeenCalled();
@@ -124,7 +127,43 @@ describe('Lizard provider', () => {
     expect(native.process.exec).toHaveBeenCalledWith('exit 7', expect.objectContaining({
       workdir: '/tmp', envs: { A: 'x' }, timeoutMs: 4000,
     }));
-    await expect(instance.runCommand('x', { timeout: 600001 })).rejects.toThrow('timeout');
+  });
+
+  it('rounds command timeouts up', async () => {
+    const instance = await lizard(config).instances.create();
+    await instance.runCommand('x', { timeout: 1500.2 });
+    expect(native.process.exec).toHaveBeenLastCalledWith('x', expect.objectContaining({ timeoutMs: 1501 }));
+    await instance.runCommand('x', { timeout: 10 });
+    expect(native.process.exec).toHaveBeenLastCalledWith('x', expect.objectContaining({ timeoutMs: 1000 }));
+    await instance.runCommand('x', { background: true });
+    expect(native.process.exec).toHaveBeenLastCalledWith(expect.stringContaining('nohup'), expect.objectContaining({ timeoutMs: undefined }));
+  });
+
+  it('returns 124 when a non-streaming command runs out of time', async () => {
+    native.process.exec.mockRejectedValue(new DOMException('deadline', 'TimeoutError'));
+    const instance = await lizard(config).instances.create();
+    expect(await instance.runCommand('sleep 5', { timeout: 1000 })).toMatchObject({ exitCode: 124 });
+    expect(native.process.kill).not.toHaveBeenCalled();
+  });
+
+  it('runs a command without timeout as a shell job, not one exec capped at 600 s', async () => {
+    const instance = await lizard(config).instances.create();
+    native.process.exec.mockRejectedValue(new Error('stop after start'));
+    await expect(instance.runCommand('sleep 900')).rejects.toThrow();
+    const [script, first] = native.process.exec.mock.calls[0];
+    expect(script).not.toBe('sleep 900');
+    expect(first.timeoutMs).toBeLessThanOrEqual(600000);
+    expect(script).not.toMatch(/timeout -s|TIMEOUT_MS=[0-9]/);
+  });
+
+  it('runs a command longer than one exec allows as a shell job', async () => {
+    const instance = await lizard(config).instances.create();
+    // The shell tier's first call starts the job with a short timeout of its own.
+    native.process.exec.mockRejectedValue(new Error('stop after start'));
+    await expect(instance.runCommand('sleep 900', { timeout: 900000 })).rejects.toThrow();
+    const [, first] = native.process.exec.mock.calls[0];
+    expect(first.timeoutMs).toBeLessThanOrEqual(600000);
+    expect(native.process.exec.mock.calls[0][0]).not.toBe('sleep 900');
   });
 
   it('streams through the native SDK callbacks', async () => {
@@ -135,7 +174,7 @@ describe('Lizard provider', () => {
       return { stdout: 'first', stderr: 'warning', exitCode: 0 };
     });
     const instance = await lizard(config).instances.create();
-    await instance.runCommand('echo first', { onStdout, onStderr });
+    await instance.runCommand('echo first', { timeout: 2000, onStdout, onStderr });
     expect(onStdout).toHaveBeenCalledWith('first');
     expect(onStderr).toHaveBeenCalledWith('warning');
   });
@@ -157,7 +196,7 @@ describe('Lizard provider', () => {
       return { stdout: 'first  \n\nsecond', stderr: '', exitCode: 0 };
     });
     const instance = await lizard(config).instances.create();
-    const result = await instance.runCommand('x', { onStdout: c => chunks.push(c) });
+    const result = await instance.runCommand('x', { timeout: 2000, onStdout: c => chunks.push(c) });
     expect(chunks.join('')).toBe(result.stdout);
   });
 
@@ -173,11 +212,17 @@ describe('Lizard provider', () => {
     expect(native.process.kill).toHaveBeenCalledWith(123, 'SIGKILL');
   });
 
-  it('does not hide a timeout before a PID arrives', async () => {
+  it('reports a deadline before a PID arrives as a timeout without a kill', async () => {
     native.process.exec.mockRejectedValue(new DOMException('connection timed out', 'TimeoutError'));
     const instance = await lizard(config).instances.create();
-    await expect(instance.runCommand('x', { onStdout: () => {} })).rejects.toThrow('connection timed out');
+    expect((await instance.runCommand('x', { timeout: 2000, onStdout: () => {} })).exitCode).toBe(124);
     expect(native.process.kill).not.toHaveBeenCalled();
+  });
+
+  it('does not turn other errors into timeouts', async () => {
+    native.process.exec.mockRejectedValue(new Error('network down'));
+    const instance = await lizard(config).instances.create();
+    await expect(instance.runCommand('x', { timeout: 2000 })).rejects.toThrow('network down');
   });
 
   it('checks a 400 signal response against the active process list', async () => {
@@ -191,9 +236,9 @@ describe('Lizard provider', () => {
     const missing = Object.assign(new LizardError(error.message), { status: 400 });
     native.process.kill.mockRejectedValue(missing);
     const instance = await lizard(config).instances.create();
-    expect((await instance.runCommand('x', { onStdout: () => {} })).exitCode).toBe(124);
+    expect((await instance.runCommand('x', { timeout: 2000, onStdout: () => {} })).exitCode).toBe(124);
     native.process.list.mockResolvedValue([{ pid: 123 }]);
-    await expect(instance.runCommand('x', { onStdout: () => {} })).rejects.toThrow('no such process');
+    await expect(instance.runCommand('x', { timeout: 2000, onStdout: () => {} })).rejects.toThrow('no such process');
   });
 
   it('keeps the access token in the HTTPS URL and rejects unsupported protocols', async () => {
@@ -238,8 +283,33 @@ describe('Lizard provider', () => {
     await expect(instance.filesystem.exists('/tmp/x')).rejects.toThrow('sandbox expired');
   });
 
+  it('maps create timeouts to timeoutMs, rounding up and dropping the deadline past the maximum', async () => {
+    const provider = lizard(config);
+    await provider.instances.create({ timeout: 1500.5 });
+    expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 1501 }));
+    await provider.instances.create({ timeout: 10 });
+    expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 1000 }));
+    await provider.instances.create({ timeout: 30 * 86_400_000 });
+    expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 0 }));
+    await lizard({ ...config, timeout: 3_600_000 }).instances.create();
+    expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 3_600_000 }));
+    await lizard({ ...config, timeout: 3_600_000 }).instances.create({ timeout: 120_000, snapshotId: 'snap-1' });
+    expect(Sandbox.create).toHaveBeenLastCalledWith('interpreter', expect.objectContaining({ timeoutMs: 120_000, snapshotId: 'snap-1' }));
+  });
+
+  it('pauses and resumes with memory kept', async () => {
+    expect(lizard(config).instances.pause).toEqual({ memory: true });
+    const instance = await lizard(config).instances.create();
+    await instance.pause!();
+    expect(native.pause).toHaveBeenCalledOnce();
+    expect(native.waitForStatus).toHaveBeenLastCalledWith('paused');
+    await instance.resume!();
+    expect(native.resume).toHaveBeenCalledOnce();
+    expect(native.waitForStatus).toHaveBeenLastCalledWith('running');
+  });
+
   it('declares its lifetime and resets the deadline from now in milliseconds', async () => {
-    expect(lizard(config).instances.lifetime).toEqual({ defaultMs: 300000, extendable: true });
+    expect(lizard(config).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300000, extendable: true });
     const instance = await lizard(config).instances.create();
     await instance.extendLifetime!(600000);
     expect(native.setTimeout).toHaveBeenLastCalledWith(600000);
@@ -250,7 +320,7 @@ describe('Lizard provider', () => {
   });
 
   it('leaves a sandbox without a deadline alone', async () => {
-    const instance = await lizard(config).instances.create({ timeout: 0 });
+    const instance = await lizard({ ...config, timeout: 0 }).instances.create();
     native.getInfo.mockResolvedValue({ sandboxId: 'sb-test', status: 'running', template: 'interpreter', startedAt: '2026-10-14T00:00:00Z', endAt: '' });
     await instance.extendLifetime!(600000);
     expect(native.setTimeout).not.toHaveBeenCalled();

@@ -54,6 +54,7 @@ interface OpenComputerConfig {
   apiUrl?: string;
   template?: string;
   timeout?: number;
+  idleTimeout?: number;
   envs?: Record<string, string>;
   metadata?: Record<string, string>;
   cpuCount?: number;
@@ -65,7 +66,7 @@ interface OpenComputerConfig {
 }
 ```
 
-`timeout` uses ComputeSDK's millisecond convention and is converted to OpenComputer's seconds-based API.
+Lifetime is unbounded: sandboxes run until destroyed (OpenComputer has no lifetime field; the ComputeSDK platform enforces `timeout`). `idleTimeout` (ms, sent as seconds) opts in to OpenComputer's idle auto-hibernate; by default sandboxes never hibernate. `pause()` hibernates and `resume()` wakes the sandbox.
 
 ## Features
 

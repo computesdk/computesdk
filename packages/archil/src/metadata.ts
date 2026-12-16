@@ -127,6 +127,10 @@ export const archilSizes: InstanceSizeResolver<ArchilConfig> = (config, profile,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const archilPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
+// Persistent VM sessions pause at the 24-hour limit.
+// https://archil.com/guides/building-agents/many-agents-one-machine
+export const archilLifetime = { maxMs: 86_400_000, defaultMs: 86_400_000 } as const;
+
 /**
  * The provider's declarations for a config, matching `archil(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -142,6 +146,6 @@ export function archilMetadata(config: ArchilConfig = {}): {
     name: 'archil',
     sizes: createInstanceSizeManager(config, archilSizes),
     regions: createRegionManager(config, archilRegions),
-    sandbox: { pause: archilPauseCapabilities },
+    sandbox: { lifetime: { ...archilLifetime, extendable: false }, pause: archilPauseCapabilities },
   };
 }

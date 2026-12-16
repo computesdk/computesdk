@@ -61,6 +61,15 @@ describe('Railway standard sizes (mock-only)', () => {
     });
   });
 
+  it('prevents idle deletion during a 72-hour lifetime on fresh and restored sandboxes', async () => {
+    const provider = railway(client);
+    const minLifetimeMs = 72 * 3_600_000;
+    await provider.sandbox.create({ minLifetimeMs });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ idleTimeoutMinutes: 0 }));
+    await provider.sandbox.create({ minLifetimeMs, snapshotId: 'checkpoint' });
+    expect(requestedInput()).toMatchObject({ idleTimeoutMinutes: 0, template: { name: 'checkpoint' } });
+  });
+
   it('keeps the size on checkpoint restores and keeps other create options', async () => {
     await railway(client).instances.create({
       sizeClass: 'md', snapshotId: 'checkpoint-name', envs: { A: '1' }, idleTimeoutMinutes: 3, networkIsolation: 'ISOLATED',

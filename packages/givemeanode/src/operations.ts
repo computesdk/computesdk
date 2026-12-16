@@ -25,8 +25,18 @@ import type { GmnClient } from './client.js'
  */
 export const DEFAULT_IMAGE = 'sbx-base'
 
-/** The default command deadline. */
+/** The door's default command deadline, applied when `deadline_ms` is omitted. */
 export const DEFAULT_TIMEOUT_MS = 60_000
+
+/**
+ * The longest `deadline_ms` one exec takes ("Command deadline: 60 seconds by default,
+ * 10 minutes at most", docs "Sandboxes → Limits"). A command sent with no timeout gets
+ * this rather than the door's 60 s default; a longer one runs as a shell job (index.ts).
+ */
+export const MAX_COMMAND_TIMEOUT_MS = 600_000
+
+/** Exit code for a command killed at its deadline, as `timeout(1)` reports it. */
+const TIMEOUT_EXIT_CODE = 124
 
 /**
  * How much longer the HTTP call gets than the command it is waiting on.
@@ -801,7 +811,7 @@ export async function runCommand(
     // aborted HERE while it carries on in the sandbox - and the caller is
     // told a command failed that in fact succeeded. A caller who set a
     // larger client timeout keeps it.
-    const deadlineMs = options?.timeout ?? DEFAULT_TIMEOUT_MS
+    const deadlineMs = options?.timeout !== undefined ? Math.min(options.timeout, MAX_COMMAND_TIMEOUT_MS) : MAX_COMMAND_TIMEOUT_MS
     const requestTimeoutMs = Math.max(sandbox.client.timeout, deadlineMs + EXEC_DEADLINE_HEADROOM_MS)
     const body = await sandbox.client.request<{ results?: ExecResult[] }>(
       'POST',
@@ -835,10 +845,14 @@ export async function runCommand(
         'file in the sandbox and read it back with filesystem.readFile.'
       : undefined
     const stderr = result.stderr ?? ''
+    // A command the door killed at the caller's deadline fails with the full
+    // deadline spent; report it as a timeout (124), as `timeout(1)` would.
+    const timedOut = options?.timeout !== undefined && result.exit_code !== 0 &&
+      result.duration_ms !== undefined && result.duration_ms >= deadlineMs
     return {
       stdout: result.stdout ?? '',
       stderr: truncationNote === undefined ? stderr : stderr ? `${stderr}\n${truncationNote}` : truncationNote,
-      exitCode: result.exit_code,
+      exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exit_code,
       durationMs: result.duration_ms ?? Date.now() - started,
       truncated: result.truncated === true,
     }
@@ -862,7 +876,8 @@ export async function sandboxInfo(sandbox: SandboxHandle): Promise<{
     // the sandbox is gone, not that the read was stale.
     status: found ? 'running' : 'stopped',
     createdAt: found?.createdAt ?? sandbox.createdAt,
-    timeout: DEFAULT_TIMEOUT_MS,
+    // No lifetime: a sandbox runs until it is deleted.
+    timeout: 0,
     metadata: { ...sandbox.metadata, ...(found?.metadata ?? {}) },
   }
 }

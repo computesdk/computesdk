@@ -115,6 +115,43 @@ describe('modal runCommand', () => {
     });
   });
 
+  it('passes no exec timeout when the caller set none', async () => {
+    await (await sandbox()).runCommand('true');
+    expect(exec.mock.calls.at(-1)![1].timeoutMs).toBeUndefined();
+  });
+
+  it('rounds the exec timeout up to whole seconds', async () => {
+    await (await sandbox()).runCommand('true', { timeout: 1500 });
+    expect(exec.mock.calls.at(-1)![1].timeoutMs).toBe(2000);
+  });
+
+  it('reports a process Modal killed at its exec deadline as exit 124', async () => {
+    exec.mockResolvedValueOnce({
+      stdout: { readText: async () => 'partial' },
+      stderr: { readText: async () => '' },
+      wait: () => new Promise<number>(resolve => setTimeout(() => resolve(137), 30)),
+    });
+    expect(await (await sandbox()).runCommand('sleep 10', { timeout: 20 })).toMatchObject({ stdout: 'partial', exitCode: 124 });
+  });
+
+  it('reports the exec wait deadline error as exit 124', async () => {
+    exec.mockResolvedValueOnce({
+      stdout: { readText: async () => '' },
+      stderr: { readText: async () => '' },
+      wait: () => new Promise<number>((_, reject) => setTimeout(() => reject(new Error('Deadline exceeded while waiting for exec x')), 30)),
+    });
+    expect(await (await sandbox()).runCommand('sleep 10', { timeout: 20 })).toMatchObject({ exitCode: 124 });
+  });
+
+  it('keeps a fast 137 (not a timeout) as 137', async () => {
+    exec.mockResolvedValueOnce({
+      stdout: { readText: async () => '' },
+      stderr: { readText: async () => '' },
+      wait: async () => 137,
+    });
+    expect(await (await sandbox()).runCommand('kill -9 $$', { timeout: 60_000 })).toMatchObject({ exitCode: 137 });
+  });
+
   it('throws an API failure with the SDK error on cause, instead of a fake exit code', async () => {
     const apiError = Object.assign(new Error('RESOURCE_EXHAUSTED: too many requests'), { code: 8 });
     exec.mockRejectedValueOnce(apiError);

@@ -26,6 +26,8 @@ import { DEFAULT_BASE_URL, closeMiosaRunnerConnections, miosa } from "../index";
 import type { MiosaSandboxRecord } from "../index";
 
 const API_KEY = "msk_test_0123456789abcdef";
+/** Only a first command with a short timeout rides in the create request (its transport stops at 30 s). */
+const RIDES = { timeout: 10_000 };
 const REAL_ID = "a1b2c3d4-0000-0000-0000-000000000001";
 const RUNNER_URL = "https://a.run-us.miosa.ai";
 
@@ -376,17 +378,26 @@ describe("lazy create", () => {
   });
 
   describe("first runCommand", () => {
+    it("should not ride a command without a short timeout in the create request", async () => {
+      useRunners((call) => (isCreate(call) ? createdPlain() : execOk()));
+      const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
+      const sandbox = await provider.sandbox.create();
+
+      await sandbox.runCommand("node -v");
+      await provider.sandbox.create().then((s) => s.runCommand("node -v", { timeout: 60_000 }));
+
+      expect(creates().map((c) => c.body?.run)).toEqual([undefined, undefined]);
+    });
+
     it("should create and run in one request and return the command's result", async () => {
       useRunners((call) => (isCreate(call) ? createdWithRun() : execOk()));
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(runnerPaths()).toEqual(["POST /api/v1/sandboxes"]);
-      // No timeout was asked for, so none is sent and the runner's default
-      // applies.
-      expect(creates()[0]?.body?.run).toEqual({ command: "node -v" });
+      expect(creates()[0]?.body?.run).toEqual({ command: "node -v", timeout_ms: 10_000 });
       expect(result).toMatchObject({
         stdout: "v22.1.0\n",
         stderr: "",
@@ -401,7 +412,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create({ timeout: 60_000 });
 
-      await sandbox.runCommand("node -v");
+      await sandbox.runCommand("node -v", RIDES);
 
       expect(creates()[0]?.body).toMatchObject({
         wait: true,
@@ -443,7 +454,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const result = await sandbox.runCommand("false");
+      const result = await sandbox.runCommand("false", RIDES);
 
       expect(result).toMatchObject({ exitCode: 2, stderr: "nope" });
     });
@@ -453,8 +464,8 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      await sandbox.runCommand("node -v");
-      const second = await sandbox.runCommand("echo hi");
+      await sandbox.runCommand("node -v", RIDES);
+      const second = await sandbox.runCommand("echo hi", RIDES);
 
       expect(runnerPaths()).toEqual([
         "POST /api/v1/sandboxes",
@@ -470,7 +481,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(runnerPaths()).toEqual([
         "POST /api/v1/sandboxes",
@@ -510,7 +521,7 @@ describe("lazy create", () => {
         memory: 16384,
       });
 
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(runnerCalls).toEqual([]);
       const [createCall] = fetchMock.mock.calls;
@@ -536,7 +547,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       const sent = JSON.parse(
         String((fetchMock.mock.calls[0]?.[1] as { body: string }).body)
@@ -568,10 +579,11 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const result = await sandbox.runCommand("sleep 99");
+      const result = await sandbox.runCommand("sleep 99", RIDES);
 
+      // It ran past its 10 s timeout (duration_ms 30000): reported as a timeout.
       expect(result).toMatchObject({
-        exitCode: 127,
+        exitCode: 124,
         stderr: "deadline exceeded",
         stdout: "partial",
       });
@@ -598,9 +610,9 @@ describe("lazy create", () => {
       );
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
-      await sandbox.runCommand("x");
+      await sandbox.runCommand("x", RIDES);
 
-      const second = await sandbox.runCommand("echo hi");
+      const second = await sandbox.runCommand("echo hi", RIDES);
 
       expect(second.stdout).toBe("from-exec\n");
       expect(creates()).toHaveLength(1);
@@ -629,7 +641,7 @@ describe("lazy create", () => {
         const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
         const sandbox = await provider.sandbox.create();
 
-        const result = await sandbox.runCommand("bad");
+        const result = await sandbox.runCommand("bad", RIDES);
 
         expect(result.exitCode).toBe(127);
         expect(result.stderr).toMatch(new RegExp(code));
@@ -642,7 +654,7 @@ describe("lazy create", () => {
       useRunners(refuseRun(400, "INVALID_PARAM"));
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
-      await sandbox.runCommand("bad");
+      await sandbox.runCommand("bad", RIDES);
 
       await sandbox.destroy();
 
@@ -660,9 +672,9 @@ describe("lazy create", () => {
       );
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
-      await sandbox.runCommand("bad");
+      await sandbox.runCommand("bad", RIDES);
 
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(creates()).toHaveLength(2);
       expect(result.stdout).toBe("v22.1.0\n");
@@ -674,7 +686,7 @@ describe("lazy create", () => {
       const sandbox = await provider.sandbox.create();
 
       const [command] = await Promise.all([
-        sandbox.runCommand("bad"),
+        sandbox.runCommand("bad", RIDES),
         sandbox.filesystem.writeFile("/work/a.txt", "hi"),
       ]);
 
@@ -699,7 +711,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(result.stdout).toBe("from-account-api\n");
       const sent = JSON.parse(
@@ -771,7 +783,7 @@ describe("lazy create", () => {
       const sandbox = await provider.sandbox.create();
 
       await sandbox.filesystem.writeFile("/work/a.txt", "hi");
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(creates()).toHaveLength(1);
       expect(result.stdout).toBe("from-exec\n");
@@ -783,7 +795,7 @@ describe("lazy create", () => {
       const sandbox = await provider.sandbox.create();
 
       const [command] = await Promise.all([
-        sandbox.runCommand("node -v"),
+        sandbox.runCommand("node -v", RIDES),
         sandbox.filesystem.writeFile("/work/a.txt", "hi"),
       ]);
 
@@ -801,8 +813,8 @@ describe("lazy create", () => {
       const sandbox = await provider.sandbox.create();
 
       const [first, second] = await Promise.all([
-        sandbox.runCommand("node -v"),
-        sandbox.runCommand("echo hi"),
+        sandbox.runCommand("node -v", RIDES),
+        sandbox.runCommand("echo hi", RIDES),
       ]);
 
       expect(creates()).toHaveLength(1);
@@ -826,7 +838,7 @@ describe("lazy create", () => {
       const lazyProvider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await lazyProvider.sandbox.create();
 
-      const lazyError = await sandbox.runCommand("node -v").then(
+      const lazyError = await sandbox.runCommand("node -v", RIDES).then(
         () => undefined,
         (error: unknown) => error
       );
@@ -845,7 +857,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create({ vcpus: 8 });
 
-      const error = await sandbox.runCommand("node -v").then(
+      const error = await sandbox.runCommand("node -v", RIDES).then(
         () => undefined,
         (caught: unknown) => caught
       );
@@ -864,7 +876,7 @@ describe("lazy create", () => {
       const sandbox = await provider.sandbox.create();
 
       const first = await sandbox
-        .runCommand("node -v")
+        .runCommand("node -v", RIDES)
         .catch((e: unknown) => e);
       const second = await sandbox.getInfo().catch((e: unknown) => e);
       const third = await sandbox.filesystem
@@ -886,7 +898,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      await expect(sandbox.runCommand("node -v")).rejects.toThrow(/timed out/);
+      await expect(sandbox.runCommand("node -v", RIDES)).rejects.toThrow(/timed out/);
 
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -908,7 +920,7 @@ describe("lazy create", () => {
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      const command = sandbox.runCommand("bad");
+      const command = sandbox.runCommand("bad", RIDES);
       const write = sandbox.filesystem
         .writeFile("/work/a.txt", "hi")
         .then(
@@ -958,7 +970,7 @@ describe("lazy create", () => {
       const sandbox = await owner.sandbox.create();
 
       await intruder.sandbox.destroy(sandbox.sandboxId);
-      const result = await sandbox.runCommand("node -v");
+      const result = await sandbox.runCommand("node -v", RIDES);
 
       expect(result.stdout).toBe("v22.1.0\n");
       expect(creates()).toHaveLength(1);
@@ -1158,7 +1170,7 @@ describe("lazy create", () => {
       const sandbox = await provider.sandbox.create();
       await sandbox.destroy();
 
-      await expect(sandbox.runCommand("node -v")).rejects.toThrow(/destroyed/);
+      await expect(sandbox.runCommand("node -v", RIDES)).rejects.toThrow(/destroyed/);
 
       expect(creates()).toEqual([]);
     });
@@ -1171,7 +1183,7 @@ describe("lazy create", () => {
       });
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
-      await sandbox.runCommand("node -v");
+      await sandbox.runCommand("node -v", RIDES);
 
       await sandbox.destroy();
 
@@ -1186,7 +1198,7 @@ describe("lazy create", () => {
       useRunners(() => execOk());
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create({ vcpus: 8 });
-      await sandbox.runCommand("node -v");
+      await sandbox.runCommand("node -v", RIDES);
 
       await sandbox.destroy();
 
@@ -1202,7 +1214,7 @@ describe("lazy create", () => {
       );
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
-      await sandbox.runCommand("node -v").catch(() => undefined);
+      await sandbox.runCommand("node -v", RIDES).catch(() => undefined);
 
       await sandbox.destroy();
 

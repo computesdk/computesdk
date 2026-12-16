@@ -13,7 +13,7 @@
  * as well as its disk.
  */
 
-import { defineProvider, escapeShellArg, ShellFileSystem } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, runCommandViaShell, ShellFileSystem } from '@computesdk/provider';
 import { httpRequest, preconnect } from './transport';
 import { readFileNative, writeFileNative, type ExecRunner } from './files';
 
@@ -165,6 +165,12 @@ const MAX_TTL_S = 90 * 86400;
 
 /** Exit code reported when `runCommand`'s timeout stops a command (as coreutils `timeout` does). */
 const TIMEOUT_EXIT = 124;
+/**
+ * "A buffered exec runs at most 90 s: past that the command is stopped and the answer is
+ * 504 exec_timeout" (https://docs.kosa8.com/api/sandboxes/). A foreground command with no
+ * timeout or a longer one runs as a shell job instead.
+ */
+const MAX_BUFFERED_EXEC_MS = 90_000;
 
 /** Names the marker file a timed command creates once it returns (see execArgv). */
 const DONE_ENV = 'KOSA8_DONE';
@@ -219,7 +225,7 @@ async function request<T>(
     } catch {
       // Not JSON: keep the raw text.
     }
-    throw new Error(`kosa8 API error (${res.status}) on ${method} ${path}: ${detail}`);
+    throw Object.assign(new Error(`kosa8 API error (${res.status}) on ${method} ${path}: ${detail}`), { status: res.status, detail });
   }
   return (text ? JSON.parse(text) : null) as T;
 }
@@ -311,7 +317,7 @@ async function runDirect(sandbox: Kosa8Sandbox, body: unknown, signal?: AbortSig
     } catch {
       // Not JSON: keep the raw text.
     }
-    throw new Error(`kosa8 host error (${res.status}) on exec in ${sandbox.id}: ${detail}`);
+    throw Object.assign(new Error(`kosa8 host error (${res.status}) on exec in ${sandbox.id}: ${detail}`), { status: res.status, detail });
   }
   return JSON.parse(text) as ExecResponse;
 }
@@ -511,8 +517,50 @@ export const SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
 };
 
 
+/** One buffered exec; a command stopped at its timeout (in the box or by the host's 504) is 124. */
+export async function bufferedExec(sandbox: Kosa8Sandbox, command: string, options?: RunCommandOptions): Promise<Kosa8CommandResult> {
+  const start = Date.now();
+  const body = execBody(command, options);
+  // The command is stopped in the sandbox at the deadline; the request gets a grace period on top.
+  const signal = options?.timeout && options.timeout > 0 && !options.background
+    ? AbortSignal.timeout(options.timeout + 30_000)
+    : undefined;
+  let data: ExecResponse | null;
+  try {
+    data = (await runDirect(sandbox, body, signal)) ??
+      (await request<ExecResponse>(sandbox, 'POST', sandboxPath(sandbox.id, '/exec'), body, signal));
+  } catch (error) {
+    // The host stopped it at the buffered limit (504 exec_timeout), or the request's own deadline passed.
+    const e = error as { status?: number; detail?: string; name?: string };
+    const timedOut = (e?.status === 504 && /exec_timeout/.test(String(e.detail))) || (signal?.aborted && e?.name === 'TimeoutError');
+    if (options?.timeout && !options.background && timedOut) {
+      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: TIMEOUT_EXIT, durationMs: Date.now() - start };
+    }
+    throw error;
+  }
+  if (!data) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
+  const result: Kosa8CommandResult = {
+    stdout: data.stdout ?? '',
+    stderr: data.stderr ?? '',
+    exitCode: Number.isInteger(data.exit) ? (data.exit as number) : -1,
+    durationMs: Date.now() - start,
+  };
+  if (typeof data.stdout_truncated === 'boolean' || typeof data.stderr_truncated === 'boolean') {
+    result.stdoutTruncated = data.stdout_truncated === true;
+    result.stderrTruncated = data.stderr_truncated === true;
+    result.truncated = result.stdoutTruncated || result.stderrTruncated;
+  }
+  if (typeof data.stdout_bytes === 'number') result.stdoutBytes = data.stdout_bytes;
+  if (typeof data.stderr_bytes === 'number') result.stderrBytes = data.stderr_bytes;
+  return result;
+}
+
+/** File helpers run short commands as one buffered exec each (stopped at 90 s), not as shell jobs. */
+const fsRun = (run: ExecRunner): ExecRunner => (sandbox, command, options) =>
+  options?.timeout ? run(sandbox, command, options) : bufferedExec(sandbox, command, options);
+
 const shellFs = (sandbox: Kosa8Sandbox, run: ExecRunner) =>
-  new ShellFileSystem((command, options) => run(sandbox, command, options));
+  new ShellFileSystem((command, options) => fsRun(run)(sandbox, command, options));
 
 const notAvailable = (what: string) =>
   new Error(`kosa8 does not support ${what} through ComputeSDK yet.`);
@@ -572,31 +620,10 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
         await request(auth, 'DELETE', sandboxPath(instanceId));
       },
 
-      runCommand: async (sandbox: Kosa8Sandbox, command: string, options?: RunCommandOptions): Promise<Kosa8CommandResult> => {
-        const start = Date.now();
-        const body = execBody(command, options);
-        // The command is stopped in the sandbox at the deadline; the request gets a grace period on top.
-        const signal = options?.timeout && options.timeout > 0 && !options.background
-          ? AbortSignal.timeout(options.timeout + 30_000)
-          : undefined;
-        const data = (await runDirect(sandbox, body, signal)) ??
-          (await request<ExecResponse>(sandbox, 'POST', sandboxPath(sandbox.id, '/exec'), body, signal));
-        if (!data) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
-        const result: Kosa8CommandResult = {
-          stdout: data.stdout ?? '',
-          stderr: data.stderr ?? '',
-          exitCode: Number.isInteger(data.exit) ? (data.exit as number) : -1,
-          durationMs: Date.now() - start,
-        };
-        if (typeof data.stdout_truncated === 'boolean' || typeof data.stderr_truncated === 'boolean') {
-          result.stdoutTruncated = data.stdout_truncated === true;
-          result.stderrTruncated = data.stderr_truncated === true;
-          result.truncated = result.stdoutTruncated || result.stderrTruncated;
-        }
-        if (typeof data.stdout_bytes === 'number') result.stdoutBytes = data.stdout_bytes;
-        if (typeof data.stderr_bytes === 'number') result.stderrBytes = data.stderr_bytes;
-        return result;
-      },
+      runCommand: (sandbox: Kosa8Sandbox, command: string, options?: RunCommandOptions): Promise<Kosa8CommandResult> =>
+        !options?.background && !(options?.timeout && options.timeout > 0 && options.timeout <= MAX_BUFFERED_EXEC_MS)
+          ? runCommandViaShell((cmd, opts) => bufferedExec(sandbox, cmd, opts), command, options ?? {})
+          : bufferedExec(sandbox, command, options),
 
       getInfo: async (sandbox: Kosa8Sandbox): Promise<InstanceInfo> => {
         const current = (await getData(sandbox)) ?? { ...sandbox.data, state: 'deleted' };
@@ -665,8 +692,8 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
       // File content straight to the sandbox's host with the direct token, else through the API's
       // file stream, else (an older host) exec (files.ts); the rest are single shell commands.
       filesystem: {
-        readFile: (sandbox, path, run) => readFileNative(sandbox, path, run, directFiles(sandbox)),
-        writeFile: (sandbox, path, content, run) => writeFileNative(sandbox, path, content, run, directFiles(sandbox)),
+        readFile: (sandbox, path, run) => readFileNative(sandbox, path, fsRun(run), directFiles(sandbox)),
+        writeFile: (sandbox, path, content, run) => writeFileNative(sandbox, path, content, fsRun(run), directFiles(sandbox)),
         mkdir: (sandbox, path, run) => shellFs(sandbox, run).mkdir(path),
         readdir: (sandbox, path, run) => shellFs(sandbox, run).readdir(path),
         exists: (sandbox, path, run) => shellFs(sandbox, run).exists(path),

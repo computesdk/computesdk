@@ -86,7 +86,8 @@ export const novitaSizes: InstanceSizeResolver<NovitaConfig> = (config, profile,
 };
 
 // Novita's SDK states no maximum lifetime, so none is declared.
-export const novitaLifetime = { defaultMs: 300_000 } as const;
+// https://novita.ai/sandbox lists 1h on Free and 24h on Pay-as-you-go.
+export const novitaLifetime = { maxMs: 86_400_000, defaultMs: 300_000, maxMsByPlan: { free: 3_600_000, paid: 86_400_000 } } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const novitaPauseCapabilities: PauseCapabilities = { memory: true };

@@ -7,18 +7,20 @@ import {
   ApiClientInMemoryContextProvider,
   ApiClient,
 } from '@northflank/js-client';
-import { defineProvider, resolveVolumeRef, escapeShellArg, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, TIMEOUT_EXIT_CODE, resolveVolumeRef, escapeShellArg, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
   CreateInstanceOptions,
   RunCommandOptions,
+  DeclaredLifetime,
+  PauseCapabilities,
 } from '@computesdk/provider';
 import {
   PROVIDER,
   DEFAULT_DEPLOYMENT_PLAN,
   DEFAULT_KEEP_ALIVE_COMMAND,
-  DEFAULT_TIMEOUT_MS,
+  DEFAULT_READY_TIMEOUT_MS,
   type Runtime,
   type NorthflankProtocol,
   type NorthflankPort,
@@ -47,7 +49,8 @@ interface NorthflankSandboxHandle {
   serviceName: string;
   runtime: Runtime;
   createdAt: Date;
-  timeout: number;
+  /** Budget for the first exec to retry while the container starts (not a lifetime). */
+  readyTimeoutMs: number;
   config: NorthflankConfig;
   api: ApiClient;
   instanceName?: string;
@@ -66,7 +69,7 @@ async function execWithReadiness<T>(
   if (handle.ready) return attempt();
   const result = await withExecRetry(attempt, {
     serviceId: handle.serviceId,
-    timeoutMs: handle.timeout,
+    timeoutMs: handle.readyTimeoutMs,
   });
   handle.ready = true;
   return result;
@@ -161,6 +164,34 @@ function withCommandOptions(command: string, options?: RunCommandOptions): strin
   return full;
 }
 
+/** Seconds `timeout(1)` waits after SIGTERM before it SIGKILLs a timed-out command. */
+const TIMEOUT_KILL_GRACE_SECONDS = 2;
+
+function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Runs a foreground command under `timeout(1)` when the caller set one (the exec API
+ * has no deadline of its own). Images without `timeout` run the command unbounded;
+ * core's backstop still answers 124.
+ */
+export function withCommandTimeout(command: string, options?: RunCommandOptions): string {
+  if (!options?.timeout || options.background) return command;
+  const seconds = Math.max(1, Math.ceil(options.timeout / 1000));
+  const inner = `sh -c ${shQuote(command)}`;
+  return `if command -v timeout >/dev/null 2>&1; then timeout -k ${TIMEOUT_KILL_GRACE_SECONDS} ${seconds} ${inner}; else ${inner}; fi`;
+}
+
+/**
+ * Northflank services run until deleted: the service API has no lifetime/TTL field
+ * (`@northflank/js-client` `api-client.d.ts`, create service deployment data) and
+ * https://northflank.com/docs/v1/application/run/run-an-image-continuously.
+ */
+export const northflankLifetime: DeclaredLifetime = { unbounded: true };
+/** `pause.service` scales the service to zero; `resume.service` starts a fresh container. */
+export const northflankPauseCapabilities: PauseCapabilities = { memory: false };
+
 /** northflank.com/pricing deployment plans, by vCPU / GB. */
 const NORTHFLANK_SIZE_PLANS: Record<string, string> = {
   xs: 'nf-compute-100-1', sm: 'nf-compute-100-2', md: 'nf-compute-200-4',
@@ -189,7 +220,8 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
         const internalDeployment = opts.internalDeployment ?? config.internalDeployment;
         const portsInput = opts.ports ?? config.ports;
         const ports = portsInput?.map(normalizePort);
-        const timeout = opts.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+        // No lifetime field on a Northflank service: `timeout` is ignored (the platform enforces it).
+        const readyTimeoutMs = config.readyTimeoutMs ?? config.timeout ?? DEFAULT_READY_TIMEOUT_MS;
         const serviceName = generateServiceName(p, opts.name);
         const plan = opts.deploymentPlan ?? config.deploymentPlan ?? DEFAULT_DEPLOYMENT_PLAN;
 
@@ -251,7 +283,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
             serviceName,
             runtime,
             createdAt: new Date(),
-            timeout,
+            readyTimeoutMs,
             config,
             api: client,
             instanceName: undefined,
@@ -275,7 +307,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
               serviceName: service.name,
               runtime: config.runtime ?? 'node',
               createdAt: new Date(service.createdAt),
-              timeout: config.timeout ?? DEFAULT_TIMEOUT_MS,
+              readyTimeoutMs: config.readyTimeoutMs ?? config.timeout ?? DEFAULT_READY_TIMEOUT_MS,
               config,
               api: client,
               instanceName: undefined,
@@ -307,7 +339,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
                 serviceName: svc.name,
                 runtime,
                 createdAt: new Date((svc as { createdAt?: string }).createdAt ?? Date.now()),
-                timeout: config.timeout ?? DEFAULT_TIMEOUT_MS,
+                readyTimeoutMs: config.readyTimeoutMs ?? config.timeout ?? DEFAULT_READY_TIMEOUT_MS,
                 config,
                 api: client,
                 instanceName: undefined,
@@ -346,13 +378,17 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
       ): Promise<CommandResult> => {
         const start = Date.now();
         try {
-          const fullCommand = withCommandOptions(command, options);
+          const fullCommand = withCommandTimeout(withCommandOptions(command, options), options);
           const result = await execCommand(sandbox, fullCommand);
+          const durationMs = Date.now() - start;
+          // timeout(1) exits 124, or 137 when it had to SIGKILL; both are our timeout.
+          const timedOut = !!options?.timeout && !options.background
+            && (result.exitCode === TIMEOUT_EXIT_CODE || (result.exitCode === 137 && durationMs >= options.timeout));
           return {
             stdout: result.stdout,
             stderr: result.stderr,
-            exitCode: result.exitCode,
-            durationMs: Date.now() - start,
+            exitCode: timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
+            durationMs,
           };
         } catch (error) {
           // Fatal errors (auth, not-found, malformed request) should propagate
@@ -378,7 +414,8 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
           provider: PROVIDER,
           status: mapStatus(service.status.deployment?.status, service.servicePaused),
           createdAt: new Date(service.createdAt),
-          timeout: sandbox.timeout,
+          // Northflank services have no lifetime.
+          timeout: 0,
           metadata: {
             runtime: sandbox.runtime,
             projectId: sandbox.config.projectId,
@@ -447,6 +484,22 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
       },
 
       getInstance: (sandbox: NorthflankSandboxHandle) => sandbox,
+
+      lifetime: northflankLifetime,
+
+      pause: async (sandbox: NorthflankSandboxHandle) => {
+        await sandbox.api.pause.service({ parameters: serviceParams(sandbox.config, sandbox.serviceId) });
+      },
+      resume: async (sandbox: NorthflankSandboxHandle) => {
+        await sandbox.api.resume.service({
+          parameters: serviceParams(sandbox.config, sandbox.serviceId),
+          data: { instances: 1 },
+        });
+        // A resumed service gets a new container; the next exec waits for it again.
+        sandbox.ready = false;
+        sandbox.instanceName = undefined;
+      },
+      pauseCapabilities: northflankPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: NorthflankSandboxHandle, path: string) => {

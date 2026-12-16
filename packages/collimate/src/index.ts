@@ -14,13 +14,15 @@
  *   await sandbox.destroy();
  */
 
-import { defineProvider } from "@computesdk/provider";
+import { defineProvider, runCommandViaShell, TIMEOUT_EXIT_CODE } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, FileEntry } from "computesdk";
+import type { PauseCapabilities } from "@computesdk/provider";
 import {
   CollimateClient,
   CollimateError,
   type CreateSessionResponse,
   type ExecRequest,
+  type ExecResponse,
   type SessionInfo,
 } from "./client.js";
 
@@ -31,9 +33,44 @@ export interface CollimateConfig {
   apiKey?: string;
   /** Default template ID for sandbox creation. */
   templateId?: string;
-  /** Default execution timeout in seconds. Default: 900 */
+  /**
+   * Unused. Collimate's session cap comes from the API key's tier (see
+   * `collimateLifetime`) and commands are only killed when `runCommand` is
+   * given a `timeout`.
+   */
   timeout?: number;
 }
+
+/**
+ * Collimate's "Max session duration" is set by the API key's tier: Demo 1 hour,
+ * Pro 24 hours, Enterprise unlimited ("limit `0` = no cap in the key record");
+ * "a sandbox that outlives your tier's max session is reaped"
+ * (https://docs.collimate.ai/reference/limits/, https://collimate.ai/pricing).
+ * `maxMs` is Pro, the best self-serve plan; Enterprise (custom contract) is not
+ * declared. The create API has no lifetime field and no extend endpoint
+ * (https://docs.collimate.ai/openapi.yaml, `CreateSandboxRequest`), so the cap is
+ * the key's and `timeout` is not sent; the platform enforces shorter deadlines.
+ * No idle reaping is documented (`idle_secs` is reported only). Whether a
+ * suspended sandbox's time counts toward the cap is not documented.
+ */
+export const collimateLifetime = {
+  maxMs: 86_400_000,
+  maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 },
+} as const;
+
+/** Suspend snapshots "the exact process memory and filesystem" (https://docs.collimate.ai/core/suspend-resume/). */
+export const collimatePauseCapabilities: PauseCapabilities = { memory: true };
+
+/**
+ * The longest command one exec request carries. The API caps `timeout_seconds`
+ * at 3600 ("Max wall-clock for the exec (<= 3600)", openapi.yaml) and holds the
+ * HTTP response until the command ends (https://docs.collimate.ai/core/exec/),
+ * but Node's fetch (undici) gives up waiting for response headers after 300 s,
+ * so a direct exec stays well under that. Longer commands, and commands with no
+ * timeout (the API's default when `timeout_seconds` is omitted is undocumented),
+ * run as shell jobs whose own calls stay short.
+ */
+const MAX_DIRECT_EXEC_MS = 240_000;
 
 export interface CollimateSandbox {
   sessionId: string;
@@ -42,7 +79,6 @@ export interface CollimateSandbox {
   serverUrl: string;
   createdAt: Date;
   createTimeMs: number;
-  timeoutMs: number;
 }
 
 function resolveConfig(config: CollimateConfig): {
@@ -74,7 +110,6 @@ function toSandbox(
   client: CollimateClient,
   serverUrl: string,
   session: CreateSessionResponse,
-  timeoutMs: number,
 ): CollimateSandbox {
   return {
     sessionId: session.session_id,
@@ -83,7 +118,6 @@ function toSandbox(
     serverUrl,
     createdAt: new Date(),
     createTimeMs: session.create_time_ms,
-    timeoutMs,
   };
 }
 
@@ -91,7 +125,6 @@ function toSandboxFromInfo(
   client: CollimateClient,
   serverUrl: string,
   info: SessionInfo,
-  timeoutMs: number,
 ): CollimateSandbox {
   return {
     sessionId: info.session_id,
@@ -100,7 +133,6 @@ function toSandboxFromInfo(
     serverUrl,
     createdAt: new Date(Date.now() - info.age_secs * 1000),
     createTimeMs: 0,
-    timeoutMs,
   };
 }
 
@@ -133,10 +165,64 @@ function buildCommand(
   return cmd;
 }
 
+async function runCollimateCommand(
+  sandbox: CollimateSandbox,
+  command: string,
+  options?: RunCommandOptions,
+): Promise<CommandResult> {
+  if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_DIRECT_EXEC_MS)) {
+    return runCommandViaShell(
+      (cmd, opts) => runCollimateCommand(sandbox, cmd, { ...opts, timeout: opts?.timeout ?? 60_000 }),
+      command,
+      options ?? {},
+    );
+  }
+  const fullCmd = buildCommand(command, options as {
+    cwd?: string;
+    env?: Record<string, string>;
+  });
+
+  const timeoutSecs = options?.timeout
+    ? Math.ceil(options.timeout / 1000)
+    : undefined;
+
+  const body: ExecRequest = {
+    commands: [["bash", "-lc", fullCmd]],
+    ...(timeoutSecs !== undefined && { timeout_seconds: timeoutSecs }),
+  };
+
+  const startTime = Date.now();
+  let resp: ExecResponse;
+  try {
+    resp = await sandbox.client.execSession(sandbox.sessionId, body);
+  } catch (error) {
+    // A gateway timeout on a command with a deadline is that deadline passing.
+    if (
+      options?.timeout !== undefined &&
+      error instanceof CollimateError &&
+      (error.status === 408 || error.status === 504)
+    ) {
+      return { stdout: "", stderr: error.message, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
+    }
+    throw error;
+  }
+
+  // The guest kills the command at `timeout_seconds`; report that as 124.
+  const timedOut =
+    options?.timeout !== undefined && resp.exit_code !== 0 && resp.exec_time_ms >= options.timeout;
+  return {
+    stdout: resp.stdout,
+    stderr: resp.stderr,
+    exitCode: timedOut ? TIMEOUT_EXIT_CODE : resp.exit_code,
+    durationMs: resp.exec_time_ms,
+  };
+}
+
 export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
   name: "collimate",
   methods: {
     instances: {
+      lifetime: collimateLifetime,
       async create(config, options) {
         const { client, serverUrl } = makeClient(config);
         const templateId =
@@ -150,9 +236,9 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
           );
         }
 
-        const timeoutMs = (config.timeout ?? 900) * 1000;
+        // No lifetime field on create: the key's tier caps the session (collimateLifetime).
         const session = await client.createSession(templateId);
-        return { instance: toSandbox(client, serverUrl, session, timeoutMs), instanceId: session.session_id,
+        return { instance: toSandbox(client, serverUrl, session), instanceId: session.session_id,
         };
       },
 
@@ -160,16 +246,14 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
         const { client, serverUrl } = makeClient(config);
         const info = await client.getSession(sandboxId);
         if (!info) return null;
-        const timeoutMs = (config.timeout ?? 900) * 1000;
-        return { instance: toSandboxFromInfo(client, serverUrl, info, timeoutMs), instanceId: info.session_id,
+        return { instance: toSandboxFromInfo(client, serverUrl, info), instanceId: info.session_id,
         };
       },
 
       async list(config) {
         const { client, serverUrl } = makeClient(config);
         const sessions = await client.listSessions();
-        const timeoutMs = (config.timeout ?? 900) * 1000;
-        return sessions.map((info) => ({ instance: toSandboxFromInfo(client, serverUrl, info, timeoutMs), instanceId: info.session_id,
+        return sessions.map((info) => ({ instance: toSandboxFromInfo(client, serverUrl, info), instanceId: info.session_id,
         }));
       },
 
@@ -178,33 +262,7 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
         await client.deleteSession(sandboxId, true);
       },
 
-      async runCommand(sandbox, command, options?: RunCommandOptions): Promise<CommandResult> {
-        const fullCmd = buildCommand(command, options as {
-          cwd?: string;
-          env?: Record<string, string>;
-        });
-
-        const timeoutSecs = options?.timeout
-          ? Math.ceil(options.timeout / 1000)
-          : undefined;
-
-        const body: ExecRequest = {
-          commands: [["bash", "-lc", fullCmd]],
-          ...(timeoutSecs !== undefined && { timeout_seconds: timeoutSecs }),
-        };
-
-        const resp = await sandbox.client.execSession(
-          sandbox.sessionId,
-          body,
-        );
-
-        return {
-          stdout: resp.stdout,
-          stderr: resp.stderr,
-          exitCode: resp.exit_code,
-          durationMs: resp.exec_time_ms,
-        };
-      },
+      runCommand: runCollimateCommand,
 
       async getInfo(sandbox): Promise<InstanceInfo> {
         const info = await sandbox.client.getSession(sandbox.sessionId);
@@ -219,7 +277,8 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
           provider: "collimate",
           status: "running" as const,
           createdAt: sandbox.createdAt,
-          timeout: sandbox.timeoutMs,
+          // No adapter-set lifetime: the API key's tier caps the session.
+          timeout: 0,
           metadata: {
             runtime: sandbox.templateId.includes("node") ? "node" : "python",
             templateId: info.template_id,
@@ -241,6 +300,18 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
       getInstance(sandbox) {
         return sandbox;
       },
+
+      // Suspend snapshots memory, processes and disk; resume wakes the same id
+      // (https://docs.collimate.ai/core/suspend-resume/).
+      async pause(sandbox) {
+        await sandbox.client.suspendSession(sandbox.sessionId);
+      },
+
+      async resume(sandbox) {
+        await sandbox.client.resumeSession(sandbox.sessionId);
+      },
+
+      pauseCapabilities: collimatePauseCapabilities,
 
       filesystem: {
         async writeFile(sandbox, path, content, _runCommand) {

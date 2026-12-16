@@ -39,7 +39,7 @@ describe('vercel lifetime', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it('declares the default and the 24h plan cap', () => {
-    expect(provider.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+    expect(provider.instances.lifetime).toMatchObject({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
   });
 
   it('adds only what it takes to reach now + ms', async () => {
@@ -57,7 +57,8 @@ describe('vercel lifetime', () => {
 
   it('clamps to 24h from the session start', async () => {
     const sandbox = await provider.sandbox.create();
-    await sandbox.extendLifetime!(48 * 3_600_000);
+    await expect(sandbox.extendLifetime!(48 * 3_600_000)).rejects.toMatchObject({ code: 'exceeds' });
+    await sandbox.extendLifetime!(24 * 3_600_000);
     // max deadline = start + 24h; current deadline = start + 5m
     expect(state.extendTimeout).toHaveBeenCalledWith(86_400_000 - 300_000);
   });

@@ -204,7 +204,7 @@ describe('superserve previews, streaming and snapshots', () => {
     const sandbox = await provider.sandbox.create();
     const chunks: string[] = [];
 
-    await sandbox.runCommand('echo hi', { onStdout: (data) => chunks.push(data) });
+    await sandbox.runCommand('echo hi', { timeout: 60_000, onStdout: (data) => chunks.push(data) });
 
     expect(chunks).toEqual(['streamed']);
     // The command reaches the sandbox as-is, not wrapped in a daemon bootstrap.
@@ -252,6 +252,67 @@ describe('superserve previews, streaming and snapshots', () => {
     // Superserve's own pause timers are still the caller's to set explicitly.
     await provider.sandbox.create({ idleTimeoutSeconds: 600 } as never);
     expect(createCalls[1]).toMatchObject({ idleTimeoutSeconds: 600 });
+  });
+
+  it('declares an unbounded lifetime with native pause (memory survives)', () => {
+    const provider = superserve({ apiKey: 'test' });
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(provider.sandbox.pause).toEqual({ memory: true });
+  });
+
+  it('leaves a long (72h) timeout off the create call and reports no lifetime', async () => {
+    createCalls.length = 0;
+    const provider = superserve({ apiKey: 'test' });
+    const sandbox = await provider.sandbox.create({ timeout: 72 * 3_600_000 });
+    expect(createCalls[0]).not.toHaveProperty('timeoutSeconds');
+    expect(createCalls[0]).not.toHaveProperty('idleTimeoutSeconds');
+    const native = sandbox.getInstance() as unknown as { getInfo: () => Promise<unknown> };
+    native.getInfo = async () => ({ id: 'sb-test', status: 'active', createdAt: new Date(0), metadata: {} });
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
+  it('pauses and resumes through the native API', async () => {
+    const provider = superserve({ apiKey: 'test' });
+    const sandbox = await provider.sandbox.create();
+    const native = sandbox.getInstance() as unknown as Record<string, unknown>;
+    const calls: string[] = [];
+    native.pause = async (opts: unknown) => { calls.push(`pause:${JSON.stringify(opts)}`); };
+    native.resume = async () => { calls.push('resume'); };
+    await sandbox.pause!();
+    await sandbox.resume!();
+    expect(calls).toEqual(['pause:{"wait":true}', 'resume']);
+  });
+
+  it('returns exit code 124 when a command hits its timeout', async () => {
+    const provider = superserve({ apiKey: 'test' });
+    const sandbox = await provider.sandbox.create();
+    const native = sandbox.getInstance() as unknown as { commands: { run: (...a: unknown[]) => Promise<unknown> } };
+    const seen: unknown[] = [];
+    native.commands.run = async (_cmd: unknown, opts: unknown) => {
+      seen.push((opts as { timeoutMs?: number }).timeoutMs);
+      const err = new Error('Request timed out after 5000ms');
+      err.name = 'TimeoutError';
+      throw err;
+    };
+    await expect(sandbox.runCommand('sleep 99', { timeout: 50 })).resolves.toMatchObject({ exitCode: 124 });
+    expect(seen).toEqual([50]);
+  });
+
+  it('never runs an untimed or over-4-minute command as one exec (SDK 30 s default, fetch 300 s)', async () => {
+    const provider = superserve({ apiKey: 'test' });
+    const sandbox = await provider.sandbox.create();
+    const native = sandbox.getInstance() as unknown as { commands: { run: (...a: unknown[]) => Promise<unknown> } };
+    const seen: Array<{ cmd: string; timeoutMs?: number }> = [];
+    // The shell tier starts a job first; fail it so the test only sees the route taken.
+    native.commands.run = async (cmd: unknown, opts: unknown) => {
+      seen.push({ cmd: cmd as string, timeoutMs: (opts as { timeoutMs?: number }).timeoutMs });
+      throw new Error('shell tier start');
+    };
+    await expect(sandbox.runCommand('long-job')).rejects.toThrow();
+    await expect(sandbox.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow();
+    await expect(sandbox.runCommand('long-job', { onStdout: () => {} })).rejects.toThrow();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((c) => c.cmd !== 'long-job' && c.timeoutMs !== undefined && c.timeoutMs <= 240_000)).toBe(true);
   });
 
   it('looks up a paused sandbox without resuming it', async () => {

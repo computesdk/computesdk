@@ -9,7 +9,7 @@
  */
 
 import { BrezelClient, BrezelError, Sandbox } from '@infercrane/brezel'
-import { defineProvider } from '@computesdk/provider'
+import { defineProvider, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -38,6 +38,13 @@ type ConfigWithClient = BrezelConfig & { __client?: BrezelClient }
 
 const DEFAULT_TIMEOUT_MS = 300_000
 const DELETE_TIMEOUT_MS = 120_000
+/**
+ * The longest one command request runs: Brezel's node relay has "one hour for
+ * command output and duration" as a hard ceiling
+ * (https://github.com/infercrane/brezel/blob/main/docs/API.md). A foreground
+ * command with no timeout, or a longer one, runs as a shell job instead.
+ */
+const MAX_EXEC_TIMEOUT_MS = 3_600_000
 const POLL_INTERVAL_MS = 100
 const MIN_SANDBOX_TTL_MS = 30_000
 const MAX_SANDBOX_TTL_MS = 2_592_000_000
@@ -314,32 +321,59 @@ async function runCommand(
   command: string,
   options?: RunCommandOptions,
 ): Promise<CommandResult> {
-  const startedAt = performance.now()
-  const timeoutMs = options?.timeout ?? sandboxTimeouts.get(sandbox) ?? DEFAULT_TIMEOUT_MS
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  const timeoutMs = options?.timeout || undefined
+  if (timeoutMs !== undefined && !Number.isFinite(timeoutMs)) {
     throw new Error('Brezel command timeout must be a positive finite number of milliseconds')
   }
+  if (!options?.background && (timeoutMs === undefined || timeoutMs > MAX_EXEC_TIMEOUT_MS)) {
+    return runCommandViaShell((cmd, opts) => runOnce(sandbox, cmd, opts), command, { ...options, timeout: timeoutMs })
+  }
+  return runOnce(sandbox, command, options)
+}
+
+/**
+ * One command request. Brezel requires `timeout_seconds` and stops the command
+ * at it; that (a failed exit, or a stream cut at the deadline) is exit code 124.
+ */
+async function runOnce(
+  sandbox: Sandbox,
+  command: string,
+  options?: RunCommandOptions,
+): Promise<CommandResult> {
+  const startedAt = performance.now()
+  // Only a background launch (which returns at once) comes here without a timeout.
+  const timeoutMs = options?.timeout || DEFAULT_TIMEOUT_MS
+  const timedOut = () => !options?.background && performance.now() - startedAt >= timeoutMs
 
   const stdoutDecoder = new TextDecoder()
   const stderrDecoder = new TextDecoder()
-  const result = await sandbox.run(commandArgv(command, options?.background ?? false), {
-    cwd: options?.cwd,
-    env: validateEnvironment(options?.env),
-    timeoutSeconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
-    onEvent: event => {
-      if ((event.type === 'stdout' || event.type === 'stderr') && typeof event.data === 'string') {
-        const chunk = Buffer.from(event.data, 'base64')
-        if (event.type === 'stdout') options?.onStdout?.(stdoutDecoder.decode(chunk, { stream: true }))
-        else options?.onStderr?.(stderrDecoder.decode(chunk, { stream: true }))
-      }
-    },
-  })
+  let result: Awaited<ReturnType<Sandbox['run']>>
+  try {
+    result = await sandbox.run(commandArgv(command, options?.background ?? false), {
+      cwd: options?.cwd,
+      env: validateEnvironment(options?.env),
+      timeoutSeconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      onEvent: event => {
+        if ((event.type === 'stdout' || event.type === 'stderr') && typeof event.data === 'string') {
+          const chunk = Buffer.from(event.data, 'base64')
+          if (event.type === 'stdout') options?.onStdout?.(stdoutDecoder.decode(chunk, { stream: true }))
+          else options?.onStderr?.(stderrDecoder.decode(chunk, { stream: true }))
+        }
+      },
+    })
+  } catch (error) {
+    // The request ends at timeout + 5 s; a stream cut at the deadline is the timeout, not a failure.
+    if (timedOut()) {
+      return { stdout: '', stderr: `Command timed out after ${timeoutMs}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: performance.now() - startedAt }
+    }
+    throw error
+  }
   options?.onStdout?.(stdoutDecoder.decode())
   options?.onStderr?.(stderrDecoder.decode())
   return {
     stdout: result.stdoutText,
     stderr: result.stderrText,
-    exitCode: result.exitCode,
+    exitCode: result.exitCode !== 0 && timedOut() ? TIMEOUT_EXIT_CODE : result.exitCode,
     durationMs: performance.now() - startedAt,
   }
 }

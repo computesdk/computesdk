@@ -324,6 +324,7 @@ The managed `aws.codeinterpreter.v1` interpreter ships with Python and a standar
 
 - **No preview URLs / ports.** AgentCore Code Interpreter has no inbound network endpoint, so `getUrl()` throws. Use it for code execution, not for hosting dev servers.
 - **No interactive PTY.** Commands are request/response; there is no bidirectional terminal.
+- **Long commands.** One synchronous `executeCommand` request ends after 15 minutes, so a command with no `timeout`, or one over 14 minutes, runs as a shell job polled by short requests; a `timeout` kills it in the session (exit code 124).
 - **Sessions expire.** A session ends `sessionTimeoutSeconds` after it starts, busy or not: 15 minutes by default, 8 hours at most. AgentCore cannot lengthen a running session, so `extendLifetime` is not available; create a new sandbox afterward.
 - **Filesystem persists, shell environment does not.** Files survive across `runCommand` calls, but each command runs in a fresh shell — `cd`, `export`, and shell variables do not carry over. Chain them in a single command (e.g. `cd /app && npm test`) or use the `cwd`/`env` options.
 - **Background commands don't outlive the call.** `runCommand(..., { background: true })` returns immediately, but AgentCore terminates the process tree when the invocation ends, so the job is killed rather than left running. Use a single command that runs to completion instead.

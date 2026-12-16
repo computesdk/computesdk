@@ -190,7 +190,7 @@ describe('snapshots', () => {
     const restored = await compute.instances.create({ snapshotId: snap.id, envs: { A: '1' } })
     expect(restored.instanceId).toBe('78')
     expect(calls[3]).toMatchObject({ method: 'POST', url: `${api}/api/v1/boxes/77/clone`, body: { count: 1 } })
-    await restored.runCommand('echo hi')
+    await restored.runCommand('echo hi', { timeout: 60_000 })
     expect(calls[5]).toMatchObject({ url: `${api}/api/v1/boxes/78/run`, body: { env: { A: '1' } } })
   })
 
@@ -339,8 +339,8 @@ describe('commands on one machine', () => {
     const gate = new Promise<void>(r => (release = r))
     const calls = mockFetch([() => [201, box()], async () => (await gate, ok('a')), () => ok('b')])
     const sandbox = await uno({ apiKey: 'k', baseUrl: api }).instances.create()
-    const a = sandbox.runCommand('sleep 1; echo a')
-    const b = sandbox.runCommand('echo b')
+    const a = sandbox.runCommand('sleep 1; echo a', { timeout: 60_000 })
+    const b = sandbox.runCommand('echo b', { timeout: 60_000 })
     await new Promise(r => setTimeout(r, 20))
     // The second command has not been sent while the first is running.
     expect(calls).toHaveLength(2)

@@ -50,6 +50,42 @@ describe('create', () => {
     expect(calls[0].body).toMatchObject({ image: 'node:22', cpus: 8, memory_mb: 16384, timeout_s: 900 })
   })
 
+  it('declares an unbounded lifetime with no default', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+  })
+
+  it('rounds a sub-second lifetime up to whole seconds', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 1_500 })
+    expect(calls[0].body.timeout_s).toBe(2)
+  })
+
+  it('sends a 72 h lifetime as timeout_s', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 72 * 3_600_000 })
+    expect(calls[0].body.timeout_s).toBe(259_200)
+  })
+
+  it('uses config.timeout when the create passes none', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, timeout: 600_000 }).sandbox.create()
+    expect(calls[0].body.timeout_s).toBe(600)
+  })
+
+  it('sends no lifetime past the 100-year timeout_s ceiling', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 3_153_600_000_001 })
+    expect(calls[0].body).not.toHaveProperty('timeout_s')
+  })
+
+  it('pauses by sleeping and resumes with /resume', async () => {
+    responder = (c) => ({ status: c.method === 'POST' && c.url.endsWith('/vms') ? 201 : 200, body: c.url.endsWith('/sleep') ? { slept: true } : vm() })
+    const sb = await provider().sandbox.create()
+    await sb.pause!()
+    await sb.resume!()
+    expect(calls.slice(1).map((c) => `${c.method} ${c.url.slice(baseUrl.length)}`)).toEqual(['POST /vms/vm-1/sleep', 'POST /vms/vm-1/resume'])
+  })
+
   it('maps a standard size class to its exact shape', async () => {
     responder = () => ({ status: 201, body: vm() })
     await provider().sandbox.create({ sizeClass: 'xl' })
@@ -91,15 +127,22 @@ describe('create', () => {
 })
 
 describe('runCommand', () => {
-  it('runs a short command through one synchronous exec', async () => {
-    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: 'v22.0.0\n', stderr: '', exit_code: 0 } }
+  // Streamed exec: start, then reads until `exit`.
+  const streamed = (exit: Record<string, unknown>, stdout = '') => (c: Call) => {
+    if (c.url.endsWith('/vms')) return { status: 201, body: vm() }
+    if (c.body.stream) return { status: 200, body: { exec_id: 'ex-1', next_seq: 0 } }
+    return { status: 200, body: { next_seq: 1, chunks: stdout ? [{ seq: 0, fd: 'stdout', data_b64: Buffer.from(stdout).toString('base64') }] : [], exit } }
+  }
+
+  it('streams a command without timeout, with no deadline (the synchronous exec stops at 110 s)', async () => {
+    responder = streamed({ exit_code: 0, reason: 'exited' }, 'v22.0.0\n')
     const sb = await provider().sandbox.create()
     const r = await sb.runCommand('node -v')
     expect(r.exitCode).toBe(0)
     expect(r.stdout).toBe('v22.0.0\n')
     const exec = calls[1]
     expect(exec.url).toBe(baseUrl + '/vms/vm-1/exec')
-    expect(exec.body).toEqual({ args: ['sh', '-c', 'node -v'] })
+    expect(exec.body).toEqual({ args: ['sh', '-c', 'node -v'], stream: true })
   })
 
   it('streams a command whose timeout exceeds the synchronous budget', async () => {
@@ -133,15 +176,15 @@ describe('runCommand', () => {
     expect(r.exitCode).toBe(124)
   })
 
-  it('reads a zero timeout as none and runs it synchronously', async () => {
-    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
+  it('reads a zero timeout as none: streamed, no timeout_s', async () => {
+    responder = streamed({ exit_code: 0, reason: 'exited' })
     const sb = await provider().sandbox.create()
     await sb.runCommand('true', { timeout: 0 })
-    expect(calls[1].body).toEqual({ args: ['sh', '-c', 'true'] })
+    expect(calls[1].body).toEqual({ args: ['sh', '-c', 'true'], stream: true })
   })
 
   it('applies env and cwd inside the shell script', async () => {
-    responder = (c) => c.url.endsWith('/vms') ? { status: 201, body: vm() } : { status: 200, body: { stdout: '', exit_code: 0 } }
+    responder = streamed({ exit_code: 0, reason: 'exited' })
     const sb = await provider().sandbox.create()
     await sb.runCommand('pwd', { cwd: '/tmp', env: { FOO: 'a b' } })
     expect(calls[1].body.args[2]).toBe('export FOO="a b"\ncd "/tmp" || exit $?\npwd')

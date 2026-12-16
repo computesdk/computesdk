@@ -62,6 +62,16 @@ const h = vi.hoisted(() => {
       record('update', this.id, input)
       return this
     })
+    pause = vi.fn(async () => {
+      record('pause', this.id)
+      state.states.set(this.id, 'paused')
+      return this
+    })
+    resume = vi.fn(async () => {
+      record('resume', this.id)
+      state.states.set(this.id, 'running')
+      return this
+    })
     exec = vi.fn(async (command: unknown, options: Record<string, unknown> = {}) => {
       record('exec', command, options)
       return (
@@ -322,7 +332,7 @@ describe('create', () => {
   })
 
   it('rejects a non-positive timeout before creating anything', async () => {
-    await expect(provider().sandbox.create({ timeout: 0 })).rejects.toThrow(/positive finite/)
+    await expect(provider().sandbox.create({ timeout: 0 })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls('sandboxes.create')).toHaveLength(0)
   })
 
@@ -410,10 +420,15 @@ describe('runCommand', () => {
   it('rejects invalid timeouts before contacting Runtime', async () => {
     const sandbox = await provider().sandbox.create()
     await expect(sandbox.runCommand('true', { timeout: Number.NaN })).rejects.toThrow(
-      /positive finite/,
+      /non-negative finite/,
     )
-    await expect(sandbox.runCommand('true', { timeout: 86_400_001 })).rejects.toThrow(/24 hours/)
     expect(calls('exec')).toHaveLength(0)
+  })
+
+  it('passes a timeout past 24 hours through, since Runtime sets no command cap', async () => {
+    const sandbox = await provider().sandbox.create()
+    await sandbox.runCommand('true', { timeout: 172_800_000 })
+    expect(calls('exec').at(-1)?.args[1]).toMatchObject({ timeoutSeconds: 172_800 })
   })
 })
 
@@ -491,8 +506,31 @@ describe('lifecycle', () => {
 })
 
 describe('lifetime', () => {
-  it('declares a 30-minute default and no cap', () => {
-    expect(provider().instances.lifetime).toEqual({ defaultMs: 1_800_000, extendable: true })
+  it('declares an unbounded lifetime with a 30-minute default', () => {
+    expect(provider().instances.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true })
+  })
+
+  it('sends a long timeout as deleteAfterSeconds, and one past ten years as 0 (kept until deleted)', async () => {
+    await provider().sandbox.create({ timeout: 72 * 3_600_000 })
+    await provider().sandbox.create({ timeout: 11 * 365 * 86_400_000 })
+    const bodies = calls('sandboxes.create').map((call) => call.args[0] as { deleteAfterSeconds?: number })
+    expect(bodies.map((b) => b.deleteAfterSeconds)).toEqual([259_200, 0])
+  })
+
+  it('reports 0 as the lifetime of a sandbox kept until deleted', async () => {
+    h.state.undated.add('sbx_kept')
+    const sandbox = await provider().sandbox.getById('sbx_kept')
+    expect((await sandbox!.getInfo()).timeout).toBe(0)
+  })
+
+  it('pauses and resumes with memory kept', async () => {
+    const p = provider()
+    expect(p.instances.pause).toEqual({ memory: true })
+    const sandbox = await p.sandbox.create()
+    await sandbox.pause!()
+    await sandbox.resume!()
+    expect(calls('pause').map((c) => c.args)).toEqual([['sbx_new']])
+    expect(calls('resume').map((c) => c.args)).toEqual([['sbx_new']])
   })
 
   it('renews the lifetime from now in whole seconds, at most ten years per call', async () => {

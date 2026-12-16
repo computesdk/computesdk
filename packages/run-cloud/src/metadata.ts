@@ -36,15 +36,19 @@ export interface RunCloudConfig {
   region?: string;
   /** Default organization ID. */
   orgId?: string;
-  /** Default command timeout in milliseconds. */
+  /** Default command timeout in milliseconds. Unset, a command without its own `timeout` runs until it ends. */
   commandTimeout?: number;
   /** Lifetime of public port URLs in seconds. Defaults to one hour. */
   tunnelTtlSeconds?: number;
 }
 
-// No maxMs: each window is at most 24h, but setTimeout restarts it from
-// now and 0 removes the timer, so nothing caps the total.
-export const runCloudLifetime = { defaultMs: DEFAULT_LIFETIME_MS } as const;
+// @run-cloud/sdk SandboxCreateOptions.timeoutSeconds caps a timed run at 24h.
+export const RUN_CLOUD_MAX_TIMEOUT_SECONDS = 86_400;
+export const runCloudLifetime = {
+  maxMs: RUN_CLOUD_MAX_TIMEOUT_SECONDS * 1_000,
+  extensionBasis: 'remaining',
+  defaultMs: DEFAULT_LIFETIME_MS,
+} as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const runCloudPauseCapabilities: PauseCapabilities = { memory: true };

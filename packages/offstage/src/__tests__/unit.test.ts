@@ -80,10 +80,10 @@ describe('Offstage provider (local API)', () => {
     it('is exactly one request when the command ends within the hold', async () => {
       const sandbox = await createSandbox();
       api.reply(json(200, FINISHED));
-      const result = await sandbox.runCommand('node -v');
+      const result = await sandbox.runCommand('node -v', { timeout: 60_000 });
       expect(result).toMatchObject({ stdout: 'v24.1.0\n', stderr: '', exitCode: 0 });
       expect(routes(calls())).toEqual([['POST', `/v1/sandboxes/${SBX}/commands`]]);
-      expect(bodyOf(calls()[0])).toEqual({ cmd: 'node -v' });
+      expect(bodyOf(calls()[0])).toEqual({ cmd: 'node -v', timeoutMs: 60_000 });
     });
 
     it('maps env to envs, timeout to timeoutMs and a relative cwd to cwd', async () => {
@@ -93,18 +93,31 @@ describe('Offstage provider (local API)', () => {
       expect(bodyOf(calls()[0])).toEqual({ cmd: 'swift build', cwd: 'src/app', envs: { CI: '1' }, timeoutMs: 60_000 });
     });
 
+    it.each([
+      ['an untimed command', undefined],
+      ['a timeout over the 30-minute command cap', 3_600_000],
+    ])('runs %s as a shell job, not one exec Offstage would stop', async (_label, timeout) => {
+      const sandbox = await createSandbox();
+      api.reply(json(200, { ...FINISHED, stdout: 'not a launch reply\n' }));
+      await sandbox.runCommand('swift build', timeout === undefined ? {} : { timeout }).catch(() => {});
+      const launch = bodyOf(calls()[0]) as { cmd: string; timeoutMs: number };
+      expect(launch.cmd).toContain('@@computesdk-job');
+      expect(launch.cmd).not.toBe('swift build');
+      expect(launch.timeoutMs).toBeLessThanOrEqual(1_800_000);
+    });
+
     it('enters an absolute cwd through the shell', async () => {
       const sandbox = await createSandbox();
       api.reply(json(200, FINISHED));
-      await sandbox.runCommand('pwd; ls', { cwd: '/tmp/my "dir"' });
-      expect(bodyOf(calls()[0])).toEqual({ cmd: 'cd "/tmp/my \\"dir\\"" || exit 1\npwd; ls' });
+      await sandbox.runCommand('pwd; ls', { cwd: '/tmp/my "dir"', timeout: 60_000 });
+      expect(bodyOf(calls()[0])).toEqual({ cmd: 'cd "/tmp/my \\"dir\\"" || exit 1\npwd; ls', timeoutMs: 60_000 });
     });
 
     it('follows a 202 with GET ?wait=50 until the command ends', async () => {
       const sandbox = await createSandbox();
       const running = { commandId: 'cmd_1', state: 'running', startedAt: 1793000000000 };
       api.reply(json(202, running), json(202, running), json(200, { ...FINISHED, exitCode: 3, stdout: 'done\n' }));
-      const result = await sandbox.runCommand('xcodebuild test');
+      const result = await sandbox.runCommand('xcodebuild test', { timeout: 60_000 });
       expect(result).toMatchObject({ stdout: 'done\n', exitCode: 3 });
       const follow = `/v1/sandboxes/${SBX}/commands/cmd_1?wait=50`;
       expect(routes(calls())).toEqual([['POST', `/v1/sandboxes/${SBX}/commands`], ['GET', follow], ['GET', follow]]);
@@ -113,7 +126,7 @@ describe('Offstage provider (local API)', () => {
     it('sends the command again on 409 sandbox-not-ready', async () => {
       const sandbox = await createSandbox();
       api.reply(failure(409, 'sandbox-not-ready', 'still waiting for a free Mac slot'), json(200, FINISHED));
-      const result = await sandbox.runCommand('node -v');
+      const result = await sandbox.runCommand('node -v', { timeout: 60_000 });
       expect(result.exitCode).toBe(0);
       expect(calls().map(({ method }) => method)).toEqual(['POST', 'POST']);
       expect(calls()[1].body).toBe(calls()[0].body);
@@ -123,7 +136,7 @@ describe('Offstage provider (local API)', () => {
       const sandbox = await createSandbox();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       api.reply(failure(429, 'rate-limit', 'more than 120 requests in the last 60 s', {}, { 'retry-after': '7' }), json(200, FINISHED));
-      const pending = sandbox.runCommand('node -v');
+      const pending = sandbox.runCommand('node -v', { timeout: 60_000 });
       await until(() => calls().length === 1);
       // Let the 429 reach the provider and its wait begin.
       await until(() => vi.getTimerCount() > 0);

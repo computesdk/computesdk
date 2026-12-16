@@ -100,10 +100,24 @@ let index: ReturnType<typeof snapshotIndex>;
 let env: BridgeEnv;
 let sandboxes: Map<string, Sandbox>;
 
+/** Durable Object storage per sandbox id, kept across a restarted object. */
+let storages: Map<string, Map<string, unknown>>;
+
+function fakeStorage(id: string) {
+  let data = storages.get(id);
+  if (!data) storages.set(id, (data = new Map()));
+  const store = data;
+  return {
+    get: async (key: string) => store.get(key),
+    put: async (key: string, value: unknown) => { store.set(key, value); },
+    delete: async (key: string) => store.delete(key),
+  };
+}
+
 function sandboxFor(id: string): Sandbox {
   let sandbox = sandboxes.get(id);
   if (!sandbox) {
-    sandbox = new Sandbox({ container, blockConcurrencyWhile: (fn: () => unknown) => fn() } as any, env);
+    sandbox = new Sandbox({ container, storage: fakeStorage(id), blockConcurrencyWhile: (fn: () => unknown) => fn() } as any, env);
     sandboxes.set(id, sandbox);
   }
   return sandbox;
@@ -111,6 +125,7 @@ function sandboxFor(id: string): Sandbox {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  storages = new Map();
   container = fakeContainer();
   index = snapshotIndex();
   sandboxes = new Map();
@@ -185,6 +200,28 @@ describe('demo-compatible routes', () => {
       image: 'registry/default@sha256:1',
     });
     expect(container.setInactivityTimeout).toHaveBeenCalledWith(60000);
+  });
+
+  it('raises the inactivity timeout to the requested lifetime, at most 6 h, and keeps it across a restart', async () => {
+    container.running = false;
+    const response = await worker.fetch(request('/v1/sandbox', json({ lifetimeMs: 2 * 3_600_000 })), env);
+    const { id } = (await response.json()) as { id: string };
+    expect(container.setInactivityTimeout).toHaveBeenLastCalledWith(2 * 3_600_000);
+
+    // A restarted Durable Object reads the stored lifetime back.
+    sandboxes.delete(id);
+    container.setInactivityTimeout.mockClear();
+    sandboxFor(id);
+    await vi.waitFor(() => expect(container.setInactivityTimeout).toHaveBeenCalledWith(2 * 3_600_000));
+
+    container.running = false;
+    await worker.fetch(request('/v1/sandbox', json({ lifetimeMs: 72 * 3_600_000 })), env);
+    expect(container.setInactivityTimeout).toHaveBeenLastCalledWith(6 * 3_600_000);
+  });
+
+  it('refuses a non-positive lifetime', async () => {
+    const response = await worker.fetch(request('/v1/sandbox', json({ lifetimeMs: 0 })), env);
+    expect(response.status).toBe(400);
   });
 
   it('accepts an empty create body, a named image and custom resources', async () => {
@@ -319,7 +356,7 @@ describe('bridge routes', () => {
     expect(await response.json()).toEqual({
       bridge: 'computesdk',
       version: 1,
-      features: ['exec-stream', 'files', 'ports', 'snapshots', 'start-ready'],
+      features: ['exec-stream', 'files', 'lifetime', 'ports', 'snapshots', 'start-ready'],
     });
   });
 

@@ -16,7 +16,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, runCommandViaShell } from '@computesdk/provider';
 
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
@@ -97,6 +97,12 @@ const RETRY_AFTER_CODES = new Set(['rate-limit', 'uploads-busy']);
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE']);
 /** Exit code reported for a command Offstage killed at its timeout (the API reports `exitCode: null`). */
 const TIMEOUT_EXIT_CODE = 124;
+/**
+ * The longest one command may run: RunCommandRequest.timeoutMs is "10 minutes by default", maximum 1,800,000
+ * (api.offstage.cloud/openapi.json). An untimed or longer command runs through the shell tier (runCommandViaShell),
+ * whose own execs are short and timed; on macOS it starts the job's session with perl, which macOS ships.
+ */
+const MAX_COMMAND_TIMEOUT_MS = 1_800_000;
 
 const FIXED_SHAPE_REASON =
   'Offstage sandboxes have one fixed shape (a macOS user account on an Apple silicon Mac) and POST /v1/sandboxes takes no CPU, memory or disk fields, so no standard size can be selected.';
@@ -448,6 +454,14 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
         // A background command is detached from the request with nohup: the API answers at once and the command keeps running.
         if (options?.background) {
           return runForeground(sandbox, `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 &`, { ...options, background: false });
+        }
+        // One exec stops at 30 minutes (10 when unset): an untimed or longer command runs as a shell job.
+        if (options?.timeout === undefined || options.timeout > MAX_COMMAND_TIMEOUT_MS) {
+          return runCommandViaShell(
+            (cmd, opts) => runForeground(sandbox, cmd, { ...opts, timeout: opts?.timeout ?? MAX_COMMAND_TIMEOUT_MS }),
+            command,
+            options ?? {},
+          );
         }
         return runForeground(sandbox, command, options);
       },

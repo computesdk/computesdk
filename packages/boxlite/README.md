@@ -51,7 +51,7 @@ interface BoxLiteConfig {
   memoryMib?: number;
   /** Default image (default 'node:22-alpine') */
   image?: string;
-  /** Default command timeout in milliseconds (default 30000; the API accepts 0.1-300 s per command) */
+  /** Box lifetime in milliseconds. Ignored: BoxLite boxes run until deleted (idle auto-stop resumes on access). */
   timeout?: number;
 }
 ```
@@ -62,7 +62,7 @@ Per-create overrides: `image` / `templateId` / `runtime` (choose the boot image,
 
 - **Lazy boot.** A created box answers immediately in `configured` state and initializes its VM on the first command (or an explicit `POST /start`). `create` returns as soon as the box is admitted; the first `runCommand` pays the boot. This matches the API's own execution model — there is no blocking wait-for-VM inside `create`.
 - **Routing prefix.** Cloud deployments route workspaces under `/v1/{prefix}/boxes/…`. The prefix is discovered once per credential from `Principal.path_prefix` (`GET /v1/me`) and applied to every box-scoped call automatically.
-- **Commands** run through the API's synchronous exec (`POST /exec` with `sync: true`): one HTTP request waits for exit and returns bounded stdout/stderr (up to 10 MiB per stream). `cwd` and `env` map to `working_dir` / `env`, `timeout` to `timeout_seconds` (clamped to the API's 0.1–300 s window). A timeout returns exit code 124. Servers that predate sync exec fall back to polling the execution's status; output capture is unavailable in that path.
+- **Commands** run through the API's synchronous exec (`POST /exec` with `sync: true`): one HTTP request waits for exit and returns bounded stdout/stderr (up to 10 MiB per stream). `cwd` and `env` map to `working_dir` / `env`, `timeout` to `timeout_seconds` when it fits the API's 0.1–300 s window. A command with no timeout, or a longer one, runs as a shell job polled by short execs and is killed in the box at its deadline. A timeout returns exit code 124; no timeout means no kill. Servers that predate sync exec fall back to polling the execution's status; output capture is unavailable in that path.
 - **`background: true`** wraps the command in `nohup … &` so `runCommand` returns immediately.
 - **Filesystem** operations run as shell commands through sync exec (`base64` transport for reads/writes, POSIX-sh directory listing that works on busybox images). A read whose base64-encoded output exceeds the 10 MiB capture limit (~7.5 MiB of raw file) throws — chunk large files instead.
 - **Destroy** uses `DELETE ?force=true` so a running VM is removed in one call; destroying an already-gone box is a no-op.

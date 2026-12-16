@@ -14,7 +14,9 @@ import { defineProvider } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
+  DeclaredLifetime,
   InstanceInfo,
+  PauseCapabilities,
   RunCommandOptions,
 } from '@computesdk/provider';
 import { runSshCommand } from './ssh.js';
@@ -27,9 +29,27 @@ const DEFAULT_NAME_PREFIX = 'csdk-fc-';
 const DEFAULT_CPUS = 1;
 const DEFAULT_RAM_MIB = 512;
 const DEFAULT_DISK_GB = 4;
-const DEFAULT_TIMEOUT_MS = 900_000;
 const BOOT_POLL_INTERVAL_MS = 250;
 const BOOT_TIMEOUT_MS = 120_000;
+/** How long pause/resume wait for the VM to settle in `paused`/`running`. */
+const PAUSE_SETTLE_TIMEOUT_MS = 60_000;
+
+/**
+ * No runtime cap: these are microVMs on the caller's own EC2 host, and firecrab
+ * has no VM TTL, expiry or idle stop. The VM create body is `name, template, cpu,
+ * ram, diskGb, microNetworkId, securityGroupId, egressPolicy, storageRoot,
+ * shellIds, env`; the only TTL is a pool lease (`leaseTtlSeconds`), not a VM field
+ * (https://github.com/SteelCrab/firecrab/blob/main/public-docs/reference/api.md).
+ * A VM runs until stopped or its host goes away, so `timeout` is not sent; the
+ * platform enforces its own deadline.
+ */
+export const ec2FirecrabLifetime: DeclaredLifetime = { unbounded: true };
+
+/**
+ * Pause keeps "the same VMM, RAM, disks, and network identity" and resume
+ * continues guest execution (firecrab public-docs/reference/api.md).
+ */
+export const ec2FirecrabPauseCapabilities: PauseCapabilities = { memory: true };
 
 export interface Ec2FirecrabConfig {
   /**
@@ -93,7 +113,11 @@ export interface Ec2FirecrabConfig {
    * Falls back to EC2_FIRECRAB_SSH_PROXY_COMMAND.
    */
   sshProxyCommand?: string;
-  /** Default sandbox and command timeout in milliseconds (15 minutes). */
+  /**
+   * Default command timeout in milliseconds for `runCommand` calls that pass
+   * none. Unset (the default): commands run until they exit. Not a sandbox
+   * lifetime: microVMs run until destroyed (see `ec2FirecrabLifetime`).
+   */
   timeout?: number;
   /**
    * How long create waits for a started microVM to reach `running`
@@ -104,12 +128,13 @@ export interface Ec2FirecrabConfig {
 }
 
 // Verified against a live firecrab host (2026-10-23): states seen are
-// created → starting → running → stopping → stopped (+ error). No
-// pause/resume or snapshot endpoints exist in current builds.
+// created → starting → running → stopping → stopped (+ error). Newer builds
+// add pause/resume (running → pausing → paused → resuming → running, per
+// public-docs/reference/api.md). No snapshot endpoints.
 export interface FirecrabVm {
   id: string;
   name: string;
-  state: 'created' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
+  state: 'created' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error' | 'pausing' | 'paused' | 'resuming';
   /** Guest address on the MicroNetwork bridge — only routable from the host. */
   ipv4?: string;
   ipv6?: string | null;
@@ -131,7 +156,8 @@ export interface Ec2FirecrabInstance {
   /** Exec config resolved at create/getById/list time (methods get no config). */
   sshUser: string;
   sshProxyCommand?: string;
-  timeoutMs: number;
+  /** `config.timeout`: default command timeout; undefined means none. */
+  timeoutMs?: number;
 }
 
 interface MicroNetwork {
@@ -171,7 +197,7 @@ function toInstance(vm: FirecrabVm, apiUrl: string, config: Ec2FirecrabConfig, p
     apiUrl,
     sshUser: config.sshUser || process.env.EC2_FIRECRAB_SSH_USER || 'root',
     sshProxyCommand: proxyCommand,
-    timeoutMs: config.timeout ?? DEFAULT_TIMEOUT_MS,
+    timeoutMs: config.timeout,
   };
 }
 
@@ -252,19 +278,28 @@ async function getVm(apiUrl: string, id: string): Promise<FirecrabVm> {
   return firecrab<FirecrabVm>(apiUrl, 'GET', vmPath(id));
 }
 
-async function waitForRunning(apiUrl: string, id: string, bootTimeoutMs: number): Promise<FirecrabVm> {
-  const deadline = Date.now() + bootTimeoutMs;
+async function waitForState(
+  apiUrl: string,
+  id: string,
+  state: FirecrabVm['state'],
+  timeoutMs: number,
+): Promise<FirecrabVm> {
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     const vm = await getVm(apiUrl, id);
-    if (vm.state === 'running') return vm;
+    if (vm.state === state) return vm;
     if (vm.state === 'error') {
       throw new Error(`microVM ${id} entered the error state`);
     }
     if (Date.now() > deadline) {
-      throw new Error(`microVM ${id} did not reach running within ${bootTimeoutMs}ms`);
+      throw new Error(`microVM ${id} did not reach ${state} within ${timeoutMs}ms`);
     }
     await new Promise((resolve) => setTimeout(resolve, BOOT_POLL_INTERVAL_MS));
   }
+}
+
+function waitForRunning(apiUrl: string, id: string, bootTimeoutMs: number): Promise<FirecrabVm> {
+  return waitForState(apiUrl, id, 'running', bootTimeoutMs);
 }
 
 function shellQuote(s: string): string {
@@ -326,6 +361,7 @@ const _ec2Firecrab = defineProvider<Ec2FirecrabInstance, Ec2FirecrabConfig, neve
   name: PROVIDER,
   methods: {
     instances: {
+      lifetime: ec2FirecrabLifetime,
       create: async (config, options?: CreateInstanceOptions) => {
         options?.signal?.throwIfAborted();
         const access = pickAccess(await ensureAccesses(config));
@@ -447,7 +483,8 @@ const _ec2Firecrab = defineProvider<Ec2FirecrabInstance, Ec2FirecrabConfig, neve
         id: instance.vm.id,
         provider: PROVIDER,
         createdAt: new Date(),
-        timeout: DEFAULT_TIMEOUT_MS,
+        // No VM lifetime (ec2FirecrabLifetime is unbounded).
+        timeout: 0,
         status:
           instance.vm.state === 'error'
             ? 'error'
@@ -462,6 +499,20 @@ const _ec2Firecrab = defineProvider<Ec2FirecrabInstance, Ec2FirecrabConfig, neve
         // port-forwards vs the house-net URL template used on whole boxes).
         throw new Error('ec2-firecrab preview URLs are not implemented yet');
       },
+
+      // firecrab pause keeps the VMM, RAM, disks and network identity; the call
+      // can return while still `pausing`/`resuming`, so both wait to settle.
+      pause: async (instance: Ec2FirecrabInstance) => {
+        await firecrab(instance.apiUrl, 'POST', vmPath(instance.vm.id, '/pause'));
+        instance.vm = await waitForState(instance.apiUrl, instance.vm.id, 'paused', PAUSE_SETTLE_TIMEOUT_MS);
+      },
+
+      resume: async (instance: Ec2FirecrabInstance) => {
+        await firecrab(instance.apiUrl, 'POST', vmPath(instance.vm.id, '/resume'));
+        instance.vm = await waitForState(instance.apiUrl, instance.vm.id, 'running', PAUSE_SETTLE_TIMEOUT_MS);
+      },
+
+      pauseCapabilities: ec2FirecrabPauseCapabilities,
     },
   },
 });

@@ -6,7 +6,7 @@
  * of at the 5m floor.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SandboxInstance, getSandbox, updateSandbox } from '@blaxel/core';
+import { SandboxInstance, Snapshot, getSandbox, updateSandbox } from '@blaxel/core';
 import { blaxel } from '../index';
 
 vi.mock('@blaxel/core', () => ({
@@ -58,11 +58,28 @@ describe('Blaxel sandbox lifetime (mock-only)', () => {
 		expect(sent().expires).toBeUndefined();
 	});
 
-	it('keeps the 5m ttl floor for a timeout of zero or less', async () => {
-		await blaxel({}).instances.create({ timeout: 0 } as never);
+	it('refuses a timeout of zero before create', async () => {
+		await expect(blaxel({}).instances.create({ timeout: 0 } as never)).rejects.toMatchObject({ name: 'InstanceLifetimeError' });
+		expect(SandboxInstance.createIfNotExists).not.toHaveBeenCalled();
+	});
 
-		expect(sent().ttl).toBe('300s');
-		expect(sent().expires).toBeUndefined();
+	it('writes a create timeout onto a snapshot fork, which otherwise keeps the source lifetime', async () => {
+		const fork = vi.fn(async () => ({ name: 'fork-1' }));
+		vi.mocked(Snapshot.get).mockResolvedValue({ fork } as never);
+		vi.mocked(SandboxInstance.get).mockResolvedValue({ metadata: { name: 'fork-1' }, spec: { runtime: {} } } as never);
+		vi.mocked(getSandbox).mockResolvedValue({ data: { metadata: { name: 'fork-1' }, spec: { runtime: { image: 'img', ttl: '1h', expires: '2030-01-01T00:00:00.000Z' } } }, error: undefined } as never);
+		vi.mocked(updateSandbox).mockResolvedValue({ data: {}, error: undefined } as never);
+
+		await blaxel({}).instances.create({ snapshotId: 'snap', timeout: 7_200_000 } as never);
+		let runtime = (vi.mocked(updateSandbox).mock.calls[0][0] as { body: { spec: { runtime: Record<string, unknown> } } }).body.spec.runtime;
+		expect(runtime).toEqual({ image: 'img', ttl: '7200s' });
+
+		await blaxel({}).instances.create({ snapshotId: 'snap', timeout: 60_000 } as never);
+		runtime = (vi.mocked(updateSandbox).mock.calls[1][0] as { body: { spec: { runtime: Record<string, unknown> } } }).body.spec.runtime;
+		expect(runtime).toEqual({ image: 'img', expires: new Date(now.getTime() + 60_000).toISOString() });
+
+		await blaxel({}).instances.create({ snapshotId: 'snap' } as never);
+		expect(updateSandbox).toHaveBeenCalledTimes(2);
 	});
 
 	it('sends no lifetime without a timeout', async () => {

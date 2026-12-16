@@ -19,8 +19,11 @@ import type {
 export interface IsorunConfig {
   /** API key. Falls back to `ISORUN_API_KEY` env var. The runner endpoint is derived from the key. */
   apiKey?: string
+  /** Sandbox lifetime (auto-destroy timer) in ms when a create sets no `timeout`. Defaults to {@link DEFAULT_TIMEOUT_MS}. */
+  timeout?: number
 }
 
+/** Isorun's own `timeoutSec` default (README "CreateOptions": 300). */
 export const DEFAULT_TIMEOUT_MS = 300_000
 
 /**
@@ -77,8 +80,13 @@ export const isorunSizes: InstanceSizeResolver<IsorunConfig> = (_config, profile
   }
 }
 
-/** `timeoutSec` defaults to 300 s here; Isorun states no maximum. */
-export const isorunLifetime = { defaultMs: DEFAULT_TIMEOUT_MS } as const
+/**
+ * Isorun never ends a sandbox on its own: the only expiry is the auto-destroy
+ * timer the caller sets (`timeoutSec`, default 300 s), and "`sandbox.setTimeout(seconds)`
+ * ... pass `0` to disable" it (https://docs.isorun.ai/sandboxes/lifecycle; isorun SDK
+ * README "Sandbox methods": "0 disables auto-destroy"). No maximum is documented.
+ */
+export const isorunLifetime = { unbounded: true, defaultMs: DEFAULT_TIMEOUT_MS } as const
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const isorunPauseCapabilities: PauseCapabilities = { memory: true }

@@ -22,6 +22,7 @@ export type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
   FileEntry,
   RunCommandOptions,
   StartProcessOptions,
@@ -91,6 +92,7 @@ export type { CallableCompute, ExplicitComputeConfig, ComputeCreateVolumeOptions
 
 export * from './sizes';
 export * from './regions';
+export * from './lifetime';
 
 // Shared provider framework and built-in ComputeSDK router.
 export * from './provider/index';

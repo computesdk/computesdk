@@ -24,8 +24,15 @@ export interface E2BConfig {
   domain?: string;
   /** Explicit control-plane URL; takes precedence over the URL derived from domain. */
   apiUrl?: string;
-  /** Execution timeout in milliseconds */
+  /**
+   * Default sandbox lifetime in milliseconds (E2B `timeoutMs`) when a create
+   * passes no `timeout`. Clamped to the configured account maximum.
+   */
   timeout?: number;
+  /** Known account plan for documented public limits. */
+  lifetimePlan?: 'hobby' | 'pro';
+  /** Verified account limit for Enterprise or a custom deployment, in ms. */
+  maxLifetimeMs?: number;
   /** Team template to boot per standard `sizeClass`; defaults to {@link E2B_SIZE_TEMPLATES}. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /**
@@ -114,7 +121,17 @@ export const e2bSizes: InstanceSizeResolver<E2BConfig> = (config, profile, optio
   };
 };
 
-export const e2bLifetime = { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS } as const;
+export const e2bLifetime = { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS, maxMsByPlan: { hobby: 3_600_000, pro: E2B_MAX_LIFETIME_MS } } as const;
+
+export function e2bLifetimeFor(config: E2BConfig = {}) {
+  const maxMs = config.maxLifetimeMs ?? (config.lifetimePlan === undefined
+    ? e2bLifetime.maxMs
+    : e2bLifetime.maxMsByPlan[config.lifetimePlan]);
+  if (!Number.isSafeInteger(maxMs) || maxMs <= 0) {
+    throw new Error('E2B maxLifetimeMs must be a positive integer');
+  }
+  return { ...e2bLifetime, maxMs, defaultMs: Math.min(config.timeout ?? E2B_DEFAULT_TIMEOUT_MS, maxMs) };
+}
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const e2bPauseCapabilities: PauseCapabilities = { memory: true };
@@ -134,6 +151,6 @@ export function e2bMetadata(config: E2BConfig = {}): {
     name: 'e2b',
     sizes: createInstanceSizeManager(config, e2bSizes),
     regions: createRegionManager(config, e2bRegions),
-    sandbox: { lifetime: { ...e2bLifetime, extendable: true }, pause: e2bPauseCapabilities },
+    sandbox: { lifetime: { ...e2bLifetimeFor(config), extendable: true }, pause: e2bPauseCapabilities },
   };
 }

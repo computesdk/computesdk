@@ -10,19 +10,44 @@ vi.mock('e2b', async (importOriginal) => {
   return { ...actual, Sandbox: { ...actual.Sandbox, create: (...args: unknown[]) => create(...args) } };
 });
 
-describe('LumiCage lifetime (mock-only)', () => {
-  afterEach(() => { setTimeout.mockClear(); });
+const optsOf = (call: unknown[]) => call[call.length - 1] as Record<string, unknown>;
 
-  // The e2b SDK's 24-hour limit is E2B's plan limit, not LumiCage's: no maximum is declared.
-  it('declares the default lifetime and no maximum', () => {
-    expect(lumicage({ apiKey: 'e2b_test' }).instances.lifetime).toEqual({ defaultMs: 300_000, extendable: true });
+describe('LumiCage lifetime (mock-only)', () => {
+  afterEach(() => { setTimeout.mockClear(); create.mockClear(); });
+
+  // "Longest run": Base 1 h, Pro 24 h (https://lumicage.com/pricing.md).
+  it('declares the 24 h Pro maximum, the Base plan limit and the 5-minute default', () => {
+    expect(lumicage({ apiKey: 'e2b_test' }).instances.lifetime).toEqual({
+      maxMs: 86_400_000, defaultMs: 300_000, maxMsByPlan: { base: 3_600_000, pro: 86_400_000 }, extendable: true,
+    });
+  });
+
+  it('sends the default as timeoutMs when no timeout is given', async () => {
+    await lumicage({ apiKey: 'e2b_test' }).instances.create();
+    expect(optsOf(create.mock.calls[0]).timeoutMs).toBe(300_000);
+  });
+
+  it('sends a requested timeout as timeoutMs, on the template/snapshot path too', async () => {
+    await lumicage({ apiKey: 'e2b_test' }).instances.create({ timeout: 7_200_000, snapshotId: 'snap-1' });
+    expect(create.mock.calls[0][0]).toBe('snap-1');
+    expect(optsOf(create.mock.calls[0]).timeoutMs).toBe(7_200_000);
+  });
+
+  it('clamps a config timeout to the 24 h maximum', async () => {
+    await lumicage({ apiKey: 'e2b_test', timeout: 48 * 3_600_000 }).instances.create();
+    expect(optsOf(create.mock.calls[0]).timeoutMs).toBe(86_400_000);
   });
 
   it('sets the timeout to ms from now', async () => {
     const instance = await lumicage({ apiKey: 'e2b_test' }).instances.create();
     await instance.extendLifetime!(600_000);
     expect(setTimeout).toHaveBeenLastCalledWith(600_000);
-    await instance.extendLifetime!(2 * 86_400_000);
-    expect(setTimeout).toHaveBeenLastCalledWith(2 * 86_400_000);
+  });
+
+  it('refuses a create or extension past the 24 h maximum (core)', async () => {
+    await expect(lumicage({ apiKey: 'e2b_test' }).instances.create({ timeout: 25 * 3_600_000 })).rejects.toThrow();
+    const instance = await lumicage({ apiKey: 'e2b_test' }).instances.create();
+    await expect(instance.extendLifetime!(2 * 86_400_000)).rejects.toThrow();
+    expect(setTimeout).not.toHaveBeenCalled();
   });
 });

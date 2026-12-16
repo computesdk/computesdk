@@ -211,6 +211,16 @@ async function runCloudRelaySafeCommand(
     }
   }
 
+  // Streaming callers get output as the worker writes it: each poll emits what grew since the last.
+  const emitted = { out: 0, err: 0 };
+  const emit = (stdout: string, stderr: string) => {
+    if (stdout.length > emitted.out) options?.onStdout?.(stdout.slice(emitted.out));
+    if (stderr.length > emitted.err) options?.onStderr?.(stderr.slice(emitted.err));
+    emitted.out = Math.max(emitted.out, stdout.length);
+    emitted.err = Math.max(emitted.err, stderr.length);
+  };
+  const streaming = Boolean(options?.onStdout || options?.onStderr);
+
   const deadline =
     options?.timeout != null ? startedAt + options.timeout : Number.POSITIVE_INFINITY;
   let pollErrors = 0;
@@ -247,12 +257,20 @@ async function runCloudRelaySafeCommand(
         readGuestFileChecked(sandbox, paths.err, paths.errLen).catch(() => ''),
       ]);
       await execShort(sandbox, detachedCleanupScript(paths)).catch(() => undefined);
+      if (streaming) emit(stdout, stderr);
       return {
         stdout,
         stderr,
         exitCode: TIMEOUT_EXIT_CODE,
         durationMs: performance.now() - startedAt,
       };
+    }
+    if (streaming && status?.code === 1) {
+      const [stdout, stderr] = await Promise.all([
+        options?.onStdout ? readGuestFile(sandbox, paths.out).catch(() => '') : '',
+        options?.onStderr ? readGuestFile(sandbox, paths.err).catch(() => '') : '',
+      ]);
+      emit(stdout, stderr);
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(remaining, 1))));
   }
@@ -264,6 +282,7 @@ async function runCloudRelaySafeCommand(
       readGuestFile(sandbox, paths.code),
     ]);
     const exitCode = Number.parseInt(codeText.trim(), 10);
+    if (streaming) emit(stdout, stderr);
     return {
       stdout,
       stderr,
@@ -323,6 +342,9 @@ export async function streamMicrosandboxCommand(
   options: RunCommandOptions,
 ): Promise<CommandResult> {
   if (options.background) return runMicrosandboxCommand(sandbox, command, options);
+  // The cloud relay drops long-lived exec sessions (~2 min), which would end a longer
+  // stream early; cloud commands stream from the detached worker's output files instead.
+  if (sandbox.contextKind === 'remote') return runCloudRelaySafeCommand(sandbox, command, options);
 
   const startedAt = performance.now();
   const execution = await sandbox.execStreamWith('/bin/sh', (builder) =>

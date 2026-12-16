@@ -1,5 +1,5 @@
 /**
- * What Lightning AI declares — sizes and lifetime — without `@lightningai/sdk`.
+ * What Lightning AI declares — sizes, lifetime and pause — without `@lightningai/sdk`.
  * `index.ts` passes these to `defineProvider`; `lightningMetadata` is published
  * as `@computesdk/lightning/metadata` for callers that only need to price, size
  * or route. Keep SDK imports out of this file.
@@ -11,6 +11,7 @@ import type {
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
+  PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -76,20 +77,39 @@ export const lightningSizes: InstanceSizeResolver<LightningConfig> = (_config, p
 };
 
 /**
+ * Lightning sets no lifetime unless asked: a sandbox "keeps running until you
+ * delete it or its `timeout` stops it", and `timeout` is optional with no
+ * default and no published maximum ("The maximum lifetime in milliseconds")
+ * - https://lightning.ai/docs/platform/build/sandbox.md,
+ * https://lightning.ai/docs/platform/developers/reference/cli/sandbox.md#lightning-sandbox-create.
+ * The adapter forwards a requested `timeout` as-is and sends none otherwise.
+ * No idle stop is documented. `spot: true` runs on interruptible capacity,
+ * which can end a sandbox early.
+ */
+export const lightningLifetime = { unbounded: true } as const;
+
+/**
+ * Pause = `stop()` + `resume()`. Only a persistent sandbox can be resumed
+ * (its files come back from an auto-snapshot; processes and memory do not);
+ * stopping any other sandbox deletes it - https://lightning.ai/docs/platform/developers/sandbox.md#stop.
+ */
+export const lightningPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };
+
+/**
  * The provider's declarations for a config, matching `lightning(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function lightningMetadata(config: LightningConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'lightning',
     sizes: createInstanceSizeManager(config, lightningSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { extendable: true } },
+    sandbox: { lifetime: { ...lightningLifetime, extendable: true }, pause: lightningPauseCapabilities },
   };
 }

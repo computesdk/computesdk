@@ -15,7 +15,8 @@
  * @see https://givemeanode.com/docs
  */
 
-import { defineProvider } from '@computesdk/provider'
+import { givemeanodeLifetime } from './metadata';
+import { defineProvider, runCommandViaShell } from '@computesdk/provider'
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -140,6 +141,22 @@ type FsRunCommand = (
   options?: RunCommandOptions,
 ) => Promise<CommandResult>
 
+/**
+ * One exec runs at most ten minutes (`MAX_COMMAND_TIMEOUT_MS`); a foreground
+ * command with no timeout or a longer one runs as a shell job polled through
+ * short execs, so only the caller's timeout kills it (exit 124).
+ */
+function runGmn(sandbox: GivemeanodeSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+  if (!options?.background && (options?.timeout === undefined || options.timeout > ops.MAX_COMMAND_TIMEOUT_MS)) {
+    return runCommandViaShell((cmd, opts) => runGmn(sandbox, cmd, opts), command, options ?? {})
+  }
+  return ops.runCommand(sandbox, command, options) as Promise<CommandResult>
+}
+
+/** Filesystem helpers run short commands as single execs (10-minute cap), not shell jobs. */
+const fsRun: FsRunCommand = (sandbox, command, options) =>
+  ops.runCommand(sandbox, command, options) as Promise<CommandResult>
+
 const provider = defineProvider<
   GivemeanodeSandbox,
   ConfigWithClient,
@@ -151,6 +168,7 @@ const provider = defineProvider<
   sizes: givemeanodeSizes,
   methods: {
     instances: {
+      lifetime: givemeanodeLifetime,
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         const sandbox = await ops.createSandbox(
           getClient(config),
@@ -177,7 +195,7 @@ const provider = defineProvider<
       },
 
       runCommand: (sandbox: GivemeanodeSandbox, command: string, options?: RunCommandOptions) =>
-        ops.runCommand(sandbox, command, options) as Promise<CommandResult>,
+        runGmn(sandbox, command, options),
 
       getInfo: (sandbox: GivemeanodeSandbox) => ops.sandboxInfo(sandbox) as Promise<InstanceInfo>,
 
@@ -192,18 +210,18 @@ const provider = defineProvider<
       getInstance: (sandbox: GivemeanodeSandbox) => sandbox,
 
       filesystem: {
-        readFile: (sandbox: GivemeanodeSandbox, path: string, run: FsRunCommand) =>
-          ops.filesystem.readFile(sandbox, path, run),
-        writeFile: (sandbox: GivemeanodeSandbox, path: string, content: string, run: FsRunCommand) =>
-          ops.filesystem.writeFile(sandbox, path, content, run),
-        mkdir: (sandbox: GivemeanodeSandbox, path: string, run: FsRunCommand) =>
-          ops.filesystem.mkdir(sandbox, path, run),
-        readdir: (sandbox: GivemeanodeSandbox, path: string, run: FsRunCommand) =>
-          ops.filesystem.readdir(sandbox, path, run) as Promise<FileEntry[]>,
-        exists: (sandbox: GivemeanodeSandbox, path: string, run: FsRunCommand) =>
-          ops.filesystem.exists(sandbox, path, run),
-        remove: (sandbox: GivemeanodeSandbox, path: string, run: FsRunCommand) =>
-          ops.filesystem.remove(sandbox, path, run),
+        readFile: (sandbox: GivemeanodeSandbox, path: string, _run: FsRunCommand) =>
+          ops.filesystem.readFile(sandbox, path, fsRun),
+        writeFile: (sandbox: GivemeanodeSandbox, path: string, content: string, _run: FsRunCommand) =>
+          ops.filesystem.writeFile(sandbox, path, content, fsRun),
+        mkdir: (sandbox: GivemeanodeSandbox, path: string, _run: FsRunCommand) =>
+          ops.filesystem.mkdir(sandbox, path, fsRun),
+        readdir: (sandbox: GivemeanodeSandbox, path: string, _run: FsRunCommand) =>
+          ops.filesystem.readdir(sandbox, path, fsRun) as Promise<FileEntry[]>,
+        exists: (sandbox: GivemeanodeSandbox, path: string, _run: FsRunCommand) =>
+          ops.filesystem.exists(sandbox, path, fsRun),
+        remove: (sandbox: GivemeanodeSandbox, path: string, _run: FsRunCommand) =>
+          ops.filesystem.remove(sandbox, path, fsRun),
       },
     },
 

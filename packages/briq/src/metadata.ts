@@ -10,6 +10,7 @@ import type {
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
+  PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -44,21 +45,46 @@ export const briqSizes: InstanceSizeResolver<BriqConfig> = (_config, profile, op
   return { status: 'supported', nativeOptions: { size } };
 };
 
+/** Briq's longest finite sleep window, 7 days; `"never"` (always on) goes beyond it. */
+export const BRIQ_MAX_SLEEP_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * No fixed runtime cap: "Only a `ttl`, which you set, ends a briq at a given
+ * time", and this adapter sets none. A briq unused for its `sleep` window (1 h
+ * by default) sleeps with its disk kept and wakes from a memory snapshot on the
+ * next call; a detached background process doesn't count as use, so it is
+ * frozen while the briq sleeps. A create `timeout` therefore sets the window to
+ * at least the lifetime (`briqSleep`): up to 7 days, `"never"` (always on)
+ * beyond. `"never"` needs the Pro plan or above; on a lower plan Briq refuses it
+ * (`policy_violation`). A key's daily spend cap or the team's credits can also
+ * stop a briq; those are account limits, reported by Briq.
+ * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("Sleep", "Limits",
+ * "Other stops"), https://briq.cloud/docs/concepts/keys-and-policy.md (`maxSleep`)
+ */
+export const briqLifetime = { unbounded: true } as const;
+
+/**
+ * `pause` is Briq's stop: "Machine stopped, disk kept"; `resume` starts it and
+ * its process begins again, so memory and processes do not survive.
+ * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("States").
+ */
+export const briqPauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `briq(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function briqMetadata(config: BriqConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'briq',
     sizes: createInstanceSizeManager(config, briqSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...briqLifetime, extendable: false }, pause: briqPauseCapabilities },
   };
 }

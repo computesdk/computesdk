@@ -18,7 +18,7 @@ import {
   type Template,
   type Volume as NativeVolume,
 } from '@groundbox/sdk';
-import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
+import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import {
   DEFAULT_LIFETIME_MINUTES,
   MAX_LIFETIME_MINUTES,
@@ -81,7 +81,7 @@ export interface GroundboxSnapshot {
 }
 
 
-/** A background command or a process: one hour unless a timeout is given, 30 days at most. */
+/** The longest a background command, a streamed command or a process runs: 30 days. Sent no timeout, the API stops a background command at one hour and a streamed one at 60 s. */
 const MAX_PROCESS_TIMEOUT_S = 30 * 24 * 3600;
 /** How long `create` waits for a sandbox made from an image: the image is turned into a disk first. */
 const IMAGE_WAIT_MS = 35 * 60_000;
@@ -91,8 +91,12 @@ const SNAPSHOT_DELETE_RETRY_MS = 60_000;
 /** The size of a volume made with no size given, in GB. */
 export const DEFAULT_VOLUME_GB = 10;
 
-/** A command's timeout: 60 seconds unless one is given, one hour at most. */
-const DEFAULT_COMMAND_TIMEOUT_S = 60;
+/**
+ * One exec call (`POST /exec`) runs at most an hour and is killed at 60 s when sent no
+ * timeout (@groundbox/sdk EXEC_MAX_TIMEOUT_S, EXEC_DEFAULT_TIMEOUT_S). The exec stream takes
+ * up to 30 days (EXEC_STREAM_MAX_TIMEOUT_S, MAX_PROCESS_TIMEOUT_S), as long as a sandbox lives, so a command with no
+ * timeout or a longer one runs there with that maximum.
+ */
 const MAX_COMMAND_TIMEOUT_S = 3600;
 const PAGE_LIMIT = 200;
 const STATE_WAIT_MS = 120_000;
@@ -240,14 +244,14 @@ async function waitForStatus(
   }
 }
 
-/** A command timeout in whole seconds, rounded up, within what the API takes. */
-function toTimeoutS(ms: number | undefined, max = MAX_COMMAND_TIMEOUT_S): number {
-  if (ms === undefined) return DEFAULT_COMMAND_TIMEOUT_S;
+/** A command timeout in whole seconds, rounded up; no timeout is the call's maximum. */
+function toTimeoutS(ms: number | undefined, max: number): number {
+  if (ms === undefined) return max;
   return Math.min(Math.max(Math.ceil(ms / 1000), 1), max);
 }
 
-/** A command killed at its timeout is never reported as a success. */
-const exitCode = (result: { exit_code: number; timed_out?: boolean }) => (result.timed_out && result.exit_code === 0 ? 124 : result.exit_code);
+/** A command killed at its timeout is reported as exit code 124. */
+const exitCode = (result: { exit_code: number; timed_out?: boolean }) => (result.timed_out ? TIMEOUT_EXIT_CODE : result.exit_code);
 
 async function runCommand(instance: GroundboxInstance, command: string, options: RunCommandOptions = {}): Promise<CommandResult> {
   const started = Date.now();
@@ -256,14 +260,17 @@ async function runCommand(instance: GroundboxInstance, command: string, options:
     await instance.client.start_command(instance.id, command, {
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.env ? { env: options.env } : {}),
-      ...(options.timeout === undefined ? {} : { timeout_s: toTimeoutS(options.timeout, MAX_PROCESS_TIMEOUT_S) }),
+      // The API stops a background command at one hour when sent no timeout; send the maximum.
+      timeout_s: toTimeoutS(options.timeout, MAX_PROCESS_TIMEOUT_S),
     });
     return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - started };
   }
+  // No timeout, or more than one exec call takes: the exec stream runs it until the caller's timeout.
+  if (options.timeout === undefined || options.timeout > MAX_COMMAND_TIMEOUT_S * 1000) return streamCommand(instance, command, options);
   const result = await instance.client.run_command(instance.id, command, {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.env ? { env: options.env } : {}),
-    timeout_s: toTimeoutS(options.timeout),
+    timeout_s: toTimeoutS(options.timeout, MAX_COMMAND_TIMEOUT_S),
   });
   return { stdout: result.stdout, stderr: result.stderr, exitCode: exitCode(result), durationMs: Date.now() - started };
 }
@@ -280,7 +287,7 @@ async function streamCommand(instance: GroundboxInstance, command: string, optio
     {
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.env ? { env: options.env } : {}),
-      timeout_s: toTimeoutS(options.timeout),
+      timeout_s: toTimeoutS(options.timeout, MAX_PROCESS_TIMEOUT_S),
     },
     {
       onStdout: (text) => {

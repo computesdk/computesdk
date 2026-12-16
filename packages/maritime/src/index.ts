@@ -15,7 +15,7 @@ import type {
   SandboxTemplate,
   SavedSnapshot,
 } from 'maritime-sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -33,7 +33,11 @@ export interface MaritimeConfig {
   apiKey?: string;
   /** API base URL. Falls back to `MARITIME_API_URL`, then `https://api.maritime.sh` (both resolved by `maritime-sdk`). */
   baseUrl?: string;
-  /** Default sandbox time limit in milliseconds (60s to 24h). Maritime kills the sandbox when it passes. */
+  /**
+   * Default sandbox time limit in milliseconds when a create passes no `timeout`.
+   * Maritime kills the sandbox when it passes (60 s to 24 h; shorter rounds up
+   * to 60 s). Unset, or longer than 24 h: no time limit.
+   */
   timeout?: number;
 }
 
@@ -43,8 +47,30 @@ const NATIVE_CREATE_KEYS = [
   'idleTimeoutSeconds', 'onIdle', 'keepAwake', 'failFast',
 ] as const satisfies ReadonlyArray<keyof CreateSandboxParams>;
 
-/** Foreground commands default to Maritime's 60s limit when no timeout is set; raise it to the API maximum. */
+/**
+ * One foreground command's `timeoutSeconds` is 1 to 3,600 and defaults to 60
+ * (maritime-sdk `RunParams.timeoutSeconds`). With no caller timeout, pass the
+ * API maximum; a longer caller timeout runs as a shell job.
+ */
 const MAX_COMMAND_TIMEOUT_SECONDS = 3600;
+/** The adapter's own short helpers (pwd, mkdir, test) run as one exec with this deadline. */
+const HELPER_TIMEOUT_MS = 60_000;
+
+/**
+ * `timeLimitSeconds` is 60 to 86,400 (maritime-sdk `CreateSandboxParams.timeLimitSeconds`);
+ * without it a sandbox has no time limit, only an idle timer that pauses (and
+ * resumes on use) by default. A lifetime beyond 24 h therefore sets no limit.
+ */
+const MIN_TIME_LIMIT_SECONDS = 60;
+const MAX_TIME_LIMIT_SECONDS = 86_400;
+
+/** ms → `timeLimitSeconds`: rounded up, at least 60 s; undefined (no limit) when unset, non-positive or over 24 h. */
+function maritimeTimeLimitSeconds(ms: number | undefined): number | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return undefined;
+  const seconds = lifetimeSeconds(ms);
+  if (seconds > MAX_TIME_LIMIT_SECONDS) return undefined;
+  return Math.max(MIN_TIME_LIMIT_SECONDS, seconds);
+}
 
 const clients = new Map<string, Maritime>();
 
@@ -95,17 +121,22 @@ function toStringRecord(values: Record<string, unknown>): Record<string, string>
 type CommandRunner = (sandbox: MaritimeSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
 const runCommand: CommandRunner = async (sandbox, command, options) => {
+  // One foreground command runs at most 3,600 s, so a command with no timeout, or a longer
+  // one, runs as a shell job whose own short calls carry timeouts under that cap.
+  if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_COMMAND_TIMEOUT_SECONDS * 1000)) {
+    return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, opts), command, options ?? {});
+  }
   const startTime = Date.now();
   const params = {
     cwd: options?.cwd,
     env: options?.env,
     timeoutSeconds: options?.timeout !== undefined
-      ? Math.min(MAX_COMMAND_TIMEOUT_SECONDS, Math.max(1, Math.ceil(options.timeout / 1000)))
-      : MAX_COMMAND_TIMEOUT_SECONDS,
+      ? Math.min(MAX_COMMAND_TIMEOUT_SECONDS, lifetimeSeconds(options.timeout))
+      : undefined,
   };
   try {
     if (options?.background) {
-      await sandbox.run(command, { ...params, timeoutSeconds: options.timeout !== undefined ? params.timeoutSeconds : undefined, background: true });
+      await sandbox.run(command, { ...params, background: true });
       return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
     }
     const result = await sandbox.run(command, {
@@ -125,7 +156,7 @@ const runCommand: CommandRunner = async (sandbox, command, options) => {
       return {
         stdout: error.command?.stdout ?? '',
         stderr: error.command?.stderr || `Command timed out after ${params.timeoutSeconds}s`,
-        exitCode: 124,
+        exitCode: TIMEOUT_EXIT_CODE,
         durationMs: Date.now() - startTime,
       };
     }
@@ -136,7 +167,7 @@ const runCommand: CommandRunner = async (sandbox, command, options) => {
 /** The Files API takes absolute paths; resolve relative ones against the directory commands run in. */
 async function absolutePath(sandbox: MaritimeSandbox, path: string, run: CommandRunner): Promise<string> {
   if (path.startsWith('/')) return path;
-  const result = await run(sandbox, 'pwd');
+  const result = await run(sandbox, 'pwd', { timeout: HELPER_TIMEOUT_MS });
   const dir = result.exitCode === 0 && result.stdout.trim().startsWith('/') ? result.stdout.trim() : '/';
   return `${dir.replace(/\/$/, '')}/${path}`;
 }
@@ -195,7 +226,9 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
         for (const key of NATIVE_CREATE_KEYS) {
           if (options?.[key] !== undefined) (native as Record<string, unknown>)[key] = options[key];
         }
-        const timeLimitMs = timeout ?? config.timeout;
+        // A lifetime over 24 h can't be a Maritime time limit, so the sandbox gets none
+        // (it runs until deleted; the ComputeSDK platform enforces the deadline).
+        const timeLimitSeconds = maritimeTimeLimitSeconds(timeout ?? config.timeout);
         const from = snapshotId ?? templateId ?? image;
         try {
           const sandbox = await client.sandboxes.create({
@@ -204,8 +237,9 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
             ...(from ? { from } : {}),
             ...(envs ? { env: envs } : {}),
             ...(metadata ? { metadata: toStringRecord(metadata) } : {}),
-            ...(timeLimitMs !== undefined
-              ? { timeLimitSeconds: Math.min(86_400, Math.max(60, Math.ceil(timeLimitMs / 1000))) }
+            ...(timeLimitSeconds !== undefined ? { timeLimitSeconds } : {}),
+            ...(timeout !== undefined && native.keepAwake === undefined && native.idleTimeoutSeconds === undefined
+              ? { keepAwake: true }
               : {}),
           });
           return { instance: sandbox, instanceId: sandbox.id };
@@ -301,7 +335,7 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
         },
 
         mkdir: async (sandbox: MaritimeSandbox, path: string, run: CommandRunner): Promise<void> => {
-          const result = await run(sandbox, `mkdir -p "${escapeShellArg(path)}"`);
+          const result = await run(sandbox, `mkdir -p "${escapeShellArg(path)}"`, { timeout: HELPER_TIMEOUT_MS });
           if (result.exitCode !== 0) {
             throw new Error(`mkdir failed: ${result.stderr || `exit code ${result.exitCode}`}`);
           }
@@ -318,7 +352,7 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
         },
 
         exists: async (sandbox: MaritimeSandbox, path: string, run: CommandRunner): Promise<boolean> => {
-          const result = await run(sandbox, `test -e "${escapeShellArg(path)}"`);
+          const result = await run(sandbox, `test -e "${escapeShellArg(path)}"`, { timeout: HELPER_TIMEOUT_MS });
           return result.exitCode === 0;
         },
 
@@ -343,6 +377,16 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
 
       // A resume may restore only the disk (`restoredFrom: 'disk_only'`), so running processes are not promised.
       pauseCapabilities: { memory: false },
+
+      // https://maritime.sh/docs/ephemeral-sandboxes#from-the-api distinguishes
+      // regular VMs without a time limit from the 24-hour ephemeral API.
+      // Without `timeLimitSeconds` a Maritime sandbox runs until killed; the idle
+      // timer only pauses it, and the next call resumes it (maritime-sdk README:
+      // "After 2 minutes idle, it pauses and keeps its memory, processes, and disk";
+      // `CreateSandboxParams.timeLimitSeconds` is optional). Maritime has no call
+      // that moves a standard sandbox's time limit (`UpdateSandboxParams` has none;
+      // `ephemeral.extendEphemeral` is for ephemeral sandboxes only), so no extend.
+      lifetime: { unbounded: true },
 
       getInstance: (sandbox: MaritimeSandbox): MaritimeSandbox => sandbox,
     },

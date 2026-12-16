@@ -53,6 +53,26 @@ export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, p
 export const lithosboxPauseCapabilities: PauseCapabilities = { memory: true }
 
 /**
+ * Largest `timeout_s`: 3,153,600,000 s (100 years), fixed at creation -
+ * https://docs.sandbox.lithosai.cloud/reference/limits ("Lifetime (`timeout_s`)").
+ */
+export const LITHOSBOX_MAX_TIMEOUT_MS = 3_153_600_000_000
+
+/**
+ * No fixed cap: "Omit `timeout_s` for the platform default, which is no
+ * lifetime" - https://docs.sandbox.lithosai.cloud/guides/lifecycle#set-a-lifetime,
+ * https://docs.sandbox.lithosai.cloud/reference/http-api (POST /vms). A
+ * requested `timeout` becomes `timeout_s` (deleted that long after creation);
+ * none (or one past the 100-year `timeout_s` ceiling) sends no lifetime. Idle:
+ * a sandbox sleeps ~60 s after its last activity, but "Servers and background
+ * jobs keep a sandbox awake while they are active", and a sleeping one keeps
+ * memory and processes and wakes on the next command, file call or port
+ * request (same docs, "Leave a sandbox idle"). The lifetime cannot be moved
+ * after creation, so no extend.
+ */
+export const lithosboxLifetime = { unbounded: true } as const;
+
+/**
  * The provider's declarations for a config, matching `lithosbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without loading the full adapter.
@@ -67,6 +87,6 @@ export function lithosboxMetadata(config: LithosBoxConfig = {}): {
     name: 'lithosbox',
     sizes: createInstanceSizeManager(config, lithosboxSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: lithosboxPauseCapabilities },
+    sandbox: { lifetime: { ...lithosboxLifetime, extendable: false }, pause: lithosboxPauseCapabilities },
   }
 }

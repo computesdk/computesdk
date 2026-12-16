@@ -1,8 +1,11 @@
 import {
+  type DeclaredLifetime,
   type InstanceMethods,
+  type PauseCapabilities,
   type SnapshotMethods,
   type TemplateMethods,
   defineProvider,
+  lifetimeSeconds,
 } from "@computesdk/provider";
 import {
   BadRequestError,
@@ -27,9 +30,27 @@ export interface NeevCloudConfig {
   orgId?: string;
   /** Project the sandboxes belong to. Read from NEEV_PROJECT_ID when omitted. */
   projectId?: string;
-  /** Request timeout in milliseconds. */
+  /**
+   * Default sandbox lifetime in milliseconds (NeevCloud `lifecycle.max_lifetime_seconds`)
+   * when a create passes no `timeout`. Omitted: the account default applies. Not an HTTP timeout.
+   */
   timeout?: number;
+  /** Per-request HTTP timeout in milliseconds for the NeevCloud API client (SDK default 60s). */
+  requestTimeoutMs?: number;
 }
+
+/**
+ * NeevCloud has no platform cap on a sandbox's lifetime: `max_lifetime_seconds` "0 for no
+ * lifetime limit" (@neevcloud/sdk 0.8.2 `dist/index.d.ts:417`, `SandboxLifecycle`). With no
+ * `timeout` the adapter sends no lifecycle and the account default applies.
+ */
+export const neevcloudLifetime: DeclaredLifetime = { unbounded: true };
+
+/**
+ * `sandbox.pause()` scales the sandbox to zero replicas and keeps its state for `resume()`
+ * (sdk `index.d.ts:375,406-408`). The SDK doesn't say memory survives, so it isn't promised.
+ */
+export const neevcloudPauseCapabilities: PauseCapabilities = { memory: false };
 
 /** A NeevCloud snapshot as returned by the snapshot methods. */
 export interface NeevCloudSnapshot {
@@ -51,7 +72,7 @@ function clientFor(config: NeevCloudConfig = DEFAULT_CONFIG): Neev {
       apiKey: config.apiKey,
       orgId: config.orgId,
       projectId: config.projectId,
-      timeoutMs: config.timeout,
+      timeoutMs: config.requestTimeoutMs,
     });
     clients.set(config, client);
   }
@@ -88,7 +109,7 @@ function phaseToStatus(phase: SandboxPhase): "running" | "stopped" | "error" {
 }
 
 // Maps ComputeSDK create options to a Neev create request; a snapshot overrides image/template.
-function toCreateParams(options: CreateInstanceOptions = {}): CreateSandboxParams {
+function toCreateParams(options: CreateInstanceOptions = {}, config: NeevCloudConfig = DEFAULT_CONFIG): CreateSandboxParams {
   const params: CreateSandboxParams = options.snapshotId
     ? { restore: options.snapshotId }
     : options.image
@@ -106,9 +127,12 @@ function toCreateParams(options: CreateInstanceOptions = {}): CreateSandboxParam
       ...(memoryMb !== undefined ? { memory_gb: memoryMb / 1024 } : {}),
     };
   }
-  // timeout is the sandbox lifetime; it is deleted when it elapses.
-  if (options.timeout !== undefined && options.timeout > 0) {
-    params.lifecycle = { max_lifetime_seconds: Math.ceil(options.timeout / 1000), on_idle: "delete" };
+  // timeout is the absolute sandbox lifetime (counted from create); the sandbox is deleted
+  // when it elapses. The idle window is turned off so an idle sandbox isn't deleted early
+  // (on_idle is the action for both windows). No timeout: account defaults apply.
+  const lifetimeMs = options.timeout ?? config.timeout;
+  if (lifetimeMs !== undefined && lifetimeMs > 0) {
+    params.lifecycle = { max_lifetime_seconds: lifetimeSeconds(lifetimeMs), idle_timeout_seconds: 0, on_idle: "delete" };
   }
   return params;
 }
@@ -201,7 +225,7 @@ const sandboxMethods: InstanceMethods<Sandbox, NeevCloudConfig> = {
   // Create and wait until Ready; an abort after the request deletes the sandbox.
   create: async (config, options) => {
     options?.signal?.throwIfAborted();
-    const sandbox = await clientFor(config).sandboxes.create(toCreateParams(options));
+    const sandbox = await clientFor(config).sandboxes.create(toCreateParams(options, config));
     try {
       options?.signal?.throwIfAborted();
       await sandbox.waitUntilReady();
@@ -300,6 +324,21 @@ const sandboxMethods: InstanceMethods<Sandbox, NeevCloudConfig> = {
   getUrl: async (sandbox, options) => sandbox.getUrl({ port: options.port }),
 
   getInstance: (sandbox) => sandbox,
+
+  lifetime: neevcloudLifetime,
+  // max_lifetime_seconds counts from creation, so the new deadline (now + ms) is age + ms.
+  extendLifetime: async (sandbox, ms) => {
+    const ageMs = Math.max(0, Date.now() - new Date(sandbox.data.created_at).getTime());
+    await sandbox.updateTimeout({ max_lifetime_seconds: lifetimeSeconds(ageMs + ms) });
+  },
+
+  pause: async (sandbox) => {
+    await sandbox.pause();
+  },
+  resume: async (sandbox) => {
+    await sandbox.resume();
+  },
+  pauseCapabilities: neevcloudPauseCapabilities,
 
   // File API inside the workspace; absolute paths outside it (e.g. /tmp) use the shell.
   filesystem: {

@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
 import type {
+  DeclaredLifetime,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -26,7 +27,11 @@ export interface BoxLiteConfig {
   memoryMib?: number;
   /** Default image to boot (default 'node:22-alpine'; the image must contain a shell, and node for the TTI probe) */
   image?: string;
-  /** Default command timeout in milliseconds (default 30000; sync exec accepts 0.1-300 s) */
+  /**
+   * Default box lifetime in milliseconds. BoxLite has no lifetime field (boxes run until deleted;
+   * see {@link boxliteLifetime}), so this is accepted and ignored: the platform enforces it.
+   * It no longer sets a command timeout — pass `timeout` per `runCommand` instead.
+   */
   timeout?: number;
 }
 
@@ -40,6 +45,16 @@ export const boxliteSizes: InstanceSizeResolver<BoxLiteConfig> = (_config, profi
     resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
   };
 };
+
+/**
+ * BoxLite never ends a running box on its own: create takes only `auto_stop` (an idle timer,
+ * default 900 s, with `auto_resume` true by default, so the box restarts on its next access) and
+ * `auto_delete` (disabled by default). There is no lifetime/TTL field.
+ * Source: github.com/boxlite-ai/boxlite apps/api/src/box/constants/box-lifecycle.constants.ts
+ * (DEFAULT_AUTO_STOP_SECONDS = 900, AUTO_DELETE_DISABLED = 0, DEFAULT_AUTO_RESUME = true) and
+ * apps/api/src/boxlite-rest/dto/create-box.dto.ts (auto_stop / auto_delete / auto_resume only).
+ */
+export const boxliteLifetime: DeclaredLifetime = { unbounded: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boxlitePauseCapabilities: PauseCapabilities = { memory: false };
@@ -59,6 +74,6 @@ export function boxliteMetadata(config: BoxLiteConfig = {}): {
     name: 'boxlite',
     sizes: createInstanceSizeManager(config, boxliteSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: boxlitePauseCapabilities },
+    sandbox: { lifetime: { ...boxliteLifetime, extendable: false }, pause: boxlitePauseCapabilities },
   };
 }

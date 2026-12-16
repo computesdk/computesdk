@@ -39,7 +39,7 @@ interface LithosBoxConfig {
   apiUrl?: string
   /** Default image for creates that name none. Omit for the default sandbox. */
   image?: string
-  /** Default sandbox lifetime in ms: the platform deletes the sandbox after this long. */
+  /** Default sandbox lifetime in ms: the platform deletes the sandbox after this long. Omit for no lifetime. */
   timeout?: number
   /** How long a create waits for a first-time image build, in ms (default 15 minutes). */
   templateWaitMs?: number
@@ -61,10 +61,9 @@ interface LithosBoxConfig {
 
 ## Commands
 
-`runCommand` runs a shell command and returns its output. A command that
-sets `timeout`, or that passes `onStdout` / `onStderr`, runs through the
-streaming exec API, which has no time limit, kills the command when its
-`timeout` passes and delivers output as it is written. `background: true` starts a process that outlives the call.
+`runCommand` runs a shell command and returns its output. Every foreground
+command runs through the streaming exec API, which has no time limit, kills
+the command when its `timeout` passes and delivers output as it is written. `background: true` starts a process that outlives the call.
 
 ## Filesystem
 

@@ -30,7 +30,8 @@ export interface CreateosConfig {
   shape?: string;
   /** Default rootfs catalog name or template id. Empty = host default. */
   rootfs?: string;
-  /** Reported `getInfo().timeout` in ms. Informational only. */
+  /** Default sandbox lifetime in ms when create passes no `timeout` (see
+   *  `createosSandboxLifetime`). Omit for no lifetime (runs until destroyed). */
   timeout?: number;
 }
 
@@ -121,6 +122,34 @@ export const createosSandboxSizes: InstanceSizeResolver<CreateosConfig> = (_conf
 export const createosSandboxPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * `timeout_minutes` bounds: "Absolute lifetime in whole minutes from first
+ * reaching running. Valid range: 2–1440. Activity and pause/resume do not
+ * extend it." (`@nodeops-createos/sandbox` dist/types.d.ts:173-175, `CreateSandboxRequest`).
+ */
+export const CREATEOS_MIN_TIMEOUT_MINUTES = 2;
+export const CREATEOS_MAX_TIMEOUT_MINUTES = 1440;
+
+/**
+ * No fixed runtime cap: `timeout_minutes` is optional, and `expires_at` is set
+ * only "when a lifetime was requested" (dist/types.d.ts:173-175, 214, 250), so a
+ * sandbox created without it runs until destroyed. A `timeout` up to 24 h becomes
+ * `timeout_minutes`; a longer one creates a sandbox with no lifetime, which the
+ * platform ends. There is no extend endpoint (`PatchSandboxRequest` has no
+ * lifetime field). Idle auto-pause (`auto_pause_after_seconds`, 60–86400 s) is
+ * off unless set ("Omit to disable", dist/types.d.ts:202-205); this adapter
+ * never sets it.
+ */
+export const createosSandboxLifetime = { unbounded: true } as const;
+
+/** The `timeout_minutes` a lifetime maps to: whole minutes rounded up (at least 2),
+ *  or none when unset or past the 24 h maximum (no lifetime; the platform ends it). */
+export function createosTimeoutMinutes(ms: number | undefined): number | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return undefined;
+  const minutes = Math.max(CREATEOS_MIN_TIMEOUT_MINUTES, Math.ceil(ms / 60_000));
+  return minutes > CREATEOS_MAX_TIMEOUT_MINUTES ? undefined : minutes;
+}
+
+/**
  * The provider's declarations for a config, matching `createosSandbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -135,6 +164,6 @@ export function createosSandboxMetadata(config: CreateosConfig = {}): {
     name: PROVIDER_NAME,
     sizes: createInstanceSizeManager(config, createosSandboxSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: createosSandboxPauseCapabilities },
+    sandbox: { lifetime: { ...createosSandboxLifetime, extendable: false }, pause: createosSandboxPauseCapabilities },
   };
 }

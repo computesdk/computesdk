@@ -12,11 +12,20 @@ export interface BeamConfig {
   token?: string;
   workspaceId?: string;
   gatewayUrl?: string;
+  /**
+   * Sandbox lifetime in ms when create sets no `timeout`, sent as Beam's
+   * `keepWarmSeconds` (rounded up). Defaults to {@link DEFAULT_KEEP_WARM_SECONDS}.
+   */
   timeout?: number;
+  /** HTTP request timeout for Beam API calls, in ms. Defaults to {@link DEFAULT_REQUEST_TIMEOUT_MS}. */
+  requestTimeout?: number;
 }
 
 /** The keep-warm this adapter sends when create sets no timeout, in seconds. */
 export const DEFAULT_KEEP_WARM_SECONDS = 300;
+
+/** Per-request HTTP timeout for the Beam API (beam-js's own default). */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Beam's Shared CPU tier caps a workload at 8 vCPU / 16 GiB (docs.beam.cloud pricing-and-billing). */
 const SHARED_TIER_MAX_VCPUS = 8;
@@ -58,7 +67,17 @@ export const beamSizes: InstanceSizeResolver<BeamConfig> = (
   return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memory: profile.memoryMiB } };
 };
 
-export const beamLifetime = { defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
+/**
+ * Beam ends a sandbox when its keep-warm (`keepWarmSeconds`, reset by
+ * `updateTtl`) runs out; `-1` means it never times out and runs until
+ * terminated. beam-js `Sandbox` doc ("Use -1 for sandboxes that never
+ * timeout", dist/lib/resources/abstraction/sandbox.d.ts:35) and
+ * https://docs.beam.cloud/v2/sandbox/overview publish no maximum, so any
+ * lifetime can be requested: unbounded. `defaultMs` is the keep-warm this
+ * adapter sends when neither create nor config sets `timeout` (a
+ * `config.timeout` replaces it for that provider instance).
+ */
+export const beamLifetime = { unbounded: true, defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
 
 /**
  * The provider's declarations for a config, matching `beam(config)`: `sizes`,

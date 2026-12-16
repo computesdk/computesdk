@@ -88,7 +88,7 @@ async function runCommand(
   const commandOptions = {
     cwd: options?.cwd,
     envs: options?.env,
-    timeoutMs: options?.timeout,
+    timeoutMs: options?.timeout ?? 0,
     onStdout: options?.onStdout,
     onStderr: options?.onStderr,
   };
@@ -141,7 +141,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
         }
         const sdk = client(config);
         const createOptions: SandboxOpts = {
-          timeoutMs: options?.timeout ?? config.timeout ?? 300_000,
+          timeoutMs: options?.timeout ?? Math.min(config.timeout ?? novitaLifetime.defaultMs, novitaLifetime.maxMs),
           envs: options?.envs,
           metadata: options?.metadata,
           secure: options?.secure,

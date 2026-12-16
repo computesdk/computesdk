@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { DeclaredLifetime, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 export interface BoatPreviewDefaults {
   public?: boolean;
@@ -32,6 +32,10 @@ export interface BoatMetadataConfig {
   preview?: BoatPreviewDefaults;
 }
 
+/**
+ * Auto-stop the adapter sets when neither the create nor the config gives a lifetime: Boat's own
+ * one-hour default (@boatdev/sdk 1.17.0 src/models/ForkRequest.ts:85 "Omit for the 1 hour default").
+ */
 export const DEFAULT_LIFETIME_MS = 3_600_000;
 
 /** docs.boat.dev/machines: vCPU / GB and GB of disk for your files per machine type. xlarge needs Boat's $100/month plan. */
@@ -61,7 +65,15 @@ export const boatSizes: InstanceSizeResolver<BoatMetadataConfig> = (config, prof
   };
 };
 
-export const boatLifetime = { defaultMs: DEFAULT_LIFETIME_MS } as const;
+/**
+ * Boat's auto-stop (`ttlSeconds`) archives the sandbox, but it is optional and has no published cap:
+ * `null` disables it (@boatdev/sdk 1.17.0 src/models/CreateSandboxRequest.ts:51 "`null` disables
+ * auto-stop"; UpdateSandboxRequest.ts:35 sets the deadline to now + ttlSeconds with no maximum). Only
+ * gifted fair-use accounts carry a `maxTtlSeconds` (LimitsFieldsGiftLimit.ts:33), and CI sandboxes
+ * (`ci: true`, CreateSandboxRequest.ts:87) cap it at 6 hours. Any requested `timeout` maps to that
+ * TTL, so a standard sandbox can run as long as asked.
+ */
+export const boatLifetime: DeclaredLifetime = { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boatPauseCapabilities: PauseCapabilities = { memory: false };

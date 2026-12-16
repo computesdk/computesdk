@@ -19,11 +19,23 @@
  */
 
 import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
 
 type E2BExecutionResult = { stdout?: string; stderr?: string; exitCode?: number };
+
+/**
+ * The e2b SDK's `timeoutMs` only closes the output stream; envd leaves the command running. A
+ * command with a timeout therefore runs under `timeout -s KILL`, which kills its whole process
+ * group in the box, and the stream gets this much longer so the kill decides the result.
+ */
+const EXEC_STREAM_MARGIN_MS = 30_000;
+
+function withKillDeadline(command: string, timeoutMs: number): string {
+  const inner = `/bin/bash -c "${escapeShellArg(command)}"`;
+  return `if command -v timeout >/dev/null 2>&1; then timeout -s KILL ${Math.max(1, Math.ceil(timeoutMs / 1000))} ${inner}; else ${inner}; fi`;
+}
 
 /** Drains an E2B-compatible paginator (`hasNext` / `nextItems`) into one list. */
 async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
@@ -307,6 +319,11 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
         }
         if (options?.cwd) fullCommand = `cd "${escapeShellArg(options.cwd)}" && ${fullCommand}`;
         if (options?.background) fullCommand = `nohup ${fullCommand} > /dev/null 2>&1 &`;
+        const timeoutMs = options?.timeout && !options.background ? options.timeout : undefined;
+        if (timeoutMs) fullCommand = withKillDeadline(fullCommand, timeoutMs);
+        // `timeout -s KILL` exits 137 at the deadline (124 without -s KILL): report both as 124.
+        const exitCodeOf = (exitCode: number) =>
+          timeoutMs && (exitCode === 137 || exitCode === TIMEOUT_EXIT_CODE) && Date.now() - startTime >= timeoutMs ? TIMEOUT_EXIT_CODE : exitCode;
 
         // Bounded retry ONLY for transient infrastructure errors (e.g. envd
         // cold-start on a freshly created sandbox, where the first exec races the
@@ -318,14 +335,21 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
 
         for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
           try {
-            const execution = await sandbox.commands.run(fullCommand);
-            return { stdout: execution.stdout, stderr: execution.stderr, exitCode: execution.exitCode, durationMs: Date.now() - startTime };
+            // 0 (none) without a timeout: the e2b SDK otherwise closes every command's stream at 60 s.
+            const execution = await sandbox.commands.run(fullCommand, { timeoutMs: timeoutMs ? timeoutMs + EXEC_STREAM_MARGIN_MS : 0 });
+            return { stdout: execution.stdout, stderr: execution.stderr, exitCode: exitCodeOf(execution.exitCode), durationMs: Date.now() - startTime };
           } catch (error) {
             // (1) Real command exit (ran, exited non-zero): surface the REAL
             // exitCode + stderr immediately. NOT an infra error, do not retry.
             const exit = asCommandExit(error);
             if (exit) {
-              return { stdout: exit.stdout, stderr: exit.stderr, exitCode: exit.exitCode, durationMs: Date.now() - startTime };
+              return { stdout: exit.stdout, stderr: exit.stderr, exitCode: exitCodeOf(exit.exitCode), durationMs: Date.now() - startTime };
+            }
+
+            // The stream outlived the command's deadline (the in-box kill has fired): report it
+            // as a shell timeout does (124), never retry it.
+            if (timeoutMs && (error as { name?: unknown })?.name === 'TimeoutError') {
+              return { stdout: '', stderr: describeError(error), exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startTime };
             }
 
             // (2) Infrastructure / connection / not-ready error. Retry with
@@ -344,14 +368,18 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
         return { stdout: '', stderr: message, exitCode: 1, durationMs: Date.now() - startTime };
       },
 
-      getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => ({
-        id: sandbox.sandboxId || 'lelantos-unknown',
-        provider: 'lelantos',
-        status: 'running',
-        createdAt: new Date(),
-        timeout: 300000,
-        metadata: { lelantosSandboxId: sandbox.sandboxId }
-      }),
+      getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => {
+        // The sandbox's own start and end times give its lifetime; 0 when they can't be read.
+        const info = await sandbox.getInfo?.().catch(() => undefined);
+        return {
+          id: sandbox.sandboxId || 'lelantos-unknown',
+          provider: 'lelantos',
+          status: info?.state === 'paused' ? 'stopped' : 'running',
+          createdAt: info?.startedAt ?? new Date(),
+          timeout: info?.endAt && info.startedAt ? Math.max(0, info.endAt.getTime() - info.startedAt.getTime()) : 0,
+          metadata: { lelantosSandboxId: sandbox.sandboxId }
+        };
+      },
 
       getUrl: async (sandbox: E2BSandbox, options: { port: number; protocol?: string }): Promise<string> => {
         try {
@@ -380,8 +408,11 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
         remove: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.remove(path); }
       },
 
-      lifetime: { defaultMs: 300_000 },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not Lelantos's.
+      // UNKNOWN: no maximum is declared. The 24-hour limit in the e2b SDK docs is E2B's plan limit, not
+      // Lelantos's, and Lelantos publishes no limit (lelantos.ai answered 404 on every page, 2026-12-16).
+      // Settled by a published sandbox time limit from Lelantos (docs or support@), including whether
+      // `timeoutMs` has a cap and whether `setTimeout` renews a window or extends one total cap.
+      lifetime: { unknown: true, defaultMs: 300_000 },
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

@@ -17,7 +17,11 @@ export interface TensorlakeConfig {
   proxyUrl?: string;
   /** Default container image for new sandboxes (default: ubuntu-minimal) */
   image?: string;
-  /** Default timeout in milliseconds for sandboxes */
+  /**
+   * Default lifetime in milliseconds, sent as Tensorlake's idle `timeoutSecs`
+   * (the sandbox times out after that long with no proxied traffic, so it
+   * always lives at least this long). Unset: Tensorlake's 600 s idle default.
+   */
   timeout?: number;
 }
 
@@ -62,6 +66,20 @@ export const tensorlakeSizes: InstanceSizeResolver<TensorlakeConfig> = (_config,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const tensorlakePauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
+// Unbounded on the best generally available plan. "Maximum session duration":
+// Free 2 hours, Usage Credits 24 hours, Pro and Enterprise "Unlimited"
+// (https://docs.tensorlake.ai/platform/billing.md#plans-and-limits). The only
+// timer is `timeout_secs`, an *idle* threshold, not a wall-clock lifetime: "A
+// sandbox stays running as long as it is handling traffic through the sandbox
+// proxy … Once no proxied traffic has been in flight for `timeout_secs`, the
+// sandbox times out" (named: suspends; ephemeral: terminates). Default 600 s;
+// "Setting `timeout_secs=0` requests the plan maximum"
+// (https://docs.tensorlake.ai/sandboxes/lifecycle.md#timeout). The adapter
+// sends the requested `timeout` as `timeoutSecs`, so an idle cutoff can never
+// come before it; Free/Usage-Credits accounts get Tensorlake's own error for a
+// timeout above their 2 h / 24 h plan cap.
+export const tensorlakeLifetime = { unbounded: true } as const;
+
 /**
  * The provider's declarations for a config, matching `tensorlake(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -77,6 +95,6 @@ export function tensorlakeMetadata(config: TensorlakeConfig = {}): {
     name: "tensorlake",
     sizes: createInstanceSizeManager(config, tensorlakeSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: tensorlakePauseCapabilities },
+    sandbox: { lifetime: { ...tensorlakeLifetime, extendable: false }, pause: tensorlakePauseCapabilities },
   };
 }

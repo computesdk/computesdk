@@ -15,10 +15,11 @@ import {
   Snapshot,
   Template,
   NotFoundError,
+  SandboxTimeoutError,
   type Sandbox as DoSandbox,
   type SandboxState,
 } from '@digitalocean/dots/sandbox';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -302,6 +303,12 @@ function toCommandResult(
   };
 }
 
+function isTimedOut(result: { exitCode: number; status?: string }, startedAt: number, timeoutMs: number): boolean {
+  if (result.status && /time/i.test(result.status)) return true;
+  return (result.exitCode === 137 || result.exitCode === TIMEOUT_EXIT_CODE || result.exitCode === -1)
+    && Date.now() - startedAt >= timeoutMs;
+}
+
 async function runExec(
   sandbox: DoSandbox,
   command: string,
@@ -324,6 +331,9 @@ async function runExec(
       };
     }
 
+    // exec's `timeout` is a server-side kill ("Omit or 0 for no timeout", dots sandbox/exec.ts),
+    // so no timeout runs to completion. A killed command reports SIGKILL (137) or a
+    // timeout status; both become 124.
     const result = await sandbox.exec(command, {
       cwd: options.cwd,
       env: options.env,
@@ -331,8 +341,15 @@ async function runExec(
       onStdout: options.onStdout,
       onStderr: options.onStderr,
     });
+    if (options.timeout !== undefined && isTimedOut(result, startedAt, options.timeout)) {
+      return { ...toCommandResult(result, startedAt), exitCode: TIMEOUT_EXIT_CODE };
+    }
     return toCommandResult(result, startedAt);
   } catch (error) {
+    // The SDK gives up 15 s after the timeout when the sandbox sends nothing more.
+    if (options.timeout !== undefined && !options.background && error instanceof SandboxTimeoutError) {
+      return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startedAt };
+    }
     throw Object.assign(new Error(`DigitalOcean runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }

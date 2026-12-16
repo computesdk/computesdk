@@ -6,7 +6,14 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type {
+  DeclaredLifetime,
+  InstanceSizeManager,
+  InstanceSizeResolver,
+  LifetimeCapabilities,
+  PauseCapabilities,
+  RegionManager,
+} from '@computesdk/provider';
 
 export interface AmberPerson {
   name: string;
@@ -71,7 +78,40 @@ export const amberSizes: InstanceSizeResolver<AmberConfig> = (_config, profile) 
   return { status: 'supported', nativeOptions: { size: native }, resolved: SHAPES[native] };
 };
 
-export const amberLifetime = { defaultMs: 3_600_000, maxMs: 604_800_000 } as const;
+/** The lease a sandbox gets when neither the create's `timeout` nor the config's `ttlSeconds` sets one. */
+export const AMBER_DEFAULT_LEASE_MS = 3_600_000;
+/**
+ * Longest single lease Amber takes: `ttl_seconds` is 1 to 604800, or null for no end
+ * (https://sandbox.agent.cloud/guide.md, "Leases and TTL"; client.ts `extendLease`). Longer lifetimes
+ * create a sandbox with no lease.
+ */
+export const AMBER_MAX_LEASE_MS = 604_800_000;
+
+/**
+ * Amber never has to end a sandbox: "Pass `ttlSeconds: null` for a box that stays until you delete it", and a
+ * lease can be renewed without limit (https://sandbox.agent.cloud/guide.md, "Leases and TTL"). So the lifetime is
+ * unbounded; a `timeout` up to 7 days becomes the box's lease, and a longer one a box with no lease, which the
+ * platform ends. `defaultMs` follows the config's `ttlSeconds` (one hour when unset, none when null).
+ */
+export function amberLifetimeFor(config: AmberConfig = {}): DeclaredLifetime {
+  const ttl = config.ttlSeconds;
+  if (ttl === null) return { unbounded: true };
+  return { unbounded: true, defaultMs: typeof ttl === 'number' && ttl > 0 ? ttl * 1_000 : AMBER_DEFAULT_LEASE_MS };
+}
+
+/** The lifetime of a provider built with the default config. */
+export const amberLifetime: DeclaredLifetime = amberLifetimeFor();
+
+/**
+ * What survives `pause`/`resume`: a paused (suspended) box "keeps its memory and files, and the next command wakes
+ * it as it was" (https://sandbox.agent.cloud). `index.ts` declares the same.
+ */
+export const amberPauseCapabilities: PauseCapabilities = { memory: true };
+
+/** A `timeout` (ms) as an Amber lease: whole seconds rounded up, or null (no end) beyond the longest lease. */
+export function amberLeaseSeconds(ms: number): number | null {
+  return ms > AMBER_MAX_LEASE_MS ? null : Math.max(1, Math.ceil(ms / 1_000));
+}
 
 /**
  * The provider's declarations for a config, matching `amber(config)`: `sizes`,
@@ -82,12 +122,12 @@ export function amberMetadata(config: AmberConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'amber',
     sizes: createInstanceSizeManager(config, amberSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...amberLifetime, extendable: true } },
+    sandbox: { lifetime: { ...amberLifetimeFor(config), extendable: true }, pause: amberPauseCapabilities },
   };
 }

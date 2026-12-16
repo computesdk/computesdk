@@ -42,8 +42,19 @@ export const heavenSizes: InstanceSizeResolver<HeavenConfig> = (_config, profile
   return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB } };
 };
 
-// No cap on a Computer's life: it is deleted when asked.
-export const heavenLifetime = {} as const;
+/**
+ * No cap on a Computer's life: "Installed software and files stay across restarts, and the
+ * Computer runs until you stop it" (https://pools.heaven.dev/docs, Overview; Computers are
+ * "persistent Linux virtual machines", https://pools.heaven.dev/docs/reference/computers).
+ * `/v1/computer/create` takes no lifetime field, so `create` ignores `timeout`; the platform
+ * enforces its own deadline. There is no idle stop.
+ *
+ * NOTE: Heaven Computers and pools close at 00:00 UTC on December 24, 2026
+ * (https://heaven.dev/docs/pools). Heaven Runtime's sandbox API (`POST /v1/sandboxes`,
+ * a `seconds` time limit up to a per-project limit) is a different API this adapter does
+ * not speak.
+ */
+export const heavenLifetime = { unbounded: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const heavenPauseCapabilities: PauseCapabilities = { memory: true };

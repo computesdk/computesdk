@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { RequestQueue } from './request-queue.js';
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, startShellProcess } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, startShellProcess, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -23,6 +23,7 @@ import {
   mosaicMetadata,
   mosaicSizes,
   PROVIDER,
+  mosaicLifetime,
   mosaicPauseCapabilities,
 } from './metadata';
 import type { MosaicConfig } from './metadata';
@@ -73,6 +74,8 @@ export interface MosaicSandbox {
   state: string;
   createdAt: Date;
   config: MosaicConfig;
+  /** The `max_lifetime_seconds` deadline this sandbox was created with, in ms; 0 = none (runs until destroyed). */
+  lifetimeMs: number;
   /** Hibernate the sandbox (POST /v1/sandboxes/{id}/pause); its disk and memory stay. */
   pause(options?: { killProcesses?: boolean }): Promise<void>;
   /** Wake a hibernated or archived sandbox under the same id. */
@@ -239,7 +242,11 @@ function maxLifetimeSecondsFor(timeoutMs?: number): number | undefined {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return undefined;
   }
-  return Math.max(1, Math.ceil(timeoutMs / 1000));
+  return lifetimeSeconds(timeoutMs);
+}
+
+function timedOutResult(stdout: string, stderr: string, started: number): CommandResult {
+  return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: performance.now() - started };
 }
 
 class MosaicApiError extends Error {
@@ -408,6 +415,7 @@ async function execDetached(
       );
     } catch (error) {
       await killProcessBestEffort(sandbox.config, processPath);
+      if (error instanceof CommandTimeoutError) return timedOutResult(stdout, stderr, started);
       throw error;
     }
 
@@ -431,7 +439,7 @@ async function execDetached(
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       await killProcessBestEffort(sandbox.config, processPath);
-      throw new CommandTimeoutError(timeoutMs);
+      return timedOutResult(stdout, stderr, started);
     }
 
     idlePolls = logs.stdout || logs.stderr ? 0 : idlePolls + 1;
@@ -486,7 +494,7 @@ async function execDetached(
     timeoutMs,
   );
   if (info.termination?.timed_out) {
-    throw new CommandTimeoutError(timeoutMs);
+    return timedOutResult(stdout, stderr, started);
   }
   return {
     stdout,
@@ -541,10 +549,11 @@ async function request<T>(
     upstreamSignal,
   );
   const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new Error('Mosaic API request timed out')),
-    timeoutMs ?? resolved.requestTimeoutMs,
-  );
+  const deadlineMs = timeoutMs ?? resolved.requestTimeoutMs;
+  // Infinity means no deadline (setTimeout would fire it at once).
+  const timer = Number.isFinite(deadlineMs)
+    ? setTimeout(() => controller.abort(new Error('Mosaic API request timed out')), deadlineMs)
+    : undefined;
   const abort = () => controller.abort(upstreamSignal?.reason);
   upstreamSignal?.addEventListener('abort', abort, { once: true });
   // The signal may have fired after the queue handed off its slot and before
@@ -643,6 +652,7 @@ function fromInfo(config: MosaicConfig, info: MarVmInfo): MosaicSandbox {
     state: info.state,
     createdAt: new Date(),
     config,
+    lifetimeMs: 0,
   });
 }
 
@@ -684,29 +694,47 @@ async function exec(
   options?: RunCommandOptions,
 ): Promise<CommandResult> {
   const started = performance.now();
-  const httpTimeoutMs = options?.timeout
-    ? options.timeout + COMMAND_HTTP_TIMEOUT_BUFFER_MS
-    : undefined;
-  const result = await request<MarExecResponse>(
-    sandbox.config,
-    `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        cmd: commandWithOptions(command, options),
-        ...(options?.timeout ? { timeout_ms: options.timeout } : {}),
-      }),
-    },
-    httpTimeoutMs,
-    'exec',
-  );
+  const timeoutMs = options?.timeout && options.timeout > 0 ? options.timeout : undefined;
+  // With a timeout the guest kills the command at timeout_ms and the HTTP wait
+  // gets a small buffer on top. Without one nothing here may cut the command
+  // short, so the request has no deadline (not requestTimeoutMs).
+  const httpTimeoutMs = timeoutMs !== undefined
+    ? timeoutMs + COMMAND_HTTP_TIMEOUT_BUFFER_MS
+    : Number.POSITIVE_INFINITY;
+  let result: MarExecResponse;
+  try {
+    result = await request<MarExecResponse>(
+      sandbox.config,
+      `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          cmd: commandWithOptions(command, options),
+          ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
+        }),
+      },
+      httpTimeoutMs,
+      'exec',
+    );
+  } catch (error) {
+    if (timeoutMs !== undefined && error instanceof Error && error.message === 'Mosaic API request timed out') {
+      return timedOutResult('', '', started);
+    }
+    throw error;
+  }
   options?.onStdout?.(result.stdout);
   options?.onStderr?.(result.stderr);
+  const durationMs = performance.now() - started;
+  // The guest's timeout_ms kill surfaces as a signal exit; once the deadline
+  // has passed, report it as the timeout it is.
+  const killedAtDeadline = timeoutMs !== undefined
+    && durationMs >= timeoutMs
+    && (result.exit_code === 137 || result.exit_code === 143 || result.exit_code === -1 || result.exit_code === TIMEOUT_EXIT_CODE);
   return {
     stdout: result.stdout,
     stderr: result.stderr,
-    exitCode: result.exit_code,
-    durationMs: performance.now() - started,
+    exitCode: killedAtDeadline ? TIMEOUT_EXIT_CODE : result.exit_code,
+    durationMs,
   };
 }
 
@@ -899,10 +927,8 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         const volumes = mapVolumes(options?.volumes);
         const maxLifetimeSeconds = maxLifetimeSecondsFor(options?.timeout);
         const defaultCreateHttpTimeoutMs = boot.image ? 210_000 : DEFAULT_TIMEOUT_MS;
-        const createHttpTimeoutMs = Math.max(
-          config.requestTimeoutMs ?? defaultCreateHttpTimeoutMs,
-          typeof options?.timeout === 'number' && Number.isFinite(options.timeout) ? options.timeout : 0,
-        );
+        // The sandbox lifetime is not an HTTP deadline; the create wait has its own.
+        const createHttpTimeoutMs = config.requestTimeoutMs ?? defaultCreateHttpTimeoutMs;
         const created = await request<MarCreateResponse>(
           config,
           '/v1/sandboxes',
@@ -932,6 +958,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
           state: created.state,
           createdAt: new Date(),
           config,
+          lifetimeMs: maxLifetimeSeconds !== undefined ? maxLifetimeSeconds * 1000 : 0,
         });
         return { instance: sandbox, instanceId: sandbox.id };
       },
@@ -966,7 +993,14 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
       runCommand: async (sandbox, command, options): Promise<CommandResult> => {
         if (!options?.background) {
           if (options?.timeout !== undefined && options.timeout >= DETACHED_COMMAND_THRESHOLD_MS) {
-            return execDetached(sandbox, command, options, options.timeout);
+            const started = performance.now();
+            try {
+              return await execDetached(sandbox, command, options, options.timeout);
+            } catch (error) {
+              // Retries that ran past the deadline: a timeout, not a failure.
+              if (error instanceof CommandTimeoutError) return timedOutResult('', '', started);
+              throw error;
+            }
           }
           return exec(sandbox, command, options);
         }
@@ -999,7 +1033,8 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
           provider: PROVIDER,
           status: info.state === 'running' ? 'running' : info.state === 'paused' ? 'stopped' : 'error',
           createdAt: sandbox.createdAt,
-          timeout: resolvedConfig(sandbox.config).requestTimeoutMs,
+          // The configured lifetime (max_lifetime_seconds), 0 when none.
+          timeout: sandbox.lifetimeMs,
           metadata: {
             template: info.template,
             memoryMb: info.memory_mb,
@@ -1183,6 +1218,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         await sandbox.resume();
       },
       pauseCapabilities: mosaicPauseCapabilities,
+      lifetime: mosaicLifetime,
     },
 
     snapshot: {

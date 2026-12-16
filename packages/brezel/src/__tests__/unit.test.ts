@@ -72,6 +72,12 @@ vi.mock('@infercrane/brezel', () => {
   }
 })
 
+vi.mock('@computesdk/provider', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@computesdk/provider')>()
+  return { ...actual, runCommandViaShell: vi.fn(async () => ({ stdout: 'job', stderr: '', exitCode: 0, durationMs: 1 })) }
+})
+
+import { runCommandViaShell } from '@computesdk/provider'
 import { brezel } from '../index'
 
 function provider() {
@@ -128,7 +134,7 @@ describe('Brezel provider lifecycle boundaries', () => {
   it('rejects lifetimes above Brezel maximum before provisioning', async () => {
     await expect(
       provider().sandbox.create({ timeout: 2_592_000_001 }),
-    ).rejects.toThrow(/cannot exceed.*30 days/)
+    ).rejects.toMatchObject({ code: 'exceeds' })
     expect(h.state.createOptions).toHaveLength(0)
   })
 
@@ -152,6 +158,7 @@ describe('Brezel provider lifecycle boundaries', () => {
 
     await sandbox?.runCommand('echo "$NODE_ENV"', {
       env: { NODE_ENV: 'production' },
+      timeout: 60_000,
     })
     expect(h.state.runOptions).toEqual([
       expect.objectContaining({ env: { NODE_ENV: 'production' } }),
@@ -164,6 +171,7 @@ describe('Brezel provider lifecycle boundaries', () => {
 
     const result = await sandbox?.runCommand('printf ok', {
       onStdout: chunk => chunks.push(chunk),
+      timeout: 60_000,
     })
 
     expect(chunks.join('')).toBe('ok\n')
@@ -175,7 +183,38 @@ describe('Brezel provider lifecycle boundaries', () => {
 
     await expect(
       sandbox?.runCommand('true', { timeout: Number.NaN }),
-    ).rejects.toThrow(/positive finite number/)
+    ).rejects.toThrow(/non-negative finite number/)
     expect(h.state.runOptions).toHaveLength(0)
+  })
+
+  it('runs a command with no timeout, or one over the hour relay limit, as a shell job', async () => {
+    const sandbox = await provider().sandbox.getById('sb_existing')
+    vi.mocked(runCommandViaShell).mockClear()
+    expect(await sandbox?.runCommand('make')).toMatchObject({ exitCode: 0, stdout: 'job' })
+    expect(vi.mocked(runCommandViaShell).mock.lastCall?.[2]).toMatchObject({ timeout: undefined })
+    await sandbox?.runCommand('make', { timeout: 2 * 3_600_000 })
+    expect(vi.mocked(runCommandViaShell).mock.lastCall?.[2]).toMatchObject({ timeout: 7_200_000 })
+    expect(h.state.runOptions).toHaveLength(0)
+    // The job's own short requests are single commands bounded by their timeout.
+    const runner = vi.mocked(runCommandViaShell).mock.lastCall![0]
+    await runner('echo inner', { timeout: 5_000 })
+    expect(h.state.runOptions[0]).toMatchObject({ timeoutSeconds: 5 })
+  })
+
+  it('sends a timeout as timeout_seconds and reports Brezel stopping the command as 124', async () => {
+    const sandbox = await provider().sandbox.getById('sb_existing')
+    const realNow = performance.now.bind(performance)
+    let calls = 0
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + (calls++ > 0 ? 10_000 : 0))
+    try {
+      const run = (sandbox as unknown as { getInstance(): { run: ReturnType<typeof vi.fn> } }).getInstance().run
+      run.mockResolvedValueOnce({ stdoutText: '', stderrText: '', exitCode: 137 })
+      const result = await sandbox?.runCommand('sleep 60', { timeout: 1_500 })
+      expect(result?.exitCode).toBe(124)
+      expect(h.state.runOptions).toHaveLength(0)
+      expect(run.mock.calls[0][1]).toMatchObject({ timeoutSeconds: 2 })
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

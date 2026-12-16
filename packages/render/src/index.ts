@@ -8,7 +8,7 @@
 
 import { ClientError, Render } from '@renderinc/sdk';
 import type { Sandbox as RenderSandboxData, SandboxesClient, SandboxSnapshot } from '@renderinc/sdk';
-import { defineProvider, escapeShellArg, ShellFileSystem } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, ShellFileSystem, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -140,23 +140,32 @@ async function execute(sandbox: RenderSandbox, command: string, options?: RunCom
   const signal = options?.timeout && options.timeout > 0 && !options.background
     ? AbortSignal.timeout(options.timeout + 30_000)
     : undefined;
-  const events = await sandbox.client.exec(sandbox.id, buildCommand(command, options), sandbox.ownerId, signal);
+  const timed = signal !== undefined;
   let stdout = '';
   let stderr = '';
   let exitCode = -1;
-  for await (const event of events) {
-    if (event.type === 'output') {
-      if (event.stream === 'stderr') {
-        stderr += event.data;
-        options?.onStderr?.(event.data);
-      } else {
-        stdout += event.data;
-        options?.onStdout?.(event.data);
+  try {
+    const events = await sandbox.client.exec(sandbox.id, buildCommand(command, options), sandbox.ownerId, signal);
+    for await (const event of events) {
+      if (event.type === 'output') {
+        if (event.stream === 'stderr') {
+          stderr += event.data;
+          options?.onStderr?.(event.data);
+        } else {
+          stdout += event.data;
+          options?.onStdout?.(event.data);
+        }
+      } else if (event.type === 'exit') {
+        exitCode = event.exit_code;
       }
-    } else if (event.type === 'exit') {
-      exitCode = event.exit_code;
     }
+  } catch (error) {
+    // The stream's grace ran out after `timeout` had already stopped the command in the sandbox.
+    if (timed && signal.aborted) return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - start };
+    throw error;
   }
+  // `timeout -k` answers 124 for its TERM and 137 when it had to KILL; both are the deadline.
+  if (timed && exitCode === 137 && Date.now() - start >= options!.timeout!) exitCode = TIMEOUT_EXIT_CODE;
   return { stdout, stderr, exitCode, durationMs: Date.now() - start };
 }
 

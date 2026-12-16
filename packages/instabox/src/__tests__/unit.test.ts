@@ -114,12 +114,37 @@ describe('instances', () => {
 });
 
 describe('commands', () => {
-  it('runs with cwd, env and a timeout capped at 10 minutes', async () => {
+  it('runs with cwd, env and a timeout of up to 10 minutes as one exec', async () => {
     sandbox.commands.exec.mockResolvedValue({ stdout: 'hi\n', stderr: '', exitCode: 3 });
     const instance = (await provider.instances.create())!;
-    const result = await instance.runCommand('echo hi', { cwd: '/tmp', env: { A: 'b' }, timeout: 3_600_000 });
+    const result = await instance.runCommand('echo hi', { cwd: '/tmp', env: { A: 'b' }, timeout: 600_000 });
     expect(result).toMatchObject({ stdout: 'hi\n', exitCode: 3 });
     expect(sandbox.commands.exec).toHaveBeenCalledWith('echo hi', { cwd: '/tmp', envs: { A: 'b' }, timeoutMs: 600_000 });
+  });
+
+  it('runs an untimed or over-10-minute command as a shell job, never one capped exec', async () => {
+    // Not a shell-tier reply, so the job start fails; only the route matters here.
+    sandbox.commands.exec.mockResolvedValue({ stdout: 'hi\n', stderr: '', exitCode: 0 });
+    const instance = (await provider.instances.create())!;
+    await expect(instance.runCommand('long-job')).rejects.toThrow();
+    await expect(instance.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow();
+    await expect(instance.runCommand('long-job', { onStdout: () => {} })).rejects.toThrow();
+    expect(sandbox.commands.run).not.toHaveBeenCalled();
+    expect(sandbox.commands.exec).toHaveBeenCalledTimes(3);
+    for (const [cmd, opts] of sandbox.commands.exec.mock.calls) {
+      expect(cmd).not.toContain('long-job');
+      expect(opts.timeoutMs).toBeLessThanOrEqual(600_000);
+    }
+  });
+
+  it('reports a command killed at its timeout as exit code 124, streamed or not', async () => {
+    sandbox.commands.exec.mockResolvedValue({ stdout: '', stderr: '', exitCode: -1, timedOut: true });
+    const instance = (await provider.instances.create())!;
+    expect((await instance.runCommand('sleep 99', { timeout: 1_000 })).exitCode).toBe(124);
+    sandbox.commands.run.mockRejectedValue(Object.assign(new sdk.CommandExitError('', '', 137), { timedOut: true }));
+    expect((await instance.runCommand('sleep 99', { timeout: 1_000, onStdout: () => {} })).exitCode).toBe(124);
+    sandbox.commands.exec.mockRejectedValue(new sdk.InstaboxError('request_timeout', 'timed out after 31000 ms'));
+    expect((await instance.runCommand('sleep 99', { timeout: 1_000 })).exitCode).toBe(124);
   });
 
   it('starts background commands as jobs', async () => {

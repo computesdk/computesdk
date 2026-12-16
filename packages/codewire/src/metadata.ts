@@ -35,7 +35,7 @@ export interface CodewireConfig {
   memoryMiB?: number;
   /** Default workspace disk in GiB when not overridden per-create. Omit to use platform warm-pool defaults. */
   diskGiB?: number;
-  /** Per-request HTTP timeout in milliseconds. Defaults to `120_000`. */
+  /** Per-request HTTP timeout in milliseconds (not a sandbox lifetime; use `defaultTtlSeconds`). Defaults to `120_000`. */
   timeout?: number;
 }
 
@@ -87,10 +87,21 @@ export const codewireSizes: InstanceSizeResolver<CodewireConfig> = (_config, pro
   };
 };
 
-// Codewire has no total cap in its SDK, and each TTL extension may be
-// repeated, so no maxMs is declared. The adapter sends a one-hour TTL
-// unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
-export const codewireLifetime = { defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
+/**
+ * No fixed runtime cap. Codewire docs (https://codewire.sh/docs/environments/resources,
+ * "Defaults" table): a cloud sandbox "Runs until stopped or `--ttl` expires", and TTL
+ * expiry deletes it; the only plan limit listed is the active sandbox count. The TTL
+ * is optional (`ttl_seconds?: number | null`, @codewire/sdk dist/esm/types.d.ts:231)
+ * with no documented maximum, and `extendTtl` may be repeated
+ * (https://codewire.sh/docs/environments/lifecycle: `cw extend` "postpone auto-deletion").
+ * So any `timeout` becomes the TTL as is. Idle timers (`idle_stop_seconds`,
+ * `idle_suspend_seconds`, `idle_hibernate_seconds`, 0 = off; SDK types.d.ts:99-107;
+ * CLI "5m to 7d, on, or off", docs/reference/cli/environments) are per-environment
+ * settings `CreateEnvironmentRequest` can't set; one inherited from a preset or org
+ * default can stop, suspend or hibernate a sandbox with no activity (`stop_reason: idle`). The adapter sends a one-hour TTL
+ * unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+ */
+export const codewireLifetime = { unbounded: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const codewirePauseCapabilities: PauseCapabilities = { memory: true };

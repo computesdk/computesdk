@@ -342,7 +342,7 @@ describe('run-cloud provider', () => {
     const provider = runCloud({ apiKey: 'rc_test' });
     for (const snapshotId of [undefined, 'snap_123']) {
       await expect(
-        provider.sandbox.create({ snapshotId, timeout: 0, onTimeout: 'destroy' }),
+        provider.sandbox.create({ snapshotId, timeoutSeconds: 0, onTimeout: 'destroy' }),
       ).rejects.toThrow('requires a positive timeout');
       await expect(
         provider.sandbox.create({ snapshotId, timeout: 20_000, onTimeout: 'pause' }),
@@ -450,10 +450,27 @@ describe('run-cloud provider', () => {
       {
         cwd: undefined,
         env: undefined,
-        timeoutSeconds: 300,
+        timeoutSeconds: undefined,
       },
     );
     expect(result.exitCode).toBe(0);
+  });
+
+  it('sends no command timeout unless one is asked for (no adapter default)', async () => {
+    const sandbox = await runCloud({ apiKey: 'rc_test' }).sandbox.create();
+    await sandbox.runCommand('make build');
+    expect(execMock).toHaveBeenLastCalledWith('sbx_123', 'make build', expect.objectContaining({ timeoutSeconds: undefined }));
+  });
+
+  it('reports a command Run Cloud killed at its timeout as 124', async () => {
+    execMock.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return { stdout: 'partial', stderr: '', exit_code: 137, exitCode: 137 };
+    });
+    const sandbox = await runCloud({ apiKey: 'rc_test' }).sandbox.create();
+    const result = await sandbox.runCommand('sleep 99', { timeout: 10 });
+    expect(execMock).toHaveBeenLastCalledWith('sbx_123', 'sleep 99', expect.objectContaining({ timeoutSeconds: 1 }));
+    expect(result).toMatchObject({ stdout: 'partial', exitCode: 124 });
   });
 
   it('gets and lists running sandboxes', async () => {
@@ -620,7 +637,7 @@ describe('run-cloud provider', () => {
 
   it('declares its lifetime and restarts the window from now in whole seconds', async () => {
     const provider = runCloud({ apiKey: 'rc_test' });
-    expect(provider.instances.lifetime).toEqual({ defaultMs: 300_000, extendable: true });
+    expect(provider.instances.lifetime).toEqual({ maxMs: 86_400_000, defaultMs: 300_000, extensionBasis: 'remaining', extendable: true });
     const sandbox = await provider.instances.create();
     setTimeoutMock.mockImplementation(async (_id: string, seconds: number) =>
       nativeSandbox({ timeoutSeconds: seconds }),
@@ -632,8 +649,8 @@ describe('run-cloud provider', () => {
     await sandbox.extendLifetime!(1);
     expect(setTimeoutMock).toHaveBeenLastCalledWith('sbx_123', 1);
     // One call may ask for at most 24 hours.
-    await sandbox.extendLifetime!(3 * 86_400_000);
-    expect(setTimeoutMock).toHaveBeenLastCalledWith('sbx_123', 86_400);
+    await expect(sandbox.extendLifetime!(3 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
+    expect(setTimeoutMock).toHaveBeenCalledTimes(2);
   });
 
   it('leaves a sandbox without a lifetime timer alone', async () => {

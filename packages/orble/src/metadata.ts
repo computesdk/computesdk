@@ -48,6 +48,18 @@ export const orbleSizes: InstanceSizeResolver<OrbleConfig> = (_config, profile, 
 export const orblePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * A box runs until it is deleted: POST /v1/boxes takes no TTL or expiry field, and Orble has no lifetime limit
+ * ("Compute is billed per second while the box is running", https://orble.tech/llms.txt; `orble rm` is the only
+ * delete, https://orble.tech/docs/cli; https://orble.tech/docs/limits lists none). So `timeout` sets nothing here;
+ * the platform enforces its own deadline.
+ * Idle: "Idle boxes are suspended automatically and resumed on SSH access with guest memory and process state
+ * preserved" (llms.txt); commands and file access resume them too. `keepAwake: true` turns idle suspension off;
+ * a create `timeout` sets it unless the caller passes `keepAwake: false`.
+ * Note: Orble has announced it shuts down on 2027-01-14 (banner on https://orble.tech/docs).
+ */
+export const orbleLifetime = { unbounded: true } as const;
+
+/**
  * The provider's declarations for a config, matching `orble(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -62,6 +74,6 @@ export function orbleMetadata(config: OrbleConfig = {}): {
     name: 'orble',
     sizes: createInstanceSizeManager(config, orbleSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: orblePauseCapabilities },
+    sandbox: { lifetime: { ...orbleLifetime, extendable: false }, pause: orblePauseCapabilities },
   };
 }

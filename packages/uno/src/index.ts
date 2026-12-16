@@ -10,7 +10,8 @@
  * @see https://uno.place/docs/api
  */
 
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
+import { unoLifetime } from './metadata';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider'
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -52,7 +53,10 @@ export interface UnoSandbox {
 }
 
 const DEFAULT_TEMPLATE = 'ubuntu-24.04'
-const DEFAULT_COMMAND_TIMEOUT_MS = 300_000
+/** The most one `POST /boxes/{id}/run` may run: `timeout_s` "default 60, maximum 3600" (OpenAPI). */
+const MAX_RUN_TIMEOUT_MS = 3_600_000
+/** The box's default automatic sleep ceiling, `Box.max_lifetime_s` default 86400 (OpenAPI). */
+const DEFAULT_MAX_LIFETIME_S = 86_400
 /** The API accepts up to 64 KiB of command text. */
 const MAX_COMMAND_BYTES = 64 * 1024
 
@@ -84,6 +88,48 @@ function safeName(name: string | undefined): string | undefined {
 
 function toSandbox(client: UnoClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
   return { id: String(box.id), box, client, envs }
+}
+
+/**
+ * A requested lifetime longer than the box's sleep ceiling clears the ceiling
+ * (`max_lifetime_s: 0`), so the box runs until deleted; the platform enforces
+ * the deadline. A box that cannot be made to stay up is deleted, not handed out.
+ */
+async function applyLifetime(client: UnoClient, box: UnoBox, timeoutMs: number | undefined): Promise<UnoBox> {
+  const ceilingS = box.max_lifetime_s ?? DEFAULT_MAX_LIFETIME_S
+  if (timeoutMs === undefined || ceilingS === 0 || timeoutMs <= ceilingS * 1000) return box
+  const updated = await client.setSleepPolicy(box.id, { max_lifetime_s: 0 })
+  return { ...box, ...(updated && typeof updated === 'object' ? updated : {}), max_lifetime_s: 0 }
+}
+
+/** One `POST /run`, killed by Uno at `timeout_s` (TERM, then KILL 5 s later); such a kill reads as exit 124. */
+async function runOnce(sandbox: UnoSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+  const started = Date.now()
+  const cmd = buildCommand(command, options)
+  if (Buffer.byteLength(cmd, 'utf8') > MAX_COMMAND_BYTES) {
+    throw new Error(`Uno accepts commands up to 64 KiB; write larger inputs with filesystem.writeFile first.`)
+  }
+  const env = validateEnv({ ...(sandbox.envs ?? {}), ...(options?.env ?? {}) })
+  // Uno requires a timeout (default 60 s); untimed foreground commands take the shell tier,
+  // so only a background launch gets here without one and takes the maximum.
+  const timeoutMs = Math.min(MAX_RUN_TIMEOUT_MS, options?.timeout ?? MAX_RUN_TIMEOUT_MS)
+  const run = await sandbox.client.run(sandbox.id, {
+    cmd,
+    env: Object.keys(env).length ? env : undefined,
+    timeout_s: Math.min(3600, Math.max(1, Math.ceil(timeoutMs / 1000))),
+  })
+  const stdout = run.stdout ?? ''
+  let stderr = run.stderr ?? ''
+  // The API keeps up to 256 KiB of stdout and 64 KiB of stderr; say so instead of passing a prefix off as the whole output.
+  if (run.stdout_truncated) stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}[uno] stdout truncated at 256 KiB\n`
+  if (run.stderr_truncated) stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}[uno] stderr truncated at 64 KiB\n`
+  options?.onStdout?.(stdout)
+  options?.onStderr?.(stderr)
+  const exitCode = run.exit_code ?? -1
+  const ranMs = run.duration_ms ?? Date.now() - started
+  const killed = options?.timeout !== undefined && ranMs >= options.timeout &&
+    (exitCode === TIMEOUT_EXIT_CODE || exitCode === 137 || exitCode === 143 || exitCode < 0)
+  return { stdout, stderr, exitCode: killed ? TIMEOUT_EXIT_CODE : exitCode, durationMs: Date.now() - started }
 }
 
 function buildCommand(command: string, options?: RunCommandOptions): string {
@@ -147,6 +193,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
   sizes: unoSizes,
   methods: {
     instances: {
+      lifetime: unoLifetime,
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         if (options?.snapshotId) return createFromSnapshot(config, options.snapshotId, options)
         const client = getClient(config)
@@ -197,7 +244,8 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
           const ready = isReadyOrThrow(box)
             ? box
             : await client.waitReady(box.id, readyTimeoutMs, options?.signal, box.wait?.waited_ms ?? 0)
-          return { instance: toSandbox(client, ready, options?.envs), instanceId: String(ready.id) }
+          const lasting = await applyLifetime(client, ready, options?.timeout)
+          return { instance: toSandbox(client, lasting, options?.envs), instanceId: String(ready.id) }
         } catch (err) {
           // Never leave a half-started machine behind on the caller's bill.
           await client.deleteBox(box.id).catch(() => {})
@@ -223,31 +271,12 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       },
 
       runCommand: async (sandbox: UnoSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
-        const started = Date.now()
-        const cmd = buildCommand(command, options)
-        if (Buffer.byteLength(cmd, 'utf8') > MAX_COMMAND_BYTES) {
-          throw new Error(`Uno accepts commands up to 64 KiB; write larger inputs with filesystem.writeFile first.`)
+        // One run is capped at an hour, so an untimed or longer one runs as a
+        // shell job: only the caller's timeout kills it in the box (exit 124).
+        if (!options?.background && (options?.timeout === undefined || options.timeout > MAX_RUN_TIMEOUT_MS)) {
+          return runCommandViaShell((cmd, opts) => runOnce(sandbox, cmd, opts), command, options ?? {})
         }
-        const env = validateEnv({ ...(sandbox.envs ?? {}), ...(options?.env ?? {}) })
-        const timeoutMs = options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS
-        const run = await sandbox.client.run(sandbox.id, {
-          cmd,
-          env: Object.keys(env).length ? env : undefined,
-          timeout_s: Math.min(3600, Math.max(1, Math.ceil(timeoutMs / 1000))),
-        })
-        const stdout = run.stdout ?? ''
-        let stderr = run.stderr ?? ''
-        // The API keeps up to 256 KiB of stdout and 64 KiB of stderr; say so instead of passing a prefix off as the whole output.
-        if (run.stdout_truncated) stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}[uno] stdout truncated at 256 KiB\n`
-        if (run.stderr_truncated) stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}[uno] stderr truncated at 64 KiB\n`
-        options?.onStdout?.(stdout)
-        options?.onStderr?.(stderr)
-        return {
-          stdout,
-          stderr,
-          exitCode: run.exit_code ?? -1,
-          durationMs: Date.now() - started,
-        }
+        return runOnce(sandbox, command, options)
       },
 
       getInfo: async (sandbox: UnoSandbox): Promise<InstanceInfo> => {
@@ -298,39 +327,41 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       },
       pauseCapabilities: unoPauseCapabilities,
 
+      // File commands are short and internal: they run as one exec (runOnce), not
+      // through runCommand, whose untimed path is the shell tier.
       filesystem: {
-        readFile: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<string> => {
+        readFile: async (sandbox: UnoSandbox, path: string, _run: FsRunCommand): Promise<string> => {
           const what = `Cannot read ${path}`
           const native = await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
           if (native) return native.toString('utf8')
-          return (await readFileShell(run, sandbox, path, what)).toString('utf8')
+          return (await readFileShell(runOnce, sandbox, path, what)).toString('utf8')
         },
 
-        writeFile: async (sandbox: UnoSandbox, path: string, content: string, run: FsRunCommand): Promise<void> => {
+        writeFile: async (sandbox: UnoSandbox, path: string, content: string, _run: FsRunCommand): Promise<void> => {
           const what = `Cannot write ${path}`
           const data = Buffer.from(content, 'utf8')
-          if (await writeFileNative(run, sandbox, path, data, what)) return
-          await writeFileShell(run, sandbox, path, data, what)
+          if (await writeFileNative(runOnce, sandbox, path, data, what)) return
+          await writeFileShell(runOnce, sandbox, path, data, what)
         },
 
-        mkdir: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<void> => {
-          await runOrThrow(run, sandbox, `mkdir -p "${escapeShellArg(path)}"`, `Cannot create ${path}`)
+        mkdir: async (sandbox: UnoSandbox, path: string, _run: FsRunCommand): Promise<void> => {
+          await runOrThrow(runOnce, sandbox, `mkdir -p "${escapeShellArg(path)}"`, `Cannot create ${path}`)
         },
 
-        readdir: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<FileEntry[]> => {
+        readdir: async (sandbox: UnoSandbox, path: string, _run: FsRunCommand): Promise<FileEntry[]> => {
           const what = `Cannot read directory ${path}`
           const find = `find "${escapeShellArg(path)}" -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\n'`
           // One command for a directory whose listing fits in one output (256 KiB).
-          const r = await runOrThrow(run, sandbox, find, what)
+          const r = await runOrThrow(runOnce, sandbox, find, what)
           let listing = r.stdout
           if (r.stderr.includes(STDOUT_TRUNCATED)) {
             // A huge directory: the listing goes to a temp file and is read back in chunks.
             const list = `/tmp/.computesdk-ls-${crypto.randomUUID()}`
             try {
-              const s = await runOrThrow(run, sandbox, `${find} > ${list} && stat -c %s ${list}`, what)
-              listing = (await readInChunks(run, sandbox, list, parseSize(s.stdout, what), what)).toString('utf8')
+              const s = await runOrThrow(runOnce, sandbox, `${find} > ${list} && stat -c %s ${list}`, what)
+              listing = (await readInChunks(runOnce, sandbox, list, parseSize(s.stdout, what), what)).toString('utf8')
             } finally {
-              await run(sandbox, `rm -f ${list}`).catch(() => {})
+              await runOnce(sandbox, `rm -f ${list}`).catch(() => {})
             }
           }
           return listing
@@ -347,13 +378,13 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
             })
         },
 
-        exists: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<boolean> => {
-          const r = await run(sandbox, `test -e "${escapeShellArg(path)}"`)
+        exists: async (sandbox: UnoSandbox, path: string, _run: FsRunCommand): Promise<boolean> => {
+          const r = await runOnce(sandbox, `test -e "${escapeShellArg(path)}"`)
           return r.exitCode === 0
         },
 
-        remove: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<void> => {
-          await runOrThrow(run, sandbox, `rm -rf "${escapeShellArg(path)}"`, `Cannot remove ${path}`)
+        remove: async (sandbox: UnoSandbox, path: string, _run: FsRunCommand): Promise<void> => {
+          await runOrThrow(runOnce, sandbox, `rm -rf "${escapeShellArg(path)}"`, `Cannot remove ${path}`)
         },
       },
     },
@@ -606,7 +637,8 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
   }
   try {
     const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
-    return { instance: toSandbox(client, ready, options.envs), instanceId: String(ready.id) }
+    const lasting = await applyLifetime(client, ready, options.timeout)
+    return { instance: toSandbox(client, lasting, options.envs), instanceId: String(ready.id) }
   } catch (err) {
     await client.deleteBox(box.id).catch(() => {})
     throw err

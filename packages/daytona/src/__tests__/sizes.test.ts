@@ -248,8 +248,8 @@ describe('daytona v2 create options', () => {
   it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);
-    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'pause' });
-    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'delete' });
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: 300, onIdleTimeout: 'pause' });
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: 300, onIdleTimeout: 'delete' });
   });
 
   it('keeps an empty volume list persistent', async () => {
@@ -350,7 +350,8 @@ describe('daytona v2 sandbox calls', () => {
     const sandbox: any = await p.instances.create({} as any);
     await sandbox.extendLifetime(90_500);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 91 });
-    await sandbox.extendLifetime(2 * 86_400_000);
+    await expect(sandbox.extendLifetime(2 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
+    await sandbox.extendLifetime(86_400_000);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 86_400 });
     await sandbox.extendLifetime(1);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 1 });

@@ -10,6 +10,7 @@ import type {
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
+  PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -50,6 +51,28 @@ export const leap0Sizes: InstanceSizeResolver<Leap0Config> = (_config, profile, 
 };
 
 /**
+ * Sandbox timeout "1 min - 8 hours (default 5 min)" (https://leap0.dev/docs/limits). The
+ * create field is `timeout` in SECONDS: the leap0 SDK validates "timeout must be between 1
+ * and 28800" and defaults it to 300 (node_modules/leap0/dist/models/sandbox.js,
+ * config/constants.d.ts DEFAULT_TIMEOUT). At the timeout the sandbox ends, or pauses when
+ * created with `autoPause` (https://leap0.dev/docs/sandboxes#create-a-sandbox); either way
+ * 8 hours is the longest continuous run. No API moves a running sandbox's timeout.
+ */
+export const LEAP0_MAX_LIFETIME_MS = 8 * 60 * 60 * 1000;
+/** The SDK's and API's default timeout (300 s), applied when `create` gets none. */
+export const LEAP0_DEFAULT_LIFETIME_MS = 300_000;
+/** The API's shortest timeout ("1 min", https://leap0.dev/docs/limits). */
+export const LEAP0_MIN_LIFETIME_S = 60;
+
+export const leap0Lifetime = { maxMs: LEAP0_MAX_LIFETIME_MS, defaultMs: LEAP0_DEFAULT_LIFETIME_MS } as const;
+
+/**
+ * Pause saves "memory and disk state" and the sandbox "resumes automatically when it receives
+ * a request" (https://leap0.dev/docs/sandboxes#lifecycle, #pause-a-sandbox).
+ */
+export const leap0PauseCapabilities: PauseCapabilities = { memory: true };
+
+/**
  * The provider's declarations for a config, matching `leap0(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -58,12 +81,12 @@ export function leap0Metadata(config: Leap0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'leap0',
     sizes: createInstanceSizeManager(config, leap0Sizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...leap0Lifetime, extendable: false }, pause: leap0PauseCapabilities },
   };
 }

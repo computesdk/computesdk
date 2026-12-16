@@ -22,12 +22,14 @@ import type {
 } from "tensorlake";
 import {
   defineProvider,
+  lifetimeSeconds,
   isUnifiedVolumeMounts,
   resolveVolumeRef,
+  runCommandViaShell,
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
-import { tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import { tensorlakeLifetime, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
 import type { TensorlakeConfig } from "./metadata";
 
 export { tensorlakeMetadata } from "./metadata";
@@ -151,6 +153,23 @@ async function runSh(
   }
 }
 
+/** A command with no timeout runs until it finishes, so it cannot ride on one
+ *  request: a created sandbox's handle gives up on every proxy request after
+ *  the SDK's 300 s `requestTimeout` (`DEFAULT_HTTP_TIMEOUT_MS`), both a
+ *  blocking `run()` and an output follow (whose loss, untimed, would end the
+ *  wait early). It runs as a shell job read in short timed execs instead. */
+async function runUntimed(
+  ctx: TensorlakeSandboxContext,
+  command: string,
+  options: RunCommandOptions & { cwd: string },
+): Promise<CommandResult> {
+  return await runCommandViaShell(
+    (cmd, opts) => runSh(ctx, cmd, options.cwd, opts),
+    command,
+    options,
+  );
+}
+
 /** Join `path` onto the sandbox workdir. Absolute paths pass through and skip
  *  the probe; empty and `.` segments are dropped; `..` segments are preserved
  *  for the sandbox filesystem to resolve physically — collapsing them
@@ -249,14 +268,18 @@ export const tensorlake = defineProvider<
   sizes: tensorlakeSizes,
   methods: {
     instances: {
+      lifetime: tensorlakeLifetime,
       create: async (
         config: TensorlakeConfig,
         options?: CreateInstanceOptions,
       ) => {
         const { apiKey, apiUrl } = resolveAuth(config);
         const image = options?.image || config.image;
+        // `timeoutSecs` is Tensorlake's idle threshold (see tensorlakeLifetime):
+        // idle expiry can't come before it, so the sandbox lives at least
+        // `timeout`. Unset keeps Tensorlake's 600 s idle default.
         const timeoutMs = options?.timeout ?? config.timeout;
-        const timeoutSecs = timeoutMs ? Math.ceil(timeoutMs / 1000) : undefined;
+        const timeoutSecs = timeoutMs ? lifetimeSeconds(timeoutMs) : undefined;
         // `diskMb` is the SDK's create-option name; `ephemeralDiskMb` is kept
         // as an alias for existing callers.
         const diskMb = options?.diskMb ?? options?.ephemeralDiskMb;
@@ -445,6 +468,9 @@ export const tensorlake = defineProvider<
           };
         }
 
+        if (options?.timeout === undefined) {
+          return await runUntimed(ctx, command, { ...options, cwd: workingDir });
+        }
         return await runSh(ctx, command, workingDir, options);
       },
 
@@ -456,11 +482,13 @@ export const tensorlake = defineProvider<
         ctx: TensorlakeSandboxContext,
         command: string,
         options: RunCommandOptions,
-      ): Promise<CommandResult> =>
-        await streamTensorlakeCommand(ctx.sandbox, command, {
-          ...options,
-          cwd: options.cwd ?? (await workdirOf(ctx, runBare)),
-        }),
+      ): Promise<CommandResult> => {
+        const cwd = options.cwd ?? (await workdirOf(ctx, runBare));
+        if (options.timeout === undefined) {
+          return await runUntimed(ctx, command, { ...options, cwd });
+        }
+        return await streamTensorlakeCommand(ctx.sandbox, command, { ...options, cwd });
+      },
 
       getInfo: async (
         ctx: TensorlakeSandboxContext,
@@ -473,8 +501,7 @@ export const tensorlake = defineProvider<
             status:
               info.status === SandboxStatus.RUNNING ? "running" : "stopped",
             createdAt: info.createdAt || new Date(),
-            timeout:
-              info.timeoutSecs != null ? info.timeoutSecs * 1000 : 300_000,
+            timeout: info.timeoutSecs ? info.timeoutSecs * 1000 : 0,
             metadata: {},
           };
         } catch {
@@ -483,7 +510,7 @@ export const tensorlake = defineProvider<
             provider: "tensorlake",
             status: "running",
             createdAt: new Date(),
-            timeout: 300_000,
+            timeout: 0,
             metadata: {},
           };
         }

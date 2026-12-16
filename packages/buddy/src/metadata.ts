@@ -63,7 +63,13 @@ export interface BuddyConfig {
    * installation.
    */
   region?: BuddyRegion;
-  /** Sandbox lifetime in milliseconds, after which Buddy stops it. */
+  /**
+   * Inactivity in milliseconds after which Buddy stops a sandbox (disk kept;
+   * endpoint traffic wakes it, a command does not). Default one hour. A create
+   * `timeout` longer than this raises it for that sandbox.
+   */
+  idleTimeout?: number;
+  /** @deprecated Buddy's timeout is an inactivity stop, not a lifetime: use `idleTimeout`. */
   timeout?: number;
   /** Ports to expose on every sandbox this provider creates. */
   ports?: BuddyPortInput[];
@@ -127,6 +133,18 @@ export const buddySizes: InstanceSizeResolver<BuddyConfig> = (_config, profile) 
 export const buddyPauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * No fixed runtime cap. Buddy's only automatic stop is its `timeout`, "the
+ * number of seconds of inactivity after which it stops automatically"; "There
+ * is no timeout by default", and Buddy "does not delete Sandboxes on a fixed
+ * schedule" (https://buddy.works/docs/sandboxes/lifecycle.md). Activity is
+ * endpoint traffic, a terminal or SSH session, or a command at the moment it
+ * runs; a background process alone is not, so an idle sandbox stops (disk kept,
+ * processes ended) after its idle window. `create({ timeout })` sets that window
+ * to at least the requested lifetime; the platform enforces its own deadline.
+ */
+export const buddyLifetime = { unbounded: true } as const;
+
+/**
  * The provider's declarations for a config, matching `buddy(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -141,6 +159,6 @@ export function buddyMetadata(config: BuddyConfig = {}): {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, buddySizes),
     regions: createRegionManager(config, buddyRegions),
-    sandbox: { pause: buddyPauseCapabilities },
+    sandbox: { lifetime: { ...buddyLifetime, extendable: false }, pause: buddyPauseCapabilities },
   };
 }

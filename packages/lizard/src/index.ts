@@ -1,6 +1,6 @@
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 export interface LizardConfig {
@@ -12,7 +12,11 @@ export interface LizardConfig {
   apiUrl?: string;
   /** Built-in template. Defaults to interpreter (Python and Node.js). */
   template?: string;
-  /** Sandbox lifetime in milliseconds; 0 disables the deadline. */
+  /**
+   * Default sandbox lifetime in milliseconds when a create passes no `timeout`
+   * (default 300000). Longer than Lizard's largest deadline (2147483647 ms),
+   * or 0, means no deadline.
+   */
   timeout?: number;
   /** Machine size. Defaults to the service's medium size. */
   size?: SandboxOpts['size'];
@@ -33,15 +37,28 @@ function projectId(config: LizardConfig): string {
   return value;
 }
 
+/**
+ * Lizard's lifetime (@lizard-build/sdk README "Current command and lifetime limits"):
+ * the SDK defaults to five minutes; `timeoutMs: 0` at create disables expiry
+ * (the raw API's default is no expiration), so a sandbox can run until deleted.
+ * A positive deadline is 1000 through 2147483647 ms and `setTimeout` moves it
+ * from now. Commands don't reset it; it is not an idle timer.
+ */
 const DEFAULT_LIFETIME_MS = 300000;
-/** Largest timeout Lizard accepts, per create or setTimeout call. */
+/** Largest deadline Lizard accepts, per create or setTimeout call. */
 const MAX_TIMEOUT_MS = 2147483647;
+/** Smallest positive deadline Lizard accepts. */
+const MIN_TIMEOUT_MS = 1000;
+/** One exec's timeout is limited to 1–600 s (README); the SDK aborts an exec with no timeout at 60 s. */
+const MAX_EXEC_TIMEOUT_MS = 600000;
 
+/** ms → Lizard's create `timeoutMs`: rounded up, at least 1 s; beyond the largest deadline, none (0). */
 function lifetime(value: number): number {
-  if (!Number.isInteger(value) || (value !== 0 && (value < 1000 || value > MAX_TIMEOUT_MS))) {
-    throw new Error('Sandbox timeout must be 0 or an integer from 1000 through 2147483647 milliseconds.');
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error('Sandbox timeout must be a positive number of milliseconds (or 0 for no deadline).');
   }
-  return value;
+  if (value === 0 || value > MAX_TIMEOUT_MS) return 0;
+  return Math.max(MIN_TIMEOUT_MS, Math.ceil(value));
 }
 
 function size(value: unknown): SandboxOpts['size'] {
@@ -63,9 +80,14 @@ function metadata(value: Record<string, unknown> | undefined): Record<string, st
 async function runCommand(
   sandbox: Sandbox, command: string, options: RunCommandOptions = {},
 ): Promise<CommandResult> {
-  if (options.timeout !== undefined && (!Number.isInteger(options.timeout) || options.timeout < 1000 || options.timeout > 600000)) {
-    throw new Error('Command timeout must be an integer from 1000 through 600000 milliseconds.');
+  // One exec can't outlast 600 s, so a command with no timeout, or a longer one, runs as a
+  // shell job whose own short calls (each with a timeout) stay under that limit.
+  if (!options.background && (options.timeout === undefined || options.timeout > MAX_EXEC_TIMEOUT_MS)) {
+    return runCommandViaShell((cmd, opts) => runCommand(sandbox, cmd, opts), command, options);
   }
+  const timeoutMs = options.background || options.timeout === undefined
+    ? undefined
+    : Math.max(MIN_TIMEOUT_MS, Math.ceil(options.timeout));
   if (options.background && (options.onStdout || options.onStderr)) {
     throw new Error('Streaming a detached background command is not supported.');
   }
@@ -98,7 +120,7 @@ async function runCommand(
   let result;
   try {
     result = await sandbox.process.exec(cmd, {
-      timeoutMs: options.timeout,
+      timeoutMs,
       workdir: options.cwd,
       envs: options.env,
       onStdout: streaming ? stdout.line : undefined,
@@ -106,9 +128,12 @@ async function runCommand(
       onPid: streaming ? value => { pid = value; } : undefined,
     });
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'TimeoutError') || pid === undefined) throw error;
-    // Stop this command's process tree before reporting the deadline.
-    try { await sandbox.process.kill(pid, 'SIGKILL'); }
+    // The SDK aborts the request at `timeoutMs`, the same deadline the server
+    // enforces on the command, so this is the command running out of time.
+    if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error;
+    // Stop this command's process tree before reporting the deadline (streaming
+    // runs tell us the pid; otherwise the server's own deadline ends it).
+    if (pid !== undefined) try { await sandbox.process.kill(pid, 'SIGKILL'); }
     catch (killError) {
       // The command can reach its server deadline before the signal arrives.
       if (killError instanceof NotFoundError) { /* Already gone. */ }
@@ -117,7 +142,7 @@ async function runCommand(
         if (stillRunning) throw killError;
       } else throw killError;
     }
-    result = { stdout: stdout.output(), stderr: stderr.output(), exitCode: 124 };
+    result = { stdout: stdout.output(), stderr: stderr.output(), exitCode: TIMEOUT_EXIT_CODE };
   }
   return {
     stdout: result.stdout,
@@ -211,14 +236,26 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
         return (await sandbox.exposePort(port)).url;
       },
       getInstance: sandbox => sandbox,
-      // The SDK's create default is five minutes; repeated setTimeout calls have no total cap.
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      // Create `timeoutMs: 0` means no deadline (SDK README "Current command and
+      // lifetime limits"), so a sandbox can run until deleted; this adapter applies
+      // the SDK's five-minute default when no timeout is given.
+      lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
       extendLifetime: async (sandbox, ms) => {
-        // A sandbox made with timeout 0 has no deadline; setTimeout would give it one.
+        // A sandbox made without a deadline has none; setTimeout would give it one.
         if (!Number.isFinite(Date.parse((await sandbox.getInfo()).endAt))) return;
         // setTimeout counts from now and takes 1000 through 2147483647 ms.
-        await sandbox.setTimeout(Math.min(Math.max(Math.ceil(ms), 1000), MAX_TIMEOUT_MS));
+        await sandbox.setTimeout(Math.min(Math.max(Math.ceil(ms), MIN_TIMEOUT_MS), MAX_TIMEOUT_MS));
       },
+      // Pause keeps memory and running processes (SDK `Sandbox.pause` doc).
+      pause: async (sandbox) => {
+        await sandbox.pause();
+        await sandbox.waitForStatus('paused');
+      },
+      resume: async (sandbox) => {
+        await sandbox.resume();
+        await sandbox.waitForStatus('running');
+      },
+      pauseCapabilities: { memory: true },
       filesystem: {
         readFile: (sandbox, path) => sandbox.fs.read(path),
         writeFile: (sandbox, path, content) => sandbox.fs.write(path, content),

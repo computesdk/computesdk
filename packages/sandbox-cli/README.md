@@ -96,7 +96,18 @@ never loosen it, and one it cannot honour is refused rather than weakened.
 ## Supported
 
 - Sandbox lifecycle: `create`, `getById`, `list`, `destroy`
-- `runCommand`, with `cwd`, `env`, `timeout` and `background`
+- `runCommand`, with `cwd`, `env`, `timeout` and `background`; a command that
+  outruns its `timeout` is killed and reported with exit code 124. A command
+  with no `timeout`, or one over 4 minutes, runs as a background shell job read
+  in short requests, since Node's fetch gives up on a request after 300 s
+- Lifetime: unbounded (`lifetime: { unbounded: true }`). A sandbox created
+  without `timeout` has no lifetime unless the server sets
+  `limits.max_lifetime_secs` (none by default). `extendLifetime(ms)` sets
+  `lifetime_secs` to the sandbox's age plus `ms`. A sandbox with no process
+  running and no request using it is ended after the server's idle timeout
+  (1800 s by default)
+- `pause` / `resume` (`POST …/suspend`, `…/resume`), keeping memory and
+  processes, on servers with the `suspend` capability (others answer 501)
 - Live output (`onStdout` / `onStderr`) through the API's own process stream
 - Filesystem: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`
 - `getInfo`

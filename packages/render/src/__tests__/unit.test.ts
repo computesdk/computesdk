@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const calls: Array<{ method: string; args: unknown[] }> = [];
 const files = new Map<string, string>();
+/** Replaces the exec stream for one test. */
+const execHook: { impl?: (command: string, signal?: AbortSignal) => AsyncGenerator<Record<string, unknown>> } = {};
 
 const sandboxData = {
   id: 'sbx-test',
@@ -47,8 +49,9 @@ vi.mock('@renderinc/sdk', () => {
       { sandboxGroup: { id: 'sbg-other', isDefault: false } },
       { sandboxGroup: { id: 'sbg-default', isDefault: true } },
     ],
-    exec: async (id: string, command: string) => {
+    exec: async (id: string, command: string, _owner?: string, signal?: AbortSignal) => {
       calls.push({ method: 'exec', args: [id, command] });
+      if (execHook.impl) return execHook.impl(command, signal);
       return (async function* () {
         yield { type: 'output', stream: 'stdout', data: 'hello\n' };
         yield { type: 'output', stream: 'stderr', data: 'warn\n' };
@@ -99,6 +102,39 @@ describe('render provider', () => {
   beforeEach(() => {
     calls.length = 0;
     files.clear();
+    execHook.impl = undefined;
+  });
+
+  it('runs an untimed command with no deadline and no stream abort', async () => {
+    let seen: AbortSignal | undefined | null = null;
+    execHook.impl = async function* (_command, signal) {
+      seen = signal;
+      yield { type: 'exit', exit_code: 0 };
+    };
+    const sandbox = await render(config).sandbox.create();
+    await sandbox.runCommand('long-build');
+    expect(calls.find((c) => c.method === 'exec')?.args[1]).toBe('long-build');
+    expect(seen).toBeUndefined();
+  });
+
+  it("reports timeout's KILL (137) at the deadline as 124", async () => {
+    execHook.impl = async function* () {
+      await new Promise((r) => setTimeout(r, 30));
+      yield { type: 'exit', exit_code: 137 };
+    };
+    const sandbox = await render(config).sandbox.create();
+    expect((await sandbox.runCommand('sleep 99', { timeout: 10 })).exitCode).toBe(124);
+  });
+
+  it('returns 124 when the stream is cut after the deadline instead of throwing', async () => {
+    execHook.impl = async function* (_command, signal) {
+      yield { type: 'output', stream: 'stdout', data: 'partial' };
+      // Stand-in for the grace timer: the real signal is AbortSignal.timeout(timeout + 30 s).
+      Object.defineProperty(signal!, 'aborted', { value: true });
+      throw new Error('aborted');
+    };
+    const sandbox = await render(config).sandbox.create();
+    expect(await sandbox.runCommand('sleep 99', { timeout: 10 })).toMatchObject({ exitCode: 124, stdout: 'partial' });
   });
 
   it("declares Render's 24 hour default and 30 day cap, not extendable", () => {

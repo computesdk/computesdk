@@ -506,6 +506,75 @@ export function defineProviderTests(config: ProviderTestConfig) {
     };
 
     const lifetime = provider.sandbox.lifetime;
+
+    // Runs with or without credentials: the declaration is static, and each
+    // refusal is decided before the adapter's create is ever called.
+    describe('Lifetime declaration', () => {
+      const lifetimeError = async (options: Record<string, unknown>) => {
+        try {
+          await provider.sandbox.create(options as any);
+        } catch (error) {
+          return error as { name?: string; code?: string };
+        }
+        throw new Error(`create(${JSON.stringify(options)}) should have been refused before create`);
+      };
+
+      it('should declare its lifetime: maxMs, unbounded, routed, or unknown', () => {
+        expect(lifetime, `${name} declares no sandbox.lifetime`).toBeDefined();
+        const kinds = [lifetime!.maxMs !== undefined, lifetime!.unbounded === true, lifetime!.routed === true, lifetime!.unknown === true].filter(Boolean);
+        expect(kinds.length, `${name} lifetime must state exactly one of maxMs / unbounded / routed / unknown`).toBe(1);
+        if (lifetime!.maxMs !== undefined) expect(lifetime!.maxMs).toBeGreaterThan(0);
+        if (lifetime!.defaultMs !== undefined) {
+          expect(lifetime!.defaultMs).toBeGreaterThan(0);
+          if (lifetime!.maxMs !== undefined) expect(lifetime!.maxMs).toBeGreaterThanOrEqual(lifetime!.defaultMs);
+        }
+      });
+
+      it('should refuse a non-positive timeout before create', async () => {
+        const error = await lifetimeError({ timeout: 0 });
+        expect(error.name).toBe('InstanceLifetimeError');
+        expect(error.code).toBe('invalid');
+      });
+
+      if (lifetime?.unknown) {
+        it('should refuse a minimum lifetime when the limit is unknown', async () => {
+          const error = await lifetimeError({ minLifetimeMs: 60_000 });
+          expect(error.name).toBe('InstanceLifetimeError');
+          expect(error.code).toBe('unknown');
+        });
+      }
+
+      if (lifetime?.maxMs !== undefined) {
+        it('should refuse a timeout above maxMs before create', async () => {
+          const error = await lifetimeError({ timeout: lifetime.maxMs! + 1 });
+          expect(error.name).toBe('InstanceLifetimeError');
+          expect(error.code).toBe('exceeds');
+        });
+
+        it('should refuse a minLifetimeMs above maxMs before create', async () => {
+          const error = await lifetimeError({ minLifetimeMs: lifetime.maxMs! + 1 });
+          expect(error.name).toBe('InstanceLifetimeError');
+          expect(error.code).toBe('insufficient');
+        });
+      }
+    });
+
+    if (!skipIntegration) {
+      describe('Command timeout', () => {
+        it('should kill a buffered command that outruns its timeout and report exit 124', async () => {
+          const result = await sandbox.runCommand(`sh -c 'sleep 60'`, { timeout: 5000 });
+          expect(result.exitCode).toBe(124);
+          expect(result.durationMs).toBeLessThan(40000);
+        }, Math.max(timeout, 60000));
+
+        it('should not kill a command that has no timeout', async () => {
+          const result = await sandbox.runCommand(`sh -c 'sleep 35; echo done'`);
+          expect(result.exitCode).toBe(0);
+          expect(result.stdout.trim()).toBe('done');
+        }, Math.max(timeout, 90000));
+      });
+    }
+
     if (lifetime && !skipIntegration) {
       describe('Lifetime', () => {
         it('should declare a consistent lifetime', () => {

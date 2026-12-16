@@ -226,9 +226,28 @@ describe('luxor provider (mocked SDK)', () => {
     expect(sharedSession.state).toBe('RUNNING');
   });
 
+  it('sets up the full requested lifetime before returning a 72-hour sandbox', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const session = new FakeSession();
+    session.timeoutAt = new Date(now + 24 * 3_600_000);
+    const create = vi.spyOn(FakeLuxorSandbox.prototype, 'createAndWait').mockImplementationOnce(async (options) => {
+      expect(options.maxDurationMs).toBe(24 * 3_600_000);
+      return session;
+    });
+    try {
+      await tenki({ apiKey: 'tk_test' }).sandbox.create({ minLifetimeMs: 72 * 3_600_000 });
+      expect(session.extends).toEqual([24 * 3_600_000, 24 * 3_600_000]);
+      expect(session.timeoutAt.getTime()).toBe(now + 72 * 3_600_000);
+    } finally {
+      clock.mockRestore();
+      create.mockRestore();
+    }
+  });
+
   it('declares its lifetime and extends from the refreshed deadline', async () => {
     const provider = tenki({ apiKey: 'tk_test' });
-    expect(provider.sandbox.lifetime).toEqual({ defaultMs: 1_800_000, extendable: true });
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true });
     const sandbox = await provider.sandbox.create();
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now);

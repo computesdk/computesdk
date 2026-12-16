@@ -158,6 +158,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
   sizes: heavenSizes,
   methods: {
     instances: {
+      // A Computer runs until it is deleted; `options.timeout` has no Heaven field (see heavenLifetime).
       create: async (config, options) => {
         const body = createBody(config, options);
         const timeoutMs = config.createTimeoutMs ?? 300_000;

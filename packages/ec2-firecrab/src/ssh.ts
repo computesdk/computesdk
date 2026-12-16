@@ -125,7 +125,12 @@ function sshExec(
         stderr: timedOut
           ? `${err}ec2-firecrab: command timed out after ${req.timeoutMs}ms\n`
           : err,
-        exitCode: timedOut ? 124 : code ?? 1,
+        // The guest kills a timed-out command with SIGKILL (exit 137); a
+        // timeout is reported as 124 either way.
+        exitCode:
+          timedOut || (req.timeoutMs && code === 137 && Date.now() - started >= req.timeoutMs)
+            ? 124
+            : code ?? 1,
         durationMs: Date.now() - started,
       });
     });
@@ -207,11 +212,17 @@ export async function runSshCommand(req: SshExecRequest): Promise<SshExecResult>
 
   // Without a tty, dropping the ssh connection leaves the guest command
   // running, so the deadline is enforced in the guest: `timeout` kills the
-  // command (GNU timeout kills its whole process group).
+  // command (GNU timeout kills its whole process group). Without `timeout`
+  // in the image, a watchdog kills the command: its process group where the
+  // shell grants job control, else the command's own process.
   const inner = `sh -c ${quote(req.command)}`;
   const timeoutSecs = req.timeoutMs ? Math.max(1, Math.ceil(req.timeoutMs / 1000)) : 0;
+  const watchdog =
+    `set -m 2>/dev/null; ${envPrefix}${inner} & p=$!; ` +
+    `(sleep ${timeoutSecs}; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null) & w=$!; ` +
+    `wait $p; s=$?; kill -KILL -$w 2>/dev/null || kill -KILL $w 2>/dev/null; exit $s`;
   const run = timeoutSecs
-    ? `if command -v timeout >/dev/null 2>&1; then ${envPrefix}timeout -s KILL ${timeoutSecs} ${inner}; else ${envPrefix}${inner}; fi`
+    ? `if command -v timeout >/dev/null 2>&1; then ${envPrefix}timeout -s KILL ${timeoutSecs} ${inner}; else ${watchdog}; fi`
     : `${envPrefix}${inner}`;
   const remote = (req.cwd ? `cd ${quote(req.cwd)} && ` : '') + run;
 

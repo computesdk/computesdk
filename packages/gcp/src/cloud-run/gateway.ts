@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const GATEWAY_VERSION = 3
-export const GATEWAY_FEATURES = ['stateful', 'exec-stream', 'snapshot', 'fork', 'sizes'] as const
+export const GATEWAY_FEATURES = ['stateful', 'exec-stream', 'snapshot', 'fork', 'sizes', 'lifetime'] as const
 
 /** Standard sizes setup deploys a gateway service at (`CLOUD_RUN_SIZE`); sandboxes share their instance's CPU and memory. */
 export const GATEWAY_SIZES = ['xs', 'sm', 'md', 'lg', 'xl'] as const
@@ -66,7 +66,8 @@ function gatewaySize(): GatewaySize | null {
 const idleTimeoutMs = () => Number(process.env.CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS)
 
 /** Stateful sandboxes this instance started, keyed by id. */
-const sandboxes = new Map<string, { createdAt: number; lastUsed: number; busy: number }>()
+/** `keepUntil`: the end of the lifetime asked for at create; the idle reaper leaves the sandbox until then. */
+const sandboxes = new Map<string, { createdAt: number; lastUsed: number; busy: number; keepUntil?: number }>()
 const startingSandboxes = new Set<string>()
 
 class HttpError extends Error {
@@ -105,9 +106,10 @@ async function readBody(req: IncomingMessage): Promise<Json> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+/** `timeout` 0: no deadline (a command run without a timeout). */
 function runSandbox(args: string[], timeout = DEFAULT_TIMEOUT_MS, onChunk?: Chunk): Promise<Result> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
+  const timer = timeout > 0 ? setTimeout(() => controller.abort(), timeout) : undefined
   return new Promise((resolve, reject) => {
     const child = spawn(sandboxBinary(), args, {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -190,8 +192,9 @@ function doCommand(command: string, body: Json = {}, onChunk?: Chunk) {
   return runSandbox(args, commandTimeout(body.timeout), onChunk)
 }
 
+/** A command without a timeout runs until it ends: no CLI deadline (0). */
 function commandTimeout(timeout?: number): number {
-  return timeout ? timeout + TIMEOUT_GRACE_MS : DEFAULT_TIMEOUT_MS
+  return timeout ? timeout + TIMEOUT_GRACE_MS : 0
 }
 
 function execCommand(sandboxId: string, command: string, body: Json = {}, onChunk?: Chunk) {
@@ -224,11 +227,16 @@ async function deleteSandbox(sandboxId: string): Promise<void> {
   await runSandbox(['delete', '--force', sandboxId], DELETE_TIMEOUT_MS)
 }
 
-/** Deletes stateful sandboxes idle for longer than CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS (0 disables). */
+/**
+ * Deletes stateful sandboxes idle for longer than CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS (0 disables),
+ * except before the end of a lifetime asked for at create (`lifetimeMs`).
+ */
 export async function reapIdleSandboxes(now = Date.now()): Promise<string[]> {
   const limit = idleTimeoutMs()
   if (!(limit > 0)) return []
-  const idle = [...sandboxes].filter(([, s]) => s.busy === 0 && now - s.lastUsed > limit).map(([id]) => id)
+  const idle = [...sandboxes]
+    .filter(([, s]) => s.busy === 0 && now - s.lastUsed > limit && !(s.keepUntil !== undefined && now < s.keepUntil))
+    .map(([id]) => id)
   await Promise.all(idle.map(id => deleteSandbox(id).catch(() => {})))
   return idle
 }
@@ -346,7 +354,9 @@ async function startSandbox(sandboxId: string, body: Json, importTar?: string): 
       }
       throw new HttpError(500, result.stderr.trim() || `Failed to create Cloud Run sandbox ${sandboxId}`)
     }
-    sandboxes.set(sandboxId, { createdAt: Date.now(), lastUsed: Date.now(), busy: 0 })
+    const now = Date.now()
+    const lifetimeMs = Number(body.lifetimeMs)
+    sandboxes.set(sandboxId, { createdAt: now, lastUsed: now, busy: 0, ...(lifetimeMs > 0 ? { keepUntil: now + lifetimeMs } : {}) })
     return { sandboxId, status: 'running', ...(body.snapshotId ? { snapshotId: body.snapshotId } : {}) }
   } finally {
     startingSandboxes.delete(sandboxId)

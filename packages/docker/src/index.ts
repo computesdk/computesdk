@@ -1,6 +1,6 @@
 import Docker from 'dockerode';
 import { PassThrough } from 'stream';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, runCommandViaShell } from '@computesdk/provider';
 import type {
   CommandResult,
   RunCommandOptions,
@@ -61,14 +61,18 @@ async function waitUntilRunning(container: Docker.Container, timeoutMs = 4000) {
 async function runExec(
   handle: DockerSandboxHandle,
   shellCommand: string,
-  attachTTY = false
+  attachTTY = false,
+  options?: Pick<RunCommandOptions, 'cwd' | 'env'>
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   await waitUntilRunning(handle.container);
+  const env = options?.env ? Object.entries(options.env).map(([k, v]) => `${k}=${v}`) : undefined;
   const exec = await handle.container.exec({
     Cmd: ['/bin/sh', '-c', shellCommand],
     AttachStdout: true,
     AttachStderr: true,
     Tty: attachTTY,
+    ...(options?.cwd ? { WorkingDir: options.cwd } : {}),
+    ...(env && env.length > 0 ? { Env: env } : {}),
   });
   const stream = (await exec.start({ hijack: true, stdin: false })) as NodeJS.ReadableStream;
   let stdout = '';
@@ -222,9 +226,17 @@ export const docker = defineProvider<DockerSandboxHandle, DockerConfig>({
         } catch { /* ok if already gone */ }
       },
 
-      runCommand: async (handle: DockerSandboxHandle, command: string, _options?: RunCommandOptions): Promise<CommandResult> => {
+      runCommand: async (handle: DockerSandboxHandle, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
+        // Docker exec has no deadline of its own, so a command with a timeout runs as a
+        // shell job: its in-box watchdog kills the process group and reports exit 124.
+        if (options?.timeout !== undefined && !options.background) {
+          return runCommandViaShell(async (cmd, opts) => {
+            const startedAt = Date.now();
+            return { ...(await runExec(handle, cmd, false, opts)), durationMs: Date.now() - startedAt };
+          }, command, options);
+        }
         const start = Date.now();
-        const { stdout, stderr, exitCode } = await runExec(handle, command);
+        const { stdout, stderr, exitCode } = await runExec(handle, command, false, options);
         return { stdout, stderr, exitCode, durationMs: Date.now() - start };
       },
 

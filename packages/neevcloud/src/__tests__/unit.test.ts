@@ -16,6 +16,9 @@ const sdk = vi.hoisted(() => {
     data: { created_at: '2026-10-01T00:00:00Z', max_lifetime_seconds: 600 as number | null },
     waitUntilReady: vi.fn(async () => sandbox),
     delete: vi.fn(async () => undefined),
+    updateTimeout: vi.fn(async () => sandbox),
+    pause: vi.fn(async () => sandbox),
+    resume: vi.fn(async () => sandbox),
     exec: vi.fn(),
     processes: { start: vi.fn(async () => ({ id: 'p-1' })) },
     files: {
@@ -70,7 +73,7 @@ beforeEach(() => {
 describe('create options', () => {
   const createdWith = async (options: Record<string, unknown> = {}) => {
     await neevcloud({}).sandbox.create(options);
-    return sdk.client.sandboxes.create.mock.calls[0][0];
+    return sdk.client.sandboxes.create.mock.calls[0][0] as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   };
 
   it('success: boots the default template when no options are given', async () => {
@@ -85,12 +88,29 @@ describe('create options', () => {
       name: 'box',
       env: [{ name: 'A', value: '1' }],
       resources: { cpu: 2, memory_gb: 2 },
-      lifecycle: { max_lifetime_seconds: 91, on_idle: 'delete' },
+      lifecycle: { max_lifetime_seconds: 91, idle_timeout_seconds: 0, on_idle: 'delete' },
     });
   });
 
   it('success: a snapshot restore replaces the image and template', async () => {
     expect(await createdWith({ snapshotId: 'snap', image: 'img', templateId: 'tpl' })).toEqual({ restore: 'snap' });
+  });
+
+  it('success: a snapshot restore carries the lifetime too', async () => {
+    expect((await createdWith({ snapshotId: 'snap', timeout: 60_000 })).lifecycle).toEqual({
+      max_lifetime_seconds: 60, idle_timeout_seconds: 0, on_idle: 'delete',
+    });
+  });
+
+  it('success: config.timeout is the default lifetime; an explicit timeout wins', async () => {
+    await neevcloud({ timeout: 120_000 }).sandbox.create();
+    expect((sdk.client.sandboxes.create.mock.calls[0][0] as any).lifecycle).toMatchObject({ max_lifetime_seconds: 120 });
+    await neevcloud({ timeout: 120_000 }).sandbox.create({ timeout: 1 });
+    expect((sdk.client.sandboxes.create.mock.calls[1][0] as any).lifecycle).toMatchObject({ max_lifetime_seconds: 1 });
+  });
+
+  it('success: no timeout sends no lifecycle, so account defaults apply', async () => {
+    expect((await createdWith()).lifecycle).toBeUndefined();
   });
 
   it('success: an image wins over a template', async () => {
@@ -164,6 +184,34 @@ describe('sandbox', () => {
       timeout: 600_000,
       metadata: { name: 'box', region: 'as-mum-1', templateId: 'tpl-1' },
     });
+  });
+});
+
+describe('lifetime and pause', () => {
+  it('declares an unbounded, extendable lifetime with pause', () => {
+    const provider = neevcloud({});
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+    expect(provider.sandbox.pause).toEqual({ memory: false });
+  });
+
+  it('success: extendLifetime sets max_lifetime_seconds to age + ms (counted from create)', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-10-01T01:00:00Z')); // one hour after created_at
+      const sandbox = await neevcloud({}).sandbox.create();
+      await sandbox.extendLifetime!(30 * 60_000 + 1);
+      expect(sdk.sandbox.updateTimeout).toHaveBeenCalledWith({ max_lifetime_seconds: 3600 + 1801 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('success: pause and resume call the native API', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    await sandbox.pause!();
+    await sandbox.resume!();
+    expect(sdk.sandbox.pause).toHaveBeenCalled();
+    expect(sdk.sandbox.resume).toHaveBeenCalled();
   });
 });
 

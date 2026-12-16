@@ -106,13 +106,13 @@ Every sandbox starts with macOS on Apple silicon, Xcode with iOS simulator runti
 const result = await sandbox.runCommand('swift build 2>&1', {
   cwd: 'app',               // relative to the sandbox root, created if missing
   env: { CI: '1' },
-  timeout: 20 * 60_000,     // 10 minutes by default, 30 minutes at most
+  timeout: 20 * 60_000,     // up to 30 minutes is one request; longer, or none, runs as a shell job
 });
 ```
 
 - A command that ends within about 50 seconds is one request. A longer one is followed with long-polls until it ends.
 - A relative `cwd` is relative to the sandbox root. An absolute `cwd` such as `/tmp` works too.
-- A command killed at its timeout returns exit code `124`.
+- A command killed at its timeout returns exit code `124`. Offstage stops a single command at 30 minutes, so an untimed command or one with a longer `timeout` runs as a background shell job that the adapter polls until it ends (a few extra requests).
 - Each stream keeps its last 1 MiB. Redirect larger output to a file and read the file.
 - Each command is a new process, so `cd` and `export` do not carry over. Use `cwd` and `env`.
 
@@ -189,7 +189,7 @@ The provider talks to Offstage over HTTP/2, through a pool of 16 connections per
 ## Limitations
 
 - **No port URLs.** `getUrl` throws: a sandbox exposes no ports to the internet.
-- **No live output or `startProcess`.** Offstage's API answers a command when it ends, and ComputeSDK's shell process tier, which would serve `startProcess`, `onStdout` and `onStderr`, needs `setsid`, which macOS does not have. `runCommand(..., { background: true })` works: the command is detached with `nohup`, its output is discarded, and the call returns at once with exit code 0.
+- **No live output or `startProcess`.** Offstage's API answers a command when it ends, and this adapter doesn't wire ComputeSDK's shell process tier to `startProcess`, `onStdout` or `onStderr`. `runCommand(..., { background: true })` works: the command is detached with `nohup`, its output is discarded, and the call returns at once with exit code 0.
 - **`readFile` returns text.** File bytes are decoded as UTF-8.
 - **Rate limit.** A team may send 120 requests a minute; past that calls wait out the `Retry-After` and continue.
 - **No templates or snapshots** through ComputeSDK.

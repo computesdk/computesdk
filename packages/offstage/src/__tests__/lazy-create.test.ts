@@ -44,7 +44,7 @@ describe('lazyCreate', () => {
 
     // Later commands go to the sandbox the create made.
     api.reply(json(200, FINISHED));
-    await sandbox.runCommand('node -v');
+    await sandbox.runCommand('node -v', { timeout: 60_000 });
     expect(routes().slice(1)).toEqual([['POST', `/v1/sandboxes/${SBX}/commands`]]);
   });
 
@@ -54,7 +54,7 @@ describe('lazyCreate', () => {
       created({ commandId: 'cmd_1', state: 'running', startedAt: 1793000000000 }),
       json(200, { ...FINISHED, stdout: 'built\n' }),
     );
-    expect((await sandbox.runCommand('swift build')).stdout).toBe('built\n');
+    expect((await sandbox.runCommand('swift build', { timeout: 60_000 })).stdout).toBe('built\n');
     expect(routes()).toEqual([['POST', '/v1/sandboxes'], ['GET', `/v1/sandboxes/${SBX}/commands/cmd_1?wait=50`]]);
   });
 
@@ -64,15 +64,15 @@ describe('lazyCreate', () => {
       created({ error: { code: 'sandbox-not-ready', message: 'still waiting for a free headless slot', requestId: 'req_1' } }),
       json(200, FINISHED),
     );
-    expect((await sandbox.runCommand('node -v', { cwd: 'app' })).exitCode).toBe(0);
+    expect((await sandbox.runCommand('node -v', { timeout: 60_000, cwd: 'app' })).exitCode).toBe(0);
     expect(routes()).toEqual([['POST', '/v1/sandboxes'], ['POST', `/v1/sandboxes/${SBX}/commands`]]);
-    expect(bodyOf(api.requests[1])).toEqual({ cmd: 'node -v', cwd: 'app' });
+    expect(bodyOf(api.requests[1])).toEqual({ cmd: 'node -v', cwd: 'app', timeoutMs: 60_000 });
   });
 
   it('surfaces a first command that could not run on that call; the sandbox it made is destroyed by its real id', async () => {
     const sandbox = await provider().sandbox.create();
     api.reply(created({ error: { code: 'sandbox-closed', message: `sandbox ${SBX} is closed (no-capacity)`, fix: 'create a new sandbox', requestId: 'req_2' } }));
-    const error = await sandbox.runCommand('node -v').catch((e) => e);
+    const error = await sandbox.runCommand('node -v', { timeout: 60_000 }).catch((e) => e);
     expect(error).toBeInstanceOf(OffstageError);
     expect(error).toMatchObject({ status: undefined, code: 'sandbox-closed', fix: 'create a new sandbox', requestId: 'req_2' });
     expect(error.message).toBe(`Offstage sandbox-closed: sandbox ${SBX} is closed (no-capacity) Fix: create a new sandbox. (request req_2)`);
@@ -85,11 +85,11 @@ describe('lazyCreate', () => {
   it('surfaces a refused create on the first call and leaves the handle unused, since the API made nothing', async () => {
     const sandbox = await provider().sandbox.create();
     api.reply(failure(402, 'payment-method-required', 'not enough credit'));
-    await expect(sandbox.runCommand('node -v')).rejects.toThrow(/Offstage 402 payment-method-required/);
+    await expect(sandbox.runCommand('node -v', { timeout: 60_000 })).rejects.toThrow(/Offstage 402 payment-method-required/);
 
     // Nothing exists, so there is nothing to destroy; the next call creates afresh.
     api.reply(created(FINISHED));
-    expect((await sandbox.runCommand('node -v')).exitCode).toBe(0);
+    expect((await sandbox.runCommand('node -v', { timeout: 60_000 })).exitCode).toBe(0);
     expect(routes()).toEqual([['POST', '/v1/sandboxes'], ['POST', '/v1/sandboxes']]);
     expect(api.requests[1].headers['idempotency-key']).not.toBe(api.requests[0].headers['idempotency-key']);
   });
@@ -97,9 +97,9 @@ describe('lazyCreate', () => {
   it('never sends again a create whose answer was lost, and every later call gets its error', async () => {
     const sandbox = await provider().sandbox.create();
     api.reply(killSession);
-    await expect(sandbox.runCommand('node -v')).rejects.toThrow(/POST \/v1\/sandboxes got no answer[\s\S]*not sent again/);
+    await expect(sandbox.runCommand('node -v', { timeout: 60_000 })).rejects.toThrow(/POST \/v1\/sandboxes got no answer[\s\S]*not sent again/);
     await expect(sandbox.getInfo()).rejects.toThrow(/POST \/v1\/sandboxes got no answer/);
-    await expect(sandbox.runCommand('node -v')).rejects.toThrow(/POST \/v1\/sandboxes got no answer/);
+    await expect(sandbox.runCommand('node -v', { timeout: 60_000 })).rejects.toThrow(/POST \/v1\/sandboxes got no answer/);
     // There is no id to destroy it by.
     await sandbox.destroy();
     expect(routes()).toEqual([['POST', '/v1/sandboxes']]);
@@ -116,7 +116,7 @@ describe('lazyCreate', () => {
   it('destroy of a handle that was never used sends nothing, and the handle is never created after it', async () => {
     const sandbox = await provider().sandbox.create();
     await sandbox.destroy();
-    await expect(sandbox.runCommand('node -v')).rejects.toThrow(/sandbox lazy_[0-9a-f-]+ was destroyed before it was created/);
+    await expect(sandbox.runCommand('node -v', { timeout: 60_000 })).rejects.toThrow(/sandbox lazy_[0-9a-f-]+ was destroyed before it was created/);
     await expect(sandbox.getInfo()).rejects.toThrow(/destroyed before it was created/);
     expect(api.requests).toHaveLength(0);
   });
@@ -130,8 +130,8 @@ describe('lazyCreate', () => {
       const id = api.requests.filter(({ method }) => method === 'POST').length === 1 ? 'sbx_a' : 'sbx_b';
       return json(201, { ...RECORD, id, run: FINISHED });
     });
-    await first.runCommand('true');
-    await second.runCommand('true');
+    await first.runCommand('true', { timeout: 60_000 });
+    await second.runCommand('true', { timeout: 60_000 });
     await first.destroy();
     await compute.sandbox.destroy(second.sandboxId);
     expect(routes().slice(2)).toEqual([['DELETE', '/v1/sandboxes/sbx_a'], ['DELETE', '/v1/sandboxes/sbx_b']]);
@@ -142,7 +142,7 @@ describe('lazyCreate', () => {
     const sandbox = await compute.sandbox.create();
     const placeholder = sandbox.sandboxId;
     api.reply(created(FINISHED), json(200, { ...RECORD, state: 'closed' }), failure(404, 'not-found', 'no such sandbox'));
-    await sandbox.runCommand('true');
+    await sandbox.runCommand('true', { timeout: 60_000 });
     await compute.sandbox.destroy(SBX);
     // Looked up as an ordinary id, which names no sandbox.
     expect(await compute.sandbox.getById(placeholder)).toBeNull();
@@ -152,7 +152,7 @@ describe('lazyCreate', () => {
   it('destroy waits for a create in flight and deletes what it made', async () => {
     const sandbox = await provider().sandbox.create();
     api.reply({ status: 201, json: { ...RECORD, run: FINISHED }, delayMs: 50 }, json(200, { ...RECORD, state: 'closed' }));
-    const [result] = await Promise.all([sandbox.runCommand('node -v'), sandbox.destroy()]);
+    const [result] = await Promise.all([sandbox.runCommand('node -v', { timeout: 60_000 }), sandbox.destroy()]);
     expect(result.exitCode).toBe(0);
     expect(routes()).toEqual([['POST', '/v1/sandboxes'], ['DELETE', `/v1/sandboxes/${SBX}`]]);
   });
@@ -204,11 +204,11 @@ describe('lazyCreate', () => {
       if (seen.method === 'GET') return json(200, { ...RECORD, state: 'ready' });
       return json(200, { path: 'a.txt', bytes: 1 });
     });
-    const [result, info] = await Promise.all([sandbox.runCommand('node -v'), sandbox.getInfo(), sandbox.filesystem.writeFile('a.txt', 'a')]);
+    const [result, info] = await Promise.all([sandbox.runCommand('node -v', { timeout: 60_000 }), sandbox.getInfo(), sandbox.filesystem.writeFile('a.txt', 'a')]);
     expect(result.stdout).toBe('v24.1.0\n');
     expect(info.id).toBe(SBX);
     expect(api.requests.filter(({ path }) => path === '/v1/sandboxes')).toHaveLength(1);
-    expect(bodyOf(api.requests[0]).run).toEqual({ cmd: 'node -v' });
+    expect(bodyOf(api.requests[0]).run).toEqual({ cmd: 'node -v', timeoutMs: 60_000 });
     expect(api.requests).toHaveLength(3);
   });
 
@@ -221,7 +221,7 @@ describe('lazyCreate', () => {
         : { status: 400, json: { error: { code: 'bad-envs', message: 'run.envs.1X must be a variable name with a string value' } }, delayMs: 20 };
     });
     const [refused, info] = await Promise.all([
-      sandbox.runCommand('true', { env: { '1X': 'y' } }).catch((e) => e),
+      sandbox.runCommand('true', { timeout: 60_000,  env: { '1X': 'y' } }).catch((e) => e),
       sandbox.getInfo(),
     ]);
     expect(refused).toMatchObject({ status: 400, code: 'bad-envs' });
@@ -245,7 +245,7 @@ describe('lazyCreate', () => {
     // Sent as an ordinary id, which names nothing; the handle is untouched.
     expect(routes()).toEqual([['DELETE', `/v1/sandboxes/${sandbox.sandboxId}`]]);
     api.reply(created(FINISHED));
-    expect((await sandbox.runCommand('node -v')).exitCode).toBe(0);
+    expect((await sandbox.runCommand('node -v', { timeout: 60_000 })).exitCode).toBe(0);
   });
 
   describe('switch', () => {

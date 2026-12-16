@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   LifetimeCapabilities,
+  PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -34,6 +35,23 @@ export interface TangleMetadataConfig {
   timeout?: number;
 }
 
+// No fixed runtime cap: `maxLifetimeSeconds` takes any positive integer.
+// - The limits page says plan-dependent limits are concurrency, CPU/memory/disk
+//   and the API rate limit, and "Others are the same for every account and are
+//   listed here"; its "Sandbox lifetimes" table lists no maxLifetimeSeconds or
+//   idleTimeoutSeconds ceiling (https://docs.tangle.tools/sandbox/limits).
+// - The SDK validates it as `z.number().int().positive()` with no `.max()`
+//   (@tangle-network/sandbox@1.0.1131 dist/index.js:1131), whereas capped
+//   fields carry one, e.g. GPU lease `maxLifetimeSeconds` `.max(1440 * 60)` (:424).
+// - `SubscriptionInfo.limits` (the per-plan limits API) has no lifetime field.
+// The adapter sends the requested timeout as both `maxLifetimeSeconds` and
+// `idleTimeoutSeconds`, so neither expiry (which stops the box, workspace kept)
+// nor idle suspension cuts in before it. With no timeout neither is sent and
+// Tangle's unpublished platform default applies.
+export const tangleLifetime = { unbounded: true } as const;
+// https://docs.tangle.tools/sandbox/lifecycle
+export const tanglePauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `tangle(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -43,12 +61,12 @@ export function tangleMetadata(config: TangleMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'tangle',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...tangleLifetime, extendable: false }, pause: tanglePauseCapabilities },
   };
 }

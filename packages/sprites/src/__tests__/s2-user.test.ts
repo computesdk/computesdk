@@ -52,7 +52,7 @@ describe('Sprites provider option "user"', () => {
 
   it('runs commands and file calls as the configured user on S2', async () => {
     const sandbox = await sprites({ apiKey: 'test', user: 'root' }).sandbox.create({ name: 's2' });
-    expect((await sandbox.runCommand('id -u')).exitCode).toBe(0);
+    expect((await sandbox.runCommand('id -u', { timeout: 30_000 })).exitCode).toBe(0);
     await sandbox.filesystem.writeFile('/tmp/a.txt', 'payload');
     await sandbox.filesystem.readFile('/tmp/a.txt');
 
@@ -66,9 +66,9 @@ describe('Sprites provider option "user"', () => {
   it('applies to sandboxes found by getById and list', async () => {
     const provider = sprites({ apiKey: 'test', user: 'root' });
     const found = await provider.sandbox.getById('s2');
-    await found!.runCommand('true');
+    await found!.runCommand('true', { timeout: 30_000 });
     const [listed] = await provider.sandbox.list();
-    await listed.runCommand('true');
+    await listed.runCommand('true', { timeout: 30_000 });
 
     // getById also reads ComputeSDK's egress state file, which is an exec too.
     expect(execs.filter((e) => e.body)).toHaveLength(2);
@@ -78,7 +78,7 @@ describe('Sprites provider option "user"', () => {
   it('names no user when the option is unset or blank', async () => {
     for (const config of [{ apiKey: 'test' }, { apiKey: 'test', user: '  ' }]) {
       const sandbox = await sprites(config).sandbox.create({ name: 's2' });
-      await sandbox.runCommand('true');
+      await sandbox.runCommand('true', { timeout: 30_000 });
       await sandbox.filesystem.writeFile('/tmp/a.txt', 'payload');
       await sandbox.filesystem.readFile('/tmp/a.txt');
     }

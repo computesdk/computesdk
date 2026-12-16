@@ -37,6 +37,26 @@ function toBlaxelTtl(timeoutMs: number | undefined, what: string): string | unde
 }
 
 /**
+ * Replace a sandbox's runtime ttl/expires with `lifetime` (one of the two set),
+ * through the same read-and-write-back `SandboxInstance.updateTtl` does.
+ */
+async function setBlaxelLifetime(name: string, lifetime: { ttl?: string; expires?: Date }): Promise<void> {
+	const { data, error } = await getSandbox({ path: { sandboxName: name } });
+	if (error !== undefined || !data) throw new Error(`Failed to read Blaxel sandbox ${name}: ${describeError(error)}`);
+	const { ttl: _ttl, expires: _expires, ...runtime } = data.spec?.runtime ?? {};
+	const next = {
+		...runtime,
+		...(lifetime.ttl !== undefined && { ttl: lifetime.ttl }),
+		...(lifetime.expires !== undefined && { expires: lifetime.expires.toISOString() }),
+	};
+	const { error: updateError } = await updateSandbox({
+		path: { sandboxName: name },
+		body: { ...data, spec: { ...data.spec, runtime: next } },
+	});
+	if (updateError !== undefined) throw new Error(`Failed to set the lifetime of Blaxel sandbox ${name}: ${describeError(updateError)}`);
+}
+
+/**
  * The lifetime of a new sandbox. A timeout of 5 minutes or more is a ttl. A
  * shorter one is sent as an absolute `expires` date, which Blaxel accepts at
  * any distance, so the sandbox ends when the caller asked rather than at the
@@ -235,6 +255,18 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 						envs: Object.entries(envs || {}).map(([envName, value]) => ({ name: envName, value: value as string })),
 					});
 					const createdName = forkResult.name || forkName;
+					// A fork keeps the source's ttl/expires (fork takes no lifetime
+					// field, @blaxel/core SnapshotForkOptions), so a create timeout is
+					// written onto the fork straight after. Without one the fork keeps
+					// the lifetime it was snapshotted with.
+					if (optTimeout !== undefined) {
+						try {
+							await setBlaxelLifetime(createdName, lifetime);
+						} catch (error) {
+							await SandboxInstance.delete(createdName).catch(() => {});
+							throw error;
+						}
+					}
 					sandbox = await SandboxInstance.get(createdName);
 					if (!sandbox) {
 						throw new Error(`Sandbox ${forkName} not found after forking snapshot ${snapshotId}`);
@@ -1120,8 +1152,8 @@ async function raceProcessDeadline<T>(
 /** Process statuses from which no more output will arrive. */
 const TERMINAL_PROCESS_STATUSES = new Set(['completed', 'failed', 'stopped', 'killed']);
 
-/** How long to poll for a still-running process when no command timeout is set. */
-const DEFAULT_PROCESS_WAIT_MS = 5 * 60 * 1000;
+/** @blaxel/core's `process.wait` maxWait for "no deadline": a command without a timeout is never killed. */
+const WAIT_FOREVER = -1;
 
 /** Grace period for the live log stream to deliver its final bytes after the process goes terminal. */
 const STREAM_DRAIN_MS = 2000;
@@ -1135,6 +1167,7 @@ async function executeWithStreaming(
 	options: RunCommandOptions = {}
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
 	const timeoutMs = options.timeout;
+	const startedAt = Date.now();
 	const stdoutLines: string[] = [];
 	const stderrLines: string[] = [];
 	// streamLogs emits whole protocol lines with their delimiters stripped,
@@ -1202,7 +1235,8 @@ async function executeWithStreaming(
 		});
 		try {
 			const finished = (await sandbox.process.wait(pid, {
-				maxWait: timeoutMs ?? DEFAULT_PROCESS_WAIT_MS,
+				// The deadline counts from the command's start, not from here.
+				maxWait: timeoutMs === undefined ? WAIT_FOREVER : Math.max(1, timeoutMs - (Date.now() - startedAt)),
 				interval: 500,
 			})) as ExecResult;
 			// @blaxel/core's wait() breaks its poll loop on a mid-poll error and
@@ -1282,6 +1316,15 @@ async function executeWithStreaming(
 	let exitCode = result.exitCode ?? 0;
 	if (result.status === 'failed' && exitCode === 0) {
 		exitCode = 1;
+	}
+	// The box's native per-process timeout (sent with the caller's timeout)
+	// can kill it a moment before our own deadline fires: still a timeout.
+	if (
+		timeoutMs !== undefined &&
+		Date.now() - startedAt >= timeoutMs &&
+		(result.status === 'killed' || result.status === 'stopped' || exitCode === 137 || exitCode === 143)
+	) {
+		exitCode = 124;
 	}
 
 	return { stdout, stderr, exitCode };

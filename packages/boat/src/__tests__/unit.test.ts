@@ -82,6 +82,15 @@ describe('Boat lifecycle', () => {
     expect(api.create).toHaveBeenLastCalledWith({ createSandboxRequest: expect.objectContaining({ ttlSeconds: null, env: { HELLO: 'native' }, org: 'team' }) });
   });
 
+  it('applies the one-hour default when nothing sets a lifetime, and maps a timeout on every create path', async () => {
+    await provider().instances.create();
+    expect(api.create.mock.lastCall?.[0].createSandboxRequest.ttlSeconds).toBe(3600);
+    await provider().instances.create({ templateId: 'tpl', timeout: 72 * 3_600_000 });
+    expect(api.create.mock.lastCall?.[0].createSandboxRequest).toMatchObject({ from: 'tpl', ttlSeconds: 72 * 3600 });
+    await provider().instances.create({ snapshotId: 'snap', timeout: 1 });
+    expect(api.create.mock.lastCall?.[0].createSandboxRequest).toMatchObject({ from: 'snap', ttlSeconds: 1 });
+  });
+
   it('deletes a newly created sandbox when provisioning fails and preserves cleanup failures', async () => {
     api.get.mockResolvedValue({ sandbox: { ...info, state: 'error' } });
     await expect(provider().instances.create()).rejects.toThrow('terminal state error');
@@ -188,9 +197,9 @@ describe('Boat lifecycle', () => {
     await expect(instance.pause!()).rejects.toThrow('snapshot upload failed');
   });
 
-  it('declares a one-hour default lifetime and renews it from now in whole seconds', async () => {
+  it('declares an unbounded lifetime with a one-hour default and renews it from now in whole seconds', async () => {
     const sdk = provider();
-    expect(sdk.instances.lifetime).toEqual({ defaultMs: 3_600_000, extendable: true });
+    expect(sdk.instances.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
     const instance = await sdk.instances.create();
     api.update.mockResolvedValue({ sandbox: info });
     await instance.extendLifetime!(1_500);
@@ -222,7 +231,8 @@ describe('Boat commands and filesystem', () => {
     const instance = await provider().instances.create();
     vi.mocked(runCommand).mockImplementation(() => frames('', '', null));
     expect((await instance.runCommand('long command', { timeout: 900000 })).exitCode).toBe(1);
-    await expect(instance.runCommand('invalid', { timeout: -1 })).rejects.toThrow('non-negative');
+    // Core treats a zero timeout as none, so the adapter runs the command with no kill.
+    expect((await instance.runCommand('no deadline', { timeout: 0 })).exitCode).toBe(1);
   });
 
   it('stops a timed-out detached command and preserves partial output', async () => {

@@ -1,3 +1,4 @@
+import { lithosboxLifetime, LITHOSBOX_MAX_TIMEOUT_MS } from './metadata';
 import { posix } from 'node:path'
 /**
  * @computesdk/lithosbox — LithosBox provider for ComputeSDK.
@@ -15,7 +16,7 @@ import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -382,15 +383,19 @@ function backgroundWrapper(cmd: string): string {
   )
 }
 
-async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
+/**
+ * `quick` is for the adapter's own short helpers (pwd, mkdir, test, rm): they run through
+ * the synchronous exec. Callers' commands always stream: the synchronous endpoint stops a
+ * command after 110 s and takes no deadline, while the streamed one has no time limit and
+ * kills the command when `timeout_s` passes.
+ */
+async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: RunCommandOptions, quick = false): Promise<CommandResult> {
   const startTime = Date.now()
   let script = shellScript(sandbox, command, options)
   if (options?.background) script = backgroundWrapper(script)
   const args = ['sh', '-c', script]
   const timeoutMs = options?.timeout
-  // The synchronous exec API takes no deadline, so any timeout runs streamed,
-  // where the API kills the command when `timeout_s` passes.
-  const wantsStream = (timeoutMs !== undefined && timeoutMs > 0) || Boolean(options?.onStdout || options?.onStderr)
+  const wantsStream = !quick || (timeoutMs !== undefined && timeoutMs > 0) || Boolean(options?.onStdout || options?.onStderr)
   const streaming = !options?.background && wantsStream
 
   if (streaming) {
@@ -422,7 +427,7 @@ async function runCommand(sandbox: LithosBoxSandbox, command: string, options?: 
 async function absolutePath(sandbox: LithosBoxSandbox, path: string): Promise<string> {
   if (path.startsWith('/')) return path
   if (sandbox.cwd === undefined) {
-    const r = await runCommand(sandbox, 'pwd')
+    const r = await runCommand(sandbox, 'pwd', undefined, true)
     sandbox.cwd = r.exitCode === 0 && r.stdout.trim().startsWith('/') ? r.stdout.trim() : '/'
   }
   return posix.join(sandbox.cwd, path)
@@ -479,6 +484,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
   sizes: lithosboxSizes,
   methods: {
     instances: {
+      lifetime: lithosboxLifetime,
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {
         const api = getApi(config)
         const native = (options ?? {}) as CreateInstanceOptions & Record<string, unknown>
@@ -515,8 +521,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
           })
         }
 
-        const lifetimeMs = options?.timeout ?? config.timeout
-        if (lifetimeMs !== undefined && lifetimeMs > 0) body.timeout_s = Math.max(1, Math.ceil(lifetimeMs / 1000))
+        // `timeout_s` is the absolute lifetime (deleted that long after
+        // creation). None, 0, or one past the 100-year ceiling runs with no
+        // lifetime; the platform then enforces its own deadline.
+        const requestedMs = options?.timeout ?? config.timeout
+        const lifetimeMs = requestedMs !== undefined && requestedMs > 0 && requestedMs <= LITHOSBOX_MAX_TIMEOUT_MS ? requestedMs : undefined
+        if (lifetimeMs !== undefined) body.timeout_s = lifetimeSeconds(lifetimeMs)
 
         const createDeadline = Date.now() + (config.templateWaitMs ?? DEFAULT_TEMPLATE_WAIT_MS)
         let capacitySince: number | undefined
@@ -552,7 +562,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         }
         const sandbox = toSandbox(api, checkCreated(doc), { ...(options?.envs ?? {}) })
         if (!sandbox.id) sandbox.id = String(body.vm_id)
-        if (lifetimeMs !== undefined && lifetimeMs > 0) sandbox.timeoutMs = lifetimeMs
+        if (lifetimeMs !== undefined) sandbox.timeoutMs = lifetimeMs
         return { instance: sandbox, instanceId: sandbox.id }
       },
 
@@ -672,12 +682,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         },
 
         mkdir: async (sandbox: LithosBoxSandbox, path: string): Promise<void> => {
-          const r = await runCommand(sandbox, `mkdir -p "${escapeShellArg(path)}"`)
+          const r = await runCommand(sandbox, `mkdir -p "${escapeShellArg(path)}"`, undefined, true)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to create directory: ${path}`)
         },
 
         readdir: async (sandbox: LithosBoxSandbox, path: string): Promise<FileEntry[]> => {
-          const r = await runCommand(sandbox, `test -d "${escapeShellArg(path)}" && ls -la -- "${escapeShellArg(path)}/"`)
+          const r = await runCommand(sandbox, `test -d "${escapeShellArg(path)}" && ls -la -- "${escapeShellArg(path)}/"`, undefined, true)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Cannot read directory: ${path}`)
           const entries: FileEntry[] = []
           for (const line of r.stdout.split('\n')) {
@@ -696,12 +706,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         },
 
         exists: async (sandbox: LithosBoxSandbox, path: string): Promise<boolean> => {
-          const r = await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`)
+          const r = await runCommand(sandbox, `test -e "${escapeShellArg(path)}"`, undefined, true)
           return r.exitCode === 0
         },
 
         remove: async (sandbox: LithosBoxSandbox, path: string): Promise<void> => {
-          const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`)
+          const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`, undefined, true)
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to remove: ${path}`)
         },
       },

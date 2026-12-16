@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { defineProvider, escapeShellArg, ShellFileSystem, startShellProcess } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, runCommandViaShell, ShellFileSystem, startShellProcess, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import { shQuote } from 'computesdk';
 
 import type {
@@ -168,6 +168,24 @@ function mergedEnv(sandbox: SpritesSandbox, options?: RunCommandOptions): Record
     if (!ENV_NAME.test(key)) throw new Error(`Invalid environment variable name: ${key}`);
   }
   return env;
+}
+
+/**
+ * The longest command one HTTP exec waits on. An HTTP exec response is silent
+ * while the command is (Node's fetch gives up after 300 s of that, the load
+ * balancer at 350 s) and S2 caps one exec at 600 s, so a command with no
+ * timeout, or a longer one, that can't use S2's WebSocket exec runs as a shell
+ * job read in short execs; only the caller's timeout kills it (exit 124).
+ */
+const MAX_HTTP_EXEC_MS = 240_000;
+
+function needsShellTier(options?: RunCommandOptions): boolean {
+  return !options?.timeout || options.timeout > MAX_HTTP_EXEC_MS;
+}
+
+/** The deadline watchdog (withDeadline) SIGKILLs the command: exit 137 at or past the timeout is a timeout. */
+function timeoutExit(exitCode: number, options: RunCommandOptions | undefined, startTime: number): number {
+  return options?.timeout && exitCode === 137 && Date.now() - startTime >= options.timeout ? TIMEOUT_EXIT_CODE : exitCode;
 }
 
 function execTimeoutMs(options?: RunCommandOptions): number {
@@ -381,7 +399,8 @@ async function s2WsExec(sandbox: SpritesSandbox, script: string, options: RunCom
   try {
     return await s2WsRun(sandbox, argv, options, callbacks);
   } catch (error) {
-    if (error instanceof WsUnavailable) return s2Exec(sandbox, script, options, callbacks, argv);
+    // A long or untimed command can't wait on one HTTP exec; the caller runs it as a shell job.
+    if (error instanceof WsUnavailable && !needsShellTier(options)) return s2Exec(sandbox, script, options, callbacks, argv);
     throw error;
   }
 }
@@ -478,6 +497,11 @@ function subshell(command: string): string {
   return `(\n${command}\n) </dev/null`;
 }
 
+/** A long or untimed command as a shell job polled over short HTTP execs (see MAX_HTTP_EXEC_MS). */
+function runViaShellTier(sandbox: SpritesSandbox, command: string, options: RunCommandOptions): Promise<CommandResult> {
+  return runCommandViaShell((script, runOptions) => runForeground(sandbox, script, runOptions, 'http'), command, options);
+}
+
 /**
  * `subshell` under a deadline: job control puts the command in its own process
  * group and a watchdog SIGKILLs that whole group at the deadline, so nothing
@@ -494,13 +518,15 @@ function withDeadline(command: string, timeoutMs?: number): string {
 /** `transport` picks S2's exec API: WebSocket for callers' commands, HTTP for short internal calls (see s2WsRun). */
 async function runForeground(sandbox: SpritesSandbox, command: string, options?: RunCommandOptions, transport: 'ws' | 'http' = 'ws'): Promise<CommandResult> {
   const startTime = Date.now();
+  if (transport === 'ws' && !isS2(sandbox) && needsShellTier(options)) return runViaShellTier(sandbox, command, options ?? {});
   if (isS2(sandbox)) {
     // S2 reports stdout, stderr and the exit status as separate events.
     try {
       const script = withDeadline(command, options?.timeout);
       const raw = transport === 'ws' ? await s2WsExec(sandbox, script, options) : await s2Exec(sandbox, script, options);
-      return { stdout: raw.stdout, stderr: raw.stderr, exitCode: raw.exitCode ?? 1, durationMs: Date.now() - startTime };
+      return { stdout: raw.stdout, stderr: raw.stderr, exitCode: timeoutExit(raw.exitCode ?? 1, options, startTime), durationMs: Date.now() - startTime };
     } catch (error) {
+      if (error instanceof WsUnavailable) return runViaShellTier(sandbox, command, options ?? {});
       throw Object.assign(new Error(`Sprites runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
     }
   }
@@ -519,12 +545,12 @@ async function runForeground(sandbox: SpritesSandbox, command: string, options?:
     const raw = await execFrames(sandbox, script, options);
     const delimIdx = raw.stdout.lastIndexOf(delimiter);
     if (delimIdx === -1) {
-      return { stdout: raw.stdout, stderr: raw.stderr, exitCode: raw.exitCode ?? 1, durationMs: Date.now() - startTime };
+      return { stdout: raw.stdout, stderr: raw.stderr, exitCode: timeoutExit(raw.exitCode ?? 1, options, startTime), durationMs: Date.now() - startTime };
     }
     const stdout = raw.stdout.substring(0, delimIdx);
     const after = raw.stdout.substring(delimIdx + delimiter.length);
     const nlIdx = after.indexOf('\n');
-    const exitCode = parseInt((nlIdx === -1 ? after : after.substring(0, nlIdx)).trim(), 10) || 0;
+    const exitCode = timeoutExit(parseInt((nlIdx === -1 ? after : after.substring(0, nlIdx)).trim(), 10) || 0, options, startTime);
     let stderr = '';
     if (nlIdx !== -1) {
       const rest = after.substring(nlIdx + 1);
@@ -963,11 +989,18 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
       // runs, so callbacks get live, separated output natively.
       streamCommand: async (sandbox: SpritesSandbox, command: string, options: RunCommandOptions): Promise<CommandResult> => {
         const startTime = Date.now();
+        if (!isS2(sandbox) && needsShellTier(options)) return runViaShellTier(sandbox, command, options);
         const callbacks = { onStdout: options.onStdout, onStderr: options.onStderr };
         const script = `${withDeadline(command, options.timeout)}\n`;
-        const result = isS2(sandbox) ? await s2WsExec(sandbox, script, options, callbacks) : await execFrames(sandbox, script, options, callbacks);
+        let result: ExecResult;
+        try {
+          result = isS2(sandbox) ? await s2WsExec(sandbox, script, options, callbacks) : await execFrames(sandbox, script, options, callbacks);
+        } catch (error) {
+          if (error instanceof WsUnavailable) return runViaShellTier(sandbox, command, options);
+          throw error;
+        }
         if (result.exitCode === null) throw new Error('Sprites exec response did not include an exit status');
-        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - startTime };
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: timeoutExit(result.exitCode, options, startTime), durationMs: Date.now() - startTime };
       },
 
       // S2 suspend keeps memory and running processes; any start resumes it.

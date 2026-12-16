@@ -5,7 +5,7 @@
  * Codewire's hosted Cloud Hypervisor VM (`standard`) and `gvisor` sandboxes.
  */
 
-import { Codewire, CodewireError, Environment, Sandbox, TimeoutError } from '@codewire/sdk';
+import { Codewire, CodewireError, Environment, Sandbox } from '@codewire/sdk';
 import type {
   CreateEnvironmentRequest,
   CreatePresetRequest,
@@ -16,7 +16,7 @@ import type {
 import {
   defineProvider,
   escapeShellArg,
-  TIMEOUT_EXIT_CODE,
+  lifetimeSeconds,
 } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -31,8 +31,8 @@ import type {
   StartProcessOptions,
 } from '@computesdk/provider';
 import {
-  DEFAULT_EXEC_TIMEOUT_MS,
   runCodewireCommand,
+  runForegroundCommand,
   startCodewireProcess,
   streamCodewireCommand,
 } from './process';
@@ -122,7 +122,10 @@ type ConfigWithContext = CodewireConfig & {
 };
 
 const DEFAULT_API_URL = 'https://codewire.sh';
+/** How long create waits for a new environment to report running (not its lifetime). */
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
+/** Shortest TTL the adapter sends, matching `extendTtl`'s 60 s minimum. */
+const MIN_TTL_SECONDS = 60;
 // `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
 const MIN_TTL_EXTENSION_SECONDS = 60;
 const MAX_TTL_EXTENSION_SECONDS = 86_400;
@@ -139,6 +142,7 @@ const resolvedContextCache = new Map<string, Promise<ResolvedContext>>();
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+/** The TTL (ms) each created handle was given, for `getInfo().timeout`. */
 const sandboxTimeouts = new WeakMap<CodewireSandboxHandle, number>();
 
 // Codewire FileService/WriteFiles caps concurrent write batches per environment at 2.
@@ -508,10 +512,13 @@ export const codewire = defineProvider<
         const hasExplicitResources =
           cpuMillicores !== undefined || memoryMiB !== undefined || diskGiB !== undefined;
 
-        const timeoutMs = raw.timeout ?? DEFAULT_READY_TIMEOUT_MS;
+        // `timeout` is the sandbox lifetime: it becomes the TTL (auto-delete), which
+        // has no cap (see codewireLifetime), so any length is sent as is. Readiness
+        // waits its own budget, never the lifetime.
+        const readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS;
         const ttlSeconds =
           raw.ttlSeconds ??
-          (raw.timeout ? Math.max(60, Math.ceil(raw.timeout / 1000)) : undefined) ??
+          (raw.timeout ? Math.max(MIN_TTL_SECONDS, lifetimeSeconds(raw.timeout)) : undefined) ??
           config.defaultTtlSeconds ??
           DEFAULT_TTL_SECONDS;
 
@@ -563,11 +570,11 @@ export const codewire = defineProvider<
           // state === "running" inline) avoid an extra getEnvironment() round trip.
           const env = await ctx.client.environments.create(createReq);
           if (env.state !== 'running') {
-            await env.waitReady({ timeout: timeoutMs, interval: 250 });
+            await env.waitReady({ timeout: readyTimeoutMs, interval: 250 });
           }
 
           const handle = fromEnvironment(ctx, env);
-          sandboxTimeouts.set(handle, timeoutMs);
+          sandboxTimeouts.set(handle, ttlSeconds * 1000);
           return { instance: handle, instanceId: handle.id };
         }
 
@@ -594,11 +601,11 @@ export const codewire = defineProvider<
           wait: false,
         });
         if (sandbox.state !== 'running') {
-          await sandbox.waitReady({ timeout: timeoutMs, interval: 250 });
+          await sandbox.waitReady({ timeout: readyTimeoutMs, interval: 250 });
         }
 
         const handle = fromSandbox(ctx, sandbox);
-        sandboxTimeouts.set(handle, timeoutMs);
+        sandboxTimeouts.set(handle, ttlSeconds * 1000);
         return { instance: handle, instanceId: handle.id };
       },
 
@@ -645,45 +652,27 @@ export const codewire = defineProvider<
           return runCodewireCommand(await ensureSandbox(handle), command, options);
         }
 
-        const startTime = Date.now();
-        if (options?.timeout !== undefined && options.timeout <= 0) {
-          return {
-            stdout: '',
-            stderr: '',
-            exitCode: TIMEOUT_EXIT_CODE,
-            durationMs: Date.now() - startTime,
-          };
-        }
-        const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-        const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-
-        try {
-          const result = await handle.client.environments.exec(handle.id, {
-            command: ['sh', '-c', command],
-            ...(options?.env ? { env: options.env } : {}),
-            ...(options?.cwd ? { working_dir: options.cwd } : {}),
-            timeout: timeoutSeconds,
-          });
-          return {
-            stdout: result.stdout,
-            stderr: result.stderr,
-            exitCode: result.exit_code,
-            durationMs: Date.now() - startTime,
-          };
-        } catch (error) {
-          if (
-            error instanceof TimeoutError ||
-            (error instanceof CodewireError && error.status === 504)
-          ) {
+        // Not yet holding a Sandbox: unary Exec through the environments API, or the
+        // shell tier when the command has no timeout or one over the unary cap.
+        return runForegroundCommand(
+          async (cmd, { cwd, env, timeoutSeconds }) => {
+            const startTime = Date.now();
+            const result = await handle.client.environments.exec(handle.id, {
+              command: ['sh', '-c', cmd],
+              ...(env ? { env } : {}),
+              ...(cwd ? { working_dir: cwd } : {}),
+              timeout: timeoutSeconds,
+            });
             return {
-              stdout: '',
-              stderr: error instanceof Error ? error.message : String(error),
-              exitCode: TIMEOUT_EXIT_CODE,
+              stdout: result.stdout,
+              stderr: result.stderr,
+              exitCode: result.exit_code,
               durationMs: Date.now() - startTime,
             };
-          }
-          throw error;
-        }
+          },
+          command,
+          options
+        );
       },
 
       streamCommand: async (
@@ -700,9 +689,9 @@ export const codewire = defineProvider<
       ): Promise<ProcessHandle> =>
         startCodewireProcess(await ensureSandbox(handle), command, options),
 
-      // Codewire has no total cap in its SDK, and each TTL extension may be
-      // repeated, so no maxMs is declared. The adapter sends a one-hour TTL
-      // unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+      // No runtime cap: TTL is optional and extendable without limit (see
+      // codewireLifetime). The adapter sends a one-hour TTL unless the caller
+      // sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
       lifetime: codewireLifetime,
       extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
         // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
@@ -725,7 +714,8 @@ export const codewire = defineProvider<
         provider: 'codewire',
         status: mapStatus(handle.state),
         createdAt: new Date(handle.createdAt),
-        timeout: sandboxTimeouts.get(handle) ?? DEFAULT_READY_TIMEOUT_MS,
+        // The TTL this adapter sent; 0 for a handle it didn't create (TTL unknown).
+        timeout: sandboxTimeouts.get(handle) ?? 0,
         metadata: {
           isolationTier: handle.isolationTier,
           cpuMillicores: handle.cpuMillicores,

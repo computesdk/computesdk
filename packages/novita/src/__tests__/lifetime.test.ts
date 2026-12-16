@@ -13,15 +13,15 @@ vi.mock('novita-sandbox', async () => {
 describe('Novita lifetime (mock-only)', () => {
   afterEach(() => { setTimeout.mockClear(); });
 
-  it('declares the default lifetime and no maximum', () => {
-    expect(novita({ apiKey: 'sk_test' }).instances.lifetime).toEqual({ defaultMs: 300_000, extendable: true });
+  it('declares the default lifetime and the paid tier maximum', () => {
+    expect(novita({ apiKey: 'sk_test' }).instances.lifetime).toMatchObject({ maxMs: 86_400_000, defaultMs: 300_000, extendable: true });
   });
 
   it('sets the timeout to ms from now', async () => {
     const instance = await novita({ apiKey: 'sk_test' }).instances.create();
     await instance.extendLifetime!(600_000);
     expect(setTimeout).toHaveBeenLastCalledWith(600_000);
-    await instance.extendLifetime!(2 * 86_400_000);
-    expect(setTimeout).toHaveBeenLastCalledWith(2 * 86_400_000);
+    await expect(instance.extendLifetime!(2 * 86_400_000)).rejects.toMatchObject({ code: 'exceeds' });
+    expect(setTimeout).toHaveBeenCalledOnce();
   });
 });

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createBody, execArgv, execBody, kosa8, MAX_EXEC_BODY_BYTES, SCRIPT_ENV, SNAPSHOT_CAPABILITIES, WRITE_CHUNK_CHARS } from '../index';
+import { bufferedExec, createBody, execArgv, execBody, kosa8, MAX_EXEC_BODY_BYTES, SCRIPT_ENV, SNAPSHOT_CAPABILITIES, WRITE_CHUNK_CHARS } from '../index';
 import { fileParts, INLINE_READ_BYTES } from '../files';
 
 const sandboxRow = {
@@ -394,11 +394,15 @@ describe('kosa8 snapshots', () => {
   });
 });
 
+/** One buffered exec, as runCommand sends a command with a timeout of up to 90 s (no timeout wrapper). */
+const exec1 = (sandbox: { getInstance(): unknown }, command: string, options?: Parameters<typeof bufferedExec>[2]) =>
+  bufferedExec(sandbox.getInstance() as Parameters<typeof bufferedExec>[0], command, options);
+
 describe('kosa8 commands', () => {
   it('runs a command through sh -c with cwd and env', async () => {
     const calls = mockFetch(execRoute(() => ({ exit: 0, stdout: 'hi\n' })));
     const sandbox = await provider().sandbox.create();
-    const result = await sandbox.runCommand('echo "$GREETING"', { cwd: '/work dir', env: { GREETING: 'hi there' } });
+    const result = await exec1(sandbox, 'echo "$GREETING"', { cwd: '/work dir', env: { GREETING: 'hi there' } });
     expect(result).toMatchObject({ stdout: 'hi\n', stderr: '', exitCode: 0 });
     expect(typeof result.durationMs).toBe('number');
     const exec = calls.find((c) => c.url.endsWith('/exec'))!;
@@ -408,13 +412,32 @@ describe('kosa8 commands', () => {
   it('passes through a non-zero exit and stderr', async () => {
     mockFetch(execRoute(() => ({ exit: 3, stderr: 'boom\n' })));
     const sandbox = await provider().sandbox.create();
-    expect(await sandbox.runCommand('exit 3')).toMatchObject({ exitCode: 3, stderr: 'boom\n' });
+    expect(await exec1(sandbox, 'exit 3')).toMatchObject({ exitCode: 3, stderr: 'boom\n' });
   });
 
   it('rejects an invalid environment variable name', async () => {
     mockFetch(execRoute(() => ({ exit: 0 })));
     const sandbox = await provider().sandbox.create();
-    await expect(sandbox.runCommand('true', { env: { 'BAD-NAME': '1' } })).rejects.toThrow(/Invalid environment variable name/);
+    await expect(exec1(sandbox, 'true', { env: { 'BAD-NAME': '1' } })).rejects.toThrow(/Invalid environment variable name/);
+  });
+
+  it('runs an untimed or over-90-second command as a shell job, never one buffered exec', async () => {
+    // Not a shell-tier reply, so the job start fails; only the route matters here.
+    const calls = mockFetch(execRoute(() => ({ exit: 0, stdout: 'ok' })));
+    const sandbox = await provider().sandbox.create();
+    await expect(sandbox.runCommand('long-job')).rejects.toThrow();
+    await expect(sandbox.runCommand('long-job', { timeout: 3_600_000 })).rejects.toThrow();
+    const execs = calls.filter((c) => c.url.endsWith('/exec'));
+    expect(execs).toHaveLength(2);
+    expect(execs.every((c) => !JSON.stringify(c.body).includes('long-job'))).toBe(true);
+  });
+
+  it('reports the host stopping a timed command at the buffered limit (504 exec_timeout) as 124', async () => {
+    mockFetch((call: Call) => call.url.endsWith('/exec')
+      ? { status: 504, body: { error: 'exec_timeout', message: 'stopped after 90 s', limit_s: 90 } }
+      : execRoute(() => ({ exit: 0 }))(call));
+    const sandbox = await provider().sandbox.create();
+    expect((await sandbox.runCommand('sleep 99', { timeout: 90_000 })).exitCode).toBe(124);
   });
 
   it('detaches background commands', () => {
@@ -434,7 +457,7 @@ describe('kosa8 commands', () => {
     const calls = mockFetch(execRoute(() => ({ exit: 0 })));
     const sandbox = await provider().sandbox.create();
     const long = `echo "$KOSA8_SCRIPT"; # ${'a'.repeat(8200)}`;
-    await expect(sandbox.runCommand(long, { env: { KOSA8_SCRIPT: 'hello' } })).rejects.toThrow(/KOSA8_SCRIPT is reserved/);
+    await expect(exec1(sandbox, long, { env: { KOSA8_SCRIPT: 'hello' } })).rejects.toThrow(/KOSA8_SCRIPT is reserved/);
     expect(() => execBody('echo hi', { env: { KOSA8_SCRIPT: 'hello' } })).toThrow(/KOSA8_SCRIPT is reserved/);
     expect(calls.filter((c) => c.url.endsWith('/exec'))).toHaveLength(0);
   });
@@ -442,7 +465,7 @@ describe('kosa8 commands', () => {
   it('rejects a request body over the 64 KiB exec limit before sending it', async () => {
     const calls = mockFetch(execRoute(() => ({ exit: 0 })));
     const sandbox = await provider().sandbox.create();
-    await expect(sandbox.runCommand(`echo ${'a'.repeat(MAX_EXEC_BODY_BYTES)}`)).rejects.toThrow(/65536 bytes \(64 KiB\)/);
+    await expect(exec1(sandbox, `echo ${'a'.repeat(MAX_EXEC_BODY_BYTES)}`)).rejects.toThrow(/65536 bytes \(64 KiB\)/);
     expect(calls.filter((c) => c.url.endsWith('/exec'))).toHaveLength(0);
 
     // Caller environment counts toward the same limit.
@@ -830,14 +853,14 @@ describe('kosa8 exec output truncation', () => {
       }),
     );
     const sandbox = await provider().sandbox.create();
-    const r: any = await sandbox.runCommand('yes | head -c 5000000');
+    const r: any = await exec1(sandbox, 'yes | head -c 5000000');
     expect(r).toMatchObject({ stdout: 'abc', truncated: true, stdoutTruncated: true, stderrTruncated: false, stdoutBytes: 5_000_000, stderrBytes: 0 });
   });
 
   it('adds nothing when the API does not report it', async () => {
     mockFetch(filesRoute(new Map(), { exec: () => ({ exit: 0, stdout: 'ok' }) }));
     const sandbox = await provider().sandbox.create();
-    const r: any = await sandbox.runCommand('echo ok');
+    const r: any = await exec1(sandbox, 'echo ok');
     expect(r.truncated).toBeUndefined();
   });
 });
@@ -859,7 +882,7 @@ describe('kosa8 direct exec', () => {
   it('sends commands to the host with the direct token, not the API key', async () => {
     const calls = mockFetch(directRoute(200, { exit: 0, stdout: 'v22.11.0\n', stderr: '' }));
     const sandbox = await provider().sandbox.create();
-    const r = await sandbox.runCommand('node -v');
+    const r = await exec1(sandbox, 'node -v');
     expect(r.stdout).toBe('v22.11.0\n');
     expect(r.exitCode).toBe(0);
     const exec = calls.find((c) => c.url === HOST)!;
@@ -871,32 +894,32 @@ describe('kosa8 direct exec', () => {
   it.each([401, 404, 409, 501, 530])('falls back to the API when the host answers %i (the command did not run there)', async (status) => {
     const calls = mockFetch(directRoute(status, { error: 'no', code: 'use_api' }));
     const sandbox = await provider().sandbox.create();
-    expect((await sandbox.runCommand('echo hi')).stdout).toBe('via api\n');
+    expect((await exec1(sandbox, 'echo hi')).stdout).toBe('via api\n');
     // And stays on the API afterwards.
-    await sandbox.runCommand('echo again');
+    await exec1(sandbox, 'echo again');
     expect(calls.filter((c) => c.url === HOST)).toHaveLength(1);
   });
 
   it('reports a host failure that may have run the command, without running it again', async () => {
     const calls = mockFetch(directRoute(502, { error: 'exec failed: boom' }));
     const sandbox = await provider().sandbox.create();
-    await expect(sandbox.runCommand('rm -rf /tmp/x')).rejects.toThrow(/kosa8 host error \(502\).*boom/);
+    await expect(exec1(sandbox, 'rm -rf /tmp/x')).rejects.toThrow(/kosa8 host error \(502\).*boom/);
     expect(calls.filter((c) => c.url.endsWith('/exec'))).toHaveLength(1);
   });
 
   it('does not use a token about to expire, and renews it in the background', async () => {
     const calls = mockFetch(directRoute(200, { exit: 0, stdout: 'direct\n', stderr: '' }, direct(5_000)));
     const sandbox = await provider().sandbox.create();
-    expect((await sandbox.runCommand('echo hi')).stdout).toBe('via api\n');
+    expect((await exec1(sandbox, 'echo hi')).stdout).toBe('via api\n');
     await new Promise((r) => setTimeout(r, 0));
     expect(calls.some((c) => c.url === `${API}/v1/sandboxes/sbx_123/direct`)).toBe(true);
-    expect((await sandbox.runCommand('echo hi')).stdout).toBe('direct\n');
+    expect((await exec1(sandbox, 'echo hi')).stdout).toBe('direct\n');
   });
 
   it('ignores a malformed or non-https direct object', async () => {
     const calls = mockFetch(directRoute(200, {}, { exec_url: 'http://plain.test/x', token: 't', expires_at: Date.now() + 300_000 }));
     const sandbox = await provider().sandbox.create();
-    expect((await sandbox.runCommand('echo hi')).stdout).toBe('via api\n');
+    expect((await exec1(sandbox, 'echo hi')).stdout).toBe('via api\n');
     expect(calls.some((c) => c.url.startsWith('http://'))).toBe(false);
   });
 });

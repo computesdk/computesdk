@@ -35,6 +35,7 @@ function makeProvider(
       getById: handlers.getById || (async () => null),
       destroy: handlers.destroy || (async () => {}),
       list: handlers.list,
+      lifetime: handlers.lifetime,
     },
     snapshot: snapshotHandlers
       ? {
@@ -68,6 +69,23 @@ describe('compute multi-provider', () => {
 
     expect(sandbox.sandboxId).toBe('modal-1');
     expect(sandbox.provider).toBe('modal');
+  });
+
+  it('skips providers with insufficient or unknown lifetimes before creating a 72-hour sandbox', async () => {
+    const tooShort = vi.fn();
+    const unknown = vi.fn();
+    const fits = vi.fn(async () => makeSandbox('long-1', 'long'));
+    const sdk = compute({ providers: [
+      makeProvider('short', { create: tooShort, lifetime: { maxMs: 86_400_000, extendable: false } }),
+      makeProvider('unknown', { create: unknown }),
+      makeProvider('long', { create: fits, lifetime: { unbounded: true, extendable: false } }),
+    ] });
+
+    const minLifetimeMs = 72 * 3_600_000;
+    expect((await sdk.sandbox.create({ minLifetimeMs })).sandboxId).toBe('long-1');
+    expect(fits).toHaveBeenCalledWith({ timeout: minLifetimeMs });
+    expect(tooShort).not.toHaveBeenCalled();
+    expect(unknown).not.toHaveBeenCalled();
   });
 
   it('supports round-robin provider selection', async () => {

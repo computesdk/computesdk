@@ -7,8 +7,8 @@
  */
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
-import { defineProvider, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { beamLifetime, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS } from './metadata';
+import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { beamLifetime, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
 import type { BeamConfig } from './metadata';
 
 export { beamMetadata } from './metadata';
@@ -39,7 +39,8 @@ function resolveBeamOpts(config: BeamConfig): BeamOptsSnapshot {
     // beamOpts.gatewayUrl/timeout are not the fallbacks: an earlier
     // configuration's custom values must not carry into the next one.
     gatewayUrl: config.gatewayUrl || 'https://app.beam.cloud',
-    timeout: config.timeout || 30000,
+    // HTTP request timeout only; `config.timeout` is the sandbox lifetime.
+    timeout: config.requestTimeout || DEFAULT_REQUEST_TIMEOUT_MS,
   };
 }
 
@@ -83,6 +84,9 @@ const beamStamp = createConfigStamp<BeamConfig>();
  * never sends -1; only the native `keepWarmSeconds: -1` option does.
  */
 const neverTimesOut = new WeakSet<SandboxInstance>();
+
+/** The keep-warm (ms) each sandbox this process created or restored was given, for `getInfo().timeout`. */
+const keepWarmMs = new WeakMap<SandboxInstance, number>();
 
 function beamKey(config: BeamConfig): string {
   return JSON.stringify(resolveBeamOpts(config));
@@ -335,8 +339,18 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           // A Beam snapshot is a memory + filesystem checkpoint; restoring it
           // boots a new sandbox from the checkpoint, not from an image.
+          // createFromSnapshot takes no keep-warm, so the restored sandbox
+          // gets its lifetime through updateTtl straight after.
+          const lifetimeMs = optTimeout ?? config.timeout ?? DEFAULT_KEEP_WARM_SECONDS * 1000;
           if (snapshotId) {
             const restored = await Sandbox.createFromSnapshot(snapshotId);
+            try {
+              await restored.updateTtl(lifetimeSeconds(lifetimeMs));
+            } catch (error) {
+              await Sandbox.terminate(restored.containerId).catch(() => {});
+              throw error;
+            }
+            keepWarmMs.set(restored, lifetimeSeconds(lifetimeMs) * 1000);
             sandboxReadiness.set(restored, Promise.resolve());
             return { instance: beamStamp.stamp(restored, config), instanceId: restored.containerId };
           }
@@ -347,12 +361,13 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           const sandboxConfig: any = {
             name: sandboxName,
-            keepWarmSeconds: DEFAULT_KEEP_WARM_SECONDS,
             ...providerOptions,
           };
-
-          const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxConfig.keepWarmSeconds = Math.ceil(timeout / 1000);
+          // A create `timeout` wins; a native `keepWarmSeconds` (e.g. -1, never
+          // time out) is used only when create sets no timeout.
+          if (optTimeout !== undefined || typeof sandboxConfig.keepWarmSeconds !== 'number') {
+            sandboxConfig.keepWarmSeconds = lifetimeSeconds(lifetimeMs);
+          }
 
           if (runtime === 'node' && !sandboxConfig.image) {
             // Full image, not -slim: sandboxes are expected to run tooling
@@ -394,7 +409,8 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           cacheKey = sandboxCacheKey(sandboxConfig);
           const sandbox = getCachedSandbox(cacheKey, sandboxConfig);
           const instance = await sandbox.create({ waitForReady: false });
-          if (sandboxConfig.keepWarmSeconds === -1) neverTimesOut.add(instance);
+          if (sandboxConfig.keepWarmSeconds < 0) neverTimesOut.add(instance);
+          keepWarmMs.set(instance, Math.max(0, sandboxConfig.keepWarmSeconds * 1000));
           return { instance: beamStamp.stamp(instance, config), instanceId: instance.containerId };
         } catch (error) {
           if (cacheKey) sandboxCache.delete(cacheKey);
@@ -442,9 +458,11 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           if (options?.background) fullCommand = `nohup sh -c ${shellEscape(fullCommand)} > /dev/null 2>&1 &`;
           fullCommand = `${HOME_PRELUDE}; ${fullCommand}`;
 
-          // wait:true makes the gateway block until the command finishes, so a
-          // client-side timeout must launch with wait:false to get the process
-          // handle up front. The deadline clock covers the launch call too.
+          // Always launch with wait:false and poll: wait:true holds the HTTP
+          // request open until the command ends, so a command longer than the
+          // HTTP request timeout would fail even with no `timeout` set, and a
+          // client-side timeout needs the process handle up front to kill it.
+          // The deadline clock covers the launch call too.
           let timer: ReturnType<typeof setTimeout> | undefined;
           const deadline = options?.timeout !== undefined
             ? new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), options.timeout); })
@@ -454,7 +472,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           try {
             proc = await sandbox.exec(
               ['sh', '-c', fullCommand],
-              { wait: options?.timeout === undefined } as Parameters<SandboxInstance['exec']>[1],
+              { wait: false } as Parameters<SandboxInstance['exec']>[1],
             );
             const outcome = deadline
               ? await Promise.race([proc.wait().then(() => 'done' as const), deadline])
@@ -498,12 +516,14 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           provider: 'beam',
           status: 'running',
           createdAt: new Date(),
-          timeout: 300000,
+          // The keep-warm this process gave it; 0 when unknown (reached through
+          // getById) or never timing out.
+          timeout: keepWarmMs.get(sandbox) ?? 0,
           metadata: { containerId: sandbox.containerId, runtime },
         };
       },
 
-      // Beam ends a sandbox when its keep-warm runs out; no total cap is published.
+      // Beam ends a sandbox when its keep-warm runs out; -1 never times out and no cap is published (see metadata.ts).
       lifetime: beamLifetime,
       // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).
       extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
@@ -511,7 +531,8 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
         // One this process created to never time out has no deadline to move.
         // A reattached one can't be told apart (see `neverTimesOut`).
         if (neverTimesOut.has(sandbox)) return;
-        await withBeamInstance(sandbox, () => sandbox.updateTtl(Math.ceil(ms / 1000)));
+        const seconds = lifetimeSeconds(ms);
+        await withBeamInstance(sandbox, () => sandbox.updateTtl(seconds));
       },
 
       getUrl: async (sandbox: SandboxInstance, options: { port: number; protocol?: string }): Promise<string> =>

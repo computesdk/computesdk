@@ -9,7 +9,7 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  LifetimeCapabilities, PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -53,6 +53,17 @@ export const sandbox0Sizes: InstanceSizeResolver<Sandbox0Config> = (_config, pro
   };
 };
 
+// No runtime cap: `ttl` (soft, auto-pauses) and `hard_ttl` (deletes) are both
+// optional and "default: 0, disabled" — "Either limit can independently be
+// disabled with `0`" (https://sandbox0.ai/docs/sandbox#ttl-vs-hard-ttl). The
+// pricing page lists no session length limit (https://sandbox0.ai/pricing).
+// With no `timeout` the adapter sets neither TTL (unless config.ttl/hardTtl
+// does), so the sandbox runs until deleted; there is no other idle stop.
+export const sandbox0Lifetime = { unbounded: true } as const;
+
+// https://sandbox0.ai/docs/sandbox/pause-resume#default-filesystem-only-behavior
+export const sandbox0PauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `sandbox0(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -62,12 +73,12 @@ export function sandbox0Metadata(config: Sandbox0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'sandbox0',
     sizes: createInstanceSizeManager(config, sandbox0Sizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...sandbox0Lifetime, extendable: true }, pause: sandbox0PauseCapabilities },
   };
 }

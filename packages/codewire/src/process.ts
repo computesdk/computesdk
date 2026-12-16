@@ -5,7 +5,7 @@
 
 import { CodewireError, TimeoutError } from '@codewire/sdk';
 import type { CommandHandle, Sandbox, SandboxSessionState } from '@codewire/sdk';
-import { escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { escapeShellArg, runCommandViaShell, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   ProcessHandle,
@@ -13,8 +13,6 @@ import type {
   RunCommandOptions,
   StartProcessOptions,
 } from '@computesdk/provider';
-
-export const DEFAULT_EXEC_TIMEOUT_MS = 300_000;
 
 // SendSessionInput caps each RPC payload at 64 KiB; 24 KiB raw -> 32 KiB base64 + newline.
 const STDIN_RAW_CHUNK_BYTES = 24 * 1024;
@@ -145,134 +143,118 @@ async function launchBackgroundSessionWithRetry(
 }
 
 /**
- * Stream a command's stdout/stderr live through `@codewire/sdk`'s `StreamExec`
- * RPC (`sandbox.commands.run` with `onStdout`/`onStderr`).
+ * The longest timeout one unary `Exec` may carry. `@codewire/sdk` sends anything
+ * longer (and the SDK has no way to send "no timeout" that survives its 30 s/120 s
+ * transport default) over `StreamExec`, which carries no server-side timeout, so
+ * the command would only be cut off client-side (`UNARY_EXEC_MAX_TIMEOUT_SECONDS`
+ * in @codewire/sdk dist/esm/exec.js: Cloudflare's proxy aborts silent unary calls).
+ */
+export const UNARY_EXEC_MAX_TIMEOUT_MS = 60_000;
+
+/** One exec request, as the unary RPC or the shell tier's helper commands need it. */
+export type CodewireExec = (
+  command: string,
+  options: { cwd?: string; env?: Record<string, string>; timeoutSeconds: number }
+) => Promise<CommandResult>;
+
+/**
+ * Run a foreground command. A command with a timeout of at most 60 s and no
+ * output callbacks is one unary `Exec`, which the server kills at the timeout
+ * (mapped to exit 124). Everything else (no timeout, a longer timeout, live
+ * output) runs as a shell job through `runCommandViaShell`, so nothing cuts an
+ * unlimited command short and a given timeout kills the job in the sandbox.
+ */
+export async function runForegroundCommand(
+  exec: CodewireExec,
+  command: string,
+  options: RunCommandOptions = {}
+): Promise<CommandResult> {
+  const startTime = Date.now();
+  if (options.timeout !== undefined && options.timeout <= 0) {
+    return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: 0 };
+  }
+  const unary = (cmd: string, opts: RunCommandOptions | undefined, timeoutMs: number) =>
+    exec(cmd, {
+      cwd: opts?.cwd,
+      env: opts?.env,
+      timeoutSeconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+    }).catch((error: unknown): CommandResult => {
+      if (isTimeoutError(error)) {
+        return {
+          stdout: '',
+          stderr: error instanceof Error ? error.message : String(error),
+          exitCode: TIMEOUT_EXIT_CODE,
+          durationMs: Date.now() - startTime,
+        };
+      }
+      throw error;
+    });
+
+  if (
+    options.timeout !== undefined &&
+    options.timeout <= UNARY_EXEC_MAX_TIMEOUT_MS &&
+    !options.onStdout &&
+    !options.onStderr
+  ) {
+    const result = await unary(command, options, options.timeout);
+    return { ...result, durationMs: Date.now() - startTime };
+  }
+  return runCommandViaShell(
+    (cmd, opts) => unary(cmd, opts, Math.min(opts?.timeout ?? UNARY_EXEC_MAX_TIMEOUT_MS, UNARY_EXEC_MAX_TIMEOUT_MS)),
+    command,
+    options
+  );
+}
+
+function sandboxExec(sandbox: Sandbox): CodewireExec {
+  return async (command, { cwd, env, timeoutSeconds }) => {
+    const startTime = Date.now();
+    const result = await sandbox.commands.run(['sh', '-c', command], { cwd, env, timeout: timeoutSeconds });
+    return {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+      durationMs: Date.now() - startTime,
+    };
+  };
+}
+
+/**
+ * Run a command through a `Sandbox`: `background: true` launches it detached;
+ * otherwise see `runForegroundCommand` (output callbacks get live output from
+ * the shell tier).
  */
 export async function streamCodewireCommand(
   sandbox: Sandbox,
   command: string,
   options: RunCommandOptions = {}
 ): Promise<CommandResult> {
-  const startTime = Date.now();
-  const durationMs = () => Date.now() - startTime;
-
   if (options.background) {
+    const startTime = Date.now();
     const detached = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 </dev/null &`;
-    const timeoutMs = options.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-    const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+    // The launch returns at once; the detached command itself has no deadline.
     const result = await sandbox.commands.run(['sh', '-c', detached], {
       cwd: options.cwd,
       env: options.env,
-      timeout: timeoutSeconds,
+      timeout: UNARY_EXEC_MAX_TIMEOUT_MS / 1000,
     });
     return {
       stdout: result.stdout,
       stderr: result.stderr,
       exitCode: result.exitCode,
-      durationMs: durationMs(),
+      durationMs: Date.now() - startTime,
     };
   }
-
-  if (options.timeout !== undefined && options.timeout <= 0) {
-    return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs() };
-  }
-
-  let stdout = '';
-  let stderr = '';
-  const onStdout = (chunk: string) => {
-    stdout += chunk;
-    safeCall(options.onStdout, chunk);
-  };
-  const onStderr = (chunk: string) => {
-    stderr += chunk;
-    safeCall(options.onStderr, chunk);
-  };
-
-  const timeoutSeconds =
-    options.timeout !== undefined
-      ? options.timeout / 1000
-      : DEFAULT_EXEC_TIMEOUT_MS / 1000;
-
-  try {
-    const result = await sandbox.commands.run(['sh', '-c', command], {
-      cwd: options.cwd,
-      env: options.env,
-      timeout: timeoutSeconds,
-      onStdout,
-      onStderr,
-    });
-    return {
-      stdout: result.stdout,
-      stderr: result.stderr,
-      exitCode: result.exitCode,
-      durationMs: durationMs(),
-    };
-  } catch (error) {
-    if (
-      isTimeoutError(error) ||
-      (error instanceof CodewireError &&
-        error.status === 499 &&
-        options.timeout !== undefined &&
-        durationMs() >= options.timeout)
-    ) {
-      return {
-        stdout,
-        stderr,
-        exitCode: TIMEOUT_EXIT_CODE,
-        durationMs: durationMs(),
-      };
-    }
-    throw error;
-  }
+  return runForegroundCommand(sandboxExec(sandbox), command, options);
 }
 
-/**
- * Execute a command via `@codewire/sdk`: streams when `onStdout`/`onStderr`
- * callbacks are supplied, launches a durable session when `background: true`,
- * and otherwise uses unary `Exec`.
- */
+/** Execute a command via `@codewire/sdk`'s `SandboxCommands`. */
 export async function runCodewireCommand(
   sandbox: Sandbox,
   command: string,
   options?: RunCommandOptions
 ): Promise<CommandResult> {
-  if (options?.onStdout || options?.onStderr || options?.background) {
-    return streamCodewireCommand(sandbox, command, options);
-  }
-
-  const startTime = Date.now();
-  const durationMs = () => Date.now() - startTime;
-
-  if (options?.timeout !== undefined && options.timeout <= 0) {
-    return { stdout: '', stderr: '', exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs() };
-  }
-
-  const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-  const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-
-  try {
-    const result = await sandbox.commands.run(['sh', '-c', command], {
-      cwd: options?.cwd,
-      env: options?.env,
-      timeout: timeoutSeconds,
-    });
-    return {
-      stdout: result.stdout,
-      stderr: result.stderr,
-      exitCode: result.exitCode,
-      durationMs: durationMs(),
-    };
-  } catch (error) {
-    if (isTimeoutError(error)) {
-      return {
-        stdout: '',
-        stderr: error instanceof Error ? error.message : String(error),
-        exitCode: TIMEOUT_EXIT_CODE,
-        durationMs: durationMs(),
-      };
-    }
-    throw error;
-  }
+  return streamCodewireCommand(sandbox, command, options);
 }
 
 export class CodewireProcessHandle implements ProcessHandle {

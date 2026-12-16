@@ -16,7 +16,7 @@ import {
   SandboxNotFoundError,
 } from 'railway';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { railwayRegions, railwaySizes } from './metadata';
+import { railwayLifetime, railwayRegions, railwaySizes } from './metadata';
 import type { RailwayConfig } from './metadata';
 
 export { railwayMetadata } from './metadata';
@@ -379,7 +379,18 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
   sizes: railwaySizes,
   methods: {
     instances: {
+      lifetime: railwayLifetime,
       create: async (config: RailwayConfig, options?: CreateInstanceOptions) => {
+        // Idle expiry destroys the sandbox. For an explicit lifetime, ensure
+        // that expiry can't occur before the requested lifetime even if idle.
+        if (options?.timeout !== undefined) {
+          const minimumIdleMinutes = Math.ceil(options.timeout / 60_000);
+          const idleTimeoutMinutes = options.idleTimeoutMinutes ?? (minimumIdleMinutes <= 5 ? minimumIdleMinutes : 0);
+          if (typeof idleTimeoutMinutes === 'number' && idleTimeoutMinutes > 0 && idleTimeoutMinutes < minimumIdleMinutes) {
+            throw new Error('Railway idleTimeoutMinutes would destroy the sandbox before the requested lifetime');
+          }
+          options = { ...options, idleTimeoutMinutes };
+        }
         const client = resolveClientOptions(config);
 
         try {

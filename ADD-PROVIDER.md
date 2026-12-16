@@ -296,6 +296,72 @@ interface InstanceInfo {
 }
 ```
 
+## 3a. Lifetime, Timeouts, Pause (required)
+
+The router places sandboxes by these declarations ("I need 72 hours" only goes to
+a provider that can run 72 hours), so every adapter declares them, and the
+adapter's behaviour must match what it declares. The conformance suite
+(`runProviderTestSuite`) checks the declaration offline. See the
+[adapter lifetime and lifecycle table](docs/reference/sandbox-lifetimes.md) for current coverage.
+That table is generated from the declarations: run `pnpm lifetimes:table` after changing one (CI checks it).
+
+### `lifetime` — always declared
+
+| Declare | When |
+|---|---|
+| `{ maxMs, defaultMs? }` | The longest continuous running interval the adapter can arrange for one create request on the vendor's best generally available plan. Count fixed delete, stop, pause, and archive deadlines. Include extensions completed as part of create and document plan differences. |
+| `{ unbounded: true, defaultMs? }` | The adapter can create a sandbox without a fixed runtime cap. Document any idle behavior that can affect continuous execution. |
+| `{ routed: true }` | Only the hosted platform provider. |
+| `{ unknown: true, defaultMs? }` | The vendor limit has not been verified. These providers cannot satisfy a minimum-lifetime request. |
+
+- Cite the source (docs URL or SDK type) next to every `maxMs` / `unbounded`.
+- `defaultMs` = what the adapter applies when the caller passes no `timeout`.
+- An empty `lifetime: {}` doesn't type-check. Never leave it out.
+
+### `create({ timeout })`
+
+- Core refuses `timeout <= 0` and `timeout > maxMs` before your `create` runs
+  (`InstanceLifetimeError`), and turns `minLifetimeMs` into `timeout`. The adapter
+  never sees `minLifetimeMs`.
+- Map `options.timeout ?? config.timeout ?? <default>` to the vendor's
+  **absolute** lifetime field, in every create path (fresh, template, snapshot
+  restore). Use `lifetimeSeconds(ms)` / `lifetimeMinutes(ms)` from
+  `@computesdk/provider` (rounds up, at least 1). Clamp `config.timeout` to `maxMs`.
+- Never use `timeout` as an idle timer, a readiness/poll deadline, or an HTTP
+  timeout. Those get their own config fields.
+- If a vendor offers no native fixed lifetime, use the requested duration to select a configuration that stays available that long. The platform enforces its own deadline.
+
+### `extendLifetime(instance, ms)` — when the vendor can move the deadline
+
+The deadline becomes **now + ms**. A vendor that counts from creation gets
+`age + ms`; a vendor that only adds time adds what reaches now + ms (nothing if
+the deadline is already later). Core has already refused `ms > maxMs`.
+
+### `pause` / `resume` — when the vendor has them
+
+Implement both, with `pauseCapabilities: { memory }` (whether running processes
+and memory survive). Hibernate/suspend + resume counts.
+
+### `runCommand({ timeout })`
+
+- On timeout: kill the command and **return** `exitCode: 124` (`TIMEOUT_EXIT_CODE`). Never throw for a timeout.
+- No `timeout` (core turns `0` into none): no adapter-imposed kill. If the
+  vendor API requires one, pass its maximum; if the vendor caps a single exec
+  below the caller's timeout, run it through `runCommandViaShell`.
+- Core returns 124 itself if the adapter hasn't answered by `timeout + 30s`; that
+  is a backstop, not an implementation.
+
+### `metadata.ts`
+
+Adapters with a `./metadata` entry export the same lifetime, `extendable` and
+pause declarations from it; `index.ts` imports them from there, so the two can't drift.
+
+### Tests
+
+Unit-test (mocked vendor SDK): the timeout → native field mapping (default,
+rounding, restore path), `extendLifetime`, pause/resume, and a command timeout
+returning 124.
+
 ## 4. Optional Methods
 
 ### Filesystem
