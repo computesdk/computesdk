@@ -565,7 +565,6 @@ const CLOUD_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
   excludes: ['/tmp'],
   fork: true,
   readiness: 'immediate',
-  createOptions: { ephemeral: false },
 };
 
 function makeProvider(backend: 'local' | 'cloud') {
@@ -805,8 +804,9 @@ function makeProvider(backend: 'local' | 'cloud') {
 
       snapshot: {
         // Local supports live full-memory fork snapshots; cloud supports live
-        // disk-only snapshots on persistent (`ephemeral: false`) sandboxes,
-        // falling back to stop-capture-restart only on older cloud backends.
+        // disk-only snapshots on running sandboxes (ephemeral or persistent),
+        // falling back to stop-capture-restart for persistent sandboxes on older
+        // cloud backends.
         capabilities:
           backend === 'local' ? LOCAL_SNAPSHOT_CAPABILITIES : CLOUD_SNAPSHOT_CAPABILITIES,
 
@@ -837,12 +837,6 @@ function makeProvider(backend: 'local' | 'cloud') {
                 `Microsandbox cloud does not support live full-memory snapshots. Use scope: 'disk' or backend: 'local'.`,
               );
             }
-            const cfg = await sandbox.config();
-            if (extractLifecycle(cfg).ephemeral) {
-              throw new Error(
-                `Microsandbox cloud snapshots require a persistent sandbox. Create ${instanceId} with ephemeral: false to snapshot it.`,
-              );
-            }
             if (wasRunning) {
               try {
                 const checkpoint = await buildCheckpoint(false);
@@ -866,12 +860,16 @@ function makeProvider(backend: 'local' | 'cloud') {
             }
           }
 
-          // Stopped disk-only fallback; stopping an ephemeral sandbox removes it.
+          // Stopped disk-only fallback; stopping an ephemeral sandbox removes it,
+          // and stopped ephemeral cloud sandboxes cannot be snapshotted.
           const cfg = await sandbox.config();
-          if (wasRunning && extractLifecycle(cfg).ephemeral) {
+          if (extractLifecycle(cfg).ephemeral && (wasRunning || ctx.kind === 'remote')) {
             throw new Error(
-              `Microsandbox sandbox ${instanceId} is ephemeral and would be removed by the stop a snapshot requires. ` +
-                `Create it with ephemeral: false to snapshot it.`,
+              wasRunning
+                ? `Microsandbox sandbox ${instanceId} is ephemeral and would be removed by the stop a snapshot requires. ` +
+                    `Create it with ephemeral: false to snapshot it.`
+                : `Microsandbox cloud snapshots of stopped sandboxes require a persistent sandbox. ` +
+                    `Create ${instanceId} with ephemeral: false, or snapshot it while running.`,
             );
           }
 
