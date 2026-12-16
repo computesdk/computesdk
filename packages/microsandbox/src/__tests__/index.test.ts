@@ -1179,7 +1179,7 @@ describe('microsandbox provider', () => {
     expect(mock.ensureRunningCalls).toBe(1);
 
     await expect(
-      provider.snapshot!.create(persistent.instanceId, { name: 'bad', scope: 'full' }),
+      provider.snapshot!.create('does-not-exist', { name: 'bad', scope: 'full' }),
     ).rejects.toThrow(/does not support live full-memory snapshots/i);
 
     await provider.instances.create({ name: 'cloud-restored', snapshotId: ephemeralSnap.id });

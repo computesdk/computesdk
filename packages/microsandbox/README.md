@@ -111,7 +111,7 @@ Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`,
 | `getInfo` | Yes | Yes |
 | `getUrl` | Yes (pre-declared ports) | Not available |
 
-Sandboxes are ephemeral by default and are deleted when they stop, with a 15-minute default idle timeout. Set `ephemeral: false` to retain a sandbox after stopping (required for cloud disk snapshots), and pass `timeout` (in milliseconds) to override the idle and default command timeout.
+Sandboxes are ephemeral by default and are deleted when they stop, with a 15-minute default idle timeout. Set `ephemeral: false` to retain a sandbox after stopping (required to snapshot a stopped cloud sandbox, or on older cloud backends without live capture), and pass `timeout` (in milliseconds) to override the idle and default command timeout.
 
 ## License
 
