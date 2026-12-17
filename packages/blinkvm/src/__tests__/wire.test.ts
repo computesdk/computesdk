@@ -436,6 +436,24 @@ describe('blinkvm wire mapping', () => {
     expect(sdk.Sandbox.connect).not.toHaveBeenCalled();
   });
 
+  it('looks up at most 8 listed sandboxes at once', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `s${i}`);
+    sdk.Sandbox.list.mockReturnValue(paginator(ids.map(sandboxId => ({ sandboxId }))));
+    let inFlight = 0;
+    let peak = 0;
+    sdk.Sandbox.connectQuiet.mockImplementation(async (id: string) => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise(res => setTimeout(res, 1));
+      inFlight -= 1;
+      return sdk.fakeSandbox(id);
+    });
+
+    const listed = await blinkvm({ apiKey: 'odr_key' }).instances.list();
+
+    expect(listed.map(instance => instance.instanceId)).toEqual(ids);
+    expect(peak).toBe(8);
+  });
+
   it('skips sandboxes whose lookup fails, and fails only when every lookup does', async () => {
     const serverError = Object.assign(new Error('internal'), { status: 500 });
     sdk.Sandbox.list.mockReturnValue(paginator([{ sandboxId: 'a' }, { sandboxId: 'gone' }, { sandboxId: 'flaky' }]));
