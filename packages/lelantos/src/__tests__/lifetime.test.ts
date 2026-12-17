@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lelantos } from '../index';
 
 const { setTimeout, create } = vi.hoisted(() => {
@@ -15,7 +15,7 @@ describe('lelantos lifetime (mock-only)', () => {
 
   // The e2b SDK's 24-hour limit is E2B's plan limit, not lelantos's: no maximum is declared.
   it('declares the default lifetime and no maximum', () => {
-    expect(lelantos({ apiKey: 'lel_test' }).instances.lifetime).toEqual({ defaultMs: 300_000, extendable: true });
+    expect(lelantos({ apiKey: 'lel_test' }).instances.lifetime).toEqual({ unknown: true, defaultMs: 300_000, extendable: true });
   });
 
   it('sets the timeout to ms from now', async () => {
@@ -24,5 +24,21 @@ describe('lelantos lifetime (mock-only)', () => {
     expect(setTimeout).toHaveBeenLastCalledWith(600_000);
     await instance.extendLifetime!(2 * 86_400_000);
     expect(setTimeout).toHaveBeenLastCalledWith(2 * 86_400_000);
+  });
+});
+
+describe('lelantos create timeout mapping (mock-only)', () => {
+  beforeEach(() => { create.mockClear(); });
+
+  it('sends the default, the configured and the requested lifetime as timeoutMs', async () => {
+    await lelantos({ apiKey: 'lel_test' }).instances.create();
+    await lelantos({ apiKey: 'lel_test', timeout: 900_000 }).instances.create();
+    await lelantos({ apiKey: 'lel_test', timeout: 900_000 }).instances.create({ timeout: 72 * 3_600_000 });
+    expect(create.mock.calls.map((c) => (c[0] as { timeoutMs: number }).timeoutMs)).toEqual([300_000, 900_000, 72 * 3_600_000]);
+  });
+
+  it('sends the lifetime on the template / snapshot path too', async () => {
+    await lelantos({ apiKey: 'lel_test' }).instances.create({ snapshotId: 'snap-1', timeout: 600_000 });
+    expect(create).toHaveBeenLastCalledWith('snap-1', expect.objectContaining({ timeoutMs: 600_000 }));
   });
 });

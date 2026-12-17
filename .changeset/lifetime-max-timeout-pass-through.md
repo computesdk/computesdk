@@ -1,0 +1,75 @@
+---
+"@computesdk/agent37": patch
+"@computesdk/amber": patch
+"@computesdk/archil": patch
+"@computesdk/arker": patch
+"@computesdk/aws": patch
+"@computesdk/bead": patch
+"@computesdk/beam": patch
+"@computesdk/blaxel": patch
+"@computesdk/boat": patch
+"@computesdk/boxlite": patch
+"@computesdk/brezel": patch
+"@computesdk/briq": patch
+"@computesdk/buddy": patch
+"@computesdk/buildpulse": patch
+"@computesdk/cocoonstack": patch
+"@computesdk/codewire": patch
+"@computesdk/collimate": patch
+"@computesdk/createos-sandbox": patch
+"@computesdk/daytona": patch
+"@computesdk/e2b": patch
+"@computesdk/ec2-firecrab": patch
+"@computesdk/freestyle": patch
+"@computesdk/gcp": patch
+"@computesdk/getrollouts": patch
+"@computesdk/givemeanode": patch
+"@computesdk/gravixlayer": patch
+"@computesdk/groundbox": patch
+"@computesdk/heaven": patch
+"@computesdk/hopx": patch
+"@computesdk/inis": patch
+"@computesdk/instabox": patch
+"@computesdk/isorun": patch
+"@computesdk/kosa8": patch
+"@computesdk/kubi": patch
+"@computesdk/leap0": patch
+"@computesdk/lightning": patch
+"@computesdk/lizard": patch
+"@computesdk/lumicage": patch
+"@computesdk/maritime": patch
+"@computesdk/microsandbox": patch
+"@computesdk/miosa": patch
+"@computesdk/modal": patch
+"@computesdk/neevcloud": patch
+"@computesdk/northflank": patch
+"@computesdk/novita": patch
+"@computesdk/offstage": patch
+"@computesdk/pethost": patch
+"@computesdk/platinum": patch
+"@computesdk/platinum-browser": patch
+"@computesdk/promigence": patch
+"@computesdk/provider": patch
+"@computesdk/railway": patch
+"@computesdk/render": patch
+"@computesdk/run-cloud": patch
+"@computesdk/runloop": patch
+"@computesdk/runtime": patch
+"@computesdk/sail": patch
+"@computesdk/sandbox-cli": patch
+"@computesdk/sandbox0": patch
+"@computesdk/sprites": patch
+"@computesdk/styne": patch
+"@computesdk/superserve": patch
+"@computesdk/tenki": patch
+"@computesdk/tensorlake": patch
+"@computesdk/test-utils": patch
+"@computesdk/uno": patch
+"@computesdk/upstash": patch
+"@computesdk/vercel": patch
+"computesdk": patch
+---
+
+Lifetime metadata is information only. `lifetime.maxMs` is the provider's known maximum timeout: the longest time a sandbox can run before the provider ends it. For plan-dependent limits, `maxMs` is the lowest plan, and every plan is listed in `maxMsByPlan`. `unbounded` means the provider documents no maximum timeout. `unknown` means no maximum is documented. Idle stops, spend caps, credit pools, and spot interruption are not part of this value.
+
+The SDK no longer refuses or shortens a timeout or extension because of its length. Adapters send the requested value to the provider, which accepts or rejects it. Core checks only invalid or non-positive values and an explicit `minLifetimeMs`. The adapters that clamped or refused long timeouts now pass them through. The idle-timer and default-timeout overrides are removed from Daytona and E2B. Heaven is `unknown`, because the service shuts down on December 24, 2026. Instabox declares the Free plan's 2-hour maximum run.

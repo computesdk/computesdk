@@ -31,6 +31,28 @@ describe('platform router options', () => {
     expect(sent()).toEqual({ size: 'large', strategy: 'cheapest', byok: 'first', only: ['e2b', 'modal'], ignore: ['modal'] });
   });
 
+  it('forwards a 72-hour minimum for create and plan', async () => {
+    const { provider, sent } = setup();
+    const minLifetimeMs = 72 * 3_600_000;
+    await provider.sandbox.create({ minLifetimeMs });
+    expect(sent()).toEqual({ minLifetimeMs });
+    await provider.sandbox.plan!({ minLifetimeMs, timeout: minLifetimeMs });
+    expect(sent()).toEqual({ minLifetimeMs, timeoutMs: minLifetimeMs, dryRun: true });
+  });
+
+  it('converts an extension from now to the router total from creation', async () => {
+    const { provider, fetcher, sent } = setup();
+    const sandbox = await provider.sandbox.create();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(detail.createdAt) + 1_500);
+    try {
+      await sandbox.extendLifetime!(60_000);
+      expect(String(fetcher.mock.calls.at(-1)![0])).toContain('/api/v1/sandboxes/sb_route/extend');
+      expect(sent()).toEqual({ timeoutMs: 62_000 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('forwards ports at create', async () => {
     const { provider, sent } = setup();
     await provider.instances!.create({ ports: [3000, 8080] });

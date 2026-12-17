@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /** Subset of `SailConfig` without `@sailresearch/sdk` types. */
 export interface SailMetadataConfig {
@@ -72,8 +72,23 @@ export const sailSizes: InstanceSizeResolver<SailMetadataConfig> = (_config, pro
   };
 };
 
-/** maxLifetimeSeconds is sent only for a create `timeout`; omitted, Sail's lifetime is unlimited. */
+// Unbounded: `maxLifetimeSeconds` is sent only for a create `timeout` ("Omit for
+// unlimited lifetime", @sailresearch/sdk native/index.d.ts `CreateSailboxRequest`;
+// "Omit the option for no fixed lifetime. It also works when creating a Sailbox
+// from a checkpoint", https://docs.sailresearch.com/sailboxes-lifecycle#limit-the-lifetime).
+// Sailboxes have "infinite runtimes" on every plan (https://docs.sailresearch.com/sailboxes).
+// Idle termination (`terminateAfterIdleSeconds`) is opt-in and never sent, and
+// autosleep is turned off on every create path (`autoSleep: { automatic: false }`
+// on a fresh create, `setAutoSleep` after a checkpoint restore); "`never` keeps
+// the Sailbox running until you sleep, pause, or terminate it yourself"
+// (https://docs.sailresearch.com/sailboxes-autosleep).
 export const sailLifetime = { unbounded: true } as const;
+
+// Unknown: `sandbox.run` streams the command through the native client and sends
+// `timeoutSeconds` ("Wall-clock limit in seconds before the server kills the
+// command", @sailresearch/sdk 0.18.2 native/index.d.ts `ExecStartOptions`) with no
+// stated maximum, and nothing says an untimed command runs without limit.
+export const sailCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const sailPauseCapabilities: PauseCapabilities = { memory: true };
@@ -87,12 +102,12 @@ export function sailMetadata(config: SailMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, sailSizes),
     regions: createRegionManager(config, sailRegions),
-    sandbox: { lifetime: { ...sailLifetime, extendable: false }, pause: sailPauseCapabilities },
+    sandbox: { lifetime: { ...sailLifetime, extendable: false }, commandLimit: sailCommandLimit, pause: sailPauseCapabilities },
   };
 }

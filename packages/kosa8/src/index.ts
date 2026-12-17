@@ -23,6 +23,7 @@ import type {
   CommandResult,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  DeclaredCommandLimit,
   InstanceInfo,
   InstanceSizeClass,
   RunCommandOptions,
@@ -165,6 +166,12 @@ const MAX_TTL_S = 90 * 86400;
 
 /** Exit code reported when `runCommand`'s timeout stops a command (as coreutils `timeout` does). */
 const TIMEOUT_EXIT = 124;
+
+// runCommand sends the buffered exec (POST /v1/sandboxes/{id}/exec, one answer when the command ends),
+// whose "Longest run" is 90 s (https://docs.kosa8.com/concepts/exec.md; https://docs.kosa8.com/limits/:
+// "Buffered exec | 90 s (`timeout_s` up to 90)"). A longer `timeout` only sets the in-sandbox
+// GNU `timeout` (execArgv), so the 90 s cap still holds.
+const KOSA8_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 90_000 };
 
 /** Names the marker file a timed command creates once it returns (see execArgv). */
 const DONE_ENV = 'KOSA8_DONE';
@@ -351,8 +358,10 @@ export function createBody(config: Kosa8Config, options: CreateInstanceOptions =
   }
   if (options.sleepAfterSeconds !== undefined) body.sleep_after_s = options.sleepAfterSeconds;
   if (typeof options.timeout === 'number' && options.timeout > 0) {
-    // kosa8 deletes the sandbox when its lifetime ends; the API's shortest lifetime is 60 s.
-    body.ttl_s = Math.min(MAX_TTL_S, Math.max(MIN_TTL_S, Math.ceil(options.timeout / 1000)));
+    // kosa8 ends the sandbox when its lifetime ends; the API's shortest lifetime is 60 s. Past the
+    // longest (90 days) it gets no ttl_s, so it lives until destroyed, which outlasts the request.
+    const ttl = Math.max(MIN_TTL_S, Math.ceil(options.timeout / 1000));
+    if (ttl <= MAX_TTL_S) body.ttl_s = ttl;
   }
   return body;
 }
@@ -639,9 +648,11 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
 
       pauseCapabilities: { memory: true },
 
-      // No default lifetime: a sandbox lives until it is destroyed, unless created with `timeout`.
-      // Each extend reaches up to 90 days from now, so nothing caps the total either.
+      // No maximum: "Sandbox lifetime, `ttl_s` | 60 s to 90 days, or none" (https://docs.kosa8.com/limits/), and
+      // PATCH takes `ttl_s` / `delete_after` as null (https://docs.kosa8.com/api/sandboxes/). A timeout or extension
+      // past 90 days is sent as no delete time.
       lifetime: { unbounded: true },
+      commandLimit: KOSA8_COMMAND_LIMIT,
 
       // Moves the sandbox's delete time later by `ms`. A sandbox with no delete time has no limit to extend.
       extendLifetime: async (sandbox: Kosa8Sandbox, ms: number): Promise<void> => {
@@ -649,11 +660,11 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
         if (!current) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
         sandbox.data = current;
         if (current.delete_after == null) return;
-        // `ms` more from now, within the API's 90 days; a deadline already that late stays.
-        const deleteAfter = Date.now() + Math.min(ms, MAX_TTL_S * 1000);
+        // `ms` more from now; a deadline already that late stays. Past the API's 90 days, the delete time is cleared.
+        const deleteAfter = Date.now() + ms;
         if (current.delete_after >= deleteAfter) return;
         const data = await request<{ sandbox: Kosa8SandboxData }>(sandbox, 'PATCH', sandboxPath(sandbox.id), {
-          delete_after: Math.floor(deleteAfter),
+          delete_after: ms > MAX_TTL_S * 1000 ? null : Math.floor(deleteAfter),
         });
         // A 404 here means the sandbox was deleted between the read and the update.
         if (!data) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);

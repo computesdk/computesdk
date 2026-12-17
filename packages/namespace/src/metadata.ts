@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -51,6 +52,8 @@ export interface NamespaceConfig {
   snapshotVolume?: boolean | NamespaceSnapshotVolumeOptions;
   /** How long `snapshot.create` waits for the volume snapshot to commit (default: 300000). */
   snapshotTimeoutMs?: number;
+  /** Default instance lifetime in ms (the create `deadline`) when a create passes no `timeout` (default: 1 hour). */
+  timeout?: number;
 }
 
 /**
@@ -118,6 +121,25 @@ export const namespaceSizes: InstanceSizeResolver<NamespaceConfig> = (config, pr
   };
 };
 
+/** Lifetime when neither the create nor the config sets `timeout`. */
+export const NAMESPACE_DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
+
+/**
+ * "Every instance has a deadline ... At the deadline, the instance is deleted"
+ * (https://namespace.so/docs/platform/instances/lifecycle.md#deadline). The docs
+ * publish no maximum deadline; workspaces can cap it by policy ("if a workspace
+ * is configured with a maximum deadline of 24h ... the resulting instance will
+ * have a deadline of 24h", @namespacelabs/sdk compute_pb.d.ts,
+ * CreateInstanceRequest.deadline). With no published ceiling the limit is
+ * unknown. ExtendInstance moves the deadline (`new_deadline`, `ensure_minimum`).
+ */
+export const namespaceLifetime = { unknown: true, defaultMs: NAMESPACE_DEFAULT_TIMEOUT_MS } as const;
+
+// One foreground command is one buffered CommandService/RunCommandSync POST answered when the
+// command ends (`runCommand` in index.ts), so Node's fetch gives up after 300 s waiting for the
+// response headers, whatever `timeout` (Connect-Timeout-Ms) asks for.
+export const namespaceCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `namespace(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
@@ -127,12 +149,12 @@ export function namespaceMetadata(config: NamespaceConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'namespace',
     sizes: createInstanceSizeManager(config, namespaceSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...namespaceLifetime, extendable: true }, commandLimit: namespaceCommandLimit },
   };
 }

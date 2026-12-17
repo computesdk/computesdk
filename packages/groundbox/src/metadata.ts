@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -36,7 +37,7 @@ export const MAX_VCPUS = 16;
 /** The largest standard size that was booted and measured through this adapter (xl). */
 export const VERIFIED_MAX_VCPUS = 8;
 export const MAX_MEMORY_GB_PER_VCPU = 4;
-/** Lifetimes: one hour unless a timeout is given, 30 days at most, renewable. */
+/** Lifetimes: one hour unless a timeout is given, 30 days at most, renewable (@groundbox/sdk SANDBOX_DEFAULT_TIMEOUT_MINUTES, SANDBOX_MAX_TIMEOUT_MINUTES). */
 export const DEFAULT_LIFETIME_MINUTES = 60;
 export const MAX_LIFETIME_MINUTES = 30 * 24 * 60;
 
@@ -64,10 +65,29 @@ export const groundboxSizes: InstanceSizeResolver<GroundboxConfig> = (_config, p
   return { status: 'supported', nativeOptions: { cpus: profile.vcpus, memory_gb: memoryGb } };
 };
 
+/** Until a card is on file, "Each sandbox lives at most 60 minutes from its start" (https://groundbox.dev/docs/api#agent-trial). */
+export const NO_CARD_MAX_LIFETIME_MS = 60 * 60_000;
+
+/**
+ * `timeout_minutes` is the sandbox's lifetime: "The longest timeout is 720 hours (43,200 minutes)"
+ * (https://groundbox.dev/docs/sandboxes). A team with no card on file gets 60 minutes at most, and
+ * the adapter can't tell which a key belongs to, so 60 minutes is all it guarantees. The idle pause
+ * (`idle_timeout_seconds`) is opt-in and the adapter never sets it.
+ */
 export const groundboxLifetime = {
   defaultMs: DEFAULT_LIFETIME_MINUTES * 60_000,
-  maxMs: MAX_LIFETIME_MINUTES * 60_000,
+  maxMs: NO_CARD_MAX_LIFETIME_MS,
+  maxMsByPlan: { 'no-card': NO_CARD_MAX_LIFETIME_MS, 'card-on-file': MAX_LIFETIME_MINUTES * 60_000 },
 } as const;
+
+/**
+ * One foreground command: runCommand in index.ts calls `run_command` (@groundbox/sdk 0.6.44,
+ * one buffered POST /sandboxes/{id}/exec through the global `fetch`), so Node's fetch (undici)
+ * gives up after its 300 s headers timeout, short of the API's 3600 s `timeout_s` maximum
+ * (SDK EXEC_MAX_TIMEOUT_S). A command with no `timeout` gets `timeout_s` 60 (the adapter's
+ * DEFAULT_COMMAND_TIMEOUT_S, the SDK's EXEC_DEFAULT_TIMEOUT_S).
+ */
+export const groundboxCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 60_000 };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const groundboxPauseCapabilities: PauseCapabilities = { memory: true };
@@ -81,12 +101,12 @@ export function groundboxMetadata(config: GroundboxConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'groundbox',
     sizes: createInstanceSizeManager(config, groundboxSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...groundboxLifetime, extendable: true }, pause: groundboxPauseCapabilities },
+    sandbox: { lifetime: { ...groundboxLifetime, extendable: true }, pause: groundboxPauseCapabilities, commandLimit: groundboxCommandLimit },
   };
 }

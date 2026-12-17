@@ -25,10 +25,10 @@ import {
 } from '@aws-sdk/client-bedrock-agentcore';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { randomUUID } from 'node:crypto';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
-import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, clampSessionTimeout } from './internal.js';
-import { agentcoreLifetime, DEFAULT_SESSION_TIMEOUT_SECONDS } from './metadata.js';
+import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, toSessionTimeoutSeconds } from './internal.js';
+import { agentcoreLifetime, agentcoreCommandLimit, DEFAULT_SESSION_TIMEOUT_SECONDS } from './metadata.js';
 
 export { agentcoreMetadata } from './metadata.js';
 export type { AgentCoreMetadataConfig } from './metadata.js';
@@ -53,7 +53,7 @@ export interface AgentCoreConfig {
   profile?: string;
   /** Explicit credentials. If omitted, the default AWS credential chain is used. */
   credentials?: AwsCredentialIdentity | AwsCredentialIdentityProvider;
-  /** Session idle timeout in seconds (max 28800 / 8h). Overridden by per-create `timeout`. */
+  /** Session lifetime (absolute TTL, not idle) in seconds, default 900, max 28800 / 8h. Overridden by per-create `timeout`. */
   sessionTimeoutSeconds?: number;
 }
 
@@ -181,17 +181,16 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
       // regardless of activity: 900 s by default, 28,800 s (8 h) at most.
       // AgentCore has no call to lengthen a running session.
       lifetime: agentcoreLifetime,
+      commandLimit: agentcoreCommandLimit,
       create: async (config: AgentCoreConfig, options?: CreateInstanceOptions) => {
         const client = createClient(config);
         const codeInterpreterIdentifier = config.codeInterpreterIdentifier || DEFAULT_CODE_INTERPRETER;
-        // Per-create `timeout` (ms) wins over config; clamp into AgentCore's
-        // accepted range so an out-of-bounds value doesn't fail with a raw
-        // ValidationException.
-        const sessionTimeoutSeconds = clampSessionTimeout(
-          options?.timeout
-            ? options.timeout / 1000
-            : config.sessionTimeoutSeconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS,
-        );
+        // sessionTimeoutSeconds is AgentCore's absolute session TTL. Per-create
+        // `timeout` (ms) wins over config. Neither is lowered to the 8 h maximum:
+        // AgentCore refuses a longer one.
+        const sessionTimeoutSeconds = options?.timeout
+          ? toSessionTimeoutSeconds(lifetimeSeconds(options.timeout))
+          : toSessionTimeoutSeconds(config.sessionTimeoutSeconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS);
 
         try {
           const response = await client.send(

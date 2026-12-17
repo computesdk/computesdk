@@ -41,14 +41,14 @@ interface DaytonaConfig {
   apiKey?: string;
   /** Unused on Daytona v2, which boots sandboxes from images */
   runtime?: string;
-  /** Sandbox lifetime in milliseconds (Daytona v2 default: 5 minutes, max: 24 hours) */
+  /** Sandbox lifetime in milliseconds (Daytona v2 default: 5 minutes, max: 24 hours on Starter, 48 on Team; sent as given) */
   timeout?: number;
   /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
   sizeImage?: string;
 }
 ```
 
-`instance.extendLifetime(ms)` resets the deadline to `ms` from now (whole seconds, at most 24 hours).
+`instance.extendLifetime(ms)` resets the deadline to `ms` from now (whole seconds, sent as given; Daytona rejects a value above the plan maximum).
 
 ## Features
 
@@ -136,7 +136,7 @@ const sandbox = await compute.sandbox.create({ sizeClass: 'md', timeout: 30 * 60
 
 - `sizeClass` covers `xs` to `lg` (v0 caps a sandbox at 4 vCPU / 8 GiB) and boots `sizeImage` (default `node:22`) with those resources. `lg` gets 20 GiB of disk, v0's per-sandbox maximum.
 - `timeout` becomes v0's wall-clock `ttlMinutes`, rounded up to whole minutes.
-- Without `timeout` a v0 sandbox has no deadline. `extendLifetime(ms)` resets an existing TTL to `ms` from now (whole minutes) and does nothing on a sandbox without one.
+- Without `timeout` a v0 sandbox has no wall-clock deadline. `extendLifetime(ms)` resets an existing TTL to `ms` from now (whole minutes) and does nothing on a sandbox without one.
 - Regions: `us` (sent as v0 `target`).
 
 ## Error Handling

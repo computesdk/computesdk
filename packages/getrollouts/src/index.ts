@@ -14,6 +14,7 @@ import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/p
 import type {
   CommandResult,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
@@ -29,7 +30,10 @@ export interface GetrolloutsConfig {
   apiKey?: string;
   /** Domain of the platform. Falls back to GETROLLOUTS_DOMAIN, then `getrollouts.dev`. */
   domain?: string;
-  /** Sandbox lifetime in milliseconds (default 300000). */
+  /**
+   * Sandbox lifetime in milliseconds when a create passes no `timeout` (default 300000).
+   * Sent as given; the platform refuses one longer than the account's plan allows.
+   */
   timeout?: number;
   /** Template used when `create()` gets no `templateId` (default `base`). */
   templateId?: string;
@@ -55,6 +59,14 @@ export const GETROLLOUTS_DOMAIN = 'getrollouts.dev';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+/**
+ * Longest a sandbox can run on a paid account: "that limit is 24 hours on every paid
+ * account"; "On the free trial sessions last up to 1 hour; any top-up unlocks 24 hours"
+ * (https://getrollouts.dev/guides/long-sessions). A sandbox stops when its timeout expires.
+ */
+export const GETROLLOUTS_MAX_LIFETIME_MS = 86_400_000;
+/** The free-trial session cap, the only limit every account gets (see GETROLLOUTS_MAX_LIFETIME_MS). */
+export const GETROLLOUTS_TRIAL_MAX_LIFETIME_MS = 3_600_000;
 /** Longest single command the REST endpoint accepts, in seconds. */
 const MAX_COMMAND_TIMEOUT_S = 600;
 /** Base64 text per write step, kept well below the kernel's single-argument limit. */
@@ -101,13 +113,17 @@ function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number):
     apiOrigin: originOf(config),
     domain: domainOf(config),
     apiKey: requireKey(config),
-    timeoutMs: timeoutMs ?? (ends ? Math.max(0, ends.getTime() - started.getTime()) : config.timeout ?? DEFAULT_TIMEOUT_MS),
+    timeoutMs: timeoutMs ?? (ends ? Math.max(0, ends.getTime() - started.getTime()) : lifetimeOf(config)),
     createdAt: started,
     envdVersion: s.envdVersion,
   };
 }
 
 const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
+
+/** Lifetime for a create: the request's `timeout`, else the configured one, else the default. */
+const lifetimeOf = (config: GetrolloutsConfig, options?: CreateInstanceOptions): number =>
+  options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS);
 
 type FsRunCommand = (sandbox: GetrolloutsSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
@@ -151,6 +167,13 @@ async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: R
   return { stdout, stderr, exitCode, durationMs: data.durationMs ?? Date.now() - startTime };
 }
 
+/**
+ * One foreground command: runRest sends the commands endpoint `timeout` capped at
+ * MAX_COMMAND_TIMEOUT_S (600 s, the longest the REST endpoint accepts) and defaulting to
+ * DEFAULT_COMMAND_TIMEOUT_MS (60 s); the HTTP/2 stream waits that plus 30 s (client.ts apiRequest).
+ */
+const GETROLLOUTS_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: MAX_COMMAND_TIMEOUT_S * 1000, defaultMs: DEFAULT_COMMAND_TIMEOUT_MS };
+
 export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
   name: 'getrollouts',
   sizes: (config, profile, options) => {
@@ -171,12 +194,20 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
   },
   methods: {
     instances: {
+      // 24 h on paid accounts, 1 h on the free trial (https://getrollouts.dev/guides/long-sessions).
+      // The config can't name the account's plan, so the guarantee is the trial's hour.
+      lifetime: {
+        maxMs: GETROLLOUTS_TRIAL_MAX_LIFETIME_MS,
+        defaultMs: DEFAULT_TIMEOUT_MS,
+        maxMsByPlan: { trial: GETROLLOUTS_TRIAL_MAX_LIFETIME_MS, paid: GETROLLOUTS_MAX_LIFETIME_MS },
+      },
+      commandLimit: GETROLLOUTS_COMMAND_LIMIT,
       create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {
         const apiKey = requireKey(config);
         if (options?.snapshotId) {
           throw new Error('getrollouts does not create sandboxes from snapshots through this provider; pause a sandbox and resume it instead.');
         }
-        const timeoutMs = options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+        const timeoutMs = lifetimeOf(config, options);
         const res = await apiRequest<ApiSandbox>(originOf(config), 'POST', '/sandboxes', {
           apiKey,
           body: {
@@ -240,6 +271,16 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
         `${options.protocol ?? 'https'}://${options.port}-${sandbox.sandboxId}.${sandbox.domain}`,
 
       getInstance: (sandbox: GetrolloutsSandbox) => sandbox,
+
+      // E2B API `POST /sandboxes/{id}/timeout`: the sandbox now ends `timeout` seconds from now
+      // (the `sbx.set_timeout()` the long-sessions guide uses). `ms` is sent as given.
+      extendLifetime: async (sandbox: GetrolloutsSandbox, ms: number): Promise<void> => {
+        await apiRequest(sandbox.apiOrigin, 'POST', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/timeout`, {
+          apiKey: sandbox.apiKey,
+          body: { timeout: seconds(ms) },
+        });
+        sandbox.timeoutMs = Date.now() - sandbox.createdAt.getTime() + ms;
+      },
 
       // Pause keeps memory, files and running processes; resume continues the same sandbox ID.
       pause: async (sandbox: GetrolloutsSandbox) => {

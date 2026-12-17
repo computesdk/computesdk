@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -85,8 +86,25 @@ export const novitaSizes: InstanceSizeResolver<NovitaConfig> = (config, profile,
   };
 };
 
-// Novita's SDK states no maximum lifetime, so none is declared.
-export const novitaLifetime = { defaultMs: 300_000 } as const;
+/**
+ * https://novita.ai/sandbox: "Free usage 5 concurrent sandboxes 1 hour max session length"; Pay-as-you-go
+ * "24 hours max session length" ("Top up your balance ... to unlock paid tier ... automatically"). The
+ * config doesn't name the tier, so maxMs is the free tier's hour. `timeoutMs` is "the maximum lifetime of
+ * the sandbox. It counts down from creation regardless of activity" and "By default, a new sandbox stays
+ * alive for 5 minutes" (https://docs.novita.ai/guides/sandbox-timeout-handle). The idle timeout is off
+ * unless `metadata.idle_timeout` sets it ("omit the idle_timeout key ... No idle timeout — sandbox runs
+ * until its maximum lifetime", https://docs.novita.ai/guides/sandbox-idle-timeout).
+ */
+export const novitaLifetime = { maxMs: 3_600_000, defaultMs: 300_000, maxMsByPlan: { free: 3_600_000, paid: 86_400_000 } } as const;
+
+/**
+ * One foreground command: runCommand in index.ts starts it and follows its output over a connect-rpc
+ * stream that sends keepalive pings, so no HTTP timeout caps it. Without a `timeout` the stream gives up
+ * at 60 s (novita-sandbox 2.1.6 `Commands.defaultProcessConnectionTimeout = 6e4`) and runCommand kills
+ * the command (exit 124). With one, the SDK's `timeoutMs` is the deadline ("Use '0' to disable"), and
+ * Novita publishes no exec limit of its own; a command ends with its sandbox. So the limit is unknown.
+ */
+export const novitaCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 60_000 };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const novitaPauseCapabilities: PauseCapabilities = { memory: true };
@@ -100,12 +118,12 @@ export function novitaMetadata(config: NovitaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'novita',
     sizes: createInstanceSizeManager(config, novitaSizes),
     regions: createRegionManager(config, novitaRegions),
-    sandbox: { lifetime: { ...novitaLifetime, extendable: true }, pause: novitaPauseCapabilities },
+    sandbox: { lifetime: { ...novitaLifetime, extendable: true }, pause: novitaPauseCapabilities, commandLimit: novitaCommandLimit },
   };
 }

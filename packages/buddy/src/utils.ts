@@ -34,7 +34,7 @@ export {
 
 export const DEFAULT_OS = 'ubuntu:24.04';
 export const DEFAULT_REGION: BuddyRegion = 'US';
-/** Buddy stops a sandbox after this many ms of life unless overridden. */
+/** Buddy stops a sandbox after this many ms without activity unless overridden. */
 export const DEFAULT_TIMEOUT_MS = 3_600_000;
 /** Working directory of the default `buddy` user — relative paths resolve here. */
 export const SANDBOX_HOME = '/buddy';
@@ -52,6 +52,7 @@ export interface ResolvedBuddyConfig {
   os: string;
   resources?: BuddyResources;
   region: BuddyRegion;
+  /** Buddy's inactivity stop, in ms (`idleTimeout`, else the deprecated `timeout`). */
   timeout: number;
   ports?: BuddyPortInput[];
   apiUrl: string;
@@ -134,7 +135,7 @@ function buildConfig(config: BuddyConfig): ResolvedBuddyConfig {
     os: config.os ?? DEFAULT_OS,
     resources: config.resources,
     region,
-    timeout: config.timeout ?? DEFAULT_TIMEOUT_MS,
+    timeout: config.idleTimeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS,
     ports: config.ports,
     apiUrl: (config.apiUrl ?? apiUrlForRegion(region)).replace(/\/+$/, ''),
   };

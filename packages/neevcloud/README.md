@@ -40,7 +40,7 @@ await sandbox.destroy();
 
 ## Configuration
 
-`neevcloud(config)` accepts `{ apiKey?, orgId?, projectId?, timeout? }`. Every field is optional and is read from the matching environment variable when omitted, so most callers can use `neevcloud()` with no arguments.
+`neevcloud(config)` accepts `{ apiKey?, orgId?, projectId?, timeout?, requestTimeoutMs? }`. Every field is optional and is read from the matching environment variable when omitted, so most callers can use `neevcloud()` with no arguments.
 
 ```typescript
 interface NeevCloudConfig {
@@ -50,8 +50,10 @@ interface NeevCloudConfig {
   orgId?: string;
   /** Project the sandboxes belong to. Read from NEEV_PROJECT_ID when omitted. */
   projectId?: string;
-  /** Request timeout in milliseconds. */
+  /** Default sandbox lifetime in ms when a create passes no `timeout` (account default when omitted). */
   timeout?: number;
+  /** Per-request HTTP timeout in milliseconds. */
+  requestTimeoutMs?: number;
 }
 ```
 
@@ -112,7 +114,7 @@ const url = await sandbox.getUrl({ port: 3000 });
 const sandbox = await compute.instances.create({ templateId: 'sb-ubuntu-24-04-minimal' });
 const sandbox = await compute.instances.create({ image: 'docker.io/library/python:3.12' });
 
-// Name, env vars, size (cpu cores, memory in MB) and lifetime (ms; deleted when it elapses)
+// Name, env vars, size (cpu cores, memory in MB) and lifetime (ms from create; deleted when it elapses; no platform maximum)
 const sandbox = await compute.instances.create({
   name: 'build-42',
   envs: { NODE_ENV: 'production' },
@@ -122,6 +124,9 @@ const sandbox = await compute.instances.create({
 });
 
 const info = await sandbox.getInfo(); // { id, provider, status, createdAt, timeout, metadata }
+await sandbox.extendLifetime(60 * 60 * 1000); // deadline becomes now + 1h
+await sandbox.pause();  // keeps the sandbox's disk state; resume() brings it back
+await sandbox.resume();
 const all = await compute.instances.list();
 const one = await compute.instances.getById(id); // null if not found
 await sandbox.destroy();

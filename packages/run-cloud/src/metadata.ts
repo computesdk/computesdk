@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /** Run Cloud's lifetime when `timeoutSeconds` is unset (`CreateSandboxOptions.timeoutSeconds`: "Defaults to 300"). */
 export const DEFAULT_LIFETIME_MS = 300_000;
@@ -42,9 +42,19 @@ export interface RunCloudConfig {
   tunnelTtlSeconds?: number;
 }
 
-// No maxMs: each window is at most 24h, but setTimeout restarts it from
-// now and 0 removes the timer, so nothing caps the total.
-export const runCloudLifetime = { defaultMs: DEFAULT_LIFETIME_MS } as const;
+// Unbounded: `timeoutSeconds` is "Max lifetime of a run in seconds (Modal-style),
+// ceiling 24h ... 0 disables the timer (persistent workloads)", and `setTimeout`
+// "restart[s] its window from now ... `0` removes the limit" (@run-cloud/sdk
+// dist/index.d.ts `SandboxCreateOptions.timeoutSeconds`, `sandboxes.setTimeout`).
+// A timeout past the 24h ceiling is sent as 0.
+export const RUN_CLOUD_MAX_TIMEOUT_SECONDS = 86_400;
+export const runCloudLifetime = { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS } as const;
+
+// Unknown: the caller's timeout goes to the exec stream as `timeout_seconds`
+// (@run-cloud/sdk dist/index.js `sandboxes.exec`, a WebSocket) with no documented
+// maximum. Untimed commands get the adapter's `DEFAULT_COMMAND_TIMEOUT_MS`
+// (300 s, index.ts; `commandTimeout` in config changes it).
+export const runCloudCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 300_000 };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const runCloudPauseCapabilities: PauseCapabilities = { memory: true };
@@ -58,12 +68,12 @@ export function runCloudMetadata(config: RunCloudConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'run-cloud',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runCloudLifetime, extendable: true }, pause: runCloudPauseCapabilities },
+    sandbox: { lifetime: { ...runCloudLifetime, extendable: true }, commandLimit: runCloudCommandLimit, pause: runCloudPauseCapabilities },
   };
 }

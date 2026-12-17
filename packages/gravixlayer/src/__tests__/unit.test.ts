@@ -511,20 +511,9 @@ describe('create', () => {
     expect(calls('runtime.create')).toHaveLength(0)
   })
 
-  it('rejects a negative or non-finite timeout', async () => {
-    await expect(provider().sandbox.create({ timeout: -1 })).rejects.toThrow(/non-negative finite/)
-    await expect(provider().sandbox.create({ timeout: Number.NaN })).rejects.toThrow(
-      /non-negative finite/,
-    )
+  it.each([-1, 0, Number.NaN])('rejects an invalid lifetime (%s) before creating', async (timeout) => {
+    await expect(provider().sandbox.create({ timeout })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls('runtime.create')).toHaveLength(0)
-  })
-
-  it('allows a zero timeout and passes lifetime 0', async () => {
-    await provider().sandbox.create({ timeout: 0 })
-    expect(calls('runtime.create')[0].args[0]).toMatchObject({
-      timeout: 0,
-      requestTimeoutMs: 180_000,
-    })
   })
 
   it('sends the boot budget as requestTimeoutMs, keeping the lifetime field free', async () => {
@@ -791,7 +780,7 @@ describe('lifetime', () => {
     vi.useRealTimers()
   })
 
-  it('declares no deadline of its own; counted from now, it overshoots first and then sets now + ms in whole seconds', async () => {
+  it('declares no maximum lifetime; counted from now, it overshoots first and then sets now + ms in whole seconds', async () => {
     const p = provider()
     expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true })
     const sandbox = await p.sandbox.create({ timeout: 60_000 })

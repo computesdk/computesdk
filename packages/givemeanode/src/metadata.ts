@@ -9,6 +9,7 @@
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider'
 import type {
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -96,6 +97,27 @@ export const givemeanodeSizes: InstanceSizeResolver<GivemeanodeMetadataConfig> =
 }
 
 /**
+ * A sandbox has no runtime cap: "A sandbox is handed over running. It bills for its RAM
+ * until you delete it", and the sandbox limits table lists no lifetime
+ * (https://givemeanode.com/docs → https://autoresearch.sfcompute.com/docs#sandbox-quickstart,
+ * #sandbox-limits). The create call has no lifetime field; the platform enforces its own
+ * deadline. Idle sandboxes park, which hands back only spare memory: "Parking never costs
+ * state. ... Processes, files, sockets and warm caches stay", and "A process that grows while
+ * the sandbox is parked gets its memory back. The sandbox then wakes by itself, with no
+ * command" (same page, sandbox billing), so parking does not stop a running job. A zero
+ * credit balance parks sandboxes too ("Nothing is deleted for non-payment", #billing-credit).
+ */
+export const givemeanodeLifetime = { unbounded: true } as const;
+
+/**
+ * One foreground command: the exec door takes `deadline_ms` "60 seconds by default, 10 minutes
+ * at most" (https://autoresearch.sfcompute.com/docs#sandbox-limits, "Command deadline"), and
+ * runCommand in operations.ts sends `timeout ?? DEFAULT_TIMEOUT_MS` (60 000) as that deadline,
+ * holding the HTTP/2 request open for the deadline plus 15 s.
+ */
+export const givemeanodeCommandLimit: DeclaredCommandLimit = { maxMs: 600_000, defaultMs: 60_000 };
+
+/**
  * The provider's declarations for a config, matching `givemeanode(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
  * builds them, without opening a connection.
@@ -104,12 +126,12 @@ export function givemeanodeMetadata(config: GivemeanodeMetadataConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: 'givemeanode',
     sizes: createInstanceSizeManager(config, givemeanodeSizes),
     regions: createRegionManager(config, givemeanodeRegions),
-    sandbox: {},
+    sandbox: { lifetime: { ...givemeanodeLifetime, extendable: false }, commandLimit: givemeanodeCommandLimit },
   }
 }

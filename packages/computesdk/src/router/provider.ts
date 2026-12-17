@@ -232,7 +232,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
-  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress',
+  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -336,6 +336,8 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   }
 
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
+  // The platform only places the sandbox on a provider that can keep it running this long.
+  if (opts.minLifetimeMs !== undefined) body.minLifetimeMs = opts.minLifetimeMs;
   const image = opts.image ?? opts.templateId;
   if (image !== undefined) body.image = image;
   /** Provider instance type, forwarded verbatim (Agent37 `default`/`performance`/`vm`). */
@@ -628,6 +630,20 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
 
       destroy: async (config: PlatformConfig, instanceId: string) => {
         await destroySandbox(await resolveClient(config), instanceId);
+      },
+
+      // The platform routes each create to a provider whose lifetime fits
+      // (`minLifetimeMs`) and enforces `timeout` itself.
+      lifetime: { routed: true },
+      commandLimit: { routed: true },
+      // `/extend` takes the new total lifetime from creation; the SDK's `ms` counts from now.
+      extendLifetime: async (inst: PlatformInstance, ms: number) => {
+        const createdAt = Date.parse(inst.detail.createdAt);
+        if (!Number.isFinite(createdAt)) {
+          throw new Error(`Cannot extend sandbox ${inst.id} without a valid creation time`);
+        }
+        const timeoutMs = Math.ceil(Math.max(0, Date.now() - createdAt) / 1_000) * 1_000 + Math.ceil(ms);
+        await request(() => inst.client.post(`${SANDBOXES}/${inst.id}/extend`, { timeoutMs }), false);
       },
 
       runCommand: async (inst: PlatformInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> => {

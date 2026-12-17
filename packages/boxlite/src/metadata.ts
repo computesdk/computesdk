@@ -7,9 +7,10 @@
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
 import type {
+  DeclaredLifetime,
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
 } from '@computesdk/provider';
@@ -41,8 +42,20 @@ export const boxliteSizes: InstanceSizeResolver<BoxLiteConfig> = (_config, profi
   };
 };
 
+/**
+ * No maximum: BoxLite has no lifetime/TTL field. The controls that "decide when a Cloud box stops
+ * ... and when it is deleted" are `auto_stop` (an idle timer, which does not count), `auto_resume`
+ * and `auto_delete` ("Time spent stopped before the box is deleted", default `Never`)
+ * (https://docs.boxlite.ai/cloud/box-lifecycle.md). Self-hosted runtimes set no deadline either.
+ */
+export const boxliteLifetime: DeclaredLifetime = { unbounded: true };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boxlitePauseCapabilities: PauseCapabilities = { memory: false };
+
+// Sync exec takes `timeout_seconds` 0.1-300 s (MAX_EXEC_TIMEOUT_S in index.ts); a longer `timeout`
+// is clamped to 300 s. Untimed commands use the config `timeout`, 30 s by default (DEFAULT_TIMEOUT_MS).
+export const boxliteCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 30_000 };
 
 /**
  * The provider's declarations for a config, matching `boxlite(config)`:
@@ -53,12 +66,12 @@ export function boxliteMetadata(config: BoxLiteConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'boxlite',
     sizes: createInstanceSizeManager(config, boxliteSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: boxlitePauseCapabilities },
+    sandbox: { lifetime: { ...boxliteLifetime, extendable: false }, commandLimit: boxliteCommandLimit, pause: boxlitePauseCapabilities },
   };
 }

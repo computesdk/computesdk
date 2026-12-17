@@ -37,7 +37,7 @@ await sandbox.destroy();
 miosa({
   apiKey: 'msk_…',                       // or MIOSA_API_KEY env var
   baseUrl: 'https://api.miosa.ai/api/v1', // default; point at your white-label control plane
-  timeout: 300_000,                       // default sandbox lifetime (ms)
+  timeout: 300_000,                       // default sandbox lifetime (ms); over 24 h runs as always_on
   runnerMode: true,                       // default; false (or MIOSA_RUNNER_MODE=0) keeps create/exec/destroy on the account API
   lazyCreate: false,                      // default; true (or MIOSA_LAZY_CREATE=1) defers create() to first use
 });
@@ -63,7 +63,7 @@ With `lazyCreate` on, `create()` makes no network call. The first `runCommand()`
 
 | ComputeSDK method | MIOSA endpoint | Notes |
 |---|---|---|
-| `sandbox.create()` | `POST /sandboxes` | Waits server-side until the sandbox is command-ready and returns a compact response; `templateId → template_id`, `snapshotId → snapshot_id`, `envs → env`, `timeout(ms) → timeout_sec` |
+| `sandbox.create()` | `POST /sandboxes` | Waits server-side until the sandbox is command-ready and returns a compact response; `templateId → template_id`, `snapshotId → snapshot_id`, `envs → env`, `timeout(ms) → timeout_sec` (over 24 h: `always_on: true`) |
 | `sandbox.getById()` | `GET /sandboxes/:id` | 404 → `null` |
 | `sandbox.list()` | `GET /sandboxes` | |
 | `sandbox.destroy()` | `DELETE /sandboxes/:id` | 404 treated as already destroyed |

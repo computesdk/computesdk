@@ -14,6 +14,8 @@ import {
   codesandboxSizes,
   sizeTemplateOf,
   codesandboxPauseCapabilities,
+  codesandboxLifetime,
+  codesandboxCommandLimit,
 } from './metadata';
 import type { CodesandboxConfig } from './metadata';
 
@@ -235,6 +237,8 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
   sizes: codesandboxSizes,
   methods: {
     instances: {
+      lifetime: codesandboxLifetime,
+      commandLimit: codesandboxCommandLimit,
       create: async (config: CodesandboxConfig, options?: CreateInstanceOptions) => {
         const sdk = sdkFor(config);
         try {
@@ -349,7 +353,8 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         provider: 'codesandbox',
         status: 'running',
         createdAt: new Date(),
-        timeout: 300000,
+        // No configured lifetime to report (see codesandboxLifetime).
+        timeout: 0,
         metadata: { cluster: sandbox.cluster, bootupType: sandbox.bootupType, isUpToDate: sandbox.isUpToDate }
       }),
 

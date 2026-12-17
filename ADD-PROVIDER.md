@@ -296,6 +296,85 @@ interface InstanceInfo {
 }
 ```
 
+## 3a. Lifetime and Pause (required)
+
+The router uses these declarations to decide where a job can go ("I need 72
+hours" only goes to a provider whose maximum timeout is at least 72 hours), so
+every adapter declares them. The declaration is information only: the SDK never
+refuses or shortens a `timeout` because of it. The conformance suite
+(`runProviderTestSuite`) checks the declaration offline. See the
+[adapter lifetime and lifecycle table](docs/reference/sandbox-lifetimes.md) for current coverage.
+That table is generated from the declarations: run `pnpm lifetimes:table` after changing one (CI checks it).
+
+### `lifetime` — always declared
+
+The question it answers: if a caller sets a 48-hour timeout, will the provider
+end the sandbox earlier (say at 24 hours) anyway? Only the provider's maximum
+timeout counts. Idle stops, spend caps and credit pools don't.
+
+| Declare | When |
+|---|---|
+| `{ maxMs, defaultMs?, maxMsByPlan? }` | The vendor documents a maximum timeout (docs, SDK validation, API schema). If it depends on the plan, list every plan's limit in `maxMsByPlan` (keys are plan names a user would recognise) and set `maxMs` to the lowest one, unless the adapter's config names the plan. |
+| `{ unbounded: true, defaultMs? }` | The vendor documents no maximum timeout, or a setting for no deadline ("runs until you delete it", "0 = never"), or the infrastructure is self-hosted. |
+| `{ routed: true }` | Only the hosted platform provider. |
+| `{ unknown: true, defaultMs? }` | The vendor doesn't document its maximum timeout. Silence in the docs is not evidence of no cap. Unknown providers never satisfy a minimum-lifetime request. |
+
+- Cite the source (docs URL or SDK type) next to every `maxMs` / `unbounded`.
+- `defaultMs` = what the adapter applies when the caller passes no `timeout`.
+- An empty `lifetime: {}` doesn't type-check. Never leave it out.
+
+### `create({ timeout })`
+
+- Core refuses only `timeout <= 0` (`InstanceLifetimeError`), and turns
+  `minLifetimeMs` into `timeout` after checking it against `maxMs`. The adapter
+  never sees `minLifetimeMs`.
+- Map `options.timeout ?? config.timeout ?? <default>` to the vendor's
+  **absolute** lifetime field, in every create path (fresh, template, snapshot
+  restore). Use `lifetimeSeconds(ms)` / `lifetimeMinutes(ms)` from
+  `@computesdk/provider` (rounds up, at least 1).
+- Send the timeout as given. Never shorten it to a cap: an account may allow
+  more than the published limit, and the vendor rejects what it won't honor.
+  Converting it to the vendor's no-deadline setting is fine when that gives at
+  least the requested time.
+- Never use `timeout` as an idle timer, a readiness/poll deadline, or an HTTP
+  timeout. Those get their own config fields.
+
+### `extendLifetime(instance, ms)` — when the vendor can move the deadline
+
+The deadline becomes **now + ms**. A vendor that counts from creation gets
+`age + ms`; a vendor that only adds time adds what reaches now + ms (nothing if
+the deadline is already later). Pass long values through rather than
+shortening them; a vendor that takes at most N per call may be called repeatedly.
+### `pause` / `resume` — when the vendor has them
+
+Implement both, with `pauseCapabilities: { memory }` (whether running processes
+and memory survive). Hibernate/suspend + resume counts.
+
+### `commandLimit` — always declared
+
+How long one foreground `runCommand` can run through the adapter. A declaration
+only: it doesn't change how commands run. Background commands aren't covered.
+
+| Declare | When |
+|---|---|
+| `{ maxMs, defaultMs? }` | A cap documented by the vendor or evident in code (vendor exec limit, SDK or HTTP timeout, adapter constant) that holds even with a longer `timeout`. Node's `fetch` gives up after 300 s, so a command answered in one HTTP request is capped there. |
+| `{ unbounded: true, defaultMs? }` | The vendor states commands have no time limit, or it is self-hosted and the adapter sets none. |
+| `{ routed: true }` | Only the hosted platform provider. |
+| `{ unknown: true, defaultMs? }` | Anything else. Silence in the docs is not evidence of no limit. |
+
+`defaultMs` is where a command with no `timeout` is stopped, when that is sooner
+than `maxMs` (or there is no maximum). Cite the source next to the declaration.
+
+### `metadata.ts`
+
+Adapters with a `./metadata` entry export the same lifetime, `extendable` and
+pause declarations from it; `index.ts` imports them from there, so the two can't drift.
+
+### Tests
+
+Unit-test (mocked vendor SDK): the timeout → native field mapping (default,
+rounding, restore path), `extendLifetime` and pause/resume.
+
 ## 4. Optional Methods
 
 ### Filesystem

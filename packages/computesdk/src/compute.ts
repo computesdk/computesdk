@@ -9,11 +9,14 @@ import type { SandboxPlan } from './router/types';
 
 import { assertInstanceSizeSupported, hasInstanceSizeRequest, validateInstanceSizeOptions } from './sizes';
 import { assertRegionSupported, getRegionRequest, isRegionManager } from './regions';
+import { InstanceLifetimeError, resolveLifetimeOptions } from './lifetime';
 
 import type {
   Instance as InstanceInterface,
   CreateInstanceOptions as UniversalCreateInstanceOptions,
   Volume,
+  LifetimeCapabilities,
+  DeclaredCommandLimit,
   CreateVolumeOptions,
   ListVolumesOptions,
 } from './types/universal-instance';
@@ -41,6 +44,8 @@ export interface ComputeCreateVolumeOptions extends CreateVolumeOptions {
 }
 
 interface ProviderInstanceManager {
+  readonly lifetime?: LifetimeCapabilities;
+  readonly commandLimit?: DeclaredCommandLimit;
   create(options?: CreateInstanceOptions): Promise<InstanceInterface>;
   getById(instanceId: string): Promise<InstanceInterface | null>;
   list?(): Promise<InstanceInterface[]>;
@@ -281,19 +286,22 @@ class ComputeManager {
     // create options, where strict validators (e.g. Sail) reject it.
     const { provider: _providerName, kind: _kind, ...providerOptions } = options || {};
     const candidates = this.getCreateCandidates(preferredProviderName);
-    const canFallback = this.fallbackOnError && !preferredProviderName && providerOptions.sizeClass === undefined && regionRequest?.mode !== 'only';
+    const canSelectAnotherProvider = this.fallbackOnError && !preferredProviderName;
+    const canFallback = canSelectAnotherProvider && providerOptions.sizeClass === undefined && regionRequest?.mode !== 'only';
     const errors: string[] = [];
     const providerErrors: unknown[] = [];
 
     for (const [index, provider] of candidates.entries()) {
       try {
-        assertInstanceSizeSupported(provider, providerOptions);
+        const manager = getInstanceManager(provider)!;
+        const lifetimeOptions = resolveLifetimeOptions(getProviderLabel(provider, index), manager.lifetime, providerOptions)!;
+        assertInstanceSizeSupported(provider, lifetimeOptions);
         assertRegionSupported(provider, providerOptions);
         // A preference is dropped for providers with no region contract rather than leaked as a native option.
         const createOptions = regionRequest && !isRegionManager(provider.regions)
-          ? (({ regionClass: _regionClass, regionMode: _regionMode, ...rest }) => rest)(providerOptions)
-          : providerOptions;
-        const instance = await getInstanceManager(provider)!.create(createOptions);
+          ? (({ regionClass: _regionClass, regionMode: _regionMode, ...rest }) => rest)(lifetimeOptions)
+          : lifetimeOptions;
+        const instance = await manager.create(createOptions);
         if (
           providerOptions?.egress &&
           typeof providerOptions.egress === 'object' &&
@@ -326,9 +334,9 @@ class ComputeManager {
         }
         providerErrors.push(error);
         errors.push(`${getProviderLabel(provider, index)}: ${getProviderErrorDetail(error)}`);
-        if (!canFallback) {
-          throw error;
-        }
+        if (error instanceof InstanceLifetimeError && error.code === 'invalid') throw error;
+        const lifetimeMismatch = error instanceof InstanceLifetimeError && canSelectAnotherProvider;
+        if (!canFallback && !lifetimeMismatch) throw error;
       }
     }
 

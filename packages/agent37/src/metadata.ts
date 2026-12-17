@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
 
 export interface Agent37Config {
   /** Agent37 API key - if not provided, will fallback to AGENT37_API_KEY environment variable */
@@ -59,8 +59,15 @@ export const agent37Sizes: InstanceSizeResolver<Agent37Config> = (_config, profi
   };
 };
 
-// Agent37 instances have no lifetime limit: one runs until it is deleted.
+// Agent37 has no lifetime field: "A running instance is never deleted", and `auto_delete_seconds`
+// "`null`, the default, keeps the instance until you delete it"
+// (https://www.agent37.com/docs/agents-api/instance-auto-delete.md).
 export const agent37Lifetime = { unbounded: true } as const;
+
+// Exec is one non-streaming POST answered when the command ends (exec() in index.ts), so Node's
+// fetch gives up after 300 s waiting for the response headers; Agent37's exec itself answers 504
+// at 900 s (https://www.agent37.com/docs/agents-api/exec.md). A longer `timeout` is not sent to Agent37.
+export const agent37CommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
 
 /**
  * The provider's declarations for a config, matching `agent37(config)`: `sizes`,
@@ -71,12 +78,12 @@ export function agent37Metadata(config: Agent37Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'agent37',
     sizes: createInstanceSizeManager(config, agent37Sizes),
     regions: createRegionManager(config, agent37Regions),
-    sandbox: { lifetime: { ...agent37Lifetime, extendable: false } },
+    sandbox: { lifetime: { ...agent37Lifetime, extendable: false }, commandLimit: agent37CommandLimit },
   };
 }

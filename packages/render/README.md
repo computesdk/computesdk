@@ -80,7 +80,7 @@ interface RenderConfig {
 
 | Option | Maps to | Notes |
 |---|---|---|
-| `timeout` (ms) | `timeoutSeconds` | Maximum runtime. Rounded up to whole seconds and clamped to Render's 60 s - 30 day range. |
+| `timeout` (ms) | `timeoutSeconds` | Maximum runtime. Rounded up to whole seconds, at least 60 s; past Render's 30 days it is sent as `0` (no runtime limit). |
 | `plan` | `plan` | `1c-2g` (default), `2c-4g`, `4c-8g` or `8c-16g`. |
 | `envs` | `env` | Environment variables for the sandbox. |
 | `name` | `name` | Sandbox name. |
@@ -92,7 +92,7 @@ interface RenderConfig {
 
 ## Lifetime
 
-A sandbox ends after `timeoutSeconds` of running: 24 hours by default, 30 days at most. Render cannot lengthen it, so `extendLifetime` is not available.
+A sandbox ends after `timeoutSeconds` of running: 24 hours by default, 30 days at most for a positive value, and `0` means no limit, so the provider declares its lifetime unbounded; a `timeout` past 30 days is sent as `0`. Render cannot lengthen it, so `extendLifetime` is not available. Render also suspends a sandbox after `idleTimeoutSeconds` (15 minutes by default) with no command or file transfer in progress, whatever runs in the background. Pass `idleTimeoutSeconds: 0` to turn that off.
 
 ## Features
 

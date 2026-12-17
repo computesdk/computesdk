@@ -24,6 +24,7 @@ import {
   promigenceRegions,
   promigenceSizes,
   promigenceLifetime,
+  promigenceCommandLimit,
   show,
   promigencePauseCapabilities,
 } from './metadata';
@@ -69,8 +70,8 @@ export interface PromigenceConfig {
    */
   snapshot?: string;
   /**
-   * Sandbox lifetime in milliseconds when `create()` sets none; also the bound on a command that
-   * sets none. Default: your account's.
+   * Sandbox lifetime in milliseconds (running time) when `create()` sets none, sent as is;
+   * also the bound on a command that sets none. Default: your account's (15 minutes unless raised).
    */
   timeout?: number;
   /** Size of a sandbox created from an `image`. Rejected without an image: a snapshot keeps its size. */
@@ -295,8 +296,8 @@ const MIN_TIMEOUT_HEADROOM_MS = 60_000;
 
 /**
  * Keeps a sandbox `ms` more from now. Its timeout is a total of running time (paused time does
- * not count), so it becomes what the sandbox has run plus `ms`, clamped to the account's session
- * limit (`me().limits.max_session_s`) when it names one. Without the running time, the sandbox's
+ * not count), so it becomes what the sandbox has run plus `ms`, sent as is: Promigence rejects one
+ * past the account's session limit (`me().limits.max_session_s`). Without the running time, the sandbox's
  * age stands in: it is never less, so the sandbox lives at least `ms` more.
  */
 async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<void> {
@@ -321,8 +322,6 @@ async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<voi
   }
   let timeoutMs = Math.ceil(ran + Math.max(ms, MIN_TIMEOUT_HEADROOM_MS));
   try {
-    const maxSessionS = (await inst.client.me()).limits?.max_session_s;
-    if (typeof maxSessionS === 'number' && maxSessionS > 0) timeoutMs = Math.min(timeoutMs, maxSessionS * 1000);
     await inst.sandbox.setTimeout(timeoutMs);
   } catch (e) {
     rethrow(e, 'lifetime extension');
@@ -723,9 +722,9 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
 
       pauseCapabilities: promigencePauseCapabilities,
 
-      // Neither a default nor a cap to declare: both are account limits (`me().limits`
-      // default_timeout_s and max_session_s), not fixed by Promigence.
+      // 24 h on Dedicated, 1 h on Pay as you go (see metadata.ts).
       lifetime: promigenceLifetime,
+      commandLimit: promigenceCommandLimit,
       extendLifetime,
 
       filesystem: {

@@ -20,6 +20,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   MAX_LIFETIME_S,
   kubiLifetime,
+  kubiCommandLimit,
   kubiMetadata,
   kubiRegions,
   kubiSizes,
@@ -161,9 +162,9 @@ function envName(k: string): string {
   return k;
 }
 
-/** The lifetime Kubi takes, in seconds, from a ComputeSDK timeout in milliseconds. */
+/** A ComputeSDK timeout in milliseconds as Kubi's lifetime in seconds, raised to Kubi's minimum. */
 export function lifetimeSeconds(timeoutMs: number): number {
-  return Math.min(MAX_LIFETIME_S, Math.max(MIN_LIFETIME_S, Math.ceil(timeoutMs / 1000)));
+  return Math.max(MIN_LIFETIME_S, Math.ceil(timeoutMs / 1000));
 }
 
 async function waitRunning(conn: { apiKey: string; baseUrl: string }, screenId: string, operationId?: string): Promise<KubiScreen> {
@@ -333,7 +334,8 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
           key: `computesdk-${crypto.randomUUID()}`,
           body: {
             kind: 'disposable',
-            ends_in_s: lifetimeSeconds(timeout),
+            // Past what `ends_in_s` takes (30 days), the screen gets no end time instead, which outlasts the request.
+            ...(timeout <= MAX_LIFETIME_S * 1000 && { ends_in_s: lifetimeSeconds(timeout) }),
             ...(name && { name }),
             ...((options?.snapshotId ?? options?.templateId) && { template_id: options?.snapshotId ?? options?.templateId }),
             ...(Object.keys(labels).length && { labels }),
@@ -436,11 +438,12 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
       pauseCapabilities: kubiPauseCapabilities,
 
       lifetime: kubiLifetime,
+      commandLimit: kubiCommandLimit,
       extendLifetime: async (sandbox: KubiSandbox, ms: number): Promise<void> => {
         const current = await call<KubiScreen>(sandbox, 'GET', `/screens/${sandbox.screen.id}`);
         sandbox.screen = current;
-        // `ms` more from now, within 30 days; a deadline already that late stays.
-        const target = Date.now() + Math.min(ms, MAX_LIFETIME_S * 1000);
+        // `ms` more from now, sent as given; a deadline already that late stays.
+        const target = Date.now() + ms;
         if (current.ends_at && Date.parse(current.ends_at) >= target) return;
         const endsAt = new Date(target);
         sandbox.screen = await call<KubiScreen>(sandbox, 'PATCH', `/screens/${sandbox.screen.id}`, {

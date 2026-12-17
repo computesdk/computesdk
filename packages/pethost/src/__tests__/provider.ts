@@ -11,7 +11,7 @@ export function testName(): string {
 }
 
 export function testProvider(config: PethostConfig = {}): PethostProvider {
-  const provider = pethost({ size: 'SMALL', timeout: 600_000, ...config });
+  const provider = pethost({ size: 'SMALL', idleTimeout: 600_000, ...config });
   const create = provider.instances.create.bind(provider.instances);
   const instances = new Proxy(provider.instances, {
     get(target, key) {

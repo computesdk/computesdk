@@ -95,6 +95,8 @@ interface RunCloudConfig {
   a sandbox with expiry disabled alone.
 - `tunnelTtlSeconds` controls public port URL lifetime and defaults to one hour.
 - `idlePauseSeconds` is seconds; set it to `0` to disable automatic pause.
+- The provider declares its lifetime unbounded: a timeout past Run Cloud's 24
+  hour window is sent as `0` (no timer).
 - `templateId` and `image` both select a registered Run Cloud OCI image.
 - `snapshotId` restores a previously created Run Cloud snapshot.
 - Fresh creates accept per-create `cpu`, `memory`, `disk`, `idlePauseSeconds`,

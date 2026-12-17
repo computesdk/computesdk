@@ -254,6 +254,35 @@ describe('superserve previews, streaming and snapshots', () => {
     expect(createCalls[1]).toMatchObject({ idleTimeoutSeconds: 600 });
   });
 
+  it('declares an unbounded lifetime with native pause (memory survives)', () => {
+    const provider = superserve({ apiKey: 'test' });
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(provider.sandbox.pause).toEqual({ memory: true });
+  });
+
+  it('leaves a long (72h) timeout off the create call and reports no lifetime', async () => {
+    createCalls.length = 0;
+    const provider = superserve({ apiKey: 'test' });
+    const sandbox = await provider.sandbox.create({ timeout: 72 * 3_600_000 });
+    expect(createCalls[0]).not.toHaveProperty('timeoutSeconds');
+    expect(createCalls[0]).not.toHaveProperty('idleTimeoutSeconds');
+    const native = sandbox.getInstance() as unknown as { getInfo: () => Promise<unknown> };
+    native.getInfo = async () => ({ id: 'sb-test', status: 'active', createdAt: new Date(0), metadata: {} });
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
+  it('pauses and resumes through the native API', async () => {
+    const provider = superserve({ apiKey: 'test' });
+    const sandbox = await provider.sandbox.create();
+    const native = sandbox.getInstance() as unknown as Record<string, unknown>;
+    const calls: string[] = [];
+    native.pause = async (opts: unknown) => { calls.push(`pause:${JSON.stringify(opts)}`); };
+    native.resume = async () => { calls.push('resume'); };
+    await sandbox.pause!();
+    await sandbox.resume!();
+    expect(calls).toEqual(['pause:{"wait":true}', 'resume']);
+  });
+
   it('looks up a paused sandbox without resuming it', async () => {
     connectCalls = 0;
     sandboxStatus.set('sb-paused', 'paused');

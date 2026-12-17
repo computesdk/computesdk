@@ -8,6 +8,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider'
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -118,6 +119,27 @@ export const cloudRunSizes: InstanceSizeResolver<CloudRunConfig> = (config, prof
 }
 
 /**
+ * Unbounded. Cloud Run's sandbox CLI gives a detached sandbox no time limit
+ * (https://docs.cloud.google.com/run/docs/reference/sandbox-cli,
+ * https://docs.cloud.google.com/run/docs/code-execution: neither names one), and
+ * sandboxes run in a gateway service the user deploys (setup.ts), so the lifetime
+ * is the user's. The gateway's idle reaper (CLOUD_RUN_SANDBOX_IDLE_TIMEOUT_MS,
+ * gateway.ts) is an idle timer, not a maximum.
+ */
+export const cloudRunLifetime = { unbounded: true } as const;
+
+/**
+ * One foreground command. Remote mode (the deployed gateway) answers `runCommand` with one
+ * buffered `fetch` POST to /v1/sandbox/exec or /v1/sandbox/do (execInSandbox in index.ts,
+ * gatewayRequest, no AbortSignal), so Node's fetch (undici) gives up after its 300 s
+ * headers timeout even when a longer `timeout` is sent. Without a `timeout` the gateway
+ * stops the command at its DEFAULT_TIMEOUT_MS of 300 s (gateway.ts commandTimeout), the
+ * same point. Local CLI mode (runSandboxCli) also defaults to 300 s but honours a longer
+ * `timeout`.
+ */
+export const cloudRunCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
+/**
  * The provider's declarations for a config, matching `cloudRun(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without gateway or CLI code.
@@ -126,12 +148,12 @@ export function cloudRunMetadata(config: CloudRunConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, cloudRunSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...cloudRunLifetime, extendable: false }, commandLimit: cloudRunCommandLimit },
   }
 }

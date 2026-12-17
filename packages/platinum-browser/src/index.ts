@@ -159,8 +159,6 @@ const DEFAULT_API_URL = 'https://api.platinum.dev';
  * caller that crashed never leaves one running, and billed, for long.
  */
 export const DEFAULT_TIMEOUT_SECONDS = 900;
-/** The API's cap on `max_duration_minutes`: seven days. */
-const MAX_DURATION_MINUTES = 10_080;
 /** The API's bounds on a CDP URL's `ttl_seconds`. */
 const CDP_TTL_MIN_S = 60;
 const CDP_TTL_MAX_S = 86_400;
@@ -611,10 +609,8 @@ function maxDurationMinutes(timeout: number | undefined): number {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     throw new Error(`Platinum timeout must be a positive number of seconds (got ${timeout})`);
   }
-  const minutes = Math.ceil(seconds / 60);
-  if (minutes <= MAX_DURATION_MINUTES) return minutes;
-  warnOnce('timeout', `capped at ${MAX_DURATION_MINUTES} minutes (7 days), the longest a Platinum browser runs in one go.`);
-  return MAX_DURATION_MINUTES;
+  // Sent as is past Platinum's 7-day cap: the API rejects what it won't honor.
+  return Math.ceil(seconds / 60);
 }
 
 function toProxy(proxies: boolean | ProxyConfig[] | undefined): Record<string, unknown> | undefined {

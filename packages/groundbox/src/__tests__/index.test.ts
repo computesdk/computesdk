@@ -8,7 +8,7 @@ const provider = groundbox({ apiKey: process.env.GROUNDBOX_API_KEY });
 // sandbox that a failed run leaves behind costs little and ends by itself, and to label it
 // (created_by) so it can be found. Options the suite passes still win.
 const create = provider.instances.create.bind(provider.instances);
-provider.instances.create = (options) => create({ sizeClass: 'xs', timeout: 10 * 60_000, metadata: { created_by: 'computesdk-conformance' }, ...options });
+provider.instances.create = (options) => create({ sizeClass: 'xs', ...(options?.minLifetimeMs === undefined ? { timeout: 10 * 60_000 } : {}), metadata: { created_by: 'computesdk-conformance' }, ...options });
 
 runProviderTestSuite({
   name: 'groundbox',

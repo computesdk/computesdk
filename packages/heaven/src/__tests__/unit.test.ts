@@ -501,3 +501,33 @@ describe('snapshots and templates', () => {
     expect(fake.computers.has(made.instanceId)).toBe(true);
   });
 });
+
+describe('lifetime and pause', () => {
+  it('declares an unknown lifetime (the service closes on a fixed date) and no extend', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unknown: true, extendable: false });
+  });
+
+  it('creates a Computer for a long request with no lifetime field (it runs until deleted)', async () => {
+    const fake = fakeHeaven();
+    const inner = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', async (input: any, init?: any) => {
+      if (String(input).includes('/v1/computer/create') && typeof init?.body === 'string') bodies.push(JSON.parse(init.body));
+      return inner(input, init);
+    });
+    const computer = await provider().instances.create({ timeout: 72 * 3_600_000, name: 'long-one' });
+    expect(fake.computers.get(computer.instanceId)?.state).toBe('running');
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) expect(Object.keys(body).filter(k => /time|ttl|expir|life/i.test(k))).toEqual([]);
+    expect((await computer.getInfo()).timeout).toBe(0);
+  });
+
+  it('pauses and resumes a Computer', async () => {
+    const fake = fakeHeaven();
+    const computer = await provider().instances.create();
+    await computer.pause!();
+    expect(fake.computers.get(computer.instanceId)?.state).toBe('paused');
+    await computer.resume!();
+    expect(fake.computers.get(computer.instanceId)?.state).toBe('running');
+  });
+});

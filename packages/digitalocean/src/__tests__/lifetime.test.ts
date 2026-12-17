@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { digitalocean } from '../index';
 
 describe('digitalocean lifetime', () => {
-  it('declares no lifetime limit: a sandbox runs until it is killed', () => {
-    expect(digitalocean({}).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  it('declares an unknown lifetime: the vendor documents no cap and no run-until-deleted', () => {
+    expect(digitalocean({}).sandbox.lifetime).toEqual({ unknown: true, extendable: false });
   });
 });

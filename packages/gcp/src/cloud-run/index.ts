@@ -6,6 +6,7 @@
  * `gcloud beta run deploy --sandbox-launcher`.
  */
 
+import { cloudRunCommandLimit, cloudRunLifetime } from './metadata'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access } from 'node:fs/promises'
@@ -459,6 +460,8 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
   sizes: cloudRunSizes,
   methods: {
     instances: {
+      lifetime: cloudRunLifetime,
+      commandLimit: cloudRunCommandLimit,
       create: async (config: CloudRunConfig = {}, options?: CloudRunCreateOptions) => {
         const snapshotId = options?.snapshotId
         const sized = await resolveSizedGateway(config, options?.vcpus, options?.memoryMiB)
@@ -488,7 +491,7 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
               ...(options?.name != null ? { sandboxId } : {}),
               env: sandboxConfig.env,
               workdir: sandboxConfig.workdir,
-              timeout: options?.timeout,
+              // `timeout` is the lifetime, not the create deadline: the gateway's own default applies.
               ...(snapshotId ? { snapshotId } : {}),
             }), session)
             const createdId = response?.sandboxId ?? options?.name
@@ -510,7 +513,8 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
           const args = [...buildBaseArgs(sandboxConfig), 'run', sandboxId, '--detach']
           pushRunArgs(args, sandboxConfig, options?.envs, options?.directory)
           args.push(...(sandboxConfig.runArgs ?? []))
-          const result = await runSandboxCli(sandboxConfig, args, { timeout: options?.timeout })
+          // The CLI call's own deadline, not the sandbox lifetime.
+          const result = await runSandboxCli(sandboxConfig, args, { timeout: DEFAULT_TIMEOUT_MS })
           if (result.exitCode !== 0) {
             throw new Error(result.stderr || `Failed to create Cloud Run sandbox ${sandboxId}`)
           }
@@ -567,7 +571,8 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
         provider: PROVIDER,
         status: 'running',
         createdAt: sandbox.createdAt,
-        timeout: DEFAULT_TIMEOUT_MS,
+        // No fixed deadline (see cloudRunLifetime).
+        timeout: 0,
         metadata: {
           remote: sandbox.remote,
           executionMode: getExecutionMode(sandbox.config),

@@ -12,7 +12,7 @@ import type {
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { runCloudLifetime, runCloudPauseCapabilities } from './metadata';
+import { runCloudCommandLimit, RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities } from './metadata';
 import type { RunCloudConfig } from './metadata';
 
 export { runCloudMetadata } from './metadata';
@@ -30,8 +30,6 @@ import type {
 const DEFAULT_IMAGE = 'runcloud/agent-base';
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
 
-/** Ceiling of one `timeoutSeconds` value ("ceiling 24h"); `setTimeout` can restart it again later. */
-const MAX_TIMEOUT_SECONDS = 86_400;
 const DEFAULT_TUNNEL_TTL_SECONDS = 3_600;
 /**
  * create() can return a sandbox still in `building_image`; every other
@@ -342,11 +340,12 @@ function resolveTimeoutSeconds(
   options?: CreateInstanceOptions,
 ): number | undefined {
   const providerOptions = options as Record<string, unknown> | undefined;
-  return providerOptions?.timeoutSeconds === undefined
-    ? millisecondsToSeconds('timeout', options?.timeout ?? config.timeout)
-    : optionalNumber('timeoutSeconds', providerOptions.timeoutSeconds, {
-        allowZero: true,
-      });
+  if (providerOptions?.timeoutSeconds !== undefined) {
+    return optionalNumber('timeoutSeconds', providerOptions.timeoutSeconds, { allowZero: true });
+  }
+  const seconds = millisecondsToSeconds('timeout', options?.timeout ?? config.timeout);
+  // Past the 24h ceiling, no timer at all (0): the sandbox runs until destroyed.
+  return seconds !== undefined && seconds > RUN_CLOUD_MAX_TIMEOUT_SECONDS ? 0 : seconds;
 }
 
 function createOptions(
@@ -634,7 +633,8 @@ const _provider = defineProvider<
           createdAt: sandbox.createdAt
             ? new Date(sandbox.createdAt)
             : new Date(),
-          timeout: handle.commandTimeout,
+          // The lifetime window in ms; 0 when the sandbox has no timer.
+          timeout: (sandbox.timeoutSeconds ?? 0) * 1_000,
           metadata: {
             state: sandbox.state,
             image: sandbox.image,
@@ -668,16 +668,17 @@ const _provider = defineProvider<
       // Pause halts the microVM with memory intact: /tmp and processes survive.
       pauseCapabilities: runCloudPauseCapabilities,
 
-      // No maxMs: each window is at most 24h, but setTimeout restarts it from
-      // now and 0 removes the timer, so nothing caps the total.
       lifetime: runCloudLifetime,
+
+      commandLimit: runCloudCommandLimit,
       extendLifetime: async (handle, ms): Promise<void> => {
         handle.sandbox = await handle.client.sandboxes.get(handle.sandbox.id);
         // timeoutSeconds 0: no timer, so there is nothing to extend.
         if (handle.sandbox.timeoutSeconds === 0) return;
         handle.sandbox = await handle.client.sandboxes.setTimeout(
           handle.sandbox.id,
-          Math.min(Math.max(1, Math.ceil(ms / 1_000)), MAX_TIMEOUT_SECONDS),
+          // Past the 24h ceiling of one window, remove the timer (0).
+          ms > RUN_CLOUD_MAX_TIMEOUT_SECONDS * 1_000 ? 0 : Math.max(1, Math.ceil(ms / 1_000)),
         );
       },
 

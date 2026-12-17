@@ -15,6 +15,7 @@ import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
 } from '@computesdk/provider';
 import {
+  daytonaV0CommandLimit,
   daytonaV0Lifetime,
   daytonaV0Metadata,
   daytonaV0PauseCapabilities,
@@ -337,9 +338,9 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       },
       pauseCapabilities: daytonaV0PauseCapabilities,
 
-      // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams);
-      // auto-stop only stops the sandbox.
+      // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams).
       lifetime: daytonaV0Lifetime,
+      commandLimit: daytonaV0CommandLimit,
       // `setTtl` re-anchors the deadline from now in whole minutes; 0 would turn the TTL off.
       extendLifetime: async (sandbox: DaytonaV0Sandbox, ms: number): Promise<void> => {
         await sandbox.refreshData();

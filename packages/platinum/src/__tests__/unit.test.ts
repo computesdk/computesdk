@@ -302,7 +302,7 @@ describe('Platinum provider (mock-only)', () => {
     expect(sdk.create.mock.calls[0][0]).toEqual({});
   });
 
-  it('maps timeout to the exact lifetime, at least 60 s, and refuses one past 24 h', async () => {
+  it('maps timeout to the exact lifetime, at least 60 s, and passes one past 24 h through', async () => {
     const ttlFor = async (timeout: number) => {
       sdk.create.mockClear();
       await provider().instances.create({ timeout });
@@ -312,14 +312,17 @@ describe('Platinum provider (mock-only)', () => {
     expect(await ttlFor(240_001)).toBe(241); // rounded up: never sooner than asked
     expect(await ttlFor(10_000)).toBe(60); // the API's minimum
     expect(await ttlFor(24 * 3600_000)).toBe(86_400);
-    expect(await ttlFor(0)).toBeUndefined();
-    sdk.create.mockClear();
-    await expect(provider().instances.create({ timeout: 24 * 3600_000 + 1000 })).rejects.toThrow(/at most 24 h/);
-    expect(sdk.create).not.toHaveBeenCalled();
+    await expect(provider().instances.create({ timeout: 0 })).rejects.toMatchObject({ code: 'invalid' });
+    expect(await ttlFor(24 * 3600_000 + 1000)).toBe(86_401); // Platinum judges it
   });
 
   it('declares a lifetime of at most 24 h that can be extended', () => {
     expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
+  });
+
+  it('declares its command limit: 30 s by default, clamped to 85 s', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 85_000, defaultMs: 30_000 });
+    expect(provider().instances.commandLimit).toEqual({ maxMs: 85_000, defaultMs: 30_000 });
   });
 
   it('extends a lifetime from now, and never shortens or adds one', async () => {
