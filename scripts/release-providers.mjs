@@ -5,8 +5,8 @@ import { join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import semver from 'semver';
 import {
-  dependencyPin, hasReleaseNote, publishedManifest, readAt, readChangesets, releasePackages,
-  workspaceDependencies,
+  assertVersionAdvances, dependencyPin, hasReleaseNote, publishedManifest, readAt, readChangesets,
+  releasePackages, workspaceDependencies,
 } from './release-packages.mjs';
 
 // Fallback for packages whose legacy release predates source metadata and tags.
@@ -124,6 +124,7 @@ async function planProvider(name, ancestors = []) {
     const bump = ['major', 'minor'].find(type => notes.some(note => note.type === type)) ?? 'patch';
     const version = published ? semver.inc(published.version, bump) : packageJson.version;
     if (!version || !semver.valid(version)) throw new Error(`Invalid release version for ${name}`);
+    await assertVersionAdvances(name, version);
     const core = coreDependencies(name);
     const plan = {
       version, release: true, prerequisites, dir, pinChanges, notes, published,
