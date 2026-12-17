@@ -137,11 +137,6 @@ function within<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-/**
- * The digest a public registry (PUBLIC_REGISTRIES) serves for an image's tag now, through its own anonymous token
- * service, or undefined when it can't say or the registry is another: then nothing is built (a template named by a tag
- * could serve an older push), and the image is passed pinned (`name@sha256:...`) instead.
- */
 /** Public registries whose tags are read, each with the one token service its challenge may name. */
 const PUBLIC_REGISTRIES: Record<string, { host: string; realm: string }> = {
   'docker.io': { host: 'registry-1.docker.io', realm: 'https://auth.docker.io/token' },
@@ -150,6 +145,11 @@ const PUBLIC_REGISTRIES: Record<string, { host: string; realm: string }> = {
   'quay.io': { host: 'quay.io', realm: 'https://quay.io/v2/auth' },
 };
 
+/**
+ * The digest a public registry (PUBLIC_REGISTRIES) serves for an image's tag now, through its own anonymous token
+ * service, or undefined when it can't say or the registry is another: then nothing is built (a template named by a tag
+ * could serve an older push), and the image is passed pinned (`name@sha256:...`) instead.
+ */
 async function imageDigest(
   r: { registry: string; repository: string; tag: string },
   signal: AbortSignal,
@@ -188,8 +188,56 @@ async function imageDigest(
   }
 }
 
+/** A template wait creates share: no one create's signal reaches it; it stops once every create waiting has left. */
+interface ImageWait {
+  done: Promise<string>;
+  waiters: number;
+  stop: AbortController;
+}
+
 /** Template builds this process is waiting on, by endpoint, key and template: concurrent creates share one. */
-const imageTemplates = new Map<string, Promise<string>>();
+const imageTemplates = new Map<string, ImageWait>();
+
+const cancelled = (signal: AbortSignal): unknown => signal.reason ?? new Error('The create was cancelled.');
+
+/** Waits `ms`, or less once `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
+ * One create's wait on a shared template wait: a cancelled create rejects at once with its signal's reason and leaves
+ * the others waiting; the last one to leave stops the shared wait and drops it, so a later create starts afresh.
+ */
+function join(key: string, wait: ImageWait, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return Promise.reject(cancelled(signal));
+  // A create without a signal never leaves, so the wait it joins never stops.
+  wait.waiters += 1;
+  if (!signal) return wait.done;
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      reject(cancelled(signal));
+      wait.waiters -= 1;
+      if (wait.waiters === 0) {
+        wait.stop.abort();
+        if (imageTemplates.get(key) === wait) imageTemplates.delete(key);
+      }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    wait.done.then(
+      name => { signal.removeEventListener('abort', onAbort); resolve(name); },
+      (err: unknown) => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
 /** The longest a create waits for its image's template to be ready, every call about it included. */
 const IMAGE_BUILD_MS = 30 * 60_000;
 /** The longest any one call about it takes. */
@@ -215,7 +263,9 @@ function archOf(options: BlinkVMCreateOptions): 'x64' | 'arm64' {
  * `@sha256:` needs none); without one nothing is built. A build is followed by the template's own state, so a build
  * another process started (which may supersede this one) serves every caller once ready; a template whose build
  * failed is reported from its recorded state, never built again (deleting it allows a retry). Every call is bounded
- * by one deadline; a cancelled create starts no build.
+ * by one deadline. Concurrent creates share one wait that no one create's signal reaches: a cancelled create stops
+ * waiting at once, and once every create waiting has been cancelled the wait stops polling (starting no build if it
+ * had not yet; a build already started runs on, and a later create follows it).
  */
 async function templateForImage(
   config: BlinkVMConfig,
@@ -248,7 +298,11 @@ async function templateForImage(
   const endpoint = conn.apiUrl ?? env.BLINK_SANDBOX_URL ?? env.BLINKVM_API_URL ?? '';
   const key = `${endpoint}\n${createHash('sha256').update(conn.apiKey ?? '').digest('hex')}\n${name}`;
   const had = imageTemplates.get(key);
-  if (had) return had;
+  if (had) return join(key, had, cancel);
+  const stop = new AbortController();
+  const stopped = () => {
+    if (stop.signal.aborted) throw new ImageTemplateError(`Every create waiting on template ${name} was cancelled.`, 'cancelled', true);
+  };
   const call = <T>(p: Promise<T>, what: string) =>
     within(p, Math.min(IMAGE_CALL_MS, left()), `BlinkVM did not answer ${what} in time.`).catch((err: unknown) => {
       throw err instanceof Error && /did not answer/.test(err.message)
@@ -262,7 +316,7 @@ async function templateForImage(
         : null;
     let info = await status();
     if (!info) {
-      if (cancel?.aborted) throw cancel.reason ?? new Error('The create was cancelled.');
+      stopped();
       // About 20 GiB free on its disk, as the default template gives.
       await call(
         Template.buildInBackground(Template().fromImage(pinned), name, { ...conn, arch, diskFreeMiB: 20_480 }),
@@ -280,13 +334,17 @@ async function templateForImage(
         );
       }
       if (left() < 2_000) throw new ImageTemplateError(`BlinkVM template ${name} for ${image} is still building.`, 'timeout', true);
-      await new Promise(res => setTimeout(res, 2_000));
+      stopped();
+      await pause(2_000, stop.signal);
+      stopped();
       info = await status();
     }
   })();
-  imageTemplates.set(key, made);
-  void made.then(() => imageTemplates.delete(key), () => imageTemplates.delete(key));
-  return made;
+  const wait: ImageWait = { done: made, waiters: 0, stop };
+  imageTemplates.set(key, wait);
+  const drop = () => { if (imageTemplates.get(key) === wait) imageTemplates.delete(key); };
+  void made.then(drop, drop);
+  return join(key, wait, cancel);
 }
 
 function createOptions(config: BlinkVMConfig, options: BlinkVMCreateOptions = {}): SandboxOpts {

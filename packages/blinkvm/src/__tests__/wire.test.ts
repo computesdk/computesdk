@@ -233,6 +233,82 @@ describe('blinkvm wire mapping', () => {
     vi.unstubAllGlobals();
   });
 
+  /** A template that appears building once its build starts and stays so until `ready()`. */
+  const buildingTemplate = () => {
+    let state: 'none' | 'building' | 'ready' = 'none';
+    sdk.Template.exists.mockImplementation(async () => state !== 'none');
+    sdk.Template.getInfo.mockImplementation(async () => ({ name: 'x', status: state }));
+    sdk.Template.buildInBackground.mockImplementation(async () => { state = 'building'; return {}; });
+    sdk.Sandbox.create.mockResolvedValue(sdk.fakeSandbox());
+    return { ready: () => { state = 'ready'; } };
+  };
+
+  it('lets a cancelled create leave a shared build at once while another create still gets the template', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const template = buildingTemplate();
+      // The first lookup of the template hangs until released, so the first create is cancelled before any build.
+      let release: () => void = () => {};
+      sdk.Template.exists.mockImplementationOnce(() => new Promise<boolean>(res => { release = () => res(false); }));
+      const provider = blinkvm({ apiKey: 'odr_key4' });
+      const a = new AbortController();
+      const first = provider.instances.create({ image: `ubuntu@${D}`, signal: a.signal });
+      const second = provider.instances.create({ image: `ubuntu@${D}` });
+      await vi.waitFor(() => expect(sdk.Template.exists).toHaveBeenCalledTimes(1));
+
+      // The cancelled create rejects at once, with no poll or build; the other create keeps the shared wait.
+      a.abort();
+      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      expect(sdk.Template.buildInBackground).not.toHaveBeenCalled();
+
+      release();
+      await vi.waitFor(() => expect(sdk.Template.buildInBackground).toHaveBeenCalledTimes(1));
+      template.ready();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(second).resolves.toMatchObject({ instanceId: 'sbx-1' });
+      expect(sdk.Template.buildInBackground).toHaveBeenCalledTimes(1);
+      expect(sdk.Sandbox.create).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops polling a build once every create waiting on it is cancelled', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const template = buildingTemplate();
+      const provider = blinkvm({ apiKey: 'odr_key5' });
+      const a = new AbortController();
+      const b = new AbortController();
+      const first = provider.instances.create({ image: `ubuntu@${D}`, signal: a.signal });
+      const second = provider.instances.create({ image: `ubuntu@${D}`, signal: b.signal });
+      await vi.waitFor(() => expect(sdk.Template.buildInBackground).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+
+      a.abort();
+      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      // One create still waits: polling goes on.
+      const before = sdk.Template.getInfo.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sdk.Template.getInfo.mock.calls.length).toBeGreaterThan(before);
+
+      b.abort();
+      await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      const polls = sdk.Template.exists.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sdk.Template.exists.mock.calls.length).toBe(polls);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // A later create starts a fresh wait and follows the build already running, building nothing new.
+      template.ready();
+      await expect(provider.instances.create({ image: `ubuntu@${D}` })).resolves.toMatchObject({ instanceId: 'sbx-1' });
+      expect(sdk.Template.buildInBackground).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('builds nothing without a digest, for a template whose build failed, or for options it refuses', async () => {
     const provider = blinkvm({ apiKey: 'odr_key2' });
     // The registry cannot say: a retryable error, and no template named by the tag.
