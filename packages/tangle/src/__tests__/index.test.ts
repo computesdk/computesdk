@@ -124,7 +124,7 @@ it('creates, reads, lists and deletes volumes, and waits out a volume its last s
     const volume = tangle({ apiKey: 'test-only', baseUrl }).volume;
     if (!volume) throw new Error('the tangle provider declares volume methods');
     const created = await volume.create({ name: 'bench' });
-    expect(created).toMatchObject({ id: row.id, name: 'bench', sizeBytes: row.sizeBytes, storedBytes: 0, attachedSandboxId: null });
+    expect(created).toMatchObject({ ...row, createdAt: new Date(row.createdAt) });
     await volume.create({ name: 'sized', sizeBytes: 1024 ** 3 });
     expect(bodies).toEqual([{ name: 'bench' }, { name: 'sized', sizeBytes: 1024 ** 3 }]);
     expect((await volume.get(row.id))?.id).toBe(row.id);
@@ -132,6 +132,7 @@ it('creates, reads, lists and deletes volumes, and waits out a volume its last s
     expect((await volume.list()).map(v => v.id)).toEqual([row.id]);
     await volume.delete(row.id);
     expect(deletes).toBe(2);
+    await expect(volume.delete('missing')).resolves.toBeUndefined();
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
