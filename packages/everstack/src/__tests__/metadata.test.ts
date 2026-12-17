@@ -1,5 +1,5 @@
 // `everstackMetadata` (the package's ./metadata entry) must answer exactly as the full
-// adapter does, and must not import a provider SDK — that is the point of
+// adapter does, and must not import a provider SDK: that is the point of
 // the entry: callers that only price, size or route skip the SDK.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -43,8 +43,8 @@ describe('everstackMetadata', () => {
   });
 
   it('declares its command limit', () => {
-    expect(everstackMetadata().sandbox.commandLimit).toEqual({ maxMs: 900_000, defaultMs: 300_000 });
-    expect(everstack({ apiKey: 'k', baseUrl: 'https://x.example' } as never).sandbox.commandLimit).toEqual({ maxMs: 900_000, defaultMs: 300_000 });
+    expect(everstackMetadata().sandbox.commandLimit).toEqual({ maxMs: 3_600_000, defaultMs: 300_000 });
+    expect(everstack({ apiKey: 'k', baseUrl: 'https://x.example' } as never).sandbox.commandLimit).toEqual({ maxMs: 3_600_000, defaultMs: 300_000 });
   });
 
   it('imports no provider SDK and does not cycle back to ./index', () => {

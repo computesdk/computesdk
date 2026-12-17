@@ -328,13 +328,14 @@ async function exec(sandbox: EverstackSandbox, command: string, options?: RunCom
   try {
     return parseCommandStream(text);
   } catch (err) {
-    // The idle auto-stop does not see a running command, so a long one can lose its sandbox mid-run. Say so plainly
+    // If the sandbox was stopped under the command (stopped from elsewhere, or by an older Everstack whose idle auto-stop
+    // did not count running commands), say so plainly
     // instead of surfacing the transport error Everstack reports for it.
     const data = await getInstance(sandbox, sandbox.id).catch(() => null);
     if (data && !isGone(data) && data.state !== 'started') {
       throw new Error(
         `Everstack stopped sandbox ${sandbox.id} (state ${data.state}) while the command was running; ` +
-          'a running command does not count as activity for the idle auto-stop, so raise autoStopMinutes for long commands',
+          'the command did not finish',
       );
     }
     throw err;

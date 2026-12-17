@@ -1,5 +1,5 @@
 /**
- * What Everstack declares — sizes, regions, lifetime, pause — without the adapter's
+ * What Everstack declares (sizes, regions, lifetime, pause) without the adapter's
  * transport and runtime logic. `index.ts` passes these to `defineProvider`;
  * `everstackMetadata` is published as `@computesdk/everstack/metadata` for callers
  * that only need to price, size or route. Keep SDK imports out of this file.
@@ -70,13 +70,12 @@ export const everstackSizes: InstanceSizeResolver<EverstackConfig> = (_config, p
 export const everstackLifetime = { unbounded: true } as const;
 
 /**
- * `runCommand` is answered in one HTTP response once the command ends. In Node the adapter sends it over `node:https`
- * with no client timeout (Node's `fetch` gives up after 300 s of silence). Everstack's idle auto-stop does not count a
- * running command as activity, so a command cannot outlive the sandbox's idle window: 15 minutes by default, which is
- * the cap declared here (a lower `autoStopMinutes` lowers it further). A command with no `timeout` is stopped after
- * 5 minutes (Everstack's own default is 30 s, which the adapter raises).
+ * `runCommand` is answered in one HTTP response once the command ends. In Node the adapter sends it over `node:https`,
+ * waiting for the command's timeout plus a minute (Node's `fetch` gives up after 300 s of silence), and caps a command
+ * at one hour, the read timeout of Everstack's ingress. A running command counts as activity, so the idle auto-stop does not cut it off.
+ * A command with no `timeout` is stopped after 5 minutes (Everstack's own default is 30 s, which the adapter raises).
  */
-export const EVERSTACK_COMMAND_MAX_MS = 900_000;
+export const EVERSTACK_COMMAND_MAX_MS = 3_600_000;
 export const EVERSTACK_COMMAND_DEFAULT_MS = 300_000;
 export const everstackCommandLimit: DeclaredCommandLimit = { maxMs: EVERSTACK_COMMAND_MAX_MS, defaultMs: EVERSTACK_COMMAND_DEFAULT_MS };
 

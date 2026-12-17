@@ -184,14 +184,14 @@ describe('commands', () => {
     expect(deadlines).toEqual([70_000]);
   });
 
-  it('caps a command at the default idle window', async () => {
+  it('caps a command at one hour', async () => {
     const calls = mockFetch([{ body: { instance: started } }, { raw: sse([['exit', '0']]) }]);
     const instance = await connect();
     await instance.runCommand('make', { timeout: 72 * 3_600_000 } as any);
-    expect((calls[1].body as any).timeout).toBe(900_000);
+    expect((calls[1].body as any).timeout).toBe(3_600_000);
   });
 
-  it('explains a command cut off by the idle auto-stop', async () => {
+  it('explains a command whose sandbox stopped under it', async () => {
     mockFetch([
       { body: { instance: started } },
       { raw: sse([['error', 'toolbox exec outcome unknown: read: connection timed out']]) },
