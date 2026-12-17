@@ -32,7 +32,7 @@ export interface LithosBoxConfig {
   templateWaitMs?: number
 }
 
-/** LithosBox plans cap standard shapes at 4 vCPU / 8192 MiB; larger classes are refused. */
+/** Per-sandbox limits for every plan: 1-4 vCPU, 128-8192 MiB - https://docs.sandbox.lithosai.cloud/reference/limits */
 const LITHOSBOX_MAX_VCPUS = 4
 const LITHOSBOX_MAX_MEMORY_MIB = 8192
 
