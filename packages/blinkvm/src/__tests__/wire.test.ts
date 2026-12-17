@@ -42,7 +42,7 @@ const sdk = vi.hoisted(() => {
   });
   const Template = Object.assign(
     vi.fn(() => ({ fromImage: vi.fn((image: string) => ({ image })) })),
-    { exists: vi.fn(), getInfo: vi.fn(), build: vi.fn() },
+    { exists: vi.fn(), getInfo: vi.fn(), buildInBackground: vi.fn() },
   );
   const Sandbox = {
     create: vi.fn(),
@@ -166,24 +166,31 @@ describe('blinkvm wire mapping', () => {
     expect(sdk.Sandbox.create).not.toHaveBeenCalled();
   });
 
+  const D = `sha256:${'1'.repeat(64)}`;
+  const registry = (digest: string | null) => vi.fn(async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('https://auth.docker.io/token')) return new Response(JSON.stringify({ token: 'anon' }));
+    if (new Headers(init?.headers).get('authorization') !== 'Bearer anon')
+      return new Response(null, {
+        status: 401,
+        headers: { 'www-authenticate': 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io"' },
+      });
+    return digest
+      ? new Response(null, { status: 200, headers: { 'docker-content-digest': digest } })
+      : new Response(null, { status: 429 });
+  });
+
   it('materializes an image as a digest-pinned template once, then creates from it', async () => {
-    const D = `sha256:${'1'.repeat(64)}`;
-    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.startsWith('https://auth.docker.io/token')) return new Response(JSON.stringify({ token: 'anon' }));
-      const auth = new Headers(init?.headers).get('authorization');
-      return auth === 'Bearer anon'
-        ? new Response(null, { status: 200, headers: { 'docker-content-digest': D } })
-        : new Response(null, {
-          status: 401,
-          headers: { 'www-authenticate': 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io"' },
-        });
+    vi.stubGlobal('fetch', registry(D));
+    // The template appears once its build starts, building, then ready.
+    let state: 'none' | 'building' | 'ready' = 'none';
+    sdk.Template.exists.mockImplementation(async () => state !== 'none');
+    sdk.Template.getInfo.mockImplementation(async () => {
+      const now = state;
+      if (state === 'building') state = 'ready';
+      return { name: 'x', status: now };
     });
-    vi.stubGlobal('fetch', fetchMock);
-    let built = false;
-    sdk.Template.exists.mockImplementation(async () => built);
-    sdk.Template.getInfo.mockResolvedValue({ name: 'x', status: 'ready' });
-    sdk.Template.build.mockImplementation(async () => { built = true; return {}; });
+    sdk.Template.buildInBackground.mockImplementation(async () => { state = 'building'; return {}; });
     sdk.Sandbox.create.mockResolvedValue(sdk.fakeSandbox());
     const provider = blinkvm({ apiKey: 'odr_key' });
 
@@ -193,15 +200,40 @@ describe('blinkvm wire mapping', () => {
     ]);
     await provider.instances.create({ image: 'ubuntu:24.04' });
 
-    expect(sdk.Template.build).toHaveBeenCalledTimes(1);
-    const [tpl, name, opts] = sdk.Template.build.mock.calls[0] as [{ image: string }, string, Record<string, unknown>];
+    expect(sdk.Template.buildInBackground).toHaveBeenCalledTimes(1);
+    const [tpl, name, opts] = sdk.Template.buildInBackground.mock.calls[0] as [{ image: string }, string, Record<string, unknown>];
     expect(tpl.image).toBe(`docker.io/library/ubuntu@${D}`);
     expect(name).toMatch(/^img-[0-9a-f]{24}$/);
     expect(opts).toMatchObject({ apiKey: 'odr_key', diskFreeMiB: 20_480 });
+    expect(sdk.Sandbox.create).toHaveBeenCalledTimes(3);
     for (const call of sdk.Sandbox.create.mock.calls) {
       expect(call[0]).toMatchObject({ template: name });
       expect(call[0]).not.toHaveProperty('image');
     }
+    vi.unstubAllGlobals();
+  });
+
+  it('builds nothing without a digest, for a template whose build failed, or for options it refuses', async () => {
+    const provider = blinkvm({ apiKey: 'odr_key2' });
+    // The registry cannot say: a retryable error, and no template named by the tag.
+    vi.stubGlobal('fetch', registry(null));
+    await expect(provider.instances.create({ image: 'ubuntu:24.04' })).rejects.toThrow(/current digest/);
+    // A refused volume is refused before any registry call or build.
+    const fetchMock = registry(D);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      provider.instances.create({ image: 'ubuntu:24.04', volumes: [{ volume: 'v', mountPath: '/data' }] }),
+    ).rejects.toThrow(/volume/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    // A template whose build failed is reported, never built again.
+    sdk.Template.exists.mockResolvedValue(true);
+    sdk.Template.getInfo.mockResolvedValue({ name: 'x', status: 'failed', error: 'no such platform' });
+    await expect(provider.instances.create({ image: 'ubuntu:24.04' })).rejects.toThrow(/no such platform/);
+    await expect(provider.instances.create({ image: 'ubuntu:24.04' })).rejects.toThrow(/no such platform/);
+    // An unreadable reference never reaches a registry.
+    await expect(provider.instances.create({ image: 'ubuntu:' })).rejects.toThrow(/cannot read/);
+    expect(sdk.Template.buildInBackground).not.toHaveBeenCalled();
+    expect(sdk.Sandbox.create).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 

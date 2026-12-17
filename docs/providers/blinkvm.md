@@ -88,8 +88,7 @@ interface BlinkVMConfig {
 | `allowInternetAccess`, `network` | Outbound access: `false` blocks it; `network` takes allow and deny lists |
 | `lifecycle` | `{ onTimeout: 'pause' }` pauses the sandbox at the end of its lifetime instead of deleting it |
 | `idempotencyKey` | A retried create returns the first sandbox |
-
-| `image` | An OCI image (`ubuntu:24.04`): the first create builds a BlinkVM template from it, pinned to its current digest, and later creates start from that template |
+| `image` | An OCI image (`ubuntu:24.04`): the first create builds a BlinkVM template from it, pinned to its current digest (read from a public registry, or given as `name@sha256:...`), and later creates start from that template. Not with `templateId` or `snapshotId` |
 
 `volumes` are refused.
 
