@@ -65,6 +65,8 @@ export interface BoxLiteSandbox {
   prefix: string;
   /** Default command timeout in milliseconds. */
   timeoutMs: number;
+  /** W3C trace-id threading this box's lifecycle (create → exec → pause/stop). */
+  traceId: string;
 }
 
 const DEFAULT_BASE_URL = 'https://api.boxlite.ai';
@@ -88,6 +90,8 @@ const ERROR_STATUSES = new Set(['failed', 'unknown']);
 interface BoxLiteAuth {
   apiKey: string;
   baseUrl: string;
+  /** W3C trace-id to reuse across requests of one logical unit (a box lifecycle, one API call). */
+  traceId?: string;
 }
 
 interface ResolvedConfig extends BoxLiteAuth {
@@ -116,6 +120,9 @@ export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
   return {
     apiKey,
     baseUrl,
+    // One trace id per API call; toSandbox carries it onto the sandbox so all
+    // subsequent box operations (exec/pause/stop) continue the same trace.
+    traceId: randomHex(32),
     cpus: config.cpus ?? DEFAULT_CPUS,
     memoryMib: Math.max(128, Math.round(config.memoryMib ?? DEFAULT_MEMORY_MIB)),
     image: config.image ?? DEFAULT_IMAGE,
@@ -135,10 +142,21 @@ async function resolvePrefix(auth: BoxLiteAuth): Promise<string> {
   if (cached) return cached;
 
   const flight = (async () => {
+    const traceId = randomHex(32);
+    const spanId = randomHex(16);
+    const started = Date.now();
     const res = await fetch(`${auth.baseUrl}/v1/me`, {
-      headers: { Authorization: `Bearer ${auth.apiKey}`, 'User-Agent': 'computesdk-boxlite' },
+      headers: {
+        Authorization: `Bearer ${auth.apiKey}`,
+        'User-Agent': 'computesdk-boxlite',
+        traceparent: `00-${traceId}-${spanId}-01`,
+      },
     });
     const text = await res.text();
+    emitTraceLog({
+      trace_id: traceId, span_id: spanId, cloud_trace_id: cloudTraceId(res.headers),
+      method: 'GET', path: '/v1/me', status: res.status, dur_ms: Date.now() - started,
+    });
     if (!res.ok) {
       throw new Error(`BoxLite API error (${res.status}) on GET /v1/me: ${errorMessage(text, res.statusText)}`);
     }
@@ -176,8 +194,37 @@ function boxPath(root: string, boxId: string, sub = ''): string {
   return `${root}/${encodeURIComponent(boxId)}${sub}`;
 }
 
-function errorMessage(text: string, fallback: string): string {
-  const trimmed = text.trim();
+// Observability: every REST request carries a W3C traceparent (reused across one
+// box lifecycle so server-side OTel spans chain under the same trace id). The
+// response's x-cloud-trace-context (LB/Cloud-Trace layer id) can additionally be
+// captured into structured stderr log lines, off by default — set
+// BOXLITE_TRACE_LOG=1 to enable. The traceparent header is always sent.
+const TRACE_HEX = '0123456789abcdef';
+
+function randomHex(len: number): string {
+  let out = '';
+  for (let i = 0; i < len; i++) out += TRACE_HEX[(Math.random() * 16) | 0];
+  return out;
+}
+
+function emitTraceLog(entry: Record<string, unknown>): void {
+  if (process.env.BOXLITE_TRACE_LOG !== '1') return;
+  try {
+    process.stderr?.write(
+      `${JSON.stringify({ ts: new Date().toISOString(), level: 'trace', ...entry })}\n`,
+    );
+  } catch {
+    // Logging must never break a benchmark request.
+  }
+}
+
+function cloudTraceId(headers: Headers): string | undefined {
+  const raw = headers.get('x-cloud-trace-context');
+  if (!raw) return undefined;
+  return raw.split(';')[0].split('/')[0] || undefined;
+}
+
+function errorMessage(text: string, fallback: string): string {  const trimmed = text.trim();
   if (!trimmed) return fallback;
   try {
     const parsed = JSON.parse(trimmed) as { message?: string; error?: string };
@@ -195,14 +242,36 @@ async function request<T>(
   body?: unknown,
   query = '',
 ): Promise<T | null> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${auth.apiKey}`, 'User-Agent': 'computesdk-boxlite' };
+  const traceId = auth.traceId ?? randomHex(32);
+  const spanId = randomHex(16);
+  const started = Date.now();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${auth.apiKey}`,
+    'User-Agent': 'computesdk-boxlite',
+    traceparent: `00-${traceId}-${spanId}-01`,
+  };
   let payload: string | undefined;
   if (body !== undefined) {
     payload = JSON.stringify(body);
     headers['Content-Type'] = 'application/json';
   }
-  const res = await fetch(`${auth.baseUrl}${path}${query}`, { method, headers, body: payload });
+  let res: Response;
+  try {
+    res = await fetch(`${auth.baseUrl}${path}${query}`, { method, headers, body: payload });
+  } catch (e) {
+    emitTraceLog({
+      trace_id: traceId, span_id: spanId, method, path, query: query || undefined,
+      status: 'network_error', dur_ms: Date.now() - started,
+      box_id: (auth as { id?: string }).id, error: e instanceof Error ? e.message : String(e),
+    });
+    throw e;
+  }
   const text = await res.text();
+  emitTraceLog({
+    trace_id: traceId, span_id: spanId, cloud_trace_id: cloudTraceId(res.headers),
+    method, path, query: query || undefined, status: res.status, dur_ms: Date.now() - started,
+    box_id: (auth as { id?: string }).id,
+  });
   if (res.status === 404) return null;
   if (!res.ok) {
     throw new Error(`BoxLite API error (${res.status}) on ${method} ${path}: ${errorMessage(text, res.statusText)}`);
@@ -272,7 +341,7 @@ function timeoutSeconds(ms: number): number {
 }
 
 function toSandbox(auth: ResolvedConfig & { prefix: string }, data: BoxLiteBox): BoxLiteSandbox {
-  return { id: data.box_id, data, apiKey: auth.apiKey, baseUrl: auth.baseUrl, prefix: auth.prefix, timeoutMs: auth.timeoutMs };
+  return { id: data.box_id, data, apiKey: auth.apiKey, baseUrl: auth.baseUrl, prefix: auth.prefix, timeoutMs: auth.timeoutMs, traceId: auth.traceId ?? randomHex(32) };
 }
 
 export function instanceStatus(status: string): InstanceInfo['status'] {
