@@ -142,8 +142,8 @@ function mapSessionOptions(options?: CreateBrowserSessionOptions): SessionCreate
     params.persistProfile = true;
   }
 
-  // `stealth: true` runs Steel's Stealth browser. CAPTCHA solving is a separate
-  // flag that is off by default, so it is turned on along with stealth.
+  // `stealth: true` runs Steel's Stealth browser. The CAPTCHA solver is turned
+  // on by `solveCaptcha` (off by default), so it is set alongside stealth.
   if (options.stealth === true) {
     params.stealth = true;
     params.solveCaptcha = true;
