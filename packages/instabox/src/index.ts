@@ -6,9 +6,10 @@
  * create, pause, resume and delete operations to finish, and retries transient errors.
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { CommandExitError, InstaboxError, Sandbox } from '@insforge/instabox-sdk';
 import type { ConnectionOptions, Snapshot as InstaboxSnapshot, SandboxOpts } from '@insforge/instabox-sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -27,9 +28,14 @@ export interface InstaboxConfig {
   apiKey?: string;
   /** API base URL - if not provided, will fallback to INSTABOX_API_URL, then https://api.instabox.sh */
   apiUrl?: string;
+  /** Your InstaBox plan, so the declared maximum lifetime is that plan's (only Free has one). */
+  lifetimePlan?: 'free';
 }
 
 export type InstaboxSandbox = Sandbox;
+
+/** Free's shortest max-run pause; paid plans are unlimited, with no number to list (see `lifetime` below). */
+const instaboxLifetime = { maxMs: 7_200_000, maxMsByPlan: { free: 7_200_000 } } as const;
 
 // InstaBox sizes (vCPU / MiB) by plan: Free 4/8 only; Pro 2/4, 4/8, 8/16; Builder up to 16/32; Team up to 32/64.
 // There is no 1 vCPU size. A size the plan doesn't offer is refused at create (`spec_not_allowed`).
@@ -139,7 +145,7 @@ async function connect(config: InstaboxConfig, instanceId: string): Promise<Sand
   return Sandbox.connect(instanceId, { ...connection(config), resume: false });
 }
 
-export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
+export const instabox = (config: InstaboxConfig & ProcessRuntimeOptions = {}) => defineProvider<InstaboxSandbox, InstaboxConfig>({
   name: 'instabox',
   sizes: (_config, profile, options) => {
     if (options?.vcpus !== undefined || options?.memMiB !== undefined) {
@@ -157,7 +163,7 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       // limit pauses a busy run: "Free runs pause after 120 to 480 minutes", while "Paid plans ...:
       // unlimited by default" (https://instabox.sh/docs/limits). Free's shortest is the maximum;
       // paid has no number to list.
-      lifetime: { maxMs: 7_200_000, maxMsByPlan: { free: 7_200_000 } },
+      lifetime: lifetimeForPlan('instabox', instaboxLifetime, config.lifetimePlan),
       // "A command runs at most 10 minutes (`--timeout`, 60 seconds by default)"
       // (https://instabox.sh/docs/limits). But runCommand answers in one non-streaming request
       // (`commands.exec` in @insforge/instabox-sdk 0.11, global fetch), and Node's fetch waits at
@@ -333,6 +339,6 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       },
     },
   },
-});
+})(config);
 
 export default instabox;

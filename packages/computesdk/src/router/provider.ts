@@ -100,6 +100,11 @@ export interface PlatformCreateOptions extends CreateInstanceOptions, PlatformRo
   /** Makes the create safe to replay across process restarts. */
   idempotencyKey?: string;
   /**
+   * Place only on a provider that can pause the sandbox: `files` (the
+   * filesystem survives) or `memory` (running processes survive too).
+   */
+  requirePause?: 'files' | 'memory';
+  /**
    * Ports to expose at create, up to 3. Modal, Vercel and Buddy only open
    * ports when a sandbox is created, so `getUrl({ port })` for any other port
    * fails there. Providers that open ports on demand ignore it.
@@ -119,6 +124,13 @@ interface PlatformInstance {
 }
 
 const SANDBOXES = '/api/v1/sandboxes';
+
+/** When a platform sandbox's running time runs out; null without a timeout. */
+export function platformDeadline(s: Pick<SandboxDetail, 'createdAt' | 'timeoutMs' | 'pausedAt' | 'pausedMs'>, now = Date.now()): Date | null {
+  if (s.timeoutMs === null) return null;
+  const pausing = s.pausedAt ? Math.max(0, now - Date.parse(s.pausedAt)) : 0;
+  return new Date(Date.parse(s.createdAt) + (s.pausedMs ?? 0) + pausing + s.timeoutMs);
+}
 const CREATE_REQUEST_TIMEOUT_MS = 310_000;
 const CREATE_DEADLINE_MS = 6 * 60_000;
 const CREATE_POLL_MS = 2_000;
@@ -232,7 +244,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
-  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs',
+  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -338,6 +350,12 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
   // The platform only places the sandbox on a provider that can keep it running this long.
   if (opts.minLifetimeMs !== undefined) body.minLifetimeMs = opts.minLifetimeMs;
+  if (opts.requirePause !== undefined) {
+    if (opts.requirePause !== 'files' && opts.requirePause !== 'memory') {
+      throw invalidArgument('requirePause must be "files" or "memory"');
+    }
+    body.requirePause = opts.requirePause;
+  }
   const image = opts.image ?? opts.templateId;
   if (image !== undefined) body.image = image;
   /** Provider instance type, forwarded verbatim (Agent37 `default`/`performance`/`vm`). */
@@ -636,15 +654,55 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
       // (`minLifetimeMs`) and enforces `timeout` itself.
       lifetime: { routed: true },
       commandLimit: { routed: true },
-      // `/extend` takes the new total lifetime from creation; the SDK's `ms` counts from now.
+      // `/extend` sets the new total timeout (running time, paused time excluded), so
+      // re-read the current one and add `ms`: the deadline moves `ms` later. A
+      // sandbox without a timeout has no deadline to move.
       extendLifetime: async (inst: PlatformInstance, ms: number) => {
-        const createdAt = Date.parse(inst.detail.createdAt);
-        if (!Number.isFinite(createdAt)) {
-          throw new Error(`Cannot extend sandbox ${inst.id} without a valid creation time`);
-        }
-        const timeoutMs = Math.ceil(Math.max(0, Date.now() - createdAt) / 1_000) * 1_000 + Math.ceil(ms);
-        await request(() => inst.client.post(`${SANDBOXES}/${inst.id}/extend`, { timeoutMs }), false);
+        const { sandbox } = await request(
+          () => inst.client.get<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${inst.id}`),
+          true,
+        );
+        inst.detail = sandbox;
+        if (sandbox.timeoutMs === null) return;
+        const res = await request(
+          () => inst.client.post<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${inst.id}/extend`, {
+            timeoutMs: sandbox.timeoutMs! + Math.ceil(ms),
+          }),
+          false,
+        );
+        if (res?.sandbox) inst.detail = res.sandbox;
       },
+
+      // Deadline = creation + paused time + timeout (running time only). While
+      // paused the clock is stopped, so this is when it would end if resumed now.
+      getExpiresAt: async (inst: PlatformInstance) => {
+        const { sandbox } = await request(
+          () => inst.client.get<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${inst.id}`),
+          true,
+        );
+        inst.detail = sandbox;
+        return platformDeadline(sandbox);
+      },
+
+      // The platform pauses on the provider it placed the sandbox on. Processes
+      // survive only where that provider keeps memory: create with
+      // `requirePause: 'memory'` to be placed on one.
+      pause: async (inst: PlatformInstance) => {
+        const res = await request(
+          () => inst.client.post<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${inst.id}/pause`, {}),
+          false,
+        );
+        if (res?.sandbox) inst.detail = res.sandbox;
+      },
+      resume: async (inst: PlatformInstance) => {
+        const res = await request(
+          () => inst.client.post<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${inst.id}/resume`, {}),
+          false,
+        );
+        if (res?.sandbox) inst.detail = res.sandbox;
+        return inst;
+      },
+      pauseCapabilities: { memory: false, createOptions: { requirePause: 'files' } },
 
       runCommand: async (inst: PlatformInstance, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         if (options?.background) {

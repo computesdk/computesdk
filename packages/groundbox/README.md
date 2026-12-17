@@ -62,6 +62,8 @@ interface GroundboxConfig {
   fetch?: typeof fetch;
   /** The WebSocket live output and startProcess use. Defaults to the runtime's own (Node 22 has one). */
   WebSocket?: typeof WebSocket;
+  /** 'card-on-file' declares the 30-day lifetime limit; without it the no-card 60 minutes are declared. */
+  lifetimePlan?: 'no-card' | 'card-on-file';
 }
 ```
 
@@ -125,7 +127,7 @@ Each size is sent to the API as exactly that `cpus` and `memory_gb`. The API ref
 ```typescript
 await sandbox.pause();   // memory and disk are kept; billed for storage only
 await sandbox.resume();  // processes are running again
-await sandbox.extendLifetime(30 * 60_000); // auto-stop 30 minutes from now
+await sandbox.extendLifetime(30 * 60_000); // auto-stop 30 minutes later than it was
 ```
 
 A sandbox with volumes cannot be paused.

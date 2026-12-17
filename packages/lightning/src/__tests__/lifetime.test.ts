@@ -1,6 +1,6 @@
 /**
- * Lifetime: Lightning's extendTimeout ADDS to the sandbox's timeout, which
- * counts from creation, so extendLifetime adds only what reaches now + ms.
+ * Lifetime: Lightning's extendTimeout ADDS to the sandbox's timeout, so
+ * extendLifetime sends ms as is: the deadline moves ms later.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -86,22 +86,45 @@ describe('lightning lifetime', () => {
     expect(h.createParams).toMatchObject({ timeout: 600_000, snapshotId: 'snap-9' });
   });
 
-  it('re-reads the sandbox and adds only what reaches now + ms', async () => {
+  it('re-reads the sandbox and adds ms to its deadline', async () => {
     const sandbox = await provider.sandbox.create();
     await sandbox.extendLifetime!(1_200_000);
     expect(h.refresh).toHaveBeenCalled();
-    expect(h.extendTimeout).toHaveBeenCalledWith(900_000); // 20 min wanted, 5 min left
+    expect(h.extendTimeout).toHaveBeenCalledWith(1_200_000);
   });
 
-  it('sends at least the 1000 ms Lightning accepts', async () => {
+  it('adds ms even when the deadline is further out, rounded up', async () => {
     const sandbox = await provider.sandbox.create();
-    await sandbox.extendLifetime!(300_000.4);
-    expect(h.extendTimeout).toHaveBeenCalledWith(1000);
+    await sandbox.extendLifetime!(60_000.4);
+    expect(h.extendTimeout).toHaveBeenCalledWith(60_001);
   });
 
-  it('skips the call when the deadline is already later', async () => {
+  it('rounds a sub-second extension up to Lightning\'s 1000 ms minimum', async () => {
     const sandbox = await provider.sandbox.create();
+    await sandbox.extendLifetime!(500);
+    expect(h.extendTimeout).toHaveBeenCalledWith(1_000);
+  });
+
+  it('reports createdAt + timeout as getExpiresAt, and extend adds ms to it', async () => {
+    const sandbox = await provider.sandbox.create();
+    const expires = await sandbox.getExpiresAt!();
+    expect(expires!.getTime()).toBe(NOW + 300_000); // created 10 min ago with a 15 min timeout
     await sandbox.extendLifetime!(60_000);
+    h.timeout += h.extendTimeout.mock.lastCall[0];
+    expect((await sandbox.getExpiresAt!())!.getTime()).toBe(expires!.getTime() + 60_000);
+  });
+
+  it('reports null for a sandbox with no timeout', async () => {
+    const sandbox = await provider.sandbox.create();
+    h.timeout = 0;
+    expect(await sandbox.getExpiresAt!()).toBeNull();
+  });
+
+  it('refuses when the creation time is missing, since the deadline is then unknown', async () => {
+    const sandbox = await provider.sandbox.create();
+    h.createdAt = undefined;
+    await expect(sandbox.getExpiresAt!()).rejects.toThrow(/deadline is unknown/);
+    await expect(sandbox.extendLifetime!(60_000)).rejects.toThrow(/deadline is unknown/);
     expect(h.extendTimeout).not.toHaveBeenCalled();
   });
 
@@ -110,13 +133,6 @@ describe('lightning lifetime', () => {
     h.timeout = 0;
     await sandbox.extendLifetime!(60_000);
     expect(h.extendTimeout).not.toHaveBeenCalled();
-  });
-
-  it('adds the full ms when the deadline is unknown', async () => {
-    const sandbox = await provider.sandbox.create();
-    h.createdAt = undefined;
-    await sandbox.extendLifetime!(60_000);
-    expect(h.extendTimeout).toHaveBeenCalledWith(60_000);
   });
 
   it('pauses a persistent sandbox with stop() and resumes it', async () => {

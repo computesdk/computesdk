@@ -6,6 +6,7 @@
  * Uses the official tensorlake npm SDK (0.5.7).
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import {
   FilesystemClient,
   FilesystemNotFoundError,
@@ -27,7 +28,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
-import { tensorlakeCommandLimit, tensorlakeLifetime, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import { tensorlakeCommandLimit, tensorlakeLifetimeFor, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
 import type { TensorlakeConfig } from "./metadata";
 
 export { tensorlakeMetadata } from "./metadata";
@@ -241,7 +242,7 @@ async function waitForMountState(
   }
 }
 
-export const tensorlake = defineProvider<
+export const tensorlake = (config: TensorlakeConfig & ProcessRuntimeOptions = {}) => defineProvider<
   TensorlakeSandboxContext,
   TensorlakeConfig
 >({
@@ -249,7 +250,7 @@ export const tensorlake = defineProvider<
   sizes: tensorlakeSizes,
   methods: {
     instances: {
-      lifetime: tensorlakeLifetime,
+      lifetime: tensorlakeLifetimeFor(config),
       commandLimit: tensorlakeCommandLimit,
       create: async (
         config: TensorlakeConfig,
@@ -794,6 +795,6 @@ export const tensorlake = defineProvider<
       },
     },
   },
-});
+})(config);
 
 export type { TensorlakeSandboxContext as TensorlakeSandbox };

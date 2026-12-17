@@ -1,6 +1,6 @@
 /** ComputeSDK adapter for Amber Level 0 microVM sandboxes. */
 
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -501,6 +501,15 @@ function parseDirectory(raw: string): FileEntry[] {
   });
 }
 
+/** The lease's end (`expires_at`), read fresh; null for a box with no lease. */
+async function amberLeaseEnd(sandbox: AmberSandbox): Promise<Date | null> {
+  const { expires_at: expiresAt } = await sandbox.refresh();
+  if (!expiresAt) return null;
+  const deadline = Date.parse(expiresAt);
+  if (!Number.isFinite(deadline)) throw new Error(`Amber reported an unreadable lease end (${expiresAt})`);
+  return new Date(deadline);
+}
+
 /** Creation to `expires_at` in ms: the box's lease, or 0 when it has none (or the site doesn't say). */
 function leaseMsOf(createdAt: string | null | undefined, expiresAt: string | null | undefined): number {
   if (!createdAt || !expiresAt) return 0;
@@ -588,10 +597,15 @@ const makeProviderDefinition = (
 
       lifetime: amberLifetimeFor(rawConfig),
       commandLimit: amberCommandLimit,
-      // The lease endpoint sets the lease from now; beyond the longest lease (7 days) the box gets no lease at all.
+      // The lease endpoint sets the lease from now (README "extends it from now"), so the lease sent is what's left of
+      // the current one (`expires_at`, read fresh) plus `ms`. A box with no lease is left without one. Beyond the
+      // longest lease (7 days) the box gets no lease at all.
       extendLifetime: async (sandbox, ms) => {
-        await sandbox.extendLease(amberLeaseSeconds(ms));
+        const deadline = await amberLeaseEnd(sandbox);
+        if (!deadline) return;
+        await sandbox.extendLease(amberLeaseSeconds(extendFromNowMs(deadline.getTime(), ms)));
       },
+      getExpiresAt: amberLeaseEnd,
 
       // A suspended box keeps its memory and files (https://sandbox.agent.cloud); resume wakes it as it was.
       pause: async (sandbox): Promise<void> => {

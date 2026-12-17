@@ -91,7 +91,7 @@ export type * from './types';
 export { createInstanceSizeManager } from './sizes';
 export type { InstanceSizeResolver, InstanceSizeSupport } from './sizes';
 export { InstanceSizeError, INSTANCE_SIZE_PROFILES, isInstanceSizeManager, isValidInstanceSizeShape, INSTANCE_SIZE_MEMORY_TOLERANCE, instanceSizeMemoryFloorMiB, nextInstanceSizeVcpus } from 'computesdk';
-export { InstanceLifetimeError, isLifetimeMs, lifetimeCeilingMs, lifetimeFits, lifetimeSeconds, lifetimeMinutes } from 'computesdk';
+export { InstanceLifetimeError, isLifetimeMs, extendFromNowMs, lifetimeFits, lifetimeForPlan, lifetimeSeconds, lifetimeMinutes } from 'computesdk';
 export type { InstanceLifetimeErrorCode } from 'computesdk';
 export { createRegionManager, applyRegionPatch, RegionError, REGION_CLASSES, US_REGION_CLASSES, REGION_UMBRELLAS, REGION_MODES, isRegionClass, isRegionManager, regionIdsFor } from 'computesdk';
 export type { RegionResolver, RegionClass, RegionMode, RegionPlacementKind, RegionSupport, RegionPlacement, RegionResolution, RegionManager, RegionErrorCode } from 'computesdk';

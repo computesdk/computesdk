@@ -34,7 +34,7 @@ import {
 } from '@aws-sdk/client-ssm';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
 import { ec2Lifetime, ec2CommandLimit, ec2PauseCapabilities, PROVIDER } from './metadata.js';
 import type { Ec2SpotOptions } from './metadata.js';
@@ -747,7 +747,7 @@ async function runCommand(sandbox: Ec2Sandbox, command: string, options?: RunCom
   const context = contextForSandbox(sandbox);
   const { config } = context;
   const startedAt = Date.now();
-  const executionTimeoutS = options?.timeout ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined;
+  const executionTimeoutS = options?.timeout ? lifetimeSeconds(options.timeout) : undefined;
   const spillId = !config.outputS3Bucket && !options?.background ? randomUUID() : undefined;
   const script = buildScript(command, options);
 

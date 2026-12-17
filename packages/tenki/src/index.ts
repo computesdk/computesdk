@@ -376,16 +376,50 @@ function basename(path: string): string {
 
 
 
-async function extendSessionFromNow(session: Session, ms: number): Promise<void> {
-  await session.refresh();
-  if (session.sticky) return;
-  const deadline = session.timeoutAt.getTime();
-  let remaining = Math.ceil(deadline > 0 ? Date.now() + ms - deadline : ms);
+/** Adds `ms` to the session's deadline, in steps of at most 24 h; `extend(additionalMs)` adds to it. */
+async function addToSession(session: Session, ms: number): Promise<void> {
+  let remaining = Math.ceil(ms);
   while (remaining > 0) {
     const step = Math.min(remaining, MAX_EXTEND_PER_CALL_MS);
     await session.extend(step);
     remaining -= step;
   }
+}
+
+/**
+ * `extendLifetime`: the deadline moves `ms` later. Session.extend(additionalMs) adds time to the current
+ * deadline ("Time added by one `extend` call | Up to 24 hours", https://luxor.ai/docs/sandbox/sessions#session-lifetime;
+ * @luxorai/sandbox dist/esm/session.d.ts). A sticky session has no deadline and is left as it is.
+ */
+async function extendSession(session: Session, ms: number): Promise<void> {
+  if (await sessionDeadline(session) === null) return;
+  await addToSession(session, ms);
+}
+
+/**
+ * The session's deadline, `timeoutAt` (@luxorai/sandbox dist/esm/session.d.ts), read fresh, as epoch ms.
+ * A sticky session has none: null. A non-sticky one without a readable `timeoutAt` is an error.
+ */
+async function sessionDeadline(session: Session): Promise<number | null> {
+  await session.refresh();
+  if (session.sticky) return null;
+  const at = session.timeoutAt instanceof Date ? session.timeoutAt.getTime() : NaN;
+  if (!Number.isFinite(at) || at <= 0) throw new Error(`Luxor did not report when session ${session.id} times out (timeoutAt).`);
+  return at;
+}
+
+async function getSessionExpiresAt(session: Session): Promise<Date | null> {
+  const at = await sessionDeadline(session);
+  return at === null ? null : new Date(at);
+}
+
+/** At create: extends until the deadline is at least now + `ms`. */
+async function extendSessionFromNow(session: Session, ms: number): Promise<void> {
+  await session.refresh();
+  if (session.sticky) return;
+  const deadline = session.timeoutAt.getTime();
+  const remaining = Math.ceil(deadline > 0 ? Date.now() + ms - deadline : ms);
+  if (remaining > 0) await addToSession(session, remaining);
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +526,8 @@ const luxorProvider = defineProvider<Session, LuxorConfig>({
       lifetime: luxorLifetime,
 
       commandLimit: luxorCommandLimit,
-      extendLifetime: extendSessionFromNow,
+      extendLifetime: extendSession,
+      getExpiresAt: getSessionExpiresAt,
 
       attachVolume: async (sandbox, volume, mountPath) => {
         const ref = resolveVolumeRef(volume);

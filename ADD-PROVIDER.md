@@ -314,7 +314,7 @@ timeout counts. Idle stops, spend caps and credit pools don't.
 
 | Declare | When |
 |---|---|
-| `{ maxMs, defaultMs?, maxMsByPlan? }` | The vendor documents a maximum timeout (docs, SDK validation, API schema). If it depends on the plan, list every plan's limit in `maxMsByPlan` (keys are plan names a user would recognise) and set `maxMs` to the lowest one, unless the adapter's config names the plan. |
+| `{ maxMs, defaultMs?, maxMsByPlan? }` | The vendor documents a maximum timeout (docs, SDK validation, API schema). If it depends on the plan, list every plan's limit in `maxMsByPlan` (keys are plan names a user would recognise) and set `maxMs` to the lowest one. Take an optional `lifetimePlan` config and declare `lifetimeForPlan(name, lifetime, config.lifetimePlan)`, so a user who states their plan is held to that plan's limit. |
 | `{ unbounded: true, defaultMs? }` | The vendor documents no maximum timeout, or a setting for no deadline ("runs until you delete it", "0 = never"), or the infrastructure is self-hosted. |
 | `{ routed: true }` | Only the hosted platform provider. |
 | `{ unknown: true, defaultMs? }` | The vendor doesn't document its maximum timeout. Silence in the docs is not evidence of no cap. Unknown providers never satisfy a minimum-lifetime request. |
@@ -341,10 +341,22 @@ timeout counts. Idle stops, spend caps and credit pools don't.
 
 ### `extendLifetime(instance, ms)` — when the vendor can move the deadline
 
-The deadline becomes **now + ms**. A vendor that counts from creation gets
-`age + ms`; a vendor that only adds time adds what reaches now + ms (nothing if
-the deadline is already later). Pass long values through rather than
-shortening them; a vendor that takes at most N per call may be called repeatedly.
+The deadline moves **`ms` later**: a sandbox due at 3pm, extended by 1h, is due
+at 4pm. Never shorten it, and never add a deadline to a sandbox that has none
+(extend does nothing then).
+
+- Read the current deadline fresh at extend time (the instance may have been
+  reached through `getById`, or extended before), preferably from the vendor
+  (`expires_at`, `endAt`, remaining TTL); else from its creation time and
+  timeout.
+- A vendor that sets "n from now" gets `extendFromNowMs(deadline, ms)`
+  (`@computesdk/provider`); one that counts from creation gets its current
+  total + `ms`; one that only adds time gets `ms`.
+- If the adapter can't learn the current deadline, don't implement
+  `extendLifetime` (it is then not `extendable`) rather than guess.
+- Pass long values through rather than shortening them; a vendor that takes at
+  most N per call may be called repeatedly.
+
 ### `pause` / `resume` — when the vendor has them
 
 Implement both, with `pauseCapabilities: { memory }` (whether running processes

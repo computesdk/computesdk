@@ -9,7 +9,7 @@
  */
 
 import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
 
 import type {
@@ -98,6 +98,15 @@ const opened = (sandbox: E2BSandbox, config: BeadConfig) => {
   configOf.set(sandbox, config);
   return { instance: sandbox, instanceId: sandbox.sandboxId };
 };
+
+/** The sandbox's end (`getInfo().endAt`), read fresh. Every sandbox has one. */
+async function sandboxEndAt(sandbox: E2BSandbox): Promise<Date> {
+  const endAt = (await sandbox.getInfo()).endAt;
+  if (!(endAt instanceof Date) || Number.isNaN(endAt.getTime())) {
+    throw new Error(`bead reported no readable end for sandbox ${sandbox.sandboxId}`);
+  }
+  return endAt;
+}
 
 export const bead = defineProvider<E2BSandbox, BeadConfig>({
   name: 'bead',
@@ -249,10 +258,13 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       // (`timeoutMs: 0`, launch() in process.ts); untimed commands run until they exit.
       // bead documents no per-command maximum.
       commandLimit: { unknown: true },
-      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      // setTimeout sets the sandbox to expire `timeoutMs` from now (e2b SDK index.d.ts `Sandbox.setTimeout`; bead serves the same API), so it gets
+      // what's left until `getInfo().endAt` (read fresh) plus `ms`. Every sandbox has an `endAt`.
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(ms);
+        const deadline = await sandboxEndAt(sandbox);
+        await sandbox.setTimeout(extendFromNowMs(deadline.getTime(), ms));
       },
+      getExpiresAt: (sandbox: E2BSandbox) => sandboxEndAt(sandbox),
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

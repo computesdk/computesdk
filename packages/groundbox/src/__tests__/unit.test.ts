@@ -477,21 +477,54 @@ describe('groundbox pause, resume and lifetime', () => {
     await expect(instance.pause!()).rejects.toThrow(/stopped \(timeout\)/);
   });
 
-  it('declares its lifetime and renews it in whole minutes', async () => {
-    const { api, provider, instance } = await setup({ 'PATCH /sandboxes/:id': sandbox() });
+  it('declares its lifetime, and the stated plan with lifetimePlan', async () => {
+    const { provider } = await setup();
     expect(provider.instances.lifetime).toEqual({
       defaultMs: 3_600_000,
       maxMs: 3_600_000,
       maxMsByPlan: { 'no-card': 3_600_000, 'card-on-file': 30 * 86_400_000 },
       extendable: true,
     });
-    await instance.extendLifetime!(600_000);
-    expect(api.last().body).toEqual({ timeout_minutes: 10 });
-    await instance.extendLifetime!(30 * 86_400_000);
-    expect(api.last().body).toEqual({ timeout_minutes: 43_200 });
-    // Past the documented 30 days it is sent unchanged; the API decides.
-    await instance.extendLifetime!(60 * 86_400_000);
-    expect(api.last().body).toEqual({ timeout_minutes: 86_400 });
+    const carded = await setup({}, { lifetimePlan: 'card-on-file' });
+    expect(carded.provider.instances.lifetime).toEqual({ defaultMs: 3_600_000, maxMs: 30 * 86_400_000, extendable: true });
+    await expect(provider.instances.create({ minLifetimeMs: 2 * 3_600_000 })).rejects.toMatchObject({ code: 'insufficient' });
+    await carded.provider.instances.create({ minLifetimeMs: 2 * 3_600_000 });
+    expect(carded.api.last()).toMatchObject({ method: 'POST', path: '/sandboxes', body: expect.objectContaining({ timeout_minutes: 120 }) });
+  });
+
+  it('moves expires_at ms later, sent as whole minutes from now', async () => {
+    const now = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      let expiresAt: string | null = '2026-01-01T00:05:00.000Z';
+      const { api, instance } = await setup({
+        'GET /sandboxes/:id': () => sandbox({ expires_at: expiresAt }),
+        'PATCH /sandboxes/:id': sandbox(),
+      });
+      await instance.extendLifetime!(600_000);
+      expect(api.last()).toMatchObject({ method: 'PATCH', body: { timeout_minutes: 15 } });
+      // Due in 20 days, extended 1 minute: not shortened to 1 minute.
+      expiresAt = '2026-01-21T00:00:00.000Z';
+      await instance.extendLifetime!(60_000);
+      expect(api.last().body).toEqual({ timeout_minutes: 20 * 1_440 + 1 });
+      // Past the documented 30 days it is sent unchanged; the API decides.
+      await instance.extendLifetime!(30 * 86_400_000);
+      expect(api.last().body).toEqual({ timeout_minutes: 50 * 1_440 });
+      // getExpiresAt reads the same expires_at; extend sends it plus ms, as minutes from now.
+      expiresAt = '2026-01-01T00:30:00.000Z';
+      const end = await instance.getExpiresAt!();
+      expect(end).toEqual(new Date(expiresAt));
+      await instance.extendLifetime!(10 * 60_000);
+      expect((api.last().body as { timeout_minutes: number }).timeout_minutes * 60_000).toBe(end!.getTime() + 10 * 60_000 - now);
+      // No deadline: left as it is.
+      expiresAt = null;
+      expect(await instance.getExpiresAt!()).toBeNull();
+      const patches = api.calls.filter((call) => call.method === 'PATCH').length;
+      await instance.extendLifetime!(60_000);
+      expect(api.calls.filter((call) => call.method === 'PATCH')).toHaveLength(patches);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

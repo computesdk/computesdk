@@ -42,6 +42,8 @@ interface ApiSandbox {
   memory_mb: number;
   created_at: string;
   lifetime_secs?: number;
+  /** When the lifetime ends; absent without a lifetime. */
+  expires_at?: string;
   labels?: Record<string, string>;
 }
 
@@ -167,7 +169,7 @@ async function run(instance: SandboxCliInstance, command: string, options?: RunC
     return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
   }
 
-  if (options?.timeout) req.timeout_secs = Math.max(1, Math.ceil(options.timeout / 1000));
+  if (options?.timeout) req.timeout_secs = lifetimeSeconds(options.timeout);
   const r = await client.json<{ exit_code: number; stdout: string; stderr: string; timed_out: boolean }>(
     'POST',
     client.sbx(sandbox.id) + '/run',
@@ -271,15 +273,28 @@ async function stream(instance: SandboxCliInstance, command: string, options: Ru
 }
 
 /**
- * Create a sandbox-cli provider instance using the factory pattern
- */
-/**
  * One foreground command is one buffered `POST /v1/sandboxes/{id}/run` answered when the command
  * ends (`run`, plain `fetch` in `ApiClient.request`), so Node's fetch gives up after 300 s
  * waiting for the response headers, whatever `timeout` (sent as `timeout_secs`) asks for.
  */
 const SANDBOX_CLI_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 300_000 };
 
+/**
+ * The sandbox's deadline as epoch ms, read fresh: `expires_at`, else `created_at` + `lifetime_secs` (which
+ * counts from `created_at`). "A sandbox without a lifetime has neither" (docs/api/v1.md): null.
+ */
+async function deadlineOf(instance: SandboxCliInstance): Promise<{ s: ApiSandbox; deadline: number | null }> {
+  const { client, sandbox } = instance;
+  const s = await client.json<ApiSandbox>('GET', client.sbx(sandbox.id));
+  if (!s.lifetime_secs && !s.expires_at) return { s, deadline: null };
+  const deadline = s.expires_at ? Date.parse(s.expires_at) : Date.parse(s.created_at) + s.lifetime_secs! * 1000;
+  if (!Number.isFinite(deadline)) throw new Error(`sandbox-cli answered an unreadable deadline for sandbox ${s.id}.`);
+  return { s, deadline };
+}
+
+/**
+ * Create a sandbox-cli provider instance using the factory pattern
+ */
 export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
@@ -312,7 +327,7 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         const diskMb = pick(o.diskMb, o.diskMiB);
         if (diskMb !== undefined) req.disk_mb = diskMb;
         const lifetimeMs = o.timeout ?? config.timeout;
-        if (lifetimeMs) req.lifetime_secs = Math.max(1, Math.ceil(lifetimeMs / 1000));
+        if (lifetimeMs) req.lifetime_secs = lifetimeSeconds(lifetimeMs);
 
         try {
           const sandbox = await client.json<ApiSandbox>('POST', '/v1/sandboxes', req);
@@ -377,19 +392,22 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         };
       },
 
+      /** The sandbox's deadline (deadlineOf), read fresh; null without a lifetime. */
+      getExpiresAt: async (instance: SandboxCliInstance): Promise<Date | null> => {
+        const { deadline } = await deadlineOf(instance);
+        return deadline === null ? null : new Date(deadline);
+      },
       /**
-       * Keeps the sandbox `ms` more from now. `lifetime_secs` counts from
-       * `created_at` (PATCH /v1/sandboxes/{ref}, docs/api/v1.md), so it becomes
-       * the sandbox's age plus `ms`, rounded up. One without a lifetime has no
-       * end to move. The server refuses (400/403) a lifetime past its
+       * Moves the sandbox's deadline (deadlineOf) `ms` later. `lifetime_secs` counts from `created_at`
+       * (PATCH /v1/sandboxes/{ref}, docs/api/v1.md), so it becomes deadline + `ms` - `created_at`, rounded
+       * up. One without a lifetime has no end to move. The server refuses (400/403) a lifetime past its
        * `max_lifetime_secs` or, through a gateway, a longer one from a non-admin key.
        */
       extendLifetime: async (instance: SandboxCliInstance, ms: number): Promise<void> => {
         const { client, sandbox } = instance;
-        const s = await client.json<ApiSandbox>('GET', client.sbx(sandbox.id));
-        if (!s.lifetime_secs) return;
-        const age = Math.max(Date.now() - new Date(s.created_at).getTime(), 0);
-        const lifetime_secs = lifetimeSeconds(age + ms);
+        const { s, deadline } = await deadlineOf(instance);
+        if (deadline === null) return;
+        const lifetime_secs = lifetimeSeconds(deadline + ms - Date.parse(s.created_at));
         const updated = await client.json<ApiSandbox>('PATCH', client.sbx(sandbox.id), { lifetime_secs });
         instance.sandbox = updated ?? { ...s, lifetime_secs };
       },

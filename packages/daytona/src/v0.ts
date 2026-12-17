@@ -9,7 +9,7 @@ import { Daytona } from '@daytona/sdk';
 import type { DaytonaV0Client } from '@daytona/sdk';
 import type { Sandbox as DaytonaV0Sandbox } from '@daytona/sdk/v0';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeMinutes, lifetimeSeconds } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
@@ -103,6 +103,15 @@ async function waitVolumeReady(d: DaytonaV0Client, idOrName: string, deadlineMs 
   }
 }
 
+/** `autoDestroyAt`, read fresh; null for a sandbox without a TTL. */
+async function autoDestroyAt(sandbox: DaytonaV0Sandbox): Promise<Date | null> {
+  await sandbox.refreshData();
+  if (!sandbox.autoDestroyAt) return null;
+  const deadline = Date.parse(sandbox.autoDestroyAt);
+  if (Number.isNaN(deadline)) throw new Error(`Daytona reported an unreadable autoDestroyAt (${sandbox.autoDestroyAt})`);
+  return new Date(deadline);
+}
+
 export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
   name: 'daytona-v0',
   regions: daytonaV0Regions,
@@ -166,7 +175,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
 
           // Wall-clock lifetime: v0 destroys the sandbox when it elapses, whatever its state.
           if (timeout && createParams.ttlMinutes === undefined) {
-            createParams.ttlMinutes = Math.max(1, Math.ceil(timeout / 60_000));
+            createParams.ttlMinutes = lifetimeMinutes(timeout);
           }
 
           const session = await d.create(createParams as any);
@@ -235,7 +244,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
             wrapped,
             options?.cwd,
             env,
-            options?.timeout !== undefined ? Math.max(1, Math.ceil(options.timeout / 1000)) : undefined,
+            options?.timeout !== undefined ? lifetimeSeconds(options.timeout) : undefined,
           );
           const merged = response.result || '';
           const delimIdx = merged.lastIndexOf(delim);
@@ -341,12 +350,15 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams).
       lifetime: daytonaV0Lifetime,
       commandLimit: daytonaV0CommandLimit,
-      // `setTtl` re-anchors the deadline from now in whole minutes; 0 would turn the TTL off.
+      // `setTtl` re-anchors the deadline from now in whole minutes (SDK v0/Sandbox.d.ts setTtl; 0 would
+      // turn the TTL off), so it gets what's left until `autoDestroyAt` (read fresh) plus `ms`. A
+      // sandbox without a TTL has no `autoDestroyAt` and is left as it is.
       extendLifetime: async (sandbox: DaytonaV0Sandbox, ms: number): Promise<void> => {
-        await sandbox.refreshData();
-        if (!sandbox.autoDestroyAt) return;
-        await sandbox.setTtl(Math.max(1, Math.ceil(ms / 60_000)));
+        const deadline = await autoDestroyAt(sandbox);
+        if (!deadline) return;
+        await sandbox.setTtl(lifetimeMinutes(extendFromNowMs(deadline.getTime(), ms)));
       },
+      getExpiresAt: (sandbox: DaytonaV0Sandbox) => autoDestroyAt(sandbox),
     },
 
     snapshot: {

@@ -124,7 +124,7 @@ const sandbox = await compute.instances.create({
 });
 
 const info = await sandbox.getInfo(); // { id, provider, status, createdAt, timeout, metadata }
-await sandbox.extendLifetime(60 * 60 * 1000); // deadline becomes now + 1h
+await sandbox.extendLifetime(60 * 60 * 1000); // deadline moves 1h later
 await sandbox.pause();  // keeps the sandbox's disk state; resume() brings it back
 await sandbox.resume();
 const all = await compute.instances.list();

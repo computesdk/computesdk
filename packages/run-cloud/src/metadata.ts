@@ -74,6 +74,6 @@ export function runCloudMetadata(config: RunCloudConfig = {}): {
     name: 'run-cloud',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runCloudLifetime, extendable: true }, commandLimit: runCloudCommandLimit, pause: runCloudPauseCapabilities },
+    sandbox: { lifetime: { ...runCloudLifetime, extendable: false }, commandLimit: runCloudCommandLimit, pause: runCloudPauseCapabilities },
   };
 }

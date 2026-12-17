@@ -148,6 +148,8 @@ interface NamespaceConfig {
 }
 ```
 
+Every instance has a deadline (`timeout`, one hour by default). `extendLifetime(ms)` moves it `ms` later. `getExpiresAt()` returns it, read fresh.
+
 ## Next Steps
 
 * Learn about [sandbox lifecycle management](../reference/compute.instances)

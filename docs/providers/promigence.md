@@ -44,7 +44,7 @@ To call Promigence directly from your own code with your own credentials, use th
 
 `pause()`/`resume()` preserve memory. `snapshot.create()` now captures a running sandbox's rootfs and memory while keeping the source running, and reports ended background execs in `metadata.backgroundExecsKilled`. This exception matters even though `capabilities.memory` is `true`: do not assume every background exec survives capture. Restore with `snapshotId`.
 
-Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies, and no sandbox runs past your account's session limit (`me().limits.max_session_s`), so the provider declares neither. `extendLifetime(ms)` sets the timeout to what the sandbox has run plus `ms` (at least 60 s), clamped to that session limit.
+Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies, and no sandbox runs past your account's session limit (`me().limits.max_session_s`). The declared maximum is the hour every account gets; set `lifetimePlan: 'dedicated'` to declare Dedicated's 24 hours. A `timeout` is sent as given either way. `extendLifetime(ms)` adds `ms` to the sandbox's current timeout, so its deadline moves `ms` later; Promigence rejects one past the session limit. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 ## Installation & Setup
 
@@ -117,6 +117,8 @@ interface PromigenceConfig {
   client?: PromigenceClient;
   /** Snapshot to boot per standard sizeClass when create() names no image or snapshot; default: the csdk-node22-* snapshots */
   sizeSnapshots?: Partial<Record<'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl', string>>;
+  /** 'pay-as-you-go' or 'dedicated': declares that plan's maximum lifetime */
+  lifetimePlan?: 'pay-as-you-go' | 'dedicated';
 }
 ```
 

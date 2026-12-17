@@ -271,6 +271,10 @@ describe("tensorlake pause/resume", () => {
     });
   });
 
+  it("declares the stated plan's maximum", () => {
+    expect(tensorlake({ apiKey: "test", lifetimePlan: "usage-credits" }).sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+  });
+
   it("suspends and resumes through the native handle", async () => {
     const sandbox = await tensorlake({ apiKey: "test" }).sandbox.create({ ephemeral: false });
     await sandbox.pause!();

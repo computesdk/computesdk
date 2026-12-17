@@ -11,8 +11,6 @@ import type { CreateInstanceOptions, LifetimeCapabilities } from './types/univer
 export type InstanceLifetimeErrorCode =
   /** A `timeout`, `minLifetimeMs` or extend value that isn't a positive number of ms. */
   | 'invalid'
-  /** An adapter's vendor limit is below the requested `timeout` or extend. */
-  | 'exceeds'
   /** The provider declares a `maxMs` below the requested `minLifetimeMs`. */
   | 'insufficient'
   /** A `minLifetimeMs` was asked of a provider that declares no lifetime. */
@@ -43,10 +41,26 @@ function requireMs(name: string, value: unknown): number | undefined {
   return value;
 }
 
-/** The highest known maximum timeout on any plan: the largest of `maxMs` and `maxMsByPlan`. */
-export function lifetimeCeilingMs(lifetime: LifetimeCapabilities | undefined): number | undefined {
-  if (lifetime?.maxMs === undefined) return undefined;
-  return Math.max(lifetime.maxMs, ...Object.values(lifetime.maxMsByPlan ?? {}));
+/**
+ * The lifetime for an account on a stated vendor plan: that plan's maximum
+ * becomes `maxMs` and the per-plan list is dropped, since the plan is known.
+ * Without a plan the declaration is returned as is (`maxMs` is the lowest
+ * plan's limit). Adapters whose limits depend on the plan take a
+ * `lifetimePlan` config and pass it here.
+ */
+export function lifetimeForPlan<T extends { readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> }>(
+  providerName: string,
+  lifetime: T,
+  plan: string | undefined,
+): T {
+  if (plan === undefined) return lifetime;
+  const planMax = lifetime.maxMsByPlan?.[plan];
+  if (planMax === undefined) {
+    const known = Object.keys(lifetime.maxMsByPlan ?? {});
+    throw new Error(`${providerName} lifetimePlan must be one of ${known.map(k => `'${k}'`).join(', ')} (got '${plan}')`);
+  }
+  const { maxMsByPlan: _known, ...rest } = lifetime;
+  return { ...rest, maxMs: planMax } as T;
 }
 
 /**
@@ -96,7 +110,8 @@ export function resolveLifetimeOptions(
     if (!lifetimeFits(lifetime, minLifetimeMs)) {
       throw new InstanceLifetimeError(
         'insufficient',
-        `${providerName} keeps an instance running at most ${lifetime.maxMs} ms; ${minLifetimeMs} ms was required`,
+        `${providerName} keeps an instance running at most ${lifetime.maxMs} ms; ${minLifetimeMs} ms was required` +
+          (lifetime.maxMsByPlan ? ' (set lifetimePlan if your account allows longer)' : ''),
         lifetime.maxMs,
       );
     }
@@ -107,10 +122,19 @@ export function resolveLifetimeOptions(
 }
 
 /** Validates an `extendLifetime(ms)` argument: a positive duration, of any length. */
-export function validateExtendMs(_providerName: string, _lifetime: LifetimeCapabilities | undefined, ms: unknown): number {
+export function validateExtendMs(ms: unknown): number {
   const value = requireMs('extendLifetime(ms)', ms);
   if (value === undefined) throw new InstanceLifetimeError('invalid', 'extendLifetime(ms) requires a duration');
   return value;
+}
+
+/**
+ * For a vendor API that sets the deadline `n` ms from now: the `n` that moves
+ * the current deadline (`deadlineMs`, epoch ms) `ms` later, which is what
+ * `extendLifetime(ms)` means. A deadline already passed counts from now.
+ */
+export function extendFromNowMs(deadlineMs: number, ms: number, now = Date.now()): number {
+  return Math.max(0, deadlineMs - now) + ms;
 }
 
 /** ms → whole seconds for a vendor lifetime/timeout field: rounded up, at least 1. */

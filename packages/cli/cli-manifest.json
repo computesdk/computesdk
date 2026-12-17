@@ -2106,7 +2106,7 @@
         "--org",
         "--help"
       ],
-      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total running time (paused time never counts)"
+      "summary": "Keep a running instance alive longer: --for moves its deadline later, --to sets its total running time (paused time never counts)"
     },
     {
       "path": [

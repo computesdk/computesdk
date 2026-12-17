@@ -71,7 +71,7 @@ compute sandboxes create [--order blaxel,vercel] [--size small|medium|large|xlar
     [--dry-run]   # POST with dryRun: true: prints the plan (placement, rate, hold/balance, walk verdicts, cooling, pool, replay); creates nothing; exit 1 when plan.ok is false; --json prints the plan
 compute sandboxes quote [--size|--cpus/--memory-mb/--disk-mb] [--region] [--region-prefer] [--timeout-ms] [--min-lifetime] [--pause]
 compute sandboxes list|get|destroy
-compute sandboxes extend [id] --for 2h | --to 6h   # POST /extend with the total running time (paused time never counts)
+compute sandboxes extend [id] --for 2h | --to 6h   # --for moves the deadline 2h later; --to sets the total running time (paused time never counts)
 compute sandboxes pause|resume [id]                # POST /pause, /resume
 compute sandboxes settings set --pause files|memory|none   # routing rule rules.requirePause
 compute sandboxes settings [--json]                     # org sandbox routing policy

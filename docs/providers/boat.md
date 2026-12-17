@@ -86,7 +86,7 @@ You can also use `boat().instances` directly. `getById()` reconnects without res
 
 Creation options override defaults. `timeout` maps to `ttlSeconds` (rounded up), `envs` to `env`, and either `templateId` or `snapshotId` to Boat's named snapshot `from`. `name` is applied after readiness. Native `type`, `environment`, `noEnv`, `snapshots`, `monitoring`, `failFast`, `setupScript`, `org`, and `from` can be passed per create call. Native `env`, `ttlSeconds` (including null), and legacy `teamId` aliases also work; `envs`, `timeout`, and `org` take precedence over their aliases. Per-call lifetime settings override config defaults. For no auto-stop, use `createOptions: { ttlSeconds: null }` and set no `timeout`, either in the config or per call. Boat setup scripts run in the background; readiness does not mean setup has completed.
 
-Lifetime: Boat auto-stops (archives) a sandbox one hour after creation unless a TTL is set. `sandbox.extendLifetime(ms)` moves the auto-stop to `ms` from now (rounded up to whole seconds); it never moves it earlier and does nothing for a sandbox with auto-stop disabled. No total maximum is declared.
+Lifetime: Boat auto-stops (archives) a sandbox one hour after creation unless a TTL is set. `sandbox.extendLifetime(ms)` moves the current auto-stop `ms` later (rounded up to whole seconds); it never moves it earlier and does nothing for a sandbox with auto-stop disabled. The declared maximum is the trial's 2 hours; set `lifetimePlan: 'paid'` to declare the paid plans' 30 days. `getExpiresAt()` reads the auto-stop (`archiveAfter`) fresh, `null` when there is no deadline.
 
 ## Commands and previews
 

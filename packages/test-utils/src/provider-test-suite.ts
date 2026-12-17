@@ -570,11 +570,23 @@ export function defineProviderTests(config: ProviderTestConfig) {
           if (lifetime.defaultMs !== undefined) expect(lifetime.defaultMs).toBeGreaterThan(0);
           expect(lifetime.unbounded && lifetime.maxMs !== undefined).toBeFalsy();
           expect(typeof sandbox.extendLifetime === 'function').toBe(lifetime.extendable);
+          expect(typeof sandbox.getExpiresAt === 'function').toBe(lifetime.extendable);
         });
 
         if (lifetime.extendable) {
-          it('should extend a live instance', async () => {
-            await sandbox.extendLifetime!(Math.min(lifetime.maxMs ?? 600000, 600000));
+          it('should move a live instance\'s deadline later by the extension', async () => {
+            const ms = Math.min(lifetime.maxMs ?? 600000, 600000) / 2;
+            const before = await sandbox.getExpiresAt!();
+            await sandbox.extendLifetime!(ms);
+            const after = await sandbox.getExpiresAt!();
+            if (before === null) {
+              // No deadline: extend leaves it without one.
+              expect(after).toBeNull();
+            } else {
+              // Vendors round to seconds or minutes, so allow up to a minute either way.
+              expect(after).not.toBeNull();
+              expect(Math.abs(after!.getTime() - (before.getTime() + ms))).toBeLessThanOrEqual(60_000);
+            }
             expect((await sandbox.runCommand('echo alive')).stdout.trim()).toBe('alive');
           }, timeout);
         }
