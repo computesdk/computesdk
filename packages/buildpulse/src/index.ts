@@ -678,7 +678,8 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
         if (resolved.waitForReady) body.waitSeconds = MAX_WAIT_SECONDS;
         // One key for every retry of this create, so a retried request never makes a second sandbox.
         const headers = { 'Idempotency-Key': randomUUID() };
-        const deadline = Date.now() + CREATE_RETRY_MS;
+        // A caller that waits for ready gives up after readyTimeoutMs, so retries stop there too.
+        const deadline = started + (resolved.waitForReady ? resolved.readyTimeoutMs : CREATE_RETRY_MS);
         let data: BuildPulseSandboxData | null = null;
         for (let attempt = 0; !data; attempt++) {
           try {
@@ -704,6 +705,12 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
             }
             await sleep(backoffMs(attempt, Math.max(error.retryAfterMs, 1000), deadline));
           }
+        }
+        if (resolved.waitForReady && Date.now() - started >= resolved.readyTimeoutMs) {
+          // The retries ran past readyTimeoutMs, so the caller has likely given up: do not hand back a
+          // sandbox nobody will delete, even one that came back ready.
+          await request(auth, 'DELETE', `/sandboxes/${encodeURIComponent(data.id)}`).catch(() => {});
+          throw new Error(`BuildPulse sandbox ${data.id} was not ready within ${Math.round(resolved.readyTimeoutMs / 1000)} s`);
         }
         if (resolved.waitForReady && data.state !== 'ready') {
           try {

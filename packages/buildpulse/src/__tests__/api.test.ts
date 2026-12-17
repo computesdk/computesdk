@@ -79,6 +79,18 @@ describe('buildpulse api mapping', () => {
     expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
   });
 
+  it('deletes a sandbox that comes back ready only after capacity retries ran past readyTimeoutMs', async () => {
+    const calls = mockFetch([
+      () => json(503, { error: 'no capacity' }, { 'Retry-After': '1' }),
+      () => json(201, SBX),
+      () => json(200, { ...SBX, state: 'deleting' }),
+    ]);
+    const p = buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', readyTimeoutMs: 50 });
+    await expect(p.instances.create()).rejects.toThrow(/not ready within/);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']);
+    expect(calls[2].url).toContain(SBX.id);
+  });
+
   it('answers at once with waitForReady false', async () => {
     const calls = mockFetch([() => json(201, { ...SBX, state: 'starting' })]);
     const sbx = await buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', waitForReady: false }).instances.create();
