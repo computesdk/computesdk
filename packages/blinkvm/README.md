@@ -58,7 +58,9 @@ await sandbox.destroy();
 - `lifecycle: { onTimeout: 'pause' }` pauses instead of deleting at the end of the lifetime.
 - `idempotencyKey` makes a retried create return the first sandbox.
 
-`image` and `volumes` are refused.
+- `image` (`"ubuntu:24.04"`, any registry reference): the first create builds a BlinkVM template from the image, pinned to its current digest (`img-` and a hash), and later creates start from it. A tag pushed since is a new template. The image's own user should be root.
+
+`volumes` are refused.
 
 ## Behavior
 

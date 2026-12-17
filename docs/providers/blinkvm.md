@@ -89,7 +89,9 @@ interface BlinkVMConfig {
 | `lifecycle` | `{ onTimeout: 'pause' }` pauses the sandbox at the end of its lifetime instead of deleting it |
 | `idempotencyKey` | A retried create returns the first sandbox |
 
-`image` and `volumes` are refused: build a template from an image and pass `templateId` instead.
+| `image` | An OCI image (`ubuntu:24.04`): the first create builds a BlinkVM template from it, pinned to its current digest, and later creates start from that template |
+
+`volumes` are refused.
 
 ## Behavior
 

@@ -40,6 +40,10 @@ const sdk = vi.hoisted(() => {
     resume: vi.fn(),
     setTimeout: vi.fn(),
   });
+  const Template = Object.assign(
+    vi.fn(() => ({ fromImage: vi.fn((image: string) => ({ image })) })),
+    { exists: vi.fn(), getInfo: vi.fn(), build: vi.fn() },
+  );
   const Sandbox = {
     create: vi.fn(),
     connect: vi.fn(),
@@ -50,11 +54,12 @@ const sdk = vi.hoisted(() => {
     listSnapshots: vi.fn(),
     deleteSnapshot: vi.fn(),
   };
-  return { CommandExitError, TimeoutError, SandboxNotFoundError, Sandbox, fakeSandbox };
+  return { CommandExitError, TimeoutError, SandboxNotFoundError, Sandbox, Template, fakeSandbox };
 });
 
 vi.mock('@blinkdotnew/blinkvm', () => ({
   Sandbox: sdk.Sandbox,
+  Template: sdk.Template,
   CommandExitError: sdk.CommandExitError,
   TimeoutError: sdk.TimeoutError,
 }));
@@ -153,12 +158,51 @@ describe('blinkvm wire mapping', () => {
     await expect(blinkvm({}).instances.create()).rejects.toThrow(/Missing BlinkVM API key/);
   });
 
-  it('rejects images, volumes, and a template with a snapshot', async () => {
+  it('rejects volumes, a template with a snapshot, and an image with either', async () => {
     const provider = blinkvm({ apiKey: 'odr_key' });
-    await expect(provider.instances.create({ image: 'node:22' })).rejects.toThrow(/templates, not images/);
     await expect(provider.instances.create({ volumes: [{ volume: 'v', mountPath: '/data' }] })).rejects.toThrow(/volume/);
     await expect(provider.instances.create({ templateId: 't', snapshotId: 's' })).rejects.toThrow(/either templateId or snapshotId/);
+    await expect(provider.instances.create({ image: 'ubuntu:24.04', templateId: 't' })).rejects.toThrow(/one of image/);
     expect(sdk.Sandbox.create).not.toHaveBeenCalled();
+  });
+
+  it('materializes an image as a digest-pinned template once, then creates from it', async () => {
+    const D = `sha256:${'1'.repeat(64)}`;
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://auth.docker.io/token')) return new Response(JSON.stringify({ token: 'anon' }));
+      const auth = new Headers(init?.headers).get('authorization');
+      return auth === 'Bearer anon'
+        ? new Response(null, { status: 200, headers: { 'docker-content-digest': D } })
+        : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io"' },
+        });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    let built = false;
+    sdk.Template.exists.mockImplementation(async () => built);
+    sdk.Template.getInfo.mockResolvedValue({ name: 'x', status: 'ready' });
+    sdk.Template.build.mockImplementation(async () => { built = true; return {}; });
+    sdk.Sandbox.create.mockResolvedValue(sdk.fakeSandbox());
+    const provider = blinkvm({ apiKey: 'odr_key' });
+
+    await Promise.all([
+      provider.instances.create({ image: 'ubuntu:24.04' }),
+      provider.instances.create({ image: 'docker.io/library/ubuntu:24.04' }),
+    ]);
+    await provider.instances.create({ image: 'ubuntu:24.04' });
+
+    expect(sdk.Template.build).toHaveBeenCalledTimes(1);
+    const [tpl, name, opts] = sdk.Template.build.mock.calls[0] as [{ image: string }, string, Record<string, unknown>];
+    expect(tpl.image).toBe(`docker.io/library/ubuntu@${D}`);
+    expect(name).toMatch(/^img-[0-9a-f]{24}$/);
+    expect(opts).toMatchObject({ apiKey: 'odr_key', diskFreeMiB: 20_480 });
+    for (const call of sdk.Sandbox.create.mock.calls) {
+      expect(call[0]).toMatchObject({ template: name });
+      expect(call[0]).not.toHaveProperty('image');
+    }
+    vi.unstubAllGlobals();
   });
 
   it('returns a nonzero exit as a result and sends no command deadline by default', async () => {

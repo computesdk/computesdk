@@ -2,7 +2,9 @@
  * BlinkVM provider: Linux microVM sandboxes through `@blinkdotnew/blinkvm`.
  */
 
-import { CommandExitError, Sandbox, TimeoutError } from '@blinkdotnew/blinkvm';
+import { createHash } from 'node:crypto';
+
+import { CommandExitError, Sandbox, Template, TimeoutError } from '@blinkdotnew/blinkvm';
 import type { ConnectionOpts, EntryInfo, SandboxOpts, SnapshotInfo } from '@blinkdotnew/blinkvm';
 import { defineProvider } from '@computesdk/provider';
 import type {
@@ -95,9 +97,105 @@ function stringMetadata(metadata?: Record<string, unknown>): Record<string, stri
   );
 }
 
+/** Docker's reading of an image reference: registry, repository, and tag or digest. */
+function parseImage(ref: string): { registry: string; repository: string; tag: string; digest?: string } | null {
+  const at = ref.indexOf('@');
+  const digest = at >= 0 ? ref.slice(at + 1) : undefined;
+  if (digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(digest)) return null;
+  let rest = at >= 0 ? ref.slice(0, at) : ref;
+  let tag = 'latest';
+  const colon = rest.lastIndexOf(':');
+  if (colon > rest.lastIndexOf('/')) {
+    tag = rest.slice(colon + 1);
+    rest = rest.slice(0, colon);
+  }
+  const parts = rest.split('/');
+  let registry = 'docker.io';
+  if (parts.length > 1 && /[.:]|^localhost$/.test(parts[0] as string)) registry = parts.shift() as string;
+  if (registry === 'docker.io' && parts.length === 1) parts.unshift('library');
+  if (!parts.length || !parts.every(p => /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(p))) return null;
+  return { registry, repository: parts.join('/'), tag, ...(digest ? { digest } : {}) };
+}
+
+/**
+ * The digest a public registry serves for an image's tag now, through its anonymous token service (Docker Hub, GHCR,
+ * public ECR, Quay), or undefined when it can't say in time: the template is then built from the tag itself.
+ */
+async function imageDigest(ref: string): Promise<string | undefined> {
+  const r = parseImage(ref);
+  if (!r) return undefined;
+  if (r.digest) return r.digest;
+  const host = r.registry === 'docker.io' ? 'registry-1.docker.io' : r.registry;
+  const url = `https://${host}/v2/${r.repository}/manifests/${r.tag}`;
+  const accept = [
+    'application/vnd.oci.image.index.v1+json',
+    'application/vnd.docker.distribution.manifest.list.v2+json',
+    'application/vnd.oci.image.manifest.v1+json',
+    'application/vnd.docker.distribution.manifest.v2+json',
+  ].join(', ');
+  const signal = AbortSignal.timeout(5_000);
+  try {
+    let res = await fetch(url, { method: 'HEAD', headers: { accept }, signal });
+    if (res.status === 401) {
+      const c = res.headers.get('www-authenticate') ?? '';
+      const realm = /realm="([^"]+)"/.exec(c)?.[1];
+      if (!realm || !realm.startsWith('https://')) return undefined;
+      const t = new URL(realm);
+      const service = /service="([^"]+)"/.exec(c)?.[1];
+      if (service) t.searchParams.set('service', service);
+      t.searchParams.set('scope', `repository:${r.repository}:pull`);
+      const tok = (await (await fetch(t, { signal })).json()) as { token?: string; access_token?: string };
+      const token = tok.token ?? tok.access_token;
+      if (!token) return undefined;
+      res = await fetch(url, { method: 'HEAD', headers: { accept, authorization: `Bearer ${token}` }, signal });
+    }
+    const d = res.headers.get('docker-content-digest');
+    return res.ok && d && /^sha256:[a-f0-9]{64}$/.test(d) ? d : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Template builds this process made or found, by template name: concurrent creates of one image share one. */
+const imageTemplates = new Map<string, Promise<string>>();
+
+/**
+ * The team template that holds an image, built once: BlinkVM boots templates, so an image is materialized as a template
+ * pinned to its digest (`img-` and 24 hex of the pinned reference's SHA-256), and later creates start from it. A tag
+ * pushed since is a new digest, so a new template; a template another process is building is waited for.
+ */
+async function templateForImage(config: BlinkVMConfig, image: string): Promise<string> {
+  const parsed = parseImage(image);
+  if (!parsed) throw new Error(`BlinkVM cannot read the image reference ${JSON.stringify(image)}.`);
+  const digest = await imageDigest(image);
+  const base = `${parsed.registry}/${parsed.repository}`;
+  const pinned = digest ? `${base}@${digest}` : `${base}:${parsed.tag}`;
+  const hash = createHash('sha256').update(pinned).digest('hex').slice(0, 24);
+  const name = `img-${hash}`;
+  const had = imageTemplates.get(name);
+  if (had) return had;
+  const conn = connection(config);
+  const made = (async () => {
+    const deadline = Date.now() + 30 * 60_000;
+    for (;;) {
+      const info = (await Template.exists(name, conn)) ? await Template.getInfo(name, conn) : null;
+      if (info?.status === 'ready') return name;
+      if (!info || info.status === 'failed') break;
+      if (Date.now() > deadline) throw new Error(`BlinkVM template ${name} for ${image} is still building.`);
+      await new Promise(res => setTimeout(res, 2_000));
+    }
+    // About 20 GiB free on its disk, as the default template gives.
+    await Template.build(Template().fromImage(pinned), name, { ...conn, diskFreeMiB: 20_480 });
+    return name;
+  })();
+  imageTemplates.set(name, made);
+  made.catch(() => imageTemplates.delete(name));
+  return made;
+}
+
 function createOptions(config: BlinkVMConfig, options: BlinkVMCreateOptions = {}): SandboxOpts {
   if (options.image) {
-    throw new Error('BlinkVM boots from templates, not images. Build a template from the image and pass templateId.');
+    throw new Error('BlinkVM boots from templates: create resolves an image to its template first.');
   }
   if (options.volumes?.length) {
     throw new Error('BlinkVM volume mounts are not supported through ComputeSDK yet. Create the sandbox without volumes.');
@@ -215,7 +313,16 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
       pauseCapabilities: blinkvmPauseCapabilities,
 
       create: async (config: BlinkVMConfig, options?: BlinkVMCreateOptions) => {
-        const sandbox = track(await Sandbox.create(createOptions(config, options)), config);
+        let opts = options;
+        if (options?.image) {
+          if (options.templateId || options.snapshotId) {
+            throw new Error('Choose one of image, templateId or snapshotId.');
+          }
+          // An image is materialized as a template once (templateForImage), then created from like any template.
+          const { image, ...rest } = options;
+          opts = { ...rest, templateId: await templateForImage(config, image) };
+        }
+        const sandbox = track(await Sandbox.create(createOptions(config, opts)), config);
         return { instance: sandbox, instanceId: sandbox.sandboxId };
       },
 
