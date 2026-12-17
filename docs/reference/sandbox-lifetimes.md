@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 84 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 25 declare a finite limit, 45 declare no cap, and 14 still have an unresolved limit.
+The SDK has 85 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 26 declare a finite limit, 45 declare no cap, and 14 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -21,6 +21,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [bead](../../packages/bead/src/index.ts#L247) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
 | [beam](../../packages/beam/src/metadata.ts#L80) | No cap | 5 min | Yes | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L77) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
+| [blinkvm](../../packages/blinkvm/src/metadata.ts#L81) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
 | [boat](../../packages/boat/src/metadata.ts#L72) | 2 h | 1 h | Yes | Yes | Excluded | Unknown |
 | [boxlite](../../packages/boxlite/src/metadata.ts#L51) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [brezel](../../packages/brezel/src/index.ts#L179) | 30 d | 5 min | — | — | Eligible | 1 h (untimed 5 min) |

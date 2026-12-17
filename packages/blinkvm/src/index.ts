@@ -1,0 +1,321 @@
+/**
+ * BlinkVM provider: Linux microVM sandboxes through `@blinkdotnew/blinkvm`.
+ */
+
+import { CommandExitError, Sandbox, TimeoutError } from '@blinkdotnew/blinkvm';
+import type { ConnectionOpts, EntryInfo, SandboxOpts, SnapshotInfo } from '@blinkdotnew/blinkvm';
+import { defineProvider } from '@computesdk/provider';
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  CreateSnapshotOptions,
+  FileEntry,
+  InstanceInfo,
+  ListSnapshotsOptions,
+  RunCommandOptions,
+} from '@computesdk/provider';
+
+import {
+  BLINKVM_DEFAULT_TIMEOUT_MS,
+  PROVIDER,
+  blinkvmCommandLimit,
+  blinkvmLifetime,
+  blinkvmPauseCapabilities,
+  blinkvmSizes,
+  type BlinkVMConfig,
+} from './metadata';
+
+export {
+  BLINKVM_SIZES,
+  blinkvmMetadata,
+  type BlinkVMConfig,
+  type BlinkVMSize,
+} from './metadata';
+
+/** BlinkVM-specific create options, passed through to `Sandbox.create`. */
+export interface BlinkVMCreateOptions extends CreateInstanceOptions {
+  /** A BlinkVM size name (`small`, `medium`, `large`, ...). Can't be combined with `sizeClass`. */
+  size?: string;
+  /** vCPUs; with `memoryMB`, picks the smallest size that has both. */
+  cpuCount?: number;
+  /** Memory in MiB; with `cpuCount`, picks the smallest size that has both. */
+  memoryMB?: number;
+  /** `false` blocks all outbound traffic. */
+  allowInternetAccess?: boolean;
+  /** Outbound allow/deny lists (CIDRs or hostnames). */
+  network?: SandboxOpts['network'];
+  /** `{ onTimeout: 'pause' }` pauses instead of deleting at the end of the lifetime. */
+  lifecycle?: SandboxOpts['lifecycle'];
+  /** Values injected by BlinkVM's egress proxy; never written into the sandbox. */
+  secrets?: SandboxOpts['secrets'];
+  /** Makes a retried create return the first sandbox instead of a second one. */
+  idempotencyKey?: string;
+}
+
+/** A snapshot as returned by `provider.snapshot.*`. */
+export interface BlinkVMSnapshot {
+  id: string;
+  provider: typeof PROVIDER;
+  createdAt: Date;
+  metadata: { names: string[]; sandboxId?: string; bytes?: number };
+}
+
+/** Exit code reported for a command stopped by its `timeout`, as `timeout(1)` does. */
+const TIMEOUT_EXIT_CODE = 124;
+
+function connection(config: BlinkVMConfig): ConnectionOpts {
+  const env = typeof process !== 'undefined' ? process.env : {};
+  const apiKey = config.apiKey || env.BLINK_SANDBOX_API_KEY || env.BLINKVM_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'Missing BlinkVM API key.\n\n' +
+      'Get a key at https://app.blinkvm.dev\n' +
+      'Then pass it: blinkvm({ apiKey: "odr_..." })\n' +
+      'Or set BLINK_SANDBOX_API_KEY in your environment.'
+    );
+  }
+  return {
+    apiKey,
+    ...(config.apiUrl ? { apiUrl: config.apiUrl } : {}),
+  };
+}
+
+const isNotFound = (error: unknown) =>
+  (error as { name?: string })?.name === 'SandboxNotFoundError'
+  || (error as { name?: string })?.name === 'NotFoundError'
+  || (error as { status?: number })?.status === 404;
+
+function stringMetadata(metadata?: Record<string, unknown>): Record<string, string> | undefined {
+  if (!metadata) return undefined;
+  return Object.fromEntries(
+    Object.entries(metadata).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])
+  );
+}
+
+function createOptions(config: BlinkVMConfig, options: BlinkVMCreateOptions = {}): SandboxOpts {
+  if (options.image) {
+    throw new Error('BlinkVM boots from templates, not images. Build a template from the image and pass templateId.');
+  }
+  if (options.volumes?.length) {
+    throw new Error('BlinkVM volume mounts are not supported through ComputeSDK yet. Create the sandbox without volumes.');
+  }
+  if (options.templateId && options.snapshotId) {
+    throw new Error('Choose either templateId or snapshotId.');
+  }
+  const template = options.templateId ?? config.template;
+  return {
+    ...connection(config),
+    ...(options.snapshotId ? { snapshot: options.snapshotId } : template ? { template } : {}),
+    timeoutMs: options.timeout ?? config.timeout ?? BLINKVM_DEFAULT_TIMEOUT_MS,
+    ...(options.envs ? { envs: options.envs } : {}),
+    ...(options.metadata ? { metadata: stringMetadata(options.metadata) } : {}),
+    ...(options.size !== undefined ? { size: options.size } : {}),
+    ...(options.cpuCount !== undefined ? { cpuCount: options.cpuCount } : {}),
+    ...(options.memoryMB !== undefined ? { memoryMB: options.memoryMB } : {}),
+    ...(options.allowInternetAccess !== undefined ? { allowInternetAccess: options.allowInternetAccess } : {}),
+    ...(options.network ? { network: options.network } : {}),
+    ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
+    ...(options.secrets ? { secrets: options.secrets } : {}),
+    ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+}
+
+async function run(sandbox: Sandbox, given: string, options: RunCommandOptions = {}): Promise<CommandResult> {
+  const startTime = Date.now();
+  // Commands start in `/`, which the default user can't write; without a cwd, start in $HOME.
+  const command = options.cwd ? given : `cd ~ 2>/dev/null; ${given}`;
+  const base = {
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(options.env ? { envs: options.env } : {}),
+    // 0 = no deadline; the SDK's own default would stop a command after 60 s.
+    timeoutMs: options.timeout ?? 0,
+  };
+  if (options.background) {
+    const handle = await sandbox.commands.run(command, { ...base, background: true });
+    await handle.disconnect();
+    return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime };
+  }
+  try {
+    const result = await sandbox.commands.run(command, {
+      ...base,
+      ...(options.onStdout ? { onStdout: options.onStdout } : {}),
+      ...(options.onStderr ? { onStderr: options.onStderr } : {}),
+    });
+    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - startTime };
+  } catch (error) {
+    if (error instanceof CommandExitError) {
+      return { stdout: error.stdout, stderr: error.stderr, exitCode: error.exitCode, durationMs: Date.now() - startTime };
+    }
+    if (error instanceof TimeoutError && options.timeout !== undefined) {
+      return {
+        stdout: '',
+        stderr: `Command timed out after ${options.timeout} ms`,
+        exitCode: TIMEOUT_EXIT_CODE,
+        durationMs: Date.now() - startTime,
+      };
+    }
+    throw error;
+  }
+}
+
+function toFileEntry(entry: EntryInfo): FileEntry {
+  return {
+    name: entry.name,
+    type: entry.type === 'dir' ? 'directory' : 'file',
+    size: entry.size,
+    ...(entry.modifiedTime ? { modified: entry.modifiedTime } : {}),
+  };
+}
+
+function toSnapshot(info: SnapshotInfo): BlinkVMSnapshot {
+  return {
+    id: info.snapshotId,
+    provider: PROVIDER,
+    createdAt: info.createdAt ?? new Date(),
+    metadata: {
+      names: info.names,
+      ...(info.sandboxId ? { sandboxId: info.sandboxId } : {}),
+      ...(info.bytes !== undefined ? { bytes: info.bytes } : {}),
+    },
+  };
+}
+
+async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
+  const items: T[] = [];
+  while (paginator.hasNext) items.push(...await paginator.nextItems());
+  return items;
+}
+
+export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnapshot>({
+  name: PROVIDER,
+  sizes: blinkvmSizes,
+  methods: {
+    instances: {
+      lifetime: blinkvmLifetime,
+      commandLimit: blinkvmCommandLimit,
+      pauseCapabilities: blinkvmPauseCapabilities,
+
+      create: async (config: BlinkVMConfig, options?: BlinkVMCreateOptions) => {
+        const sandbox = await Sandbox.create(createOptions(config, options));
+        return { instance: sandbox, instanceId: sandbox.sandboxId };
+      },
+
+      getById: async (config: BlinkVMConfig, sandboxId: string) => {
+        try {
+          // Attaching resumes a paused sandbox, so the handle can run commands.
+          const sandbox = await Sandbox.connect(sandboxId, connection(config));
+          return { instance: sandbox, instanceId: sandbox.sandboxId };
+        } catch (error) {
+          if (isNotFound(error)) return null;
+          throw error;
+        }
+      },
+
+      list: async (config: BlinkVMConfig) => {
+        const conn = connection(config);
+        const infos = await drain(Sandbox.list(conn));
+        const sandboxes = await Promise.all(
+          // A handle without resuming: listing must not wake paused sandboxes.
+          infos.map(info => Sandbox.connectQuiet(info.sandboxId, conn).catch(error => {
+            if (isNotFound(error)) return null;
+            throw error;
+          }))
+        );
+        return sandboxes
+          .filter((sandbox): sandbox is Sandbox => sandbox !== null)
+          .map(sandbox => ({ instance: sandbox, instanceId: sandbox.sandboxId }));
+      },
+
+      destroy: async (config: BlinkVMConfig, sandboxId: string) => {
+        // false (not an error) when the sandbox is already gone.
+        await Sandbox.kill(sandboxId, connection(config));
+      },
+
+      runCommand: (sandbox, command, options) => run(sandbox, command, options),
+      // The API streams a command's output while it runs.
+      streamCommand: (sandbox, command, options) => run(sandbox, command, options),
+
+      getInfo: async (sandbox: Sandbox): Promise<InstanceInfo> => {
+        const info = await sandbox.getInfo();
+        return {
+          id: info.sandboxId,
+          provider: PROVIDER,
+          status: info.state === 'running' ? 'running' : 'stopped',
+          createdAt: info.startedAt,
+          timeout: Math.max(0, info.endAt.getTime() - info.startedAt.getTime()),
+          metadata: {
+            ...info.metadata,
+            templateId: info.templateId,
+            state: info.state,
+            cpuCount: info.cpuCount,
+            memoryMB: info.memoryMB,
+            endAt: info.endAt.toISOString(),
+          },
+        };
+      },
+
+      getUrl: async (sandbox: Sandbox, { port, protocol = 'https', public: isPublic }) => {
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Port must be an integer from 1 to 65535.');
+        if (!['http', 'https', 'ws', 'wss'].includes(protocol)) throw new Error('BlinkVM serves HTTP and WebSocket previews only.');
+        if (isPublic) throw new Error('BlinkVM preview URLs are private: each one carries a token.');
+        const url = await sandbox.ports.previewUrl(port);
+        return protocol.startsWith('ws') ? url.replace(/^https:/, 'wss:') : url;
+      },
+
+      pause: async (sandbox: Sandbox) => {
+        await sandbox.pause();
+      },
+      resume: async (sandbox: Sandbox) => {
+        await sandbox.resume();
+      },
+
+      // Sets the remaining lifetime counted from now (POST /v1/sandboxes/{id}/timeout).
+      extendLifetime: async (sandbox: Sandbox, ms: number) => {
+        await sandbox.setTimeout(ms);
+      },
+
+      filesystem: {
+        readFile: (sandbox, path) => sandbox.files.read(path),
+        writeFile: async (sandbox, path, content) => {
+          await sandbox.files.write(path, content);
+        },
+        mkdir: async (sandbox, path) => {
+          await sandbox.files.makeDir(path);
+        },
+        readdir: async (sandbox, path) => (await sandbox.files.list(path)).map(toFileEntry),
+        exists: (sandbox, path) => sandbox.files.exists(path),
+        remove: (sandbox, path) => sandbox.files.remove(path),
+      },
+
+      getInstance: (sandbox: Sandbox): Sandbox => sandbox,
+    },
+
+    snapshot: {
+      capabilities: {
+        scope: 'rootfs',
+        memory: true,
+        destroysSource: false,
+        source: 'kept',
+        fork: true,
+        readiness: 'immediate',
+      },
+      create: async (config: BlinkVMConfig, instanceId: string, options?: CreateSnapshotOptions) =>
+        toSnapshot(await Sandbox.createSnapshot(instanceId, {
+          ...connection(config),
+          ...(options?.name ? { name: options.name } : {}),
+        })),
+      list: async (config: BlinkVMConfig, options?: ListSnapshotsOptions) => {
+        const source = options?.instanceId ?? options?.sandboxId;
+        const snapshots = await drain(Sandbox.listSnapshots({
+          ...connection(config),
+          ...(source ? { sandboxId: source } : {}),
+        }));
+        return snapshots.slice(0, options?.limit).map(toSnapshot);
+      },
+      delete: async (config: BlinkVMConfig, snapshotId: string) => {
+        await Sandbox.deleteSnapshot(snapshotId, connection(config));
+      },
+    },
+  },
+});
