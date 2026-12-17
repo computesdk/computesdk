@@ -44,6 +44,7 @@ const { mock, resetMock } = vi.hoisted(() => {
     removedCheckpoints: [] as Array<{ ref: string; force?: boolean }>,
     volumes: new Map<string, any>(),
     removedVolumes: [] as string[],
+    destroyedVolumes: [] as string[],
     lastJob: null as any,
   });
   const state = fresh();
@@ -81,6 +82,14 @@ vi.mock('microsandbox', () => {
     dirs = new Set<string>(['/', '/tmp']);
     writes: Array<{ path: string; bytes: number }> = [];
     reads = new Map<string, number>();
+    existsCalls = 0;
+    statCalls = 0;
+
+    private ensureParentExists(path: string) {
+      const idx = path.lastIndexOf('/');
+      const parent = idx <= 0 ? '/' : path.slice(0, idx);
+      if (!this.dirs.has(parent)) throw err(`ENOENT: ${parent}`, 'ENOENT');
+    }
 
     async readToString(path: string) {
       const val = this.files.get(path);
@@ -93,6 +102,7 @@ vi.mock('microsandbox', () => {
       return val;
     }
     async write(path: string, value: string | Uint8Array) {
+      this.ensureParentExists(path);
       this.writes.push({
         path,
         bytes: typeof value === 'string' ? Buffer.byteLength(value) : value.byteLength,
@@ -100,6 +110,7 @@ vi.mock('microsandbox', () => {
       this.files.set(path, typeof value === 'string' ? value : new TextDecoder().decode(value));
     }
     async writeStream(path: string) {
+      this.ensureParentExists(path);
       const chunks: Uint8Array[] = [];
       return {
         write: async (chunk: Uint8Array) => {
@@ -130,14 +141,17 @@ vi.mock('microsandbox', () => {
       this.dirs.add(path);
     }
     async exists(path: string) {
+      this.existsCalls++;
       return this.files.has(path) || this.dirs.has(path);
     }
     async stat(path: string) {
+      this.statCalls++;
       if (this.dirs.has(path)) return { kind: 'directory' };
       if (this.files.has(path)) return { kind: 'file' };
       throw err(`ENOENT: ${path}`, 'ENOENT');
     }
     async remove(path: string) {
+      if (this.dirs.has(path)) throw err(`EISDIR: ${path}`, 'EISDIR');
       if (!this.files.delete(path)) throw err(`ENOENT: ${path}`, 'ENOENT');
     }
     async removeDir(path: string) {
@@ -390,7 +404,11 @@ vi.mock('microsandbox', () => {
       const sandbox = new FakeSandbox(String(cfg.name), contextKind, {
         labels: cfg.labels,
         network: { ports: cfg.ports },
-        lifecycle: { ephemeral: cfg.ephemeral, idleTimeoutSecs: cfg.idleTimeoutSeconds },
+        lifecycle: {
+          ephemeral: cfg.ephemeral,
+          idleTimeoutSecs: cfg.idleTimeoutSeconds,
+          maxDurationSecs: cfg.maxDurationSeconds,
+        },
       });
       sandbox.statusValue = mock.createdStatus;
       if (mock.createError && mock.skipSandboxOnError) throw mock.createError;
@@ -407,6 +425,7 @@ vi.mock('microsandbox', () => {
       detached: (v: boolean) => ((cfg.detached = v), b),
       ephemeral: (v: boolean) => ((cfg.ephemeral = v), b),
       idleTimeoutSeconds: (v: number) => ((cfg.idleTimeoutSeconds = v), b),
+      maxDurationSeconds: (v: number) => ((cfg.maxDurationSeconds = v), b),
       labels: (v: Record<string, string>) => ((cfg.labels = v), b),
       workdir: (v: string) => ((cfg.workdir = v), b),
       envs: (v: Record<string, string>) => ((cfg.envs = v), b),
@@ -518,13 +537,17 @@ vi.mock('microsandbox', () => {
             label: (k: string, v: string) => ((labels[k] = v), b),
             create: async () => {
               const vol = {
-                id: `vol-${name}`,
+                id: `${kind === 'remote' ? 'remote' : 'local'}:vol-${name}`,
                 name,
                 kind: volKind,
                 quotaMib,
                 sizeMib,
                 labels,
                 createdAt: new Date('2026-08-15T00:00:00Z'),
+                destroy: async () => {
+                  if (!mock.volumes.delete(name)) throw err('volume not found', 'volumeNotFound');
+                  mock.destroyedVolumes.push(vol.id);
+                },
               };
               mock.volumes.set(name, vol);
               return vol;
@@ -671,9 +694,9 @@ describe('microsandbox provider', () => {
     expect(mock.created[0]).toMatchObject({ contextKind: 'remote', ports: [] });
     expect(instance).toBe(mock.sandboxes.get('cloud-box'));
     expect(instance).not.toHaveProperty('apiKey');
-    expect(provider.instances.pause).toBeUndefined();
-    expect(sandbox.pause).toBeUndefined();
-    expect(sandbox.resume).toBeUndefined();
+    expect(provider.instances.pause).toEqual({ memory: false });
+    expect(typeof sandbox.pause).toBe('function');
+    expect(typeof sandbox.resume).toBe('function');
     await expect(sandbox.getUrl({ port: 3000 })).rejects.toThrow(/cloud does not currently support/);
 
     vi.stubEnv('MSB_API_KEY', 'env-key');
@@ -784,6 +807,15 @@ describe('microsandbox provider', () => {
       ephemeral: true,
       idleTimeoutSeconds: 900,
     });
+    expect(mock.created[0].maxDurationSeconds).toBeUndefined();
+
+    // Explicit timeout sets both idleTimeoutSeconds and maxDurationSeconds so hard deadlines fire.
+    const timed = await provider.instances.create({ name: 'with-deadline', timeout: 240_000 });
+    expect(mock.created.at(-1)).toMatchObject({
+      idleTimeoutSeconds: 240,
+      maxDurationSeconds: 240,
+    });
+    expect((await timed.getInfo()).timeout).toBe(240_000);
     expect(mock.created[1]).toMatchObject({
       cpus: 8,
       memory: 16384,
@@ -972,61 +1004,54 @@ describe('microsandbox provider', () => {
     expect(timedOut.exitCode).toBe(124);
   });
 
-  it('runs cloud detached commands with truncated read retry, failure detection, and timeout', async () => {
+  it('runs cloud commands directly over execWith with timeout, cwd, env, and background support', async () => {
     const sandbox = await microsandbox({ apiKey: 'key' }).instances.create({ name: 'cloud-exec' });
 
-    mock.truncateFirstRead = true;
-    const ok = await sandbox.runCommand('echo hello');
-    expect(mock.detachedLaunches).toBe(1);
+    const ok = await sandbox.runCommand('echo hello', {
+      cwd: '/app',
+      env: { FOO: 'bar' },
+      timeout: 5_000,
+    });
+    expect(mock.detachedLaunches).toBe(0);
     expect(ok).toMatchObject({ stdout: 'hello\n', exitCode: 0 });
+    expect(mock.execCalls[0]).toMatchObject({
+      contextKind: 'remote',
+      cmd: '/bin/sh',
+      options: {
+        args: ['-c', 'echo hello'],
+        cwd: '/app',
+        env: { FOO: 'bar' },
+        timeoutMilliseconds: 5_000,
+      },
+    });
 
-    mock.truncateFirstRead = false;
-    mock.detachedNeverDone = true;
-    expect((await sandbox.runCommand('sleep 60', { timeout: 5 })).exitCode).toBe(124);
+    expect((await sandbox.runCommand('missing-command')).exitCode).toBe(127);
 
-    mock.detachedNeverDone = false;
-    mock.detachedLaunches = 0;
-    mock.detachedDies = true;
-    await expect(sandbox.runCommand('echo hello')).rejects.toThrow(/detached command died/);
+    mock.execTimeout = true;
+    expect((await sandbox.runCommand('sleep 60', { timeout: 100 })).exitCode).toBe(124);
+    mock.execTimeout = false;
 
-    mock.detachedDies = false;
-    mock.detachedNeverStarted = true;
-    vi.useFakeTimers();
-    try {
-      const pending = sandbox.runCommand('echo hello');
-      const assertion = expect(pending).rejects.toThrow(/never started/);
-      await vi.advanceTimersByTimeAsync(60_000);
-      await assertion;
-    } finally {
-      vi.useRealTimers();
-    }
+    await sandbox.runCommand('echo bg', { background: true });
+    expect((mock.execCalls.at(-1)?.options.args as string[])[1]).toContain('nohup /bin/sh -c');
   });
 
-  it('recovers safely when a cloud detached launch drops', async () => {
-    const sandbox = await microsandbox({ apiKey: 'key' }).instances.create({ name: 'racy-box' });
-    vi.useFakeTimers();
-    try {
-      // Late first worker wins claim so command executes once.
-      mock.detachedLaunchDrops = true;
-      mock.detachedLateClaim = true;
-      const race = sandbox.runCommand('echo hello');
-      await vi.advanceTimersByTimeAsync(10_000);
-      const raceRes = await race;
-      expect(raceRes).toMatchObject({ stdout: 'late-worker\n', exitCode: 0 });
-      expect(mock.detachedLaunches).toBe(2);
-      expect(mock.detachedCommandRuns).toBe(1);
+  it('supports cloud pause/resume for persistent sandboxes and rejects ephemeral pause', async () => {
+    const provider = microsandbox({ apiKey: 'key' });
+    expect(provider.instances.pause).toEqual({ memory: false });
 
-      // Dead first worker clears stale pid before relaunch.
-      mock.detachedLaunches = 0;
-      mock.detachedLateClaim = false;
-      mock.detachedDies = true;
-      const relaunch = sandbox.runCommand('echo hello');
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(await relaunch).toMatchObject({ stdout: 'hello\n', exitCode: 0 });
-      expect(mock.detachedLaunches).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    const ephemeral = await provider.instances.create({ name: 'ephemeral-pause' });
+    await expect(ephemeral.pause!()).rejects.toThrow(/ephemeral: false/);
+    expect(mock.stopAttempts).toBe(0);
+
+    const persistent = await provider.instances.create({ name: 'persistent-pause', ephemeral: false });
+    await persistent.pause!();
+    expect(mock.stopAttempts).toBe(1);
+    expect(mock.sandboxes.get('persistent-pause')!.statusValue).toBe('stopped');
+    expect((await persistent.getInfo()).status).toBe('stopped');
+
+    await persistent.resume!();
+    expect(mock.ensureRunningCalls).toBe(1);
+    expect(mock.sandboxes.get('persistent-pause')!.statusValue).toBe('running');
   });
 
   it('runs local startProcess over Job API with chunked stdin, signals, read-only attach, and timeout', async () => {
@@ -1219,27 +1244,54 @@ describe('microsandbox provider', () => {
 
     expect(await localProvider.volume!.list({ limit: 2 })).toHaveLength(2);
     expect(await localProvider.volume!.get('missing')).toBeNull();
+
+    // Volume get and delete work by provider-assigned ID as well as by name (including fresh context).
+    const cloudVol = await cloudProvider.volume!.get('remote:vol-cloud-dir');
+    expect(cloudVol).toMatchObject({ id: 'remote:vol-cloud-dir', name: 'cloud-dir' });
+    await cloudProvider.volume!.delete(cloudVol!.id!);
+    expect(mock.volumes.has('cloud-dir')).toBe(false);
+    expect(mock.destroyedVolumes).toContain('remote:vol-cloud-dir');
+
+    // Fresh provider instance without warm cache falls back to list() and destroys by ID.
+    const freshVol = await cloudProvider.volume!.create({ name: 'fresh-id-vol' });
+    const freshCloudProvider = microsandbox({ apiKey: 'key' });
+    expect(await freshCloudProvider.volume!.get(freshVol.id!)).toMatchObject({ name: 'fresh-id-vol' });
+    await freshCloudProvider.volume!.delete(freshVol.id!);
+    expect(mock.volumes.has('fresh-id-vol')).toBe(false);
+
     await localProvider.volume!.delete('local-dir');
     await expect(localProvider.volume!.delete('local-dir')).resolves.toBeUndefined();
   });
 
-  it('uses native filesystem with parent creation, chunked writes, and idempotent remove', async () => {
+  it('uses native filesystem with lazy parent creation, 2 MiB streamed chunks, and single-call file remove', async () => {
     const sandbox = await microsandbox({ backend: 'local' }).instances.create({ name: 'fs-box' });
     const fsOps = mock.sandboxes.get('fs-box')!.fsOps;
 
+    // Missing parent is created lazily on ENOENT without an upfront exists() round trip.
     await sandbox.filesystem.writeFile('/workspace/sub/hello.txt', 'hello');
+    expect(fsOps.existsCalls).toBe(0);
     expect(await sandbox.filesystem.readFile('/workspace/sub/hello.txt')).toBe('hello');
     expect(await sandbox.filesystem.exists('/workspace/sub/hello.txt')).toBe(true);
     expect(await sandbox.filesystem.readdir('/workspace/sub')).toEqual([
       { name: 'hello.txt', type: 'file', size: 5, modified: new Date(0) },
     ]);
 
-    const payload = 'x'.repeat(600 * 1024);
+    // Subsequent writes into an existing parent perform zero exists() calls.
+    const existsBefore = fsOps.existsCalls;
+    await sandbox.filesystem.writeFile('/workspace/sub/second.txt', 'two');
+    expect(fsOps.existsCalls).toBe(existsBefore);
+
+    // Payloads > 256 KiB stream in 2 MiB chunks (5 MiB => 3 chunks).
+    await sandbox.filesystem.mkdir('/workspace');
+    const payload = 'x'.repeat(5 * 1024 * 1024);
     await sandbox.filesystem.writeFile('/workspace/big.bin', payload);
     expect(fsOps.writes.filter((w: { path: string }) => w.path === '/workspace/big.bin')).toHaveLength(3);
     expect(await sandbox.filesystem.readFile('/workspace/big.bin')).toBe(payload);
 
+    // Removing a file skips stat(); removing a directory falls back to removeDir().
+    const statsBefore = fsOps.statCalls;
     await sandbox.filesystem.remove('/workspace/sub/hello.txt');
+    expect(fsOps.statCalls).toBe(statsBefore);
     await expect(sandbox.filesystem.remove('/workspace/sub/hello.txt')).resolves.toBeUndefined();
     await sandbox.filesystem.remove('/workspace/sub');
     expect(await sandbox.filesystem.exists('/workspace/sub')).toBe(false);

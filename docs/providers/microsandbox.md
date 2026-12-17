@@ -104,7 +104,7 @@ const result = await sandbox.runCommand('node app.js', {
 
 ## Pause, ports, and snapshots
 
-- **Pause/resume:** Local-only; suspends the VM while preserving memory and running processes.
+- **Pause/resume:** Local suspends the VM in memory; cloud pauses persistent (`ephemeral: false`) sandboxes by stopping and restarting the VM with its disk preserved.
 - **Published ports:** Local-only via `ports` declared before sandbox creation.
 - **Snapshots:**
   - `local`: live full-memory + rootfs snapshots (`memory: true, fork: true`) that keep the source running and fork via copy-on-write memory.

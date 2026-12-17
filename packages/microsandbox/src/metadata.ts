@@ -60,22 +60,19 @@ export const microsandboxLifetime = { unbounded: true } as const;
  * One foreground command.
  * Local: the runtime runs on the caller's machine, and `execWith` gets a timeout only when the
  * caller passes one (process.ts `configureExec`), so nothing caps a command.
- * Cloud: `runMicrosandboxCommand` launches the command detached and polls it with short execs
- * (process.ts `runCloudRelaySafeCommand`, no deadline without a caller `timeout`), so the relay's
- * ~2 min session drop doesn't end it, and microsandbox states no exec limit, so it is unknown.
- * (`streamCommand`, used when output callbacks are passed, holds one exec stream open, which the
- * cloud relay drops at about 2 min, observed.)
+ * Cloud: `runMicrosandboxCommand` runs directly through `execWith` over the cloud relay with
+ * keepalive pings; no fixed command duration is declared, so it remains unknown.
  */
 export function microsandboxCommandLimit(backend: 'local' | 'cloud' | undefined) {
   return backend === 'local' ? ({ unbounded: true } as const) : ({ unknown: true } as const);
 }
 
 /**
- * Local-only: "Pause freezes a local sandbox in memory … The local VM and its
- * RAM remain resident"; "Pause and resume are not supported on cloud"
- * (https://docs.microsandbox.dev/sandboxes/lifecycle.md).
+ * Local preserves VM RAM in memory; cloud pauses persistent (`ephemeral: false`)
+ * sandboxes by stopping the VM while preserving its root disk.
  */
 export const microsandboxLocalPauseCapabilities: PauseCapabilities = { memory: true };
+export const microsandboxCloudPauseCapabilities: PauseCapabilities = { memory: false };
 
 /** The same for the cloud and local backends. */
 export const microsandboxSizes: InstanceSizeResolver<MicrosandboxMetadataConfig> = (_config, profile, options) => {
@@ -116,7 +113,10 @@ export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
     sandbox: {
       lifetime: { ...microsandboxLifetime, extendable: false },
       commandLimit: microsandboxCommandLimit(config.backend),
-      ...(config.backend === 'local' ? { pause: microsandboxLocalPauseCapabilities } : {}),
+      pause:
+        config.backend === 'local'
+          ? microsandboxLocalPauseCapabilities
+          : microsandboxCloudPauseCapabilities,
     },
   };
 }

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type {
   CommandResult,
@@ -10,9 +9,6 @@ import type {
 import type { Job, JobAttachment, Sandbox } from 'microsandbox';
 
 const TIMEOUT_EXIT_CODE = 124;
-
-/** How many consecutive never-started polls the cloud detached wait tolerates (~2s per poll). */
-const DETACHED_NEVER_STARTED_POLL_LIMIT = 15;
 
 /** JobAttachment.writeStdin admits at most 16 KiB per call. */
 const JOB_STDIN_CHUNK_BYTES = 16 * 1024;
@@ -35,15 +31,6 @@ interface ExecBuilderLike {
   envs(env: Record<string, string>): this;
   timeoutMilliseconds(ms: number): this;
   stdinNull?(): this;
-}
-
-interface DetachedPaths {
-  pid: string;
-  out: string;
-  err: string;
-  outLen: string;
-  errLen: string;
-  code: string;
 }
 
 function shellSingleQuote(text: string): string {
@@ -79,216 +66,14 @@ function isExecTimeout(error: unknown): boolean {
 }
 
 /**
- * The agent's exec stream closed before sending an exit event — a channel-level
- * flake, not a command outcome. Worth one transparent retry on cloud launch.
- */
-function isExecSessionDrop(error: unknown): boolean {
-  return error instanceof Error && /exec session ended without exit event/i.test(error.message);
-}
-
-function detachedPaths(id: string): DetachedPaths {
-  const base = `/tmp/.csdk-exec-${id}`;
-  return {
-    pid: `${base}.pid`,
-    out: `${base}.out`,
-    err: `${base}.err`,
-    outLen: `${base}.outlen`,
-    errLen: `${base}.errlen`,
-    code: `${base}.code`,
-  };
-}
-
-/**
- * Worker for cloud-relay-safe detached execution: claim the run atomically via
- * noclobber pid write, execute the command capturing stdout/stderr, record byte
- * counts before writing the exit sentinel, and run under setsid so relay session
- * cleanup cannot reap it.
- */
-function detachedLaunchScript(command: string, paths: DetachedPaths): string {
-  const inner =
-    `( set -C; echo $$ > ${paths.pid} 2>/dev/null ) || exit 0;` +
-    ` ( ${command}\n) > ${paths.out} 2> ${paths.err};` +
-    ` C=$?;` +
-    ` wc -c < ${paths.out} > ${paths.outLen} 2>/dev/null;` +
-    ` wc -c < ${paths.err} > ${paths.errLen} 2>/dev/null;` +
-    ` printf '%s' "$C" > ${paths.code}`;
-  return `setsid /bin/sh -c ${shellSingleQuote(inner)} </dev/null >/dev/null 2>&1 &`;
-}
-
-/**
- * Short status probe for the cloud detached worker.
- * exit 0 = done, 1 = running, 2 = died before exit sentinel, 3 = never started.
- */
-function detachedStatusScript(paths: DetachedPaths): string {
-  return (
-    `test -f ${paths.code} && exit 0;` +
-    ` test -f ${paths.pid} || exit 3;` +
-    ` P=$(cat ${paths.pid});` +
-    ` [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null && { test -f ${paths.code} && exit 0; exit 2; };` +
-    ` exit 1`
-  );
-}
-
-function detachedKillScript(paths: DetachedPaths): string {
-  return (
-    `P=$(cat ${paths.pid} 2>/dev/null);` +
-    ` [ -n "$P" ] && { kill -TERM -"$P" 2>/dev/null || kill -TERM "$P" 2>/dev/null; };` +
-    ` sleep 1;` +
-    ` [ -n "$P" ] && { kill -KILL -"$P" 2>/dev/null || kill -KILL "$P" 2>/dev/null; };` +
-    ` true`
-  );
-}
-
-function detachedCleanupScript(paths: DetachedPaths): string {
-  return `rm -f ${paths.pid} ${paths.out} ${paths.err} ${paths.outLen} ${paths.errLen} ${paths.code}`;
-}
-
-async function execShort(sandbox: Sandbox, script: string) {
-  return sandbox.execWith('/bin/sh', (builder) => builder.args(['-c', script]));
-}
-
-async function readGuestFile(sandbox: Sandbox, path: string): Promise<string> {
-  try {
-    return await sandbox.fs().readToString(path);
-  } catch {
-    const output = await execShort(sandbox, `cat ${shellSingleQuote(path)} 2>/dev/null`);
-    return output.stdout();
-  }
-}
-
-/**
- * The cloud relay can drop a chunk mid-read on either transport (fs API and exec
- * stdout alike). Compare against the byte count written by the worker and retry
- * once over the alternate transport on mismatch.
- */
-async function readGuestFileChecked(
-  sandbox: Sandbox,
-  path: string,
-  lenPath: string,
-): Promise<string> {
-  const lenText = await readGuestFile(sandbox, lenPath).catch(() => '');
-  const expected = Number.parseInt(lenText.trim(), 10);
-  const first = await readGuestFile(sandbox, path);
-  if (Number.isNaN(expected) || Buffer.byteLength(first) === expected) return first;
-  const output = await execShort(sandbox, `cat ${shellSingleQuote(path)} 2>/dev/null`);
-  const second = output.stdout();
-  return Buffer.byteLength(second) >= Buffer.byteLength(first) ? second : first;
-}
-
-/**
- * Cloud relay drops long-lived exec sessions (~2 min observed) and can drop
- * output chunks mid-stream. Detached execution keeps every exec short-lived
- * while preserving exit code, stdout/stderr, timeout (exit 124), and fast
- * failure if the worker is reaped.
- */
-async function runCloudRelaySafeCommand(
-  sandbox: Sandbox,
-  command: string,
-  options?: RunCommandOptions,
-): Promise<CommandResult> {
-  const startedAt = performance.now();
-  const paths = detachedPaths(randomUUID().slice(0, 8));
-  const launch = detachedLaunchScript(command, paths);
-
-  let launched = false;
-  let staleClaim = false;
-  for (let attempt = 0; attempt < 2 && !launched; attempt++) {
-    try {
-      const script = staleClaim ? `rm -f ${paths.pid}; ${launch}` : launch;
-      await sandbox.execWith('/bin/sh', (builder) => configureExec(builder, script, options, false));
-      launched = true;
-    } catch (error) {
-      if (!isExecSessionDrop(error) || attempt === 1) throw error;
-      for (let probe = 0; probe < 3 && !launched; probe++) {
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-        const status = await execShort(sandbox, detachedStatusScript(paths)).catch(() => null);
-        if (status && (status.code === 0 || status.code === 1)) launched = true;
-        else if (status?.code === 2) {
-          staleClaim = true;
-          break;
-        }
-      }
-    }
-  }
-
-  const deadline =
-    options?.timeout != null ? startedAt + options.timeout : Number.POSITIVE_INFINITY;
-  let pollErrors = 0;
-  let neverStartedPolls = 0;
-  for (;;) {
-    let status;
-    try {
-      status = await execShort(sandbox, detachedStatusScript(paths));
-      pollErrors = 0;
-    } catch (error) {
-      if (++pollErrors >= 3) throw error;
-      status = null;
-    }
-    if (status?.code === 0) break;
-    if (status?.code === 2) {
-      throw new Error(
-        `microsandbox detached command died before completing (pid ${paths.pid} gone, no exit sentinel)`,
-      );
-    }
-    if (status?.code === 3) {
-      if (++neverStartedPolls >= DETACHED_NEVER_STARTED_POLL_LIMIT) {
-        throw new Error(
-          `microsandbox detached command never started (no sentinel files after ~${Math.round((neverStartedPolls * 2_000) / 1000)}s)`,
-        );
-      }
-    } else {
-      neverStartedPolls = 0;
-    }
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) {
-      await execShort(sandbox, detachedKillScript(paths)).catch(() => undefined);
-      const [stdout, stderr] = await Promise.all([
-        readGuestFileChecked(sandbox, paths.out, paths.outLen).catch(() => ''),
-        readGuestFileChecked(sandbox, paths.err, paths.errLen).catch(() => ''),
-      ]);
-      await execShort(sandbox, detachedCleanupScript(paths)).catch(() => undefined);
-      return {
-        stdout,
-        stderr,
-        exitCode: TIMEOUT_EXIT_CODE,
-        durationMs: performance.now() - startedAt,
-      };
-    }
-    await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(remaining, 1))));
-  }
-
-  try {
-    const [stdout, stderr, codeText] = await Promise.all([
-      readGuestFileChecked(sandbox, paths.out, paths.outLen),
-      readGuestFileChecked(sandbox, paths.err, paths.errLen),
-      readGuestFile(sandbox, paths.code),
-    ]);
-    const exitCode = Number.parseInt(codeText.trim(), 10);
-    return {
-      stdout,
-      stderr,
-      exitCode: Number.isNaN(exitCode) ? 1 : exitCode,
-      durationMs: performance.now() - startedAt,
-    };
-  } finally {
-    await execShort(sandbox, detachedCleanupScript(paths)).catch(() => undefined);
-  }
-}
-
-/**
- * Execute a shell command. Local sandboxes run directly through `execWith`
- * without polling overhead; cloud sandboxes use detached file-backed capture
- * to survive relay session limits.
+ * Execute a shell command directly through `execWith` on both local and cloud
+ * sandboxes.
  */
 export async function runMicrosandboxCommand(
   sandbox: Sandbox,
   command: string,
   options?: RunCommandOptions,
 ): Promise<CommandResult> {
-  if (sandbox.contextKind === 'remote' && !options?.background) {
-    return runCloudRelaySafeCommand(sandbox, command, options);
-  }
-
   const startedAt = performance.now();
   const script = options?.background ? backgroundScript(command) : command;
   try {

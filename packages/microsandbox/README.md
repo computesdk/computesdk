@@ -104,7 +104,7 @@ Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`,
 | `create`, `getById`, `list`, `destroy` | Yes | Yes |
 | `runCommand` and live output callbacks | Yes | Yes |
 | `startProcess` | Native | Shell fallback |
-| `pause` / `resume` | Yes (memory preserved) | Not available |
+| `pause` / `resume` | Yes (memory preserved) | Yes (disk preserved, `ephemeral: false`) |
 | `filesystem` | Yes | Yes |
 | `volume` | Yes (directory or `kind: 'disk'`) | Yes (directory volumes, GiB quotas) |
 | `snapshot` | Yes (live full memory + fork) | Yes (live disk + fork) |
