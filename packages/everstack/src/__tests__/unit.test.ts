@@ -242,6 +242,31 @@ describe('pause and resume', () => {
   });
 });
 
+describe('templates', () => {
+  it('lists the built-in templates', async () => {
+    const calls = mockFetch([
+      { body: { templates: [{ id: 'tpl_python', slug: 'python', name: 'Python', description: 'Python 3', image: 'ghcr.io/everstacklabs/sandbox:python', cpuLimit: 0.5, memoryMb: 512, diskMb: 20480, tags: ['python'] }, { id: 'tpl_go', slug: 'go', image: 'img:go' }], coding_agents: [] } },
+    ]);
+    const compute = everstack(config);
+    const templates = await compute.template!.list();
+    expect(calls[0]).toMatchObject({ method: 'GET', url: `${base}/v1/sandbox/templates` });
+    expect(calls[0].headers['x-evs-api-key']).toBe('sk-mf-test');
+    expect(templates[0]).toEqual({ id: 'tpl_python', slug: 'python', name: 'Python', description: 'Python 3', image: 'ghcr.io/everstacklabs/sandbox:python', cpu: 0.5, memoryMiB: 512, diskMiB: 20480, tags: ['python'], provider: 'everstack' });
+    expect(templates[1]).toMatchObject({ id: 'tpl_go', slug: 'go', name: 'go', tags: [] });
+  });
+
+  it('applies limit to the list', async () => {
+    mockFetch([{ body: { templates: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] } }]);
+    expect((await everstack(config).template!.list({ limit: 2 })).map((t) => t.id)).toEqual(['a', 'b']);
+  });
+
+  it('refuses to create or delete a template', async () => {
+    const compute = everstack(config);
+    await expect(compute.template!.create({ name: 'mine' })).rejects.toThrow(/built in/);
+    await expect(compute.template!.delete('tpl_python')).rejects.toThrow(/built in/);
+  });
+});
+
 describe('files and URLs', () => {
   it('reads and writes raw bytes through the file endpoints', async () => {
     const calls = mockFetch([{ body: { instance: started } }, { status: 201, body: { status: 'uploaded' } }, { raw: 'hello\nworld' }, { status: 500, body: { error: 'file not found: /nope' } }]);
