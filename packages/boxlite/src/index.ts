@@ -608,6 +608,17 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         }
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/stop'));
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
+        // The stop is asynchronous: /start on a still-stopping box answers 409
+        // "Box is not started". Settle to stopped before pause returns so the
+        // caller's resume lands on a stopped box and pauseMs reflects real time.
+        const stopDeadline = Date.now() + 30_000;
+        for (;;) {
+          const box = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
+          const st = (box as { status?: string } | null)?.status;
+          if (st === 'stopped' || st === 'idle' || !box) return;
+          if (Date.now() >= stopDeadline) return;
+          await new Promise((r) => setTimeout(r, 300));
+        }
       },
       resume: async (sandbox: BoxLiteSandbox): Promise<void> => {
         const root = await boxesRoot(sandbox);
