@@ -24,7 +24,59 @@ import type { EverstackConfig, EverstackMachineSize } from './metadata';
 export { EVERSTACK_MACHINES, EVERSTACK_SIZES, everstackMetadata } from './metadata';
 export type { EverstackConfig, EverstackMachineSize } from './metadata';
 
-import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  CreateTemplateOptions,
+  FileEntry,
+  InstanceInfo,
+  ListTemplatesOptions,
+  RunCommandOptions,
+} from '@computesdk/provider';
+
+/**
+ * One of Everstack's built-in templates. Pass `id` or `slug` as `templateId` to `create`; the template sets the image,
+ * environment and a default machine, and an explicit `size` still wins.
+ */
+export interface EverstackTemplate {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  image: string;
+  cpu?: number;
+  memoryMiB?: number;
+  diskMiB?: number;
+  tags: string[];
+  provider: 'everstack';
+}
+
+type EverstackTemplateData = {
+  id: string;
+  slug?: string;
+  name?: string;
+  description?: string;
+  image?: string;
+  cpuLimit?: number;
+  memoryMb?: number;
+  diskMb?: number;
+  tags?: string[];
+};
+
+function toTemplate(t: EverstackTemplateData): EverstackTemplate {
+  return {
+    id: t.id,
+    slug: t.slug ?? t.id,
+    name: t.name ?? t.slug ?? t.id,
+    description: t.description,
+    image: t.image ?? '',
+    cpu: t.cpuLimit,
+    memoryMiB: t.memoryMb,
+    diskMiB: t.diskMb,
+    tags: t.tags ?? [],
+    provider: 'everstack',
+  };
+}
 
 /** A sandbox instance as Everstack's API returns it (snake_case). */
 export interface EverstackInstanceData {
@@ -438,6 +490,21 @@ export const everstack = defineProvider<EverstackSandbox, EverstackConfig>({
         remove: async (sandbox: EverstackSandbox, path: string, run: FsRunCommand): Promise<void> => {
           await mustSucceed(run, sandbox, `rm -rf ${shellPath(path)}`, `remove ${path}`);
         },
+      },
+    },
+
+    // Everstack's templates are a built-in catalog (node, deno, python, go, rust, ubuntu): listable, not buildable.
+    template: {
+      create: async (_config: EverstackConfig, _options: CreateTemplateOptions): Promise<EverstackTemplate> => {
+        throw new Error('Everstack templates are built in and cannot be created; list them and pass one as templateId');
+      },
+      list: async (config: EverstackConfig, options?: ListTemplatesOptions): Promise<EverstackTemplate[]> => {
+        const res = await request<{ templates?: EverstackTemplateData[] }>(resolveConfig(config), 'GET', '/v1/sandbox/templates');
+        const templates = (res?.templates ?? []).map(toTemplate);
+        return options?.limit === undefined ? templates : templates.slice(0, Math.max(0, options.limit));
+      },
+      delete: async (_config: EverstackConfig, _templateId: string): Promise<void> => {
+        throw new Error('Everstack templates are built in and cannot be deleted');
       },
     },
   },

@@ -52,8 +52,10 @@ Your plan sets the largest profile you can start. Without a size, Everstack star
 ## Options
 
 - `size`: one of the profiles above.
-- `templateId`: an Everstack template (`node`, `python`, `go`, `rust`, `deno`, `ubuntu`) or one of your own.
-- `snapshotId`: a snapshot to start from.
+- `templateId`: a built-in Everstack template, by slug or id (`python` or `tpl_python`). The template sets the image,
+  environment and a default machine (0.5 vCPU, 512 MiB); a `size` you pass still wins.
+- `snapshotId`: an Everstack image snapshot. The sandbox boots from the image the snapshot recorded; files from the
+  snapshotted sandbox are not carried over.
 - `name`: the sandbox's name.
 - `metadata`: stored as the sandbox's labels (values become strings).
 - `envs`: applied to every command the sandbox runs.
@@ -66,6 +68,15 @@ activity, so a command cannot outlive the idle window: a lower `autoStopMinutes`
 
 `getUrl({ port })` returns a signed preview URL for the port, valid for an hour. The URL carries its token, so whoever
 holds it can open it.
+
+## Templates
+
+`provider.template.list()` returns Everstack's built-in templates (`node`, `deno`, `python`, `go`, `rust`, `ubuntu`),
+each with its `id`, `slug`, `image` and default machine. Pass one as `templateId` when creating a sandbox. The catalog
+is built in, so `template.create` and `template.delete` throw.
+
+Snapshots are not exposed through `provider.snapshot` yet: Everstack's filesystem checkpoints aren't generally
+available, and its image snapshots don't capture a sandbox's files.
 
 ## Lifetime, stop and resume
 
