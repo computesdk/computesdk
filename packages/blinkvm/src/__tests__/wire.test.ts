@@ -436,6 +436,30 @@ describe('blinkvm wire mapping', () => {
     expect(sdk.Sandbox.connect).not.toHaveBeenCalled();
   });
 
+  it('extends the lifetime by moving the current deadline later, never earlier', async () => {
+    const sandbox = sdk.fakeSandbox();
+    // A sandbox whose deadline setTimeout(n) moves to n ms from now, as POST /v1/sandboxes/{id}/timeout does.
+    let endAt = new Date(Date.now() + 20 * 60_000);
+    sandbox.getInfo.mockImplementation(async () => ({
+      sandboxId: 'sbx-1', templateId: 't', state: 'running', metadata: {}, startedAt: new Date(), endAt,
+    }));
+    sandbox.setTimeout.mockImplementation(async (n: number) => { endAt = new Date(Date.now() + n); });
+    sdk.Sandbox.create.mockResolvedValue(sandbox);
+    const instance = await blinkvm({ apiKey: 'odr_key' }).instances.create();
+
+    // The conformance suite's check: getExpiresAt moves by ms (within a minute of vendor rounding).
+    const ms = 5 * 60_000;
+    const before = await instance.getExpiresAt!();
+    await instance.extendLifetime!(ms);
+    const after = await instance.getExpiresAt!();
+    expect(before).not.toBeNull();
+    expect(after).not.toBeNull();
+    expect(Math.abs(after!.getTime() - (before!.getTime() + ms))).toBeLessThanOrEqual(60_000);
+    // 20 min left, extended by 5: about 25 min left, never cut to 5.
+    expect(after!.getTime()).toBeGreaterThan(before!.getTime());
+    expect(after!.getTime() - Date.now()).toBeGreaterThan(24 * 60_000);
+  });
+
   it('looks up at most 8 listed sandboxes at once', async () => {
     const ids = Array.from({ length: 30 }, (_, i) => `s${i}`);
     sdk.Sandbox.list.mockReturnValue(paginator(ids.map(sandboxId => ({ sandboxId }))));

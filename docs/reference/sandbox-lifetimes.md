@@ -21,7 +21,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [bead](../../packages/bead/src/index.ts#L256) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
 | [beam](../../packages/beam/src/metadata.ts#L79) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
-| [blinkvm](../../packages/blinkvm/src/metadata.ts#L81) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
+| [blinkvm](../../packages/blinkvm/src/metadata.ts#L84) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
 | [boat](../../packages/boat/src/metadata.ts#L80) | 2 h | 1 h | Yes | Yes | Excluded | Unknown |
 | [boxlite](../../packages/boxlite/src/metadata.ts#L51) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [brezel](../../packages/brezel/src/index.ts#L179) | 30 d | 5 min | — | — | Eligible | 1 h (untimed 5 min) |
@@ -59,7 +59,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [leap0](../../packages/leap0/src/metadata.ts#L68) | 8 h | 5 min | — | Yes | Excluded | 5 min |
 | [lelantos](../../packages/lelantos/src/index.ts#L409) | Unknown | 5 min | Yes | — | Excluded | 1 min |
 | [lightning](../../packages/lightning/src/metadata.ts#L90) | No cap | — | Yes | Yes | Eligible | 30 s |
-| [lithosbox](../../packages/lithosbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
+| [lithosbox](../../packages/lithosbox/src/metadata.ts#L81) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
 | [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |

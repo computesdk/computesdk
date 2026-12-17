@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 import { CommandExitError, Sandbox, Template, TimeoutError } from '@blinkdotnew/blinkvm';
 import type { ConnectionOpts, EntryInfo, SandboxOpts, SnapshotInfo } from '@blinkdotnew/blinkvm';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -560,10 +560,12 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
         await sandbox.resume();
       },
 
-      // Sets the remaining lifetime counted from now (POST /v1/sandboxes/{id}/timeout).
+      // setTimeout sets the remaining lifetime from now (POST /v1/sandboxes/{id}/timeout), so it gets what's left
+      // until the current deadline (read fresh) plus `ms`: the deadline moves `ms` later and never earlier.
       extendLifetime: async (sandbox: Sandbox, ms: number) => {
-        await sandbox.setTimeout(ms);
+        await sandbox.setTimeout(extendFromNowMs((await sandbox.getInfo()).endAt.getTime(), ms));
       },
+      getExpiresAt: async (sandbox: Sandbox) => (await sandbox.getInfo()).endAt,
 
       filesystem: {
         readFile: (sandbox, path) => sandbox.files.read(path, asUser(sandbox)),
