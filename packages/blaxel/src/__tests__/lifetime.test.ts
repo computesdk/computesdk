@@ -185,6 +185,12 @@ describe('Blaxel lifetime declaration and extendLifetime (mock-only)', () => {
 		expect((await instance.getExpiresAt!())?.getTime()).toBe(Date.parse(createdAt) + 5_400_000);
 		vi.mocked(getSandbox).mockResolvedValue({ data: stored({ ttl: 'soon' }), error: undefined } as never);
 		await expect(instance.getExpiresAt!()).rejects.toThrow(/unreadable ttl/);
+		// A long digit run followed by junk is refused at once (no backtracking blow-up).
+		vi.mocked(getSandbox).mockResolvedValue({ data: stored({ ttl: '1'.repeat(5000) + 'x' }), error: undefined } as never);
+		const started = Date.now();
+		await expect(instance.getExpiresAt!()).rejects.toThrow(/unreadable ttl/);
+		expect(Date.now() - started).toBeLessThan(100);
+		vi.mocked(getSandbox).mockResolvedValue({ data: stored({ ttl: 'soon' }), error: undefined } as never);
 		vi.mocked(updateSandbox).mockClear();
 		await expect(instance.extendLifetime!(60_000)).rejects.toThrow(/unreadable ttl/);
 		expect(updateSandbox).not.toHaveBeenCalled();

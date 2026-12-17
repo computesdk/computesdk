@@ -1087,7 +1087,7 @@ function sandboxTimeoutMs(runtime: { ttl?: string; expires?: string } | undefine
 function parseTtlStrict(ttl: string | number | undefined): number | undefined {
 	if (typeof ttl === 'number') return Number.isFinite(ttl) && ttl > 0 ? ttl * 1000 : undefined;
 	const text = ttl?.trim();
-	if (!text || !/^(\d+[smhdw]?)+$/.test(text)) return undefined;
+	if (!text || !/^(?:\d+[smhdw])*\d+[smhdw]?$/.test(text)) return undefined;
 	const unitMs: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
 	let total = 0;
 	for (const [, value, unit] of text.matchAll(/(\d+)([smhdw]?)/g)) total += Number(value) * unitMs[unit || 's'];
