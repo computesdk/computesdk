@@ -145,6 +145,12 @@ describe('instances', () => {
     expect(String(error.message)).toMatch(/add a card first/);
   });
 
+  it('checks env names before making a PC', async () => {
+    const api = fakeApi({});
+    await expect(pcplace({ apiKey: 'pcp_x', fetch: api.fetch }).instances.create({ envs: { 'BAD-NAME': '1' } })).rejects.toThrow(/BAD-NAME/);
+    expect(api.calls).toHaveLength(0);
+  });
+
   it('refuses templates and snapshots', async () => {
     const api = fakeApi({});
     await expect(pcplace({ apiKey: 'pcp_x', fetch: api.fetch }).instances.create({ templateId: 'x' })).rejects.toThrow(/templates/);

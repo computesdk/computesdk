@@ -255,6 +255,7 @@ export const pcplace = defineProvider<PcplaceInstance, PcplaceConfig>({
           throw new Error('PC Place has no templates or snapshots to create from; every PC starts from the same Ubuntu 24.04 image.');
         }
         const c = client(config);
+        if (options?.envs) exportLines(options.envs); // check the names before making a billed PC
         const size = (options as { size?: string } | undefined)?.size ?? config.size;
         const made = await c.request<{ name: string }>('POST', '/v1/pcs', {
           ...(size && { size }),
@@ -357,7 +358,7 @@ export const pcplace = defineProvider<PcplaceInstance, PcplaceConfig>({
           const out = await mustRun(
             instance,
             `f=${q(path)}; [ -f "$f" ] || { echo "no such file: $f" >&2; exit 1; }; ` +
-              `n=$(stat -c %s -- "$f"); [ "$n" -le ${READ_MAX_BYTES} ] || { echo "$f is $n bytes; readFile reads up to ${READ_MAX_BYTES}" >&2; exit 1; }; ` +
+              `n=$(stat -L -c %s -- "$f"); [ "$n" -le ${READ_MAX_BYTES} ] || { echo "$f is $n bytes; readFile reads up to ${READ_MAX_BYTES}" >&2; exit 1; }; ` +
               `base64 -w0 -- "$f"`,
             `read ${path}`,
           );
