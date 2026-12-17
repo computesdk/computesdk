@@ -36,8 +36,16 @@ const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
 
 export const FLOO_API_URL = 'https://api.getfloo.com';
-/** Prebuilt on floo hosts, so a default create pulls nothing. */
+/** The default image's base: Node 22 with git, curl and openssl. */
 export const DEFAULT_IMAGE = 'node:22';
+/**
+ * What the default image adds to `node:22`: what a Linux host has for its network and file
+ * systems (ip, iptables, fusermount, fuse-overlayfs), as floo's own default image has. floo
+ * builds it once per host, on first use, and caches it.
+ */
+export const DEFAULT_IMAGE_SETUP = [
+  'RUN apt-get update && apt-get install -y --no-install-recommends iproute2 iptables fuse3 fuse-overlayfs && rm -rf /var/lib/apt/lists/*',
+];
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 
 /**
@@ -177,7 +185,9 @@ function looksLikeImageId(source: string): boolean {
 async function loadImage(client: FlooClient, source: string | undefined): Promise<any> {
   return source && looksLikeImageId(source)
     ? client.images.fromId(source)
-    : client.images.fromRegistry(source ?? DEFAULT_IMAGE);
+    : source
+      ? client.images.fromRegistry(source)
+      : client.images.fromRegistry(DEFAULT_IMAGE).dockerfileCommands(DEFAULT_IMAGE_SETUP);
 }
 
 /** The directory a command starts in, probed once per sandbox, so `writeFile('a.txt')` and
@@ -250,7 +260,8 @@ const _floo = defineProvider<any, any>({
           return { instance: sandbox, instanceId: sandbox.sandboxId };
         }
         const source: string | undefined = snapshotId || templateId || imageTag;
-        const cacheKey = source ?? DEFAULT_IMAGE;
+        // The default image is not bare `node:22`, so it caches apart from an explicit one.
+        const cacheKey = source ?? '';
         let image = config._imageCache.get(cacheKey);
         if (!image) {
           image = loadImage(client, source);

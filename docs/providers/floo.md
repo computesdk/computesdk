@@ -96,7 +96,7 @@ Pass `cpu` and `memoryMiB` on create. Of ComputeSDK's standard size classes, `xl
 - **Lifetime:** at most 24 hours on Pro, Team and Enterprise, and one hour on Starter. On Starter, pass `persistent: false` and a `timeout` of an hour or less. There is no API to extend a running sandbox.
 - **Pause and resume** are on the instance handle: `sandbox.getInstance().pause()` / `.resume()`.
 - **Snapshots** are memory snapshots: the source keeps running, and `create({ snapshotId })` restores one, processes included. A snapshot expires by itself.
-- **Images:** `image` or `templateId` takes a registry reference (built and cached on first use) or a floo image id. The default is `node:22`.
+- **Images:** `image` or `templateId` takes a registry reference (built and cached on first use) or a floo image id. The default is `node:22` plus iproute2, iptables, fuse3 and fuse-overlayfs; floo builds it once per host on first use (about 30 s), then creates start from the cache.
 - **Volumes** mount at create through ComputeSDK's unified `volumes` option.
 - **Presets:** `create({ preset: 'docker' })` starts a sandbox with a Docker daemon available.
 - **URLs:** `getUrl({ port })` returns the tunnel for a port passed in `ports` on create.

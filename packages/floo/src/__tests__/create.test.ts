@@ -14,7 +14,12 @@ vi.mock('floo-sandbox', () => {
   class FlooClient {
     apps = { fromName: async (...args: unknown[]) => { mockFromName(...args); return { appId: 'app_1' }; } };
     images = {
-      fromRegistry: (...args: unknown[]) => { mockFromRegistry(...args); return { tag: args[0] }; },
+      fromRegistry: (...args: unknown[]) => {
+        mockFromRegistry(...args);
+        const image: any = { tag: args[0] };
+        image.dockerfileCommands = (commands: string[]) => ({ ...image, commands });
+        return image;
+      },
       fromId: (id: string) => ({ imageId: id }),
     };
     sandboxes = {
@@ -25,7 +30,7 @@ vi.mock('floo-sandbox', () => {
   return { FlooClient, NotFoundError, SandboxFilesystemNotFoundError };
 });
 
-import { floo, DEFAULT_IMAGE } from '../index';
+import { floo, DEFAULT_IMAGE, DEFAULT_IMAGE_SETUP } from '../index';
 
 describe('create', () => {
   beforeEach(() => {
@@ -50,6 +55,7 @@ describe('create', () => {
   it('boots the default image and creates the app if missing', async () => {
     await floo({ apiKey: 'k', appName: 'a2' }).sandbox.create();
     expect(mockFromRegistry).toHaveBeenCalledWith(DEFAULT_IMAGE);
+    expect(mockCreate.mock.calls[0][1].commands).toEqual(DEFAULT_IMAGE_SETUP);
     expect(mockFromName).toHaveBeenCalledWith('a2', { createIfMissing: true });
   });
 
