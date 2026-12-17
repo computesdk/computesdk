@@ -2,15 +2,12 @@
 "@computesdk/amber": patch
 "@computesdk/archil": patch
 "@computesdk/arker": patch
-"@computesdk/aws": patch
 "@computesdk/bead": patch
 "@computesdk/beam": patch
 "@computesdk/blaxel": patch
 "@computesdk/boat": patch
-"@computesdk/cli": patch
 "@computesdk/codewire": patch
 "@computesdk/collimate": patch
-"computesdk": patch
 "@computesdk/daytona": patch
 "@computesdk/e2b": patch
 "@computesdk/freestyle": patch
@@ -32,7 +29,6 @@
 "@computesdk/pethost": patch
 "@computesdk/platinum": patch
 "@computesdk/promigence": patch
-"@computesdk/provider": patch
 "@computesdk/run-cloud": patch
 "@computesdk/runtime": patch
 "@computesdk/sandbox-cli": patch
