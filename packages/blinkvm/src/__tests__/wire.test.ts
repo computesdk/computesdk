@@ -11,7 +11,7 @@ const sdk = vi.hoisted(() => {
     get stderr() { return this.result.stderr; }
   }
   class TimeoutError extends Error {
-    constructor(message: string) {
+    constructor(message: string, readonly code = 'command_timeout') {
       super(message);
       this.name = 'TimeoutError';
     }
@@ -185,6 +185,15 @@ describe('blinkvm wire mapping', () => {
     expect(sandbox.commands.run).toHaveBeenCalledWith('cd ~ 2>/dev/null; sleep 10', { timeoutMs: 1000 });
   });
 
+  it('lets a request timeout propagate instead of reporting exit 124', async () => {
+    const sandbox = sdk.fakeSandbox();
+    sdk.Sandbox.create.mockResolvedValue(sandbox);
+    sandbox.commands.run.mockRejectedValueOnce(new sdk.TimeoutError('gateway timeout', 'request_timeout'));
+    const instance = await blinkvm({ apiKey: 'odr_key' }).instances.create();
+
+    await expect(instance.runCommand('sleep 10', { timeout: 60_000 })).rejects.toThrow(/gateway timeout/);
+  });
+
   it('streams output through the SDK callbacks', async () => {
     const sandbox = sdk.fakeSandbox();
     sdk.Sandbox.create.mockResolvedValue(sandbox);
@@ -227,6 +236,22 @@ describe('blinkvm wire mapping', () => {
 
     expect(listed.map(instance => instance.instanceId)).toEqual(['a', 'b']);
     expect(sdk.Sandbox.connect).not.toHaveBeenCalled();
+  });
+
+  it('skips sandboxes whose lookup fails, and fails only when every lookup does', async () => {
+    const serverError = Object.assign(new Error('internal'), { status: 500 });
+    sdk.Sandbox.list.mockReturnValue(paginator([{ sandboxId: 'a' }, { sandboxId: 'gone' }, { sandboxId: 'flaky' }]));
+    sdk.Sandbox.connectQuiet.mockImplementation(async (id: string) => {
+      if (id === 'gone') throw new sdk.SandboxNotFoundError('gone');
+      if (id === 'flaky') throw serverError;
+      return sdk.fakeSandbox(id);
+    });
+    const provider = blinkvm({ apiKey: 'odr_key' });
+
+    expect((await provider.instances.list()).map(instance => instance.instanceId)).toEqual(['a']);
+
+    sdk.Sandbox.list.mockReturnValue(paginator([{ sandboxId: 'flaky' }]));
+    await expect(provider.instances.list()).rejects.toBe(serverError);
   });
 
   it('maps snapshots', async () => {

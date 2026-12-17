@@ -63,6 +63,9 @@ export interface BlinkVMSnapshot {
 /** Exit code reported for a command stopped by its `timeout`, as `timeout(1)` does. */
 const TIMEOUT_EXIT_CODE = 124;
 
+/** Sandbox lookups `list()` runs at once. */
+const LIST_CONCURRENCY = 8;
+
 function connection(config: BlinkVMConfig): ConnectionOpts {
   const env = typeof process !== 'undefined' ? process.env : {};
   const apiKey = config.apiKey || env.BLINK_SANDBOX_API_KEY || env.BLINKVM_API_KEY;
@@ -147,10 +150,11 @@ async function run(sandbox: Sandbox, given: string, options: RunCommandOptions =
     if (error instanceof CommandExitError) {
       return { stdout: error.stdout, stderr: error.stderr, exitCode: error.exitCode, durationMs: Date.now() - startTime };
     }
-    if (error instanceof TimeoutError && options.timeout !== undefined) {
+    // Only the command's own deadline; a request timeout (408/504) is a transport failure and propagates.
+    if (error instanceof TimeoutError && (error as { code?: string }).code === 'command_timeout') {
       return {
         stdout: '',
-        stderr: `Command timed out after ${options.timeout} ms`,
+        stderr: error.message,
         exitCode: TIMEOUT_EXIT_CODE,
         durationMs: Date.now() - startTime,
       };
@@ -215,16 +219,22 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
       list: async (config: BlinkVMConfig) => {
         const conn = connection(config);
         const infos = await drain(Sandbox.list(conn));
-        const sandboxes = await Promise.all(
-          // A handle without resuming: listing must not wake paused sandboxes.
-          infos.map(info => Sandbox.connectQuiet(info.sandboxId, conn).catch(error => {
-            if (isNotFound(error)) return null;
-            throw error;
-          }))
-        );
-        return sandboxes
-          .filter((sandbox): sandbox is Sandbox => sandbox !== null)
-          .map(sandbox => ({ instance: sandbox, instanceId: sandbox.sandboxId }));
+        const sandboxes: Sandbox[] = [];
+        let firstError: unknown;
+        // One lookup per sandbox, LIST_CONCURRENCY at a time. A handle without resuming: listing
+        // must not wake paused sandboxes. Gone or failing entries are skipped, not fatal.
+        for (let i = 0; i < infos.length; i += LIST_CONCURRENCY) {
+          const batch = await Promise.allSettled(
+            infos.slice(i, i + LIST_CONCURRENCY).map(info => Sandbox.connectQuiet(info.sandboxId, conn))
+          );
+          for (const result of batch) {
+            if (result.status === 'fulfilled') sandboxes.push(result.value);
+            else if (!isNotFound(result.reason)) firstError ??= result.reason;
+          }
+        }
+        // Every lookup failing is an outage, not an empty account.
+        if (sandboxes.length === 0 && firstError !== undefined) throw firstError;
+        return sandboxes.map(sandbox => ({ instance: sandbox, instanceId: sandbox.sandboxId }));
       },
 
       destroy: async (config: BlinkVMConfig, sandboxId: string) => {
