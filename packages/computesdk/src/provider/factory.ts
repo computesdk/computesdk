@@ -285,9 +285,17 @@ async function streamDaemonEvents(
  * `{ sandbox, sandboxId }` shape is still accepted for backwards
  * compatibility — the factory normalizes both.
  */
-export type InstanceLifecycleResult<TInstance> =
+export type InstanceLifecycleResult<TInstance> = (
   | { instance: TInstance; instanceId: string }
-  | { sandbox: TInstance; sandboxId: string };
+  | { sandbox: TInstance; sandboxId: string }
+) & {
+  /**
+   * Set to false on create when returning a replay, an attachment or any
+   * instance this call cannot safely destroy on abort or setup failure.
+   * Omit for a new allocation. Explicit destroy is always available.
+   */
+  cleanupOnFailure?: boolean;
+};
 
 function normalizeInstanceResult<TInstance>(
   result: InstanceLifecycleResult<TInstance>
@@ -1158,14 +1166,18 @@ function makeAbortError(): Error {
   return error;
 }
 
-function abortPromise(signal?: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
-    if (signal?.aborted) {
-      reject(makeAbortError());
-      return;
-    }
-    signal?.addEventListener('abort', () => reject(makeAbortError()), { once: true });
+async function raceCreate<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(makeAbortError());
   });
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([pending, cancelled]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
 }
 
 /**
@@ -1267,60 +1279,49 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
   async create(rawOptions?: CreateInstanceOptions): Promise<ProviderInstance<TInstance>> {
     const { options, sizing, regionPlacement } = this.prepareCreate(rawOptions);
     const signal = options?.signal;
-    const runCreate = () => this.methods.create(this.config, options).then(normalizeInstanceResult);
+    const runCreate = () => this.methods.create(this.config, options);
     // Create-time volume mounts hit the same detach-settle race as
     // attachVolume: mounting a just-detached volume 400s "already attached"
     // until the control plane finishes unmounting the destroyed sandbox.
     const createPromise = Array.isArray(options?.volumes) && options.volumes.length > 0
-      ? withVolumeSettle(runCreate, { deadlineMs: 180_000 })
+      ? withVolumeSettle(runCreate, { deadlineMs: 180_000, signal })
       : runCreate();
 
-    // If the provider promise resolves after abort, clean up the orphaned instance
-    createPromise.then(
-      (result) => {
-        if (signal?.aborted) {
-          this.methods.destroy(this.config, result.instanceId).catch(() => {});
-        }
-      },
-      () => {}
-    );
-
-    const result = await Promise.race([createPromise, abortPromise(signal)]);
-
-    if (signal?.aborted) {
-      throw makeAbortError();
-    }
-
-    const instance = this.wrap(result);
-    if (sizing) Object.defineProperty(instance, 'sizing', { value: sizing, enumerable: true, writable: false });
-    if (regionPlacement) Object.defineProperty(instance, 'regionPlacement', { value: regionPlacement, enumerable: true, writable: false });
-
-    if (options?.egress && typeof options.egress === 'object' && !Array.isArray(options.egress)) {
-      throwIfAborted(signal);
-      // Providers like archil treat an explicit instanceId as attach-to-existing;
-      // destroying on failure would delete a VM the caller did not create.
-      const attached = Boolean((options as { instanceId?: unknown; sandboxId?: unknown }).instanceId ?? (options as { sandboxId?: unknown }).sandboxId);
-      const cleanup = async () => {
-        if (!attached) await this.methods.destroy(this.config, result.instanceId).catch(() => {});
-      };
+    // Older providers signal attachment with an explicit ID. A provider
+    // can also learn that it attached only after its create resolves.
+    const attached = Boolean(options?.instanceId || options?.sandboxId);
+    const cleanup = async (result: InstanceLifecycleResult<TInstance>) => {
+      if (attached || result.cleanupOnFailure === false) return;
       try {
+        await this.methods.destroy(this.config, normalizeInstanceResult(result).instanceId);
+      } catch { /* preserve the original create error */ }
+    };
+
+    let result: InstanceLifecycleResult<TInstance> | undefined;
+    try {
+      result = signal ? await raceCreate(createPromise, signal) : await createPromise;
+      throwIfAborted(signal);
+      const instance = this.wrap(result);
+      if (sizing) Object.defineProperty(instance, 'sizing', { value: sizing, enumerable: true, writable: false });
+      if (regionPlacement) Object.defineProperty(instance, 'regionPlacement', { value: regionPlacement, enumerable: true, writable: false });
+
+      if (options?.egress && typeof options.egress === 'object' && !Array.isArray(options.egress)) {
+        throwIfAborted(signal);
         instance.egress = await setupInstanceEgress(
           { filesystem: instance.filesystem, startProcess: (command) => instance.startDaemondProcess(command) },
           options.egress,
           this.providerName
         );
-      } catch (error) {
-        // A failed router setup must not orphan the instance it was set up on.
-        await cleanup();
-        throw error;
+        throwIfAborted(signal);
       }
-      if (signal?.aborted) {
-        await cleanup();
-        throw makeAbortError();
-      }
+      return instance;
+    } catch (error) {
+      // Only a failed delivery owns cleanup. Cancellation can win before
+      // the provider resolves, or between its resolution and delivery.
+      if (result) await cleanup(result);
+      else if (signal?.aborted) void createPromise.then(cleanup, () => {});
+      throw error;
     }
-
-    return instance;
   }
 
   async getById(instanceId: string): Promise<ProviderInstance<TInstance> | null> {

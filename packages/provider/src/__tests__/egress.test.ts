@@ -150,6 +150,95 @@ function makeSandbox(state: FakeState, withFilesystem = true) {
   return { methods, provider, withFilesystem }
 }
 
+describe('automatic create cleanup', () => {
+  it.each([
+    { kind: 'new', options: {}, result: { instance: {}, instanceId: 'box' }, deletes: 1 },
+    { kind: 'replay', options: {}, result: { instance: {}, instanceId: 'box', cleanupOnFailure: false }, deletes: 0 },
+    { kind: 'legacy replay', options: {}, result: { sandbox: {}, sandboxId: 'box', cleanupOnFailure: false }, deletes: 0 },
+    { kind: 'attach', options: { instanceId: 'box' }, result: { instance: {}, instanceId: 'box' }, deletes: 0 },
+    { kind: 'legacy attach', options: { sandboxId: 'box' }, result: { sandbox: {}, sandboxId: 'box' }, deletes: 0 },
+  ])('handles a late $kind result after cancellation', async ({ options, result, deletes }) => {
+    const { provider, methods } = makeSandbox({ job: freshJob() })
+    const controller = new AbortController()
+    let finish!: () => void
+    methods.create.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(result) }))
+    const pending = provider.instances.create({ ...options, signal: controller.signal })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(methods.destroy).not.toHaveBeenCalled()
+    finish()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(methods.destroy).toHaveBeenCalledTimes(deletes)
+    if (deletes) expect(methods.destroy).toHaveBeenCalledWith(expect.anything(), 'box')
+  })
+
+  it('either delivers a new instance or cleans it up once if cancellation races delivery', async () => {
+    // Resolve first, then move cancellation across the promise reactions that
+    // normalize the provider result, win the race and deliver the handle.
+    for (let offset = 0; offset < 10; offset++) {
+      const { provider, methods } = makeSandbox({ job: freshJob() })
+      const controller = new AbortController()
+      methods.create.mockImplementationOnce(async () => {
+        let remaining = offset
+        const tick = () => remaining-- === 0 ? controller.abort() : queueMicrotask(tick)
+        queueMicrotask(tick)
+        return { instance: {}, instanceId: 'new-box' }
+      })
+      const delivered = await provider.instances.create({ signal: controller.signal }).then(
+        () => true,
+        error => { expect(error.name).toBe('AbortError'); return false },
+      )
+      await new Promise(resolve => setImmediate(resolve))
+      expect(methods.destroy).toHaveBeenCalledTimes(delivered ? 0 : 1)
+    }
+  })
+
+  it('does not reissue a cancelled create while a volume detaches', async () => {
+    vi.useFakeTimers()
+    try {
+      const { provider, methods } = makeSandbox({ job: freshJob() })
+      methods.create.mockRejectedValueOnce(new Error('volume still attached'))
+      const controller = new AbortController()
+      const pending = provider.instances.create({
+        volumes: [{ volume: 'data', mountPath: '/data' }],
+        signal: controller.signal,
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(1)
+      controller.abort()
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.runAllTimersAsync()
+      expect(methods.create).toHaveBeenCalledTimes(1)
+      expect(methods.destroy).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a replay if router setup fails without an explicit instance ID', async () => {
+    const { provider, methods } = makeSandbox({
+      job: { ...freshJob(), stdout: 'EGRESS_ERROR {"message":"boom"}\n' },
+      filesystem: { written: new Map<string, string>() },
+    })
+    methods.create.mockResolvedValueOnce({ instance: {}, instanceId: 'box', cleanupOnFailure: false })
+    await expect(provider.instances.create({ egress: EGRESS })).rejects.toThrow(/router failed to start/)
+    expect(methods.destroy).not.toHaveBeenCalled()
+  })
+
+  it('returns a replay with a signal and still honors explicit destroy', async () => {
+    const { provider, methods } = makeSandbox({ job: freshJob() })
+    methods.create.mockResolvedValueOnce({ sandbox: {}, sandboxId: 'box', cleanupOnFailure: false })
+    const controller = new AbortController()
+    const instance = await provider.sandbox.create({ signal: controller.signal })
+    controller.abort()
+    expect(methods.destroy).not.toHaveBeenCalled()
+    await instance.destroy()
+    expect(methods.destroy).toHaveBeenCalledTimes(1)
+    expect(methods.destroy).toHaveBeenCalledWith(expect.anything(), 'box')
+  })
+})
+
 describe('egress router setup', () => {
   it('writes shim + config, starts the router, and exposes sandbox.egress', async () => {
     const state = { job: freshJob(), filesystem: { written: new Map<string, string>() } }
