@@ -1130,7 +1130,7 @@ describe('microsandbox provider', () => {
     await expect(provider.snapshot!.delete(snap.id)).resolves.toBeUndefined();
   });
 
-  it('supports live cloud disk snapshots on running ephemeral and persistent sources, legacy stop fallback, and rejects full scope or stopped ephemeral sources', async () => {
+  it('supports live cloud disk snapshots on running ephemeral and persistent sources, falls back from scope: full hint, handles legacy stop fallback, and rejects stopped ephemeral sources', async () => {
     const provider = microsandbox({ apiKey: 'key' });
     expect(provider.snapshot?.capabilities).toEqual({
       scope: 'rootfs',
@@ -1147,6 +1147,16 @@ describe('microsandbox provider', () => {
       name: 'ephemeral-live-snap',
     });
     expect(ephemeralSnap.metadata.scope).toBe('disk');
+    expect(mock.liveSnapshotAttempts).toBe(0);
+    expect(mock.stopAttempts).toBe(0);
+    expect(mock.ensureRunningCalls).toBe(0);
+
+    // Cloud treats scope: 'full' as a capture hint and takes a live disk snapshot.
+    const hintFullSnap = await provider.snapshot!.create(ephemeral.instanceId, {
+      name: 'hint-full-snap',
+      scope: 'full',
+    });
+    expect(hintFullSnap.metadata.scope).toBe('disk');
     expect(mock.liveSnapshotAttempts).toBe(0);
     expect(mock.stopAttempts).toBe(0);
     expect(mock.ensureRunningCalls).toBe(0);
@@ -1177,10 +1187,6 @@ describe('microsandbox provider', () => {
     expect(fallbackSnap.metadata.scope).toBe('disk');
     expect(mock.stopAttempts).toBe(1);
     expect(mock.ensureRunningCalls).toBe(1);
-
-    await expect(
-      provider.snapshot!.create('does-not-exist', { name: 'bad', scope: 'full' }),
-    ).rejects.toThrow(/does not support live full-memory snapshots/i);
 
     await provider.instances.create({ name: 'cloud-restored', snapshotId: ephemeralSnap.id });
     expect(mock.created.at(-1)?.allowMissingResources).toBeUndefined();

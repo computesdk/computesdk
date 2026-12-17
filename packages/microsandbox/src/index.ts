@@ -812,11 +812,6 @@ function makeProvider(backend: 'local' | 'cloud') {
 
         create: async (config, instanceId, options?: CreateSnapshotOptions) => {
           const ctx = await config._getContext();
-          if (ctx.kind === 'remote' && options?.scope === 'full') {
-            throw new Error(
-              `Microsandbox cloud does not support live full-memory snapshots. Use scope: 'disk' or backend: 'local'.`,
-            );
-          }
           const sandbox = await ctx.sandboxes.get(instanceId);
           const info = await sandbox.info();
           const wasRunning = info.status === 'running' || info.status === 'draining';
@@ -836,6 +831,9 @@ function makeProvider(backend: 'local' | 'cloud') {
             return builder.create();
           };
 
+          // Cloud advertises `memory: false` and treats `options.scope` as a
+          // hint (matching other disk-only ComputeSDK providers): capture live
+          // disk without failing on `scope: 'full'`.
           if (ctx.kind === 'remote') {
             if (wasRunning) {
               try {
