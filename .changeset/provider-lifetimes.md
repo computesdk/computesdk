@@ -18,7 +18,6 @@
 "@computesdk/codesandbox": patch
 "@computesdk/codewire": patch
 "@computesdk/collimate": patch
-"computesdk": patch
 "@computesdk/createos-sandbox": patch
 "@computesdk/daytona": patch
 "@computesdk/digitalocean": patch
@@ -59,7 +58,6 @@
 "@computesdk/pethost": patch
 "@computesdk/platinum": patch
 "@computesdk/promigence": patch
-"@computesdk/provider": patch
 "@computesdk/quilt": patch
 "@computesdk/railway": patch
 "@computesdk/run-cloud": patch
@@ -73,7 +71,6 @@
 "@computesdk/tangle": patch
 "@computesdk/tenki": patch
 "@computesdk/tensorlake": patch
-"@computesdk/test-utils": patch
 "@computesdk/uno": patch
 "@computesdk/upstash": patch
 "@computesdk/vercel": patch
