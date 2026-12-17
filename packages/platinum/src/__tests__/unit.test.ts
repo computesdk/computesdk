@@ -325,19 +325,45 @@ describe('Platinum provider (mock-only)', () => {
     expect(provider().instances.commandLimit).toEqual({ maxMs: 85_000, defaultMs: 30_000 });
   });
 
-  it('extends a lifetime from now, and never shortens or adds one', async () => {
-    const p = provider();
-    const soon = new Date(Date.now() + 60_000).toISOString();
-    sdk.rows.set('sbx_soon', sdk.row('sbx_soon', 'running', { expires_at: soon }));
-    await (await p.instances.getById('sbx_soon'))!.extendLifetime!(600_000);
-    expect(sdk.update).toHaveBeenCalledWith('sbx_soon', { ttl_seconds: 600 }, sdk.HOME);
+  it('moves the current expires_at ms later, and never shortens or adds a lifetime', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const p = provider();
+      const soon = new Date(Date.now() + 60_000).toISOString();
+      sdk.rows.set('sbx_soon', sdk.row('sbx_soon', 'running', { expires_at: soon }));
+      await (await p.instances.getById('sbx_soon'))!.extendLifetime!(600_000);
+      expect(sdk.update).toHaveBeenCalledWith('sbx_soon', { ttl_seconds: 660 }, sdk.HOME);
 
-    sdk.update.mockClear();
-    const later = new Date(Date.now() + 3600_000).toISOString();
-    sdk.rows.set('sbx_later', sdk.row('sbx_later', 'running', { expires_at: later }));
-    await (await p.instances.getById('sbx_later'))!.extendLifetime!(600_000);
-    await (await p.instances.getById('sbx_forever'))!.extendLifetime!(600_000); // no lifetime at all
-    expect(sdk.update).not.toHaveBeenCalled();
+      // An hour left, extended 10 minutes: 70 minutes, not cut to 10.
+      sdk.update.mockClear();
+      const later = new Date(Date.now() + 3600_000).toISOString();
+      sdk.rows.set('sbx_later', sdk.row('sbx_later', 'running', { expires_at: later }));
+      await (await p.instances.getById('sbx_later'))!.extendLifetime!(600_000);
+      expect(sdk.update).toHaveBeenCalledWith('sbx_later', { ttl_seconds: 4200 }, sdk.HOME);
+
+      sdk.update.mockClear();
+      await (await p.instances.getById('sbx_forever'))!.extendLifetime!(600_000); // no lifetime at all
+      expect(sdk.update).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports expires_at as getExpiresAt, null without one, and extend sends what is left of it plus ms', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const p = provider();
+      const due = new Date(Date.now() + 120_000);
+      sdk.rows.set('sbx_due', sdk.row('sbx_due', 'running', { expires_at: due.toISOString() }));
+      const sandbox = (await p.instances.getById('sbx_due'))!;
+      const expires = await sandbox.getExpiresAt!();
+      expect(expires).toEqual(due);
+      await sandbox.extendLifetime!(60_000);
+      expect(Date.now() + (sdk.update.mock.lastCall![1] as { ttl_seconds: number }).ttl_seconds * 1000).toBe(expires!.getTime() + 60_000);
+      expect(await (await p.instances.getById('sbx_forever'))!.getExpiresAt!()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports a hard lifetime in getInfo', async () => {

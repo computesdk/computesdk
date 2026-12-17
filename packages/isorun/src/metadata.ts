@@ -115,6 +115,6 @@ export function isorunMetadata(config: IsorunConfig = {}): {
     name: 'isorun',
     sizes: createInstanceSizeManager(config, isorunSizes),
     regions: createRegionManager(config, isorunRegions),
-    sandbox: { lifetime: { ...isorunLifetime, extendable: true }, pause: isorunPauseCapabilities, commandLimit: isorunCommandLimit },
+    sandbox: { lifetime: { ...isorunLifetime, extendable: false }, pause: isorunPauseCapabilities, commandLimit: isorunCommandLimit },
   }
 }

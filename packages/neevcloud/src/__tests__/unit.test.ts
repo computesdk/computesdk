@@ -17,6 +17,7 @@ const sdk = vi.hoisted(() => {
     waitUntilReady: vi.fn(async () => sandbox),
     delete: vi.fn(async () => undefined),
     updateTimeout: vi.fn(async () => sandbox),
+    refresh: vi.fn(async () => sandbox),
     pause: vi.fn(async () => sandbox),
     resume: vi.fn(async () => sandbox),
     exec: vi.fn(),
@@ -68,6 +69,7 @@ const snapshotData = (id: string, sandboxId: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   sdk.sandbox.data.max_lifetime_seconds = 600;
+  delete sdk.sandbox.data.hard_expires_at;
 });
 
 describe('create options', () => {
@@ -194,16 +196,53 @@ describe('lifetime and pause', () => {
     expect(provider.sandbox.pause).toEqual({ memory: false });
   });
 
-  it('success: extendLifetime sets max_lifetime_seconds to age + ms (counted from create)', async () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date('2026-10-01T01:00:00Z')); // one hour after created_at
-      const sandbox = await neevcloud({}).sandbox.create();
-      await sandbox.extendLifetime!(30 * 60_000 + 1);
-      expect(sdk.sandbox.updateTimeout).toHaveBeenCalledWith({ max_lifetime_seconds: 3600 + 1801 });
-    } finally {
-      vi.useRealTimers();
-    }
+  it('success: extendLifetime moves hard_expires_at ms later, as a window counted from create', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    // Due two hours after create; one minute more is 7260 s from create, not shortened.
+    sdk.sandbox.data.hard_expires_at = '2026-10-01T02:00:00Z';
+    await sandbox.extendLifetime!(60_000);
+    expect(sdk.sandbox.refresh).toHaveBeenCalled();
+    expect(sdk.sandbox.updateTimeout).toHaveBeenCalledWith({ max_lifetime_seconds: 7260 });
+  });
+
+  it('success: without hard_expires_at, the window itself moves ms later', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    await sandbox.extendLifetime!(30 * 60_000 + 1);
+    expect(sdk.sandbox.updateTimeout).toHaveBeenCalledWith({ max_lifetime_seconds: 600 + 1801 });
+  });
+
+  it('success: getExpiresAt reports hard_expires_at, and extend sends it + ms as a window from create', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    sdk.sandbox.data.hard_expires_at = '2026-10-01T02:00:00Z';
+    const expires = await sandbox.getExpiresAt!();
+    expect(expires).toEqual(new Date('2026-10-01T02:00:00Z'));
+    await sandbox.extendLifetime!(60_000);
+    const sent = sdk.sandbox.updateTimeout.mock.lastCall![0].max_lifetime_seconds as number;
+    expect(Date.parse('2026-10-01T00:00:00Z') + sent * 1000).toBe(expires!.getTime() + 60_000);
+  });
+
+  it('success: getExpiresAt falls back to created_at + max_lifetime_seconds', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    expect(await sandbox.getExpiresAt!()).toEqual(new Date('2026-10-01T00:10:00Z'));
+  });
+
+  it('success: getExpiresAt is null for a sandbox with no lifetime limit', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    sdk.sandbox.data.hard_expires_at = null;
+    expect(await sandbox.getExpiresAt!()).toBeNull();
+    delete sdk.sandbox.data.hard_expires_at;
+    sdk.sandbox.data.max_lifetime_seconds = 0;
+    expect(await sandbox.getExpiresAt!()).toBeNull();
+  });
+
+  it('success: a sandbox with no lifetime limit is left without one', async () => {
+    const sandbox = await neevcloud({}).sandbox.create();
+    sdk.sandbox.data.hard_expires_at = null;
+    await sandbox.extendLifetime!(60_000);
+    delete sdk.sandbox.data.hard_expires_at;
+    sdk.sandbox.data.max_lifetime_seconds = 0;
+    await sandbox.extendLifetime!(60_000);
+    expect(sdk.sandbox.updateTimeout).not.toHaveBeenCalled();
   });
 
   it('success: pause and resume call the native API', async () => {

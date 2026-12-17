@@ -9,7 +9,7 @@
  * @see https://getrollouts.dev
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, lifetimeForPlan, lifetimeSeconds } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -18,6 +18,7 @@ import type {
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
+  ProcessRuntimeOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
 
@@ -39,6 +40,11 @@ export interface GetrolloutsConfig {
   templateId?: string;
   /** Template to boot per standard `sizeClass`. A template fixes CPU and memory. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+  /**
+   * The account's plan, for the declared lifetime limit (`maxMs`). Without it the trial's
+   * hour is declared. Timeouts are sent as given either way.
+   */
+  lifetimePlan?: 'trial' | 'paid';
 }
 
 /** The native sandbox handle returned by `getInstance()`. */
@@ -119,7 +125,7 @@ function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number):
   };
 }
 
-const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
+const seconds = lifetimeSeconds;
 
 /** Lifetime for a create: the request's `timeout`, else the configured one, else the default. */
 const lifetimeOf = (config: GetrolloutsConfig, options?: CreateInstanceOptions): number =>
@@ -174,7 +180,17 @@ async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: R
  */
 const GETROLLOUTS_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: MAX_COMMAND_TIMEOUT_S * 1000, defaultMs: DEFAULT_COMMAND_TIMEOUT_MS };
 
-export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
+/** The sandbox's `endAt` (`GET /sandboxes/{id}`), read fresh; null when it reports none. */
+async function sandboxEndAt(sandbox: GetrolloutsSandbox): Promise<Date | null> {
+  const { data } = await apiRequest<ApiSandbox>(sandbox.apiOrigin, 'GET', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}`, { apiKey: sandbox.apiKey });
+  if (!data?.sandboxID) throw new Error(`getrollouts returned no sandbox ${sandbox.sandboxId}`);
+  if (!data.endAt) return null;
+  const deadline = Date.parse(data.endAt);
+  if (Number.isNaN(deadline)) throw new Error(`getrollouts reported an unreadable endAt (${data.endAt})`);
+  return new Date(deadline);
+}
+
+export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntimeOptions) => defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
   name: 'getrollouts',
   sizes: (config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
@@ -195,12 +211,12 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
   methods: {
     instances: {
       // 24 h on paid accounts, 1 h on the free trial (https://getrollouts.dev/guides/long-sessions).
-      // The config can't name the account's plan, so the guarantee is the trial's hour.
-      lifetime: {
+      // Without `lifetimePlan` the guarantee is the trial's hour.
+      lifetime: lifetimeForPlan('getrollouts', {
         maxMs: GETROLLOUTS_TRIAL_MAX_LIFETIME_MS,
         defaultMs: DEFAULT_TIMEOUT_MS,
         maxMsByPlan: { trial: GETROLLOUTS_TRIAL_MAX_LIFETIME_MS, paid: GETROLLOUTS_MAX_LIFETIME_MS },
-      },
+      }, getrolloutsConfig.lifetimePlan),
       commandLimit: GETROLLOUTS_COMMAND_LIMIT,
       create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {
         const apiKey = requireKey(config);
@@ -273,14 +289,20 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
       getInstance: (sandbox: GetrolloutsSandbox) => sandbox,
 
       // E2B API `POST /sandboxes/{id}/timeout`: the sandbox now ends `timeout` seconds from now
-      // (the `sbx.set_timeout()` the long-sessions guide uses). `ms` is sent as given.
+      // (the `sbx.set_timeout()` the long-sessions guide uses). So it gets what's left until the
+      // current `endAt` (`GET /sandboxes/{id}`, read fresh) plus `ms`; a sandbox reporting no
+      // `endAt` is left as it is.
       extendLifetime: async (sandbox: GetrolloutsSandbox, ms: number): Promise<void> => {
+        const deadline = await sandboxEndAt(sandbox);
+        if (!deadline) return;
+        const fromNowMs = extendFromNowMs(deadline.getTime(), ms);
         await apiRequest(sandbox.apiOrigin, 'POST', `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/timeout`, {
           apiKey: sandbox.apiKey,
-          body: { timeout: seconds(ms) },
+          body: { timeout: seconds(fromNowMs) },
         });
-        sandbox.timeoutMs = Date.now() - sandbox.createdAt.getTime() + ms;
+        sandbox.timeoutMs = Date.now() + fromNowMs - sandbox.createdAt.getTime();
       },
+      getExpiresAt: (sandbox: GetrolloutsSandbox) => sandboxEndAt(sandbox),
 
       // Pause keeps memory, files and running processes; resume continues the same sandbox ID.
       pause: async (sandbox: GetrolloutsSandbox) => {
@@ -357,4 +379,4 @@ export const getrollouts = defineProvider<GetrolloutsSandbox, GetrolloutsConfig>
       },
     },
   },
-});
+})(getrolloutsConfig);

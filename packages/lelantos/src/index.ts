@@ -19,7 +19,7 @@
  */
 
 import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, DeclaredCommandLimit, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
 
@@ -193,6 +193,19 @@ function connectOpts(config: LelantosConfig): Record<string, any> {
   if (apiUrl) opts.apiUrl = apiUrl;
   return opts;
 }
+
+/**
+ * The sandbox's deadline, `endAt` ("Time when the sandbox will expire", e2b SDK `SandboxInfo`), read fresh, as epoch ms.
+ * Every sandbox has one, so a missing or unreadable one is an error.
+ */
+async function endAtOf(sandbox: E2BSandbox): Promise<number> {
+  const endAt = (await sandbox.getInfo()).endAt?.getTime();
+  if (endAt === undefined || !Number.isFinite(endAt)) {
+    throw new Error(`Lelantos did not report when sandbox ${sandbox.sandboxId} expires (endAt).`);
+  }
+  return endAt;
+}
+
 
 export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
   name: 'lelantos',
@@ -395,9 +408,11 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
       // `timeoutMs` has a cap and whether `setTimeout` renews a window or extends one total cap.
       lifetime: { unknown: true, defaultMs: 300_000 },
       commandLimit: LELANTOS_COMMAND_LIMIT,
-      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      // setTimeout makes the sandbox expire `n` ms from now, so `n` is the time left on the current `endAt`
+      // (endAtOf) plus `ms`. Every sandbox has an `endAt`, so getExpiresAt is never null.
+      getExpiresAt: async (sandbox: E2BSandbox): Promise<Date | null> => new Date(await endAtOf(sandbox)),
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(ms);
+        await sandbox.setTimeout(extendFromNowMs(await endAtOf(sandbox), ms));
       },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,

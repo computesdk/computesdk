@@ -139,9 +139,8 @@ commands once its window ends. Snapshots do not inherit a sandbox's lifetime;
 a restore lives for its own `timeout`, but a fork made another way (the Arker
 SDK or CLI) keeps the lifetime it inherited, counted from its own creation.
 Arker schedules lifetimes of up to 30 days; a longer `timeout` leaves the
-sandbox until it is destroyed. `extendLifetime(ms)` moves a sandbox's deletion to
-`ms` from now (its rule's `after_created` becomes its age plus `ms`, rounded up
-to a second); past 30 days it removes the rule, and a sandbox without one is
+sandbox until it is destroyed. `extendLifetime(ms)` moves a sandbox's deletion
+`ms` later (its rule's `after_created` grows by `ms`, rounded up to a second); past 30 days it removes the rule, and a sandbox without one is
 left as it is. It does not lengthen the keep-awake window. The hold starts in the process that created the
 sandbox; a sandbox commanded only from another process (through `getById`) is
 not held. `getInfo().timeout` reports the window. A fork copies a held

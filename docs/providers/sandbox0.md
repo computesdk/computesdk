@@ -110,6 +110,10 @@ Explicit native per-create `ttl`/`hardTtl` take precedence over `timeout`, which
 otherwise takes precedence over the configured defaults. Command timeouts remain
 separate and use milliseconds.
 
+`extendLifetime` is not available: Sandbox0's refresh resets the hard deadline
+from now rather than moving it later, and doesn't say where a custom duration
+puts it.
+
 ## Standard sizes
 
 Use `compute.instances.create({ sizeClass: 'md' })` to request a

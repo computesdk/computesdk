@@ -75,16 +75,6 @@ const beamGate = createConfigGate();
 /** Stamps created/connected instances so their instance ops re-enter the gate under their own config. */
 const beamStamp = createConfigStamp<BeamConfig>();
 
-/**
- * Sandboxes this process created with `keepWarmSeconds: -1`, which Beam never
- * times out. Beam's SDK can't read the keep-warm back: `Sandbox.connect`
- * returns only the container and stub ids. A sandbox reached through
- * `getById` (or after a restart) isn't in this set, so `extendLifetime` gives
- * it a keep-warm even if it was created to never time out. The adapter itself
- * never sends -1; only the native `keepWarmSeconds: -1` option does.
- */
-const neverTimesOut = new WeakSet<SandboxInstance>();
-
 /** The keep-warm (ms) each sandbox this process created or restored was given, for `getInfo().timeout`. */
 const keepWarmMs = new WeakMap<SandboxInstance, number>();
 
@@ -409,7 +399,6 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           cacheKey = sandboxCacheKey(sandboxConfig);
           const sandbox = getCachedSandbox(cacheKey, sandboxConfig);
           const instance = await sandbox.create({ waitForReady: false });
-          if (sandboxConfig.keepWarmSeconds < 0) neverTimesOut.add(instance);
           keepWarmMs.set(instance, Math.max(0, sandboxConfig.keepWarmSeconds * 1000));
           return { instance: beamStamp.stamp(instance, config), instanceId: instance.containerId };
         } catch (error) {
@@ -524,15 +513,10 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
       // Beam ends a sandbox when its keep-warm runs out; -1 never times out and no cap is published (see metadata.ts).
       lifetime: beamLifetime,
       commandLimit: beamCommandLimit,
-      // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).
-      extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
-        if (!Number.isFinite(ms) || ms <= 0) throw new Error('Beam lifetime extension must be a positive number of milliseconds');
-        // One this process created to never time out has no deadline to move.
-        // A reattached one can't be told apart (see `neverTimesOut`).
-        if (neverTimesOut.has(sandbox)) return;
-        const seconds = lifetimeSeconds(ms);
-        await withBeamInstance(sandbox, () => sandbox.updateTtl(seconds));
-      },
+      // No extendLifetime: `updateTtl(ttl)` sets "the number of seconds to keep the sandbox alive" from now
+      // (beam-js dist/lib/resources/abstraction/sandbox.d.ts), and beam-js has no call that reads a sandbox's
+      // keep-warm, deadline or start time (`Sandbox.connect` returns only the container and stub ids), so the
+      // current deadline can't be moved `ms` later, nor a `-1` (never times out) sandbox told apart.
 
       getUrl: async (sandbox: SandboxInstance, options: { port: number; protocol?: string }): Promise<string> =>
         withBeamInstance(sandbox, async () => {

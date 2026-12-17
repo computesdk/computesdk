@@ -81,22 +81,67 @@ describe('kubi provider', () => {
       expect(kubi({ apiKey: 'test' }).instances.lifetime).toEqual({ defaultMs: 300_000, unbounded: true, extendable: true });
     });
 
-    it('extends to now + ms, not the old deadline + ms, never earlier, and passes a long extension through', async () => {
-      const now = Date.now();
-      const { patches, spy } = fake(new Date(now + 600_000).toISOString());
+    it('moves the current end time ms later, a far one too, and passes a long extension through', async () => {
+      const due = Date.now() + 600_000;
+      const { patches, spy } = fake(new Date(due).toISOString());
       try {
         const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
         await sandbox.extendLifetime!(3_600_000);
-        const first = Date.parse(patches[0].ends_at) - now;
-        expect(first).toBeGreaterThanOrEqual(3_600_000);
-        expect(first).toBeLessThan(3_600_000 + 5_000);
-        // A deadline already later than now + ms is left where it is.
+        expect(Date.parse(patches[0].ends_at)).toBe(due + 3_600_000);
+        // Shorter than the time left: still added, never shortened.
         await sandbox.extendLifetime!(60_000);
-        expect(patches).toHaveLength(1);
-        await sandbox.extendLifetime!(30 * 86_400_000);
-        expect(Date.parse(patches[1].ends_at) - now).toBeLessThan(2_592_000_000 + 5_000);
+        expect(Date.parse(patches[1].ends_at)).toBe(due + 3_660_000);
         await sandbox.extendLifetime!(90 * 86_400_000);
-        expect(Date.parse(patches[2].ends_at) - now).toBeGreaterThanOrEqual(90 * 86_400_000);
+        expect(Date.parse(patches[2].ends_at)).toBe(due + 3_660_000 + 90 * 86_400_000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('counts an end time already passed from now', async () => {
+      const { patches, spy } = fake(new Date(Date.now() - 120_000).toISOString());
+      try {
+        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
+        const before = Date.now();
+        await sandbox.extendLifetime!(600_000);
+        expect(Date.parse(patches[0].ends_at)).toBeGreaterThanOrEqual(before + 600_000);
+        expect(Date.parse(patches[0].ends_at)).toBeLessThanOrEqual(Date.now() + 600_000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('reports the end time as getExpiresAt, and extend sends getExpiresAt + ms', async () => {
+      const due = Date.now() + 600_000;
+      const { patches, spy } = fake(new Date(due).toISOString());
+      try {
+        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
+        const before = await sandbox.getExpiresAt!();
+        expect(before!.getTime()).toBe(due);
+        await sandbox.extendLifetime!(60_000);
+        expect(Date.parse(patches[0].ends_at)).toBe(before!.getTime() + 60_000);
+        expect((await sandbox.getExpiresAt!())!.getTime()).toBe(due + 60_000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('reports null for a screen with no end time', async () => {
+      const { spy } = fake(null);
+      try {
+        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
+        expect(await sandbox.getExpiresAt!()).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('leaves a screen with no end time without one', async () => {
+      const { patches, spy } = fake(null);
+      try {
+        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
+        await sandbox.extendLifetime!(3_600_000);
+        expect(patches).toHaveLength(0);
       } finally {
         spy.mockRestore();
       }

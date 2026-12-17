@@ -5,7 +5,7 @@
  * (the SDK carries a 16 MiB native binding). Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB } from "@computesdk/provider";
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB, lifetimeForPlan } from "@computesdk/provider";
 import type { InstanceSizeResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
 
 export interface TensorlakeConfig {
@@ -19,6 +19,8 @@ export interface TensorlakeConfig {
   image?: string;
   /** Default timeout in milliseconds for sandboxes */
   timeout?: number;
+  /** Your Tensorlake plan, so the declared maximum lifetime is that plan's (default: Free's 2 hours) */
+  lifetimePlan?: "free" | "usage-credits";
 }
 
 /** Root disk pinned for standard sizes: Tensorlake's default and minimum. */
@@ -64,12 +66,17 @@ export const tensorlakePauseCapabilities: PauseCapabilities = { memory: true, cr
 
 // "Maximum session duration": Free "2 hours", Usage Credits "24 hours", Pro and
 // Enterprise "Unlimited" (https://docs.tensorlake.ai/platform/billing.md#plans-and-limits).
-// The config can't name the plan, so `maxMs` is Free's. Pro's "Unlimited" has no
+// Without `lifetimePlan`, `maxMs` is Free's. Pro's "Unlimited" has no
 // number to list in `maxMsByPlan`, so it is left out.
 export const tensorlakeLifetime = {
   maxMs: 7_200_000,
   maxMsByPlan: { free: 7_200_000, 'usage-credits': 86_400_000 },
 } as const;
+
+/** {@link tensorlakeLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function tensorlakeLifetimeFor(config: TensorlakeConfig = {}) {
+  return lifetimeForPlan("tensorlake", tensorlakeLifetime, config.lifetimePlan);
+}
 
 // Unknown: untimed commands run as one streaming `POST /api/v1/processes/run`
 // through the SDK's native proxy client, created with no request timeout
@@ -92,6 +99,6 @@ export function tensorlakeMetadata(config: TensorlakeConfig = {}): {
     name: "tensorlake",
     sizes: createInstanceSizeManager(config, tensorlakeSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...tensorlakeLifetime, extendable: false }, commandLimit: tensorlakeCommandLimit, pause: tensorlakePauseCapabilities },
+    sandbox: { lifetime: { ...tensorlakeLifetimeFor(config), extendable: false }, commandLimit: tensorlakeCommandLimit, pause: tensorlakePauseCapabilities },
   };
 }

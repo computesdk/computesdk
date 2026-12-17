@@ -8,14 +8,14 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
-import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { blaxelLifetime, blaxelCommandLimit, blaxelRegions, blaxelSizes, blaxelPauseCapabilities } from './metadata';
+import { defineProvider, createConfigGate, createConfigStamp, lifetimeSeconds, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { blaxelLifetimeFor, blaxelCommandLimit, blaxelRegions, blaxelSizes, blaxelPauseCapabilities } from './metadata';
 import type { BlaxelConfig } from './metadata';
 
 export { BLAXEL_SIZE_MEMORY, blaxelMetadata } from './metadata';
 export type { BlaxelConfig } from './metadata';
 
-import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, CreateTemplateOptions, ListTemplatesOptions } from '@computesdk/provider';
+import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, ProcessRuntimeOptions, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, CreateTemplateOptions, ListTemplatesOptions } from '@computesdk/provider';
 
 /**
  * Blaxel rejects sandboxes with a ttl under 5 minutes
@@ -173,7 +173,7 @@ function withBlaxelInstance<T>(sandbox: SandboxInstance, fn: () => Promise<T>): 
 /**
  * Create a Blaxel provider instance using the factory pattern
  */
-export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
+export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 	name: 'blaxel',
 	regions: blaxelRegions,
 	sizes: blaxelSizes,
@@ -398,28 +398,26 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 				};
 			},
 
-			// Plan-dependent TTL limits (see blaxelLifetime).
-			lifetime: blaxelLifetime,
+			// Plan-dependent TTL limits (see blaxelLifetime); `lifetimePlan` states the account's tier.
+			lifetime: blaxelLifetimeFor(config),
 			commandLimit: blaxelCommandLimit,
 			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
-				const name = sandbox.metadata?.name;
-				if (!name) throw new Error('Cannot extend a Blaxel sandbox that has no name');
+				const name = sandboxName(sandbox);
 				await withBlaxelInstance(sandbox, async () => {
-					const { data, error } = await getSandbox({ path: { sandboxName: name } });
-					if (error !== undefined || !data) throw new Error(`Failed to read Blaxel sandbox ${name}: ${describeError(error)}`);
+					const data = await readSandbox(name);
+					const deadlines = blaxelDeadlines(name, data);
+					if (!deadlines) return; // never expires
+					const now = Date.now();
 					const runtime = data.spec?.runtime ?? {};
-					if (!runtime.ttl && !runtime.expires) return; // never expires
-					const target = Date.now() + Math.max(0, ms);
 					const next = { ...runtime };
-					// `expires` is an absolute date: move it to now + ms.
-					if (runtime.expires) next.expires = new Date(target).toISOString();
-					if (runtime.ttl) {
-						// `ttl` is a max age counted from creation (types.gen.d.ts
-						// SandboxRuntime.ttl), so it becomes the age plus ms, 5m minimum.
-						// Without a creation time, add ms to the ttl: that never shortens it.
-						const created = parseTime(data.metadata?.createdAt);
-						const totalMs = created === undefined ? parseTTLToMilliseconds(runtime.ttl) + Math.max(0, ms) : target - created;
-						next.ttl = `${Math.max(BLAXEL_MIN_TTL_SECONDS, Math.ceil(totalMs / 1000))}s`;
+					// `expires` is an absolute date (types.gen.d.ts SandboxRuntime.expires): it moves ms later;
+					// one already passed counts from now.
+					if (deadlines.expires !== undefined) next.expires = new Date(Math.max(deadlines.expires, now) + ms).toISOString();
+					if (deadlines.ttlEnd !== undefined) {
+						// `ttl` is a max age counted from creation (types.gen.d.ts SandboxRuntime.ttl), so it
+						// grows by ms; one already passed counts from now. 5m minimum.
+						const totalMs = Math.max(deadlines.ttlEnd, now) + ms - deadlines.created!;
+						next.ttl = `${Math.max(BLAXEL_MIN_TTL_SECONDS, lifetimeSeconds(totalMs))}s`;
 					}
 					// The same read-and-write-back SandboxInstance.updateTtl does.
 					const { error: updateError } = await updateSandbox({
@@ -427,6 +425,15 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 						body: { ...data, spec: { ...data.spec, runtime: next } },
 					});
 					if (updateError !== undefined) throw new Error(`Failed to extend Blaxel sandbox ${name}: ${describeError(updateError)}`);
+				});
+			},
+			// The earlier of `expires` and creation + `ttl`, read fresh; extend moves both ms later.
+			getExpiresAt: async (sandbox: SandboxInstance) => {
+				const name = sandboxName(sandbox);
+				return withBlaxelInstance(sandbox, async () => {
+					const deadlines = blaxelDeadlines(name, await readSandbox(name));
+					if (!deadlines) return null;
+					return new Date(Math.min(deadlines.expires ?? Infinity, deadlines.ttlEnd ?? Infinity));
 				});
 			},
 
@@ -707,7 +714,7 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 				}),
 		}
 	}
-});
+})(config);
 
 // Well under the 120 s that callers such as benchmark harnesses give a whole
 // pause step, so a missing standby surfaces as this error, not their timeout.
@@ -766,6 +773,43 @@ async function requestStandby(sandbox: SandboxInstance): Promise<void> {
 	} catch {
 		// Non-fatal: see above.
 	}
+}
+
+function sandboxName(sandbox: SandboxInstance): string {
+	const name = sandbox.metadata?.name;
+	if (!name) throw new Error('Cannot read the lifetime of a Blaxel sandbox that has no name');
+	return name;
+}
+
+async function readSandbox(name: string) {
+	const { data, error } = await getSandbox({ path: { sandboxName: name } });
+	if (error !== undefined || !data) throw new Error(`Failed to read Blaxel sandbox ${name}: ${describeError(error)}`);
+	return data;
+}
+
+/**
+ * A sandbox's deadlines: `expires` (absolute) and creation + `ttl` (a max age), each when set.
+ * Null when neither is set: it never expires.
+ */
+function blaxelDeadlines(
+	name: string,
+	data: { metadata?: { createdAt?: string }; spec?: { runtime?: { ttl?: string; expires?: string } } },
+): { expires?: number; ttlEnd?: number; created?: number } | null {
+	const runtime = data.spec?.runtime ?? {};
+	if (!runtime.ttl && !runtime.expires) return null;
+	const out: { expires?: number; ttlEnd?: number; created?: number } = {};
+	if (runtime.expires) {
+		out.expires = parseTime(runtime.expires);
+		if (out.expires === undefined) throw new Error(`Blaxel sandbox ${name} has an unreadable expires (${runtime.expires})`);
+	}
+	if (runtime.ttl) {
+		out.created = parseTime(data.metadata?.createdAt);
+		if (out.created === undefined) throw new Error(`Blaxel did not report when sandbox ${name} was created, so its ttl deadline is unknown`);
+		const ttlMs = parseTtlStrict(runtime.ttl);
+		if (ttlMs === undefined) throw new Error(`Blaxel sandbox ${name} has an unreadable ttl (${runtime.ttl}), so its deadline is unknown`);
+		out.ttlEnd = out.created + ttlMs;
+	}
+	return out;
 }
 
 function parseTime(value: string | undefined): number | undefined {
@@ -1033,6 +1077,21 @@ function sandboxTimeoutMs(runtime: { ttl?: string; expires?: string } | undefine
 	const created = parseTime(createdAt);
 	if (expires !== undefined && created !== undefined) return Math.max(0, expires - created);
 	return 0;
+}
+
+/**
+ * A ttl in ms, or undefined when it can't be read: a number of seconds, or
+ * duration parts like `90s`, `30m`, `1h30m`, `2d`. Deadlines use this, never a
+ * fallback, so an unreadable ttl can't become a wrong deadline.
+ */
+function parseTtlStrict(ttl: string | number | undefined): number | undefined {
+	if (typeof ttl === 'number') return Number.isFinite(ttl) && ttl > 0 ? ttl * 1000 : undefined;
+	const text = ttl?.trim();
+	if (!text || !/^(?:\d+[smhdw])*\d+[smhdw]?$/.test(text)) return undefined;
+	const unitMs: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+	let total = 0;
+	for (const [, value, unit] of text.matchAll(/(\d+)([smhdw]?)/g)) total += Number(value) * unitMs[unit || 's'];
+	return total > 0 ? total : undefined;
 }
 
 /**

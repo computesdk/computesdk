@@ -337,6 +337,15 @@ function toSnapshot(data: SnapshotData): FreestyleSnapshot {
   };
 }
 
+/** A VM's `ttlSeconds` (ms) and creation time, read fresh; null for a VM with no deadline. */
+async function freestyleTtl(sandbox: Vm): Promise<{ ttlMs: number; created?: number } | null> {
+  const data = await sandbox.data();
+  const ttl = data.ttlSeconds;
+  if (ttl === undefined || ttl === null || ttl < 0) return null;
+  const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
+  return { ttlMs: ttl * 1000, ...(Number.isNaN(created) ? {} : { created }) };
+}
+
 /**
  * Create a Freestyle provider instance.
  */
@@ -507,17 +516,20 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
       // A VM created with a `timeout` gets
       // `ttlSeconds`, which this moves; one without has no deadline to move.
       extendLifetime: async (sandbox: Vm, ms: number) => {
-        const data = await sandbox.data();
-        const ttl = data.ttlSeconds;
-        if (ttl === undefined || ttl === null || ttl < 0) return; // no deadline
+        const current = await freestyleTtl(sandbox);
+        if (!current) return; // no deadline
         // `ttlSeconds` counts from creation, not from now (vms/types.d.ts
-        // UpdateVmOptions.ttlSeconds). Without a creation time, add ms to the
-        // ttl, which never shortens it.
-        const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
-        const totalMs = Number.isNaN(created)
-          ? ttl * 1000 + Math.max(0, ms)
-          : Date.now() + Math.max(0, ms) - created;
-        await sandbox.update({ ttlSeconds: Math.ceil(totalMs / 1000) });
+        // UpdateVmOptions.ttlSeconds), so it grows by ms; one already passed
+        // counts from now. Without a creation time, ms is added to the ttl.
+        const ageMs = current.created === undefined ? 0 : Date.now() - current.created;
+        await sandbox.update({ ttlSeconds: lifetimeSeconds(Math.max(current.ttlMs, ageMs) + ms) });
+      },
+      // Creation + `ttlSeconds`, read fresh: the deadline extend moves.
+      getExpiresAt: async (sandbox: Vm) => {
+        const current = await freestyleTtl(sandbox);
+        if (!current) return null;
+        if (current.created === undefined) throw new Error(`Freestyle did not report when VM ${sandbox.id} was created, so its deadline is unknown`);
+        return new Date(current.created + current.ttlMs);
       },
 
       getUrl: async (_sandbox: Vm, options: { port: number; protocol?: string }): Promise<string> => {

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compute } from 'computesdk';
 import { AuthError, EnvFailedError, PreviewsUnavailableError, PromigenceError } from '@promigence/sdk';
-import { promigence } from '../index';
+import { promigence, promigenceMetadata } from '../index';
 import type { PromigenceConfig, PromigenceInstance } from '../index';
 import { FakeClient } from './fake-client';
 import type { FakeOptions } from './fake-client';
@@ -731,39 +731,59 @@ describe('promigence provider (unit, fake client)', () => {
     expect(arg(client.last('runs.start'), 0).timeoutMs).toBe(48 * 3_600_000);
   });
 
-  /** A sandbox that has run `elapsed` ms, in a fake whose account caps sessions at `maxSessionS`. */
-  async function running(elapsed: number | null, maxSessionS?: number) {
+  it('lifetime: a stated plan declares its maximum', () => {
+    expect(setup({}, { lifetimePlan: 'dedicated' }).provider.instances.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
+    expect(promigenceMetadata({ lifetimePlan: 'dedicated' }).sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
+  });
+
+  /** A sandbox created with a 5-minute timeout, in a fake whose account caps sessions at `maxSessionS`. */
+  async function running(maxSessionS?: number) {
     const { client, c } = setup({ maxSessionS });
     const sandbox = await c.instances.create({ timeout: 300_000 });
-    client.store.get(sandbox.instanceId)!.elapsed_ms = elapsed;
+    client.store.get(sandbox.instanceId)!.elapsed_ms = 120_000;
     const patched = () => client.calls.filter((call) => call.name === 'sandboxes.patch').map((call) => arg(call.args, 1).timeoutMs);
     return { client, sandbox, patched };
   }
 
-  it('extendLifetime: sets the total running time to what the sandbox has run plus ms', async () => {
-    const { sandbox, patched } = await running(120_000);
+  it('extendLifetime: adds ms to the total running time the sandbox is bound to', async () => {
+    const { sandbox, patched } = await running();
     await sandbox.extendLifetime!(600_000.4);
-    expect(patched()).toEqual([720_001]);
+    expect(patched()).toEqual([900_001]);
+    // Read fresh: a second extension adds to the first.
+    await sandbox.extendLifetime!(60_000);
+    expect(patched()).toEqual([900_001, 960_001]);
+  });
+
+  it('extendLifetime: adds ms to a deadline further out than ms, never shortening it', async () => {
+    const { client, sandbox, patched } = await running();
+    client.store.get(sandbox.instanceId)!.timeout_ms = 7_200_000;
+    await sandbox.extendLifetime!(10_000);
+    expect(patched()).toEqual([7_210_000]);
   });
 
   it("extendLifetime: passes an extension past the account's session limit through, for Promigence to judge", async () => {
-    const { sandbox, patched } = await running(120_000, 3600);
+    const { sandbox, patched } = await running(3600);
     await sandbox.extendLifetime!(86_400_000);
-    expect(patched()).toEqual([86_520_000]);
+    expect(patched()).toEqual([86_700_000]);
   });
 
-  it('extendLifetime: never asks for less than 60 s past what it has run, which Promigence refuses', async () => {
-    const { sandbox, patched } = await running(120_000);
-    await sandbox.extendLifetime!(10_000);
-    expect(patched()).toEqual([180_000]);
+  it('extendLifetime: refuses when the sandbox does not report its timeout', async () => {
+    const { client, sandbox, patched } = await running();
+    delete client.store.get(sandbox.instanceId)!.timeout_ms;
+    await expect(sandbox.extendLifetime!(60_000)).rejects.toThrow(/does not report its timeout/);
+    await expect(sandbox.getExpiresAt!()).rejects.toThrow(/deadline is unknown/);
+    expect(patched()).toEqual([]);
   });
 
-  it("extendLifetime: without the running time, counts the sandbox's age, which is never less", async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2030-01-02T03:14:05.000Z') });
+  it('getExpiresAt: now plus timeout_ms - elapsed_ms, and extend moves it ms later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2030-01-02T03:00:00Z') });
     try {
-      const { sandbox, patched } = await running(null);
+      const { client, sandbox, patched } = await running();
+      const expires = await sandbox.getExpiresAt!();
+      expect(expires).toEqual(new Date(Date.now() + 180_000)); // 300 s timeout, 120 s run
       await sandbox.extendLifetime!(60_000);
-      expect(patched()).toEqual([660_000]);
+      client.store.get(sandbox.instanceId)!.timeout_ms = patched()[0] as number;
+      expect((await sandbox.getExpiresAt!())!.getTime()).toBe(expires!.getTime() + 60_000);
     } finally {
       vi.useRealTimers();
     }

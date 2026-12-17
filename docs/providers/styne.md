@@ -104,6 +104,8 @@ interface StyneConfig {
   apiUrl?: string;
   /** Default sandbox lifetime in milliseconds when create() gets no timeout */
   timeout?: number;
+  /** 'free' or 'paid': declares that plan's maximum lifetime (default: the free tier's hour) */
+  lifetimePlan?: 'free' | 'paid';
 }
 ```
 
@@ -154,7 +156,7 @@ A request no Styne size gives exactly (1, 3 or 32 vCPU; 2 vCPU with 8 GiB; more 
 - **Templates**: `template.list()` returns the built-in templates and the account's saved ones. `template.create({ name, image?, templateId? })` starts a sandbox, saves it under `name` and destroys it.
 - **Volumes**: `volume.create()`, `get()`, `list()` and `delete()`; mount them at create time with `volumes`
 - **Pause and resume**: `sandbox.pause()` keeps memory and processes; `sandbox.resume()` continues under the same id and restarts the lifetime the sandbox was created with
-- **Lifetime**: `sandbox.extendLifetime(ms)` keeps the sandbox alive for at least `ms` more (up to 24 hours) and never shortens its life
+- **Lifetime**: `sandbox.extendLifetime(ms)` moves the sandbox's current end (`endAt`) `ms` later; Styne refuses a lifetime past its limit. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 - **Port URLs**: `getUrl({ port })` returns `https://<port>-<sandboxId>.<domain>`
 - **List**: `instances.list()` returns all of the account's sandboxes, page by page
 
