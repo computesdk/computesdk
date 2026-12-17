@@ -285,12 +285,24 @@ async function execRequest(
   body: Record<string, unknown>,
 ): Promise<{ status: number; sync: BoxLiteSyncExec | null; async: BoxLiteExecution | null; message?: string }> {
   const root = await boxesRoot(sandbox);
+  const spanId = randomHex(16);
+  const started = Date.now();
   const res = await fetch(`${sandbox.baseUrl}${boxPath(root, sandbox.id, '/exec')}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${sandbox.apiKey}`, 'Content-Type': 'application/json', 'User-Agent': 'computesdk-boxlite' },
+    headers: {
+      Authorization: `Bearer ${sandbox.apiKey}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'computesdk-boxlite',
+      traceparent: `00-${sandbox.traceId}-${spanId}-01`,
+    },
     body: JSON.stringify(body),
   });
   const text = await res.text();
+  emitTraceLog({
+    trace_id: sandbox.traceId, span_id: spanId, cloud_trace_id: cloudTraceId(res.headers),
+    method: 'POST', path: boxPath(root, sandbox.id, '/exec'), status: res.status,
+    dur_ms: Date.now() - started, box_id: sandbox.id,
+  });
   if (res.status === 404) throw new Error(`BoxLite box ${sandbox.id} not found`);
   if (!res.ok) {
     return { status: res.status, sync: null, async: null, message: errorMessage(text, res.statusText) };
