@@ -6,7 +6,8 @@ import assembleReleasePlan from '@changesets/assemble-release-plan';
 import { read as readConfig } from '@changesets/config';
 import { readPreState } from '@changesets/pre';
 import {
-  dependencyPin, hasReleaseNote, publishedManifest, readChangesets, releasePackages, workspaceDependencies,
+  assertVersionAdvances, dependencyPin, hasReleaseNote, publishedManifest, readChangesets,
+  releasePackages, workspaceDependencies,
 } from './release-packages.mjs';
 
 const { workspace, packages, providers } = releasePackages();
@@ -69,6 +70,13 @@ if (command === 'prepare') {
     return releases.length ? [{ ...change, releases }] : [];
   });
   const plan = assembleReleasePlan(coreChangesets, workspace, config, preState);
+  // A checked-in version that fell behind npm — a package removed and re-added
+  // at a lower version, for example — would publish a release npm refuses to
+  // tag as `latest`. Fail before any version file is written.
+  for (const { name, oldVersion, newVersion } of plan.releases) {
+    if (newVersion === oldVersion) continue;
+    await assertVersionAdvances(name, newVersion);
+  }
   await applyReleasePlan(plan, workspace, config);
   // Retire provider notes through the next Version Packages PR only when
   // npm confirms that the published source contains the same note.
