@@ -47,9 +47,7 @@
 "@computesdk/offstage": patch
 "@computesdk/pethost": patch
 "@computesdk/platinum": patch
-"@computesdk/platinum-browser": patch
 "@computesdk/promigence": patch
-"@computesdk/provider": patch
 "@computesdk/railway": patch
 "@computesdk/render": patch
 "@computesdk/run-cloud": patch
@@ -63,11 +61,9 @@
 "@computesdk/superserve": patch
 "@computesdk/tenki": patch
 "@computesdk/tensorlake": patch
-"@computesdk/test-utils": patch
 "@computesdk/uno": patch
 "@computesdk/upstash": patch
 "@computesdk/vercel": patch
-"computesdk": patch
 ---
 
 Lifetime metadata is information only. `lifetime.maxMs` is the provider's known maximum timeout: the longest time a sandbox can run before the provider ends it. For plan-dependent limits, `maxMs` is the lowest plan, and every plan is listed in `maxMsByPlan`. `unbounded` means the provider documents no maximum timeout. `unknown` means no maximum is documented. Idle stops, spend caps, credit pools, and spot interruption are not part of this value.
