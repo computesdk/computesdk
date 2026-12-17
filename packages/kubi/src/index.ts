@@ -459,7 +459,8 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
         if (current === null) return;
         sandbox.screen = await call<KubiScreen>(sandbox, 'PATCH', `/screens/${sandbox.screen.id}`, {
           key: `computesdk-extend-${crypto.randomUUID()}`,
-          body: { ends_at: new Date(current + ms).toISOString() },
+          // A deadline already passed counts from now, as `extendFromNowMs` does elsewhere.
+          body: { ends_at: new Date(Math.max(current, Date.now()) + ms).toISOString() },
         });
       },
 

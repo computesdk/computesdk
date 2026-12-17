@@ -2,6 +2,7 @@
  * Vercel Provider - Factory-based Implementation
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { Sandbox as VercelSandbox, Snapshot as VercelSnapshot, Drive as VercelDrive } from '@vercel/sandbox';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import { vercelCommandLimit,
@@ -143,7 +144,7 @@ async function deadlineOf(sandbox: VercelSandbox): Promise<number | null> {
   throw new Error(`Vercel did not report when sandbox ${sandbox.name}'s session times out.`);
 }
 
-export const vercel = (config: VercelConfig = {}) => defineProvider<VercelSandbox, VercelConfig>({
+export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => defineProvider<VercelSandbox, VercelConfig>({
   name: 'vercel',
   sizes: resolveVercelSize,
   regions: vercelRegions,

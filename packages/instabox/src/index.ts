@@ -6,6 +6,7 @@
  * create, pause, resume and delete operations to finish, and retries transient errors.
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { CommandExitError, InstaboxError, Sandbox } from '@insforge/instabox-sdk';
 import type { ConnectionOptions, Snapshot as InstaboxSnapshot, SandboxOpts } from '@insforge/instabox-sdk';
 import { defineProvider, escapeShellArg, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
@@ -144,7 +145,7 @@ async function connect(config: InstaboxConfig, instanceId: string): Promise<Sand
   return Sandbox.connect(instanceId, { ...connection(config), resume: false });
 }
 
-export const instabox = (config: InstaboxConfig = {}) => defineProvider<InstaboxSandbox, InstaboxConfig>({
+export const instabox = (config: InstaboxConfig & ProcessRuntimeOptions = {}) => defineProvider<InstaboxSandbox, InstaboxConfig>({
   name: 'instabox',
   sizes: (_config, profile, options) => {
     if (options?.vcpus !== undefined || options?.memMiB !== undefined) {

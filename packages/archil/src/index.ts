@@ -13,6 +13,7 @@
  * `execution: "exec"` (or ARCHIL_EXECUTION=exec) plus a disk id.
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { archilLifetimeFor, archilCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import {
@@ -1205,6 +1206,6 @@ const makeProvider = (archilConfig: ArchilConfig) => defineProvider<ArchilSandbo
   },
 });
 
-export const archil = (config: ArchilConfig = {}) => makeProvider(config)(config);
+export const archil = (config: ArchilConfig & ProcessRuntimeOptions = {}) => makeProvider(config)(config);
 
 export type { ArchilSandbox };

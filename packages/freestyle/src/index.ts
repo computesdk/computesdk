@@ -337,9 +337,6 @@ function toSnapshot(data: SnapshotData): FreestyleSnapshot {
   };
 }
 
-/**
- * Create a Freestyle provider instance.
- */
 /** A VM's `ttlSeconds` (ms) and creation time, read fresh; null for a VM with no deadline. */
 async function freestyleTtl(sandbox: Vm): Promise<{ ttlMs: number; created?: number } | null> {
   const data = await sandbox.data();
@@ -349,6 +346,9 @@ async function freestyleTtl(sandbox: Vm): Promise<{ ttlMs: number; created?: num
   return { ttlMs: ttl * 1000, ...(Number.isNaN(created) ? {} : { created }) };
 }
 
+/**
+ * Create a Freestyle provider instance.
+ */
 export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleSnapshot>({
   name: 'freestyle',
   sizes: freestyleSizes,

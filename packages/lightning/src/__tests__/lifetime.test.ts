@@ -99,6 +99,12 @@ describe('lightning lifetime', () => {
     expect(h.extendTimeout).toHaveBeenCalledWith(60_001);
   });
 
+  it('rounds a sub-second extension up to Lightning\'s 1000 ms minimum', async () => {
+    const sandbox = await provider.sandbox.create();
+    await sandbox.extendLifetime!(500);
+    expect(h.extendTimeout).toHaveBeenCalledWith(1_000);
+  });
+
   it('reports createdAt + timeout as getExpiresAt, and extend adds ms to it', async () => {
     const sandbox = await provider.sandbox.create();
     const expires = await sandbox.getExpiresAt!();

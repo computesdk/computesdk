@@ -273,9 +273,6 @@ async function stream(instance: SandboxCliInstance, command: string, options: Ru
 }
 
 /**
- * Create a sandbox-cli provider instance using the factory pattern
- */
-/**
  * One foreground command is one buffered `POST /v1/sandboxes/{id}/run` answered when the command
  * ends (`run`, plain `fetch` in `ApiClient.request`), so Node's fetch gives up after 300 s
  * waiting for the response headers, whatever `timeout` (sent as `timeout_secs`) asks for.
@@ -295,6 +292,9 @@ async function deadlineOf(instance: SandboxCliInstance): Promise<{ s: ApiSandbox
   return { s, deadline };
 }
 
+/**
+ * Create a sandbox-cli provider instance using the factory pattern
+ */
 export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
@@ -392,16 +392,17 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
         };
       },
 
+      /** The sandbox's deadline (deadlineOf), read fresh; null without a lifetime. */
+      getExpiresAt: async (instance: SandboxCliInstance): Promise<Date | null> => {
+        const { deadline } = await deadlineOf(instance);
+        return deadline === null ? null : new Date(deadline);
+      },
       /**
        * Moves the sandbox's deadline (deadlineOf) `ms` later. `lifetime_secs` counts from `created_at`
        * (PATCH /v1/sandboxes/{ref}, docs/api/v1.md), so it becomes deadline + `ms` - `created_at`, rounded
        * up. One without a lifetime has no end to move. The server refuses (400/403) a lifetime past its
        * `max_lifetime_secs` or, through a gateway, a longer one from a non-admin key.
        */
-      getExpiresAt: async (instance: SandboxCliInstance): Promise<Date | null> => {
-        const { deadline } = await deadlineOf(instance);
-        return deadline === null ? null : new Date(deadline);
-      },
       extendLifetime: async (instance: SandboxCliInstance, ms: number): Promise<void> => {
         const { client, sandbox } = instance;
         const { s, deadline } = await deadlineOf(instance);

@@ -739,8 +739,9 @@ const createGravixLayerProvider = defineProvider<
         const target = Math.max(current, now) + ms
         const startedAt = sandbox.startedAt ? Date.parse(sandbox.startedAt) : NaN
         if (!Number.isFinite(startedAt)) {
-          // No start time: send the time from now, right if it counts from now.
-          await sandbox.setTimeout(lifetimeSeconds(target - now))
+          // Without a start time the safe first step can't be sent, and guessing "from now"
+          // would move the deadline earlier if the API counts from the start.
+          throw new Error(`GravixLayer runtime ${sandbox.runtimeId} reported no start time, so its timeout can't be extended without risking an earlier deadline`)
         } else {
           await sandbox.setTimeout(lifetimeSeconds(target - startedAt))
           await sandbox.refresh()

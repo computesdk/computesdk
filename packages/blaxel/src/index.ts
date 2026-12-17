@@ -805,7 +805,9 @@ function blaxelDeadlines(
 	if (runtime.ttl) {
 		out.created = parseTime(data.metadata?.createdAt);
 		if (out.created === undefined) throw new Error(`Blaxel did not report when sandbox ${name} was created, so its ttl deadline is unknown`);
-		out.ttlEnd = out.created + parseTTLToMilliseconds(runtime.ttl);
+		const ttlMs = parseTtlStrict(runtime.ttl);
+		if (ttlMs === undefined) throw new Error(`Blaxel sandbox ${name} has an unreadable ttl (${runtime.ttl}), so its deadline is unknown`);
+		out.ttlEnd = out.created + ttlMs;
 	}
 	return out;
 }
@@ -1075,6 +1077,21 @@ function sandboxTimeoutMs(runtime: { ttl?: string; expires?: string } | undefine
 	const created = parseTime(createdAt);
 	if (expires !== undefined && created !== undefined) return Math.max(0, expires - created);
 	return 0;
+}
+
+/**
+ * A ttl in ms, or undefined when it can't be read: a number of seconds, or
+ * duration parts like `90s`, `30m`, `1h30m`, `2d`. Deadlines use this, never a
+ * fallback, so an unreadable ttl can't become a wrong deadline.
+ */
+function parseTtlStrict(ttl: string | number | undefined): number | undefined {
+	if (typeof ttl === 'number') return Number.isFinite(ttl) && ttl > 0 ? ttl * 1000 : undefined;
+	const text = ttl?.trim();
+	if (!text || !/^(\d+[smhdw]?)+$/.test(text)) return undefined;
+	const unitMs: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+	let total = 0;
+	for (const [, value, unit] of text.matchAll(/(\d+)([smhdw]?)/g)) total += Number(value) * unitMs[unit || 's'];
+	return total > 0 ? total : undefined;
 }
 
 /**

@@ -822,11 +822,11 @@ describe('lifetime', () => {
     expect(timeoutAt()).toBe(NOW + 86_400_000 + 60_000)
   })
 
-  it('sends the time from now to the target when the start time is unknown', async () => {
+  it('refuses rather than guesses when the start time is unknown', async () => {
     const sandbox = await provider().sandbox.create()
     h.state.noStartedAt = true
-    await sandbox.extendLifetime!(600_000)
-    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([1200])
+    await expect(sandbox.extendLifetime!(600_000)).rejects.toThrow(/no start time/)
+    expect(calls('setTimeout')).toEqual([])
   })
 
   it('leaves a runtime without a deadline alone', async () => {

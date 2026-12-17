@@ -5,6 +5,7 @@
  * operation goes through the Promigence SDK (`@promigence/sdk`).
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -465,7 +466,7 @@ function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unk
 }
 
 /** The ComputeSDK provider: `promigence({ apiKey })`, or `promigence({})` to read the environment. */
-export const promigence = (config: PromigenceConfig = {}) => defineProvider<PromigenceInstance, PromigenceConfig>({
+export const promigence = (config: PromigenceConfig & ProcessRuntimeOptions = {}) => defineProvider<PromigenceInstance, PromigenceConfig>({
   name: PROVIDER,
   regions: promigenceRegions,
   sizes: promigenceSizes,

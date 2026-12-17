@@ -1,3 +1,4 @@
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
 import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeForPlan } from '@computesdk/provider';
@@ -323,6 +324,6 @@ const createLizard = (config: LizardConfig) => defineProvider<Sandbox, LizardCon
   },
 });
 
-export const lizard = (config: LizardConfig = {}) => createLizard(config)(config);
+export const lizard = (config: LizardConfig & ProcessRuntimeOptions = {}) => createLizard(config)(config);
 
 export type { Sandbox as LizardSandbox } from '@lizard-build/sdk';

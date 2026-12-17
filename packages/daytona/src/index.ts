@@ -90,9 +90,6 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
   return out;
 }
 
-/**
- * Create a Daytona provider instance using the factory pattern
- */
 /** `lifecyclePolicy.timeoutAt`, read fresh; null when the sandbox reports no deadline. */
 async function daytonaTimeoutAt(sandbox: DaytonaSandbox): Promise<Date | null> {
   await sandbox.refreshData();
@@ -103,6 +100,9 @@ async function daytonaTimeoutAt(sandbox: DaytonaSandbox): Promise<Date | null> {
   return new Date(deadline);
 }
 
+/**
+ * Create a Daytona provider instance using the factory pattern
+ */
 export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => defineProvider<DaytonaSandbox, DaytonaConfig>({
   name: 'daytona',
   regions: daytonaRegions,

@@ -9,6 +9,7 @@
  * sandboxes.
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, lifetimeSeconds, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -836,4 +837,4 @@ const defineStyne = (config: StyneConfig) => defineProvider<StyneInstance, Styne
  * Creates a Styne provider. A create sized with the universal `vcpus`, `memoryMiB` or `diskMiB` fields gets the
  * Styne size that has them, or an `InstanceSizeError` before any sandbox starts.
  */
-export const styne = (config: StyneConfig = {}) => defineStyne(config)(config);
+export const styne = (config: StyneConfig & ProcessRuntimeOptions = {}) => defineStyne(config)(config);

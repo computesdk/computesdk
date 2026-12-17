@@ -6,6 +6,7 @@
  * Uses the official tensorlake npm SDK (0.5.7).
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import {
   FilesystemClient,
   FilesystemNotFoundError,
@@ -241,7 +242,7 @@ async function waitForMountState(
   }
 }
 
-export const tensorlake = (config: TensorlakeConfig = {}) => defineProvider<
+export const tensorlake = (config: TensorlakeConfig & ProcessRuntimeOptions = {}) => defineProvider<
   TensorlakeSandboxContext,
   TensorlakeConfig
 >({

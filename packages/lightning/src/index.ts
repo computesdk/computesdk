@@ -390,14 +390,15 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
       // No `maxMs`: Lightning publishes no lifetime cap (see lightningLifetime).
       // extendTimeout "Add[s] time to the sandbox's maximum lifetime" (@lightningai/sdk dist/sandbox.d.ts),
       // so the deadline (deadlineOf) moves `ms` later as is. A sandbox with no timeout is left alone: adding
-      // to it would give it a limit. Lightning refuses under 1000 ms ("Must be at least 1000ms").
+      // to it would give it a limit. Lightning refuses under 1000 ms ("Must be at least 1000ms"), so a shorter
+      // extension is rounded up to 1000 ms: it only ever adds time.
       getExpiresAt: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
         const deadline = await deadlineOf(sandbox);
         return deadline === null ? null : new Date(deadline);
       }),
       extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
         if (await deadlineOf(sandbox) === null) return;
-        await sandbox.extendTimeout(Math.ceil(ms));
+        await sandbox.extendTimeout(Math.max(Math.ceil(ms), 1000));
       }),
 
       getInfo: async (sandbox: LightningNativeSandbox): Promise<InstanceInfo> => ({

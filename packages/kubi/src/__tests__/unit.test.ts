@@ -98,6 +98,19 @@ describe('kubi provider', () => {
       }
     });
 
+    it('counts an end time already passed from now', async () => {
+      const { patches, spy } = fake(new Date(Date.now() - 120_000).toISOString());
+      try {
+        const sandbox = (await kubi({ apiKey: 'test' }).instances.getById('scr_1'))!;
+        const before = Date.now();
+        await sandbox.extendLifetime!(600_000);
+        expect(Date.parse(patches[0].ends_at)).toBeGreaterThanOrEqual(before + 600_000);
+        expect(Date.parse(patches[0].ends_at)).toBeLessThanOrEqual(Date.now() + 600_000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('reports the end time as getExpiresAt, and extend sends getExpiresAt + ms', async () => {
       const due = Date.now() + 600_000;
       const { patches, spy } = fake(new Date(due).toISOString());

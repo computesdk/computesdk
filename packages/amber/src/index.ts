@@ -501,7 +501,6 @@ function parseDirectory(raw: string): FileEntry[] {
   });
 }
 
-/** Creation to `expires_at` in ms: the box's lease, or 0 when it has none (or the site doesn't say). */
 /** The lease's end (`expires_at`), read fresh; null for a box with no lease. */
 async function amberLeaseEnd(sandbox: AmberSandbox): Promise<Date | null> {
   const { expires_at: expiresAt } = await sandbox.refresh();
@@ -511,6 +510,7 @@ async function amberLeaseEnd(sandbox: AmberSandbox): Promise<Date | null> {
   return new Date(deadline);
 }
 
+/** Creation to `expires_at` in ms: the box's lease, or 0 when it has none (or the site doesn't say). */
 function leaseMsOf(createdAt: string | null | undefined, expiresAt: string | null | undefined): number {
   if (!createdAt || !expiresAt) return 0;
   const ms = Date.parse(expiresAt) - Date.parse(createdAt);

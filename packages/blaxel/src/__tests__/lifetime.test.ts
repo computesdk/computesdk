@@ -178,6 +178,18 @@ describe('Blaxel lifetime declaration and extendLifetime (mock-only)', () => {
 		await expect(instance.getExpiresAt!()).rejects.toThrow(/created/);
 	});
 
+	it('reads compound ttls and refuses an unreadable one instead of assuming 5 minutes', async () => {
+		vi.mocked(getSandbox).mockResolvedValue({ data: stored({ ttl: '1h30m' }), error: undefined } as never);
+		vi.mocked(updateSandbox).mockResolvedValue({ data: stored({}), error: undefined } as never);
+		const instance = await blaxel({}).instances.create({ timeout: 600_000 } as never);
+		expect((await instance.getExpiresAt!())?.getTime()).toBe(Date.parse(createdAt) + 5_400_000);
+		vi.mocked(getSandbox).mockResolvedValue({ data: stored({ ttl: 'soon' }), error: undefined } as never);
+		await expect(instance.getExpiresAt!()).rejects.toThrow(/unreadable ttl/);
+		vi.mocked(updateSandbox).mockClear();
+		await expect(instance.extendLifetime!(60_000)).rejects.toThrow(/unreadable ttl/);
+		expect(updateSandbox).not.toHaveBeenCalled();
+	});
+
 	it('reports the ttl as the timeout, and 0 for a sandbox that never expires', async () => {
 		vi.mocked(SandboxInstance.createIfNotExists).mockResolvedValue(stored({ ttl: '10m' }) as never);
 		expect((await (await blaxel({}).instances.create({} as never)).getInfo()).timeout).toBe(600_000);

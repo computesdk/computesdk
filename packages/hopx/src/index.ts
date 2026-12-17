@@ -38,6 +38,14 @@ export interface HopxConfig {
   baseURL?: string;
 }
 
+/** When the sandbox expires: now plus `getTimeToExpiry()` (seconds), read fresh; null with no timeout. */
+async function hopxExpiresAt(sandbox: HopxSandbox): Promise<Date | null> {
+  const remainingS = await sandbox.getTimeToExpiry();
+  if (remainingS === null) return null;
+  if (typeof remainingS !== 'number' || !Number.isFinite(remainingS)) throw new Error(`HopX reported an unreadable time to expiry (${String(remainingS)})`);
+  return new Date(Date.now() + remainingS * 1000);
+}
+
 /**
  * Create a HopX provider instance using the factory pattern
  * 
@@ -47,14 +55,6 @@ export interface HopxConfig {
  * - Persistent filesystem during session
  * - Automatic cleanup after timeout
  */
-/** When the sandbox expires: now plus `getTimeToExpiry()` (seconds), read fresh; null with no timeout. */
-async function hopxExpiresAt(sandbox: HopxSandbox): Promise<Date | null> {
-  const remainingS = await sandbox.getTimeToExpiry();
-  if (remainingS === null) return null;
-  if (typeof remainingS !== 'number' || !Number.isFinite(remainingS)) throw new Error(`HopX reported an unreadable time to expiry (${String(remainingS)})`);
-  return new Date(Date.now() + remainingS * 1000);
-}
-
 export const hopx = defineProvider<HopxSandbox, HopxConfig>({
   name: 'hopx',
   sizes: (config, profile, options) => {

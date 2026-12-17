@@ -7,6 +7,7 @@
  * over envd, as with E2B (./process.ts).
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { Sandbox as E2BSandbox, Template as E2BTemplate } from 'e2b';
 import { defineProvider, extendFromNowMs, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 
@@ -122,7 +123,7 @@ const connectionOptions = (config: LumiCageConfig) => ({
   apiUrl: apiUrl(config),
 });
 
-export const lumicage = (config: LumiCageConfig = {}) => defineProvider<E2BSandbox, LumiCageConfig>({
+export const lumicage = (config: LumiCageConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, LumiCageConfig>({
   name: 'lumicage',
   sizes: (config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {

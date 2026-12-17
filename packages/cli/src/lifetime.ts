@@ -25,7 +25,6 @@ export function parseDuration(value: string, flag: string): number {
   return ms;
 }
 
-/** A lifetime past the platform's ceiling is refused before any request. */
 /**
  * `--timeout-ms`: a whole number of ms (`7200000`), or a duration with a unit
  * (`2h`). Positive and at most MAX_LIFETIME_MS, so a typo never reaches the
@@ -47,6 +46,7 @@ export function checkTimeoutCoversMinimum(timeoutMs: number | undefined, minLife
   }
 }
 
+/** A lifetime past the platform's ceiling is refused before any request. */
 export function checkLifetime(ms: number, flag: string): void {
   if (ms > MAX_LIFETIME_MS) {
     throw new Error(`${flag} comes to ${formatDuration(ms)}; a sandbox lifetime is at most 2,147,483,647 ms (about 24.8 days).`);
