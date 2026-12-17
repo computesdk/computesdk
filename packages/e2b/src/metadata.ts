@@ -5,7 +5,7 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
   InstanceSizeClass,
@@ -27,7 +27,7 @@ export interface E2BConfig {
   apiUrl?: string;
   /**
    * Default sandbox lifetime in milliseconds (E2B `timeoutMs`) when a create
-   * passes no `timeout`. Clamped to the configured account maximum.
+   * passes no `timeout`. Sent as given; E2B rejects one above the account's limit.
    */
   timeout?: number;
   /** Known account plan for documented public limits. */
@@ -142,15 +142,15 @@ export const e2bLifetime = {
  * The config default is sent as given; E2B rejects one above the account's limit.
  */
 export function e2bLifetimeFor(config: E2BConfig = {}): { defaultMs: number; maxMs: number; maxMsByPlan?: Readonly<Record<string, number>> } {
-  const planKnown = config.maxLifetimeMs !== undefined || config.lifetimePlan !== undefined;
-  const maxMs = config.maxLifetimeMs ?? (config.lifetimePlan === undefined
-    ? e2bLifetime.maxMs
-    : e2bLifetime.maxMsByPlan[config.lifetimePlan]);
-  if (!Number.isSafeInteger(maxMs) || maxMs <= 0) {
-    throw new Error('E2B maxLifetimeMs must be a positive integer');
-  }
   const defaultMs = config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
-  return planKnown ? { defaultMs, maxMs } : { defaultMs, maxMs, maxMsByPlan: e2bLifetime.maxMsByPlan };
+  if (config.maxLifetimeMs !== undefined) {
+    if (!Number.isSafeInteger(config.maxLifetimeMs) || config.maxLifetimeMs <= 0) {
+      throw new Error('E2B maxLifetimeMs must be a positive integer');
+    }
+    return { defaultMs, maxMs: config.maxLifetimeMs };
+  }
+  const { maxMs, maxMsByPlan } = lifetimeForPlan('E2B', e2bLifetime, config.lifetimePlan);
+  return maxMsByPlan ? { defaultMs, maxMs, maxMsByPlan } : { defaultMs, maxMs };
 }
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */

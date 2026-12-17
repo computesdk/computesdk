@@ -48,7 +48,7 @@ interface DaytonaConfig {
 }
 ```
 
-`instance.extendLifetime(ms)` resets the deadline to `ms` from now (whole seconds, sent as given; Daytona rejects a value above the plan maximum).
+`instance.extendLifetime(ms)` moves the current deadline `ms` later (whole seconds, sent as given; Daytona rejects a value above the plan maximum). Set `lifetimePlan` (`starter` or `team`) to declare your plan's maximum.
 
 ## Features
 
@@ -136,7 +136,7 @@ const sandbox = await compute.sandbox.create({ sizeClass: 'md', timeout: 30 * 60
 
 - `sizeClass` covers `xs` to `lg` (v0 caps a sandbox at 4 vCPU / 8 GiB) and boots `sizeImage` (default `node:22`) with those resources. `lg` gets 20 GiB of disk, v0's per-sandbox maximum.
 - `timeout` becomes v0's wall-clock `ttlMinutes`, rounded up to whole minutes.
-- Without `timeout` a v0 sandbox has no wall-clock deadline. `extendLifetime(ms)` resets an existing TTL to `ms` from now (whole minutes) and does nothing on a sandbox without one.
+- Without `timeout` a v0 sandbox has no wall-clock deadline. `extendLifetime(ms)` moves an existing TTL `ms` later (whole minutes) and does nothing on a sandbox without one.
 - Regions: `us` (sent as v0 `target`).
 
 ## Error Handling

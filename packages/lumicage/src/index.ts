@@ -8,7 +8,7 @@
  */
 
 import { Sandbox as E2BSandbox, Template as E2BTemplate } from 'e2b';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, DeclaredCommandLimit, FileEntry, InstanceSizeClass,
@@ -39,7 +39,7 @@ const LUMICAGE_DEFAULT_TIMEOUT_MS = 300_000;
 /**
  * "Longest run": 1 hour on Base, 24 hours on Pro - https://lumicage.com/pricing.md (Plans),
  * https://lumicage.com/docs/limits-and-billing.md. Pause/resume starts a new run, as on E2B.
- * The config can't state the plan, so maxMs is Base's hour; Pro's 24 h is in maxMsByPlan.
+ * Without `lifetimePlan`, maxMs is Base's hour; Pro's 24 h is in maxMsByPlan.
  * `timeoutMs` is sent on every create (fresh, template, snapshot).
  */
 const LUMICAGE_MAX_LIFETIME_MS = 24 * 3_600_000;
@@ -49,6 +49,19 @@ const lumicageLifetime = {
   defaultMs: LUMICAGE_DEFAULT_TIMEOUT_MS,
   maxMsByPlan: { base: LUMICAGE_BASE_MAX_LIFETIME_MS, pro: LUMICAGE_MAX_LIFETIME_MS },
 } as const;
+
+/**
+ * The sandbox's deadline, `endAt` ("Time when the sandbox will expire", e2b SDK `SandboxInfo`), read fresh, as epoch ms.
+ * Every sandbox has one, so a missing or unreadable one is an error.
+ */
+async function endAtOf(sandbox: E2BSandbox): Promise<number> {
+  const endAt = (await sandbox.getInfo()).endAt?.getTime();
+  if (endAt === undefined || !Number.isFinite(endAt)) {
+    throw new Error(`LumiCage did not report when sandbox ${sandbox.sandboxId} expires (endAt).`);
+  }
+  return endAt;
+}
+
 
 /**
  * One foreground command: `runE2BCommand` (./process.ts) starts it with `timeoutMs: 0`, which turns
@@ -68,6 +81,8 @@ export interface LumiCageConfig {
   timeout?: number;
   /** Template to boot per standard `sizeClass`. A template fixes CPU and memory, so build one per size. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+  /** Your LumiCage plan, so the declared maximum lifetime is that plan's (default: Base's hour). */
+  lifetimePlan?: keyof typeof lumicageLifetime.maxMsByPlan;
 }
 
 export interface LumiCageCreateTemplateOptions extends CreateTemplateOptions {
@@ -107,7 +122,7 @@ const connectionOptions = (config: LumiCageConfig) => ({
   apiUrl: apiUrl(config),
 });
 
-export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
+export const lumicage = (config: LumiCageConfig = {}) => defineProvider<E2BSandbox, LumiCageConfig>({
   name: 'lumicage',
   sizes: (config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
@@ -255,11 +270,13 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: { memory: true },
 
-      lifetime: lumicageLifetime,
+      lifetime: lifetimeForPlan('lumicage', lumicageLifetime, config.lifetimePlan),
       commandLimit: lumicageCommandLimit,
-      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      // setTimeout makes the sandbox expire `n` ms from now, so `n` is the time left on the current `endAt`
+      // (endAtOf) plus `ms`. Every sandbox has an `endAt`, so getExpiresAt is never null.
+      getExpiresAt: async (sandbox: E2BSandbox): Promise<Date | null> => new Date(await endAtOf(sandbox)),
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(ms);
+        await sandbox.setTimeout(extendFromNowMs(await endAtOf(sandbox), ms));
       },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
@@ -333,6 +350,6 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       }
     },
   }
-});
+})(config);
 
 export type { Sandbox as E2BSandbox } from 'e2b';

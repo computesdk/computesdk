@@ -42,7 +42,7 @@ saves.
 `metadata` (stored as labels), `timeout`, `vcpus`, `memoryMiB`, `diskMiB` and
 `envs`. `timeout` is the sandbox's lifetime: Runtime deletes it then, 30 minutes
 when none is given (`create: { deleteAfterSeconds: 0 }` keeps it until
-destroyed). `sandbox.extendLifetime(ms)` moves the end to `ms` from now
+destroyed). `sandbox.extendLifetime(ms)` moves the current end `ms` later
 (whole seconds, renewable without a total cap); it does nothing for a sandbox
 kept until destroyed. A `timeout` or extension past ten years is sent as no
 lifetime (kept until destroyed), so the provider declares

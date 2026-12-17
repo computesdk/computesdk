@@ -163,22 +163,21 @@ describe('sandbox0 provider', () => {
     sandboxMock.mockReturnValue(nativeSandbox);
   });
 
-  it('pauses, extends and resumes through the native lifecycle API', async () => {
+  it('pauses and resumes through the native lifecycle API, and cannot extend', async () => {
     const native = makeSandbox();
     const expiresAt = new Date('2026-12-20T12:00:00Z');
     claimMock.mockResolvedValueOnce(native);
     pauseMock.mockResolvedValueOnce({ status: 'paused' });
-    refreshMock.mockResolvedValueOnce({ expiresAt });
     resumeMock.mockResolvedValueOnce({ status: 'running', expiresAt });
     const provider = sandbox0({ token: 'test-token' });
     const sandbox = await provider.sandbox.create();
     expect(provider.sandbox.pause).toEqual({ memory: false });
+    // Refresh resets the hard deadline from now, so the deadline can't be moved `ms` later.
+    expect(sandbox.extendLifetime).toBeUndefined();
+    expect(provider.sandbox.lifetime?.extendable).toBe(false);
     await sandbox.pause!();
     expect(pauseMock).toHaveBeenCalledWith(native.id);
     expect((await sandbox.getInfo()).status).toBe('stopped');
-    await sandbox.extendLifetime!(1_001);
-    expect(refreshMock).toHaveBeenCalledWith(native.id, { duration: 2 });
-    expect((await sandbox.getInfo()).metadata?.expiresAt).toEqual(expiresAt);
     await sandbox.resume!();
     expect(resumeMock).toHaveBeenCalledWith(native.id);
     expect((await sandbox.getInfo()).status).toBe('running');
@@ -227,7 +226,7 @@ describe('sandbox0 provider', () => {
 
   it('declares an unbounded lifetime (ttl/hard_ttl default to 0 = disabled)', () => {
     const provider = sandbox0({ token: 's0_test' });
-    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
   });
 
   it('sends no TTL when no timeout is requested, so the sandbox runs until deleted', async () => {

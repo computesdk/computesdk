@@ -51,7 +51,6 @@ await sandbox.filesystem.remove('/app/output')
 // Lifecycle
 const info = await sandbox.getInfo()
 const all = await compute.instances.list()
-await sandbox.extendLifetime(600_000) // destroyed 10 minutes from now (default lifetime: 5 minutes)
 await sandbox.destroy()
 ```
 

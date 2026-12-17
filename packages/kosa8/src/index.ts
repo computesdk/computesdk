@@ -13,7 +13,7 @@
  * as well as its disk.
  */
 
-import { defineProvider, escapeShellArg, ShellFileSystem } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds, ShellFileSystem } from '@computesdk/provider';
 import { httpRequest, preconnect } from './transport';
 import { readFileNative, writeFileNative, type ExecRunner } from './files';
 
@@ -360,10 +360,20 @@ export function createBody(config: Kosa8Config, options: CreateInstanceOptions =
   if (typeof options.timeout === 'number' && options.timeout > 0) {
     // kosa8 ends the sandbox when its lifetime ends; the API's shortest lifetime is 60 s. Past the
     // longest (90 days) it gets no ttl_s, so it lives until destroyed, which outlasts the request.
-    const ttl = Math.max(MIN_TTL_S, Math.ceil(options.timeout / 1000));
+    const ttl = Math.max(MIN_TTL_S, lifetimeSeconds(options.timeout));
     if (ttl <= MAX_TTL_S) body.ttl_s = ttl;
   }
   return body;
+}
+
+/** The sandbox's delete time (`delete_after`, epoch ms), read fresh; null when it has none. */
+async function deleteAfterOf(sandbox: Kosa8Sandbox): Promise<Date | null> {
+  const current = await getData(sandbox);
+  if (!current) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
+  sandbox.data = current;
+  if (current.delete_after == null) return null;
+  if (!Number.isFinite(current.delete_after)) throw new Error(`kosa8 reported an unreadable delete_after (${String(current.delete_after)})`);
+  return new Date(current.delete_after);
 }
 
 /** Builds the argv for POST /v1/sandboxes/{id}/exec from a shell command string. */
@@ -382,7 +392,7 @@ export function execArgv(command: string, options?: RunCommandOptions): string[]
     // whatever its status. Only a 137 with no marker (the shell itself was killed) once the
     // deadline has passed (whole seconds: the elapsed count cannot fall short of a real deadline)
     // is reported as a timeout.
-    const seconds = Math.max(1, Math.ceil(options.timeout / 1000));
+    const seconds = lifetimeSeconds(options.timeout);
     const plain = `sh -c "${escapeShellArg(cmd)}"`;
     const marked = `sh -c "${escapeShellArg(`(\n${cmd}\n); s=$?; : > "$${DONE_ENV}"; exit $s`)}"`;
     cmd =
@@ -656,20 +666,20 @@ const provider = defineProvider<Kosa8Sandbox, Kosa8Config>({
 
       // Moves the sandbox's delete time later by `ms`. A sandbox with no delete time has no limit to extend.
       extendLifetime: async (sandbox: Kosa8Sandbox, ms: number): Promise<void> => {
-        const current = await getData(sandbox);
-        if (!current) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
-        sandbox.data = current;
-        if (current.delete_after == null) return;
-        // `ms` more from now; a deadline already that late stays. Past the API's 90 days, the delete time is cleared.
-        const deleteAfter = Date.now() + ms;
-        if (current.delete_after >= deleteAfter) return;
+        const current = await deleteAfterOf(sandbox);
+        if (!current) return;
+        // `delete_after` is an absolute time (epoch ms), so it moves `ms` later; one already passed counts
+        // from now. Past the API's 90 days from now, the delete time is cleared.
+        const now = Date.now();
+        const deleteAfter = Math.max(current.getTime(), now) + ms;
         const data = await request<{ sandbox: Kosa8SandboxData }>(sandbox, 'PATCH', sandboxPath(sandbox.id), {
-          delete_after: ms > MAX_TTL_S * 1000 ? null : Math.floor(deleteAfter),
+          delete_after: deleteAfter - now > MAX_TTL_S * 1000 ? null : Math.ceil(deleteAfter),
         });
         // A 404 here means the sandbox was deleted between the read and the update.
         if (!data) throw new Error(`kosa8 sandbox ${sandbox.id} not found`);
         if (data.sandbox) sandbox.data = data.sandbox;
       },
+      getExpiresAt: (sandbox: Kosa8Sandbox) => deleteAfterOf(sandbox),
 
       getInstance: (sandbox: Kosa8Sandbox): Kosa8Sandbox => sandbox,
 

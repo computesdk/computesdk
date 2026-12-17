@@ -7,7 +7,7 @@ import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSett
 import { vercelCommandLimit,
   DEFAULT_TIMEOUT_MS,
   resolveVercelSize,
-  vercelLifetime,
+  vercelLifetimeFor,
   vercelRegions,
   vercelPauseCapabilities,
 } from './metadata';
@@ -126,7 +126,24 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
   }
 }
 
-export const vercel = defineProvider<VercelSandbox, VercelConfig>({
+/**
+ * The running session's deadline as epoch ms, read fresh with `Sandbox.get` (no resume): `expiresAt`, "When
+ * the currently running session will time out", else the session's `startedAt` + `timeout` (@vercel/sandbox
+ * dist/sandbox.d.ts, dist/session.d.ts). Null when no session is running: a stopped sandbox has no deadline.
+ */
+async function deadlineOf(sandbox: VercelSandbox): Promise<number | null> {
+  const creds = handleCredentials.get(sandbox) ?? resolveCredentials({});
+  const fresh = await VercelSandbox.get({ name: sandbox.name, ...credentialParams(creds) } as any);
+  if (fresh.status !== 'running') return null;
+  if (fresh.expiresAt instanceof Date && Number.isFinite(fresh.expiresAt.getTime())) return fresh.expiresAt.getTime();
+  let session: ReturnType<VercelSandbox['currentSession']> | undefined;
+  try { session = fresh.currentSession(); } catch { /* none reported */ }
+  const started = session ? (session.startedAt ?? session.createdAt)?.getTime() : NaN;
+  if (session && Number.isFinite(started) && session.timeout > 0) return started! + session.timeout;
+  throw new Error(`Vercel did not report when sandbox ${sandbox.name}'s session times out.`);
+}
+
+export const vercel = (config: VercelConfig = {}) => defineProvider<VercelSandbox, VercelConfig>({
   name: 'vercel',
   sizes: resolveVercelSize,
   regions: vercelRegions,
@@ -289,23 +306,19 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
 
       pauseCapabilities: vercelPauseCapabilities,
 
-      lifetime: vercelLifetime,
+      lifetime: vercelLifetimeFor(config),
 
       commandLimit: vercelCommandLimit,
-      // extendTimeout ADDS to the running session's timeout (which counts from
-      // the session start), so add only what reaches now + ms; Vercel refuses
-      // more than the plan allows. Without a running session there is nothing to
-      // keep alive, and extendTimeout would resume a stopped sandbox.
+      // extendTimeout "Extend[s] the timeout of the sandbox by the specified duration" (@vercel/sandbox
+      // dist/sandbox.d.ts), so the session's deadline (deadlineOf) moves `ms` later; Vercel refuses more than the
+      // plan allows. Without a running session there is no deadline, and extendTimeout would resume a stopped sandbox.
+      getExpiresAt: async (sandbox: VercelSandbox): Promise<Date | null> => {
+        const deadline = await deadlineOf(sandbox);
+        return deadline === null ? null : new Date(deadline);
+      },
       extendLifetime: async (sandbox: VercelSandbox, ms: number) => {
-        let session: ReturnType<VercelSandbox['currentSession']>;
-        try {
-          if (sandbox.status !== 'running') return;
-          session = sandbox.currentSession();
-        } catch { return; /* no session */ }
-        const start = (session.startedAt ?? session.createdAt).getTime();
-        const deadline = start + session.timeout;
-        const add = Math.ceil(Date.now() + ms - deadline);
-        if (add > 0) await sandbox.extendTimeout(add);
+        if (await deadlineOf(sandbox) === null) return;
+        await sandbox.extendTimeout(Math.ceil(ms));
       },
 
       runCommand: (sandbox: VercelSandbox, command: string, options?: RunCommandOptions) => execCommand(sandbox, command, options),
@@ -473,4 +486,4 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
       },
     }
   }
-});
+})(config);

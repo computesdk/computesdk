@@ -528,16 +528,43 @@ describe('lifetime', () => {
     expect(calls('resume').map((c) => c.args)).toEqual([['sbx_new']])
   })
 
-  it('renews the lifetime from now in whole seconds, and takes the end off past ten years', async () => {
-    const sandbox = await provider().sandbox.create({ timeout: 60_000 })
-    await sandbox.extendLifetime!(1_500)
-    await sandbox.extendLifetime!(20 * 365 * 86_400_000)
-    expect(calls('update').map((call) => call.args)).toEqual([
-      ['sbx_new', { deleteAfterSeconds: 2 }],
-      ['sbx_new', { deleteAfterSeconds: 0 }],
-    ])
-    // getInfo then reads the renewed lifetime from deleteAt, not the create timeout.
-    expect((await sandbox.getInfo()).timeout).toBe(1_800_000)
+  it('moves the current deleteAt ms later in whole seconds, and takes the end off past ten years', async () => {
+    // deleteAt is 00:30; at 00:10 there are 20 minutes left.
+    vi.useFakeTimers({ now: Date.parse('2026-09-25T00:10:00.000Z'), toFake: ['Date'] })
+    try {
+      const sandbox = await provider().sandbox.create({ timeout: 60_000 })
+      await sandbox.extendLifetime!(1_500)
+      // Shorter than the time left: still added, never shortened.
+      await sandbox.extendLifetime!(60_000)
+      await sandbox.extendLifetime!(20 * 365 * 86_400_000)
+      expect(calls('refresh').length).toBeGreaterThanOrEqual(3)
+      expect(calls('update').map((call) => call.args)).toEqual([
+        ['sbx_new', { deleteAfterSeconds: 1_202 }],
+        ['sbx_new', { deleteAfterSeconds: 1_260 }],
+        ['sbx_new', { deleteAfterSeconds: 0 }],
+      ])
+      // getInfo then reads the renewed lifetime from deleteAt, not the create timeout.
+      expect((await sandbox.getInfo()).timeout).toBe(1_800_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports deleteAt as getExpiresAt, null when kept until deleted, and extend sends what is left plus ms', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-09-25T00:10:00.000Z'), toFake: ['Date'] })
+    try {
+      const sandbox = await provider().sandbox.create()
+      const expires = await sandbox.getExpiresAt!()
+      expect(expires).toEqual(new Date('2026-09-25T00:30:00.000Z'))
+      await sandbox.extendLifetime!(60_000)
+      const sent = (calls('update').at(-1)!.args[1] as { deleteAfterSeconds: number }).deleteAfterSeconds
+      expect(Date.now() + sent * 1000).toBe(expires!.getTime() + 60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    h.state.undated.add('sbx_kept')
+    const kept = await provider().sandbox.getById('sbx_kept')
+    expect(await kept!.getExpiresAt!()).toBeNull()
   })
 
   it('leaves a sandbox kept until deleted without an end', async () => {

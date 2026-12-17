@@ -269,18 +269,53 @@ describe('Lizard provider', () => {
     expect(native.waitForStatus).toHaveBeenLastCalledWith('running');
   });
 
-  it('declares its lifetime and resets the deadline from now in milliseconds', async () => {
+  it('declares its lifetime and moves the current deadline ms later', async () => {
     expect(lizard(config).instances.lifetime).toEqual({
       maxMs: 3600000, defaultMs: 300000, maxMsByPlan: { trial: 3600000, paid: 2147483647 }, extendable: true,
     });
-    const instance = await lizard(config).instances.create();
-    await instance.extendLifetime!(600000);
-    expect(native.setTimeout).toHaveBeenLastCalledWith(600000);
-    await instance.extendLifetime!(1.5);
-    expect(native.setTimeout).toHaveBeenLastCalledWith(1000);
-    // Past setTimeout's documented range, the request still goes to Lizard unchanged.
-    await instance.extendLifetime!(1e12);
-    expect(native.setTimeout).toHaveBeenLastCalledWith(1e12);
+    vi.useFakeTimers({ now: Date.parse('2026-10-14T00:00:00Z'), toFake: ['Date'] });
+    try {
+      const instance = await lizard(config).instances.create();
+      // endAt is 5 minutes away.
+      await instance.extendLifetime!(600000);
+      expect(native.setTimeout).toHaveBeenLastCalledWith(900000);
+      // Shorter than the time left: still added, never shortened.
+      await instance.extendLifetime!(60000);
+      expect(native.setTimeout).toHaveBeenLastCalledWith(360000);
+      // Past setTimeout's documented range, the request still goes to Lizard unchanged.
+      await instance.extendLifetime!(1e12);
+      expect(native.setTimeout).toHaveBeenLastCalledWith(1e12 + 300000);
+      // A deadline already passed counts from now; Lizard's 1 s minimum still applies.
+      native.getInfo.mockResolvedValue({ sandboxId: 'sb-test', status: 'running', template: 'interpreter', startedAt: '2026-10-13T00:00:00Z', endAt: '2026-10-13T00:05:00Z' });
+      await instance.extendLifetime!(1.5);
+      expect(native.setTimeout).toHaveBeenLastCalledWith(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('declares the stated plan\'s maximum', () => {
+    expect(lizard({ ...config, lifetimePlan: 'paid' }).instances.lifetime).toEqual({ maxMs: 2147483647, defaultMs: 300000, extendable: true });
+    expect(lizard({ ...config, lifetimePlan: 'trial' }).instances.lifetime).toEqual({ maxMs: 3600000, defaultMs: 300000, extendable: true });
+  });
+
+  it('reports endAt as getExpiresAt, and extend sends what is left of it plus ms', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-10-14T00:00:00Z'), toFake: ['Date'] });
+    try {
+      const instance = await lizard(config).instances.create();
+      const expires = await instance.getExpiresAt!();
+      expect(expires).toEqual(new Date('2026-10-14T00:05:00Z'));
+      await instance.extendLifetime!(60000);
+      expect(Date.now() + native.setTimeout.mock.lastCall![0]).toBe(expires!.getTime() + 60000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports null for a sandbox without a deadline', async () => {
+    const instance = await lizard({ ...config, timeout: 0 }).instances.create();
+    native.getInfo.mockResolvedValue({ sandboxId: 'sb-test', status: 'running', template: 'interpreter', startedAt: '2026-10-14T00:00:00Z', endAt: '' });
+    expect(await instance.getExpiresAt!()).toBeNull();
   });
 
   it('leaves a sandbox without a deadline alone', async () => {

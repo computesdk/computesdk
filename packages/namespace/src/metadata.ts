@@ -131,7 +131,7 @@ export const NAMESPACE_DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
  * is configured with a maximum deadline of 24h ... the resulting instance will
  * have a deadline of 24h", @namespacelabs/sdk compute_pb.d.ts,
  * CreateInstanceRequest.deadline). With no published ceiling the limit is
- * unknown. ExtendInstance moves the deadline (`new_deadline`, `ensure_minimum`).
+ * unknown. ExtendInstance moves the deadline (`new_deadline`).
  */
 export const namespaceLifetime = { unknown: true, defaultMs: NAMESPACE_DEFAULT_TIMEOUT_MS } as const;
 

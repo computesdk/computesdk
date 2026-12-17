@@ -377,12 +377,17 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   commandLimit?: DeclaredCommandLimit;
   /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
-   * Keeps the instance alive for `ms` more from now (passed to the provider as is):
-   * the deadline becomes now + `ms`, not the old deadline + `ms`. A vendor
-   * that can only add time adds what that takes, and adds nothing when the
-   * deadline is already later.
+   * Moves the instance's current deadline `ms` later (passed to the provider as
+   * is); never shortens it, and leaves an instance without a deadline as it is.
+   * Requires `getExpiresAt`.
    */
   extendLifetime?: (instance: TInstance, ms: number) => Promise<void>;
+  /**
+   * The instance's current deadline, read fresh from the vendor: `null` when it
+   * has none. Exposed as `instance.getExpiresAt()`; required with
+   * `extendLifetime`, so a caller can compute how far to extend.
+   */
+  getExpiresAt?: (instance: TInstance) => Promise<Date | null>;
 
   // Optional provider-specific typed getInstance method
   getInstance?: (instance: TInstance) => TInstance;
@@ -525,6 +530,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   readonly resume?: () => Promise<void>;
   /** Present only when the provider implements lifetime extension. */
   readonly extendLifetime?: (ms: number) => Promise<void>;
+  /** Present whenever `extendLifetime` is. */
+  readonly getExpiresAt?: () => Promise<Date | null>;
   private daemonStreamState?: DaemonStreamState;
   /** Which runtime serves streaming `runCommand` and `startProcess`. */
   readonly processRuntime: { streaming: ProcessTier; processes: ProcessTier };
@@ -585,9 +592,12 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     if (methods.extendLifetime) {
       const extend = methods.extendLifetime.bind(methods);
       this.extendLifetime = async (ms) => {
-        const declared = methods.lifetime ? { ...methods.lifetime, extendable: true } : undefined;
-        await extend(this.instance, validateExtendMs(providerName, declared, ms));
+        await extend(this.instance, validateExtendMs(ms));
       };
+    }
+    if (methods.getExpiresAt) {
+      const expiresAt = methods.getExpiresAt.bind(methods);
+      this.getExpiresAt = () => expiresAt(this.instance);
     }
   }
 
@@ -1178,6 +1188,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     }
     if (methods.lifetime?.unbounded && methods.lifetime.maxMs !== undefined) {
       throw new Error(`${providerName}: lifetime declares both maxMs and unbounded; a provider has a limit or it doesn't`);
+    }
+    if (methods.extendLifetime && !methods.getExpiresAt) {
+      throw new Error(`${providerName}: extendLifetime needs getExpiresAt, so callers can tell how far to extend`);
     }
     if (methods.lifetime?.routed && (methods.lifetime.maxMs !== undefined || methods.lifetime.unbounded)) {
       throw new Error(`${providerName}: a routed lifetime declares no maxMs or unbounded of its own`);

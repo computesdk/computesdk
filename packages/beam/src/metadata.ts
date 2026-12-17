@@ -68,8 +68,7 @@ export const beamSizes: InstanceSizeResolver<BeamConfig> = (
 };
 
 /**
- * Beam ends a sandbox when its keep-warm (`keepWarmSeconds`, reset by
- * `updateTtl`) runs out; `-1` means it never times out and runs until
+ * Beam ends a sandbox when its keep-warm (`keepWarmSeconds`) runs out; `-1` means it never times out and runs until
  * terminated. beam-js `Sandbox` doc ("Use -1 for sandboxes that never
  * timeout", dist/lib/resources/abstraction/sandbox.d.ts:35) and
  * https://docs.beam.cloud/v2/sandbox/overview publish no maximum, so any
@@ -100,6 +99,6 @@ export function beamMetadata(config: BeamConfig = {}): {
     name: 'beam',
     sizes: createInstanceSizeManager(config, beamSizes),
     regions: createRegionManager(config, beamRegions),
-    sandbox: { lifetime: { ...beamLifetime, extendable: true }, commandLimit: beamCommandLimit },
+    sandbox: { lifetime: { ...beamLifetime, extendable: false }, commandLimit: beamCommandLimit },
   };
 }

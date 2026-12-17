@@ -230,6 +230,28 @@ async function collectPages<T>(fetchPage: (page: number) => Promise<{ items: T[]
   }
 }
 
+
+/**
+ * The sandbox's deadline as epoch ms, read fresh: `hard_expires_at` ("When the sandbox will be stopped
+ * regardless of activity; null when no lifetime limit applies", @neevcloud/sdk `SandboxData`). An answer
+ * without that field falls back to `created_at` + `max_lifetime_seconds` (0: none). Null when there is none.
+ */
+async function deadlineOf(sandbox: Sandbox): Promise<number | null> {
+  await sandbox.refresh();
+  const { created_at, hard_expires_at, max_lifetime_seconds } = sandbox.data;
+  if (hard_expires_at === null) return null;
+  if (hard_expires_at !== undefined) {
+    const at = Date.parse(hard_expires_at);
+    if (!Number.isFinite(at)) throw new Error(`NeevCloud answered an unreadable deadline for sandbox ${sandbox.id}: ${hard_expires_at}`);
+    return at;
+  }
+  if (max_lifetime_seconds === 0) return null;
+  if (max_lifetime_seconds == null) {
+    throw new Error(`NeevCloud did not report sandbox ${sandbox.id}'s deadline, so its lifetime cannot be read or extended.`);
+  }
+  return Date.parse(created_at) + max_lifetime_seconds * 1000;
+}
+
 const sandboxMethods: InstanceMethods<Sandbox, NeevCloudConfig> = {
   // Create and wait until Ready; an abort after the request deletes the sandbox.
   create: async (config, options) => {
@@ -336,10 +358,17 @@ const sandboxMethods: InstanceMethods<Sandbox, NeevCloudConfig> = {
 
   lifetime: neevcloudLifetime,
   commandLimit: neevcloudCommandLimit,
-  // max_lifetime_seconds counts from creation, so the new deadline (now + ms) is age + ms.
+  // max_lifetime_seconds counts from creation (@neevcloud/sdk `SandboxLifecycle`), so it becomes the current
+  // deadline (deadlineOf) + ms - created_at. A sandbox with no lifetime limit is left without one.
+  getExpiresAt: async (sandbox) => {
+    const deadline = await deadlineOf(sandbox);
+    return deadline === null ? null : new Date(deadline);
+  },
   extendLifetime: async (sandbox, ms) => {
-    const ageMs = Math.max(0, Date.now() - new Date(sandbox.data.created_at).getTime());
-    await sandbox.updateTimeout({ max_lifetime_seconds: lifetimeSeconds(ageMs + ms) });
+    const deadline = await deadlineOf(sandbox);
+    if (deadline === null) return;
+    const createdAt = Date.parse(sandbox.data.created_at);
+    await sandbox.updateTimeout({ max_lifetime_seconds: lifetimeSeconds(deadline + ms - createdAt) });
   },
 
   pause: async (sandbox) => {

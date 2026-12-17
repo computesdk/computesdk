@@ -5,7 +5,7 @@
  * that only need to price, size or route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -23,6 +23,8 @@ export interface VercelConfig {
   timeout?: number;
   ports?: number[];
   daemonSsePort?: number | false;
+  /** Your Vercel plan, so the declared maximum lifetime is that plan's (default: Hobby's 45 minutes). */
+  lifetimePlan?: 'hobby' | 'pro' | 'enterprise';
 }
 
 /** Session timeout when the caller sets none (the adapter sends this). */
@@ -87,7 +89,7 @@ export const vercelRegions: RegionResolver<VercelConfig> = {
 
 /**
  * "Max Session Duration | 45 minutes | 24 hours | 24 hours" for Hobby / Pro / Enterprise
- * (https://vercel.com/docs/vercel-sandbox/pricing#runtime-limits). The config can't name the plan, so
+ * (https://vercel.com/docs/vercel-sandbox/pricing#runtime-limits). Without `lifetimePlan`,
  * `maxMs` is the Hobby limit; `timeout` is sent as the absolute session timeout on every create path.
  */
 export const HOBBY_MAX_LIFETIME_MS = 45 * 60_000;
@@ -96,6 +98,11 @@ export const vercelLifetime = {
   maxMs: HOBBY_MAX_LIFETIME_MS,
   maxMsByPlan: { hobby: HOBBY_MAX_LIFETIME_MS, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS },
 } as const;
+
+/** {@link vercelLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function vercelLifetimeFor(config: VercelConfig = {}) {
+  return lifetimeForPlan('vercel', vercelLifetime, config.lifetimePlan);
+}
 
 // Unknown: `sandbox.runCommand` streams NDJSON through an undici Agent with
 // `bodyTimeout: 0` (@vercel/sandbox 4.1.0 dist/api-client/base-client.js), and
@@ -120,6 +127,6 @@ export function vercelMetadata(config: VercelConfig = {}): {
     name: 'vercel',
     sizes: createInstanceSizeManager(config, resolveVercelSize),
     regions: createRegionManager(config, vercelRegions),
-    sandbox: { lifetime: { ...vercelLifetime, extendable: true }, commandLimit: vercelCommandLimit, pause: vercelPauseCapabilities },
+    sandbox: { lifetime: { ...vercelLifetimeFor(config), extendable: true }, commandLimit: vercelCommandLimit, pause: vercelPauseCapabilities },
   };
 }

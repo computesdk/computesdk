@@ -177,20 +177,47 @@ describe('lifetime', () => {
     expect(bodyOf(calls, 'POST /v1/sandboxes').map((b) => b.lifetime_secs)).toEqual([2, 259_200, undefined]);
   });
 
-  it('extends to the age plus ms (lifetime_secs counts from created_at)', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-10-12T01:00:00Z') });
-    try {
-      const calls = fakeApi({
-        ...baseRoutes,
-        'GET /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 3600 }),
-        'PATCH /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 7201 }),
-      });
-      const sandbox = await create();
-      await sandbox.extendLifetime!(3_600_500);
-      expect(bodyOf(calls, 'PATCH /v1/sandboxes/sbx-1')).toEqual([{ lifetime_secs: 7201 }]);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('adds ms to lifetime_secs (it counts from created_at), rounded up', async () => {
+    const calls = fakeApi({
+      ...baseRoutes,
+      'GET /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 3600 }),
+      'PATCH /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 7201 }),
+    });
+    const sandbox = await create();
+    await sandbox.extendLifetime!(3_600_500);
+    expect(bodyOf(calls, 'PATCH /v1/sandboxes/sbx-1')).toEqual([{ lifetime_secs: 7201 }]);
+  });
+
+  it('adds ms to a deadline further out than ms, never shortening it', async () => {
+    const calls = fakeApi({
+      ...baseRoutes,
+      'GET /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 86_400 }),
+      'PATCH /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 86_460 }),
+    });
+    const sandbox = await create();
+    await sandbox.extendLifetime!(60_000);
+    expect(bodyOf(calls, 'PATCH /v1/sandboxes/sbx-1')).toEqual([{ lifetime_secs: 86_460 }]);
+  });
+
+  it('reports expires_at as getExpiresAt, and extend sends that + ms as lifetime_secs from created_at', async () => {
+    const calls = fakeApi({
+      ...baseRoutes,
+      'GET /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 3600, expires_at: '2026-10-12T01:00:00Z' }),
+      'PATCH /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 3660 }),
+    });
+    const sandbox = await create();
+    const expires = await sandbox.getExpiresAt!();
+    expect(expires).toEqual(new Date('2026-10-12T01:00:00Z'));
+    await sandbox.extendLifetime!(60_000);
+    const sent = bodyOf(calls, 'PATCH /v1/sandboxes/sbx-1')[0].lifetime_secs as number;
+    expect(Date.parse(SANDBOX.created_at) + sent * 1000).toBe(expires!.getTime() + 60_000);
+  });
+
+  it('reports created_at + lifetime_secs without expires_at, and null without a lifetime', async () => {
+    fakeApi({ ...baseRoutes, 'GET /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 600 }) });
+    expect(await (await create()).getExpiresAt!()).toEqual(new Date('2026-10-12T00:10:00Z'));
+    fakeApi({ ...baseRoutes, 'GET /v1/sandboxes/sbx-1': () => json(200, SANDBOX) });
+    expect(await (await create()).getExpiresAt!()).toBeNull();
   });
 
   it('leaves a sandbox without a lifetime as it is', async () => {

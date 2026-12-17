@@ -88,6 +88,47 @@ describe('compute multi-provider', () => {
     expect(unknown).not.toHaveBeenCalled();
   });
 
+  it('rethrows an invalid lifetime without trying another provider', async () => {
+    const next = vi.fn(async () => makeSandbox('next-1', 'next'));
+    const sdk = compute({ providers: [
+      makeProvider('first', { create: vi.fn(), lifetime: { unbounded: true, extendable: false } }),
+      makeProvider('next', { create: next, lifetime: { unbounded: true, extendable: false } }),
+    ] });
+    await expect(sdk.sandbox.create({ timeout: 60_000, minLifetimeMs: 120_000 })).rejects.toMatchObject({ code: 'invalid' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('still moves past a lifetime mismatch when region-only turns off error fallback', async () => {
+    const short = vi.fn();
+    const fits = vi.fn(async () => makeSandbox('long-1', 'long'));
+    const sdk = compute({ providers: [
+      makeProvider('short', { create: short, lifetime: { maxMs: 60_000, extendable: false } }),
+      makeProvider('long', { create: fits, lifetime: { unbounded: true, extendable: false } }),
+    ] });
+    const result = await sdk.sandbox.create({ minLifetimeMs: 3_600_000, regionClass: 'us', regionMode: 'only' } as never)
+      .then(s => s.sandboxId, (e: Error) => e.message);
+    // The lifetime mismatch moved on to "long", which then answered for the region itself.
+    expect(short).not.toHaveBeenCalled();
+    expect(result).toMatch(/"long" declares no region placement/);
+  });
+
+  it('refuses a preferred provider whose lifetime is too short instead of falling back', async () => {
+    const fits = vi.fn(async () => makeSandbox('long-1', 'long'));
+    const sdk = compute({ providers: [
+      makeProvider('short', { create: vi.fn(), lifetime: { maxMs: 60_000, extendable: false } }),
+      makeProvider('long', { create: fits, lifetime: { unbounded: true, extendable: false } }),
+    ] });
+    await expect(sdk.sandbox.create({ provider: 'short', minLifetimeMs: 3_600_000 })).rejects.toMatchObject({ code: 'insufficient' });
+    expect(fits).not.toHaveBeenCalled();
+  });
+
+  it('passes timeout and minLifetimeMs through to a routed provider', async () => {
+    const routed = vi.fn(async () => makeSandbox('r-1', 'platform'));
+    const sdk = compute({ providers: [makeProvider('platform', { create: routed, lifetime: { routed: true, extendable: true } })] });
+    await sdk.sandbox.create({ timeout: 7_200_000, minLifetimeMs: 3_600_000 });
+    expect(routed).toHaveBeenCalledWith({ timeout: 7_200_000, minLifetimeMs: 3_600_000 });
+  });
+
   it('supports round-robin provider selection', async () => {
     const e2b = makeProvider('e2b', {
       create: async () => makeSandbox('e2b-sbx', 'e2b'),

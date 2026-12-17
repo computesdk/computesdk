@@ -1,7 +1,8 @@
-/** Beam lifetime: declaration, create keep-warm, restore, extend (mock-only). */
+/** Beam lifetime: declaration, create keep-warm, restore, no extend (mock-only). */
 import beamClient, { beamOpts, Sandbox, type SandboxInstance } from '@beamcloud/beam-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { beam } from '../index';
+import { beamMetadata } from '../metadata';
 
 const credentials = { token: 'token', workspaceId: 'workspace' };
 
@@ -22,7 +23,7 @@ describe('Beam lifetime (mock-only)', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it('declares an unbounded lifetime with the five-minute keep-warm the adapter sends by default', () => {
-    expect(beam({}).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: true });
+    expect(beam({}).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: false });
   });
 
   it('sends the default keep-warm, rounding a create timeout up to whole seconds', async () => {
@@ -64,33 +65,10 @@ describe('Beam lifetime (mock-only)', () => {
     expect((await restored.getInfo()).timeout).toBe(7_200_000);
   });
 
-  it('renews the keep-warm from now in whole seconds', async () => {
-    const { updateTtl } = mockBeam();
+  it('declares no extend: beam-js cannot read the current deadline', async () => {
+    mockBeam();
     const sandbox = await beam(credentials).instances.create({});
-    await sandbox.extendLifetime!(1_500);
-    expect(updateTtl).toHaveBeenLastCalledWith(2);
-    await sandbox.extendLifetime!(3_600_000);
-    expect(updateTtl).toHaveBeenLastCalledWith(3600);
-  });
-
-  it('renews a sandbox reached by getById', async () => {
-    const { updateTtl } = mockBeam();
-    const sandbox = await beam(credentials).instances.getById('sandbox-2');
-    await sandbox!.extendLifetime!(60_000);
-    expect(updateTtl).toHaveBeenCalledWith(60);
-  });
-
-  it('leaves a sandbox created to never time out without a deadline', async () => {
-    const { updateTtl } = mockBeam();
-    const sandbox = await beam(credentials).instances.create({ keepWarmSeconds: -1 } as any);
-    await sandbox.extendLifetime!(60_000);
-    expect(updateTtl).not.toHaveBeenCalled();
-  });
-
-  it('rejects a non-positive extension', async () => {
-    const { updateTtl } = mockBeam();
-    const sandbox = await beam(credentials).instances.create({});
-    await expect(sandbox.extendLifetime!(0)).rejects.toThrow(/positive/);
-    expect(updateTtl).not.toHaveBeenCalled();
+    expect(sandbox.extendLifetime).toBeUndefined();
+    expect(beamMetadata().sandbox.lifetime).toEqual(beam({}).instances.lifetime);
   });
 });

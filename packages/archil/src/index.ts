@@ -13,7 +13,7 @@
  * `execution: "exec"` (or ARCHIL_EXECUTION=exec) plus a disk id.
  */
 
-import { archilLifetime, archilCommandLimit } from './metadata';
+import { archilLifetimeFor, archilCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import {
   archilRegions,
@@ -25,7 +25,7 @@ import {
 import type { ArchilConfig, ArchilExecutionMode } from './metadata';
 
 export { archilMetadata } from './metadata';
-export type { ArchilConfig, ArchilExecutionMode } from './metadata';
+export type { ArchilConfig, ArchilExecutionMode, ArchilLifetimePlan } from './metadata';
 import { Archil as ArchilClient, ArchilError } from 'disk';
 import type {
   CreateSandboxRequest as ArchilSandboxRequest,
@@ -583,13 +583,13 @@ function commandError(error: unknown, startTime: number): CommandResult {
   };
 }
 
-const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
+const makeProvider = (archilConfig: ArchilConfig) => defineProvider<ArchilSandbox, ArchilConfig>({
   name: 'archil',
   regions: archilRegions,
   sizes: archilSizes,
   methods: {
     instances: {
-      lifetime: archilLifetime,
+      lifetime: archilLifetimeFor(archilConfig),
       commandLimit: archilCommandLimit,
       create: async (config: ArchilConfig, options?: ArchilCreateOptions) => {
         const resolved = resolveConfig(config);
@@ -1205,6 +1205,6 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
   },
 });
 
-export const archil = (config: ArchilConfig = {}) => _provider(config);
+export const archil = (config: ArchilConfig = {}) => makeProvider(config)(config);
 
 export type { ArchilSandbox };

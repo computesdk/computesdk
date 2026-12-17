@@ -5,7 +5,7 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
   InstanceSizeClass,
@@ -39,6 +39,8 @@ export interface PromigenceMetadataConfig {
   client?: unknown;
   /** Snapshot (id or alias) to boot per standard `sizeClass`; defaults to {@link PROMIGENCE_SIZE_SNAPSHOTS}. */
   sizeSnapshots?: Partial<Record<InstanceSizeClass, string>>;
+  /** Your Promigence plan, so the declared maximum lifetime is that plan's (default: the hour every account gets). */
+  lifetimePlan?: PromigenceLifetimePlan;
 }
 
 export type PromigenceSizeTier = 'xsmall' | 'small' | 'medium' | 'large-16' | 'xlarge' | '2xlarge';
@@ -146,7 +148,7 @@ export const PROMIGENCE_MAX_LIFETIME_MS = 86_400_000;
  * (`me().limits.max_session_s`, "The longest a sandbox may live, extensions included"): "A new
  * account runs 20 sandboxes at once, each for up to an hour (15 minutes unless `--timeout` asks for
  * more)" (https://www.promigence.ai/docs/limits); Dedicated "Sessions that run up to 24 hours"
- * (https://www.promigence.ai/pricing). The config doesn't name the plan, so maxMs is the hour every
+ * (https://www.promigence.ai/pricing). Without `lifetimePlan`, maxMs is the hour every
  * account gets. Idle pause is opt-in ("Auto-pause on idle is opt-in", pricing FAQ), and the default
  * spend cap is the run's quote, priced "as if every sandbox ran for its whole timeout" (pricing FAQ;
  * client.d.ts `default_spend_cap`: "`0` names none (the run is capped at its quote)"). Default when
@@ -157,6 +159,14 @@ export const promigenceLifetime = {
   maxMs: 3_600_000,
   maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: PROMIGENCE_MAX_LIFETIME_MS },
 } as const;
+
+/** A Promigence plan named in `lifetimePlan`. */
+export type PromigenceLifetimePlan = keyof typeof promigenceLifetime.maxMsByPlan;
+
+/** {@link promigenceLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function promigenceLifetimeFor(config: { lifetimePlan?: PromigenceLifetimePlan } = {}) {
+  return lifetimeForPlan(PROVIDER, promigenceLifetime, config.lifetimePlan);
+}
 
 /**
  * One foreground command: `Sandbox.commands.run` (@promigence/sdk 0.1.0-beta.27, sandbox.js) sends
@@ -187,6 +197,6 @@ export function promigenceMetadata(config: PromigenceMetadataConfig = {}): {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, promigenceSizes),
     regions: createRegionManager(config, promigenceRegions),
-    sandbox: { lifetime: { ...promigenceLifetime, extendable: true }, pause: promigencePauseCapabilities, commandLimit: promigenceCommandLimit },
+    sandbox: { lifetime: { ...promigenceLifetimeFor(config), extendable: true }, pause: promigencePauseCapabilities, commandLimit: promigenceCommandLimit },
   };
 }

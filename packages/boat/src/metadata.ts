@@ -5,8 +5,8 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { DeclaredLifetime, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 export interface BoatPreviewDefaults {
   public?: boolean;
@@ -30,7 +30,15 @@ export interface BoatMetadataConfig {
   snapshotTimeout?: number;
   /** Default HTTPS preview settings. */
   preview?: BoatPreviewDefaults;
+  /**
+   * The account's plan, for the declared lifetime limit (`maxMs`). Without it the trial's
+   * limit is declared. Timeouts are sent as given either way.
+   */
+  lifetimePlan?: BoatLifetimePlan;
 }
+
+/** Plans with a published auto-stop limit (see boatLifetime). */
+export type BoatLifetimePlan = 'trial' | 'paid';
 
 /**
  * Auto-stop the adapter sets when neither the create nor the config gives a lifetime: Boat's own
@@ -69,11 +77,16 @@ export const boatSizes: InstanceSizeResolver<BoatMetadataConfig> = (config, prof
  * Every `timeout` maps to Boat's auto-stop (`ttlSeconds`): "Auto-stop | Default 1 hour. Maximum 30
  * days, or off. Trial: 2 hours maximum" (https://docs.boat.dev/limits).
  */
-export const boatLifetime: DeclaredLifetime = {
+export const boatLifetime: { readonly maxMs: number; readonly defaultMs: number; readonly maxMsByPlan: Readonly<Record<BoatLifetimePlan, number>> } = {
   maxMs: 7_200_000,
   defaultMs: DEFAULT_LIFETIME_MS,
   maxMsByPlan: { trial: 7_200_000, paid: 2_592_000_000 },
 };
+
+/** The lifetime for a config: with `lifetimePlan`, that plan's limit is `maxMs`. */
+export function boatLifetimeFor(config: Pick<BoatMetadataConfig, 'lifetimePlan'> = {}): { readonly maxMs: number; readonly defaultMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+  return lifetimeForPlan('Boat', boatLifetime, config.lifetimePlan);
+}
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boatPauseCapabilities: PauseCapabilities = { memory: false };
@@ -98,6 +111,6 @@ export function boatMetadata(config: BoatMetadataConfig = {}): {
     name: 'boat',
     sizes: createInstanceSizeManager(config, boatSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...boatLifetime, extendable: true }, commandLimit: boatCommandLimit, pause: boatPauseCapabilities },
+    sandbox: { lifetime: { ...boatLifetimeFor(config), extendable: true }, commandLimit: boatCommandLimit, pause: boatPauseCapabilities },
   };
 }

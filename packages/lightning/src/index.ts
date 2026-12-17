@@ -230,8 +230,20 @@ function toSnapshot(snap: LightningSnapshotData): LightningSnapshot {
   };
 }
 
-/** Lightning refuses an `extendTimeout` under one second (SDK/CLI docs: "Must be at least 1000ms"). */
-const MIN_EXTEND_MS = 1000;
+/**
+ * The sandbox's deadline as epoch ms, read fresh: `createdAt` plus `timeout`, the "Maximum duration in
+ * milliseconds that the sandbox can run" (@lightningai/sdk dist/sandbox.d.ts); Lightning reports no stop
+ * time of its own. A timeout of 0 means none was set: null.
+ */
+async function deadlineOf(sandbox: LightningNativeSandbox): Promise<number | null> {
+  await sandbox.refresh();
+  if (!sandbox.timeout) return null;
+  const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
+  if (!Number.isFinite(created)) {
+    throw new Error(`Lightning did not report when sandbox ${sandbox.sandboxId} was created, so its deadline is unknown.`);
+  }
+  return created + sandbox.timeout;
+}
 
 export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>({
   name: 'lightning',
@@ -376,19 +388,16 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
       pauseCapabilities: lightningPauseCapabilities,
 
       // No `maxMs`: Lightning publishes no lifetime cap (see lightningLifetime).
-      // extendTimeout ADDS ms to the sandbox's timeout, which runs from
-      // createdAt, so add only what reaches now + ms. A timeout of 0 means
-      // none was set and nothing ends the sandbox, so it is left alone: adding
-      // to it would give it a limit. When only createdAt is missing, add the
-      // full ms: the sandbox then lives at least that long. Lightning refuses
-      // an extension under 1000 ms, so a smaller shortfall is sent as 1000.
+      // extendTimeout "Add[s] time to the sandbox's maximum lifetime" (@lightningai/sdk dist/sandbox.d.ts),
+      // so the deadline (deadlineOf) moves `ms` later as is. A sandbox with no timeout is left alone: adding
+      // to it would give it a limit. Lightning refuses under 1000 ms ("Must be at least 1000ms").
+      getExpiresAt: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
+        const deadline = await deadlineOf(sandbox);
+        return deadline === null ? null : new Date(deadline);
+      }),
       extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
-        await sandbox.refresh();
-        if (!sandbox.timeout) return;
-        const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
-        const deadline = created + (sandbox.timeout || NaN);
-        const add = Math.ceil(Number.isFinite(deadline) ? Date.now() + ms - deadline : ms);
-        if (add > 0) await sandbox.extendTimeout(Math.max(add, MIN_EXTEND_MS));
+        if (await deadlineOf(sandbox) === null) return;
+        await sandbox.extendTimeout(Math.ceil(ms));
       }),
 
       getInfo: async (sandbox: LightningNativeSandbox): Promise<InstanceInfo> => ({

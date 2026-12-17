@@ -3,7 +3,7 @@
  */
 
 import { Sandbox as E2BSandbox, Template as E2BTemplate, Volume as E2BVolume } from 'e2b';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
@@ -111,6 +111,15 @@ function isRateLimited(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const status = (error as { statusCode?: unknown; status?: unknown }).statusCode ?? (error as { status?: unknown }).status;
   return error.name === 'RateLimitError' || status === 429 || /rate.?limit|too many requests|\b429\b/i.test(error.message);
+}
+
+/** The sandbox's end (`getInfo().endAt`), read fresh. Every sandbox has one. */
+async function sandboxEndAt(sandbox: E2BSandbox): Promise<Date> {
+  const endAt = (await sandbox.getInfo()).endAt;
+  if (!(endAt instanceof Date) || Number.isNaN(endAt.getTime())) {
+    throw new Error(`E2B reported no readable end for sandbox ${sandbox.sandboxId}`);
+  }
+  return endAt;
 }
 
 export const e2b = (config: E2BConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, E2BConfig>({
@@ -279,10 +288,13 @@ export const e2b = (config: E2BConfig & ProcessRuntimeOptions = {}) => definePro
 
       lifetime: e2bLifetimeFor(config),
       commandLimit: e2bCommandLimit,
-      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      // setTimeout sets the sandbox to expire `timeoutMs` from now (e2b SDK index.d.ts `Sandbox.setTimeout`), so it gets
+      // what's left until `getInfo().endAt` (read fresh) plus `ms`. Every sandbox has an `endAt`.
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(ms);
+        const deadline = await sandboxEndAt(sandbox);
+        await sandbox.setTimeout(extendFromNowMs(deadline.getTime(), ms));
       },
+      getExpiresAt: (sandbox: E2BSandbox) => sandboxEndAt(sandbox),
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

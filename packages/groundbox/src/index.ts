@@ -18,13 +18,13 @@ import {
   type Template,
   type Volume as NativeVolume,
 } from '@groundbox/sdk';
-import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, isUnifiedVolumeMounts, lifetimeMinutes, lifetimeSeconds, resolveVolumeRef } from '@computesdk/provider';
 import {
   DEFAULT_LIFETIME_MINUTES,
   MAX_MEMORY_GB_PER_VCPU,
   MAX_VCPUS,
   groundboxCommandLimit,
-  groundboxLifetime,
+  groundboxLifetimeFor,
   groundboxSizes,
   type GroundboxConfig,
   groundboxPauseCapabilities,
@@ -41,6 +41,7 @@ import type {
   ListTemplatesOptions,
   ListVolumesOptions,
   ProcessHandle,
+  ProcessRuntimeOptions,
   ProcessStatus,
   RunCommandOptions,
   StartProcessOptions,
@@ -157,7 +158,16 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 /** Milliseconds to whole minutes, rounded up. The API refuses more than its maximum. */
 function toMinutes(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('Groundbox timeouts are a positive number of milliseconds');
-  return Math.max(Math.ceil(ms / 60_000), 1);
+  return lifetimeMinutes(ms);
+}
+
+/** The sandbox's `expires_at`, read fresh; null when it has none. */
+async function expiresAt(instance: GroundboxInstance): Promise<Date | null> {
+  const { expires_at: value } = await instance.client.get_sandbox(instance.id);
+  if (!value) return null;
+  const deadline = Date.parse(value);
+  if (Number.isNaN(deadline)) throw new Error(`Groundbox reported an unreadable expires_at (${value})`);
+  return new Date(deadline);
 }
 
 /** Groundbox metadata values are strings: anything else is stored as its JSON. */
@@ -243,7 +253,7 @@ async function waitForStatus(
 /** A command timeout in whole seconds, rounded up, within what the API takes. */
 function toTimeoutS(ms: number | undefined, max = MAX_COMMAND_TIMEOUT_S): number {
   if (ms === undefined) return DEFAULT_COMMAND_TIMEOUT_S;
-  return Math.min(Math.max(Math.ceil(ms / 1000), 1), max);
+  return Math.min(lifetimeSeconds(ms), max);
 }
 
 /** A command killed at its timeout is never reported as a success. */
@@ -444,7 +454,7 @@ const isLiveVolume = (volume: NativeVolume) => volume.status !== 'deleting' && v
 /**
  * Create a Groundbox provider instance using the factory pattern.
  */
-export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Template, GroundboxSnapshot, GroundboxVolume>({
+export const groundbox = (groundboxConfig: GroundboxConfig & ProcessRuntimeOptions) => defineProvider<GroundboxInstance, GroundboxConfig, Template, GroundboxSnapshot, GroundboxVolume>({
   name: 'groundbox',
   sizes: groundboxSizes,
   methods: {
@@ -544,11 +554,17 @@ export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Temp
       // A paused sandbox keeps its memory and disk: processes are running again after resume.
       pauseCapabilities: groundboxPauseCapabilities,
 
-      lifetime: groundboxLifetime,
+      lifetime: groundboxLifetimeFor(groundboxConfig),
       commandLimit: groundboxCommandLimit,
+      // `update_sandbox` renews the timeout "minutes from now" (@groundbox/sdk dist/index.d.ts), so it
+      // gets what's left until `expires_at` (read fresh) plus `ms`, in whole minutes rounded up. A
+      // sandbox with no `expires_at` is left as it is.
       extendLifetime: async (instance, ms) => {
-        await instance.client.update_sandbox(instance.id, { timeout_minutes: toMinutes(ms) });
+        const deadline = await expiresAt(instance);
+        if (!deadline) return;
+        await instance.client.update_sandbox(instance.id, { timeout_minutes: toMinutes(extendFromNowMs(deadline.getTime(), ms)) });
       },
+      getExpiresAt: (instance) => expiresAt(instance),
 
       getInstance: (instance) => instance,
 
@@ -693,4 +709,4 @@ export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Temp
       },
     },
   },
-});
+})(groundboxConfig);

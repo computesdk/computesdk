@@ -88,6 +88,6 @@ export function sandbox0Metadata(config: Sandbox0Config = {}): {
     name: 'sandbox0',
     sizes: createInstanceSizeManager(config, sandbox0Sizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...sandbox0Lifetime, extendable: true }, commandLimit: sandbox0CommandLimit, pause: sandbox0PauseCapabilities },
+    sandbox: { lifetime: { ...sandbox0Lifetime, extendable: false }, commandLimit: sandbox0CommandLimit, pause: sandbox0PauseCapabilities },
   };
 }

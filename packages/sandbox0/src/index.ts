@@ -478,12 +478,10 @@ const _provider = defineProvider<Sandbox0Sandbox, Sandbox0Config>({
         current.expiresAt = detail.expiresAt;
         current.hardExpiresAt = detail.hardExpiresAt;
       },
-      extendLifetime: async (sandbox, ms) => {
-        const current = observations.get(sandbox)!;
-        const result = await current.client.sandboxes.refresh(sandbox.id, { duration: lifetimeSeconds(ms) });
-        current.expiresAt = result.expiresAt;
-        current.hardExpiresAt = result.hardExpiresAt;
-      },
+      // No extendLifetime: refresh "resets both `ttl` and `hard_ttl` (if configured) from the current time"
+      // (sandbox0 apispec `SandboxRefreshRequest`, https://sandbox0.ai/docs/sandbox), and neither the docs nor
+      // the spec say where a custom `duration` puts the hard deadline. Every sandbox created with `timeout` has
+      // one, so its deletion can't be moved `ms` later; `ttl` alone is an auto-pause timer, not a lifetime.
 
       runCommand: async (
         sandbox,

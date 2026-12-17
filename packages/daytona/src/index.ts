@@ -9,25 +9,25 @@ import {
 } from '@daytona/sdk/v2';
 import type { CreateSandboxOptions } from '@daytona/sdk/v2';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
+  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, ProcessRuntimeOptions, RunCommandOptions,
 } from '@computesdk/provider';
 import {
   DEFAULT_LIFETIME_S,
   daytonaCommandLimit,
-  daytonaLifetime,
+  daytonaLifetimeFor,
   daytonaMetadata,
   daytonaRegions,
   daytonaSizes,
   daytonaV0Metadata,
   daytonaPauseCapabilities,
 } from './metadata';
-import type { DaytonaConfig } from './metadata';
+import type { DaytonaConfig, DaytonaLifetimePlan } from './metadata';
 
 export { daytonaMetadata, daytonaV0Metadata };
-export type { DaytonaConfig };
+export type { DaytonaConfig, DaytonaLifetimePlan };
 
 /** Pause/resume can outlast the SDK's default wait. */
 const LIFECYCLE_TIMEOUT_S = 300;
@@ -93,7 +93,17 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
 /**
  * Create a Daytona provider instance using the factory pattern
  */
-export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
+/** `lifecyclePolicy.timeoutAt`, read fresh; null when the sandbox reports no deadline. */
+async function daytonaTimeoutAt(sandbox: DaytonaSandbox): Promise<Date | null> {
+  await sandbox.refreshData();
+  const timeoutAt = sandbox.lifecyclePolicy?.timeoutAt;
+  if (!timeoutAt) return null;
+  const deadline = Date.parse(timeoutAt);
+  if (Number.isNaN(deadline)) throw new Error(`Daytona reported an unreadable timeoutAt (${timeoutAt})`);
+  return new Date(deadline);
+}
+
+export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => defineProvider<DaytonaSandbox, DaytonaConfig>({
   name: 'daytona',
   regions: daytonaRegions,
   sizes: daytonaSizes,
@@ -282,7 +292,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             ...(options?.cwd && { cwd: options.cwd }),
             ...(env && { env }),
             // Server-side deadline: the sandbox kills the process tree, as v0 did.
-            ...(options?.timeout !== undefined && { executionTimeoutSeconds: Math.max(1, Math.ceil(options.timeout / 1000)) }),
+            ...(options?.timeout !== undefined && { executionTimeoutSeconds: lifetimeSeconds(options.timeout) }),
           });
           if (result.reason === 'timed_out') {
             return {
@@ -383,12 +393,17 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       },
       pauseCapabilities: daytonaPauseCapabilities,
 
-      lifetime: daytonaLifetime,
+      lifetime: daytonaLifetimeFor(config),
       commandLimit: daytonaCommandLimit,
-      // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy).
+      // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy),
+      // so it gets what's left until `lifecyclePolicy.timeoutAt` (read fresh; v2/types.d.ts
+      // SandboxLifecycle) plus `ms`. A sandbox reporting no deadline is left as it is.
       extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
-        await sandbox.updateLifecyclePolicy({ timeoutSeconds: lifetimeSeconds(ms) });
+        const deadline = await daytonaTimeoutAt(sandbox);
+        if (!deadline) return;
+        await sandbox.updateLifecyclePolicy({ timeoutSeconds: lifetimeSeconds(extendFromNowMs(deadline.getTime(), ms)) });
       },
+      getExpiresAt: (sandbox: DaytonaSandbox) => daytonaTimeoutAt(sandbox),
     },
 
     // v2 snapshots capture memory and disk of a running sandbox.
@@ -484,7 +499,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       },
     }
   }
-});
+})(config);
 
 export { daytonaV0 } from './v0';
 export type { DaytonaV0Config } from './v0';

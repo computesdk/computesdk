@@ -23,14 +23,15 @@ import {
   sizeSnapshotOf,
   promigenceRegions,
   promigenceSizes,
-  promigenceLifetime,
+  promigenceLifetimeFor,
   promigenceCommandLimit,
   show,
   promigencePauseCapabilities,
 } from './metadata';
 
 export { PROMIGENCE_SIZE_TIERS, PROMIGENCE_SIZE_SNAPSHOTS, promigenceMetadata } from './metadata';
-export type { PromigenceMetadataConfig, PromigenceSizeTier } from './metadata';
+export type { PromigenceLifetimePlan, PromigenceMetadataConfig, PromigenceSizeTier } from './metadata';
+import type { PromigenceLifetimePlan } from './metadata';
 import {
   CommandExitError,
   CommandTimeoutError,
@@ -82,6 +83,8 @@ export interface PromigenceConfig {
   client?: PromigenceClient;
   /** Snapshot (id or alias) to boot per standard `sizeClass`; defaults to {@link PROMIGENCE_SIZE_SNAPSHOTS}. */
   sizeSnapshots?: Partial<Record<InstanceSizeClass, string>>;
+  /** Your Promigence plan, so the declared maximum lifetime is that plan's (default: the hour every account gets). */
+  lifetimePlan?: PromigenceLifetimePlan;
 }
 
 /** What `sandbox.getInstance()` returns: the Promigence SDK sandbox, its client and the provider config. */
@@ -291,38 +294,41 @@ function createdAtOf(rec: SandboxRecord): Date {
   return new Date(0);
 }
 
-/** The least Promigence lowers a timeout to: what the sandbox has run plus this (`Sandbox.setTimeout`). */
-const MIN_TIMEOUT_HEADROOM_MS = 60_000;
-
 /**
- * Keeps a sandbox `ms` more from now. Its timeout is a total of running time (paused time does
- * not count), so it becomes what the sandbox has run plus `ms`, sent as is: Promigence rejects one
- * past the account's session limit (`me().limits.max_session_s`). Without the running time, the sandbox's
- * age stands in: it is never less, so the sandbox lives at least `ms` more.
+ * A sandbox's timeout and deadline, read fresh. Its timeout is "the sandbox's total lifetime, counted from its
+ * start" in running time, and `timeout_ms - elapsed_ms is the time left` (@promigence/sdk sandbox.d.ts
+ * `setTimeout`, client.d.ts `timeout_ms`/`elapsed_ms`), so the deadline is now plus that. Paused time doesn't
+ * count, so for a paused sandbox it is when it would end if resumed now. Every sandbox has a timeout (the
+ * account default applies when none is asked for), so a missing one is an error.
  */
-async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<void> {
+async function deadlineOf(inst: PromigenceInstance): Promise<{ timeoutMs: number; deadline: number }> {
   let rec: SandboxRecord;
   try {
     rec = await inst.sandbox.getInfo();
   } catch (e) {
     rethrow(e, 'sandbox info');
   }
-  let ran: number;
-  if (typeof rec.elapsed_ms === 'number') {
-    ran = rec.elapsed_ms;
-  } else {
-    const created = createdAtOf(rec).getTime();
-    if (created === 0) {
-      throw invalidArgument(
-        `Promigence: sandbox ${inst.sandbox.sandboxId} reports neither its running time nor its start, so its lifetime cannot be extended`,
-        'Set the total running time with sandbox.getInstance().sandbox.setTimeout(ms).'
-      );
-    }
-    ran = Math.max(Date.now() - created, 0);
+  if (typeof rec.timeout_ms !== 'number' || typeof rec.elapsed_ms !== 'number') {
+    throw invalidArgument(
+      `Promigence: sandbox ${inst.sandbox.sandboxId} does not report its timeout and running time, so its deadline is unknown`,
+      'Set the total running time with sandbox.getInstance().sandbox.setTimeout(ms).'
+    );
   }
-  let timeoutMs = Math.ceil(ran + Math.max(ms, MIN_TIMEOUT_HEADROOM_MS));
+  return { timeoutMs: rec.timeout_ms, deadline: Date.now() + rec.timeout_ms - rec.elapsed_ms };
+}
+
+async function getExpiresAt(inst: PromigenceInstance): Promise<Date | null> {
+  return new Date((await deadlineOf(inst)).deadline);
+}
+
+/**
+ * Moves a sandbox's deadline (deadlineOf) `ms` later: its timeout becomes that plus `ms`, sent as is;
+ * Promigence rejects one past the account's session limit (`me().limits.max_session_s`).
+ */
+async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<void> {
+  const { timeoutMs } = await deadlineOf(inst);
   try {
-    await inst.sandbox.setTimeout(timeoutMs);
+    await inst.sandbox.setTimeout(Math.ceil(timeoutMs + ms));
   } catch (e) {
     rethrow(e, 'lifetime extension');
   }
@@ -459,7 +465,7 @@ function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unk
 }
 
 /** The ComputeSDK provider: `promigence({ apiKey })`, or `promigence({})` to read the environment. */
-export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
+export const promigence = (config: PromigenceConfig = {}) => defineProvider<PromigenceInstance, PromigenceConfig>({
   name: PROVIDER,
   regions: promigenceRegions,
   sizes: promigenceSizes,
@@ -723,9 +729,10 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
       pauseCapabilities: promigencePauseCapabilities,
 
       // 24 h on Dedicated, 1 h on Pay as you go (see metadata.ts).
-      lifetime: promigenceLifetime,
+      lifetime: promigenceLifetimeFor(config),
       commandLimit: promigenceCommandLimit,
       extendLifetime,
+      getExpiresAt,
 
       filesystem: {
         readFile: (inst: PromigenceInstance, path: string): Promise<string> =>
@@ -830,6 +837,6 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
       },
     },
   },
-});
+})(config);
 
 export { PromigenceClient, PromigenceError, Sandbox as PromigenceSandbox } from '@promigence/sdk';

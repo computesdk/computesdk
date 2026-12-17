@@ -40,17 +40,62 @@ describe('platform router options', () => {
     expect(sent()).toEqual({ minLifetimeMs, timeoutMs: minLifetimeMs, dryRun: true });
   });
 
-  it('converts an extension from now to the router total from creation', async () => {
-    const { provider, fetcher, sent } = setup();
+  /** A platform whose GET returns `current` and whose POSTs echo it back. */
+  function lifecycle(current: Record<string, unknown>) {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      calls.push({ method, url: String(url), body: init?.body ? JSON.parse(init.body as string) : undefined });
+      return json({ sandbox: { ...detail, ...current } });
+    });
+    const provider = platform({ apiKey: 'csdk_test', fetch: fetcher as unknown as typeof fetch });
+    return { provider, calls };
+  }
+
+  it('extends by adding to the current timeout, so paused time is not counted', async () => {
+    // Created 5h ago, paused for 3h of that, timeout 4h: adding 1h makes it 5h of running time.
+    const { provider, calls } = lifecycle({ timeoutMs: 4 * 3_600_000, pausedMs: 3 * 3_600_000 });
     const sandbox = await provider.sandbox.create();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(detail.createdAt) + 1_500);
-    try {
-      await sandbox.extendLifetime!(60_000);
-      expect(String(fetcher.mock.calls.at(-1)![0])).toContain('/api/v1/sandboxes/sb_route/extend');
-      expect(sent()).toEqual({ timeoutMs: 62_000 });
-    } finally {
-      clock.mockRestore();
-    }
+    await sandbox.extendLifetime!(3_600_000);
+    const posted = calls.filter(c => c.method === 'POST' && c.url.endsWith('/sb_route/extend'));
+    expect(posted).toHaveLength(1);
+    expect(posted[0].body).toEqual({ timeoutMs: 5 * 3_600_000 });
+    expect(calls.at(-2)).toMatchObject({ method: 'GET' });
+  });
+
+  it('reports the deadline as creation + paused time + timeout, and none without a timeout', async () => {
+    const created = Date.parse(detail.createdAt);
+    const { provider } = lifecycle({ timeoutMs: 4 * 3_600_000, pausedMs: 3 * 3_600_000, pausedAt: null });
+    const sandbox = await provider.sandbox.create();
+    expect((await sandbox.getExpiresAt!())?.getTime()).toBe(created + 7 * 3_600_000);
+    const none = lifecycle({ timeoutMs: null });
+    expect(await (await none.provider.sandbox.create()).getExpiresAt!()).toBeNull();
+  });
+
+  it('leaves a sandbox without a timeout as it is', async () => {
+    const { provider, calls } = lifecycle({ timeoutMs: null });
+    const sandbox = await provider.sandbox.create();
+    await sandbox.extendLifetime!(60_000);
+    expect(calls.some(c => c.url.endsWith('/extend'))).toBe(false);
+  });
+
+  it('pauses and resumes through the platform', async () => {
+    const { provider, calls } = lifecycle({ timeoutMs: 3_600_000 });
+    const sandbox = await provider.sandbox.create();
+    await sandbox.pause!();
+    await sandbox.resume!();
+    expect(calls.slice(-2).map(c => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      'POST /api/v1/sandboxes/sb_route/pause',
+      'POST /api/v1/sandboxes/sb_route/resume',
+    ]);
+    expect(provider.sandbox.pause).toEqual({ memory: false, createOptions: { requirePause: 'files' } });
+  });
+
+  it('forwards requirePause and refuses an unknown mode', async () => {
+    const { provider, sent } = setup();
+    await provider.sandbox.create({ requirePause: 'memory' } as never);
+    expect(sent()).toEqual({ requirePause: 'memory' });
+    await expect(provider.sandbox.create({ requirePause: 'disk' } as never)).rejects.toThrow(/requirePause/);
   });
 
   it('forwards ports at create', async () => {
