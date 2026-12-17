@@ -594,6 +594,18 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       // not survive; a paused box also restarts lazily on its next exec.
       pause: async (sandbox: BoxLiteSandbox): Promise<void> => {
         const root = await boxesRoot(sandbox);
+        // A freshly created box is still provisioning and /stop answers 409
+        // ("Box is not started") until first boot lands; wait for running.
+        // A box that is already stopped is already paused — nothing to do.
+        const readyDeadline = Date.now() + 60_000;
+        for (;;) {
+          const box = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
+          const st = (box as { status?: string } | null)?.status;
+          if (!box || st === 'running' || st === 'started') break;
+          if (st === 'stopped' || st === 'idle') return;
+          if (Date.now() >= readyDeadline) break;
+          await new Promise((r) => setTimeout(r, 300));
+        }
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/stop'));
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
       },
@@ -601,6 +613,16 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         const root = await boxesRoot(sandbox);
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/start'));
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
+        // /start is asynchronous; wait until the box is actually running so the
+        // caller's resume time reflects time-to-usable, not time-to-accepted.
+        const readyDeadline = Date.now() + 60_000;
+        for (;;) {
+          const box = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
+          const st = (box as { status?: string } | null)?.status;
+          if (!box || st === 'running' || st === 'started') return;
+          if (Date.now() >= readyDeadline) return;
+          await new Promise((r) => setTimeout(r, 300));
+        }
       },
       pauseCapabilities: boxlitePauseCapabilities,
       lifetime: boxliteLifetime,
@@ -612,8 +634,28 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       // commands through sync exec.
       filesystem: {
         readFile: async (sandbox: BoxLiteSandbox, path: string): Promise<string> => {
-          const result = await mustSucceed(sandbox, `base64 ${shellPath(path)}`, `read ${path}`, { failOnTruncate: true, failOnFallback: true });
-          return Buffer.from(result.stdout, 'base64').toString('utf8');
+          // BoxLite exec caps captured output at 10 MiB per stream (base64
+          // inflates 4/3, so one read covers ~7.5 MiB raw). Larger files are
+          // read in 6 MiB slices — a multiple of 3, so the base64 pieces
+          // concatenate into the exact full encoding.
+          const sizeProbe = await mustSucceed(sandbox, `wc -c < ${shellPath(path)}`, `size ${path}`, {});
+          const total = Number.parseInt(sizeProbe.stdout.trim(), 10);
+          const SLICE = 6 * 1024 * 1024;
+          if (!Number.isFinite(total) || total <= 7 * 1024 * 1024) {
+            const result = await mustSucceed(sandbox, `base64 ${shellPath(path)}`, `read ${path}`, { failOnTruncate: true, failOnFallback: true });
+            return Buffer.from(result.stdout, 'base64').toString('utf8');
+          }
+          let encoded = '';
+          for (let offset = 1; offset <= total; offset += SLICE) {
+            const piece = await mustSucceed(
+              sandbox,
+              `tail -c +${offset} ${shellPath(path)} | head -c ${SLICE} | base64`,
+              `read ${path} @${offset}`,
+              { failOnTruncate: true },
+            );
+            encoded += piece.stdout.trim();
+          }
+          return Buffer.from(encoded, 'base64').toString('utf8');
         },
 
         writeFile: async (sandbox: BoxLiteSandbox, path: string, content: string): Promise<void> => {
