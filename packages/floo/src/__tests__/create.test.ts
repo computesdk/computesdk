@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Spies on floo-sandbox's client, to check what the provider passes to create without a real sandbox.
-const { mockCreate, mockFromName, mockFromRegistry } = vi.hoisted(() => ({
+const { mockCreate, mockFromName, mockFromRegistry, mockList } = vi.hoisted(() => ({
+  mockList: vi.fn(),
   mockCreate: vi.fn(),
   mockFromName: vi.fn(),
   mockFromRegistry: vi.fn(),
@@ -16,7 +17,10 @@ vi.mock('floo-sandbox', () => {
       fromRegistry: (...args: unknown[]) => { mockFromRegistry(...args); return { tag: args[0] }; },
       fromId: (id: string) => ({ imageId: id }),
     };
-    sandboxes = { create: async (...args: unknown[]) => { mockCreate(...args); return { sandboxId: 'sb_1' }; } };
+    sandboxes = {
+      create: async (...args: unknown[]) => { mockCreate(...args); return { sandboxId: 'sb_1' }; },
+      list: async function* (...args: unknown[]) { mockList(...args); yield { sandboxId: 'sb_2' }; yield { sandboxId: 'sb_1' }; },
+    };
   }
   return { FlooClient, NotFoundError, SandboxFilesystemNotFoundError };
 });
@@ -68,5 +72,10 @@ describe('create', () => {
     expect(a).toMatch(/^computesdk-[0-9a-f]{8}$/);
     expect(b).toMatch(/^computesdk-[0-9a-f]{8}$/);
     expect(a).not.toBe(b);
+  });
+  it("lists the sandboxes of the provider's own app, newest first", async () => {
+    const listed = await floo({ apiKey: 'k', appName: 'a6' }).sandbox.list();
+    expect(mockList).toHaveBeenCalledWith({ appId: 'app_1' });
+    expect(listed.map((s: any) => s.sandboxId)).toEqual(['sb_2', 'sb_1']);
   });
 });

@@ -295,8 +295,14 @@ const _floo = defineProvider<any, any>({
           throw error;
         }
       },
-      list: async () => {
-        throw new Error('floo provider does not list sandboxes through ComputeSDK');
+      // The provider's own sandboxes: those of its floo app that have not finished, newest first.
+      list: async (config: any) => {
+        const app = await config._getApp();
+        const found = [];
+        for await (const sandbox of config._getClient().sandboxes.list({ appId: app.appId })) {
+          found.push({ instance: sandbox, instanceId: sandbox.sandboxId });
+        }
+        return found;
       },
       destroy: async (config: any, sandboxId: string) => {
         try {

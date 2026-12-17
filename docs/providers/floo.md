@@ -100,4 +100,4 @@ Pass `cpu` and `memoryMiB` on create. Of ComputeSDK's standard size classes, `xl
 - **Volumes** mount at create through ComputeSDK's unified `volumes` option.
 - **Presets:** `create({ preset: 'docker' })` starts a sandbox with a Docker daemon available.
 - **URLs:** `getUrl({ port })` returns the tunnel for a port passed in `ports` on create.
-- `list()` is not supported.
+- **Listing:** `list()` returns the provider's own sandboxes, those of its floo app that have not finished, newest first.
