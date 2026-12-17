@@ -114,7 +114,7 @@ Every profile has a 20 GiB disk. Everstack's profiles carry 1 GiB per vCPU (`nan
 ## Notes
 
 - Commands run through `sh -c` as `root`, from `/workspace` unless a `cwd` is given.
-- A command can run for up to an hour, and a longer `timeout` is capped there; without a `timeout` it is stopped after 5 minutes (`provider.instances.commandLimit` is `{ maxMs: 3600000, defaultMs: 300000 }`).
+- A command can run for up to 59 minutes, and a longer `timeout` is capped there; without a `timeout` it is stopped after 5 minutes (`provider.instances.commandLimit` is `{ maxMs: 3540000, defaultMs: 300000 }`).
 - A running command counts as activity, so the idle auto-stop doesn't interrupt it. If the sandbox is stopped mid-command anyway, `runCommand` throws an error that says so.
 - `readFile` and `writeFile` move the whole file in one request (writes up to 64 MiB) and create parent directories.
 - `getUrl({ port })` returns a signed preview URL, valid for an hour. The URL carries its token, so whoever holds it can open it.

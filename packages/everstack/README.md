@@ -61,7 +61,7 @@ Your plan sets the largest profile you can start. Without a size, Everstack star
 - `envs`: applied to every command the sandbox runs.
 - `autoStopMinutes`: minutes without activity before Everstack stops the sandbox (also a provider config option).
 
-Commands run through `sh -c` as `root`, from `/workspace` unless you pass `cwd`. A command can run for up to an hour;
+Commands run through `sh -c` as `root`, from `/workspace` unless you pass `cwd`. A command can run for up to 59 minutes;
 without a `timeout` it is stopped after 5 minutes. A running command counts as activity, so the idle auto-stop doesn't
 interrupt it.
 `readFile` and `writeFile` transfer the whole file in one request (writes up to 64 MiB) and create parent directories.
