@@ -48,7 +48,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [heaven](../../packages/heaven/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 1 h |
 | [hopx](../../packages/hopx/src/index.ts#L418) | No cap | — | Yes | — | Eligible | Unknown (untimed 30 s) |
 | [inis](../../packages/inis/src/index.ts#L492) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
-| [instabox](../../packages/instabox/src/index.ts#L37) | 2 h | — | — | Yes | Excluded | 5 min (untimed 1 min) |
+| [instabox](../../packages/instabox/src/index.ts#L38) | 2 h | — | — | Yes | Excluded | 5 min (untimed 1 min) |
 | [isorun](../../packages/isorun/src/metadata.ts#L89) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
 | [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
@@ -59,8 +59,8 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [lelantos](../../packages/lelantos/src/index.ts#L409) | Unknown | 5 min | Yes | — | Excluded | 1 min |
 | [lightning](../../packages/lightning/src/metadata.ts#L90) | No cap | — | Yes | Yes | Eligible | 30 s |
 | [lithosbox](../../packages/lithosbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
-| [lizard](../../packages/lizard/src/index.ts#L56) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
-| [lumicage](../../packages/lumicage/src/index.ts#L47) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
+| [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | — | Eligible | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
