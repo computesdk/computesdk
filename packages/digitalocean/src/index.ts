@@ -23,6 +23,7 @@ import type {
   CommandResult,
   CreateInstanceOptions,
   CreateTemplateOptions,
+  DeclaredCommandLimit,
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
@@ -36,6 +37,17 @@ import type {
 export const DEFAULT_TEMPLATE = 'coding-base';
 /** Default size slug — mirrors `@digitalocean/dots/sandbox` DEFAULT_SIZE. */
 export const DEFAULT_SIZE = 'mars-2vcpu-4gb';
+
+/**
+ * One foreground command is `sandbox.exec`, one streamed `POST
+ * /v2/sandboxes/{id}/exec` through the global fetch (@digitalocean/dots 1.25.0
+ * src/dots/sandbox/exec.ts `Exec.open`). `timeout_seconds` is sent only with a
+ * `timeout` ("Kill the process after this many seconds. Omit or 0 for no
+ * timeout"), and the SDK's watchdog only backs that timeout up. DigitalOcean
+ * documents no exec time limit, and whether the stream outlives a long silent
+ * stretch is not stated, so the command limit is unknown.
+ */
+export const digitaloceanCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 export interface DigitalOceanConfig {
   /** DigitalOcean API token — falls back to DIGITALOCEAN_ACCESS_TOKEN */
@@ -333,12 +345,7 @@ async function runExec(
     });
     return toCommandResult(result, startedAt);
   } catch (error) {
-    return {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startedAt,
-    };
+    throw Object.assign(new Error(`DigitalOcean runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -373,8 +380,11 @@ const _provider = defineProvider<DoSandbox, DigitalOceanConfig>({
 
   methods: {
     instances: {
-      // Sandbox.create takes no lifetime: a sandbox runs (and bills) until it is killed.
-      lifetime: { unbounded: true },
+      // Unknown: Sandbox.create takes no lifetime and the dots docs list no maximum, but
+      // they never state a sandbox runs until deleted (examples/sandbox/README.md only says
+      // "Sandboxes bill for as long as they exist"). Idle suspend is not a lifetime cap.
+      lifetime: { unknown: true },
+      commandLimit: digitaloceanCommandLimit,
       create: async (config, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const client = getClient(resolved);

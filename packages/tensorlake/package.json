@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/tensorlake",
-  "version": "0.1.54",
+  "version": "0.1.56",
   "description": "Tensorlake sandbox adapter for ComputeSDK. Run agent code in stateful microVM sandboxes.",
   "author": "Garrison",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

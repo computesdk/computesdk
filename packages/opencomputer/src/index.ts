@@ -5,7 +5,11 @@
  * through the ComputeSDK provider interface.
  */
 
+import { opencomputerCommandLimit, opencomputerLifetime, opencomputerPauseCapabilities } from './metadata';
 import { defineProvider } from '@computesdk/provider';
+import type { OpenComputerConfig } from './metadata';
+export { opencomputerMetadata } from './metadata';
+export type { OpenComputerConfig } from './metadata';
 
 import type {
   CommandResult,
@@ -95,6 +99,8 @@ interface OpenComputerNativeSandbox {
   listPreviewURLs(): Promise<OpenComputerPreviewURLResult[]>;
   kill(): Promise<void>;
   isRunning(): Promise<boolean>;
+  hibernate(): Promise<void>;
+  wake(opts?: { timeout?: number }): Promise<void>;
   createCheckpoint(name: string, opts?: { kind?: 'full' | 'disk_only'; promoteToFull?: boolean; retentionPolicy?: unknown }): Promise<OpenComputerCheckpointInfo>;
   listCheckpoints(): Promise<OpenComputerCheckpointInfo[]>;
   deleteCheckpoint(checkpointId: string): Promise<void>;
@@ -122,32 +128,6 @@ async function loadSandbox(): Promise<OpenComputerSandboxStatic> {
   return _sdkPromise;
 }
 
-export interface OpenComputerConfig {
-  /** OpenComputer API key - falls back to OPENCOMPUTER_API_KEY. */
-  apiKey?: string;
-  /** OpenComputer API URL - falls back to OPENCOMPUTER_API_URL, then production. */
-  apiUrl?: string;
-  /** Default template for new sandboxes. Defaults to OpenComputer's `base` template. */
-  template?: string;
-  /** Default idle timeout in milliseconds. OpenComputer receives this as seconds. */
-  timeout?: number;
-  /** Default environment variables for new sandboxes. */
-  envs?: Record<string, string>;
-  /** Default metadata for new sandboxes. */
-  metadata?: Record<string, string>;
-  /** OpenComputer CPU count for new sandboxes. */
-  cpuCount?: number;
-  /** OpenComputer memory size in MB for new sandboxes. */
-  memoryMB?: number;
-  /** OpenComputer workspace disk size in MB for new sandboxes. */
-  diskMB?: number;
-  /** Secret store to attach to new sandboxes. */
-  secretStore?: string;
-  /** Create Burst sandboxes by default. */
-  burst?: boolean;
-  /** Require bearer auth on preview URLs. */
-  previewAuth?: { scheme?: 'bearer'; token?: 'auto' | string };
-}
 
 export interface OpenComputerSnapshot {
   id: string;
@@ -217,7 +197,8 @@ function createOpts(config: OpenComputerConfig, options?: CreateInstanceOptions)
   return {
     ...baseOpts(config),
     template: options?.templateId || config.template,
-    timeout: toSeconds(options?.timeout ?? config.timeout),
+    // Idle auto-hibernate timer, never the lifetime (omitted: the SDK sends 0, never hibernate).
+    timeout: toSeconds(config.idleTimeout),
     envs: { ...config.envs, ...options?.envs },
     metadata: { ...config.metadata, ...stringifyMetadata(options?.metadata) },
     cpuCount: (options as any)?.cpuCount ?? config.cpuCount,
@@ -313,7 +294,16 @@ async function createFromCheckpointWithRetry(
   }
 }
 
+/** The idle auto-hibernate timer (seconds) each handle was created with, re-sent on wake. */
+const idleSeconds = new WeakMap<OpenComputerNativeSandbox, number>();
+
 async function createSandbox(config: OpenComputerConfig, options?: CreateInstanceOptions) {
+  const result = await createNativeSandbox(config, options);
+  idleSeconds.set(result.instance, toSeconds(config.idleTimeout) ?? 0);
+  return result;
+}
+
+async function createNativeSandbox(config: OpenComputerConfig, options?: CreateInstanceOptions) {
   const Sandbox = await loadSandbox();
   const opts = createOpts(config, options);
 
@@ -338,6 +328,8 @@ const _provider = defineProvider<OpenComputerNativeSandbox, OpenComputerConfig, 
   name: 'opencomputer',
   methods: {
     instances: {
+      lifetime: opencomputerLifetime,
+      commandLimit: opencomputerCommandLimit,
       create: createSandbox,
 
       getById: async (config: OpenComputerConfig, sandboxId: string) => {
@@ -400,6 +392,16 @@ const _provider = defineProvider<OpenComputerNativeSandbox, OpenComputerConfig, 
           throw new Error(`OpenComputer command execution failed: ${error instanceof Error ? error.message : String(error)}`);
         }
       },
+
+      pause: async (sandbox: OpenComputerNativeSandbox): Promise<void> => {
+        await sandbox.hibernate();
+      },
+      // wake's `timeout` is the idle auto-hibernate timer again (0 = never).
+      resume: async (sandbox: OpenComputerNativeSandbox): Promise<OpenComputerNativeSandbox> => {
+        await sandbox.wake({ timeout: idleSeconds.get(sandbox) ?? 0 });
+        return sandbox;
+      },
+      pauseCapabilities: opencomputerPauseCapabilities,
 
       getInfo: async (sandbox: OpenComputerNativeSandbox): Promise<InstanceInfo> => {
         let status = sandbox.status;

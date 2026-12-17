@@ -34,7 +34,7 @@ await sandbox.destroy();
 | `apiKey` | `string` | `COLLIMATE_API_KEY` env | API key for authentication |
 | `serverUrl` | `string` | `https://api.collimate.ai` | API server URL |
 | `templateId` | `string` | — | Template ID (`node`, `python`, etc.) |
-| `timeout` | `number` | `900` | Execution timeout in seconds |
+| `timeout` | `number` | — | Unused. The session cap comes from your API key's tier (Demo 1 h, Pro 24 h, Enterprise none). |
 
 ## Supported operations
 

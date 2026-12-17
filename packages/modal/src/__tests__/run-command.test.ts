@@ -13,8 +13,10 @@ vi.mock('modal', () => ({
   },
   NotFoundError: class extends Error {},
   SandboxFilesystemNotFoundError: class extends Error {},
+  TimeoutError: class TimeoutError extends Error {},
 }));
 
+import { TimeoutError } from 'modal';
 import { modal } from '../index';
 
 async function readText(stream: Readable): Promise<string> {
@@ -106,21 +108,32 @@ describe('modal runCommand', () => {
     await vi.waitFor(async () => expect(await readFile(join(directory, 'done'), 'utf8')).toBe('background'));
   });
 
-  it('reports SDK timeouts as failed command results', async () => {
-    exec.mockRejectedValueOnce(new Error('Timeout expired'));
+  it('reports an SDK timeout on a timed command as exit 124', async () => {
+    exec.mockRejectedValueOnce(new TimeoutError('Timeout expired'));
     expect(await (await sandbox()).runCommand('sleep 10', { timeout: 10 })).toMatchObject({
-      stdout: '', stderr: 'Timeout expired', exitCode: 127,
+      stdout: '', stderr: 'Command timed out after 10ms', exitCode: 124,
     });
   });
 
-  it('reports stream failures instead of returning a successful truncated result', async () => {
+  it('throws an API failure with the SDK error on cause, instead of a fake exit code', async () => {
+    const apiError = Object.assign(new Error('RESOURCE_EXHAUSTED: too many requests'), { code: 8 });
+    exec.mockRejectedValueOnce(apiError);
+    const run = (await sandbox()).runCommand('echo hi');
+    await expect(run).rejects.toThrow(/Modal runCommand failed: RESOURCE_EXHAUSTED/);
+    await expect(run).rejects.toMatchObject({ cause: apiError });
+  });
+
+  it('throws on stream failures instead of returning a successful truncated result', async () => {
     exec.mockResolvedValueOnce({
       stdout: { readText: async () => { throw new Error('Stream disconnected'); } },
       stderr: { readText: async () => '' },
       wait: async () => 0,
     });
-    expect(await (await sandbox()).runCommand('command')).toMatchObject({
-      stdout: '', stderr: 'Stream disconnected', exitCode: 127,
-    });
+    await expect((await sandbox()).runCommand('command')).rejects.toThrow(/Stream disconnected/);
+  });
+
+  it('still returns a nonzero command exit as a result', async () => {
+    exec.mockImplementationOnce(localExec);
+    expect(await (await sandbox()).runCommand('echo out; exit 3')).toMatchObject({ stdout: 'out\n', exitCode: 3 });
   });
 });

@@ -409,8 +409,8 @@ function labels(metadata: Record<string, unknown>): Record<string, string> {
   return out;
 }
 
-/** The longest `timeoutSeconds` the API takes: a sandbox is deleted at most 24 hours after create. */
-const MAX_TIMEOUT_SECONDS = 86_400;
+/** "Longest run: 24 hours of continuous running, then the sandbox is paused" (https://buildpulse.io/docs/sandboxes, "Limits"). */
+const MAX_RUN_SECONDS = 86_400;
 
 /**
  * Maps `volumes: [{ volume, mountPath }]` onto the API's `[{ volumeId, mountPath }]`. `volume` is a
@@ -470,7 +470,7 @@ function createBody(options: CreateInstanceOptions = {}, defaultRegion?: string)
   if (volumes) body.volumes = volumes.mounts;
   if (options.name) body.name = options.name.slice(0, 64);
   if (typeof options.timeout === 'number' && options.timeout > 0) {
-    body.timeoutSeconds = Math.min(MAX_TIMEOUT_SECONDS, Math.ceil(options.timeout / 1000));
+    body.timeoutSeconds = Math.ceil(options.timeout / 1000);
   }
   if (options.metadata) body.metadata = labels(options.metadata);
   return body;
@@ -663,9 +663,12 @@ export const buildpulse = defineProvider<BuildPulseSandbox, BuildPulseConfig, an
   },
   methods: {
     instances: {
-      // `timeoutSeconds` deletes the sandbox that long after create, at most
-      // 24 hours. The API has no call to lengthen it.
-      lifetime: { maxMs: MAX_TIMEOUT_SECONDS * 1000 },
+      // `timeoutSeconds` deletes the sandbox that long after create; a sandbox runs at most
+      // 24 hours continuously (MAX_RUN_SECONDS). The API has no call to lengthen it.
+      lifetime: { maxMs: MAX_RUN_SECONDS * 1000 },
+      // One command runs at most 600 s (MAX_EXEC_SECONDS, the API's limit); an untimed command is
+      // sent with 300 s (runCommand's `options?.timeout ?? 300_000`).
+      commandLimit: { maxMs: MAX_EXEC_SECONDS * 1000, defaultMs: 300_000 },
       create: async (config: BuildPulseConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const { region: _region, waitForReady: _wait, readyTimeoutMs: _ready, ...auth } = resolved;

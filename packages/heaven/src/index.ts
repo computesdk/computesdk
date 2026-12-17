@@ -3,7 +3,8 @@
  * created through Heaven's /v1 HTTPS API (https://heaven.dev/docs/http-api).
  */
 import { randomBytes } from 'node:crypto';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
+import { heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit } from './metadata';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
@@ -153,19 +154,11 @@ export interface HeavenProvider extends Provider<HeavenComputer, HeavenTemplate,
 
 const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplate, HeavenSnapshot>({
   name: 'heaven',
-  // https://heaven.dev/docs/performance#latency: one region, Montreal, Canada.
-  regions: {
-    support: () => ({ placement: 'fixed', regions: { 'ca-central': ['montreal'] } }),
-  },
-  // A Computer takes any whole vCPUs and memory up to its pool's, so every standard size is exact.
-  sizes: (_config, profile, options) => {
-    if (options?.cpu !== undefined || options?.memoryMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Heaven cpu/memoryMiB');
-    }
-    return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB } };
-  },
+  regions: heavenRegions,
+  sizes: heavenSizes,
   methods: {
     instances: {
+      // A Computer runs until it is deleted; `options.timeout` has no Heaven field (see heavenLifetime).
       create: async (config, options) => {
         const body = createBody(config, options);
         const timeoutMs = config.createTimeoutMs ?? 300_000;
@@ -185,7 +178,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
         }
         gate.accepted();
         try {
-          await running(config, created.name, timeoutMs);
+          await running(config, created.name, timeoutMs, created.operation.id);
         } catch (error) {
           // A Computer that never ran is not left behind for the caller to find.
           await change(config, '/v1/computer/delete', { computers: [created.name] }).catch(() => {});
@@ -242,9 +235,10 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
       pause: computer => power(computer, 'pause'),
       resume: computer => power(computer, 'resume'),
       // A paused Computer keeps its memory and processes.
-      pauseCapabilities: { memory: true },
-      // No cap on a Computer's life: it is deleted when asked.
-      lifetime: {},
+      pauseCapabilities: heavenPauseCapabilities,
+      lifetime: heavenLifetime,
+      // Streamed exec: one hour per command (metadata.ts).
+      commandLimit: heavenCommandLimit,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: computer => computer,
     },
@@ -269,6 +263,7 @@ export function heaven(config: HeavenConfig = {}): HeavenProvider {
 }
 
 export { HeavenError } from './client';
-export type { HeavenComputer, HeavenConfig } from './client';
+export type { HeavenComputer } from './client';
+export { heavenMetadata, type HeavenConfig } from './metadata';
 export type { HeavenSnapshot, HeavenSnapshotOptions } from './snapshots';
 export type { HeavenTemplate, HeavenTemplateOptions } from './templates';

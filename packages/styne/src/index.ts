@@ -8,5 +8,6 @@
  */
 
 export { styne } from './provider';
+export { styneMetadata } from './metadata';
 export type { StyneConfig, StyneInstance, StyneSize, StyneTemplate, StyneTemplateOptions } from './provider';
 export { StyneApiError } from './client';

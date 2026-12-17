@@ -28,39 +28,19 @@ import type {
 } from '@computesdk/provider'
 import { GravixLayer, Runtime, TemplateBuilder, type RuntimeInfo, type StorageBucket } from 'gravixlayer'
 
+import {
+  GRAVIXLAYER_SIZE_TEMPLATES,
+  gravixlayerCommandLimit,
+  gravixlayerLifetime,
+  gravixlayerSizes,
+  nonempty,
+  sizeTemplateOf,
+  type GravixLayerConfig,
+  gravixlayerPauseCapabilities,
+} from './metadata'
+
+export { GRAVIXLAYER_SIZE_TEMPLATES, gravixlayerMetadata, type GravixLayerConfig } from './metadata'
 export type { Runtime as GravixLayerRuntime }
-
-export interface GravixLayerConfig {
-  apiKey?: string
-  baseUrl?: string
-  cloud?: string
-  region?: string
-  timeout?: number
-  maxRetries?: number
-  http2?: boolean
-  /** Template name to boot per standard `sizeClass`; defaults to {@link GRAVIXLAYER_SIZE_TEMPLATES}. */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>
-}
-
-/**
- * GravixLayer fixes CPU and memory when a template is built, so each standard
- * size boots its own template. The platform ships these `base-*` templates
- * with matching shapes; `scripts/provider-setup.mjs gravixlayer` builds them
- * on deployments where they are absent.
- */
-export const GRAVIXLAYER_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  xs: 'base-xsmall',
-  sm: 'base-small',
-  md: 'base-medium',
-  lg: 'base-large',
-  xl: 'base-xlarge',
-  '2xl': 'base-2xlarge',
-})
-
-function sizeTemplateOf(config: GravixLayerConfig, sizeClass: InstanceSizeClass): string | undefined {
-  const name = config.sizeTemplates?.[sizeClass] ?? GRAVIXLAYER_SIZE_TEMPLATES[sizeClass]
-  return typeof name === 'string' && name.trim() ? name : undefined
-}
 
 /** A create that failed because a standard-size template was never built on this project. */
 function missingSizeTemplate(config: GravixLayerConfig, templateId: unknown, error: unknown): string | undefined {
@@ -217,12 +197,6 @@ function toTimeoutSeconds(ms: number, what: string): number {
     throw new Error(`GravixLayer ${what} must be a non-negative finite number of milliseconds`)
   }
   return Math.ceil(ms / 1000)
-}
-
-function nonempty(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' ? undefined : trimmed
 }
 
 function resolveClientOptions(config: GravixLayerConfig): ResolvedClientOptions {
@@ -527,16 +501,7 @@ const createGravixLayerProvider = defineProvider<
   GravixLayerSnapshot
 >({
   name: 'gravixlayer',
-  sizes: (config, profile, options) => {
-    if (options?.templateId !== undefined || options?.snapshotId !== undefined || options?.sandboxId !== undefined || nonempty(options?.image)) {
-      return { status: 'unsupported', reason: 'A GravixLayer template or snapshot fixes CPU and memory; drop templateId/image/snapshotId/sandboxId to boot the standard size template.' }
-    }
-    const templateId = sizeTemplateOf(config, profile.sizeClass)
-    if (!templateId) {
-      return { status: 'unknown', reason: 'No GravixLayer size template is set up for this standard shape.' }
-    }
-    return { status: 'supported', nativeOptions: { templateId } }
-  },
+  sizes: gravixlayerSizes,
   methods: {
     instances: {
       create: async (config: GravixLayerConfig, options: CreateInstanceOptions = {}) => {
@@ -744,11 +709,10 @@ const createGravixLayerProvider = defineProvider<
       },
 
       // Pause freezes memory: files and running processes survive resume.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: gravixlayerPauseCapabilities,
 
-      // A runtime "runs until you stop it, or until a timeout you set expires"
-      // (gravixlayer README, Runtimes); the adapter sets none unless asked.
-      lifetime: { unbounded: true },
+      lifetime: gravixlayerLifetime,
+      commandLimit: gravixlayerCommandLimit,
       // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);
       // the SDK takes a positive whole number of seconds and returns the new `timeoutAt`.
       // It doesn't say whether the seconds count from now or from the start, so the

@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/inis",
-  "version": "1.0.2",
+  "version": "1.0.5",
   "description": "inis.run provider for ComputeSDK. Isolated Linux VMs in the EU, with a median start under a second.",
   "author": "inis.run",
   "license": "MIT",
@@ -52,7 +52,7 @@
     "@computesdk/provider": "workspace:*",
     "@inis-run/sdk": "^0.8.1",
     "computesdk": "workspace:*",
-    "ws": "^8.18.1"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",

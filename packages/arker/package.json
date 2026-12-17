@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/arker",
-  "version": "0.1.42",
+  "version": "0.1.44",
   "description": "Arker sandbox adapter for ComputeSDK. Run code in Linux VMs forked from golden images with persistent filesystems.",
   "author": "Arker",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

@@ -1,5 +1,43 @@
 # @computesdk/tangle
 
+## 1.1.21
+
+### Patch Changes
+
+- 96b37b4: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1189.0 -> 3.1190.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1189.0 -> 3.1190.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1189.0 -> 3.1190.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1189.0 -> 3.1190.0
+  - @computesdk/bead: `e2b` ^2.64.0 -> ^2.68.0
+  - @computesdk/groundbox: `@groundbox/sdk` ^0.6.22 -> ^0.6.33
+  - @computesdk/inis: `ws` ^8.18.1 -> ^8.23.2
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.12.10 -> ^2026.12.14
+  - @computesdk/railway: `railway` ^3.22.1 -> ^3.23.1
+  - @computesdk/render: `@renderinc/sdk` ^1.15.0 -> ^1.16.0
+  - @computesdk/runtime: `withruntime` ^1.19.1 -> ^1.21.1
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.1064 -> 1.0.1102
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.12.1 -> ^1.12.2
+
+## 1.1.20
+
+### Patch Changes
+
+- ab4d5fd: Reuse the native Tangle client for concurrent creates on one provider so it can distribute overlapping requests across runners.
+- 1ca6490: Select a durable Tangle workspace on create or through an inline agent profile. Require confirmation before returning the sandbox and protect replayed allocations on failure.
+- 970f130: A Tangle sandbox created with a timeout now lives to it: the adapter sends `idleTimeoutSeconds` equal to `maxLifetimeSeconds`, so the platform's idle suspend no longer stops the box, and any process left running in it, before the timeout.
+  - computesdk@4.1.37
+  - @computesdk/provider@2.1.43
+
+## 1.1.19
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 1.1.18
 
 ### Patch Changes

@@ -9,41 +9,23 @@ import { Daytona } from '@daytona/sdk';
 import type { DaytonaV0Client } from '@daytona/sdk';
 import type { Sandbox as DaytonaV0Sandbox } from '@daytona/sdk/v0';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, InstanceSizeClass,
+  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
 } from '@computesdk/provider';
+import {
+  daytonaV0CommandLimit,
+  daytonaV0Lifetime,
+  daytonaV0Metadata,
+  daytonaV0PauseCapabilities,
+  daytonaV0Regions,
+  daytonaV0Sizes,
+} from './metadata';
+import type { DaytonaV0Config } from './metadata';
 
-export interface DaytonaV0Config {
-  /** Daytona API key - if not provided, will fallback to DAYTONA_API_KEY environment variable */
-  apiKey?: string;
-  /** Default runtime environment (e.g. 'python', 'node') */
-  runtime?: string;
-  /** Sandbox lifetime in milliseconds (v0 `ttlMinutes`, rounded up to whole minutes) */
-  timeout?: number;
-  /** Image booted for a `sizeClass` create without an `image`; defaults to `node:22` */
-  sizeImage?: string;
-}
-
-// Daytona's 4 vCPU / 8 GB / 10 GB per sandbox (https://www.daytona.io/docs/en/sandboxes)
-// is a new organization's starting limit, not a maximum, so every standard size
-// is sent and an org held below it gets Daytona's error.
-
-/** daytona.io/docs/en/sandboxes: a sandbox created without `resources.disk` gets 3 GiB. */
-const DAYTONA_DEFAULT_DISK_GIB = 3;
-
-/**
- * Disk (GiB) the ComputeSDK platform requests for each Daytona v0 size (20 GB is
- * the most v0 has accepted). xl and larger send no disk and get Daytona's default,
- * so a disk request never fails a create the org's CPU/RAM limits allow.
- */
-const DAYTONA_V0_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
-  xs: 5,
-  sm: 10,
-  md: 20,
-  lg: 20,
-});
+export { daytonaV0Metadata };
+export type { DaytonaV0Config };
 
 /** Stop/start can outlast the SDK's 60s default. */
 const LIFECYCLE_TIMEOUT_S = 300;
@@ -123,35 +105,8 @@ async function waitVolumeReady(d: DaytonaV0Client, idOrName: string, deadlineMs 
 
 export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
   name: 'daytona-v0',
-  // https://www.daytona.io/docs/en/regions: shared regions are `us` and `eu`.
-  regions: {
-    support: () => ({ placement: 'selectable', regions: { us: ['us'], eu: ['eu'] } }),
-    nativeOptions: region => ({ target: region }),
-  },
-  sizes: (config, profile, options) => {
-    const native = options as Record<string, unknown> | undefined;
-    if (native?.disk !== undefined || native?.gpu !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Daytona disk/gpu resources');
-    }
-    if (options?.templateId !== undefined || options?.snapshotId !== undefined || native?.snapshot !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: 'A Daytona snapshot fixes CPU, memory and disk; drop templateId/snapshotId/snapshot to boot the standard size from an image.',
-      };
-    }
-    const memoryGiB = profile.memoryMiB / 1024;
-    const disk = DAYTONA_V0_SIZE_DISK_GIB[profile.sizeClass];
-    // v0 applies `resources` only to image-based creates; without an image it
-    // boots the default snapshot at 1 vCPU / 1 GiB.
-    return {
-      status: 'supported',
-      nativeOptions: {
-        ...(native?.image === undefined && { image: config.sizeImage ?? 'node:22' }),
-        resources: { cpu: profile.vcpus, memory: memoryGiB, ...(disk !== undefined && { disk }) },
-      },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: (disk ?? DAYTONA_DEFAULT_DISK_GIB) * 1024 },
-    };
-  },
+  regions: daytonaV0Regions,
+  sizes: daytonaV0Sizes,
   methods: {
     instances: {
       create: async (config: DaytonaV0Config, options?: CreateInstanceOptions) => {
@@ -381,11 +336,11 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       resume: async (sandbox: DaytonaV0Sandbox): Promise<void> => {
         await sandbox.start(LIFECYCLE_TIMEOUT_S);
       },
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: daytonaV0PauseCapabilities,
 
-      // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams);
-      // auto-stop only stops the sandbox.
-      lifetime: { unbounded: true },
+      // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams).
+      lifetime: daytonaV0Lifetime,
+      commandLimit: daytonaV0CommandLimit,
       // `setTtl` re-anchors the deadline from now in whole minutes; 0 would turn the TTL off.
       extendLifetime: async (sandbox: DaytonaV0Sandbox, ms: number): Promise<void> => {
         await sandbox.refreshData();

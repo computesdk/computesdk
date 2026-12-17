@@ -7,8 +7,13 @@
 
 import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError, TIMEOUT_EXIT_CODE, START_FAILURE_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
+import { namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, namespaceMetadata, namespaceSizes, plainObject } from './metadata';
+import type { NamespaceConfig, NamespaceSnapshotVolumeOptions } from './metadata';
+
+export { namespaceMetadata };
+export type { NamespaceConfig, NamespaceSnapshotVolumeOptions };
 
 /**
  * Namespace sandbox instance
@@ -27,15 +32,11 @@ export interface NamespaceSandbox {
    * `snapshotId` restore). Commands default to it as their cwd.
    */
   snapshotVolumeMountPoint?: string;
+  /** Lifetime requested at create, in ms (unknown for an instance looked up by id). */
+  timeoutMs?: number;
 }
 
-/** Opt-in persistent volume that makes a sandbox snapshot-capable. */
-export interface NamespaceSnapshotVolumeOptions {
-  /** Container path the volume is mounted at; also the default cwd (default: /workspace). */
-  mountPath?: string;
-  /** Volume size in MB (default: 1024). */
-  sizeMb?: number;
-}
+
 
 /**
  * Proto enum values of InstanceMetadata.Status that mean the instance is gone
@@ -77,16 +78,7 @@ function isGoneInstance(
   return metadata?.status !== undefined && GONE_INSTANCE_STATUSES.has(metadata.status);
 }
 
-/**
- * Raw Namespace API fields passed through on create (snake_case, as in
- * CreateInstanceRequest / ContainerRequest). Fields the provider sets itself
- * take precedence.
- */
-function plainObject(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
+
 
 /** The image is chosen by `image`; a passthrough selector would conflict. */
 function withoutImageSelector(fields: Record<string, unknown>): Record<string, unknown> {
@@ -96,43 +88,14 @@ function withoutImageSelector(fields: Record<string, unknown>): Record<string, u
   return container;
 }
 
-/**
- * Namespace provider configuration
- */
-export interface NamespaceConfig {
-  /** Namespace API token - if not provided, will fallback to NSC_TOKEN environment variable */
-  token?: string;
-  /** Path to a JSON token file (e.g. from `nsc login`) containing bearer_token - fallback to NSC_TOKEN_FILE */
-  tokenFile?: string;
-  /** Virtual CPU cores for the instance */
-  virtualCpu?: number;
-  /** Memory in megabytes for the instance */
-  memoryMegabytes?: number;
-  /** Machine architecture (default: amd64) */
-  machineArch?: string;
-  /** Operating system (default: linux) */
-  os?: string;
-  /** Documented purpose for the instance */
-  documentedPurpose?: string;
-  /** Reason for destroying instances (default: "ComputeSDK cleanup") */
-  destroyReason?: string;
-  /** Target container name for command execution (default: "main-container") */
-  targetContainerName?: string;
-  /**
-   * Attach a persistent volume to every sandbox so `snapshot.create` works.
-   * Only the volume's contents are snapshotted, never the rootfs. Can also be
-   * passed per create as `create({ snapshotVolume })`.
-   */
-  snapshotVolume?: boolean | NamespaceSnapshotVolumeOptions;
-  /** How long `snapshot.create` waits for the volume snapshot to commit (default: 300000). */
-  snapshotTimeoutMs?: number;
-}
+
 
 const API_ENDPOINTS = {
   CREATE_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/CreateInstance',
   DESCRIBE_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/DescribeInstance',
   LIST_INSTANCES: '/namespace.cloud.compute.v1beta.ComputeService/ListInstances',
-  DESTROY_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/DestroyInstance'
+  DESTROY_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/DestroyInstance',
+  EXTEND_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/ExtendInstance'
 };
 
 const COMMAND_SERVICE = {
@@ -546,9 +509,9 @@ async function* connectFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<
 }
 
 /**
- * Streams `command` over CommandService.RunCommand. Exit codes follow the
- * other native streamers: timeout 124, failure before any output 127, stream
- * lost before its exit status -1 (RunCommand has no way to recover it).
+ * Streams `command` over CommandService.RunCommand. A timeout returns exit
+ * 124. A call or stream that fails before an exit status throws (docs/sdk/errors.md)
+ * with the output seen so far on the error, since RunCommand can't recover it.
  */
 async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCommand, options: RunCommandOptions): Promise<CommandResult> {
   const startTime = Date.now();
@@ -624,10 +587,9 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
     if (controller.signal.aborted || (timeoutMs !== undefined && reason.includes('deadline_exceeded'))) {
       exitCode = TIMEOUT_EXIT_CODE;
     } else if (exitCode === undefined) {
-      exitCode = stdout || stderr ? -1 : START_FAILURE_EXIT_CODE;
-      const text = `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${reason}`;
-      stderr += text;
-      options.onStderr?.(text);
+      // No exit status: the API call or its stream failed, which throws
+      // (docs/sdk/errors.md); the output seen so far rides on the error.
+      throw Object.assign(new Error(`Namespace runCommand failed: ${reason}`), { cause: error, stdout, stderr });
     }
   } finally {
     clearTimeout(timer);
@@ -649,17 +611,6 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
 // CPU/RAM shape, so disk is reported as metadata and never sent in the request.
 // The minimum shape is 1x2, so xs boots 1 vCPU / 2 GiB (vCPU picks the class).
 // https://namespace.so/docs/architecture/compute/machine-shapes
-const LINUX_MIN_MEMORY_MIB = 2048;
-const LINUX_DISK_GIB = {
-  xs: 40,
-  sm: 40,
-  md: 48,
-  lg: 64,
-  xl: 96,
-  '2xl': 160,
-  '3xl': 288,
-};
-
 /**
  * Namespace provider
  *
@@ -667,51 +618,12 @@ const LINUX_DISK_GIB = {
  */
 export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
   name: 'namespace',
-  sizes: (config, profile, options) => {
-    for (const [field, value] of [['instanceOptions', options?.instanceOptions], ['instanceOptions.shape', options?.instanceOptions?.shape]] as const) {
-      if (value !== undefined && (value === null || typeof value !== 'object' || Array.isArray(value))) {
-        throw new InstanceSizeError('invalid', `${field} must be an object when requesting sizeClass`);
-      }
-    }
-    const instanceOptions = plainObject(options?.instanceOptions);
-    const shape = plainObject(instanceOptions.shape);
-    if (shape.virtual_cpu !== undefined || shape.memory_megabytes !== undefined ||
-        shape.virtualCpu !== undefined || shape.memoryMegabytes !== undefined ||
-        options?.virtualCpu !== undefined || options?.memoryMegabytes !== undefined ||
-        options?.virtual_cpu !== undefined || options?.memory_megabytes !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with instanceOptions.shape CPU/memory');
-    }
-    if (Object.getOwnPropertyDescriptor(shape, 'machineArch')) {
-      throw new InstanceSizeError('invalid', 'use instanceOptions.shape.machine_arch to select the Namespace architecture with sizeClass');
-    }
-    for (const field of ['os', 'machine_arch']) {
-      const descriptor = Object.getOwnPropertyDescriptor(shape, field);
-      if (descriptor && typeof descriptor.value !== 'string') {
-        throw new InstanceSizeError('invalid', 'Namespace platform selectors must be strings when present');
-      }
-    }
-    const os = shape.os ?? config.os ?? 'linux';
-    const arch = shape.machine_arch ?? config.machineArch ?? 'amd64';
-    if (os !== 'linux') {
-      return { status: 'unsupported', reason: 'The Namespace adapter starts a container, which requires a Linux instance.' };
-    }
-    if (arch === 'arm64') {
-      return { status: 'unknown', reason: 'Namespace lists different shapes and disks for Linux on Ampere and Apple Silicon. The ARM64 architecture alone does not identify which machine family will be used.' };
-    }
-    if (arch !== 'amd64') {
-      return { status: 'unsupported', reason: 'Namespace lists Linux machines for AMD64 and ARM64.' };
-    }
-    const vcpus = profile.vcpus;
-    const memoryMiB = Math.max(profile.memoryMiB, LINUX_MIN_MEMORY_MIB);
-    return {
-      status: 'supported',
-      nativeOptions: { instanceOptions: { shape: { virtual_cpu: vcpus, memory_megabytes: memoryMiB, os, machine_arch: arch } } },
-      resolved: { vcpus, memoryMiB, diskMiB: LINUX_DISK_GIB[profile.sizeClass] * 1024 },
-    };
-  },
+  sizes: namespaceSizes,
 
   methods: {
     instances: {
+      lifetime: namespaceLifetime,
+      commandLimit: namespaceCommandLimit,
       create: async (config: NamespaceConfig, options?: CreateInstanceOptions) => {
         const { token } = await getAndValidateCredentials(config);
         const containerName = config.targetContainerName || 'main-container';
@@ -720,6 +632,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         const unifiedMounts = isUnifiedVolumeMounts(mounts) ? mounts : [];
         const instanceOptions = plainObject(options?.instanceOptions) as Record<string, any>;
         const containerOptions = plainObject(options?.containerOptions) as Record<string, any>;
+        const lifetimeMs = options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : NAMESPACE_DEFAULT_TIMEOUT_MS);
 
         try {
           // Snapshot volume: opt-in (config or per-create `snapshotVolume`),
@@ -828,14 +741,8 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
               }),
             }],
             documented_purpose: config.documentedPurpose || 'ComputeSDK sandbox',
-            deadline: new Date(
-              Date.now() +
-                (typeof options?.timeout === 'number' &&
-                Number.isFinite(options.timeout) &&
-                options.timeout > 0
-                  ? options.timeout
-                  : 60 * 60 * 1000)
-            ).toISOString()
+            // Absolute lifetime: Namespace deletes the instance at `deadline`.
+            deadline: new Date(Date.now() + Math.ceil(lifetimeMs)).toISOString()
           };
 
           const responseData = await fetchNamespace(token, API_ENDPOINTS.CREATE_INSTANCE, {
@@ -857,14 +764,15 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
             token,
             targetContainerName: containerName,
             createdAt: new Date(),
+            timeoutMs: lifetimeMs,
             ...(snapshotVolume && { snapshotVolumeMountPoint: snapshotVolume.mountPath }),
           };
 
           return { instance: sandbox, instanceId: instanceId };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Namespace instance: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 
@@ -1029,6 +937,19 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options)), options);
       },
 
+      // ExtendInstance `new_deadline` sets the deadline to now + ms; Namespace
+      // ignores an earlier time, so a later deadline is kept
+      // (https://namespace.so/docs/platform/instances/lifecycle.md#deadline).
+      extendLifetime: async (sandbox: NamespaceSandbox, ms: number): Promise<void> => {
+        await fetchNamespace(sandbox.token, API_ENDPOINTS.EXTEND_INSTANCE, {
+          method: 'POST',
+          body: JSON.stringify({
+            instance_id: sandbox.instanceId,
+            new_deadline: new Date(Date.now() + Math.ceil(ms)).toISOString(),
+          }),
+        });
+      },
+
       getInfo: async (sandbox: NamespaceSandbox): Promise<InstanceInfo> => {
         // The handle's status is a snapshot; describe the instance live so a
         // long-held handle sees suspensions and destruction as they happen.
@@ -1063,7 +984,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
                 ? 'stopped'
                 : 'running',
           createdAt: sandbox.createdAt,
-          timeout: 0,
+          timeout: sandbox.timeoutMs ?? 0,
           metadata: {
             name: sandbox.name,
             commandServiceEndpoint: sandbox.commandServiceEndpoint,

@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/gravixlayer",
-  "version": "1.0.39",
+  "version": "1.0.41",
   "description": "GravixLayer sandbox adapter for ComputeSDK. Run commands, work with files, publish ports, and manage snapshots.",
   "author": "Gravix Layer",
   "license": "MIT",
@@ -15,6 +15,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

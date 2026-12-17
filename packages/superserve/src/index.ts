@@ -4,6 +4,7 @@
  * Wraps `@superserve/sdk` to expose the ComputeSDK provider interface.
  */
 
+import { superserveCommandLimit, superserveLifetime } from './metadata';
 import { randomUUID } from 'node:crypto';
 import {
   AuthenticationError,
@@ -25,9 +26,18 @@ import type {
   VolumeCreateOptions,
   VolumeInfo,
 } from '@superserve/sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError, INSTANCE_SIZE_PROFILES } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, INSTANCE_SIZE_PROFILES } from '@computesdk/provider';
+import {
+  resolveBaseUrl,
+  sizeTemplateOf,
+  superserveRegions,
+  superserveSizes,
+  superservePauseCapabilities,
+} from './metadata';
+import type { SuperserveConfig } from './metadata';
 
-const DEFAULT_TIMEOUT_MS = 300_000;
+export { SUPERSERVE_SIZE_TEMPLATES, superserveMetadata } from './metadata';
+export type { SuperserveConfig } from './metadata';
 
 import type {
   CommandResult,
@@ -41,50 +51,7 @@ import type {
   Volume,
 } from '@computesdk/provider';
 
-export interface SuperserveConfig {
-  /** Superserve API key. Falls back to `SUPERSERVE_API_KEY` env var. */
-  apiKey?: string;
-  /** API base URL. Falls back to `SUPERSERVE_BASE_URL` env var, then the `@superserve/sdk` default. */
-  baseUrl?: string;
-  /**
-   * Ignored. In ComputeSDK a timeout ends (deletes) a sandbox, and Superserve
-   * has no delete-at-time timer: its `timeoutSeconds` and
-   * `idleTimeoutSeconds` pause the sandbox, and `autoDeleteSeconds` arms on
-   * every pause, user-initiated ones included. Enforce lifetime by calling
-   * `destroy()`; pass Superserve's own pause timers as create options.
-   */
-  timeout?: number;
-  /** Template to boot per standard `sizeClass`; defaults to {@link SUPERSERVE_SIZE_TEMPLATES}. */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
-}
 
-/**
- * Superserve fixes vCPU, memory and disk when a template is built, so each
- * standard size boots its own template. `superserve/base` (2 vCPU / 4 GiB /
- * 8 GiB disk) is built in to every team; the others are team templates
- * built by `scripts/provider-setup.mjs superserve`. The largest listed plan
- * (Pro) caps a sandbox at 16 vCPU / 64 GiB, so `3xl` has no default.
- */
-export const SUPERSERVE_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  xs: 'csdk-node22-1cpu-1gb',
-  sm: 'csdk-node22-1cpu-2gb',
-  md: 'superserve/base',
-  lg: 'csdk-node22-4cpu-8gb',
-  xl: 'csdk-node22-8cpu-16gb',
-  '2xl': 'csdk-node22-16cpu-32gb',
-});
-
-/** Disk the built-in templates fix; team templates take theirs from the build. */
-const BUILT_IN_TEMPLATE_DISK_MIB: Readonly<Record<string, number>> = Object.freeze({ 'superserve/base': 8192 });
-
-/** Native selectors that pick or size the VM; `Sandbox.create` drops the sizing ones silently. */
-const SOURCE_OPTIONS = ['templateId', 'snapshotId', 'sandboxId', 'fromTemplate', 'fromSnapshot'] as const;
-const NATIVE_SIZE_OPTIONS = ['vcpu', 'vcpuCount', 'memoryMib', 'memoryMaxMib', 'diskMib'] as const;
-
-function sizeTemplateOf(config: SuperserveConfig, sizeClass: InstanceSizeClass): string | undefined {
-  const name = config.sizeTemplates?.[sizeClass] ?? SUPERSERVE_SIZE_TEMPLATES[sizeClass];
-  return typeof name === 'string' && name.trim() ? name : undefined;
-}
 
 /** A create that failed because a standard-size template was never built on this team. */
 function missingSizeTemplate(config: SuperserveConfig, templateId: unknown, error: unknown): string | undefined {
@@ -104,12 +71,7 @@ function resolveApiKey(config: SuperserveConfig): string {
   return apiKey;
 }
 
-function resolveBaseUrl(config: SuperserveConfig): string | undefined {
-  // Returns undefined when unset on purpose: the SDK then applies its own
-  // resolution (SUPERSERVE_BASE_URL env var, then its default endpoint), so
-  // we don't duplicate that default and risk it drifting.
-  return config.baseUrl || process.env.SUPERSERVE_BASE_URL || undefined;
-}
+
 
 function generateSandboxName(): string {
   return `cs-${randomUUID().slice(0, 8)}`;
@@ -265,21 +227,26 @@ async function resolveSandboxPath(
 
 function rethrowFriendly(error: unknown, fallbackPrefix: string): never {
   if (error instanceof AuthenticationError) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Superserve authentication failed. Please check your SUPERSERVE_API_KEY environment variable.`,
-    );
+    ), { cause: error });
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
   if (lower.includes('unauthorized') || lower.includes('401') || lower.includes('api key')) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Superserve authentication failed. Please check your SUPERSERVE_API_KEY environment variable.`,
-    );
+    ), { cause: error });
   }
-  if (lower.includes('quota') || lower.includes('limit') || lower.includes('429')) {
-    throw new Error(`Superserve quota or rate limit reached: ${message}`);
+  // A rate limit (retry later) and a quota (won't clear by retrying) read apart,
+  // and the original error rides along as `cause` for its status and retry hint.
+  if (lower.includes('429') || /rate.?limit|too many requests/.test(lower)) {
+    throw Object.assign(new Error(`Superserve rate limit reached: ${message}`), { cause: error });
   }
-  throw new Error(`${fallbackPrefix}: ${message}`);
+  if (lower.includes('quota') || lower.includes('limit')) {
+    throw Object.assign(new Error(`Superserve quota or limit reached: ${message}`), { cause: error });
+  }
+  throw Object.assign(new Error(`${fallbackPrefix}: ${message}`), { cause: error });
 }
 
 // Also serves as `streamCommand`: the SDK streams output over its own exec API
@@ -308,12 +275,7 @@ const runCommand: CommandRunner = async (sandbox, command, options) => {
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    return {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`Superserve runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 };
 
@@ -383,46 +345,12 @@ async function lookupSandbox(sandboxId: string, connection: ResolvedConfig): Pro
 
 export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
   name: 'superserve',
-  regions: {
-    support: config => {
-      const key = config.apiKey || process.env.SUPERSERVE_API_KEY;
-      const endpoint = resolveBaseUrl(config)?.replace(/\/+$/, '');
-      if (endpoint && endpoint !== 'https://api.superserve.ai' && endpoint !== 'https://api-usw.superserve.ai') {
-        return { placement: 'per-account', regions: {} };
-      }
-      if (endpoint === 'https://api-usw.superserve.ai' || (!endpoint && key?.startsWith('ss_live_usw_'))) {
-        return { placement: 'per-account', regions: { 'us-west': ['usw'] } };
-      }
-      return { placement: 'per-account', regions: { 'us-east': ['use'] } };
-    },
-    catalog: () => ({ placement: 'per-account', regions: { 'us-east': ['use'], 'us-west': ['usw'] } }),
-  },
-  sizes: (config, profile, options) => {
-    const opts = options as Record<string, unknown> | undefined;
-    const nativeSize = NATIVE_SIZE_OPTIONS.find(key => opts?.[key] !== undefined);
-    if (nativeSize) {
-      throw new InstanceSizeError('conflict', `cannot combine sizeClass with native Superserve ${nativeSize}; Superserve sizes sandboxes by template`);
-    }
-    const source = SOURCE_OPTIONS.find(key => opts?.[key] !== undefined);
-    if (source) {
-      return { status: 'unsupported', reason: `A Superserve template or snapshot fixes CPU and memory; drop ${source} to boot the standard size template.` };
-    }
-    const templateId = sizeTemplateOf(config, profile.sizeClass);
-    if (!templateId) {
-      return {
-        status: 'unsupported',
-        reason: `Superserve lists at most 16 vCPU / 64 GiB per sandbox (Pro plan); ${profile.sizeClass} needs ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GiB. Set sizeTemplates.${profile.sizeClass} to a custom-size template to use it.`,
-      };
-    }
-    const diskMiB = BUILT_IN_TEMPLATE_DISK_MIB[templateId];
-    return {
-      status: 'supported',
-      nativeOptions: { templateId },
-      ...(diskMiB === undefined ? {} : { resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB } }),
-    };
-  },
+  regions: superserveRegions,
+  sizes: superserveSizes,
   methods: {
     instances: {
+      lifetime: superserveLifetime,
+      commandLimit: superserveCommandLimit,
       create: async (config: SuperserveConfig, options?: CreateInstanceOptions) => {
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);
@@ -544,7 +472,9 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
           provider: 'superserve',
           status,
           createdAt: info.createdAt,
-          timeout: info.timeoutSeconds ? info.timeoutSeconds * 1000 : DEFAULT_TIMEOUT_MS,
+          // The adapter sets no timer (0); a caller-set native auto-pause
+          // `timeoutSeconds` is the only deadline Superserve applies.
+          timeout: info.timeoutSeconds ? info.timeoutSeconds * 1000 : 0,
           metadata: info.metadata,
         };
       },
@@ -645,7 +575,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
         }
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: superservePauseCapabilities,
     },
 
     snapshot: {

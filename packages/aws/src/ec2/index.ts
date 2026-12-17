@@ -13,6 +13,8 @@ import {
   DescribeInstancesCommand,
   EC2Client,
   RunInstancesCommand,
+  StartInstancesCommand,
+  StopInstancesCommand,
   TerminateInstancesCommand,
   paginateDescribeInstances,
   type CreateFleetError,
@@ -34,8 +36,11 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
+import { ec2Lifetime, ec2CommandLimit, ec2PauseCapabilities, PROVIDER } from './metadata.js';
+import type { Ec2SpotOptions } from './metadata.js';
 
-const PROVIDER = 'aws-ec2';
+export { ec2Metadata } from './metadata.js';
+export type { Ec2MetadataConfig, Ec2SpotOptions } from './metadata.js';
 
 export const MANAGED_TAG_KEY = 'computesdk:managed';
 export const SANDBOX_NAME_TAG_KEY = 'computesdk:sandbox-name';
@@ -50,6 +55,8 @@ const INVOCATION_REGISTRATION_GRACE_MS = 30_000;
 const COMMAND_DEADLINE_SLACK_MS = 60_000;
 /** SSM's own default executionTimeout for AWS-RunShellScript. */
 const DEFAULT_EXECUTION_TIMEOUT_S = 3_600;
+/** How long pause/resume wait for the instance to reach stopped/running (EC2 stops can take minutes). */
+const DEFAULT_STATE_TIMEOUT_MS = 600_000;
 /** GetCommandInvocation returns at most this many characters per stream. */
 export const SSM_INLINE_OUTPUT_LIMIT = 24_000;
 /** SSM returns only the first 8,000 characters of stderr inline. */
@@ -80,11 +87,6 @@ export const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   'UnfulfillableCapacity',
 ]);
 
-export interface Ec2SpotOptions {
-  /** Max total Spot price per hour, e.g. "0.05". */
-  maxPricePerHour?: string;
-}
-
 export interface Ec2Config {
   /** Launch template name or id (`lt-...`). It owns AMI, IMDS, root volume, security group, networking, and instance profile. */
   launchTemplate: string;
@@ -100,7 +102,10 @@ export interface Ec2Config {
   spot?: boolean | Ec2SpotOptions;
   /** Static credentials or a provider function. Omit to use the default AWS SDK credential chain. */
   credentials?: AwsCredentialIdentity | AwsCredentialIdentityProvider;
-  /** How long `create` waits for the instance to come Online in SSM (default 120000). */
+  /**
+   * How long `create` (and `resume`) wait for the instance to come Online in SSM (default 120000).
+   * Unrelated to the create `timeout`, which EC2 has no field for (instances run until terminated).
+   */
   readyTimeoutMs?: number;
   /** Base poll interval for SSM readiness and command status (default 2000). */
   pollIntervalMs?: number;
@@ -485,7 +490,9 @@ async function createSandbox(config: Ec2Config, options?: CreateInstanceOptions)
   options?.signal?.throwIfAborted();
 
   const instanceId = await launchInstance(context, options);
-  const timeoutMs = options?.timeout ?? config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+  // The create `timeout` is a lifetime, and EC2 has no lifetime field (ec2Lifetime is unbounded): the
+  // platform enforces it. Readiness has its own deadline.
+  const timeoutMs = config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   try {
     await waitForSsmOnline(context, instanceId, timeoutMs, options?.signal);
     const described = await describeInstance(context, instanceId);
@@ -797,6 +804,44 @@ async function runCommand(sandbox: Ec2Sandbox, command: string, options?: RunCom
   };
 }
 
+async function waitForState(context: Context, instanceId: string, target: 'stopped' | 'running'): Promise<Ec2Instance> {
+  const deadline = Date.now() + DEFAULT_STATE_TIMEOUT_MS;
+  let interval = context.config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  while (true) {
+    const instance = await describeInstance(context, instanceId);
+    if (!instance || isGone(instance)) throw new Error(`EC2 instance ${instanceId} is gone (state: ${instance?.State?.Name ?? 'not found'}).`);
+    if (instance.State?.Name === target) return instance;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(`EC2 instance ${instanceId} did not reach ${target} within ${DEFAULT_STATE_TIMEOUT_MS}ms (state: ${instance.State?.Name}).`);
+    }
+    await sleep(Math.min(interval, remaining));
+    interval = Math.min(interval * 1.5, MAX_POLL_INTERVAL_MS);
+  }
+}
+
+/**
+ * pause = StopInstances: the EBS root volume survives, memory and processes don't. EC2 refuses to stop a
+ * one-time Spot instance or an instance-store-backed AMI; that error surfaces as-is.
+ * https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html
+ */
+async function pauseSandbox(sandbox: Ec2Sandbox): Promise<void> {
+  const context = contextForSandbox(sandbox);
+  await context.clients.ec2.send(new StopInstancesCommand({ InstanceIds: [sandbox.instanceId] }));
+  sandbox.state = (await waitForState(context, sandbox.instanceId, 'stopped')).State?.Name ?? 'stopped';
+}
+
+/** resume = StartInstances, then wait for running and for SSM to come back Online (readyTimeoutMs). */
+async function resumeSandbox(sandbox: Ec2Sandbox): Promise<Ec2Sandbox> {
+  const context = contextForSandbox(sandbox);
+  await context.clients.ec2.send(new StartInstancesCommand({ InstanceIds: [sandbox.instanceId] }));
+  await waitForState(context, sandbox.instanceId, 'running');
+  await waitForSsmOnline(context, sandbox.instanceId, context.config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS);
+  const described = await describeInstance(context, sandbox.instanceId);
+  if (!described || isGone(described)) throw new Error(`EC2 instance ${sandbox.instanceId} is gone after resume.`);
+  return sandboxFromEc2(context, described);
+}
+
 function mapStatus(state: string): InstanceInfo['status'] {
   if (state === 'running' || state === 'pending') return 'running';
   if (state === 'stopped' || state === 'stopping') return 'stopped';
@@ -808,7 +853,8 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
   methods: {
     instances: {
       // EC2 sets no deadline on an instance: it runs until it is terminated.
-      lifetime: { unbounded: true },
+      lifetime: ec2Lifetime,
+      commandLimit: ec2CommandLimit,
       create: createSandbox,
 
       getById: async (config, instanceId) => {
@@ -824,7 +870,8 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
         const pages = paginateDescribeInstances({ client: context.clients.ec2 }, {
           Filters: [
             { Name: `tag:${MANAGED_TAG_KEY}`, Values: ['true'] },
-            { Name: 'instance-state-name', Values: ['pending', 'running'] },
+            // Paused (stopped) sandboxes are still sandboxes: they keep their EBS volume until destroyed.
+            { Name: 'instance-state-name', Values: ['pending', 'running', 'stopping', 'stopped'] },
           ],
         });
         for await (const page of pages) {
@@ -848,6 +895,10 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
 
       runCommand,
 
+      pause: pauseSandbox,
+      resume: resumeSandbox,
+      pauseCapabilities: ec2PauseCapabilities,
+
       getInfo: async (sandbox) => {
         const context = contextForSandbox(sandbox);
         const current = await describeInstance(context, sandbox.instanceId);
@@ -858,7 +909,8 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
           provider: PROVIDER,
           status: mapStatus(state),
           createdAt: sandbox.launchTime,
-          timeout: DEFAULT_EXECUTION_TIMEOUT_S * 1000,
+          // EC2 sets no lifetime (unbounded).
+          timeout: 0,
           metadata: {
             region: sandbox.region,
             instanceType: sandbox.instanceType,

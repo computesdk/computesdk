@@ -67,7 +67,9 @@ interface BuddyConfig {
   resources?: BuddyResources;
   /** Buddy installation — `'US'` (default) or `'EU'`. */
   region?: BuddyRegion;
-  /** Sandbox lifetime in milliseconds, after which Buddy stops it. Defaults to 1 hour. */
+  /** Inactivity in milliseconds after which Buddy stops the sandbox (disk kept). Defaults to 1 hour. */
+  idleTimeout?: number;
+  /** @deprecated Use `idleTimeout`. */
   timeout?: number;
   /** Ports to expose on every sandbox this provider creates. */
   ports?: BuddyPortInput[];

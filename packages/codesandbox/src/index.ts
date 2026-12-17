@@ -4,57 +4,23 @@
 
 import { CodeSandbox } from '@codesandbox/sdk';
 import type { Sandbox as CodesandboxNativeSandbox, SandboxClient } from '@codesandbox/sdk';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, InstanceSizeClass } from '@computesdk/provider';
+import {
+  CODESANDBOX_SIZE_TEMPLATES,
+  SIZE_TIERS,
+  codesandboxMetadata,
+  codesandboxSizes,
+  sizeTemplateOf,
+  codesandboxPauseCapabilities,
+  codesandboxLifetime,
+  codesandboxCommandLimit,
+} from './metadata';
+import type { CodesandboxConfig } from './metadata';
 
-export interface CodesandboxConfig {
-  /** CodeSandbox API key - if not provided, will fallback to CSB_API_KEY environment variable */
-  apiKey?: string;
-  /** Template to use for new sandboxes */
-  templateId?: string;
-  /** Default runtime environment (e.g. 'node', 'python') */
-  runtime?: string;
-  /** Execution timeout in milliseconds */
-  timeout?: number;
-  /** Template id or `namespace@alias` per standard size, overriding CODESANDBOX_SIZE_TEMPLATES (2xl, 3xl). */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
-}
-
-type VmTierName = 'Pico' | 'Nano' | 'Micro' | 'Small' | 'Medium' | 'Large' | 'XLarge';
-
-/**
- * Smallest CodeSandbox VM tier (SDK `VMTier`, docs sdk/pricing) in each standard size.
- * vCPU picks the class, so `xs` takes Pico (1 vCPU / 2 GiB, extra RAM) like `sm`, and
- * `3xl` takes Large (32 vCPU / 64 GiB); XLarge (64/128) is never needed.
- */
-const SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: VmTierName; vcpus: number; memoryMiB: number }>>> = {
-  xs: { tier: 'Pico', vcpus: 1, memoryMiB: 2048 },
-  sm: { tier: 'Pico', vcpus: 1, memoryMiB: 2048 },
-  md: { tier: 'Nano', vcpus: 2, memoryMiB: 4096 },
-  lg: { tier: 'Micro', vcpus: 4, memoryMiB: 8192 },
-  xl: { tier: 'Small', vcpus: 8, memoryMiB: 16384 },
-  '2xl': { tier: 'Medium', vcpus: 16, memoryMiB: 32768 },
-  '3xl': { tier: 'Large', vcpus: 32, memoryMiB: 65536 },
-};
-
-/** codesandbox.io/pricing: 20 GB of storage per VM on every plan and tier. */
-const CODESANDBOX_DISK_MIB = Math.floor(20e9 / 2 ** 20);
-
-/**
- * CodeSandbox applies `vmTier` above Small only to the core count unless the sandbox
- * forks a template built at that tier (docs sdk/specs), so 2xl and 3xl boot these
- * template aliases, built with `csb build <dir> --vm-tier <Tier> --alias <alias>`.
- */
-export const CODESANDBOX_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  '2xl': 'csdk@csdk-node22-16cpu-32gb',
-  '3xl': 'csdk@csdk-node22-32cpu-64gb',
-});
-
-function sizeTemplateOf(config: CodesandboxConfig, sizeClass: InstanceSizeClass): string | undefined {
-  if (!CODESANDBOX_SIZE_TEMPLATES[sizeClass]) return undefined;
-  return config.sizeTemplates?.[sizeClass]?.trim() || CODESANDBOX_SIZE_TEMPLATES[sizeClass];
-}
+export { CODESANDBOX_SIZE_TEMPLATES, codesandboxMetadata };
+export type { CodesandboxConfig };
 
 function missingSizeTemplateHint(config: CodesandboxConfig, templateId: unknown, message: string): string | undefined {
   if (typeof templateId !== 'string' || !/\b404\b|not found/i.test(message)) return undefined;
@@ -268,30 +234,11 @@ async function runToCompletion(
 
 export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig, any, any>({
   name: 'codesandbox',
-  sizes: (config, profile, options) => {
-    if ((options as { vmTier?: unknown } | undefined)?.vmTier !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native CodeSandbox vmTier');
-    }
-    const size = SIZE_TIERS[profile.sizeClass];
-    if (!size) {
-      return { status: 'unsupported', reason: `CodeSandbox has no VM tier for ${profile.sizeClass}.` };
-    }
-    const resolved = { vcpus: size.vcpus, memoryMiB: size.memoryMiB, diskMiB: CODESANDBOX_DISK_MIB };
-    const templateId = sizeTemplateOf(config, profile.sizeClass);
-    if (templateId && (options?.templateId !== undefined || options?.snapshotId !== undefined)) {
-      return {
-        status: 'unsupported',
-        reason: `CodeSandbox gives ${size.tier} its memory only on a template built at that tier; drop templateId/snapshotId to boot the ${profile.sizeClass} size template.`,
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { ...(templateId ? { templateId } : {}), vmTier: { name: size.tier } },
-      resolved,
-    };
-  },
+  sizes: codesandboxSizes,
   methods: {
     instances: {
+      lifetime: codesandboxLifetime,
+      commandLimit: codesandboxCommandLimit,
       create: async (config: CodesandboxConfig, options?: CreateInstanceOptions) => {
         const sdk = sdkFor(config);
         try {
@@ -311,10 +258,10 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (/unauthori[sz]ed|API key/i.test(message)) {
-            throw new Error(`CodeSandbox authentication failed. Please check your CSB_API_KEY environment variable. (${message})`);
+            throw Object.assign(new Error(`CodeSandbox authentication failed. Please check your CSB_API_KEY environment variable. (${message})`), { cause: error });
           }
           const hint = options?.snapshotId ? undefined : missingSizeTemplateHint(config, options?.templateId, message);
-          throw new Error(`Failed to create CodeSandbox sandbox: ${message}${hint ? `. ${hint}` : ''}`);
+          throw Object.assign(new Error(`Failed to create CodeSandbox sandbox: ${message}${hint ? `. ${hint}` : ''}`), { cause: error });
         }
       },
 
@@ -393,8 +340,11 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
             return await run();
           }
         } catch (error) {
-          const exitCode = typeof (error as any)?.exitCode === 'number' ? (error as any).exitCode : 127;
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode, durationMs: Date.now() - startTime };
+          // An SDK error carrying the command's exit code is that command's outcome.
+          if (typeof (error as any)?.exitCode === 'number') {
+            return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: (error as any).exitCode, durationMs: Date.now() - startTime };
+          }
+          throw Object.assign(new Error(`CodeSandbox runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -403,7 +353,8 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
         provider: 'codesandbox',
         status: 'running',
         createdAt: new Date(),
-        timeout: 300000,
+        // No configured lifetime to report (see codesandboxLifetime).
+        timeout: 0,
         metadata: { cluster: sandbox.cluster, bootupType: sandbox.bootupType, isUpToDate: sandbox.isUpToDate }
       }),
 
@@ -448,7 +399,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
       // Hibernate keeps the VM's memory and disk; resume wakes the same sandbox id.
       pause: (sandbox: CodesandboxSandbox) => sandbox.pause(),
       resume: (sandbox: CodesandboxSandbox) => sandbox.resume(),
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: codesandboxPauseCapabilities,
 
       getInstance: (sandbox: CodesandboxSandbox): CodesandboxSandbox => sandbox,
     },

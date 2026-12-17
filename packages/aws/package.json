@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/aws",
-  "version": "1.0.35",
+  "version": "1.0.38",
   "description": "AWS sandbox adapters for ComputeSDK. Run code on Amazon EC2 or in Bedrock AgentCore Code Interpreter.",
   "author": "Garrison",
   "license": "MIT",
@@ -10,10 +10,20 @@
       "import": "./dist/agentcore/index.mjs",
       "require": "./dist/agentcore/index.js"
     },
+    "./agentcore/metadata": {
+      "types": "./dist/agentcore/metadata.d.ts",
+      "import": "./dist/agentcore/metadata.mjs",
+      "require": "./dist/agentcore/metadata.js"
+    },
     "./ec2": {
       "types": "./dist/ec2/index.d.ts",
       "import": "./dist/ec2/index.mjs",
       "require": "./dist/ec2/index.js"
+    },
+    "./ec2/metadata": {
+      "types": "./dist/ec2/metadata.d.ts",
+      "import": "./dist/ec2/metadata.mjs",
+      "require": "./dist/ec2/metadata.js"
     },
     "./package.json": "./package.json"
   },
@@ -22,8 +32,14 @@
       "agentcore": [
         "./dist/agentcore/index.d.ts"
       ],
+      "agentcore/metadata": [
+        "./dist/agentcore/metadata.d.ts"
+      ],
       "ec2": [
         "./dist/ec2/index.d.ts"
+      ],
+      "ec2/metadata": [
+        "./dist/ec2/metadata.d.ts"
       ]
     }
   },
@@ -41,10 +57,10 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-agentcore": "3.1189.0",
-    "@aws-sdk/client-ec2": "3.1189.0",
-    "@aws-sdk/client-s3": "3.1189.0",
-    "@aws-sdk/client-ssm": "3.1189.0",
+    "@aws-sdk/client-bedrock-agentcore": "3.1192.0",
+    "@aws-sdk/client-ec2": "3.1192.0",
+    "@aws-sdk/client-s3": "3.1192.0",
+    "@aws-sdk/client-ssm": "3.1192.0",
     "@aws-sdk/types": "3.975.2",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"

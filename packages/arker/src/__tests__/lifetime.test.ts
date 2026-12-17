@@ -21,10 +21,10 @@ describe('Arker sandbox lifetime (mock)', () => {
     });
   });
 
-  it('leaves a sandbox without a timeout, or with timeout 0, to live until it is destroyed', async () => {
+  it('leaves a sandbox without a timeout to live until it is destroyed', async () => {
     const fork = mockFork();
     await arker({ apiKey: 'ark_test' }).instances.create();
-    await arker({ apiKey: 'ark_test' }).instances.create({ timeout: 0 });
+    await expect(arker({ apiKey: 'ark_test' }).instances.create({ timeout: 0 })).rejects.toMatchObject({ code: 'invalid' });
     for (const [request] of fork.mock.calls) expect(request).not.toHaveProperty('policies');
   });
 

@@ -1,5 +1,26 @@
 # @computesdk/promigence
 
+## 1.0.35
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 1.0.34
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 1.0.33
+
+### Patch Changes
+
+- d407a21: `getUrl()` now returns a Promigence preview URL for the port, minted with `ports.expose` (an unexpired URL already minted for the port is reused) instead of throwing. `protocol` replaces the URL's scheme. An account with previews switched off gets an `UnsupportedError` that says so.
+
 ## 1.0.32
 
 ### Patch Changes

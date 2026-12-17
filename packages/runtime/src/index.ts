@@ -11,6 +11,7 @@ import { defineProvider } from '@computesdk/provider'
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   FileEntry,
@@ -88,8 +89,9 @@ const TIMEOUT_EXIT_CODE = 124
  */
 const DEFAULT_LIFETIME_MS = 1_800_000
 /**
- * The most one lifetime update may set, in seconds (ten years). It counts
- * from now and can be sent again, so it is no cap on the whole lifetime.
+ * The most one `deleteAfterSeconds` may be, in seconds (ten years): "At most
+ * 315360000" (withruntime 1.22.5, dist/generated/sandboxes.d.ts). A create
+ * timeout or an extension past it is sent as 0, "kept until deleted".
  */
 const MAX_DELETE_AFTER_SECONDS = 315_360_000
 /** The longest a command may run through Runtime's exec: 24 hours. */
@@ -239,7 +241,9 @@ function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}):
   const labels = toLabels(options.metadata)
   if (labels) body.labels = { ...body.labels, ...labels }
   if (options.timeout !== undefined) {
-    body.deleteAfterSeconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
+    const seconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
+    // Past the most Runtime takes, no lifetime at all: kept until deleted.
+    body.deleteAfterSeconds = seconds > MAX_DELETE_AFTER_SECONDS ? 0 : seconds
   }
   body.deleteAfterSeconds ??= DEFAULT_LIFETIME_MS / 1000
   const vcpu = firstNumber(options.vcpus, options.vcpu)
@@ -328,6 +332,16 @@ async function runCommand(
   }
 }
 
+/**
+ * One foreground command: `Sandbox.exec` / `execStream` (withruntime 1.22.5). A command with no
+ * `timeoutSeconds` "runs to its end when omitted or 0" (dist/generated/sandboxes.d.ts `ExecRequest`), and
+ * the SDK's request then has no limit of its own (dist/generated/runtime.js `request`: "Undefined:
+ * no limit, the call waits for the run to end"); the answer begins at once and sends a space every
+ * few seconds, so no fetch timeout fires. MAX_COMMAND_TIMEOUT_MS only refuses a longer explicit
+ * `timeout`. A command ends with its sandbox, whose lifetime is declared below.
+ */
+const RUNTIME_COMMAND_LIMIT: DeclaredCommandLimit = { unbounded: true }
+
 export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, RuntimeSnapshot>({
   name: 'runtime',
   methods: {
@@ -402,7 +416,8 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
           provider: 'runtime',
           status: status(info.state),
           createdAt: new Date(info.createdAt ?? Date.now()),
-          timeout: sandboxState.get(sandbox)?.timeoutMs ?? lifetimeMs ?? DEFAULT_LIFETIME_MS,
+          // 0 for one kept until deleted (no deleteAt).
+          timeout: sandboxState.get(sandbox)?.timeoutMs ?? lifetimeMs ?? 0,
           metadata: {
             name: info.name,
             labels: info.labels,
@@ -415,15 +430,17 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         }
       },
 
-      // With no timeout Runtime keeps a sandbox until deleted; this adapter
-      // gives it 30 minutes. Renewals have no total cap.
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      // Unbounded: `deleteAfterSeconds` "0 or omitted: kept until deleted"
+      // (withruntime 1.22.5, dist/generated/sandboxes.d.ts `SandboxCreate`), and
+      // on update "0 takes its end off". With no timeout this adapter gives a
+      // sandbox 30 minutes.
+      lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
+      commandLimit: RUNTIME_COMMAND_LIMIT,
       // `deleteAfterSeconds` on update counts from now and renews the end.
       extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {
-        const seconds = Math.min(
-          Math.ceil(positiveMs(ms, 'lifetime extension') / 1000),
-          MAX_DELETE_AFTER_SECONDS,
-        )
+        const wanted = Math.ceil(positiveMs(ms, 'lifetime extension') / 1000)
+        // Past the most one update takes, take the end off: kept until deleted.
+        const seconds = wanted > MAX_DELETE_AFTER_SECONDS ? 0 : wanted
         // No deleteAt: kept until deleted, so there is no end to move.
         if (!sandbox.info.deleteAt) return
         await sandbox.update({ deleteAfterSeconds: seconds })
@@ -431,6 +448,18 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         const state = sandboxState.get(sandbox)
         if (state) state.timeoutMs = undefined
       },
+
+      // "Pauses a sandbox with its memory and disk kept"; resume brings it back
+      // "where it was, its memory and processes as they were" (withruntime
+      // 1.22.5, dist/generated/sandboxes.d.ts `Sandbox.pause` / `resume`).
+      pause: async (sandbox: RuntimeSandbox) => {
+        await sandbox.pause()
+      },
+      resume: async (sandbox: RuntimeSandbox) => {
+        await sandbox.resume()
+        return sandbox
+      },
+      pauseCapabilities: { memory: true },
 
       getUrl: async (sandbox: RuntimeSandbox, options: { port: number; protocol?: string }) => {
         const { port } = options

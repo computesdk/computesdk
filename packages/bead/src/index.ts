@@ -240,8 +240,15 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
       pauseCapabilities: { memory: true },
 
-      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not bead's.
+      // Unknown: bead publishes no maximum lifetime for create. `NewSandboxV2.timeout` is whole
+      // seconds, `format: int32, minimum: 1` (https://docs.bead.run/openapi.json): a field width,
+      // not a documented cap; the billing limits table names none either (https://docs.bead.run/billing.md).
+      // At the deadline the machine is deleted (https://docs.bead.run/sandbox.md).
+      lifetime: { unknown: true, defaultMs: DEFAULT_TIMEOUT_MS },
+      // Commands run through the e2b SDK's envd stream with its 60 s default disabled
+      // (`timeoutMs: 0`, launch() in process.ts); untimed commands run until they exit.
+      // bead documents no per-command maximum.
+      commandLimit: { unknown: true },
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

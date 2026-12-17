@@ -8,6 +8,11 @@
 import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
 import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
+import { arkerLifetime, arkerCommandLimit, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
+import type { ArkerConfig } from './metadata';
+
+export { arkerMetadata } from './metadata';
+export type { ArkerConfig } from './metadata';
 
 import type { Filesystem, Mount, PatchVmRequest, PolicyDoc, PolicyEntry, ResourcesInput, RunOptions, ScheduleRule, SyncWriteResponse } from '@arker-ai/sdk';
 import type {
@@ -30,61 +35,10 @@ const DEFAULT_REGION = 'us-east-1';
 const DEFAULT_SOURCE = 'ubuntu-small';
 
 /**
- * Catalog bounds of public ArkerHQ goldens (https://arker.ai/docs/vms). A fork
- * takes `resources` per create, but only within its source VM's bounds.
- */
-const GOLDEN_BOUNDS: Record<string, { maxVcpus: number; minMemoryMiB: number; maxMemoryMiB: number }> = {
-  'ubuntu-coding': { maxVcpus: 4, minMemoryMiB: 1024, maxMemoryMiB: 15360 },
-  'ubuntu-coding-8': { maxVcpus: 8, minMemoryMiB: 2560, maxMemoryMiB: 16384 },
-  'ubuntu-coding-32': { maxVcpus: 32, minMemoryMiB: 2560, maxMemoryMiB: 32768 },
-  'ubuntu-full-8': { maxVcpus: 8, minMemoryMiB: 2560, maxMemoryMiB: 16384 },
-};
-/** Same-toolchain goldens a sized create forks from when no source is pinned, smallest first. */
-const SIZED_SOURCES = ['ubuntu-coding', 'ubuntu-coding-8', 'ubuntu-coding-32'];
-/**
  * Public goldens, which have no runs for a fork to copy. (A VM of your own
  * with one of these names is taken for the golden.)
  */
 const PUBLIC_GOLDENS = new Set([DEFAULT_SOURCE, 'ubuntu-full', ...Object.keys(GOLDEN_BOUNDS)]);
-
-const fitsGolden = (name: string, vcpus: number, memoryMiB: number): boolean => {
-  const b = GOLDEN_BOUNDS[name];
-  return !!b && vcpus <= b.maxVcpus && memoryMiB >= b.minMemoryMiB && memoryMiB <= b.maxMemoryMiB;
-};
-
-export interface ArkerConfig {
-  /** Arker API key (starts with `ark_`). Falls back to the ARKER_API_KEY environment variable. */
-  apiKey?: string;
-  /** Region, e.g. `us-east-1`. Falls back to ARKER_REGION, then the us-east-1 default.
-   *  A combined `"<provider>-<region>"` value (e.g. `aws-us-east-1`) is still accepted. */
-  region?: string;
-  /** Compute provider, e.g. `aws`. Falls back to ARKER_PROVIDER, then `aws`.
-   *  The SDK requires provider and region together. */
-  provider?: string;
-  /** Golden source VM to fork on create(). Falls back to ARKER_SOURCE, then `ubuntu-small`. */
-  source?: string;
-  /** Compute platforms to fork onto, e.g. `['graviton4']`. Falls back to ARKER_PLATFORMS (comma-separated). */
-  platforms?: string[];
-  /**
-   * Keep each sandbox running between commands for its `timeout`
-   * (5 minutes when unset, `0` for no limit) or until it is
-   * destroyed; a pause suspends it and resume carries on (default `true`).
-   * With `false`, Arker pauses the VM whenever no command is running, which
-   * also freezes anything a command left running in the background, and bills
-   * only while commands run. The hold starts in the background once the
-   * sandbox's first command returns, so it adds nothing to the time to that
-   * command, and only in the process that created the sandbox: one commanded
-   * only from another process (through `getById`) is not held. Until it
-   * starts, or if the calling process exits first, the sandbox behaves as with
-   * `false`.
-   */
-  keepAwake?: boolean;
-}
-
-const env = (key: string): string | undefined => {
-  const value = typeof process !== 'undefined' ? process.env?.[key] : undefined;
-  return value && value.trim() ? value.trim() : undefined;
-};
 
 /** Known compute providers, used to split a combined `<provider>-<region>` value. */
 const PROVIDER_PREFIXES = ['aws', 'gcp', 'azure', 'arker'] as const;
@@ -633,32 +587,7 @@ const samePath = (a: string, b: string): boolean => mountPoint(a) === mountPoint
 
 export const arker = defineProvider<VM, ArkerConfig>({
   name: 'arker',
-  // Arker sizes per fork with `resources`, bounded by the source VM. Unpinned
-  // creates fork the smallest ubuntu-coding golden that holds the shape.
-  sizes: (config, profile, options) => {
-    // The SDK already rejects sizeClass combined with native `resources`.
-    const { vcpus, memoryMiB } = profile;
-    const sized = { resources: { vcpu: vcpus, memory_mib: memoryMiB } };
-    if (options?.snapshotId) {
-      return { status: 'unknown', reason: 'A snapshot fork keeps its source VM\'s resource bounds, which this adapter has not verified.' };
-    }
-    if (options?.image) {
-      return { status: 'unknown', reason: 'An OCI image fork does not use a golden source VM, so its resource bounds are not the golden bounds this adapter verifies.' };
-    }
-    const pinned = options?.templateId || config.source || env('ARKER_SOURCE');
-    if (pinned) {
-      if (GOLDEN_BOUNDS[pinned] && !fitsGolden(pinned, vcpus, memoryMiB)) {
-        const b = GOLDEN_BOUNDS[pinned];
-        return { status: 'unsupported', reason: `Arker golden ${pinned} forks at 1-${b.maxVcpus} vCPU / ${b.minMemoryMiB}-${b.maxMemoryMiB} MiB, not ${vcpus} vCPU / ${memoryMiB} MiB.` };
-      }
-      return { status: 'supported', nativeOptions: sized };
-    }
-    const golden = SIZED_SOURCES.find((g) => fitsGolden(g, vcpus, memoryMiB));
-    if (!golden) {
-      return { status: 'unsupported', reason: `No public Arker golden forks at ${vcpus} vCPU / ${memoryMiB} MiB.` };
-    }
-    return { status: 'supported', nativeOptions: { templateId: golden, ...sized } };
-  },
+  sizes: arkerSizes,
   methods: {
     instances: {
       // --- Collection operations ---
@@ -955,11 +884,12 @@ export const arker = defineProvider<VM, ArkerConfig>({
         }
         startHold(sandbox);
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: arkerPauseCapabilities,
 
-      // Arker deletes a VM only by a rule: without a timeout (or with one past
-      // the 30 days a rule schedules) a sandbox lives until it is destroyed.
-      lifetime: { unbounded: true },
+      // A timeout up to 30 days becomes an `after_created` delete rule; a longer
+      // one (or none) sets no rule. See arkerLifetime.
+      lifetime: arkerLifetime,
+      commandLimit: arkerCommandLimit,
       extendLifetime,
 
       // --- Filesystem: file bodies over Arker's native sync API, the rest over runCommand ---

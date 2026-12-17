@@ -42,6 +42,7 @@ vi.mock('modal', () => ({
   ModalClient: h.ModalClient,
   NotFoundError: h.NotFoundError,
   SandboxFilesystemNotFoundError: h.SandboxFilesystemNotFoundError,
+  TimeoutError: class extends Error {},
 }));
 
 import { modal } from '../index';

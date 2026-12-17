@@ -1,5 +1,19 @@
 # @computesdk/cloud-run
 
+## 0.1.49
+
+### Patch Changes
+
+- @computesdk/gcp@0.1.33
+
+## 0.1.48
+
+### Patch Changes
+
+- Updated dependencies [dc98d11]
+- Updated dependencies [9ba7047]
+  - @computesdk/gcp@0.1.32
+
 ## 0.1.47
 
 ### Patch Changes

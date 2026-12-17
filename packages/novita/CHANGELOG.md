@@ -1,5 +1,20 @@
 # @computesdk/novita
 
+## 0.0.38
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.0.37
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 0.0.36
 
 ### Patch Changes

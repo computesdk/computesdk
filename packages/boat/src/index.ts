@@ -1,7 +1,12 @@
 import { BoatApi, Configuration, ResponseError } from '@boatdev/sdk';
 import type { CreateSandboxRequest, InitOverrideFunction, RequestOpts, Sandbox } from '@boatdev/sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type { Provider, ProviderSnapshotManager, ProviderTemplateManager, CreateTemplateOptions, InstanceSizeManager } from '@computesdk/provider';
+import { boatLifetime, boatCommandLimit, boatSizes, boatPauseCapabilities, DEFAULT_LIFETIME_MS } from './metadata';
+import type { BoatPreviewDefaults } from './metadata';
+
+export { boatMetadata } from './metadata';
+export type { BoatMetadataConfig, BoatPreviewDefaults } from './metadata';
 import { checked, run } from './commands';
 import { readBoatFile, writeBoatFile } from './files';
 import { saveSnapshot, listSnapshots, templateInfo } from './snapshots';
@@ -68,13 +73,23 @@ function client(config: BoatConfig): BoatApi {
 }
 
 const LIFECYCLE_TIMEOUT_MS = 300_000;
-/** Boat stops a sandbox after one hour when no TTL is given (the SDK's ForkRequest.ttlSeconds). */
-const DEFAULT_LIFETIME_MS = 3_600_000;
 const LIFECYCLE_POLL_MS = 500;
 
 function seconds(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('Boat timeout must be a positive number of milliseconds.');
-  return Math.ceil(ms / 1000);
+  return lifetimeSeconds(ms);
+}
+
+/**
+ * Boat's absolute auto-stop for a create (fresh, template or snapshot restore alike): the
+ * ComputeSDK `timeout` (create, then config) wins, then a native `ttlSeconds` (create, then
+ * `createOptions`, where `null` disables auto-stop), then the one-hour default.
+ */
+function ttlSeconds(lifetimeMs: number | undefined, native: number | null | undefined, configured: number | null | undefined): number | null {
+  if (lifetimeMs !== undefined) return seconds(lifetimeMs);
+  if (native !== undefined) return native;
+  if (configured !== undefined) return configured;
+  return seconds(DEFAULT_LIFETIME_MS);
 }
 
 function isNotFound(error: unknown): boolean {
@@ -125,11 +140,6 @@ function wrap(api: BoatApi, sandbox: Sandbox, preview?: BoatPreviewDefaults) {
   return { instance: { api, id: sandbox.id, name: sandbox.name, ...(preview ? { preview } : {}) }, instanceId: sandbox.id };
 }
 
-export interface BoatPreviewDefaults {
-  public?: boolean;
-  localhost?: boolean;
-  title?: string;
-}
 export interface BoatPreviewOptions extends BoatPreviewDefaults { port: number; protocol?: string }
 
 /** Typed preview controls beyond the portable getUrl interface. */
@@ -157,34 +167,9 @@ export interface BoatProvider extends Provider<BoatSandbox, BoatTemplate, BoatSn
   readonly sizes: InstanceSizeManager;
 }
 
-/** docs.boat.dev/machines: vCPU / GB and GB of disk for your files per machine type. xlarge needs Boat's $100/month plan. */
-const BOAT_SIZE_TYPES: Partial<Record<string, { type: string; diskGb: number }>> = {
-  md: { type: 'small', diskGb: 51 },
-  lg: { type: 'default', diskGb: 51 },
-  xl: { type: 'large', diskGb: 111 },
-  '2xl': { type: 'xlarge', diskGb: 251 },
-};
-
 const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate, BoatSnapshot>({
   name: 'boat',
-  sizes: (config, profile, options) => {
-    if ((options as { type?: unknown } | undefined)?.type !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the native Boat type');
-    }
-    const from = options?.snapshotId ?? options?.templateId ?? (options as { from?: unknown } | undefined)?.from ?? config.createOptions?.from;
-    if (from !== undefined) {
-      return { status: 'unsupported', reason: 'A Boat fork or template keeps its source machine type; drop snapshotId/templateId/from (including createOptions.from) to create a standard size.' };
-    }
-    const machine = BOAT_SIZE_TYPES[profile.sizeClass];
-    if (!machine) {
-      return { status: 'unsupported', reason: `Boat machine types are small (2/4), default (4/8), large (8/16) and xlarge (16/32 GB); ${profile.sizeClass} matches none.` };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { type: machine.type },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: Math.floor((machine.diskGb * 1e9) / 2 ** 20) },
-    };
-  },
+  sizes: boatSizes,
   methods: {
     instances: {
       create: async (config, options) => {
@@ -208,7 +193,7 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
           org: options?.org ?? options?.teamId ?? defaults?.org,
           from: options?.snapshotId ?? options?.templateId ?? options?.from ?? defaults?.from,
           env: options?.envs ?? options?.env ?? defaults?.env,
-          ttlSeconds: lifetime === undefined ? (options?.ttlSeconds === undefined ? defaults?.ttlSeconds : options.ttlSeconds) : seconds(lifetime),
+          ttlSeconds: ttlSeconds(lifetime, options?.ttlSeconds, defaults?.ttlSeconds),
         };
         if (options?.signal?.aborted) throw options.signal.reason ?? new Error('Boat creation aborted.');
         const { sandbox } = await api.create({ createSandboxRequest: request });
@@ -282,9 +267,10 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
       // files survive and running processes do not. Resume wakes the same sandbox id.
       pause: stopAndWait,
       resume: resumeAndWait,
-      pauseCapabilities: { memory: false },
-      // Boat's TTL stops (archives) the sandbox, which can be resumed; no total cap is published.
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MS },
+      pauseCapabilities: boatPauseCapabilities,
+      // Boat's TTL stops (archives) the sandbox and can be disabled; see boatLifetime for sources.
+      lifetime: boatLifetime,
+      commandLimit: boatCommandLimit,
       // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds. extendOnly never moves it
       // earlier and leaves a sandbox with auto-stop disabled as it is (UpdateSandboxRequest).
       extendLifetime: async (sandbox, ms) => {

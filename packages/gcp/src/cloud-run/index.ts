@@ -6,6 +6,7 @@
  * `gcloud beta run deploy --sandbox-launcher`.
  */
 
+import { cloudRunCommandLimit, cloudRunLifetime } from './metadata'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access } from 'node:fs/promises'
@@ -19,78 +20,31 @@ import type {
   InstanceInfo,
 } from '@computesdk/provider'
 
-const PROVIDER = 'cloud-run' as const
+import {
+  CLOUD_RUN_SIZES,
+  PROVIDER,
+  cloudRunSizes,
+  sizeEnvSuffix,
+  sizeGateway,
+  unconfiguredSizeReason,
+  type CloudRunConfig,
+  type CloudRunExecutionMode,
+  type CloudRunMount,
+  type CloudRunSize,
+  type CloudRunSizeGateway,
+} from './metadata'
+
+export {
+  cloudRunMetadata,
+  type CloudRunConfig,
+  type CloudRunExecutionMode,
+  type CloudRunMount,
+  type CloudRunSize,
+  type CloudRunSizeGateway,
+} from './metadata'
+
 const DEFAULT_SANDBOX_BINARY = '/usr/local/gcp/bin/sandbox'
 const DEFAULT_TIMEOUT_MS = 300_000
-
-export interface CloudRunMount {
-  type?: 'bind'
-  src: string
-  dst: string
-}
-
-export type CloudRunExecutionMode = 'ephemeral' | 'stateful'
-
-/**
- * Standard sizes a Cloud Run gateway service can be deployed at. Sandboxes have
- * no CPU/memory controls of their own: they share their gateway instance's
- * `--cpu`/`--memory`, so each size is a separate gateway service
- * (`CLOUD_RUN_SIZE=<size> npx -p @computesdk/gcp computesdk-cloud-run`).
- * Cloud Run instances top out at 8 vCPU, so there is no 2xl.
- */
-export type CloudRunSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
-const CLOUD_RUN_SIZES: readonly CloudRunSize[] = ['xs', 'sm', 'md', 'lg', 'xl']
-
-/** A gateway service deployed at one size; secret and auth token default to the provider's. */
-export interface CloudRunSizeGateway {
-  sandboxUrl: string
-  sandboxSecret?: string
-  gatewayAuthToken?: string
-}
-
-export interface CloudRunConfig {
-  /** URL of the deployed Cloud Run gateway service for remote mode. */
-  sandboxUrl?: string
-  /** Shared bearer token for the deployed Cloud Run gateway service. */
-  sandboxSecret?: string
-  /** Optional Google-signed identity token for Cloud Run services that require IAM auth. */
-  gatewayAuthToken?: string
-  /**
-   * Gateway service per size, used for `sizeClass` or `vcpus`/`memoryMiB` creates.
-   * Defaults to CLOUD_RUN_SANDBOX_URL_<SIZE> (and CLOUD_RUN_SANDBOX_SECRET_<SIZE>, else sandboxSecret).
-   */
-  sizeGateways?: Partial<Record<CloudRunSize, string | CloudRunSizeGateway>>
-  /** Execution mode. Ephemeral uses `sandbox do`; stateful uses `sandbox run`, `exec`, and `delete`. Defaults to ephemeral. */
-  executionMode?: CloudRunExecutionMode
-  /** Path to the Cloud Run sandbox binary. Defaults to CLOUD_RUN_SANDBOX_BINARY or /usr/local/gcp/bin/sandbox. */
-  sandboxBinary?: string
-  /** Sandbox CLI mode. Cloud Run's CLI defaults this to local. */
-  mode?: 'local' | 'container'
-  /** Allow network egress from sandboxed commands. GCP service account access remains blocked by Cloud Run. */
-  allowEgress?: boolean
-  /** Root filesystem to expose to sandboxes. Defaults to /. */
-  rootfs?: string
-  /** Working directory for sandboxed commands or newly-created stateful sessions. */
-  workdir?: string
-  /** Container template name for Cloud Run multi-container services. */
-  template?: string
-  /** Writable persistent host path shared across executions. */
-  persistDir?: string
-  /** Writable overlay directory. Caller is responsible for cleanup. */
-  overlayDir?: string
-  /** Allow mounted filesystems to be writable. */
-  write?: boolean
-  /** Bind mounts to attach to the sandbox. */
-  mounts?: CloudRunMount[]
-  /** Environment variables applied to sandboxed commands or newly-created stateful sessions. */
-  env?: Record<string, string>
-  /** Extra args passed before the sandbox subcommand, e.g. global debug flags. */
-  globalArgs?: string[]
-  /** Extra args passed to `sandbox do` and `sandbox run`. */
-  runArgs?: string[]
-  /** Extra args passed to `sandbox exec` in stateful mode. */
-  execArgs?: string[]
-}
 
 export interface CloudRunSandbox {
   id: string
@@ -168,6 +122,12 @@ async function gatewayFetch(config: CloudRunConfig, path: string, body: Record<s
   return response
 }
 
+/** A failed gateway call, carrying its HTTP status and any Retry-After so a caller can tell a rate limit apart. */
+function gatewayError(response: Response, message: string): Error {
+  const retryAfter = response.headers?.get?.('retry-after') ?? undefined
+  return Object.assign(new Error(message), { status: response.status, ...(retryAfter ? { retryAfter } : {}) })
+}
+
 async function gatewayRequest(config: CloudRunConfig, path: string, body: Record<string, unknown> = {}, session?: GatewaySession): Promise<any> {
   const response = await gatewayFetch(config, path, body, session)
 
@@ -176,10 +136,10 @@ async function gatewayRequest(config: CloudRunConfig, path: string, body: Record
     data = await response.json()
   } catch {
     const text = await response.text().catch(() => '(unreadable)')
-    throw new Error(`Cloud Run gateway request failed: ${response.status} - ${text.slice(0, 200)}`)
+    throw gatewayError(response, `Cloud Run gateway request failed: ${response.status} - ${text.slice(0, 200)}`)
   }
 
-  if (!response.ok) throw new Error(data.error || `Cloud Run gateway request failed: ${response.status}`)
+  if (!response.ok) throw gatewayError(response, data.error || `Cloud Run gateway request failed: ${response.status}`)
   return data
 }
 
@@ -210,26 +170,6 @@ function gatewayHealth(config: CloudRunConfig): Promise<GatewayHealth> {
 
 async function gatewayFeatures(config: CloudRunConfig): Promise<string[]> {
   return (await gatewayHealth(config)).features
-}
-
-function sizeEnvSuffix(size: CloudRunSize): string {
-  return size.toUpperCase()
-}
-
-/** The gateway configured for `size`, with the provider's secret and auth token as defaults. */
-function sizeGateway(config: CloudRunConfig, size: CloudRunSize): CloudRunSizeGateway | undefined {
-  const entry = config.sizeGateways?.[size] ?? process.env[`CLOUD_RUN_SANDBOX_URL_${sizeEnvSuffix(size)}`]
-  if (!entry) return undefined
-  const gateway = typeof entry === 'string' ? { sandboxUrl: entry } : entry
-  return {
-    ...gateway,
-    sandboxSecret: gateway.sandboxSecret ?? process.env[`CLOUD_RUN_SANDBOX_SECRET_${sizeEnvSuffix(size)}`] ?? config.sandboxSecret,
-    gatewayAuthToken: gateway.gatewayAuthToken ?? config.gatewayAuthToken,
-  }
-}
-
-function unconfiguredSizeReason(size: CloudRunSize): string {
-  return `no Cloud Run gateway is configured at size ${size}. Deploy one with \`CLOUD_RUN_SIZE=${size} npx -p @computesdk/gcp computesdk-cloud-run\` and set CLOUD_RUN_SANDBOX_URL_${sizeEnvSuffix(size)} (or sizeGateways.${size}).`
 }
 
 const SHAPES = CLOUD_RUN_SIZES.map(size => `${size} ${INSTANCE_SIZE_PROFILES[size].vcpus} vCPU/${INSTANCE_SIZE_PROFILES[size].memoryMiB} MiB`).join(', ')
@@ -418,7 +358,7 @@ async function execInSandbox(sandbox: CloudRunSandbox, command: string, options?
         durationMs: Math.round(performance.now() - start),
       }
     } catch (error) {
-      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Math.round(performance.now() - start) }
+      throw Object.assign(new Error(`Cloud Run runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error })
     }
   }
 
@@ -468,7 +408,12 @@ async function streamInSandbox(sandbox: CloudRunSandbox, command: string, option
     }), sandbox, controller.signal)
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({})) as { error?: string }
-      throw new Error(data.error || `Cloud Run gateway request failed: ${response.status}`)
+      // Keep the status and Retry-After so a gateway 429 reads as a rate limit.
+      const retryAfter = response.headers.get('retry-after')
+      throw Object.assign(new Error(data.error || `Cloud Run gateway request failed: ${response.status}`), {
+        status: response.status,
+        ...(retryAfter ? { retryAfter } : {}),
+      })
     }
     const decoder = new TextDecoder()
     let buffered = ''
@@ -491,8 +436,11 @@ async function streamInSandbox(sandbox: CloudRunSandbox, command: string, option
     if (exitCode === undefined) throw new Error('Cloud Run gateway stream ended without an exit status')
     return { stdout, stderr, exitCode, durationMs: Math.round(performance.now() - start) }
   } catch (error) {
-    const message = controller.signal.aborted ? `Command timed out after ${options.timeout ?? DEFAULT_TIMEOUT_MS}ms` : error instanceof Error ? error.message : String(error)
-    return { stdout, stderr: stderr || message, exitCode: controller.signal.aborted ? 124 : 127, durationMs: Math.round(performance.now() - start) }
+    if (controller.signal.aborted) {
+      return { stdout, stderr: stderr || `Command timed out after ${options.timeout ?? DEFAULT_TIMEOUT_MS}ms`, exitCode: 124, durationMs: Math.round(performance.now() - start) }
+    }
+    // An API or stream failure throws (docs/sdk/errors.md); the output seen so far rides on the error.
+    throw Object.assign(new Error(`Cloud Run runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error, stdout, stderr })
   } finally {
     clearTimeout(timer)
   }
@@ -509,19 +457,11 @@ type FsRunCommand = (sandbox: CloudRunSandbox, command: string, options?: RunCom
 
 export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, CloudRunSnapshot>({
   name: PROVIDER,
-  sizes: (config, profile, options) => {
-    const create = options as CloudRunCreateOptions | undefined
-    if (create?.vcpus !== undefined || create?.memoryMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with vcpus/memoryMiB')
-    }
-    if (profile.sizeClass === '2xl' || profile.sizeClass === '3xl') {
-      return { status: 'unsupported', reason: 'Cloud Run instances top out at 8 vCPU, and sandboxes share their gateway instance\'s CPU and memory.' }
-    }
-    if (!sizeGateway(config, profile.sizeClass)) return { status: 'unconfigured', reason: unconfiguredSizeReason(profile.sizeClass) }
-    return { status: 'supported', nativeOptions: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB } }
-  },
+  sizes: cloudRunSizes,
   methods: {
     instances: {
+      lifetime: cloudRunLifetime,
+      commandLimit: cloudRunCommandLimit,
       create: async (config: CloudRunConfig = {}, options?: CloudRunCreateOptions) => {
         const snapshotId = options?.snapshotId
         const sized = await resolveSizedGateway(config, options?.vcpus, options?.memoryMiB)
@@ -551,7 +491,7 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
               ...(options?.name != null ? { sandboxId } : {}),
               env: sandboxConfig.env,
               workdir: sandboxConfig.workdir,
-              timeout: options?.timeout,
+              // `timeout` is the lifetime, not the create deadline: the gateway's own default applies.
               ...(snapshotId ? { snapshotId } : {}),
             }), session)
             const createdId = response?.sandboxId ?? options?.name
@@ -573,7 +513,8 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
           const args = [...buildBaseArgs(sandboxConfig), 'run', sandboxId, '--detach']
           pushRunArgs(args, sandboxConfig, options?.envs, options?.directory)
           args.push(...(sandboxConfig.runArgs ?? []))
-          const result = await runSandboxCli(sandboxConfig, args, { timeout: options?.timeout })
+          // The CLI call's own deadline, not the sandbox lifetime.
+          const result = await runSandboxCli(sandboxConfig, args, { timeout: DEFAULT_TIMEOUT_MS })
           if (result.exitCode !== 0) {
             throw new Error(result.stderr || `Failed to create Cloud Run sandbox ${sandboxId}`)
           }
@@ -630,7 +571,8 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
         provider: PROVIDER,
         status: 'running',
         createdAt: sandbox.createdAt,
-        timeout: DEFAULT_TIMEOUT_MS,
+        // No fixed deadline (see cloudRunLifetime).
+        timeout: 0,
         metadata: {
           remote: sandbox.remote,
           executionMode: getExecutionMode(sandbox.config),

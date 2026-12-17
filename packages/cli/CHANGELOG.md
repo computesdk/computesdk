@@ -1,5 +1,45 @@
 # @computesdk/cli
 
+## 2.7.18
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+  - @computesdk/platform@0.2.27
+
+## 2.7.17
+
+### Patch Changes
+
+- 34e2008: Add sandbox pause and resume to the CLI. `compute instances pause [id]` and `compute instances resume [id]` pause a running instance (no compute billed, timeout stopped) and bring it back. `--pause files|memory` on `new`, `create`, `run` and `route` places only on providers that can pause, and `compute {instances,actions} settings set --pause files|memory|none` sets the org's routing rule, which `settings` shows. `get` and `list` show a paused instance, `list --status paused` filters to them, and `extend --for` counts running time, so paused time no longer shortens an extension. `SandboxSummary` gains the optional `pausedAt`, `pausedMs` and `pausedStorageUsd` fields.
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+  - @computesdk/platform@0.2.26
+
+## 2.7.16
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/platform@0.2.25
+
+## 2.7.15
+
+### Patch Changes
+
+- 530537c: Add sandbox lifetimes to the CLI. `compute instances extend [id] --for 2h | --to 6h` keeps a running instance alive longer. `--min-lifetime <duration>` on `new`, `create`, `run` and `route` places only on providers that keep a sandbox running that long. `compute {instances,actions} settings set --min-lifetime <duration|none>` sets the org's routing rule, and `settings` shows it. `settings` also labels the promo pool's `free` strategy, and `route` prints the hold's duration as `72h` instead of raw ms.
+
+## 2.7.14
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/platform@0.2.24
+
 ## 2.7.13
 
 ### Patch Changes

@@ -45,6 +45,7 @@ const TICK_MS = 100;
 const MISSING_READS = 20;
 
 interface Waiter {
+  operation?: string;
   resolve: () => void;
   reject: (error: Error) => void;
   deadline: number;
@@ -63,9 +64,16 @@ class Watcher {
 
   constructor(private readonly config: HeavenConfig, private readonly prefix: string) {}
 
-  wait(name: string, timeoutMs: number): Promise<void> {
+  verified(name: string, operation: string): void {
+    const waiter = this.waiters.get(name);
+    if (!waiter || !operation || waiter.operation !== operation || Date.now() >= waiter.deadline) return;
+    this.waiters.delete(name);
+    waiter.resolve();
+  }
+
+  wait(name: string, timeoutMs: number, operation?: string): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      this.waiters.set(name, { resolve, reject, deadline: Date.now() + timeoutMs, missing: 0 });
+      this.waiters.set(name, { resolve, reject, operation, deadline: Date.now() + timeoutMs, missing: 0 });
       if (!this.looping) void this.loop();
     });
   }
@@ -134,16 +142,25 @@ class Watcher {
 
 const watchers = new Map<string, Watcher>();
 
+function watcherKey(config: HeavenConfig): string {
+  return `${domainOf(config)}\n${apiKeyOf(config)}\n${organizationOf(config) ?? ''}`;
+}
+
 /** The prefix of the names this process generates, so one list request reads all of them. */
 export const NAME_PREFIX = `csdk-${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}-`;
 
 /** Resolves once the Computer is running; rejects if it fails, is deleted or `timeoutMs` passes. */
-export function running(config: HeavenConfig, name: string, timeoutMs: number): Promise<void> {
-  const key = `${domainOf(config)}\n${apiKeyOf(config)}\n${organizationOf(config) ?? ''}`;
+export function running(config: HeavenConfig, name: string, timeoutMs: number, operation?: string): Promise<void> {
+  const key = watcherKey(config);
   let watcher = watchers.get(key);
   if (!watcher) {
     watcher = new Watcher(config, NAME_PREFIX);
     watchers.set(key, watcher);
   }
-  return watcher.wait(name, timeoutMs);
+  return watcher.wait(name, timeoutMs, operation);
+}
+
+/** A create stream confirmed this name running. Ignore late events for a different create. */
+export function verified(config: HeavenConfig, name: string, operation: string): void {
+  watchers.get(watcherKey(config))?.verified(name, operation);
 }

@@ -16,7 +16,7 @@ import type {
 import {
   defineProvider,
   escapeShellArg,
-  InstanceSizeError,
+  lifetimeSeconds,
   TIMEOUT_EXIT_CODE,
 } from '@computesdk/provider';
 import type {
@@ -38,28 +38,20 @@ import {
   streamCodewireCommand,
 } from './process';
 
-export type CodewireIsolationTier = 'standard' | 'gvisor' | 'confidential';
+import {
+  CODEWIRE_SIZE_SHAPES,
+  DEFAULT_TTL_SECONDS,
+  codewireLifetime,
+  codewireCommandLimit,
+  codewireMetadata,
+  codewireRegions,
+  codewireSizes,
+  codewirePauseCapabilities,
+} from './metadata';
+import type { CodewireConfig, CodewireIsolationTier } from './metadata';
 
-export interface CodewireConfig {
-  /** Codewire API key (`cw_...`). Falls back to `CODEWIRE_API_KEY`. */
-  apiKey?: string;
-  /** Codewire organization ID. Falls back to `CODEWIRE_ORGANIZATION_ID` / `CODEWIRE_ORG_ID`, or auto-discovered from the API key. */
-  organizationId?: string;
-  /** Codewire API base URL. Falls back to `CODEWIRE_API_URL` / `CODEWIRE_SERVER_URL` / `https://codewire.sh`. */
-  apiUrl?: string;
-  /** Default isolation tier (`standard` Cloud Hypervisor VM or `gvisor`). Defaults to `standard`. */
-  isolationTier?: CodewireIsolationTier;
-  /** Default sandbox TTL in seconds. Defaults to `3600`. */
-  defaultTtlSeconds?: number;
-  /** Default workspace CPU millicores when not overridden per-create. Omit to use platform warm-pool defaults. */
-  cpuMillicores?: number;
-  /** Default workspace memory in MiB when not overridden per-create. Omit to use platform warm-pool defaults. */
-  memoryMiB?: number;
-  /** Default workspace disk in GiB when not overridden per-create. Omit to use platform warm-pool defaults. */
-  diskGiB?: number;
-  /** Per-request HTTP timeout in milliseconds. Defaults to `120_000`. */
-  timeout?: number;
-}
+export { CODEWIRE_SIZE_SHAPES, codewireMetadata };
+export type { CodewireConfig, CodewireIsolationTier };
 
 export interface CodewireSandboxHandle {
   id: string;
@@ -132,8 +124,10 @@ type ConfigWithContext = CodewireConfig & {
 };
 
 const DEFAULT_API_URL = 'https://codewire.sh';
-const DEFAULT_TTL_SECONDS = 3600;
+/** How long create waits for a new environment to report running (not its lifetime). */
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
+/** Shortest TTL the adapter sends, matching `extendTtl`'s 60 s minimum. */
+const MIN_TTL_SECONDS = 60;
 // `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
 const MIN_TTL_EXTENSION_SECONDS = 60;
 const MAX_TTL_EXTENSION_SECONDS = 86_400;
@@ -150,6 +144,7 @@ const resolvedContextCache = new Map<string, Promise<ResolvedContext>>();
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+/** The TTL (ms) each created handle was given, for `getInfo().timeout`. */
 const sandboxTimeouts = new WeakMap<CodewireSandboxHandle, number>();
 
 // Codewire FileService/WriteFiles caps concurrent write batches per environment at 2.
@@ -183,16 +178,7 @@ async function withWriteSlot<T>(
   }
 }
 
-export const CODEWIRE_SIZE_SHAPES: Readonly<
-  Partial<Record<InstanceSizeClass, { vcpus: number; memoryMiB: number; diskGiB: number }>>
-> = Object.freeze({
-  xs: Object.freeze({ vcpus: 1, memoryMiB: 1024, diskGiB: 120 }),
-  sm: Object.freeze({ vcpus: 1, memoryMiB: 2048, diskGiB: 120 }),
-  md: Object.freeze({ vcpus: 2, memoryMiB: 4096, diskGiB: 120 }),
-  lg: Object.freeze({ vcpus: 4, memoryMiB: 8192, diskGiB: 120 }),
-  xl: Object.freeze({ vcpus: 8, memoryMiB: 16384, diskGiB: 120 }),
-  '2xl': Object.freeze({ vcpus: 16, memoryMiB: 32768, diskGiB: 120 }),
-});
+
 
 function resolveApiKey(config: CodewireConfig): string {
   const apiKey = config.apiKey ?? process.env.CODEWIRE_API_KEY;
@@ -487,39 +473,8 @@ export const codewire = defineProvider<
   CodewireSnapshot
 >({
   name: 'codewire',
-  regions: {
-    // Codewire hosted runtime clusters currently run in Europe (ams3, fra).
-    support: () => ({ placement: 'fixed', regions: { eu: ['eu'] } }),
-  },
-  sizes: (_config, profile, options) => {
-    const raw = options as Record<string, unknown> | undefined;
-    if (raw?.cpuMillicores !== undefined || raw?.diskGiB !== undefined) {
-      throw new InstanceSizeError(
-        'conflict',
-        'cannot combine sizeClass with native Codewire cpuMillicores/diskGiB'
-      );
-    }
-    const shape = CODEWIRE_SIZE_SHAPES[profile.sizeClass];
-    if (!shape) {
-      return {
-        status: 'unsupported',
-        reason: 'Codewire standard sizes span xs (1/1 GiB) through 2xl (16/32 GiB).',
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: {
-        cpuMillicores: shape.vcpus * 1000,
-        memoryMiB: shape.memoryMiB,
-        diskGiB: shape.diskGiB,
-      },
-      resolved: {
-        vcpus: shape.vcpus,
-        memoryMiB: shape.memoryMiB,
-        diskMiB: shape.diskGiB * 1024,
-      },
-    };
-  },
+  regions: codewireRegions,
+  sizes: codewireSizes,
   methods: {
     instances: {
       create: async (config: ConfigWithContext, options?: CreateInstanceOptions) => {
@@ -559,10 +514,13 @@ export const codewire = defineProvider<
         const hasExplicitResources =
           cpuMillicores !== undefined || memoryMiB !== undefined || diskGiB !== undefined;
 
-        const timeoutMs = raw.timeout ?? DEFAULT_READY_TIMEOUT_MS;
+        // `timeout` is the sandbox lifetime: it becomes the TTL (auto-delete), which
+        // has no documented cap (see codewireLifetime), so any length is sent as is. Readiness
+        // waits its own budget, never the lifetime.
+        const readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS;
         const ttlSeconds =
           raw.ttlSeconds ??
-          (raw.timeout ? Math.max(60, Math.ceil(raw.timeout / 1000)) : undefined) ??
+          (raw.timeout ? Math.max(MIN_TTL_SECONDS, lifetimeSeconds(raw.timeout)) : undefined) ??
           config.defaultTtlSeconds ??
           DEFAULT_TTL_SECONDS;
 
@@ -614,11 +572,11 @@ export const codewire = defineProvider<
           // state === "running" inline) avoid an extra getEnvironment() round trip.
           const env = await ctx.client.environments.create(createReq);
           if (env.state !== 'running') {
-            await env.waitReady({ timeout: timeoutMs, interval: 250 });
+            await env.waitReady({ timeout: readyTimeoutMs, interval: 250 });
           }
 
           const handle = fromEnvironment(ctx, env);
-          sandboxTimeouts.set(handle, timeoutMs);
+          sandboxTimeouts.set(handle, ttlSeconds * 1000);
           return { instance: handle, instanceId: handle.id };
         }
 
@@ -645,11 +603,11 @@ export const codewire = defineProvider<
           wait: false,
         });
         if (sandbox.state !== 'running') {
-          await sandbox.waitReady({ timeout: timeoutMs, interval: 250 });
+          await sandbox.waitReady({ timeout: readyTimeoutMs, interval: 250 });
         }
 
         const handle = fromSandbox(ctx, sandbox);
-        sandboxTimeouts.set(handle, timeoutMs);
+        sandboxTimeouts.set(handle, ttlSeconds * 1000);
         return { instance: handle, instanceId: handle.id };
       },
 
@@ -751,10 +709,12 @@ export const codewire = defineProvider<
       ): Promise<ProcessHandle> =>
         startCodewireProcess(await ensureSandbox(handle), command, options),
 
-      // Codewire has no total cap in its SDK, and each TTL extension may be
-      // repeated, so no maxMs is declared. The adapter sends a one-hour TTL
-      // unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
-      lifetime: { defaultMs: DEFAULT_TTL_SECONDS * 1000 },
+      // No documented cap (see codewireLifetime).
+      // The adapter sends a one-hour TTL unless the caller sets
+      // `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+      lifetime: codewireLifetime,
+      // See codewireCommandLimit (metadata.ts).
+      commandLimit: codewireCommandLimit,
       extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
         // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
         // add what it takes to reach now + ms from the current deadline.
@@ -776,7 +736,8 @@ export const codewire = defineProvider<
         provider: 'codewire',
         status: mapStatus(handle.state),
         createdAt: new Date(handle.createdAt),
-        timeout: sandboxTimeouts.get(handle) ?? DEFAULT_READY_TIMEOUT_MS,
+        // The TTL this adapter sent; 0 for a handle it didn't create (TTL unknown).
+        timeout: sandboxTimeouts.get(handle) ?? 0,
         metadata: {
           isolationTier: handle.isolationTier,
           cpuMillicores: handle.cpuMillicores,
@@ -821,7 +782,7 @@ export const codewire = defineProvider<
         handle.state = 'running';
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: codewirePauseCapabilities,
 
       filesystem: {
         readFile: async (

@@ -82,6 +82,15 @@ describe('Boat lifecycle', () => {
     expect(api.create).toHaveBeenLastCalledWith({ createSandboxRequest: expect.objectContaining({ ttlSeconds: null, env: { HELLO: 'native' }, org: 'team' }) });
   });
 
+  it('applies the one-hour default when nothing sets a lifetime, and maps a timeout on every create path', async () => {
+    await provider().instances.create();
+    expect(api.create.mock.lastCall?.[0].createSandboxRequest.ttlSeconds).toBe(3600);
+    await provider().instances.create({ templateId: 'tpl', timeout: 72 * 3_600_000 });
+    expect(api.create.mock.lastCall?.[0].createSandboxRequest).toMatchObject({ from: 'tpl', ttlSeconds: 72 * 3600 });
+    await provider().instances.create({ snapshotId: 'snap', timeout: 1 });
+    expect(api.create.mock.lastCall?.[0].createSandboxRequest).toMatchObject({ from: 'snap', ttlSeconds: 1 });
+  });
+
   it('deletes a newly created sandbox when provisioning fails and preserves cleanup failures', async () => {
     api.get.mockResolvedValue({ sandbox: { ...info, state: 'error' } });
     await expect(provider().instances.create()).rejects.toThrow('terminal state error');
@@ -188,9 +197,14 @@ describe('Boat lifecycle', () => {
     await expect(instance.pause!()).rejects.toThrow('snapshot upload failed');
   });
 
-  it('declares a one-hour default lifetime and renews it from now in whole seconds', async () => {
+  it('declares an unbounded lifetime with a one-hour default and renews it from now in whole seconds', async () => {
     const sdk = provider();
-    expect(sdk.instances.lifetime).toEqual({ defaultMs: 3_600_000, extendable: true });
+    expect(sdk.instances.lifetime).toEqual({
+      maxMs: 7_200_000,
+      defaultMs: 3_600_000,
+      maxMsByPlan: { trial: 7_200_000, paid: 2_592_000_000 },
+      extendable: true,
+    });
     const instance = await sdk.instances.create();
     api.update.mockResolvedValue({ sandbox: info });
     await instance.extendLifetime!(1_500);

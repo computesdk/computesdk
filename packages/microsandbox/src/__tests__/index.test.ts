@@ -35,6 +35,7 @@ const { mock, resetMock } = vi.hoisted(() => {
     createdStatus: 'running',
     skipSandboxOnError: false,
     liveSnapshotUnsupported: true,
+    cloudLiveSnapshotUnsupported: false,
     liveSnapshotAttempts: 0,
     configuredContextKind: 'local' as 'local' | 'remote',
     configuredContextOptions: {} as Record<string, unknown>,
@@ -467,6 +468,13 @@ vi.mock('microsandbox', () => {
               if (scope === 'full') {
                 mock.liveSnapshotAttempts++;
                 if (mock.liveSnapshotUnsupported) throw err('unsupported', 'unsupported');
+              } else if (
+                kind === 'remote' &&
+                mock.cloudLiveSnapshotUnsupported &&
+                sourceSandbox &&
+                mock.sandboxes.get(sourceSandbox)?.statusValue === 'running'
+              ) {
+                throw err('POST /v1/snapshots: stop the sandbox before snapshotting it', 'cloudHttp');
               }
               const cp = {
                 name,
@@ -1122,7 +1130,7 @@ describe('microsandbox provider', () => {
     await expect(provider.snapshot!.delete(snap.id)).resolves.toBeUndefined();
   });
 
-  it('supports cloud disk snapshots, rejects full scope and ephemeral sources', async () => {
+  it('supports live cloud disk snapshots, legacy stop fallback, and rejects full scope or ephemeral sources', async () => {
     const provider = microsandbox({ apiKey: 'key' });
     expect(provider.snapshot?.capabilities).toEqual({
       scope: 'rootfs',
@@ -1130,20 +1138,27 @@ describe('microsandbox provider', () => {
       destroysSource: false,
       source: 'kept',
       excludes: ['/tmp'],
+      fork: true,
       readiness: 'immediate',
       createOptions: { ephemeral: false },
     });
 
     const ephemeral = await provider.instances.create({ name: 'ephemeral-box' });
     await expect(provider.snapshot!.create(ephemeral.instanceId)).rejects.toThrow(
-      /ephemeral.*ephemeral: false/,
+      /persistent sandbox.*ephemeral: false/,
     );
     expect(mock.stopAttempts).toBe(0);
 
     const persistent = await provider.instances.create({ name: 'disk-src', ephemeral: false });
-    const snap = await provider.snapshot!.create(persistent.instanceId, { name: 'disk-snap' });
-    expect(snap.metadata.scope).toBe('disk');
+    const liveSnap = await provider.snapshot!.create(persistent.instanceId, { name: 'live-disk-snap' });
+    expect(liveSnap.metadata.scope).toBe('disk');
     expect(mock.liveSnapshotAttempts).toBe(0);
+    expect(mock.stopAttempts).toBe(0);
+    expect(mock.ensureRunningCalls).toBe(0);
+
+    mock.cloudLiveSnapshotUnsupported = true;
+    const fallbackSnap = await provider.snapshot!.create(persistent.instanceId, { name: 'disk-snap' });
+    expect(fallbackSnap.metadata.scope).toBe('disk');
     expect(mock.stopAttempts).toBe(1);
     expect(mock.ensureRunningCalls).toBe(1);
 
@@ -1151,7 +1166,7 @@ describe('microsandbox provider', () => {
       provider.snapshot!.create(persistent.instanceId, { name: 'bad', scope: 'full' }),
     ).rejects.toThrow(/does not support live full-memory snapshots/i);
 
-    await provider.instances.create({ name: 'cloud-restored', snapshotId: snap.id });
+    await provider.instances.create({ name: 'cloud-restored', snapshotId: liveSnap.id });
     expect(mock.created.at(-1)?.allowMissingResources).toBeUndefined();
   });
 

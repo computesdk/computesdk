@@ -4,21 +4,16 @@
 
 import { Leap0Client } from 'leap0';
 import type { Sandbox as Leap0Sandbox } from 'leap0';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
+import {
+  LEAP0_DEFAULT_LIFETIME_MS, LEAP0_MIN_LIFETIME_S, leap0Lifetime, leap0CommandLimit, LEAP0_LIMITS, leap0Metadata, leap0PauseCapabilities, leap0Sizes,
+} from './metadata';
+import type { Leap0Config } from './metadata';
 
-export interface Leap0Config {
-  /** Leap0 API key - if not provided, will use LEAP0_API_KEY environment variable */
-  apiKey?: string;
-  /** Base URL for the Leap0 API (default: https://api.leap0.dev) */
-  baseUrl?: string;
-  /** Sandbox domain for URL generation (default: sandbox.leap0.dev) */
-  sandboxDomain?: string;
-  /** Client timeout in seconds */
-  timeout?: number;
-  /** Default template name to use when creating sandboxes (e.g. 'system/debian:bookworm') */
-  template?: string;
-}
+export { LEAP0_LIMITS, leap0Metadata };
+export { LEAP0_MAX_LIFETIME_MS, LEAP0_DEFAULT_LIFETIME_MS } from './metadata';
+export type { Leap0Config };
 
 const sandboxToClient = new Map<string, Leap0Client>();
 
@@ -37,32 +32,13 @@ function createLeap0Client(config: Leap0Config): Leap0Client {
   });
 }
 
-/** Per-sandbox limits from https://leap0.dev/docs/limits (also enforced by the leap0 SDK). */
-export const LEAP0_LIMITS = Object.freeze({ maxVcpu: 8, maxMemoryMiB: 8192, diskMiB: 10240 });
-
 const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
   name: 'leap0',
-  sizes: (_config, profile, options) => {
-    if (options?.vcpu !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Leap0 vcpu/memory');
-    }
-    if (options?.snapshotId !== undefined) {
-      return { status: 'unsupported', reason: 'Leap0 snapshot restores take vCPU/memory from the snapshot, not the request.' };
-    }
-    if (profile.vcpus > LEAP0_LIMITS.maxVcpu || profile.memoryMiB > LEAP0_LIMITS.maxMemoryMiB) {
-      return {
-        status: 'unsupported',
-        reason: `Leap0 sandboxes allow at most ${LEAP0_LIMITS.maxVcpu} vCPU and ${LEAP0_LIMITS.maxMemoryMiB} MiB memory; ${profile.sizeClass} needs ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { vcpu: profile.vcpus, memory: profile.memoryMiB },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: LEAP0_LIMITS.diskMiB },
-    };
-  },
+  sizes: leap0Sizes,
   methods: {
     instances: {
+      lifetime: leap0Lifetime,
+      commandLimit: leap0CommandLimit,
       create: async (config: Leap0Config, options?: CreateInstanceOptions) => {
         const client = createLeap0Client(config);
 
@@ -77,7 +53,8 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
 
         const sandbox = await client.sandboxes.create({
           templateName,
-          timeout: _timeout ? Math.ceil(_timeout / 60000) : undefined,
+          // Leap0's `timeout` is in seconds (see leap0Lifetime), at least 60; none keeps its 300 s default.
+          timeout: _timeout ? Math.max(LEAP0_MIN_LIFETIME_S, lifetimeSeconds(_timeout)) : undefined,
           envVars: envs,
           ...providerOptions,
         });
@@ -143,7 +120,7 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
           const result = await sandbox.process.execute(execParams);
           return { stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          throw Object.assign(new Error(`Leap0 runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -152,7 +129,8 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
         provider: 'leap0',
         status: 'running',
         createdAt: sandbox.createdAt ? new Date(sandbox.createdAt) : new Date(),
-        timeout: sandbox.timeout ? sandbox.timeout * 60000 : 300000,
+        // `timeout` is echoed in seconds, as create sends it.
+        timeout: sandbox.timeout ? sandbox.timeout * 1000 : LEAP0_DEFAULT_LIFETIME_MS,
         metadata: { templateId: sandbox.templateId },
       }),
 
@@ -204,6 +182,16 @@ const _provider = defineProvider<Leap0Sandbox, Leap0Config>({
       },
 
       getInstance: (sandbox: Leap0Sandbox): Leap0Sandbox => sandbox,
+
+      // Pause saves memory and disk (POST /v1/sandbox/{id}/pause). There is no resume endpoint: a paused
+      // sandbox "resumes automatically when it receives a request", so resume sends one no-op command.
+      pause: async (sandbox: Leap0Sandbox): Promise<void> => {
+        await sandbox.pause();
+      },
+      resume: async (sandbox: Leap0Sandbox): Promise<void> => {
+        await sandbox.process.execute({ command: 'true' });
+      },
+      pauseCapabilities: leap0PauseCapabilities,
     },
   },
 });

@@ -31,6 +31,8 @@ import type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
+  DeclaredCommandLimit,
   CreateVolumeOptions,
   ListVolumesOptions,
   ProcessRuntimeOptions,
@@ -51,6 +53,7 @@ import { ShellFileSystem } from './shell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
+import { resolveLifetimeOptions, validateExtendMs } from '../lifetime';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
 import type { SandboxPlan } from '../router/types.js';
 
@@ -363,11 +366,18 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   resume?: (instance: TInstance) => Promise<TInstance | void>;
   pauseCapabilities?: PauseCapabilities;
 
-  /** How long instances may live. `extendable` is derived from `extendLifetime`. */
-  lifetime?: Omit<LifetimeCapabilities, 'extendable'>;
+  /**
+   * The configured running interval: `maxMs`, `unbounded`, or `unknown`.
+   * `extendable` is derived
+   * from `extendLifetime`. An undeclared or unknown limit never qualifies for
+   * `minLifetimeMs`.
+   */
+  lifetime?: DeclaredLifetime;
+  /** How long one foreground command can run (`maxMs`, `unbounded`, `unknown`); a declaration only. */
+  commandLimit?: DeclaredCommandLimit;
   /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
-   * Keeps the instance alive for `ms` more from now, within `lifetime.maxMs`:
+   * Keeps the instance alive for `ms` more from now (passed to the provider as is):
    * the deadline becomes now + `ms`, not the old deadline + `ms`. A vendor
    * that can only add time adds what that takes, and adds nothing when the
    * deadline is already later.
@@ -574,7 +584,10 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     }
     if (methods.extendLifetime) {
       const extend = methods.extendLifetime.bind(methods);
-      this.extendLifetime = (ms) => extend(this.instance, ms);
+      this.extendLifetime = async (ms) => {
+        const declared = methods.lifetime ? { ...methods.lifetime, extendable: true } : undefined;
+        await extend(this.instance, validateExtendMs(providerName, declared, ms));
+      };
     }
   }
 
@@ -1151,6 +1164,7 @@ function abortPromise(signal?: AbortSignal): Promise<never> {
 class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceManager<TInstance> {
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
+  readonly commandLimit?: DeclaredCommandLimit;
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
   constructor(
     private config: TConfig,
@@ -1165,8 +1179,16 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     if (methods.lifetime?.unbounded && methods.lifetime.maxMs !== undefined) {
       throw new Error(`${providerName}: lifetime declares both maxMs and unbounded; a provider has a limit or it doesn't`);
     }
+    if (methods.lifetime?.routed && (methods.lifetime.maxMs !== undefined || methods.lifetime.unbounded)) {
+      throw new Error(`${providerName}: a routed lifetime declares no maxMs or unbounded of its own`);
+    }
+    if (methods.commandLimit) {
+      const kinds = ['maxMs', 'unbounded', 'routed', 'unknown'].filter((k) => (methods.commandLimit as Record<string, unknown>)[k] !== undefined);
+      if (kinds.length !== 1) throw new Error(`${providerName}: commandLimit declares exactly one of maxMs / unbounded / routed / unknown`);
+      this.commandLimit = methods.commandLimit;
+    }
     if (methods.lifetime || methods.extendLifetime) {
-      this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
+      this.lifetime = { ...(methods.lifetime as Omit<LifetimeCapabilities, 'extendable'> | undefined), extendable: !!methods.extendLifetime };
     }
     const plan = methods.plan;
     if (plan) {
@@ -1199,6 +1221,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const standardRequest = hasInstanceSizeRequest(options);
     if (standardRequest) validateInstanceSizeOptions(options!);
     throwIfAborted(options?.signal);
+    options = resolveLifetimeOptions(this.providerName, this.lifetime, options);
     let sizing: InstanceSizeMetadata | undefined;
     if (standardRequest && options) {
       const resolution = this.providerInstance.sizes!.resolve(options.sizeClass!, options);
@@ -1488,3 +1511,5 @@ export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnaps
     return new GeneratedProvider(config, providerConfig);
   };
 }
+
+

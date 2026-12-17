@@ -7,10 +7,11 @@
  * has no SDK dependency.
  */
 
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   InstanceInfo,
   CreateInstanceOptions,
   FileEntry,
@@ -272,10 +273,23 @@ async function stream(instance: SandboxCliInstance, command: string, options: Ru
 /**
  * Create a sandbox-cli provider instance using the factory pattern
  */
+/**
+ * One foreground command is one buffered `POST /v1/sandboxes/{id}/run` answered when the command
+ * ends (`run`, plain `fetch` in `ApiClient.request`), so Node's fetch gives up after 300 s
+ * waiting for the response headers, whatever `timeout` (sent as `timeout_secs`) asks for.
+ */
+const SANDBOX_CLI_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 300_000 };
+
 export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
   name: 'sandbox-cli',
   methods: {
     instances: {
+      // Unbounded: a self-hosted server, "a sandbox without a lifetime has neither [lifetime_secs nor
+      // expires_at]", and `limits.max_lifetime_secs` defaults to "0 (none)"
+      // (github.com/Amitgb14/sandbox-cli docs/api/v1.md "Also on create",
+      // docs/sandboxd.md). An operator may set a cap; the server refuses (400) a request past it.
+      lifetime: { unbounded: true },
+      commandLimit: SANDBOX_CLI_COMMAND_LIMIT,
       create: async (config: SandboxCliConfig, options?: CreateInstanceOptions) => {
         const client = new ApiClient(config);
         const o = options || {};
@@ -362,6 +376,37 @@ export const sandboxCli = defineProvider<SandboxCliInstance, SandboxCliConfig>({
           metadata: { state: s.state, image: s.image, cpus: s.cpus, memoryMb: s.memory_mb, name: s.name, labels: s.labels },
         };
       },
+
+      /**
+       * Keeps the sandbox `ms` more from now. `lifetime_secs` counts from
+       * `created_at` (PATCH /v1/sandboxes/{ref}, docs/api/v1.md), so it becomes
+       * the sandbox's age plus `ms`, rounded up. One without a lifetime has no
+       * end to move. The server refuses (400/403) a lifetime past its
+       * `max_lifetime_secs` or, through a gateway, a longer one from a non-admin key.
+       */
+      extendLifetime: async (instance: SandboxCliInstance, ms: number): Promise<void> => {
+        const { client, sandbox } = instance;
+        const s = await client.json<ApiSandbox>('GET', client.sbx(sandbox.id));
+        if (!s.lifetime_secs) return;
+        const age = Math.max(Date.now() - new Date(s.created_at).getTime(), 0);
+        const lifetime_secs = lifetimeSeconds(age + ms);
+        const updated = await client.json<ApiSandbox>('PATCH', client.sbx(sandbox.id), { lifetime_secs });
+        instance.sandbox = updated ?? { ...s, lifetime_secs };
+      },
+
+      // POST …/suspend keeps "memory, processes and disk"; …/resume "brings it
+      // back as it was" (docs/api/v1.md "Suspend, resume and snapshots"). Needs
+      // the server's `suspend` capability: without it the server answers 501.
+      pause: async (instance: SandboxCliInstance): Promise<void> => {
+        const { client, sandbox } = instance;
+        await client.json('POST', client.sbx(sandbox.id) + '/suspend');
+      },
+      resume: async (instance: SandboxCliInstance): Promise<SandboxCliInstance> => {
+        const { client, sandbox } = instance;
+        const resumed = await client.json<ApiSandbox>('POST', client.sbx(sandbox.id) + '/resume');
+        return { client, sandbox: resumed?.id ? resumed : sandbox };
+      },
+      pauseCapabilities: { memory: true },
 
       getUrl: async (): Promise<string> => {
         // A port is reached through the API's tunnel (an upgraded connection to

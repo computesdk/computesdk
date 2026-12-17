@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/agent37",
-  "version": "0.1.27",
+  "version": "0.1.29",
   "description": "Agent37 sandbox adapter for ComputeSDK. Run code in persistent Linux sandboxes with per-port preview URLs.",
   "author": "Agent37",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

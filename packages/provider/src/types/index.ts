@@ -30,6 +30,8 @@ export type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
+  DeclaredCommandLimit,
 } from 'computesdk';
 
 // Deprecated Sandbox* aliases for backwards compatibility

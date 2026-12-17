@@ -1,5 +1,20 @@
 # @computesdk/just-bash
 
+## 0.4.54
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.4.53
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 0.4.52
 
 ### Patch Changes

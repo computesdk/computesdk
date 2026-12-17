@@ -6,7 +6,7 @@
  * providers and covers all core functionality.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 // @ts-ignore - workspace reference
 import type { Provider, ProviderInstance, CommandResult, FileEntry, RunCommandOptions, InstanceInfo, ProcessTier } from '@computesdk/provider';
 
@@ -76,6 +76,10 @@ export interface ProviderTestConfig {
   supportsSnapshots?: boolean;
   /** Timeout for pause and snapshot tests (default: 300000) */
   lifecycleTimeout?: number;
+  /** Reuse one sandbox for the cheap conformance tests instead of creating one per test. */
+  shareSandbox?: boolean;
+  /** Skip pause/resume and snapshot create/restore coverage. */
+  skipLifecycle?: boolean;
 }
 
 /**
@@ -112,6 +116,8 @@ export function defineProviderTests(config: ProviderTestConfig) {
     supportsPauseResume = !!config.provider.sandbox.pause,
     supportsSnapshots = !!config.provider.snapshot?.capabilities,
     lifecycleTimeout = 300000,
+    shareSandbox = false,
+    skipLifecycle = false,
   } = config;
 
   return () => {
@@ -147,8 +153,19 @@ export function defineProviderTests(config: ProviderTestConfig) {
       }
     };
 
+    beforeAll(async () => {
+      if (!shareSandbox) return;
+      try {
+        sandbox = await createSandbox();
+      } catch (error) {
+        if (failFastOnCreateError) setupFailure = { error };
+        throw error;
+      }
+    }, 90000);
+
     beforeEach(async () => {
       if (setupFailure) throw setupFailure.error;
+      if (shareSandbox) return;
       try {
         sandbox = sandboxToCleanUp = await createSandbox();
       } catch (error) {
@@ -160,6 +177,10 @@ export function defineProviderTests(config: ProviderTestConfig) {
     afterEach(async () => {
       if (sandboxToCleanUp) await cleanupSandbox(sandboxToCleanUp);
       sandboxToCleanUp = undefined;
+    }, 30000);
+
+    afterAll(async () => {
+      if (shareSandbox && sandbox) await cleanupSandbox(sandbox);
     }, 30000);
 
     it('should create a sandbox with valid ID', () => {
@@ -485,14 +506,69 @@ export function defineProviderTests(config: ProviderTestConfig) {
     };
 
     const lifetime = provider.sandbox.lifetime;
+
+    // Runs with or without credentials: the declaration is static, and each
+    // refusal is decided before the adapter's create is ever called.
+    describe('Lifetime declaration', () => {
+      const lifetimeError = async (options: Record<string, unknown>) => {
+        try {
+          await provider.sandbox.create(options as any);
+        } catch (error) {
+          return error as { name?: string; code?: string };
+        }
+        throw new Error(`create(${JSON.stringify(options)}) should have been refused before create`);
+      };
+
+      it('should declare its command limit: maxMs, unbounded, routed, or unknown', () => {
+        const commandLimit = (provider.sandbox as { commandLimit?: Record<string, unknown> }).commandLimit;
+        expect(commandLimit, `${name} declares no sandbox.commandLimit`).toBeDefined();
+        const kinds = ['maxMs', 'unbounded', 'routed', 'unknown'].filter((k) => commandLimit![k] !== undefined);
+        expect(kinds.length, `${name} commandLimit must state exactly one of maxMs / unbounded / routed / unknown`).toBe(1);
+        if (commandLimit!.maxMs !== undefined) expect(commandLimit!.maxMs).toBeGreaterThan(0);
+        if (commandLimit!.defaultMs !== undefined) expect(commandLimit!.defaultMs).toBeGreaterThan(0);
+      });
+
+      it('should declare its lifetime: maxMs, unbounded, routed, or unknown', () => {
+        expect(lifetime, `${name} declares no sandbox.lifetime`).toBeDefined();
+        const kinds = [lifetime!.maxMs !== undefined, lifetime!.unbounded === true, lifetime!.routed === true, lifetime!.unknown === true].filter(Boolean);
+        expect(kinds.length, `${name} lifetime must state exactly one of maxMs / unbounded / routed / unknown`).toBe(1);
+        if (lifetime!.maxMs !== undefined) expect(lifetime!.maxMs).toBeGreaterThan(0);
+        // maxMs is the lowest plan's limit when it depends on the plan.
+        for (const [plan, planMs] of Object.entries(lifetime!.maxMsByPlan ?? {})) {
+          expect(planMs, `${name} maxMsByPlan.${plan} is below maxMs`).toBeGreaterThanOrEqual(lifetime!.maxMs!);
+        }
+        if (lifetime!.defaultMs !== undefined) expect(lifetime!.defaultMs).toBeGreaterThan(0);
+      });
+
+      it('should refuse a non-positive timeout before create', async () => {
+        const error = await lifetimeError({ timeout: 0 });
+        expect(error.name).toBe('InstanceLifetimeError');
+        expect(error.code).toBe('invalid');
+      });
+
+      if (lifetime?.unknown) {
+        it('should refuse a minimum lifetime when the limit is unknown', async () => {
+          const error = await lifetimeError({ minLifetimeMs: 60_000 });
+          expect(error.name).toBe('InstanceLifetimeError');
+          expect(error.code).toBe('unknown');
+        });
+      }
+
+      if (lifetime?.maxMs !== undefined) {
+        it('should refuse a minLifetimeMs above maxMs before create', async () => {
+          const error = await lifetimeError({ minLifetimeMs: lifetime.maxMs! + 1 });
+          expect(error.name).toBe('InstanceLifetimeError');
+          expect(error.code).toBe('insufficient');
+        });
+      }
+    });
+
+
     if (lifetime && !skipIntegration) {
       describe('Lifetime', () => {
         it('should declare a consistent lifetime', () => {
           if (lifetime.defaultMs !== undefined) expect(lifetime.defaultMs).toBeGreaterThan(0);
           expect(lifetime.unbounded && lifetime.maxMs !== undefined).toBeFalsy();
-          if (lifetime.maxMs !== undefined && lifetime.defaultMs !== undefined) {
-            expect(lifetime.maxMs).toBeGreaterThanOrEqual(lifetime.defaultMs);
-          }
           expect(typeof sandbox.extendLifetime === 'function').toBe(lifetime.extendable);
         });
 
@@ -505,7 +581,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
       });
     }
 
-    if (supportsPauseResume && !skipIntegration) {
+    if (supportsPauseResume && !skipIntegration && !skipLifecycle) {
       describe('Pause and Resume', () => {
         it('should expose pause and resume on instances', () => {
           expect(provider.sandbox.pause).toBeDefined();
@@ -548,7 +624,7 @@ export function defineProviderTests(config: ProviderTestConfig) {
       });
     }
 
-    if (supportsSnapshots && !skipIntegration) {
+    if (supportsSnapshots && !skipIntegration && !skipLifecycle) {
       describe('Snapshots', () => {
         it('should declare what snapshots keep', () => {
           const caps = provider.snapshot?.capabilities;

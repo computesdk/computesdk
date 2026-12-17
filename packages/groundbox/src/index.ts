@@ -18,7 +18,17 @@ import {
   type Template,
   type Volume as NativeVolume,
 } from '@groundbox/sdk';
-import { InstanceSizeError, defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
+import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
+import {
+  DEFAULT_LIFETIME_MINUTES,
+  MAX_MEMORY_GB_PER_VCPU,
+  MAX_VCPUS,
+  groundboxCommandLimit,
+  groundboxLifetime,
+  groundboxSizes,
+  type GroundboxConfig,
+  groundboxPauseCapabilities,
+} from './metadata';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -39,23 +49,7 @@ import type {
 
 export { GroundboxError } from '@groundbox/sdk';
 export type { Sandbox as GroundboxSandbox, Snapshot as GroundboxNativeSnapshot, Template as GroundboxTemplate } from '@groundbox/sdk';
-
-export interface GroundboxConfig {
-  /** Groundbox API key (`gbx_...`). Falls back to the `GROUNDBOX_API_KEY` environment variable. */
-  apiKey?: string;
-  /** API base, ending in /v1. Falls back to `GROUNDBOX_API_URL`, then https://api.groundbox.dev/v1. */
-  baseUrl?: string;
-  /**
-   * What `getUrl` makes. `private` (the default): a preview only the team can open, returned
-   * as its share link, which carries a token that works for 24 hours. `public`: a preview
-   * anyone with the URL can open, returned as the plain URL.
-   */
-  previews?: 'private' | 'public';
-  /** Custom HTTP transport. */
-  fetch?: typeof fetch;
-  /** The WebSocket live output and `startProcess` use. Defaults to the runtime's own (Node 22 has one; on Node 20 pass one, such as the `ws` package's). */
-  WebSocket?: typeof WebSocket;
-}
+export { groundboxMetadata, type GroundboxConfig } from './metadata';
 
 /** The native handle: the sandbox id and the `@groundbox/sdk` client that reaches it. */
 export interface GroundboxInstance {
@@ -86,14 +80,7 @@ export interface GroundboxSnapshot {
   native: NativeSnapshot;
 }
 
-/** Sandbox sizes Groundbox sells: 1 to 16 whole vCPUs, and whole GB of memory up to 4 GB per vCPU. */
-const MAX_VCPUS = 16;
-/** The largest standard size that was booted and measured through this adapter (xl). */
-const VERIFIED_MAX_VCPUS = 8;
-const MAX_MEMORY_GB_PER_VCPU = 4;
-/** Lifetimes: one hour unless a timeout is given, 30 days at most, renewable. */
-const DEFAULT_LIFETIME_MINUTES = 60;
-const MAX_LIFETIME_MINUTES = 30 * 24 * 60;
+
 /** A background command or a process: one hour unless a timeout is given, 30 days at most. */
 const MAX_PROCESS_TIMEOUT_S = 30 * 24 * 3600;
 /** How long `create` waits for a sandbox made from an image: the image is turned into a disk first. */
@@ -167,10 +154,10 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Milliseconds to whole minutes, rounded up, within what the API takes. */
+/** Milliseconds to whole minutes, rounded up. The API refuses more than its maximum. */
 function toMinutes(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('Groundbox timeouts are a positive number of milliseconds');
-  return Math.min(Math.max(Math.ceil(ms / 60_000), 1), MAX_LIFETIME_MINUTES);
+  return Math.max(Math.ceil(ms / 60_000), 1);
 }
 
 /** Groundbox metadata values are strings: anything else is stored as its JSON. */
@@ -459,29 +446,7 @@ const isLiveVolume = (volume: NativeVolume) => volume.status !== 'deleting' && v
  */
 export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Template, GroundboxSnapshot, GroundboxVolume>({
   name: 'groundbox',
-  // Each standard size is asked for exactly, as cpus and memory_gb. Local: no API call is made.
-  sizes: (_config, profile, options) => {
-    if (options?.memory_gb !== undefined) throw new InstanceSizeError('conflict', 'cannot combine sizeClass with memory_gb');
-    const memoryGb = profile.memoryMiB / 1024;
-    if (profile.vcpus > MAX_VCPUS) {
-      return { status: 'unsupported', reason: `Groundbox sandboxes have at most ${MAX_VCPUS} vCPUs; ${profile.sizeClass} has ${profile.vcpus}.` };
-    }
-    if (profile.vcpus > VERIFIED_MAX_VCPUS) {
-      return {
-        status: 'unknown',
-        reason:
-          `Groundbox takes up to ${MAX_VCPUS} vCPUs, but only sizes up to ${VERIFIED_MAX_VCPUS} vCPUs (xl) have been booted and checked through this adapter. ` +
-          `For ${profile.sizeClass}, pass cpus and memory_gb instead of sizeClass.`,
-      };
-    }
-    if (!Number.isInteger(memoryGb) || memoryGb > profile.vcpus * MAX_MEMORY_GB_PER_VCPU) {
-      return {
-        status: 'unsupported',
-        reason: `Groundbox memory is a whole number of GB, at most ${MAX_MEMORY_GB_PER_VCPU} GB per vCPU; ${profile.sizeClass} does not fit.`,
-      };
-    }
-    return { status: 'supported', nativeOptions: { cpus: profile.vcpus, memory_gb: memoryGb } };
-  },
+  sizes: groundboxSizes,
   methods: {
     instances: {
       create: async (config, options = {}) => {
@@ -577,9 +542,10 @@ export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Temp
         await waitForStatus(instance, await instance.client.resume_sandbox(instance.id), 'running');
       },
       // A paused sandbox keeps its memory and disk: processes are running again after resume.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: groundboxPauseCapabilities,
 
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MINUTES * 60_000, maxMs: MAX_LIFETIME_MINUTES * 60_000 },
+      lifetime: groundboxLifetime,
+      commandLimit: groundboxCommandLimit,
       extendLifetime: async (instance, ms) => {
         await instance.client.update_sandbox(instance.id, { timeout_minutes: toMinutes(ms) });
       },

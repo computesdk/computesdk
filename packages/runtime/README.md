@@ -43,8 +43,13 @@ saves.
 `envs`. `timeout` is the sandbox's lifetime: Runtime deletes it then, 30 minutes
 when none is given (`create: { deleteAfterSeconds: 0 }` keeps it until
 destroyed). `sandbox.extendLifetime(ms)` moves the end to `ms` from now
-(whole seconds, at most ten years per call, renewable without a total cap); it
-does nothing for a sandbox kept until destroyed. `sandbox.destroy()` deletes the sandbox, its memory and its disk.
+(whole seconds, renewable without a total cap); it does nothing for a sandbox
+kept until destroyed. A `timeout` or extension past ten years is sent as no
+lifetime (kept until destroyed), so the provider declares
+`lifetime: { unbounded: true, defaultMs: 1800000 }`. An idle sandbox (60 s by
+default, `create: { idlePauseSeconds }`) is paused with its memory kept and
+resumed by the next call. `sandbox.pause()` and `sandbox.resume()` pause and
+resume it with memory and processes kept. `sandbox.destroy()` deletes the sandbox, its memory and its disk.
 `sandbox.getInstance()` returns the `withruntime` sandbox for anything
 else Runtime offers: processes, terminals, previews, network rules, desktop
 and more.

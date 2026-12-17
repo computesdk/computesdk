@@ -63,7 +63,7 @@ Create options:
 | `name` | the sandbox's `name` (64 characters) |
 | `templateId` | `template` (`default` is the CI runner image) |
 | `image` | `image`: a public container image reference (`ubuntu:24.04`, `ghcr.io/org/app:tag`) or a sandbox image id. A reference is built once per organization and region, then reused |
-| `timeout` (ms) | `timeoutSeconds`: the sandbox is deleted this long after create (at most 24 hours) |
+| `timeout` (ms) | `timeoutSeconds`: the sandbox is deleted this long after create (sent as given; BuildPulse runs a sandbox at most 24 hours continuously) |
 | `metadata` | `metadata` (16 string values) |
 | `envs` | applied to every command (the API takes environment per command) |
 | `sizeClass` | `size` (see Sizes) |
@@ -74,7 +74,7 @@ Create options:
 
 ## Lifetime
 
-A sandbox is deleted `timeout` after create, 24 hours at most. The API has no call to lengthen a running sandbox's lifetime, so `extendLifetime` is not available. Pausing stops billing and a paused sandbox is kept (see Pause and resume).
+A sandbox is deleted `timeout` after create. The adapter sends the `timeout` as given; BuildPulse runs a sandbox at most 24 hours continuously, so the declared maximum is 24 hours. BuildPulse cannot lengthen the lifetime, so `extendLifetime` is not available. Pausing stops billing and a paused sandbox is kept (see Pause and resume).
 
 ## Sizes
 

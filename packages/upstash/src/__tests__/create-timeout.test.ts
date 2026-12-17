@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // The SDK's `timeout` is its HTTP request deadline (600000 ms unless set), not a
 // box lifetime. A create `timeout` must never become it: a short one would cut
 // off every later request, a long one would let a hung request hang that long.
-// Only an ephemeral box has a lifetime, its `ttl` in seconds (at most 3 days).
+// Only an ephemeral box has a lifetime, its `ttl` in seconds.
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   restore: vi.fn(),
@@ -53,13 +53,17 @@ describe('create: timeout', () => {
   it.each([
     [{ ephemeral: true }, 'ephemeralCreate'],
     [{ ephemeral: true, snapshotId: 'snap-test' }, 'ephemeralRestore'],
-  ] as const)('sends the create timeout as an ephemeral ttl in whole seconds, at most 3 days (%j)', async (options, method) => {
+  ] as const)('sends the create timeout as an ephemeral ttl in whole seconds, unclamped (%j)', async (options, method) => {
     const provider = upstash({ apiKey: 'test-key' });
     await provider.sandbox.create({ ...options, timeout: 90_500 });
     expect(lastConfig(method).ttl).toBe(91);
     mocks[method].mockClear();
     await provider.sandbox.create({ ...options, timeout: 10 * 86_400_000 });
-    expect(lastConfig(method).ttl).toBe(259_200);
+    expect(lastConfig(method).ttl).toBe(864_000);
+  });
+
+  it('declares its lifetime unbounded', () => {
+    expect(upstash({ apiKey: 'test-key' }).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
   });
 
   it('lets a native ttl win, and leaves ttl to Upstash without either', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/boxlite",
-  "version": "1.0.6",
+  "version": "1.0.8",
   "description": "BoxLite provider for ComputeSDK - hardware-isolated micro-VMs over the BoxLite REST API, with synchronous exec and lazy VM boot",
   "author": "BoxLite",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

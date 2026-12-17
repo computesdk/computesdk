@@ -16,14 +16,20 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-export interface KubiConfig {
-  /** Kubi API key - if not provided, will fallback to KUBI_API_KEY environment variable */
-  apiKey?: string;
-  /** API base URL - defaults to KUBI_API_URL or https://api.trykubi.com */
-  baseUrl?: string;
-  /** Sandbox lifetime in milliseconds: the screen is deleted this long after it is created. Default 5 minutes. */
-  timeout?: number;
-}
+import {
+  DEFAULT_TIMEOUT_MS,
+  MAX_LIFETIME_S,
+  kubiLifetime,
+  kubiCommandLimit,
+  kubiMetadata,
+  kubiRegions,
+  kubiSizes,
+  kubiPauseCapabilities,
+} from './metadata';
+import type { KubiConfig } from './metadata';
+
+export { kubiMetadata };
+export type { KubiConfig };
 
 /** A Kubi screen as the API returns it. */
 export interface KubiScreen {
@@ -72,10 +78,8 @@ export class KubiError extends Error {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 300_000;
 const MAX_COMMAND = 10_000;
 const MIN_LIFETIME_S = 60;
-const MAX_LIFETIME_S = 2_592_000;
 const WAIT_S = 25; // Kubi's longest long poll
 const PAGE_BYTES = 1 << 20; // the most output of one stream one exec read returns
 
@@ -158,9 +162,9 @@ function envName(k: string): string {
   return k;
 }
 
-/** The lifetime Kubi takes, in seconds, from a ComputeSDK timeout in milliseconds. */
+/** A ComputeSDK timeout in milliseconds as Kubi's lifetime in seconds, raised to Kubi's minimum. */
 export function lifetimeSeconds(timeoutMs: number): number {
-  return Math.min(MAX_LIFETIME_S, Math.max(MIN_LIFETIME_S, Math.ceil(timeoutMs / 1000)));
+  return Math.max(MIN_LIFETIME_S, Math.ceil(timeoutMs / 1000));
 }
 
 async function waitRunning(conn: { apiKey: string; baseUrl: string }, screenId: string, operationId?: string): Promise<KubiScreen> {
@@ -311,15 +315,8 @@ const toSnapshot = (t: KubiTemplate) => ({
 
 export const kubi = defineProvider<KubiSandbox, KubiConfig>({
   name: 'kubi',
-  // Screens run in the EU only (France).
-  regions: {
-    support: () => ({ placement: 'fixed', regions: { 'eu-west': ['fr'] } }),
-  },
-  // One size: 4 vCPU, 8 GiB, a 50 GB disk.
-  sizes: (_config, profile) =>
-    profile.vcpus === 4 && profile.memoryMiB === 8192
-      ? { status: 'supported', nativeOptions: {}, resolved: { vcpus: 4, memoryMiB: 8192, diskMiB: 47_683 } }
-      : { status: 'unsupported', reason: 'Kubi has one size: 4 vCPU, 8 GiB, a 50 GB disk.' },
+  regions: kubiRegions,
+  sizes: kubiSizes,
   methods: {
     instances: {
       create: async (config: KubiConfig, options?: CreateInstanceOptions) => {
@@ -337,7 +334,8 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
           key: `computesdk-${crypto.randomUUID()}`,
           body: {
             kind: 'disposable',
-            ends_in_s: lifetimeSeconds(timeout),
+            // Past what `ends_in_s` takes (30 days), the screen gets no end time instead, which outlasts the request.
+            ...(timeout <= MAX_LIFETIME_S * 1000 && { ends_in_s: lifetimeSeconds(timeout) }),
             ...(name && { name }),
             ...((options?.snapshotId ?? options?.templateId) && { template_id: options?.snapshotId ?? options?.templateId }),
             ...(Object.keys(labels).length && { labels }),
@@ -437,17 +435,15 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
         await waitOperation(sandbox, op.id, 'start the screen');
         sandbox.screen = await waitRunning(sandbox, sandbox.screen.id);
       },
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: kubiPauseCapabilities,
 
-      // A disposable screen ends at its end time, set from `timeout` at create; it can be moved later.
-      // Kubi takes at most 30 days at create. Whether that also caps the total
-      // after extends isn't stated, so 30 days is the max we promise.
-      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_S * 1000 },
+      lifetime: kubiLifetime,
+      commandLimit: kubiCommandLimit,
       extendLifetime: async (sandbox: KubiSandbox, ms: number): Promise<void> => {
         const current = await call<KubiScreen>(sandbox, 'GET', `/screens/${sandbox.screen.id}`);
         sandbox.screen = current;
-        // `ms` more from now, within 30 days; a deadline already that late stays.
-        const target = Date.now() + Math.min(ms, MAX_LIFETIME_S * 1000);
+        // `ms` more from now, sent as given; a deadline already that late stays.
+        const target = Date.now() + ms;
         if (current.ends_at && Date.parse(current.ends_at) >= target) return;
         const endsAt = new Date(target);
         sandbox.screen = await call<KubiScreen>(sandbox, 'PATCH', `/screens/${sandbox.screen.id}`, {

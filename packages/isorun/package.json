@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/isorun",
-  "version": "0.1.41",
+  "version": "0.1.43",
   "description": "Isorun sandbox adapter for ComputeSDK. Run agent code in isolated Linux VMs.",
   "author": "Isorun <hello@isorun.ai>",
   "license": "MIT",
@@ -15,6 +15,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

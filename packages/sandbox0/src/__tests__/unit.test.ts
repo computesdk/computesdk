@@ -8,6 +8,9 @@ const getMock = vi.fn();
 const listMock = vi.fn();
 const deleteMock = vi.fn();
 const sandboxMock = vi.fn();
+const pauseMock = vi.fn();
+const resumeMock = vi.fn();
+const refreshMock = vi.fn();
 
 vi.mock('sandbox0', () => {
   class MockAPIError extends Error {
@@ -27,6 +30,9 @@ vi.mock('sandbox0', () => {
       get: getMock,
       list: listMock,
       delete: deleteMock,
+      pauseAndWait: pauseMock,
+      resumeAndWait: resumeMock,
+      refresh: refreshMock,
     };
 
     constructor(options: Record<string, unknown>) {
@@ -157,6 +163,27 @@ describe('sandbox0 provider', () => {
     sandboxMock.mockReturnValue(nativeSandbox);
   });
 
+  it('pauses, extends and resumes through the native lifecycle API', async () => {
+    const native = makeSandbox();
+    const expiresAt = new Date('2026-12-20T12:00:00Z');
+    claimMock.mockResolvedValueOnce(native);
+    pauseMock.mockResolvedValueOnce({ status: 'paused' });
+    refreshMock.mockResolvedValueOnce({ expiresAt });
+    resumeMock.mockResolvedValueOnce({ status: 'running', expiresAt });
+    const provider = sandbox0({ token: 'test-token' });
+    const sandbox = await provider.sandbox.create();
+    expect(provider.sandbox.pause).toEqual({ memory: false });
+    await sandbox.pause!();
+    expect(pauseMock).toHaveBeenCalledWith(native.id);
+    expect((await sandbox.getInfo()).status).toBe('stopped');
+    await sandbox.extendLifetime!(1_001);
+    expect(refreshMock).toHaveBeenCalledWith(native.id, { duration: 2 });
+    expect((await sandbox.getInfo()).metadata?.expiresAt).toEqual(expiresAt);
+    await sandbox.resume!();
+    expect(resumeMock).toHaveBeenCalledWith(native.id);
+    expect((await sandbox.getInfo()).status).toBe('running');
+  });
+
   it('requires a token only when an API operation starts', async () => {
     const previousToken = process.env.SANDBOX0_TOKEN;
     const previousApiKey = process.env.SANDBOX0_API_KEY;
@@ -196,6 +223,28 @@ describe('sandbox0 provider', () => {
     expect(claimMock).toHaveBeenLastCalledWith('node', {
       config: { ttl: 21_901, hardTtl: 21_901 },
     });
+  });
+
+  it('declares an unbounded lifetime (ttl/hard_ttl default to 0 = disabled)', () => {
+    const provider = sandbox0({ token: 's0_test' });
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
+  });
+
+  it('sends no TTL when no timeout is requested, so the sandbox runs until deleted', async () => {
+    const sandbox = await sandbox0({ token: 's0_test' }).sandbox.create({ templateId: 'node' });
+    expect(claimMock).toHaveBeenLastCalledWith('node');
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
+  it('maps a long (72h) timeout onto both TTLs and reports it from getInfo', async () => {
+    const sandbox = await sandbox0({ token: 's0_test' }).sandbox.create({
+      templateId: 'node',
+      timeout: 72 * 3_600_000,
+    });
+    expect(claimMock).toHaveBeenLastCalledWith('node', {
+      config: { ttl: 259_200, hardTtl: 259_200 },
+    });
+    expect((await sandbox.getInfo()).timeout).toBe(259_200_000);
   });
 
   it('maps create options to the official Sandbox0 SDK', async () => {

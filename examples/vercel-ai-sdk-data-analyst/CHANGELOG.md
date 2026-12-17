@@ -1,5 +1,34 @@
 # @computesdk/example-vercel-ai-sdk-data-analyst
 
+## 0.0.11
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+
+## 0.0.9
+
+### Patch Changes
+
+- computesdk@4.1.37
+
+## 0.0.8
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+
 ## 0.0.7
 
 ### Patch Changes

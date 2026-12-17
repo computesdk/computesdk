@@ -26,7 +26,7 @@ function api(opts: { entryFails?: boolean; regionsFail?: boolean; tlsFails?: num
       // What undici throws when the TLS handshake fails (6 in a burst of 100 against the new entry).
       if (tls > 0 && url.startsWith(EAST_URL)) {
         tls--;
-        throw new TypeError('fetch failed', { cause: Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET' }) });
+        throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET' }) });
       }
       if (url.endsWith('/api/v1/sandboxes/regions')) {
         if (opts.regionsFail) return json(500, {});

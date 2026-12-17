@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/boat",
-  "version": "1.0.25",
+  "version": "1.0.27",
   "description": "Boat sandbox adapter for ComputeSDK. Run commands in Ubuntu sandboxes with snapshots, file transfers, and preview URLs.",
   "author": "Dao Hoang Son",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

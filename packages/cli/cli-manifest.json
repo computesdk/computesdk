@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.7.13",
+  "version": "2.7.18",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1510,6 +1510,8 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -1872,6 +1874,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -1942,6 +1946,8 @@
         "--region",
         "--region-prefer",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -2075,6 +2081,92 @@
     {
       "path": [
         "instances",
+        "extend"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "extend"
+        ],
+        [
+          "sbx",
+          "extend"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--for",
+        "--to",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total running time (paused time never counts)"
+    },
+    {
+      "path": [
+        "instances",
+        "pause"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "pause"
+        ],
+        [
+          "sbx",
+          "pause"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Pause a running instance: no compute is billed and its timeout stops; destroyed after 7 days paused"
+    },
+    {
+      "path": [
+        "instances",
+        "resume"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resume"
+        ],
+        [
+          "sbx",
+          "resume"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resume a paused instance with the running time it had left"
+    },
+    {
+      "path": [
+        "instances",
         "run"
       ],
       "aliases": [
@@ -2106,6 +2198,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",
@@ -2750,6 +2844,8 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -2811,6 +2907,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-use",
         "--no-browser",
@@ -2932,6 +3030,8 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",

@@ -160,6 +160,63 @@ describe('streamCommand', () => {
   });
 });
 
+describe('lifetime', () => {
+  const bodyOf = (calls: Array<{ key: string; body?: string }>, key: string) =>
+    calls.filter((c) => c.key === key).map((c) => (c.body ? JSON.parse(c.body) : undefined));
+
+  it('declares an unbounded lifetime (self-hosted, no maximum by default) that can be extended', () => {
+    expect(sandboxCli({ endpoint: 'http://127.0.0.1:7444', token: 't' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
+  });
+
+  it('sends timeout as lifetime_secs, rounded up, including a long one; none sends none', async () => {
+    const calls = fakeApi(baseRoutes);
+    const p = sandboxCli({ endpoint: 'http://127.0.0.1:7444', token: 't' });
+    await p.sandbox.create({ timeout: 1_500 });
+    await p.sandbox.create({ timeout: 72 * 3_600_000 });
+    await p.sandbox.create();
+    expect(bodyOf(calls, 'POST /v1/sandboxes').map((b) => b.lifetime_secs)).toEqual([2, 259_200, undefined]);
+  });
+
+  it('extends to the age plus ms (lifetime_secs counts from created_at)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-10-12T01:00:00Z') });
+    try {
+      const calls = fakeApi({
+        ...baseRoutes,
+        'GET /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 3600 }),
+        'PATCH /v1/sandboxes/sbx-1': () => json(200, { ...SANDBOX, lifetime_secs: 7201 }),
+      });
+      const sandbox = await create();
+      await sandbox.extendLifetime!(3_600_500);
+      expect(bodyOf(calls, 'PATCH /v1/sandboxes/sbx-1')).toEqual([{ lifetime_secs: 7201 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a sandbox without a lifetime as it is', async () => {
+    const calls = fakeApi({ ...baseRoutes, 'GET /v1/sandboxes/sbx-1': () => json(200, SANDBOX) });
+    const sandbox = await create();
+    await sandbox.extendLifetime!(60_000);
+    expect(bodyOf(calls, 'PATCH /v1/sandboxes/sbx-1')).toEqual([]);
+  });
+});
+
+describe('pause', () => {
+  it('suspends and resumes, keeping memory', async () => {
+    const calls = fakeApi({
+      ...baseRoutes,
+      'POST /v1/sandboxes/sbx-1/suspend': () => json(200, { ...SANDBOX, state: 'suspended' }),
+      'POST /v1/sandboxes/sbx-1/resume': () => json(200, SANDBOX),
+    });
+    const p = sandboxCli({ endpoint: 'http://127.0.0.1:7444', token: 't' });
+    expect(p.instances.pause).toEqual({ memory: true });
+    const sandbox = await p.sandbox.create();
+    await sandbox.pause!();
+    await sandbox.resume!();
+    expect(calls.map((c) => c.key)).toEqual(expect.arrayContaining(['POST /v1/sandboxes/sbx-1/suspend', 'POST /v1/sandboxes/sbx-1/resume']));
+  });
+});
+
 describe('getInfo', () => {
   it('does not report a pending sandbox as running', async () => {
     fakeApi({

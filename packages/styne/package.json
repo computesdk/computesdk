@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/styne",
-  "version": "1.0.14",
+  "version": "1.0.16",
   "description": "Styne provider for ComputeSDK - microVM sandboxes with streaming commands, files, memory snapshots, templates and volumes",
   "author": "Styne AI",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

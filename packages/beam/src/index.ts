@@ -7,8 +7,12 @@
  */
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
-import { defineProvider, escapeShellArg, InstanceSizeError, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import type { InstanceSizeProfile, InstanceSizeSupport } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
+import type { BeamConfig } from './metadata';
+
+export { beamMetadata } from './metadata';
+export type { BeamConfig } from './metadata';
 import type {
   CommandResult,
   InstanceInfo,
@@ -18,13 +22,6 @@ import type {
 } from 'computesdk';
 
 type RunCommandFn = (sandbox: SandboxInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
-
-export interface BeamConfig {
-  token?: string;
-  workspaceId?: string;
-  gatewayUrl?: string;
-  timeout?: number;
-}
 
 interface BeamOptsSnapshot {
   token: string;
@@ -42,7 +39,8 @@ function resolveBeamOpts(config: BeamConfig): BeamOptsSnapshot {
     // beamOpts.gatewayUrl/timeout are not the fallbacks: an earlier
     // configuration's custom values must not carry into the next one.
     gatewayUrl: config.gatewayUrl || 'https://app.beam.cloud',
-    timeout: config.timeout || 30000,
+    // HTTP request timeout only; `config.timeout` is the sandbox lifetime.
+    timeout: config.requestTimeout || DEFAULT_REQUEST_TIMEOUT_MS,
   };
 }
 
@@ -77,9 +75,6 @@ const beamGate = createConfigGate();
 /** Stamps created/connected instances so their instance ops re-enter the gate under their own config. */
 const beamStamp = createConfigStamp<BeamConfig>();
 
-/** The keep-warm this adapter sends when create sets no timeout, in seconds. */
-const DEFAULT_KEEP_WARM_SECONDS = 300;
-
 /**
  * Sandboxes this process created with `keepWarmSeconds: -1`, which Beam never
  * times out. Beam's SDK can't read the keep-warm back: `Sandbox.connect`
@@ -89,6 +84,9 @@ const DEFAULT_KEEP_WARM_SECONDS = 300;
  * never sends -1; only the native `keepWarmSeconds: -1` option does.
  */
 const neverTimesOut = new WeakSet<SandboxInstance>();
+
+/** The keep-warm (ms) each sandbox this process created or restored was given, for `getInfo().timeout`. */
+const keepWarmMs = new WeakMap<SandboxInstance, number>();
 
 function beamKey(config: BeamConfig): string {
   return JSON.stringify(resolveBeamOpts(config));
@@ -296,44 +294,10 @@ async function readLargeText(sandbox: SandboxInstance, path: string, resolveLink
   }
 }
 
-/** Beam's Shared CPU tier caps a workload at 8 vCPU / 16 GiB (docs.beam.cloud pricing-and-billing). */
-const SHARED_TIER_MAX_VCPUS = 8;
-const SHARED_TIER_MAX_MEMORY_MIB = 16384;
-
-function isSet(value: unknown): boolean {
-  return value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0);
-}
-
-/**
- * Beam sandboxes take arbitrary `cpu` (cores; beam-js accepts 0.1–64) and
- * `memory` (MiB) on the default Performance tier, so each standard size maps
- * to its exact profile.
- */
-function resolveBeamSize(_config: BeamConfig, profile: InstanceSizeProfile, options?: CreateInstanceOptions): InstanceSizeSupport {
-  const native = (options ?? {}) as Record<string, unknown>;
-  if (native.cpu !== undefined || native.memory !== undefined) {
-    throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Beam cpu/memory fields');
-  }
-  if (native.snapshotId || native.sandboxId) {
-    return { status: 'unsupported', reason: 'A Beam snapshot restore or sandbox attach keeps the source resources; standard sizes apply to new sandboxes only.' };
-  }
-  if (isSet(native.gpu) || isSet(native.gpuCount) || isSet(native.pool)) {
-    return { status: 'unknown', reason: 'Beam does not list CPU/RAM limits for GPU or compute-pool placement.' };
-  }
-  if (native.cpuTier === 'shared' && (profile.vcpus > SHARED_TIER_MAX_VCPUS || profile.memoryMiB > SHARED_TIER_MAX_MEMORY_MIB)) {
-    return { status: 'unsupported', reason: `Beam's Shared CPU tier is limited to ${SHARED_TIER_MAX_VCPUS} vCPU / ${SHARED_TIER_MAX_MEMORY_MIB} MiB.` };
-  }
-  return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memory: profile.memoryMiB } };
-}
-
 export const beam = defineProvider<SandboxInstance, BeamConfig>({
   name: 'beam',
-  regions: {
-    support: (_config, options) => options?.pool === undefined
-      ? { placement: 'fixed', regions: { us: ['us'] } }
-      : { placement: 'unknown', regions: {}, reason: 'A Beam compute pool has its own placement.' },
-  },
-  sizes: resolveBeamSize,
+  regions: beamRegions,
+  sizes: beamSizes,
   methods: {
     instances: {
       create: async (config: BeamConfig, options?: CreateInstanceOptions) =>
@@ -375,8 +339,18 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           // A Beam snapshot is a memory + filesystem checkpoint; restoring it
           // boots a new sandbox from the checkpoint, not from an image.
+          // createFromSnapshot takes no keep-warm, so the restored sandbox
+          // gets its lifetime through updateTtl straight after.
+          const lifetimeMs = optTimeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_KEEP_WARM_SECONDS * 1000);
           if (snapshotId) {
             const restored = await Sandbox.createFromSnapshot(snapshotId);
+            try {
+              await restored.updateTtl(lifetimeSeconds(lifetimeMs));
+            } catch (error) {
+              await Sandbox.terminate(restored.containerId).catch(() => {});
+              throw error;
+            }
+            keepWarmMs.set(restored, lifetimeSeconds(lifetimeMs) * 1000);
             sandboxReadiness.set(restored, Promise.resolve());
             return { instance: beamStamp.stamp(restored, config), instanceId: restored.containerId };
           }
@@ -387,12 +361,13 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           const sandboxConfig: any = {
             name: sandboxName,
-            keepWarmSeconds: DEFAULT_KEEP_WARM_SECONDS,
             ...providerOptions,
           };
-
-          const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxConfig.keepWarmSeconds = Math.ceil(timeout / 1000);
+          // A create `timeout` wins; a native `keepWarmSeconds` (e.g. -1, never
+          // time out) is used only when create sets no timeout.
+          if (optTimeout !== undefined || typeof sandboxConfig.keepWarmSeconds !== 'number') {
+            sandboxConfig.keepWarmSeconds = lifetimeSeconds(lifetimeMs);
+          }
 
           if (runtime === 'node' && !sandboxConfig.image) {
             // Full image, not -slim: sandboxes are expected to run tooling
@@ -434,18 +409,19 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           cacheKey = sandboxCacheKey(sandboxConfig);
           const sandbox = getCachedSandbox(cacheKey, sandboxConfig);
           const instance = await sandbox.create({ waitForReady: false });
-          if (sandboxConfig.keepWarmSeconds === -1) neverTimesOut.add(instance);
+          if (sandboxConfig.keepWarmSeconds < 0) neverTimesOut.add(instance);
+          keepWarmMs.set(instance, Math.max(0, sandboxConfig.keepWarmSeconds * 1000));
           return { instance: beamStamp.stamp(instance, config), instanceId: instance.containerId };
         } catch (error) {
           if (cacheKey) sandboxCache.delete(cacheKey);
           if (error instanceof Error && (error.message.includes('unauthorized') || error.message.includes('401'))) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Beam authentication failed. Please check your BEAM_TOKEN environment variable. Get your token from https://app.beam.cloud`
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Beam sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
         }),
 
@@ -513,7 +489,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             : stderrStr || '';
           return { stdout: stdoutStr || '', stderr, exitCode: timedOut ? 124 : (proc.exitCode || 0), durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          throw Object.assign(new Error(`Beam runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
         }),
 
@@ -538,20 +514,24 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           provider: 'beam',
           status: 'running',
           createdAt: new Date(),
-          timeout: 300000,
+          // The keep-warm this process gave it; 0 when unknown (reached through
+          // getById) or never timing out.
+          timeout: keepWarmMs.get(sandbox) ?? 0,
           metadata: { containerId: sandbox.containerId, runtime },
         };
       },
 
-      // Beam ends a sandbox when its keep-warm runs out; no total cap is published.
-      lifetime: { defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 },
+      // Beam ends a sandbox when its keep-warm runs out; -1 never times out and no cap is published (see metadata.ts).
+      lifetime: beamLifetime,
+      commandLimit: beamCommandLimit,
       // `updateTtl(seconds)` sets "the number of seconds to keep the sandbox alive" (-1: never).
       extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
         if (!Number.isFinite(ms) || ms <= 0) throw new Error('Beam lifetime extension must be a positive number of milliseconds');
         // One this process created to never time out has no deadline to move.
         // A reattached one can't be told apart (see `neverTimesOut`).
         if (neverTimesOut.has(sandbox)) return;
-        await withBeamInstance(sandbox, () => sandbox.updateTtl(Math.ceil(ms / 1000)));
+        const seconds = lifetimeSeconds(ms);
+        await withBeamInstance(sandbox, () => sandbox.updateTtl(seconds));
       },
 
       getUrl: async (sandbox: SandboxInstance, options: { port: number; protocol?: string }): Promise<string> =>

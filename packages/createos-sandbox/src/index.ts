@@ -9,9 +9,8 @@
  *  - `TInstance` is the native `@nodeops-createos/sandbox` `Sandbox` handle, so
  *    `getInstance()` hands callers the full stateful API (pause / resume / fork /
  *    disks / networks / bandwidth) that ComputeSDK's core surface does not model.
- *    The resolving config is associated with each handle via a `WeakMap`
- *    side-channel (`sandboxConfig`), so `getInfo` can honour `config` (e.g.
- *    `timeout`) and its error policy without wrapping or mutating the handle.
+ *    `getInfo` reads everything it reports (including the lifetime, from
+ *    `expires_at`) off the handle itself, so the handle is never wrapped.
  *  - createos-sandbox sizes VMs from a fixed *shape* catalog rather than free-form
  *    cpu/mem, so create() maps ComputeSDK's `cpus`/`memoryMb` onto the nearest
  *    shape and honours an explicit provider-specific `shape` override.
@@ -27,6 +26,7 @@
  * Auth, network, validation, and server errors propagate.
  */
 
+import { createosSandboxCommandLimit, createosSandboxLifetime } from './metadata';
 import { randomUUID } from "node:crypto";
 
 import { CreateosSandboxClient, CreateosSandboxNotFoundError, pollUntil, Sandbox } from "@nodeops-createos/sandbox";
@@ -36,26 +36,36 @@ import type {
   SandboxStatus,
   Shape,
 } from "@nodeops-createos/sandbox";
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from "@computesdk/provider";
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
 import type {
   CommandResult,
   CreateInstanceOptions,
-  InstanceSizeClass,
   CreateSnapshotOptions,
   FileEntry,
   ListSnapshotsOptions,
   RunCommandOptions,
   InstanceInfo,
 } from "@computesdk/provider";
+import {
+  CREATEOS_SIZE_SHAPES,
+  PROVIDER_NAME,
+  createosSandboxMetadata,
+  createosSandboxSizes,
+  createosSandboxPauseCapabilities,
+  createosTimeoutMinutes,
+} from "./metadata";
+import type { CreateosConfig, CreateosCreateOptions } from "./metadata";
 
-const PROVIDER_NAME = "createos-sandbox";
+export { CREATEOS_SIZE_SHAPES, createosSandboxMetadata };
+export type { CreateosConfig, CreateosCreateOptions };
 
-/** Per-sandbox config side-channel: associates the resolving config with each
- *  native handle without mutating it or wrapping `TInstance` — so `getInstance()`
- *  still returns the bare native handle (the escape hatch other providers honour),
- *  while `getInfo` can still reach `config` (e.g. `timeout`). Keyed weakly, so an
- *  entry is collected with its sandbox. */
-const sandboxConfig = new WeakMap<Sandbox, CreateosConfig>();
+/** A sandbox's requested lifetime in ms (`expires_at` counts from first reaching
+ *  running), or 0 when it has none. */
+function lifetimeOf(v: { expires_at?: string; running_at?: string }): number {
+  if (!v.expires_at || !v.running_at) return 0;
+  const ms = Date.parse(v.expires_at) - Date.parse(v.running_at);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
 
 /** Reuse clients for the same apiKey+baseUrl pair. */
 const clientCache = new Map<string, CreateosSandboxClient>();
@@ -138,49 +148,7 @@ const DEFAULT_SHAPE_MIN_MIB = 1024;
  *  anything outside this grammar is rejected rather than emitted (injection). */
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export interface CreateosConfig {
-  /** createos-sandbox API key. Falls back to the CREATEOS_SANDBOX_API_KEY env var. */
-  apiKey?: string;
-  /** Control-plane base URL. Falls back to the CREATEOS_SANDBOX_BASE_URL env
-   *  var, then the production control plane. */
-  baseUrl?: string;
-  /** Default shape when create options pin neither `shape` nor cpus/memoryMb. */
-  shape?: string;
-  /** Default rootfs catalog name or template id. Empty = host default. */
-  rootfs?: string;
-  /** Reported `getInfo().timeout` in ms. Informational only. */
-  timeout?: number;
-}
 
-/** ComputeSDK create options plus the createos-specific fields this provider
- *  reads off the (otherwise open) options bag. Declaring them turns the cast-
- *  heavy decode into a typed contract and makes unsupported fields obvious. */
-export interface CreateosCreateOptions extends CreateInstanceOptions {
-  /** Explicit shape id. Overrides cpus/memoryMb selection and skips the catalog fetch. */
-  shape?: string;
-  /** Rootfs catalog name or template id (alias of `runtime`). */
-  image?: string;
-  /** Rootfs catalog name or template id (alias of `image`). */
-  runtime?: string;
-  /** Requested RAM; mapped onto the smallest fitting shape. */
-  memoryMb?: number;
-  /** Requested vCPUs; mapped onto the smallest fitting shape. */
-  cpus?: number;
-  /** Overlay disk size (MiB). 0 / omitted = the shape's default disk. */
-  ephemeralDiskMb?: number;
-  /** Enable public ingress at create. Defaults to false; `getUrl` enables it on demand. */
-  ingressEnabled?: boolean;
-  /** SSH public keys to inject at boot. */
-  sshPubkeys?: string[];
-  /** Egress allow-list. */
-  egress?: string[];
-  /** Env vars set at sandbox creation. */
-  envs?: Record<string, string>;
-  /** Explicit sandbox name (control mints one if omitted). */
-  name?: string;
-  /** Reusable snapshot id (or a legacy paused-fork id) to restore. */
-  snapshotId?: string;
-}
 
 /** Production control-plane base URL, used when neither `config.baseUrl` nor
  *  the CREATEOS_SANDBOX_BASE_URL env var is set. */
@@ -339,6 +307,9 @@ export function toCreateRequest(
   };
   if (rootfs) req.rootfs = rootfs;
   if (opts.name) req.name = String(opts.name);
+  // Lifetime: up to 24 h is `timeout_minutes`; longer (or none) sets no lifetime.
+  const timeoutMinutes = createosTimeoutMinutes(opts.timeout);
+  if (timeoutMinutes !== undefined) req.timeout_minutes = timeoutMinutes;
   // Pass the requested overlay-disk size straight through; the control plane
   // validates it (0 / omitted = shape default). No client-side menu.
   if (typeof opts.ephemeralDiskMb === "number" && opts.ephemeralDiskMb > 0) {
@@ -431,74 +402,32 @@ export function parseLsOutput(stdout: string): FileEntry[] {
 }
 
 /** Overlay disk (MiB) every listed shape gets when `disk_mib` is omitted. */
-const SHAPE_DEFAULT_DISK_MIB = 10240;
-
-/**
- * Standard size → the smallest listed CreateOS shape that meets the profile
- * (createos.sh/docs/Sandbox/Limits). `diskMiB` is the overlay disk the
- * benchmarks platform sizes each class with; undefined keeps the shape's
- * 10 GiB default. No listed shape reaches 16 vCPU / 32 GiB, so 2xl/3xl are
- * absent; the 25%/50%-quota shapes fall below xs's full vCPU.
- */
-export const CREATEOS_SIZE_SHAPES: Readonly<Partial<Record<InstanceSizeClass, {
-  readonly id: string;
-  readonly vcpus: number;
-  readonly memoryMiB: number;
-  readonly diskMiB?: number;
-}>>> = Object.freeze({
-  xs: { id: "s-1vcpu-1gb", vcpus: 1, memoryMiB: 1024 },
-  sm: { id: "s-1vcpu-2gb", vcpus: 1, memoryMiB: 2048, diskMiB: 10240 },
-  md: { id: "s-2vcpu-4gb", vcpus: 2, memoryMiB: 4096, diskMiB: 20480 },
-  lg: { id: "s-4vcpu-8gb", vcpus: 4, memoryMiB: 8192, diskMiB: 40960 },
-  xl: { id: "s-8vcpu-16gb", vcpus: 8, memoryMiB: 16384, diskMiB: 61440 },
-});
-
 export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
   name: PROVIDER_NAME,
-  sizes: (_config, profile, options) => {
-    const opts = (options ?? {}) as CreateosCreateOptions;
-    if (opts.shape !== undefined) {
-      throw new InstanceSizeError("conflict", "cannot combine sizeClass with the CreateOS shape option");
-    }
-    if (opts.snapshotId !== undefined) {
-      return {
-        status: "unsupported",
-        reason: "A CreateOS snapshot restore keeps the original shape; drop snapshotId to boot a standard size.",
-      };
-    }
-    const shape = CREATEOS_SIZE_SHAPES[profile.sizeClass];
-    if (!shape) {
-      return {
-        status: "unsupported",
-        reason: `CreateOS lists no shape with ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB; its largest is s-8vcpu-16gb (8 vCPU / 16 GiB).`,
-      };
-    }
-    // An explicit caller disk wins; 0 or a non-positive value means the shape default.
-    const callerDisk = opts.ephemeralDiskMb;
-    const diskMiB = callerDisk !== undefined
-      ? (typeof callerDisk === "number" && callerDisk > 0 ? callerDisk : SHAPE_DEFAULT_DISK_MIB)
-      : shape.diskMiB ?? SHAPE_DEFAULT_DISK_MIB;
-    return {
-      status: "supported",
-      nativeOptions: {
-        shape: shape.id,
-        ...(callerDisk === undefined && shape.diskMiB !== undefined ? { ephemeralDiskMb: shape.diskMiB } : {}),
-      },
-      resolved: { vcpus: shape.vcpus, memoryMiB: shape.memoryMiB, diskMiB },
-    };
-  },
+  sizes: createosSandboxSizes,
   methods: {
     instances: {
+      lifetime: createosSandboxLifetime,
+      commandLimit: createosSandboxCommandLimit,
       create: async (config: CreateosConfig, options?: CreateInstanceOptions) => {
         const client = resolveClient(config);
-        const opts = (options ?? {}) as CreateosCreateOptions;
+        const raw = (options ?? {}) as CreateosCreateOptions;
+        // `config.timeout` is the default lifetime when the caller sets none.
+        const timeout = raw.timeout ?? config.timeout;
+        const opts: CreateosCreateOptions = timeout === undefined ? raw : { ...raw, timeout };
 
         if (opts.snapshotId) {
           const overrides = toForkRequest(opts);
-          // Older releases returned sandbox ids for their paused-fork snapshots.
+          const timeoutMinutes = createosTimeoutMinutes(opts.timeout);
+          // Older releases returned sandbox ids for their paused-fork snapshots;
+          // a fork request has no lifetime field, so those restores get none.
           const restored = opts.snapshotId.startsWith("sb-")
             ? await (await client.getSandbox(opts.snapshotId)).fork(overrides)
-            : await client.createSandbox({ ...overrides, snapshot_id: opts.snapshotId });
+            : await client.createSandbox({
+                ...overrides,
+                snapshot_id: opts.snapshotId,
+                ...(timeoutMinutes !== undefined ? { timeout_minutes: timeoutMinutes } : {}),
+              });
           try {
             await restored.waitUntilRunning();
             if (isUnifiedVolumeMounts(opts.volumes)) {
@@ -513,14 +442,12 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
             await restored.destroy().catch(() => {});
             throw err;
           }
-          sandboxConfig.set(restored, config);
           return { instance: restored, instanceId: restored.id };
         }
 
         const shape = await resolveShape(client, opts, config);
         const rootfs = opts.image ?? opts.runtime ?? config.rootfs ?? "devbox:1";
         const sandbox = await client.createSandbox(toCreateRequest(opts, shape, rootfs));
-        sandboxConfig.set(sandbox, config);
         // Disks attach at create but mount asynchronously in the guest —
         // wait for every requested mount before handing back the instance.
         // Destroy the sandbox on failure — the caller gets no handle to
@@ -540,7 +467,6 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
         const client = resolveClient(config);
         try {
           const sandbox = await client.getSandbox(sandboxId);
-          sandboxConfig.set(sandbox, config);
           return { instance: sandbox, instanceId: sandbox.id };
         } catch (e) {
           if (isNotFound(e)) return null;
@@ -553,7 +479,6 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
         // No catch: a failed list is a broken boundary, not an empty account.
         const sandboxes = await client.listSandboxes({ limit: 100 });
         return sandboxes.map((sandbox) => {
-          sandboxConfig.set(sandbox, config);
           return { instance: sandbox, instanceId: sandbox.id };
         });
       },
@@ -644,7 +569,8 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
           provider: PROVIDER_NAME,
           status: mapStatus(v.status),
           createdAt: new Date(v.created_at),
-          timeout: sandboxConfig.get(sandbox)?.timeout ?? 0,
+          // The lifetime the sandbox was given (expiry minus first running); 0 for none.
+          timeout: lifetimeOf(v),
           metadata: {
             createosStatus: v.status,
             shape: v.shape,
@@ -680,7 +606,7 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
           await sandbox.waitUntilRunning();
         }
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: createosSandboxPauseCapabilities,
 
       attachVolume: async (sandbox: Sandbox, volume, mountPath) => {
         const ref = resolveVolumeRef(volume);

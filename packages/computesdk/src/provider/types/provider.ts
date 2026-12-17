@@ -14,6 +14,7 @@ import type {
   ListVolumesOptions,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredCommandLimit,
   SnapshotCapabilities,
   Volume,
 } from '../../index';
@@ -157,6 +158,8 @@ export interface ProviderInstanceManager<TInstance = any> {
   readonly pause?: PauseCapabilities;
   /** How long instances may live; absent on providers that haven't declared it. */
   readonly lifetime?: LifetimeCapabilities;
+  /** How long one foreground command can run; absent on providers that haven't declared it. */
+  readonly commandLimit?: DeclaredCommandLimit;
   /**
    * Dry-run a create with the same options: where it would place and what it
    * would cost, creating nothing. Present only on providers that support it

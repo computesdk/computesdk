@@ -14,6 +14,7 @@ const sdk = vi.hoisted(() => ({
 vi.mock('modal', () => ({
   NotFoundError: class extends Error {},
   SandboxFilesystemNotFoundError: class extends Error {},
+  TimeoutError: class extends Error {},
   ModalClient: sdk.client,
 }));
 

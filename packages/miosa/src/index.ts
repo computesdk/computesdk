@@ -15,10 +15,16 @@ import {
   escapeShellArg,
   InstanceSizeError,
   isUnifiedVolumeMounts,
+  lifetimeSeconds,
   resolveVolumeRef,
   withVolumeSettle,
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
+import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
+import type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
+
+export { DEFAULT_BASE_URL, MIOSA_SIZE_CONTRACTS, miosaMetadata } from "./metadata";
+export type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
 
 import {
   LAZY_CREATE_ENV,
@@ -51,60 +57,8 @@ import type {
 } from "@computesdk/provider";
 
 // ── Config ──────────────────────────────────────────────────────────────────
-
-export interface MiosaConfig {
-  /** MIOSA API key (msk_*). Falls back to the MIOSA_API_KEY environment variable. */
-  apiKey?: string;
-  /** API base URL. Defaults to https://api.miosa.ai/api/v1 (override for white-label control planes). */
-  baseUrl?: string;
-  /** Default sandbox lifetime in milliseconds (maps to MIOSA timeout_sec). */
-  timeout?: number;
-  /**
-   * Routes create/exec/destroy through MIOSA's regional sandbox endpoint
-   * (`run-<region>.miosa.ai`) instead of the account API. Enabled by
-   * default against MIOSA's own account API; off by default when `baseUrl`
-   * (or `MIOSA_BASE_URL`) names a custom control plane, so that its key is
-   * not sent to the public regional host, unless this is `true`,
-   * `MIOSA_RUNNER_MODE=1` or `runnerBaseDomain` is set. Set `false` here or
-   * `MIOSA_RUNNER_MODE=0` to send sandbox operations to the account API. Sandbox shapes the regional
-   * endpoint does not serve (templates, snapshots, non-xs sizes) and an
-   * unreachable endpoint both fall back to the account API per request.
-   */
-  runnerMode?: boolean;
-  /** Overrides `miosa.ai` for the regional endpoint - self-hosted / test deployments only. */
-  runnerBaseDomain?: string;
-  /**
-   * Defers `create()` until the sandbox is first used. `create()` returns a
-   * handle without any network call; the first `runCommand()` sends one
-   * request that creates the sandbox and runs the command, and any other
-   * first call creates the sandbox before doing its own work. Errors from
-   * the create surface on that first call. Only applies while the regional
-   * endpoint is in use. Off by default; `MIOSA_LAZY_CREATE=1` turns it on
-   * for every provider that does not set this explicitly.
-   *
-   * `sandboxId` is a client-side placeholder for the whole life of the handle,
-   * before and after the sandbox exists; it is only meaningful inside this
-   * process and for this API key. Read the real id from `getInfo().id`.
-   */
-  lazyCreate?: boolean;
-  /**
-   * Sandbox runtime, sent as MIOSA's `runtime_profile`. `soma` (the default
-   * runtime) supports fast launches and instant XFS reflink COW snapshots on
-   * the account API (`runnerMode: false`); `firecracker` (profile `standard`)
-   * additionally supports in-place pause/resume, volumes, and fork. Unset
-   * leaves the choice to MIOSA. `MIOSA_RUNTIME` sets it per process.
-   */
-  runtime?: MiosaRuntime;
-  /**
-   * Native MIOSA runtime profile (`standard`, `soma`, or `auto`). Equivalent
-   * to `runtime` using MIOSA's wire profile names. `MIOSA_SANDBOX_RUNTIME_PROFILE`
-   * sets it per process.
-   */
-  runtimeProfile?: MiosaRuntimeProfile;
-}
-
-export type MiosaRuntime = "firecracker" | "soma" | "auto";
-export type MiosaRuntimeProfile = "standard" | "soma" | "auto";
+// MiosaConfig, MiosaRuntime, and MiosaRuntimeProfile live in ./metadata so
+// @computesdk/miosa/metadata keeps its .d.ts free of ./index and SDK types.
 
 const RUNTIME_PROFILE: Record<string, MiosaRuntimeProfile> = {
   firecracker: "standard",
@@ -334,19 +288,7 @@ export interface CreatedSandbox {
 
 // ── HTTP client ─────────────────────────────────────────────────────────────
 
-export const DEFAULT_BASE_URL = "https://api.miosa.ai/api/v1";
 
-/**
- * The base URL to use when the caller did not pass one: `MIOSA_BASE_URL` if set,
- * otherwise the public API. Read through process.env so a deployment can point
- * a build at a regional or self-hosted endpoint without changing call sites.
- */
-function baseUrlFromEnv(): string {
-  return (
-    (typeof process !== "undefined" ? process.env?.MIOSA_BASE_URL : undefined) ??
-    DEFAULT_BASE_URL
-  );
-}
 const DEFAULT_TIMEOUT_MS = 300_000;
 
 export interface MiosaHttpResponse {
@@ -1021,15 +963,6 @@ export interface RunnerRouting {
   readonly baseDomain?: string;
 }
 
-/**
- * Whether the account API in use is MIOSA's own. A custom base URL, from the
- * config or MIOSA_BASE_URL, names a different control plane (white-label or
- * self-hosted), whose API key the public regional endpoint must not see.
- */
-function usesDefaultAccountApi(config: MiosaConfig): boolean {
-  const baseUrl = (config.baseUrl ?? baseUrlFromEnv()).replace(/\/+$/, "");
-  return baseUrl === DEFAULT_BASE_URL;
-}
 
 /**
  * Regional routing is on by default only against MIOSA's own account API. A
@@ -2187,12 +2120,7 @@ async function execInSandbox(
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    return {
-      stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`MIOSA runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -2922,38 +2850,6 @@ function applyCreateSizing(
   }
 }
 
-/**
- * MIOSA sandboxes run on named resource contracts (Engine.ComputeCatalog:
- * xs 1/2048/10240, small 2/4096/10240, medium 4/8192/20480,
- * large 8/16384/40960, xl 16/32768/81920). vCPU picks the class and each
- * class takes the smallest contract in it; the contract also fixes the disk.
- * Standard `xs` takes MIOSA's `xs` contract (1 vCPU / 2 GiB, extra RAM), like
- * `sm`; `3xl` is past the 16 vCPU / 32 GiB ceiling.
- */
-export const MIOSA_SIZE_CONTRACTS: Readonly<
-  Partial<Record<InstanceSizeClass, { size: string; vcpus: number; memoryMiB: number; diskMiB: number }>>
-> = Object.freeze({
-  xs: Object.freeze({ size: "xs", vcpus: 1, memoryMiB: 2048, diskMiB: 10240 }),
-  sm: Object.freeze({ size: "xs", vcpus: 1, memoryMiB: 2048, diskMiB: 10240 }),
-  md: Object.freeze({ size: "small", vcpus: 2, memoryMiB: 4096, diskMiB: 10240 }),
-  lg: Object.freeze({ size: "medium", vcpus: 4, memoryMiB: 8192, diskMiB: 20480 }),
-  xl: Object.freeze({ size: "large", vcpus: 8, memoryMiB: 16384, diskMiB: 40960 }),
-  "2xl": Object.freeze({ size: "xl", vcpus: 16, memoryMiB: 32768, diskMiB: 81920 }),
-});
-
-/** MIOSA's own resource fields, which would compete with the named contract. */
-const MIOSA_RESOURCE_FIELDS = [
-  "cpu_count",
-  "cpuCount",
-  "memory_mb",
-  "disk_size_mb",
-  "diskSizeMb",
-  "disk_mb",
-  "diskMb",
-  "diskMiB",
-  "disk",
-] as const;
-
 const createMiosaProvider = defineProvider<
   MiosaSandbox,
   MiosaConfig,
@@ -2962,37 +2858,13 @@ const createMiosaProvider = defineProvider<
   MiosaVolume
 >({
   name: "miosa",
-  regions: {
-    support: (config, options) => !usesDefaultAccountApi(config) || options?.snapshotId
-      ? { placement: "unknown", regions: {}, reason: "This MIOSA deployment or snapshot has its own placement." }
-      : { placement: "selectable", regions: { "us-west": ["us-west"], "us-east": ["us-east", "us-mia"] } },
-    nativeOptions: region => ({ region }),
-  },
-  sizes: (_config, profile, options) => {
-    const field = MIOSA_RESOURCE_FIELDS.find(
-      (key) => (options as Record<string, unknown> | undefined)?.[key] !== undefined,
-    );
-    if (field)
-      throw new InstanceSizeError("conflict", `cannot combine sizeClass with MIOSA ${field}`);
-    if (options?.snapshotId !== undefined)
-      return {
-        status: "unsupported",
-        reason: "A MIOSA snapshot restore keeps the source sandbox's resources; drop snapshotId to create a standard size.",
-      };
-    const contract = MIOSA_SIZE_CONTRACTS[profile.sizeClass];
-    if (!contract)
-      return {
-        status: "unsupported",
-        reason: `MIOSA's largest sandbox size is xl (16 vCPU / 32 GiB); it has no ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GiB size.`,
-      };
-    return {
-      status: "supported",
-      nativeOptions: { size: contract.size },
-      resolved: { vcpus: contract.vcpus, memoryMiB: contract.memoryMiB, diskMiB: contract.diskMiB },
-    };
-  },
+  regions: miosaRegions,
+  sizes: miosaSizes,
   methods: {
     instances: {
+      lifetime: miosaLifetime,
+      // See metadata.ts: 30 s server default for an untimed command; no published maximum.
+      commandLimit: miosaCommandLimit,
       create: async (config: MiosaConfig, options?: CreateInstanceOptions) => {
         const rawVolumes: unknown = options?.volumes;
         const hasVolumes =
@@ -3018,7 +2890,8 @@ const createMiosaProvider = defineProvider<
         }
 
         const timeoutMs =
-          options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+          options?.timeout ??
+          (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS);
         const persistentOption = (
           options as { persistent?: unknown } | undefined
         )?.persistent;
@@ -3037,7 +2910,12 @@ const createMiosaProvider = defineProvider<
           // default of persistent=true would checkpoint throwaway VMs and race
           // teardown, adding latency and leaving unnecessary storage behind.
           persistent: parsePersistentOption(persistentOption),
-          timeout_sec: Math.ceil(timeoutMs / 1000),
+          // `timeout_sec` tops out at 86400 s; a longer lifetime runs as
+          // `always_on` (no timeout enforcement until deleted) and the platform
+          // enforces its own deadline. See `miosaLifetime`.
+          ...(timeoutMs > MIOSA_MAX_TIMEOUT_MS
+            ? { always_on: true }
+            : { timeout_sec: lifetimeSeconds(timeoutMs) }),
         };
         const region = options?.region;
         if (region !== undefined) body.region = region;
@@ -3406,7 +3284,8 @@ const createMiosaProvider = defineProvider<
           provider: "miosa",
           status: missing ? "stopped" : toStatus(record.state),
           createdAt: toCreatedAt(record.created_at),
-          timeout: toMs(record.timeout_sec),
+          // always_on sandboxes have no timeout: 0 means unbounded.
+          timeout: record.always_on === true ? 0 : toMs(record.timeout_sec),
           metadata: {
             slug: record.slug,
             templateId: record.template_id,
@@ -3460,10 +3339,7 @@ const createMiosaProvider = defineProvider<
       // Live-verified on Firecracker: files anywhere on the rootfs and
       // background processes survive pause/resume. SOMA (the default
       // runtime, served by the regional endpoint) has no pause.
-      pauseCapabilities: {
-        memory: true,
-        createOptions: { runtime: "firecracker" },
-      },
+      pauseCapabilities: miosaPauseCapabilities,
 
       attachVolume: async (sandbox, volume, mountPath) => {
         // Volume calls always go to the account API, never the regional

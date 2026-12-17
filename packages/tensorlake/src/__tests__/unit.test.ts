@@ -263,6 +263,14 @@ describe("tensorlake pause/resume", () => {
     expect(createParams[2].name).toBe("mine");
   });
 
+  it("declares the Free plan's 2-hour session limit, with the Usage Credits limit by plan", () => {
+    expect(tensorlake({ apiKey: "test" }).sandbox.lifetime).toEqual({
+      maxMs: 7_200_000,
+      maxMsByPlan: { free: 7_200_000, "usage-credits": 86_400_000 },
+      extendable: false,
+    });
+  });
+
   it("suspends and resumes through the native handle", async () => {
     const sandbox = await tensorlake({ apiKey: "test" }).sandbox.create({ ephemeral: false });
     await sandbox.pause!();

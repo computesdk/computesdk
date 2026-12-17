@@ -245,11 +245,18 @@ describe('daytona v2 create options', () => {
     expect(params).not.toHaveProperty('autoArchiveInterval');
   });
 
+  it('treats a config timeout of 0 or less as unset, not a 1 s lifetime', async () => {
+    await daytona({ apiKey: 'test-key', timeout: 0 }).instances.create();
+    await daytona({ apiKey: 'test-key', timeout: -1 }).instances.create();
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy.timeoutSeconds).toBe(300);
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy.timeoutSeconds).toBe(300);
+  });
+
   it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);
-    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'pause' });
-    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'delete' });
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: 300, onIdleTimeout: 'pause' });
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: 300, onIdleTimeout: 'delete' });
   });
 
   it('keeps an empty volume list persistent', async () => {
@@ -342,15 +349,17 @@ describe('daytona v2 sandbox calls', () => {
     ]);
   });
 
-  it('declares its lifetime and re-arms it from now in whole seconds, at most a day', async () => {
+  it('declares its lifetime and re-arms it from now in whole seconds, sent as given', async () => {
     const updateLifecyclePolicy = vi.fn().mockResolvedValue({});
     mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started', updateLifecyclePolicy });
     const p = provider();
-    expect(p.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: true });
+    expect(p.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, maxMsByPlan: { starter: 86_400_000, team: 172_800_000 }, extendable: true });
     const sandbox: any = await p.instances.create({} as any);
     await sandbox.extendLifetime(90_500);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 91 });
     await sandbox.extendLifetime(2 * 86_400_000);
+    expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 172_800 });
+    await sandbox.extendLifetime(86_400_000);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 86_400 });
     await sandbox.extendLifetime(1);
     expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 1 });

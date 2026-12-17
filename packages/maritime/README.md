@@ -80,7 +80,7 @@ interface MaritimeConfig {
 | Option | Maps to | Notes |
 |---|---|---|
 | `templateId`, `image`, `snapshotId` | `from` | A stock or customer template name, a saved snapshot name, or an OCI image. Defaults to `base`. |
-| `timeout` (ms) | `timeLimitSeconds` | Maritime ends the sandbox when it passes. Rounded up to whole seconds, clamped to 60 s - 24 h. |
+| `timeout` (ms) | `timeLimitSeconds` | Maritime ends the sandbox when it passes. Rounded up to whole seconds, at least 60 s. Past 24 h (the largest `timeLimitSeconds`) none is sent, so the sandbox has no deadline. |
 | `envs` | `env` | Environment variables for every command. |
 | `name` | `name` | Sandbox name. |
 | `metadata` | `metadata` | Values are stored as strings. |

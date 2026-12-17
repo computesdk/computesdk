@@ -30,6 +30,8 @@ export type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
+  DeclaredCommandLimit,
 } from '../../index';
 
 // Deprecated Sandbox* aliases for backwards compatibility

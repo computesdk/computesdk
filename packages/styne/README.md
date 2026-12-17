@@ -61,7 +61,7 @@ const sandbox = await compute.instances.create();
 | `size` | `small`, `default`, `large` or `xlarge` (see [Standard sizes](#standard-sizes)); not with `snapshotId` or `image` |
 | `snapshotId` | Saved snapshot to start from |
 | `image` | Container image the account has prepared |
-| `timeout` | Lifetime in milliseconds, up to 24 hours |
+| `timeout` | Lifetime in milliseconds, up to 24 hours on a paid plan (1 hour while the account is on the free tier) |
 | `envs` | Environment variables for every command |
 | `metadata`, `name` | String metadata; `name` is stored as `metadata.name` |
 | `volumes` | Volumes to mount: `{ volume, mountPath, readOnly? }` |

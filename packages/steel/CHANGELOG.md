@@ -1,5 +1,20 @@
 # @computesdk/steel
 
+## 0.2.45
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.2.44
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
 ## 0.2.43
 
 ### Patch Changes

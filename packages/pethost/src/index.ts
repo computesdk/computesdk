@@ -1,4 +1,4 @@
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 import type {
   InstanceSizeManager,
   Provider,
@@ -13,14 +13,10 @@ import { run, stream } from './commands';
 import { exists, mkdir, readdir, readFile, remove, writeFile } from './files';
 import { snapshotMethods, templateMethods } from './templates';
 import type { PethostCreateTemplateOptions, PethostSnapshot, PethostTemplate } from './templates';
+import { pethostCommandLimit, pethostLifetime, pethostRegions, pethostSizes, pethostPauseCapabilities } from './metadata';
 
-/** Each size as Pethost runs it (SMALL to XLARGE), by the standard size it serves. */
-const SIZES: Partial<Record<string, { size: Size; vcpus: number; memoryMiB: number; diskMiB: number }>> = {
-  md: { size: 'SMALL', vcpus: 2, memoryMiB: 4096, diskMiB: 10240 },
-  lg: { size: 'DEFAULT', vcpus: 4, memoryMiB: 8192, diskMiB: 20480 },
-  xl: { size: 'LARGE', vcpus: 8, memoryMiB: 16384, diskMiB: 40960 },
-  '2xl': { size: 'XLARGE', vcpus: 16, memoryMiB: 32768, diskMiB: 81920 },
-};
+export { pethostMetadata } from './metadata';
+export type { PethostMetadataConfig } from './metadata';
 
 /** Create options of other providers that would otherwise be ignored without a word. */
 const UNSUPPORTED_OPTIONS = ['cpu', 'cpuLimit', 'cpus', 'vcpus', 'memory', 'memoryMiB', 'memMiB', 'memoryMb', 'diskMiB', 'diskMb',
@@ -60,14 +56,21 @@ function settings(config: PethostConfig, options?: CreateInstanceOptions): Sandb
   const native = { ...config.settings, ...call };
   const size = (options?.size as Size | undefined) ?? call?.size ?? config.size ?? config.settings?.size;
   const idle = seconds(
-    options?.timeout ?? (call?.lifecycle?.deleteAfterIdleSeconds === undefined ? config.timeout : undefined),
-    'timeout',
+    (options?.idleTimeout as number | undefined)
+      ?? (call?.lifecycle?.deleteAfterIdleSeconds === undefined ? config.idleTimeout : undefined),
+    'idleTimeout',
   );
-  const lifetime = wholeSeconds(
-    (options?.deleteAfterSeconds as number | undefined)
-      ?? (call?.lifecycle?.deleteAfterSeconds === undefined ? config.deleteAfterSeconds : undefined),
-    'deleteAfterSeconds',
-  );
+  // The lifetime: `timeout` (ms) over the native deleteAfterSeconds, the create's over the config's.
+  const fromConfig = call?.lifecycle?.deleteAfterSeconds === undefined;
+  const lifetime = options?.timeout !== undefined
+    ? lifetimeSeconds(options.timeout)
+    : options?.deleteAfterSeconds !== undefined
+      ? wholeSeconds(options.deleteAfterSeconds as number, 'deleteAfterSeconds')
+      : !fromConfig
+        ? undefined
+        : config.timeout !== undefined && config.timeout !== 0
+          ? seconds(config.timeout, 'timeout')
+          : wholeSeconds(config.deleteAfterSeconds, 'deleteAfterSeconds');
   const timers = lifecycle(native, idle, lifetime);
   const env = (options?.envs ?? options?.env) as Record<string, string> | undefined;
   return {
@@ -142,9 +145,6 @@ async function resume(sandbox: PethostSandbox): Promise<PethostSandbox> {
   return { ...sandbox, record };
 }
 
-/** Largest deleteAfterSeconds Pethost takes: a uint32 of seconds. */
-const MAX_DELETE_AFTER_SECONDS = 0xffffffff;
-
 /**
  * Keeps a sandbox `ms` more from now: deleteAfterSeconds counts from its create, so it becomes the
  * sandbox's age plus `ms`, in whole seconds rounded up. A sandbox without one (absent or 0) has no
@@ -158,7 +158,7 @@ async function extendLifetime(sandbox: PethostSandbox, ms: number): Promise<void
     if (!current?.deleteAfterSeconds) return;
     if (!record.createTime) throw new Error(`Pethost did not answer when sandbox ${sandbox.sandboxId} was created, so its lifetime cannot be extended.`);
     const age = Date.now() - record.createTime.getTime();
-    const deleteAfterSeconds = Math.min(Math.max(Math.ceil((age + Math.max(ms, 0)) / 1000), 1), MAX_DELETE_AFTER_SECONDS);
+    const deleteAfterSeconds = Math.max(Math.ceil((age + Math.max(ms, 0)) / 1000), 1);
     try {
       await sandbox.client.updateSandbox({
         sandboxId: sandbox.sandboxId,
@@ -181,21 +181,8 @@ export interface PethostProvider extends Provider<PethostSandbox, PethostTemplat
 
 const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, PethostTemplate, PethostSnapshot>({
   name: 'pethost',
-  // https://pethost.dev/sandboxes/ (FAQ, "Where do sandboxes run?"): one region, in the EU.
-  regions: {
-    support: () => ({ placement: 'fixed', regions: { eu: ['eu'] } }),
-  },
-  sizes: (_config, profile) => {
-    const size = SIZES[profile.sizeClass];
-    if (!size) {
-      return { status: 'unsupported', reason: `Pethost sizes are SMALL (2 vCPU / 4 GiB), DEFAULT (4/8), LARGE (8/16) and XLARGE (16/32); ${profile.sizeClass} matches none.` };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { size: size.size },
-      resolved: { vcpus: size.vcpus, memoryMiB: size.memoryMiB, diskMiB: size.diskMiB },
-    };
-  },
+  regions: pethostRegions,
+  sizes: pethostSizes,
   methods: {
     instances: {
       create: async (config, options) => {
@@ -241,7 +228,8 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
           provider: 'pethost',
           status: status(record),
           createdAt: record.createTime ?? new Date(0),
-          timeout: (record.settings?.lifecycle?.deleteAfterIdleSeconds ?? 0) * 1000,
+          // The lifetime (deleteAfterSeconds); 0 when the sandbox has none.
+          timeout: (record.settings?.lifecycle?.deleteAfterSeconds ?? 0) * 1000,
           metadata: {
             name: record.name,
             state: record.state,
@@ -263,10 +251,10 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
         await sandbox.client.pauseSandbox({ sandboxId: sandbox.sandboxId });
       },
       resume,
-      pauseCapabilities: { memory: true },
-      // No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
-      // the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
-      lifetime: {},
+      pauseCapabilities: pethostPauseCapabilities,
+      // Unbounded (see metadata.ts): `timeout` sets deleteAfterSeconds; without one a sandbox runs until deleted.
+      lifetime: pethostLifetime,
+      commandLimit: pethostCommandLimit,
       extendLifetime,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: sandbox => sandbox,

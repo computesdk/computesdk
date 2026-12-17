@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/amber",
-  "version": "1.0.8",
+  "version": "1.0.10",
   "description": "Amber provider for ComputeSDK, secure Level 0 microVM sandboxes with verified direct Door transport",
   "author": "Amber",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [
