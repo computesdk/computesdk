@@ -70,6 +70,8 @@ interface BlinkVMConfig {
   template?: string;
   /** Default sandbox lifetime in ms (5 minutes when unset) */
   timeout?: number;
+  /** User that commands and file operations run as (the template's user when unset; `root` works) */
+  user?: string;
 }
 ```
 
@@ -81,7 +83,7 @@ interface BlinkVMConfig {
 | `templateId` | A BlinkVM template |
 | `snapshotId` | A snapshot to start from |
 | `envs`, `metadata` | Sandbox environment variables and metadata |
-| `sizeClass` | `md` → `medium` (2 vCPU / 8 GiB), `lg` → `large` (4 vCPU / 16 GiB) |
+| `sizeClass` | `md` → `medium-x64` (2 vCPU / 8 GiB), `lg` → `large-x64` (4 vCPU / 16 GiB) |
 | `size`, `cpuCount`, `memoryMB` | A native BlinkVM size, or the smallest size with that CPU and memory |
 | `allowInternetAccess`, `network` | Outbound access: `false` blocks it; `network` takes allow and deny lists |
 | `lifecycle` | `{ onTimeout: 'pause' }` pauses the sandbox at the end of its lifetime instead of deleting it |

@@ -46,13 +46,14 @@ await sandbox.destroy();
 | `apiUrl` | `https://api.blinkvm.dev` | API endpoint |
 | `template` | BlinkVM's `default` image (Debian 12, Node.js 22, Python 3) | Template for creates without `templateId` |
 | `timeout` | 5 minutes | Sandbox lifetime for creates without `timeout` |
+| `user` | the template's user (`user`) | User that commands and file operations run as; `root` works |
 
 ## Create options
 
 - `timeout`: sandbox lifetime in ms, counted from creation, at most 24 hours.
 - `templateId` or `snapshotId`: what the sandbox boots from.
 - `envs`, `metadata`.
-- `sizeClass`: `md` (2 vCPU / 8 GiB) or `lg` (4 vCPU / 16 GiB). Native `size`, `cpuCount` and `memoryMB` also work, but not together with `sizeClass`.
+- `sizeClass`: `md` (`medium-x64`, 2 vCPU / 8 GiB) or `lg` (`large-x64`, 4 vCPU / 16 GiB). Native `size`, `cpuCount` and `memoryMB` also work, but not together with `sizeClass`.
 - `allowInternetAccess: false` blocks outbound traffic; `network` takes `allowOut`/`denyOut` lists.
 - `lifecycle: { onTimeout: 'pause' }` pauses instead of deleting at the end of the lifetime.
 - `idempotencyKey` makes a retried create return the first sandbox.

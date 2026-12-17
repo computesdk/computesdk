@@ -26,6 +26,8 @@ export interface BlinkVMConfig {
   template?: string;
   /** Default sandbox lifetime in ms when a create passes no `timeout`. */
   timeout?: number;
+  /** User that commands and file operations run as. Defaults to the template's user (`user` on the default image). */
+  user?: string;
 }
 
 /** A BlinkVM size name, as listed by `GET /v1/sizes`. */
@@ -39,11 +41,12 @@ export interface BlinkVMSize {
  * Smallest listed BlinkVM size whose vCPU puts it in each standard size
  * (`GET /v1/sizes`: small 2 vCPU / 2 GiB, medium 2 vCPU / 8 GiB, large 4 vCPU / 16 GiB).
  * `small` is below `md`'s 4096 MiB, so `md` takes `medium`. BlinkVM has no
- * 1-vCPU size and nothing above 4 vCPU.
+ * 1-vCPU size and nothing above 4 vCPU. The `-x64` names keep the x86_64
+ * microVM of the default sandbox; the unsuffixed names run on arm64.
  */
 export const BLINKVM_SIZES: Readonly<Partial<Record<InstanceSizeClass, BlinkVMSize>>> = Object.freeze({
-  md: Object.freeze({ name: 'medium', vcpus: 2, memoryMiB: 8192 }),
-  lg: Object.freeze({ name: 'large', vcpus: 4, memoryMiB: 16384 }),
+  md: Object.freeze({ name: 'medium-x64', vcpus: 2, memoryMiB: 8192 }),
+  lg: Object.freeze({ name: 'large-x64', vcpus: 4, memoryMiB: 16384 }),
 });
 
 /** Native options that pick a size and so can't be combined with `sizeClass`. */

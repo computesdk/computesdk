@@ -80,8 +80,8 @@ describe('blinkvm declarations', () => {
 
   it('maps standard sizes to BlinkVM sizes', () => {
     const provider = blinkvm({ apiKey: 'odr_test' });
-    expect(provider.sizes.resolve('md')).toMatchObject({ status: 'supported', nativeOptions: { size: 'medium' } });
-    expect(provider.sizes.resolve('lg')).toMatchObject({ status: 'supported', nativeOptions: { size: 'large' } });
+    expect(provider.sizes.resolve('md')).toMatchObject({ status: 'supported', nativeOptions: { size: 'medium-x64' } });
+    expect(provider.sizes.resolve('lg')).toMatchObject({ status: 'supported', nativeOptions: { size: 'large-x64' } });
     for (const sizeClass of ['xs', 'sm', 'xl', '2xl', '3xl'] as const) {
       expect(provider.sizes.resolve(sizeClass).status).toBe('unsupported');
     }
@@ -140,7 +140,7 @@ describe('blinkvm wire mapping', () => {
     expect(sdk.Sandbox.create.mock.lastCall?.[0]).not.toHaveProperty('template');
 
     await provider.instances.create({ sizeClass: 'lg' });
-    expect(sdk.Sandbox.create).toHaveBeenLastCalledWith(expect.objectContaining({ size: 'large' }));
+    expect(sdk.Sandbox.create).toHaveBeenLastCalledWith(expect.objectContaining({ size: 'large-x64' }));
   });
 
   it('reads the key from the environment and refuses to run without one', async () => {
@@ -171,6 +171,19 @@ describe('blinkvm wire mapping', () => {
 
     expect(result).toMatchObject({ stdout: 'out', stderr: 'err', exitCode: 3 });
     expect(sandbox.commands.run).toHaveBeenCalledWith('false', { cwd: '/srv', envs: { X: 'y' }, timeoutMs: 0 });
+  });
+
+  it('runs commands and file operations as the configured user', async () => {
+    const sandbox = sdk.fakeSandbox();
+    sdk.Sandbox.create.mockResolvedValue(sandbox);
+    sandbox.commands.run.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+    const instance = await blinkvm({ apiKey: 'odr_key', user: 'root' }).instances.create();
+
+    await instance.runCommand('id -u', { cwd: '/srv' });
+    await instance.filesystem.writeFile('/etc/x', 'y');
+
+    expect(sandbox.commands.run).toHaveBeenCalledWith('id -u', { cwd: '/srv', user: 'root', timeoutMs: 0 });
+    expect(sandbox.files.write).toHaveBeenCalledWith('/etc/x', 'y', { user: 'root' });
   });
 
   it('reports a command stopped by its timeout as exit 124', async () => {

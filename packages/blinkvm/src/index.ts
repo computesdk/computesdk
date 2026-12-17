@@ -124,6 +124,19 @@ function createOptions(config: BlinkVMConfig, options: BlinkVMCreateOptions = {}
   };
 }
 
+/** The configured `user` of each sandbox handle this provider returned. */
+const users = new WeakMap<Sandbox, string>();
+
+function track(sandbox: Sandbox, config: BlinkVMConfig): Sandbox {
+  if (config.user) users.set(sandbox, config.user);
+  return sandbox;
+}
+
+const asUser = (sandbox: Sandbox) => {
+  const user = users.get(sandbox);
+  return user ? { user } : {};
+};
+
 async function run(sandbox: Sandbox, given: string, options: RunCommandOptions = {}): Promise<CommandResult> {
   const startTime = Date.now();
   // Commands start in `/`, which the default user can't write; without a cwd, start in $HOME.
@@ -131,6 +144,7 @@ async function run(sandbox: Sandbox, given: string, options: RunCommandOptions =
   const base = {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.env ? { envs: options.env } : {}),
+    ...asUser(sandbox),
     // 0 = no deadline; the SDK's own default would stop a command after 60 s.
     timeoutMs: options.timeout ?? 0,
   };
@@ -201,14 +215,14 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
       pauseCapabilities: blinkvmPauseCapabilities,
 
       create: async (config: BlinkVMConfig, options?: BlinkVMCreateOptions) => {
-        const sandbox = await Sandbox.create(createOptions(config, options));
+        const sandbox = track(await Sandbox.create(createOptions(config, options)), config);
         return { instance: sandbox, instanceId: sandbox.sandboxId };
       },
 
       getById: async (config: BlinkVMConfig, sandboxId: string) => {
         try {
           // Attaching resumes a paused sandbox, so the handle can run commands.
-          const sandbox = await Sandbox.connect(sandboxId, connection(config));
+          const sandbox = track(await Sandbox.connect(sandboxId, connection(config)), config);
           return { instance: sandbox, instanceId: sandbox.sandboxId };
         } catch (error) {
           if (isNotFound(error)) return null;
@@ -228,7 +242,7 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
             infos.slice(i, i + LIST_CONCURRENCY).map(info => Sandbox.connectQuiet(info.sandboxId, conn))
           );
           for (const result of batch) {
-            if (result.status === 'fulfilled') sandboxes.push(result.value);
+            if (result.status === 'fulfilled') sandboxes.push(track(result.value, config));
             else if (!isNotFound(result.reason)) firstError ??= result.reason;
           }
         }
@@ -286,16 +300,16 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
       },
 
       filesystem: {
-        readFile: (sandbox, path) => sandbox.files.read(path),
+        readFile: (sandbox, path) => sandbox.files.read(path, asUser(sandbox)),
         writeFile: async (sandbox, path, content) => {
-          await sandbox.files.write(path, content);
+          await sandbox.files.write(path, content, asUser(sandbox));
         },
         mkdir: async (sandbox, path) => {
-          await sandbox.files.makeDir(path);
+          await sandbox.files.makeDir(path, asUser(sandbox));
         },
-        readdir: async (sandbox, path) => (await sandbox.files.list(path)).map(toFileEntry),
-        exists: (sandbox, path) => sandbox.files.exists(path),
-        remove: (sandbox, path) => sandbox.files.remove(path),
+        readdir: async (sandbox, path) => (await sandbox.files.list(path, asUser(sandbox))).map(toFileEntry),
+        exists: (sandbox, path) => sandbox.files.exists(path, asUser(sandbox)),
+        remove: (sandbox, path) => sandbox.files.remove(path, asUser(sandbox)),
       },
 
       getInstance: (sandbox: Sandbox): Sandbox => sandbox,
