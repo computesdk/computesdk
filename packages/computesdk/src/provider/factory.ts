@@ -377,7 +377,7 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   commandLimit?: DeclaredCommandLimit;
   /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
-   * Keeps the instance alive for `ms` more from now, within `lifetime.maxMs`:
+   * Keeps the instance alive for `ms` more from now (passed to the provider as is):
    * the deadline becomes now + `ms`, not the old deadline + `ms`. A vendor
    * that can only add time adds what that takes, and adds nothing when the
    * deadline is already later.

@@ -48,10 +48,11 @@ describe('styneMetadata', () => {
     expect(declarations(styneMetadata as never, config)).toEqual(declarations(styne as never, config));
   });
 
-  it('declares the documented 24-hour maximum timeout', () => {
+  it('declares the free tier\'s 1-hour maximum timeout and the 24-hour paid limit', () => {
     expect(styne({ apiKey: 'k' } as never).sandbox.lifetime).toEqual({
-      maxMs: 86_400_000,
+      maxMs: 3_600_000,
       defaultMs: 300_000,
+      maxMsByPlan: { free: 3_600_000, paid: 86_400_000 },
       extendable: true,
     });
   });

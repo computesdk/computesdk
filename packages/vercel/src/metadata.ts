@@ -94,7 +94,7 @@ export const HOBBY_MAX_LIFETIME_MS = 45 * 60_000;
 export const vercelLifetime = {
   defaultMs: DEFAULT_TIMEOUT_MS,
   maxMs: HOBBY_MAX_LIFETIME_MS,
-  maxMsByPlan: { hobby: HOBBY_MAX_LIFETIME_MS, pro: MAX_LIFETIME_MS },
+  maxMsByPlan: { hobby: HOBBY_MAX_LIFETIME_MS, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS },
 } as const;
 
 // Unknown: `sandbox.runCommand` streams NDJSON through an undici Agent with

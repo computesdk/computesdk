@@ -541,9 +541,9 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
   /**
    * How long the instance may run, in ms, counted from creation. The adapter
    * maps it to the vendor's absolute lifetime (never an idle timer). Omitted:
-   * the provider's `lifetime.defaultMs`. Must be positive and at most the
-   * provider's `lifetime.maxMs`; anything else is refused before create
-   * (`InstanceLifetimeError`), so compute can fall back to a provider that fits.
+   * the provider's `lifetime.defaultMs`. Must be positive; any length is passed
+   * to the provider unchanged, and the provider accepts or rejects it. A
+   * non-positive value is refused before create (`InstanceLifetimeError`).
    */
   timeout?: number;
   /**
@@ -706,8 +706,9 @@ export interface Instance {
   resume?(): Promise<void>;
 
   /**
-   * Keep this instance alive for `ms` more from now, within the provider's
-   * `lifetime.maxMs`. Present only on providers that can extend a lifetime.
+   * Keep this instance alive for `ms` more from now. `ms` is passed to the
+   * provider, which accepts or rejects it. Present only on providers that can
+   * extend a lifetime.
    */
   extendLifetime?(ms: number): Promise<void>;
 }

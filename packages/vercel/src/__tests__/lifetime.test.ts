@@ -42,7 +42,7 @@ describe('vercel lifetime', () => {
     expect(provider.instances.lifetime).toEqual({
       defaultMs: 300_000,
       maxMs: 2_700_000,
-      maxMsByPlan: { hobby: 2_700_000, pro: 86_400_000 },
+      maxMsByPlan: { hobby: 2_700_000, pro: 86_400_000, enterprise: 86_400_000 },
       extendable: true,
     });
   });
