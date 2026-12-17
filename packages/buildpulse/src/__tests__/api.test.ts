@@ -73,7 +73,8 @@ describe('buildpulse api mapping', () => {
       async () => (await new Promise((r) => setTimeout(r, 1_100)), json(200, { ...SBX, state: 'starting' })),
       () => json(200, { ...SBX, state: 'deleting' }),
     ]);
-    const p = buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', readyTimeoutMs: 1 });
+    // 500 ms: the POST does not use up the budget, so the ready poll goes out (its timeout floors at 1 s).
+    const p = buildpulse({ apiKey: 'bp_test', baseUrl: 'https://api.example', readyTimeoutMs: 500 });
     await expect(p.instances.create()).rejects.toThrow(/not ready/);
     expect(calls[1].url).toContain('?waitFor=ready&timeout=1');
     expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
