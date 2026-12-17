@@ -138,11 +138,25 @@ function within<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
 }
 
 /**
- * The digest a registry serves for an image's tag now, through its anonymous token service (Docker Hub, GHCR, public
- * ECR, Quay), or undefined when it can't say: then nothing is built (a template named by a tag could serve an older push).
+ * The digest a public registry (PUBLIC_REGISTRIES) serves for an image's tag now, through its own anonymous token
+ * service, or undefined when it can't say or the registry is another: then nothing is built (a template named by a tag
+ * could serve an older push), and the image is passed pinned (`name@sha256:...`) instead.
  */
-async function imageDigest(r: { registry: string; repository: string; tag: string }): Promise<string | undefined> {
-  const host = r.registry === 'docker.io' ? 'registry-1.docker.io' : r.registry;
+/** Public registries whose tags are read, each with the one token service its challenge may name. */
+const PUBLIC_REGISTRIES: Record<string, { host: string; realm: string }> = {
+  'docker.io': { host: 'registry-1.docker.io', realm: 'https://auth.docker.io/token' },
+  'ghcr.io': { host: 'ghcr.io', realm: 'https://ghcr.io/token' },
+  'public.ecr.aws': { host: 'public.ecr.aws', realm: 'https://public.ecr.aws/token/' },
+  'quay.io': { host: 'quay.io', realm: 'https://quay.io/v2/auth' },
+};
+
+async function imageDigest(
+  r: { registry: string; repository: string; tag: string },
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const known = PUBLIC_REGISTRIES[r.registry];
+  if (!known) return undefined;
+  const host = known.host;
   const url = `https://${host}/v2/${r.repository}/manifests/${r.tag}`;
   const accept = [
     'application/vnd.oci.image.index.v1+json',
@@ -150,13 +164,12 @@ async function imageDigest(r: { registry: string; repository: string; tag: strin
     'application/vnd.oci.image.manifest.v1+json',
     'application/vnd.docker.distribution.manifest.v2+json',
   ].join(', ');
-  const signal = AbortSignal.timeout(10_000);
   try {
     let res = await fetch(url, { method: 'HEAD', headers: { accept }, signal, redirect: 'error' });
     if (res.status === 401) {
       const c = res.headers.get('www-authenticate') ?? '';
       const realm = /realm="([^"]+)"/.exec(c)?.[1];
-      if (!realm || !realm.startsWith('https://')) return undefined;
+      if (realm !== known.realm) return undefined;
       const t = new URL(realm);
       const service = /service="([^"]+)"/.exec(c)?.[1];
       if (service) t.searchParams.set('service', service);
@@ -177,62 +190,96 @@ async function imageDigest(r: { registry: string; repository: string; tag: strin
 
 /** Template builds this process is waiting on, by endpoint, key and template: concurrent creates share one. */
 const imageTemplates = new Map<string, Promise<string>>();
-/** Templates whose build failed, by the same key: not built again from this process for IMAGE_FAILED_MS. */
-const imageFailures = new Map<string, { at: number; message: string }>();
-const IMAGE_FAILED_MS = 10 * 60_000;
-/** The longest a create waits for its image's template to build, and for any one call about it. */
+/** The longest a create waits for its image's template to be ready, every call about it included. */
 const IMAGE_BUILD_MS = 30 * 60_000;
+/** The longest any one call about it takes. */
 const IMAGE_CALL_MS = 60_000;
 
+/** A failure a retry may clear (the registry did not say, or BlinkVM did not answer in time): `retryable`, with a code. */
+class ImageTemplateError extends Error {
+  readonly name = 'ImageTemplateError';
+  constructor(message: string, readonly code: string, readonly retryable: boolean) {
+    super(message);
+  }
+}
+
+/** The architecture a create runs on: a native size's (the unsuffixed sizes are arm64), else x64 as the default. */
+function archOf(options: BlinkVMCreateOptions): 'x64' | 'arm64' {
+  return typeof options.size === 'string' && !options.size.endsWith('-x64') ? 'arm64' : 'x64';
+}
+
 /**
- * The team template that holds an image, built once: BlinkVM boots templates, so an image is materialized as a
- * template pinned to its digest (`img-` and 24 hex of the pinned reference's SHA-256), and later creates start from
- * it. The digest is the registry's answer now (an image named with `@sha256:` needs none); without one nothing is
- * built. A build is followed by the template's own state, so a build another process started (which may supersede
- * this one) serves every caller once ready; a template whose build failed is reported, never built again at once.
+ * The team template that holds an image for an architecture, built once: BlinkVM boots templates, so an image is
+ * materialized as a template pinned to its digest (`img-` and 24 hex of the pinned reference's and architecture's
+ * SHA-256), and later creates start from it. The digest is a public registry's answer now (an image named with
+ * `@sha256:` needs none); without one nothing is built. A build is followed by the template's own state, so a build
+ * another process started (which may supersede this one) serves every caller once ready; a template whose build
+ * failed is reported from its recorded state, never built again (deleting it allows a retry). Every call is bounded
+ * by one deadline; a cancelled create starts no build.
  */
-async function templateForImage(config: BlinkVMConfig, image: string): Promise<string> {
+async function templateForImage(
+  config: BlinkVMConfig,
+  image: string,
+  arch: 'x64' | 'arm64',
+  deadline: number,
+  cancel?: AbortSignal,
+): Promise<string> {
   const parsed = parseImage(image);
-  if (!parsed) throw new Error(`BlinkVM cannot read the image reference ${JSON.stringify(image)}.`);
-  const digest = parsed.digest ?? (await imageDigest(parsed));
+  if (!parsed) throw new ImageTemplateError(`BlinkVM cannot read the image reference ${JSON.stringify(image)}.`, 'bad_image', false);
+  const left = () => Math.max(0, deadline - Date.now());
+  const digestSignal = AbortSignal.any([
+    AbortSignal.timeout(Math.min(10_000, left())),
+    ...(cancel ? [cancel] : []),
+  ]);
+  const digest = parsed.digest ?? (await imageDigest(parsed, digestSignal));
+  if (cancel?.aborted) throw cancel.reason ?? new Error('The create was cancelled.');
   if (!digest) {
-    throw new Error(
-      `BlinkVM could not read the current digest of ${image} from its registry (only public images are read). ` +
-      'Retry, or pass the image pinned to its digest (name@sha256:...).',
+    throw new ImageTemplateError(
+      `BlinkVM could not read the current digest of ${image} from its registry (only Docker Hub, GHCR, public ECR and ` +
+      'Quay tags are read). Retry, or pass the image pinned to its digest (name@sha256:...).',
+      'image_digest_unavailable',
+      Boolean(PUBLIC_REGISTRIES[parsed.registry]),
     );
   }
   const pinned = `${parsed.registry}/${parsed.repository}@${digest}`;
-  const name = `img-${createHash('sha256').update(pinned).digest('hex').slice(0, 24)}`;
+  const name = `img-${createHash('sha256').update(`${pinned}|${arch}`).digest('hex').slice(0, 24)}`;
   const conn = connection(config);
-  const key = `${conn.apiUrl ?? ''}\n${createHash('sha256').update(conn.apiKey ?? '').digest('hex')}\n${name}`;
-  const failed = imageFailures.get(key);
-  if (failed && Date.now() - failed.at < IMAGE_FAILED_MS) throw new Error(failed.message);
+  const env = typeof process !== 'undefined' ? process.env : {};
+  const endpoint = conn.apiUrl ?? env.BLINK_SANDBOX_URL ?? env.BLINKVM_API_URL ?? '';
+  const key = `${endpoint}\n${createHash('sha256').update(conn.apiKey ?? '').digest('hex')}\n${name}`;
   const had = imageTemplates.get(key);
   if (had) return had;
+  const call = <T>(p: Promise<T>, what: string) =>
+    within(p, Math.min(IMAGE_CALL_MS, left()), `BlinkVM did not answer ${what} in time.`).catch((err: unknown) => {
+      throw err instanceof Error && /did not answer/.test(err.message)
+        ? new ImageTemplateError(err.message, 'timeout', true)
+        : err;
+    });
   const made = (async () => {
-    const deadline = Date.now() + IMAGE_BUILD_MS;
     const status = async () =>
-      (await within(Template.exists(name, conn), IMAGE_CALL_MS, `BlinkVM did not answer about template ${name}.`))
-        ? await within(Template.getInfo(name, conn), IMAGE_CALL_MS, `BlinkVM did not answer about template ${name}.`)
+      (await call(Template.exists(name, conn), `about template ${name}`))
+        ? await call(Template.getInfo(name, conn), `about template ${name}`)
         : null;
     let info = await status();
     if (!info) {
+      if (cancel?.aborted) throw cancel.reason ?? new Error('The create was cancelled.');
       // About 20 GiB free on its disk, as the default template gives.
-      await within(
-        Template.buildInBackground(Template().fromImage(pinned), name, { ...conn, diskFreeMiB: 20_480 }),
-        IMAGE_CALL_MS,
-        `BlinkVM did not start the build of ${image}.`,
+      await call(
+        Template.buildInBackground(Template().fromImage(pinned), name, { ...conn, arch, diskFreeMiB: 20_480 }),
+        `to the build of ${image}`,
       );
       info = await status();
     }
     for (;;) {
       if (info?.status === 'ready') return name;
       if (info?.status === 'failed') {
-        const message = `BlinkVM could not build ${image} into a template: ${info.error ?? 'the build failed'}.`;
-        imageFailures.set(key, { at: Date.now(), message });
-        throw new Error(message);
+        throw new ImageTemplateError(
+          `BlinkVM could not build ${image} into template ${name}: ${info.error ?? 'the build failed'}. Delete the template to retry.`,
+          'image_build_failed',
+          false,
+        );
       }
-      if (Date.now() > deadline) throw new Error(`BlinkVM template ${name} for ${image} is still building.`);
+      if (left() < 2_000) throw new ImageTemplateError(`BlinkVM template ${name} for ${image} is still building.`, 'timeout', true);
       await new Promise(res => setTimeout(res, 2_000));
       info = await status();
     }
@@ -363,15 +410,18 @@ export const blinkvm = defineProvider<Sandbox, BlinkVMConfig, never, BlinkVMSnap
 
       create: async (config: BlinkVMConfig, options?: BlinkVMCreateOptions) => {
         let opts = options;
-        if (options?.image) {
+        if (options?.image !== undefined) {
           if (options.templateId || options.snapshotId) {
             throw new Error('Choose one of image, templateId or snapshotId.');
           }
           const { image, ...rest } = options;
+          if (typeof image !== 'string' || !image) throw new Error('image takes a registry reference, such as ubuntu:24.04.');
           // Every other option is checked before any build (a refused volume costs no template).
           createOptions(config, { ...rest, templateId: 'img-check' });
-          // An image is materialized as a template once (templateForImage), then created from like any template.
-          opts = { ...rest, templateId: await templateForImage(config, image) };
+          // An image is materialized as a template once (templateForImage), then created from like any template; the
+          // template's wait is bounded, and the create itself keeps the SDK's own behavior, as any create does.
+          const deadline = Date.now() + IMAGE_BUILD_MS;
+          opts = { ...rest, templateId: await templateForImage(config, image, archOf(rest), deadline, rest.signal) };
         }
         const sandbox = track(await Sandbox.create(createOptions(config, opts)), config);
         return { instance: sandbox, instanceId: sandbox.sandboxId };

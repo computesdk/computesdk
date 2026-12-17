@@ -58,7 +58,7 @@ await sandbox.destroy();
 - `lifecycle: { onTimeout: 'pause' }` pauses instead of deleting at the end of the lifetime.
 - `idempotencyKey` makes a retried create return the first sandbox.
 
-- `image` (`"ubuntu:24.04"`): the first create builds a BlinkVM template from the image, pinned to its current digest (`img-` and a hash), and later creates start from it; a tag pushed since is a new template. The digest of a tag is read from a public registry's anonymous token service (Docker Hub, GHCR, public ECR, Quay); for another image pass it pinned (`name@sha256:...`). A template whose build failed is reported, not built again (delete it to retry). The image's default user must be root. `image` takes no `templateId` or `snapshotId`.
+- `image` (`"ubuntu:24.04"`): the first create builds a BlinkVM template from the image, pinned to its current digest and to the size's architecture (`img-` and a hash), and later creates start from it; a tag pushed since is a new template. A tag's digest is read from Docker Hub, GHCR, public ECR or Quay anonymously; pass any other image pinned (`name@sha256:...`). A failed digest read throws a `retryable` error (`code: 'image_digest_unavailable'`). A template whose build failed is reported, not built again (delete it to retry). The image's default user must be root. `image` takes no `templateId` or `snapshotId`. Two processes creating a never-built image at the same moment may both start a build; BlinkVM keeps the later one and both wait for it.
 
 `volumes` are refused.
 

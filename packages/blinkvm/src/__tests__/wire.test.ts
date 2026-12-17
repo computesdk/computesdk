@@ -204,7 +204,7 @@ describe('blinkvm wire mapping', () => {
     const [tpl, name, opts] = sdk.Template.buildInBackground.mock.calls[0] as [{ image: string }, string, Record<string, unknown>];
     expect(tpl.image).toBe(`docker.io/library/ubuntu@${D}`);
     expect(name).toMatch(/^img-[0-9a-f]{24}$/);
-    expect(opts).toMatchObject({ apiKey: 'odr_key', diskFreeMiB: 20_480 });
+    expect(opts).toMatchObject({ apiKey: 'odr_key', arch: 'x64', diskFreeMiB: 20_480 });
     expect(sdk.Sandbox.create).toHaveBeenCalledTimes(3);
     for (const call of sdk.Sandbox.create.mock.calls) {
       expect(call[0]).toMatchObject({ template: name });
@@ -213,11 +213,44 @@ describe('blinkvm wire mapping', () => {
     vi.unstubAllGlobals();
   });
 
+  it('builds an arm64 size its own template, named apart, and a pinned image needs no registry', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    let state: 'none' | 'ready' = 'none';
+    sdk.Template.exists.mockImplementation(async () => state !== 'none');
+    sdk.Template.getInfo.mockResolvedValue({ name: 'x', status: 'ready' });
+    sdk.Template.buildInBackground.mockImplementation(async () => { state = 'ready'; return {}; });
+    sdk.Sandbox.create.mockResolvedValue(sdk.fakeSandbox());
+    const provider = blinkvm({ apiKey: 'odr_key3' });
+    await provider.instances.create({ image: `ubuntu@${D}`, size: 'medium' } as never);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const [tpl, name, opts] = sdk.Template.buildInBackground.mock.calls[0] as [{ image: string }, string, Record<string, unknown>];
+    expect(tpl.image).toBe(`docker.io/library/ubuntu@${D}`);
+    expect(opts).toMatchObject({ arch: 'arm64' });
+    state = 'none';
+    await provider.instances.create({ image: `ubuntu@${D}` });
+    expect(sdk.Template.buildInBackground.mock.calls[1]?.[1]).not.toBe(name);
+    vi.unstubAllGlobals();
+  });
+
   it('builds nothing without a digest, for a template whose build failed, or for options it refuses', async () => {
     const provider = blinkvm({ apiKey: 'odr_key2' });
     // The registry cannot say: a retryable error, and no template named by the tag.
     vi.stubGlobal('fetch', registry(null));
-    await expect(provider.instances.create({ image: 'ubuntu:24.04' })).rejects.toThrow(/current digest/);
+    await expect(provider.instances.create({ image: 'ubuntu:24.04' })).rejects.toMatchObject({
+      code: 'image_digest_unavailable',
+      retryable: true,
+    });
+    // A registry that is not a known public one is never asked: its image is passed pinned instead.
+    const other = registry(D);
+    vi.stubGlobal('fetch', other);
+    await expect(provider.instances.create({ image: 'registry.example.com/acme/app:v1' })).rejects.toMatchObject({
+      code: 'image_digest_unavailable',
+      retryable: false,
+    });
+    expect(other).not.toHaveBeenCalled();
+    // An empty image is refused, never the default template.
+    await expect(provider.instances.create({ image: '' })).rejects.toThrow(/registry reference/);
     // A refused volume is refused before any registry call or build.
     const fetchMock = registry(D);
     vi.stubGlobal('fetch', fetchMock);
