@@ -26,7 +26,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [brezel](../../packages/brezel/src/index.ts#L179) | 30 d | 5 min | — | — | Eligible | 1 h (untimed 5 min) |
 | [briq](../../packages/briq/src/metadata.ts#L54) | No cap | — | — | Yes | Eligible | 1 h (untimed 30 s) |
 | [buddy](../../packages/buddy/src/metadata.ts#L140) | No cap | — | — | Yes | Eligible | 90 min (untimed 1 min) |
-| [buildpulse](../../packages/buildpulse/src/index.ts#L358) | 1 d | — | — | — | Excluded | 10 min (untimed 5 min) |
+| [buildpulse](../../packages/buildpulse/src/index.ts#L668) | 1 d | — | — | Yes | Excluded | 10 min (untimed 5 min) |
 | [cloud-run](../../packages/gcp/src/cloud-run/metadata.ts#L129) | No cap | — | — | — | Eligible | 5 min |
 | [cloudflare](../../packages/cloudflare/src/metadata.ts#L151) | Unknown | — | — | — | Excluded | 15 min (untimed 30 s) |
 | [cocoonstack](../../packages/cocoonstack/src/index.ts#L602) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
