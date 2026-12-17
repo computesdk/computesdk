@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { getPackagesSync } from '@manypkg/get-packages';
 import parseChangeset from '@changesets/parse';
+import semver from 'semver';
 
 export const dependencyFields = ['dependencies', 'optionalDependencies', 'peerDependencies'];
 
@@ -72,6 +73,24 @@ export function publishedManifest(name, version = 'latest') {
     })());
   }
   return registry.get(key);
+}
+
+/**
+ * The highest stable version ever published for `name`, which can be above
+ * its `latest` tag (a package whose version line restarted). npm refuses to
+ * publish a lower version as the implicit `latest`, and pnpm/yarn resolve a
+ * range to the highest match, so a release continues from this one.
+ */
+export async function highestPublishedVersion(name) {
+  const response = await fetch(`https://registry.npmjs.org/${name.replace('/', '%2f')}`, {
+    cache: 'no-store',
+    headers: { accept: 'application/vnd.npm.install-v1+json' },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`npm registry returned ${response.status} for ${name}`);
+  const { versions = {} } = await response.json();
+  return semver.maxSatisfying(Object.keys(versions), '*');
 }
 
 export function dependencyPin(spec, version) {
