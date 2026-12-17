@@ -58,6 +58,8 @@ type FsRunCommand = (sandbox: EverstackSandbox, command: string, options?: RunCo
 const WORKSPACE = '/workspace';
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 1_000;
+/** How long past the command's own timeout to wait for Everstack's answer before giving up on the connection. */
+const COMMAND_RESPONSE_GRACE_MS = 60_000;
 
 /** Raised for an API answer that isn't a success, with the HTTP status kept for callers that branch on it. */
 export class EverstackApiError extends Error {
@@ -108,7 +110,8 @@ async function request<T>(auth: Auth, method: string, path: string, body?: unkno
   if (res.status === 404) return null;
   const text = await res.text();
   if (!res.ok) throw new EverstackApiError(res.status, `Everstack API error (${res.status}) on ${method} ${path}: ${errorMessage(text, res.statusText)}`);
-  return (text ? JSON.parse(text) : null) as T | null;
+  // Only a 404 is null; an empty success body (a 204 from stop or revive, say) is still a success.
+  return (text ? JSON.parse(text) : {}) as T;
 }
 
 const sandboxPath = (id: string, sub = '') => `/v1/sandbox/${encodeURIComponent(id)}${sub}`;
@@ -225,10 +228,11 @@ export function parseCommandStream(text: string): { stdout: string; stderr: stri
 }
 
 /**
- * POSTs JSON and returns the status and body text. In Node this uses node:https (or node:http) with no client
- * timeout, so a long command isn't cut off by fetch's 300 s body timeout; elsewhere it falls back to fetch.
+ * POSTs JSON and returns the status and body text. In Node this uses node:https (or node:http), so a long command
+ * isn't cut off by fetch's 300 s body timeout; elsewhere it falls back to fetch. The response only arrives once the
+ * command ends, so `deadlineMs` bounds the whole wait and a stalled connection can't hang the caller forever.
  */
-async function postLong(url: string, apiKey: string, body: unknown): Promise<{ status: number; text: string }> {
+async function postLong(url: string, apiKey: string, body: unknown, deadlineMs: number): Promise<{ status: number; text: string }> {
   const payload = JSON.stringify(body);
   const headers: Record<string, string> = {
     'x-evs-api-key': apiKey,
@@ -246,23 +250,25 @@ async function postLong(url: string, apiKey: string, body: unknown): Promise<{ s
         res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(parts).toString('utf8') }));
         res.on('error', reject);
       });
+      req.setTimeout(deadlineMs, () => req.destroy(new Error(`Everstack sent no command result within ${Math.round(deadlineMs / 1000)} s`)));
       req.on('error', reject);
       req.end(payload);
     });
   }
-  const res = await fetch(url, { method: 'POST', headers, body: payload });
+  const res = await fetch(url, { method: 'POST', headers, body: payload, signal: AbortSignal.timeout(deadlineMs) });
   return { status: res.status, text: await res.text() };
 }
 
 async function exec(sandbox: EverstackSandbox, command: string, options?: RunCommandOptions): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const timeout = Math.max(1, Math.min(EVERSTACK_COMMAND_MAX_MS, Math.ceil(options?.timeout ?? EVERSTACK_COMMAND_DEFAULT_MS)));
   const body: Record<string, unknown> = {
     command,
     cwd: options?.cwd ?? WORKSPACE,
     // Everstack stops a command with no timeout after 30 s; use the adapter's default instead, and its cap.
-    timeout: Math.max(1, Math.min(EVERSTACK_COMMAND_MAX_MS, Math.ceil(options?.timeout ?? EVERSTACK_COMMAND_DEFAULT_MS))),
+    timeout,
   };
   const path = sandboxPath(sandbox.id, '/command');
-  const { status, text } = await postLong(`${sandbox.baseUrl}${path}`, sandbox.apiKey, body);
+  const { status, text } = await postLong(`${sandbox.baseUrl}${path}`, sandbox.apiKey, body, timeout + COMMAND_RESPONSE_GRACE_MS);
   if (status < 200 || status >= 300) {
     if (status === 404) throw new Error(`Everstack sandbox ${sandbox.id} not found`);
     throw new EverstackApiError(status, `Everstack API error (${status}) on POST ${path}: ${errorMessage(text, String(status))}`);

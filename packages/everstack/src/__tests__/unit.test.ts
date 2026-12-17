@@ -3,9 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBody, everstack, EVERSTACK_SIZES, infoStatus, parseCommandStream, wrapCommand } from '../index';
 
 // Commands go through node:https; route them to the stubbed fetch, so every request is recorded alike.
+const { deadlines } = vi.hoisted(() => ({ deadlines: [] as number[] }));
+
 vi.mock('node:https', () => ({
   request: (url: string, opts: { method: string; headers: Record<string, string> }, cb: (res: EventEmitter & { statusCode?: number }) => void) => {
-    const req = new EventEmitter() as EventEmitter & { end: (body?: string) => void };
+    const req = new EventEmitter() as EventEmitter & { end: (body?: string) => void; setTimeout: (ms: number) => void; destroy: () => void };
+    req.setTimeout = (ms: number) => {
+      deadlines.push(ms);
+    };
+    req.destroy = () => {};
     req.end = (body?: string) => {
       (globalThis.fetch as typeof fetch)(url, { method: opts.method, headers: opts.headers, body })
         .then(async (r) => {
@@ -170,6 +176,14 @@ describe('commands', () => {
     expect(calls[1].body).toEqual({ command: 'export CI="1"; make', cwd: '/tmp', timeout: 5_000 });
   });
 
+  it('gives up on a command response a minute after its timeout', async () => {
+    mockFetch([{ body: { instance: started } }, { raw: sse([['exit', '0']]) }]);
+    const instance = await connect();
+    deadlines.length = 0;
+    await instance.runCommand('make', { timeout: 10_000 } as any);
+    expect(deadlines).toEqual([70_000]);
+  });
+
   it('caps a command at the default idle window', async () => {
     const calls = mockFetch([{ body: { instance: started } }, { raw: sse([['exit', '0']]) }]);
     const instance = await connect();
@@ -200,6 +214,31 @@ describe('commands', () => {
 
   it('detaches background commands', () => {
     expect(wrapCommand('sleep 5', undefined, true)).toBe('nohup sh -c "sleep 5" >/dev/null 2>&1 &');
+  });
+});
+
+describe('pause and resume', () => {
+  it('accepts an empty success body from stop and revive', async () => {
+    const calls = mockFetch([
+      { body: { instance: started } },
+      { body: undefined },
+      { body: { instance: { ...started, state: 'stopped' } } },
+      { body: undefined },
+      { body: { instance: started } },
+    ]);
+    const instance = await connect();
+    await instance.pause!();
+    await instance.resume!();
+    expect(calls.map((c) => `${c.method} ${c.url.replace(base, '')}`).filter((c) => c.startsWith('POST'))).toEqual([
+      'POST /v1/sandbox/sbx_request_1/stop',
+      'POST /v1/sandbox/sbx_request_1/revive',
+    ]);
+  });
+
+  it('reports a missing sandbox', async () => {
+    mockFetch([{ body: { instance: started } }, { status: 404, body: { error: 'not found' } }]);
+    const instance = await connect();
+    await expect(instance.pause!()).rejects.toThrow(/not found/);
   });
 });
 
