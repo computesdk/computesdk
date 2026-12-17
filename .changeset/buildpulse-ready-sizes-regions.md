@@ -8,4 +8,4 @@ Adds volumes: `volume.create`, `get`, `list` and `delete`, and create-time mount
 
 Adds `image` on create: a public container image reference (`ubuntu:24.04`) or a sandbox image id. A reference is built into an image the first time an organization uses it, then reused.
 
-Sends a us-east-1 sandbox's calls to the region's own API entry (the `apiUrl` GET /api/v1/sandboxes/regions lists), falling back to the main API; `BUILDPULSE_REGION_ROUTING=off` turns it off.
+Sends a sandbox's calls to its region's own API entry when the region has one (the `apiUrl` GET /api/v1/sandboxes/regions lists), falling back to the main API; `BUILDPULSE_REGION_ROUTING=off` turns it off.

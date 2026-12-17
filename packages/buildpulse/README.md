@@ -90,7 +90,7 @@ A sandbox is deleted `timeout` after create. The adapter sends the `timeout` as 
 | `2xl` | `x64-16x` |
 | `3xl` | `x64-32x` |
 
-`x64-2x` starts from warm capacity. Larger sizes start a host of their type on demand, so the first one can take longer. A snapshot fixes its size, so `sizeClass` with `snapshotId` is `unsupported`.
+`x64-2x` is the default size. Other sizes may take longer to start the first time they are used. A snapshot fixes its size, so `sizeClass` with `snapshotId` is `unsupported`.
 
 ## Regions
 
