@@ -88,8 +88,18 @@ describe('create', () => {
 
   it('maps a standard size class to its exact shape', async () => {
     responder = () => ({ status: 201, body: vm() })
-    await provider().sandbox.create({ sizeClass: 'xl' })
-    expect(calls[0].body).toMatchObject({ cpus: 8, memory_mb: 16384 })
+    await provider().sandbox.create({ sizeClass: 'lg' })
+    expect(calls[0].body).toMatchObject({ cpus: 4, memory_mb: 8192 })
+  })
+
+  it('refuses a standard size class above the 4 vCPU / 8192 MiB cap', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await expect(provider().sandbox.create({ sizeClass: 'xl' })).rejects.toMatchObject({
+      code: 'unsupported',
+      fallback: false,
+      resolution: { status: 'unsupported', reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB' },
+    })
+    expect(calls).toHaveLength(0)
   })
 
   it('waits for a first-time image build, then retries with the same id', async () => {
