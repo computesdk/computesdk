@@ -72,10 +72,11 @@ export const everstackLifetime = { unbounded: true } as const;
 /**
  * `runCommand` is answered in one HTTP response once the command ends. In Node the adapter sends it over `node:https`,
  * waiting for the command's timeout plus a minute (Node's `fetch` gives up after 300 s of silence), and caps a command
- * at one hour, the read timeout of Everstack's ingress. A running command counts as activity, so the idle auto-stop does not cut it off.
+ * at 59 minutes, a minute under the one-hour read timeout of Everstack's ingress, so the exit frame arrives before the
+ * ingress closes the connection. A running command counts as activity, so the idle auto-stop does not cut it off.
  * A command with no `timeout` is stopped after 5 minutes (Everstack's own default is 30 s, which the adapter raises).
  */
-export const EVERSTACK_COMMAND_MAX_MS = 3_600_000;
+export const EVERSTACK_COMMAND_MAX_MS = 3_540_000;
 export const EVERSTACK_COMMAND_DEFAULT_MS = 300_000;
 export const everstackCommandLimit: DeclaredCommandLimit = { maxMs: EVERSTACK_COMMAND_MAX_MS, defaultMs: EVERSTACK_COMMAND_DEFAULT_MS };
 
