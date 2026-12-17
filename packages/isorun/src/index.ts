@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { Isorun, Sandbox } from 'isorun'
-import { defineProvider, escapeShellArg } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isLifetimeMs, lifetimeSeconds } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -21,6 +21,7 @@ import type {
 } from '@computesdk/provider'
 import {
   DEFAULT_TIMEOUT_MS,
+  isorunCommandLimit,
   isorunLifetime,
   isorunRegions,
   isorunSizes,
@@ -114,7 +115,8 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
     instances: {
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         const client = getClient(config)
-        const timeoutMs = options?.timeout ?? DEFAULT_TIMEOUT_MS
+        // A non-positive config.timeout would ask for a 0/1-second sandbox; fall back to the default instead.
+        const timeoutMs = options?.timeout ?? (isLifetimeMs(config.timeout) ? config.timeout : DEFAULT_TIMEOUT_MS)
         if (options?.snapshotId) {
           if (options?.vcpus || options?.memMiB || options?.diskMiB) {
             throw new Error('Isorun snapshot restores cannot override vcpus/memMiB/diskMiB — restores inherit the snapshot\'s resources')
@@ -122,7 +124,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
           const restored = await client.restore(options.snapshotId)
           // `restore` takes no options, so apply the requested expiry via setTimeout
           // (the post-hoc equivalent of CreateOptions.timeoutSec).
-          await restored.setTimeout(Math.max(1, Math.ceil(timeoutMs / 1000)))
+          await restored.setTimeout(lifetimeSeconds(timeoutMs))
           sandboxTimeouts.set(restored, timeoutMs)
           return { instance: restored, instanceId: restored.id }
         }
@@ -132,7 +134,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
           vcpus: options?.vcpus,
           memMiB: options?.memMiB,
           diskMiB: options?.diskMiB,
-          timeoutSec: Math.max(1, Math.ceil(timeoutMs / 1000)),
+          timeoutSec: lifetimeSeconds(timeoutMs),
         })
         sandboxTimeouts.set(sandbox, timeoutMs)
         return { instance: sandbox, instanceId: sandbox.id }
@@ -264,7 +266,8 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
           provider: 'isorun',
           status: i.status === 'running' ? 'running' : i.status === 'error' ? 'error' : 'stopped',
           createdAt: new Date(i.createdAt),
-          timeout: sandboxTimeouts.get(sandbox) ?? DEFAULT_TIMEOUT_MS,
+          // 0 for a sandbox this process didn't create: its timer isn't readable.
+          timeout: sandboxTimeouts.get(sandbox) ?? 0,
           metadata: { createMs: i.createMs, image: i.image },
         }
       },
@@ -292,9 +295,11 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
       pauseCapabilities: isorunPauseCapabilities,
 
       lifetime: isorunLifetime,
+      commandLimit: isorunCommandLimit,
       // `setTimeout` resets the auto-destroy timer from now. 0 would disable it, so send at least 1 s.
       extendLifetime: async (sandbox: Sandbox, ms: number) => {
-        await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+        await sandbox.setTimeout(lifetimeSeconds(ms))
+        sandboxTimeouts.set(sandbox, ms)
       },
 
       filesystem: {

@@ -28,12 +28,12 @@ export function sq(value: string): string {
 }
 
 /**
- * Clamp a requested session timeout into the API's accepted range so `create`
- * fails friendly (or just works) instead of surfacing a raw ValidationException.
+ * A requested session timeout as AgentCore's whole seconds: rounded up and
+ * raised to the minimum, never lowered. A value above the 8 h maximum is sent
+ * as is, so AgentCore refuses it rather than ending the session early.
  */
-export function clampSessionTimeout(seconds: number): number {
-  if (!Number.isFinite(seconds)) return MAX_SESSION_TIMEOUT_SECONDS;
-  return Math.min(MAX_SESSION_TIMEOUT_SECONDS, Math.max(MIN_SESSION_TIMEOUT_SECONDS, Math.ceil(seconds)));
+export function toSessionTimeoutSeconds(seconds: number): number {
+  return Math.max(MIN_SESSION_TIMEOUT_SECONDS, Math.ceil(seconds));
 }
 
 /**

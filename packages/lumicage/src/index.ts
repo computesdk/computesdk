@@ -11,7 +11,7 @@ import { Sandbox as E2BSandbox, Template as E2BTemplate } from 'e2b';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
+  CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, DeclaredCommandLimit, FileEntry, InstanceSizeClass,
   ListTemplatesOptions, RunCommandOptions, StartProcessOptions,
 } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
@@ -34,12 +34,37 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
   return items;
 }
 
+/** Lifetime when neither the create nor the config sets `timeout` (the e2b SDK default). */
+const LUMICAGE_DEFAULT_TIMEOUT_MS = 300_000;
+/**
+ * "Longest run": 1 hour on Base, 24 hours on Pro - https://lumicage.com/pricing.md (Plans),
+ * https://lumicage.com/docs/limits-and-billing.md. Pause/resume starts a new run, as on E2B.
+ * The config can't state the plan, so maxMs is Base's hour; Pro's 24 h is in maxMsByPlan.
+ * `timeoutMs` is sent on every create (fresh, template, snapshot).
+ */
+const LUMICAGE_MAX_LIFETIME_MS = 24 * 3_600_000;
+const LUMICAGE_BASE_MAX_LIFETIME_MS = 3_600_000;
+const lumicageLifetime = {
+  maxMs: LUMICAGE_BASE_MAX_LIFETIME_MS,
+  defaultMs: LUMICAGE_DEFAULT_TIMEOUT_MS,
+  maxMsByPlan: { base: LUMICAGE_BASE_MAX_LIFETIME_MS, pro: LUMICAGE_MAX_LIFETIME_MS },
+} as const;
+
+/**
+ * One foreground command: `runE2BCommand` (./process.ts) starts it with `timeoutMs: 0`, which turns
+ * off the e2b SDK's 60 s default (e2b 2.64.0), and streams its output from envd, so no HTTP timeout
+ * caps it; a `timeout` is enforced by the adapter alone. LumiCage publishes no command limit
+ * (https://lumicage.com/docs/limits-and-billing.md lists only the run length, declared as the
+ * lifetime). So the command limit is unknown.
+ */
+export const lumicageCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 export interface LumiCageConfig {
   /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY. */
   apiKey?: string;
   /** LumiCage domain. If not provided, falls back to LUMICAGE_DOMAIN, then `lumicage.dev`. */
   domain?: string;
-  /** Sandbox timeout in milliseconds (default 300000) */
+  /** Sandbox lifetime in milliseconds (default 300000; at most 1 h on Base, 24 h on Pro). */
   timeout?: number;
   /** Template to boot per standard `sizeClass`. A template fixes CPU and memory, so build one per size. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
@@ -108,7 +133,8 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
           throw new Error(`Invalid LumiCage API key format. LumiCage API keys start with 'e2b_'.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        // Absolute sandbox lifetime (`timeoutMs`), sent unchanged; LumiCage rejects one past the plan's limit.
+        const timeout = options?.timeout ?? config.timeout ?? LUMICAGE_DEFAULT_TIMEOUT_MS;
 
         try {
           const {
@@ -229,8 +255,8 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: { memory: true },
 
-      lifetime: { defaultMs: 300_000 },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not LumiCage's.
+      lifetime: lumicageLifetime,
+      commandLimit: lumicageCommandLimit,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

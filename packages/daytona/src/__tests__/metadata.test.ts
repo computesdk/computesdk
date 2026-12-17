@@ -15,7 +15,7 @@ function declarations(
     name: string;
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown; pause?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -38,6 +38,7 @@ function declarations(
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
     pause: read(() => built.sandbox?.pause),
+    commandLimit: read(() => built.sandbox?.commandLimit),
   };
 }
 
@@ -48,6 +49,13 @@ describe('daytona metadata', () => {
 
   it.each(CONFIGS)('daytonaV0Metadata answers like daytonaV0 for %j', (config) => {
     expect(declarations(daytonaV0Metadata as never, config)).toEqual(declarations(daytonaV0 as never, config));
+  });
+
+  it('declares its command limit', () => {
+    expect(daytonaMetadata().sandbox.commandLimit).toEqual({ unbounded: true });
+    expect(daytona({} as never).sandbox.commandLimit).toEqual({ unbounded: true });
+    expect(daytonaV0Metadata().sandbox.commandLimit).toEqual({ maxMs: 86_400_000, defaultMs: 10_000 });
+    expect(daytonaV0({} as never).sandbox.commandLimit).toEqual({ maxMs: 86_400_000, defaultMs: 10_000 });
   });
 
   it('imports no provider SDK and does not cycle back to ./index or ./v0', () => {

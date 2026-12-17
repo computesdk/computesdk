@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -24,8 +25,15 @@ export interface E2BConfig {
   domain?: string;
   /** Explicit control-plane URL; takes precedence over the URL derived from domain. */
   apiUrl?: string;
-  /** Execution timeout in milliseconds */
+  /**
+   * Default sandbox lifetime in milliseconds (E2B `timeoutMs`) when a create
+   * passes no `timeout`. Clamped to the configured account maximum.
+   */
   timeout?: number;
+  /** Known account plan for documented public limits. */
+  lifetimePlan?: 'hobby' | 'pro';
+  /** Verified account limit for Enterprise or a custom deployment, in ms. */
+  maxLifetimeMs?: number;
   /** Team template to boot per standard `sizeClass`; defaults to {@link E2B_SIZE_TEMPLATES}. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /**
@@ -40,10 +48,13 @@ export interface E2BConfig {
 /** Sandbox lifetime when neither the create options nor the config set `timeout`. */
 export const E2B_DEFAULT_TIMEOUT_MS = 300_000;
 /**
- * Longest an E2B sandbox can be kept alive. The e2b SDK's `Sandbox.setTimeout` doc states 24 hours on
- * the Pro plan (1 hour on Hobby); this is the Pro plan limit.
+ * Longest an E2B sandbox can be kept alive: "Maximum time a sandbox can be kept alive is 24 hours
+ * (86_400_000 milliseconds) for Pro users and 1 hour (3_600_000 milliseconds) for Hobby users"
+ * (e2b SDK dist/index.d.ts, `SandboxOpts.timeoutMs` and `Sandbox.setTimeout`). This is the Pro limit.
  */
 export const E2B_MAX_LIFETIME_MS = 86_400_000;
+/** The Hobby limit (see E2B_MAX_LIFETIME_MS), the guarantee when the config doesn't name the plan. */
+export const E2B_HOBBY_MAX_LIFETIME_MS = 3_600_000;
 
 /** The disk every E2B team gets at least (Hobby's 10 GiB), declared when `diskMiB` isn't set. */
 export const E2B_DEFAULT_DISK_MIB = 10240;
@@ -114,10 +125,46 @@ export const e2bSizes: InstanceSizeResolver<E2BConfig> = (config, profile, optio
   };
 };
 
-export const e2bLifetime = { defaultMs: E2B_DEFAULT_TIMEOUT_MS, maxMs: E2B_MAX_LIFETIME_MS } as const;
+/**
+ * With no plan in the config, the guarantee is Hobby's hour and each plan's limit is
+ * listed by plan. `timeoutMs` is the absolute lifetime on every create path (fresh,
+ * template, snapshot).
+ */
+export const e2bLifetime = {
+  defaultMs: E2B_DEFAULT_TIMEOUT_MS,
+  maxMs: E2B_HOBBY_MAX_LIFETIME_MS,
+  maxMsByPlan: { hobby: E2B_HOBBY_MAX_LIFETIME_MS, pro: E2B_MAX_LIFETIME_MS },
+} as const;
+
+/**
+ * The lifetime for a config. A stated plan (`lifetimePlan`) or verified account limit
+ * (`maxLifetimeMs`) is the guarantee itself, so no per-plan limits are listed then.
+ * The config default is sent as given; E2B rejects one above the account's limit.
+ */
+export function e2bLifetimeFor(config: E2BConfig = {}): { defaultMs: number; maxMs: number; maxMsByPlan?: Readonly<Record<string, number>> } {
+  const planKnown = config.maxLifetimeMs !== undefined || config.lifetimePlan !== undefined;
+  const maxMs = config.maxLifetimeMs ?? (config.lifetimePlan === undefined
+    ? e2bLifetime.maxMs
+    : e2bLifetime.maxMsByPlan[config.lifetimePlan]);
+  if (!Number.isSafeInteger(maxMs) || maxMs <= 0) {
+    throw new Error('E2B maxLifetimeMs must be a positive integer');
+  }
+  const defaultMs = config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
+  return planKnown ? { defaultMs, maxMs } : { defaultMs, maxMs, maxMsByPlan: e2bLifetime.maxMsByPlan };
+}
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const e2bPauseCapabilities: PauseCapabilities = { memory: true };
+
+/**
+ * One foreground command streams over envd (`commands.run` in the background
+ * with `timeoutMs: 0`, process.ts `launch`), which the e2b SDK documents as not
+ * limiting the command connection time; the adapter enforces a caller `timeout`
+ * itself and otherwise waits for the exit (process.ts `runE2BCommand`). E2B
+ * states no exec time limit of its own beyond the sandbox lifetime declared
+ * above, so the command limit is unknown.
+ */
+export const e2bCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
  * The provider's declarations for a config, matching `e2b(config)`: `sizes`,
@@ -128,12 +175,12 @@ export function e2bMetadata(config: E2BConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'e2b',
     sizes: createInstanceSizeManager(config, e2bSizes),
     regions: createRegionManager(config, e2bRegions),
-    sandbox: { lifetime: { ...e2bLifetime, extendable: true }, pause: e2bPauseCapabilities },
+    sandbox: { lifetime: { ...e2bLifetimeFor(config), extendable: true }, pause: e2bPauseCapabilities, commandLimit: e2bCommandLimit },
   };
 }

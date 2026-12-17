@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { DeclaredLifetime, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 export interface BoatPreviewDefaults {
   public?: boolean;
@@ -32,6 +32,10 @@ export interface BoatMetadataConfig {
   preview?: BoatPreviewDefaults;
 }
 
+/**
+ * Auto-stop the adapter sets when neither the create nor the config gives a lifetime: Boat's own
+ * one-hour default (@boatdev/sdk 1.17.0 src/models/ForkRequest.ts:85 "Omit for the 1 hour default").
+ */
 export const DEFAULT_LIFETIME_MS = 3_600_000;
 
 /** docs.boat.dev/machines: vCPU / GB and GB of disk for your files per machine type. xlarge needs Boat's $100/month plan. */
@@ -61,10 +65,23 @@ export const boatSizes: InstanceSizeResolver<BoatMetadataConfig> = (config, prof
   };
 };
 
-export const boatLifetime = { defaultMs: DEFAULT_LIFETIME_MS } as const;
+/**
+ * Every `timeout` maps to Boat's auto-stop (`ttlSeconds`): "Auto-stop | Default 1 hour. Maximum 30
+ * days, or off. Trial: 2 hours maximum" (https://docs.boat.dev/limits).
+ */
+export const boatLifetime: DeclaredLifetime = {
+  maxMs: 7_200_000,
+  defaultMs: DEFAULT_LIFETIME_MS,
+  maxMsByPlan: { trial: 7_200_000, paid: 2_592_000_000 },
+};
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const boatPauseCapabilities: PauseCapabilities = { memory: false };
+
+// Foreground commands start detached (no `timeoutSeconds`) and follow the output stream, reconnecting
+// every 10 min (@boatdev/sdk runCommand/followCommand, src/boat-helpers.ts). Boat caps synchronous
+// commands at 600 s (docs/BoatApi.md `command`) but states no limit for detached ones.
+export const boatCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
  * The provider's declarations for a config, matching `boat(config)`: `sizes`,
@@ -75,12 +92,12 @@ export function boatMetadata(config: BoatMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'boat',
     sizes: createInstanceSizeManager(config, boatSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...boatLifetime, extendable: true }, pause: boatPauseCapabilities },
+    sandbox: { lifetime: { ...boatLifetime, extendable: true }, commandLimit: boatCommandLimit, pause: boatPauseCapabilities },
   };
 }

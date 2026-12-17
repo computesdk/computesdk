@@ -20,7 +20,7 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-import { boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
+import { boxliteLifetime, boxliteCommandLimit, boxliteMetadata, boxliteSizes, boxlitePauseCapabilities } from './metadata';
 import type { BoxLiteConfig } from './metadata';
 export { boxliteMetadata };
 export type { BoxLiteConfig };
@@ -476,7 +476,8 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
           provider: 'boxlite',
           status: data ? instanceStatus(current.status) : 'stopped',
           createdAt: current.created_at ? new Date(current.created_at) : new Date(),
-          timeout: sandbox.timeoutMs,
+          // BoxLite sets no lifetime, so there is none to report.
+          timeout: 0,
           metadata: {
             boxliteStatus: current.status,
             image: current.image,
@@ -505,6 +506,8 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
       },
       pauseCapabilities: boxlitePauseCapabilities,
+      lifetime: boxliteLifetime,
+      commandLimit: boxliteCommandLimit,
 
       getInstance: (sandbox: BoxLiteSandbox): BoxLiteSandbox => sandbox,
 

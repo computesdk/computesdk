@@ -6,7 +6,7 @@
  */
 
 import { defineProvider } from '@computesdk/provider';
-import { PROVIDER, sailLifetime, sailRegions, sailSizes, sailPauseCapabilities } from './metadata';
+import { sailCommandLimit, PROVIDER, sailLifetime, sailRegions, sailSizes, sailPauseCapabilities } from './metadata';
 
 export { SAIL_SIZE_SHAPES, sailMetadata } from './metadata';
 import type {
@@ -425,6 +425,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
       // lifetime is unlimited (SailboxCreateOptions in @sailresearch/sdk). Sail
       // has no call to change it on a running Sailbox.
       lifetime: sailLifetime,
+      commandLimit: sailCommandLimit,
       create: async (config, options?: CreateInstanceOptions) => {
         validateCreateOptions(options);
         if (options?.signal?.aborted) throw abortError(options.signal);

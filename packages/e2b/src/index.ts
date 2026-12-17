@@ -7,13 +7,12 @@ import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSett
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
-  ListTemplatesOptions, RunCommandOptions, StartProcessOptions,
+  ListTemplatesOptions, ProcessRuntimeOptions, RunCommandOptions, StartProcessOptions,
 } from '@computesdk/provider';
 import {
-  E2B_DEFAULT_TIMEOUT_MS,
-  E2B_MAX_LIFETIME_MS,
   E2B_SIZE_TEMPLATES,
-  e2bLifetime,
+  e2bCommandLimit,
+  e2bLifetimeFor,
   e2bRegions,
   e2bSizes,
   sizeTemplateOf,
@@ -114,7 +113,7 @@ function isRateLimited(error: unknown): boolean {
   return error.name === 'RateLimitError' || status === 429 || /rate.?limit|too many requests|\b429\b/i.test(error.message);
 }
 
-export const e2b = defineProvider<E2BSandbox, E2BConfig>({
+export const e2b = (config: E2BConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, E2BConfig>({
   name: 'e2b',
   regions: e2bRegions,
   sizes: e2bSizes,
@@ -127,7 +126,9 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
           throw new Error(`Missing E2B API key. Provide 'apiKey' in config or set E2B_API_KEY environment variable.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? E2B_DEFAULT_TIMEOUT_MS;
+        // Absolute sandbox lifetime (`timeoutMs`), sent as given.
+        const timeout = options?.timeout
+          ?? e2bLifetimeFor(config).defaultMs;
 
         try {
           let sandbox: E2BSandbox;
@@ -276,10 +277,11 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
       pauseCapabilities: e2bPauseCapabilities,
 
-      lifetime: e2bLifetime,
+      lifetime: e2bLifetimeFor(config),
+      commandLimit: e2bCommandLimit,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(Math.min(ms, E2B_MAX_LIFETIME_MS));
+        await sandbox.setTimeout(ms);
       },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
@@ -376,6 +378,6 @@ export const e2b = defineProvider<E2BSandbox, E2BConfig>({
       },
     }
   }
-});
+})(config);
 
 export type { Sandbox as E2BSandbox } from 'e2b';

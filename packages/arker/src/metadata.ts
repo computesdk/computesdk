@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /**
  * Catalog bounds of public ArkerHQ goldens (https://arker.ai/docs/vms). A fork
@@ -88,10 +88,19 @@ export const arkerSizes: InstanceSizeResolver<ArkerConfig> = (config, profile, o
   return { status: 'supported', nativeOptions: { templateId: golden, ...sized } };
 };
 
+// Arker ends a VM only by a schedule rule the caller writes (`after_created`, "up to 30 days",
+// https://arker.ai/docs/api/policies); the rule is optional, and "`sleep infinity`" keeps "a VM
+// alive forever" (https://arker.ai/docs/api/vms). A `timeout` past 30 days gets no rule, so the
+// VM lives until it is destroyed.
 export const arkerLifetime = { unbounded: true } as const;
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const arkerPauseCapabilities: PauseCapabilities = { memory: true };
+
+// Arker's run `timeout`: "Omitted means no limit; the run is killed only if you set a `timeout`"
+// (@arker-ai/sdk RunRequest, dist/index.d.ts). The SDK's synchronous run() polls a backgrounded run
+// with no deadline when untimed (VM._awaitRun in dist/chunk-Q23QPIG3.js).
+export const arkerCommandLimit: DeclaredCommandLimit = { unbounded: true };
 
 /**
  * The provider's declarations for a config, matching `arker(config)`: `sizes`,
@@ -102,12 +111,12 @@ export function arkerMetadata(config: ArkerConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'arker',
     sizes: createInstanceSizeManager(config, arkerSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...arkerLifetime, extendable: true }, pause: arkerPauseCapabilities },
+    sandbox: { lifetime: { ...arkerLifetime, extendable: true }, commandLimit: arkerCommandLimit, pause: arkerPauseCapabilities },
   };
 }

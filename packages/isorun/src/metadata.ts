@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider'
 import type {
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -19,8 +20,11 @@ import type {
 export interface IsorunConfig {
   /** API key. Falls back to `ISORUN_API_KEY` env var. The runner endpoint is derived from the key. */
   apiKey?: string
+  /** Sandbox lifetime (auto-destroy timer) in ms when a create sets no `timeout`. Defaults to {@link DEFAULT_TIMEOUT_MS}. */
+  timeout?: number
 }
 
+/** Isorun's own `timeoutSec` default (README "CreateOptions": 300). */
 export const DEFAULT_TIMEOUT_MS = 300_000
 
 /**
@@ -77,27 +81,40 @@ export const isorunSizes: InstanceSizeResolver<IsorunConfig> = (_config, profile
   }
 }
 
-/** `timeoutSec` defaults to 300 s here; Isorun states no maximum. */
-export const isorunLifetime = { defaultMs: DEFAULT_TIMEOUT_MS } as const
+/**
+ * No maximum: the only expiry is the auto-destroy timer the caller sets (`timeoutSec`, default
+ * 300 s), no maximum is documented for it, and "`sandbox.setTimeout(seconds)` ... 0 disables
+ * auto-destroy" (https://docs.isorun.ai/sandboxes/lifecycle; isorun SDK README "Sandbox methods").
+ */
+export const isorunLifetime = { unbounded: true, defaultMs: DEFAULT_TIMEOUT_MS } as const
+
+/**
+ * One command: index.ts runs it detached in the guest and polls for its exit code in
+ * EXEC_WINDOW_SEC (90 s) exec calls, so Isorun's ~120 s exec request cap and Node's 300 s
+ * fetch limit don't bound it. An untimed command is killed at DEFAULT_TIMEOUT_MS (300 s,
+ * index.ts `options?.timeout ?? DEFAULT_TIMEOUT_MS`). Isorun documents no limit on how
+ * long a detached process may run, so the maximum is unknown.
+ */
+export const isorunCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: DEFAULT_TIMEOUT_MS }
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const isorunPauseCapabilities: PauseCapabilities = { memory: true }
 
 /**
  * The provider's declarations for a config, matching `isorun(config)`: `sizes`,
- * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime`, `sandbox.pause` and `sandbox.commandLimit`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function isorunMetadata(config: IsorunConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: 'isorun',
     sizes: createInstanceSizeManager(config, isorunSizes),
     regions: createRegionManager(config, isorunRegions),
-    sandbox: { lifetime: { ...isorunLifetime, extendable: true }, pause: isorunPauseCapabilities },
+    sandbox: { lifetime: { ...isorunLifetime, extendable: true }, pause: isorunPauseCapabilities, commandLimit: isorunCommandLimit },
   }
 }

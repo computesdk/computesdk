@@ -715,8 +715,20 @@ describe('promigence provider (unit, fake client)', () => {
     expect(new TextDecoder().decode(client.fs.get('/tmp/job.sh')?.data)).toBe(script);
   });
 
-  it('lifetime: declares no default or cap (both are account limits) and extends', () => {
-    expect(setup().provider.instances.lifetime).toEqual({ extendable: true });
+  it('lifetime: declares the 1 h every account gets, 24 h on Dedicated in maxMsByPlan, and extends', () => {
+    expect(setup().provider.instances.lifetime).toEqual({
+      maxMs: 3_600_000,
+      maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: 86_400_000 },
+      extendable: true,
+    });
+  });
+
+  it('lifetime: a long create or config timeout goes to timeoutMs as is', async () => {
+    const { client, c } = setup({}, { timeout: 48 * 3_600_000 });
+    await c.instances.create({ timeout: 20 * 3_600_000 });
+    expect(arg(client.last('runs.start'), 0).timeoutMs).toBe(20 * 3_600_000);
+    await c.instances.create();
+    expect(arg(client.last('runs.start'), 0).timeoutMs).toBe(48 * 3_600_000);
   });
 
   /** A sandbox that has run `elapsed` ms, in a fake whose account caps sessions at `maxSessionS`. */
@@ -734,10 +746,10 @@ describe('promigence provider (unit, fake client)', () => {
     expect(patched()).toEqual([720_001]);
   });
 
-  it("extendLifetime: clamps to the account's session limit", async () => {
+  it("extendLifetime: passes an extension past the account's session limit through, for Promigence to judge", async () => {
     const { sandbox, patched } = await running(120_000, 3600);
     await sandbox.extendLifetime!(86_400_000);
-    expect(patched()).toEqual([3_600_000]);
+    expect(patched()).toEqual([86_520_000]);
   });
 
   it('extendLifetime: never asks for less than 60 s past what it has run, which Promigence refuses', async () => {

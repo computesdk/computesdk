@@ -113,6 +113,11 @@ describe('kosa8 create options', () => {
     expect(createBody({}, { timeout: 5_000 })).toEqual({ ttl_s: 60 });
   });
 
+  it('sends a timeout past 90 days as no delete time, and 90 days exactly as ttl_s', () => {
+    expect(createBody({}, { timeout: 90 * 86_400_000 })).toEqual({ ttl_s: 7_776_000 });
+    expect(createBody({}, { timeout: 91 * 86_400_000 })).toEqual({});
+  });
+
   it('boots an OCI image without the configured default template', () => {
     expect(createBody({ template: 'node', region: 'us-ash1' }, { image: 'node:22', timeout: 120_000 })).toEqual({
       image: 'node:22',
@@ -242,7 +247,7 @@ describe('kosa8 lifecycle', () => {
     ]);
   });
 
-  it('declares no lifetime limit', () => {
+  it('declares no maximum lifetime', () => {
     expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
@@ -264,6 +269,10 @@ describe('kosa8 lifecycle', () => {
     expect(patch.url).toBe(`${API}/v1/sandboxes/sbx_123`);
     expect(patch.body.delete_after).toBeGreaterThanOrEqual(now + 3_600_000);
     expect(patch.body.delete_after).toBeLessThan(now + 3_600_000 + 5_000);
+
+    // Past 90 days the delete time is cleared rather than shortened.
+    await sandbox.extendLifetime!(91 * 86_400_000);
+    expect(calls.filter((c) => c.method === 'PATCH').at(-1)!.body).toEqual({ delete_after: null });
 
     row = { ...sandboxRow, delete_after: null };
     const before = calls.length;

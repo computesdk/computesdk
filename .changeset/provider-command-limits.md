@@ -1,0 +1,90 @@
+---
+"@computesdk/agent37": patch
+"@computesdk/agentuity": patch
+"@computesdk/amber": patch
+"@computesdk/archil": patch
+"@computesdk/arker": patch
+"@computesdk/aws": patch
+"@computesdk/bead": patch
+"@computesdk/beam": patch
+"@computesdk/blaxel": patch
+"@computesdk/boat": patch
+"@computesdk/boxlite": patch
+"@computesdk/brezel": patch
+"@computesdk/briq": patch
+"@computesdk/buddy": patch
+"@computesdk/buildpulse": patch
+"@computesdk/cloudflare": patch
+"@computesdk/cocoonstack": patch
+"@computesdk/codesandbox": patch
+"@computesdk/codewire": patch
+"@computesdk/collimate": patch
+"@computesdk/createos-sandbox": patch
+"@computesdk/daytona": patch
+"@computesdk/digitalocean": patch
+"@computesdk/docker": patch
+"@computesdk/e2b": patch
+"@computesdk/ec2-firecrab": patch
+"@computesdk/freestyle": patch
+"@computesdk/gcp": patch
+"@computesdk/getrollouts": patch
+"@computesdk/givemeanode": patch
+"@computesdk/gravixlayer": patch
+"@computesdk/groundbox": patch
+"@computesdk/heaven": patch
+"@computesdk/hopx": patch
+"@computesdk/inis": patch
+"@computesdk/instabox": patch
+"@computesdk/isorun": patch
+"@computesdk/just-bash": patch
+"@computesdk/k8s": patch
+"@computesdk/kedge": patch
+"@computesdk/kosa8": patch
+"@computesdk/kubi": patch
+"@computesdk/leap0": patch
+"@computesdk/lelantos": patch
+"@computesdk/lightning": patch
+"@computesdk/lithosbox": patch
+"@computesdk/lizard": patch
+"@computesdk/lumicage": patch
+"@computesdk/maritime": patch
+"@computesdk/microsandbox": patch
+"@computesdk/miosa": patch
+"@computesdk/modal": patch
+"@computesdk/mosaic": patch
+"@computesdk/namespace": patch
+"@computesdk/neevcloud": patch
+"@computesdk/northflank": patch
+"@computesdk/novita": patch
+"@computesdk/offstage": patch
+"@computesdk/opencomputer": patch
+"@computesdk/orble": patch
+"@computesdk/pethost": patch
+"@computesdk/platinum": patch
+"@computesdk/promigence": patch
+"@computesdk/quilt": patch
+"@computesdk/railway": patch
+"@computesdk/render": patch
+"@computesdk/run-cloud": patch
+"@computesdk/runloop": patch
+"@computesdk/runtime": patch
+"@computesdk/sail": patch
+"@computesdk/sandbox-cli": patch
+"@computesdk/sandbox0": patch
+"@computesdk/secure-exec": patch
+"@computesdk/sprites": patch
+"@computesdk/styne": patch
+"@computesdk/superserve": patch
+"@computesdk/tangle": patch
+"@computesdk/tenki": patch
+"@computesdk/tensorlake": patch
+"@computesdk/uno": patch
+"@computesdk/upstash": patch
+"@computesdk/vercel": patch
+---
+
+Declare how long one foreground command can run on each sandbox provider (`sandbox.commandLimit` / `instances.commandLimit`), alongside the lifetime declaration.
+
+- New `DeclaredCommandLimit` type: `maxMs` when a vendor limit, SDK or HTTP timeout, or adapter constant caps a command even with a longer `timeout`; `unbounded` when the vendor states no limit or the adapter is self-hosted; `routed` for the platform provider; otherwise `unknown`. `defaultMs` records where an untimed command is stopped.
+- Declaration only: no adapter changes how commands run. Each value cites its source next to the declaration, and the offline conformance suite checks every adapter declares exactly one kind.
+- `docs/reference/sandbox-lifetimes.md` gains a "One command" column.

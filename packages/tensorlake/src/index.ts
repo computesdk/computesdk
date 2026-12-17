@@ -27,7 +27,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
-import { tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import { tensorlakeCommandLimit, tensorlakeLifetime, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
 import type { TensorlakeConfig } from "./metadata";
 
 export { tensorlakeMetadata } from "./metadata";
@@ -249,6 +249,8 @@ export const tensorlake = defineProvider<
   sizes: tensorlakeSizes,
   methods: {
     instances: {
+      lifetime: tensorlakeLifetime,
+      commandLimit: tensorlakeCommandLimit,
       create: async (
         config: TensorlakeConfig,
         options?: CreateInstanceOptions,
@@ -473,8 +475,7 @@ export const tensorlake = defineProvider<
             status:
               info.status === SandboxStatus.RUNNING ? "running" : "stopped",
             createdAt: info.createdAt || new Date(),
-            timeout:
-              info.timeoutSecs != null ? info.timeoutSecs * 1000 : 300_000,
+            timeout: info.timeoutSecs ? info.timeoutSecs * 1000 : 0,
             metadata: {},
           };
         } catch {
@@ -483,7 +484,7 @@ export const tensorlake = defineProvider<
             provider: "tensorlake",
             status: "running",
             createdAt: new Date(),
-            timeout: 300_000,
+            timeout: 0,
             metadata: {},
           };
         }

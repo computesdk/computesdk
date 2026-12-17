@@ -13,7 +13,7 @@
 import { defineProvider, createConfigGate, createConfigStamp } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
+import { lightningLifetime, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
 import type { LightningConfig } from './metadata';
 
 export { LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata };
@@ -73,7 +73,13 @@ interface LightningNativeSandbox {
   readonly runtime: string;
   readonly timeout: number;
   readonly createdAt: Date;
-  /** Add time (ms) to the sandbox's maximum lifetime. */
+  /** Whether the sandbox was created persistent (files survive a stop). */
+  readonly persistent?: boolean;
+  /** Stop the sandbox; a persistent one is auto-snapshotted first and can be resumed. */
+  stop(): Promise<string>;
+  /** Resume a stopped persistent sandbox from its auto-snapshot, keeping its id. */
+  resume(): Promise<void>;
+  /** Add time (ms, at least 1000) to the sandbox's maximum lifetime. */
   extendTimeout(timeout: number): Promise<void>;
   /** Re-read remote state into this object. */
   refresh(): Promise<void>;
@@ -224,11 +230,16 @@ function toSnapshot(snap: LightningSnapshotData): LightningSnapshot {
   };
 }
 
+/** Lightning refuses an `extendTimeout` under one second (SDK/CLI docs: "Must be at least 1000ms"). */
+const MIN_EXTEND_MS = 1000;
+
 export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>({
   name: 'lightning',
   sizes: lightningSizes,
   methods: {
     instances: {
+      lifetime: lightningLifetime,
+      commandLimit: lightningCommandLimit,
       create: async (config: LightningConfig, options?: CreateInstanceOptions) => {
         const {
           timeout: optTimeout,
@@ -255,8 +266,10 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
         const ports = (optPorts && optPorts.length > 0) ? optPorts : config.ports;
         if (ports && ports.length > 0) params.ports = ports;
 
+        // Lightning's `timeout` is the absolute lifetime in ms; omitted, the
+        // sandbox runs until deleted (see `lightningLifetime`).
         const timeout = optTimeout ?? config.timeout;
-        if (timeout) params.timeout = timeout;
+        if (timeout) params.timeout = Math.ceil(timeout);
 
         if (config.runtime) params.runtime = config.runtime;
         if (config.spot !== undefined) params.spot = config.spot;
@@ -348,20 +361,34 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
         }
       },
 
-      // No `lifetime`: the adapter sends no timeout unless asked and the SDK
-      // states no default or total cap.
+      // Lightning stop() deletes a non-persistent sandbox, so only a persistent
+      // one is paused (files kept, processes not; see lightningPauseCapabilities).
+      pause: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
+        if (sandbox.persistent === false) {
+          throw new Error('Lightning can only pause a persistent sandbox (create it with persistent: true); stopping any other sandbox deletes it.');
+        }
+        await sandbox.stop();
+      }),
+      resume: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
+        await sandbox.resume();
+        return sandbox;
+      }),
+      pauseCapabilities: lightningPauseCapabilities,
+
+      // No `maxMs`: Lightning publishes no lifetime cap (see lightningLifetime).
       // extendTimeout ADDS ms to the sandbox's timeout, which runs from
       // createdAt, so add only what reaches now + ms. A timeout of 0 means
       // none was set and nothing ends the sandbox, so it is left alone: adding
       // to it would give it a limit. When only createdAt is missing, add the
-      // full ms: the sandbox then lives at least that long.
+      // full ms: the sandbox then lives at least that long. Lightning refuses
+      // an extension under 1000 ms, so a smaller shortfall is sent as 1000.
       extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
         await sandbox.refresh();
         if (!sandbox.timeout) return;
         const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
         const deadline = created + (sandbox.timeout || NaN);
         const add = Math.ceil(Number.isFinite(deadline) ? Date.now() + ms - deadline : ms);
-        if (add > 0) await sandbox.extendTimeout(add);
+        if (add > 0) await sandbox.extendTimeout(Math.max(add, MIN_EXTEND_MS));
       }),
 
       getInfo: async (sandbox: LightningNativeSandbox): Promise<InstanceInfo> => ({

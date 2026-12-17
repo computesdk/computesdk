@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe('buildpulse api mapping', () => {
-  it('declares a 24 hour lifetime cap that cannot be extended', () => {
+  it('declares a 24 hour maximum lifetime that cannot be extended', () => {
     expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
   });
 

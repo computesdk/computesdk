@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
 import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { blaxelLifetime, blaxelRegions, blaxelSizes, blaxelPauseCapabilities } from './metadata';
+import { blaxelLifetime, blaxelCommandLimit, blaxelRegions, blaxelSizes, blaxelPauseCapabilities } from './metadata';
 import type { BlaxelConfig } from './metadata';
 
 export { BLAXEL_SIZE_MEMORY, blaxelMetadata } from './metadata';
@@ -34,6 +34,26 @@ function toBlaxelTtl(timeoutMs: number | undefined, what: string): string | unde
 		`blaxel: ${what} ttl ${seconds}s is below the 5m provider minimum — raised to ${BLAXEL_MIN_TTL_SECONDS}s`
 	);
 	return `${BLAXEL_MIN_TTL_SECONDS}s`;
+}
+
+/**
+ * Replace a sandbox's runtime ttl/expires with `lifetime` (one of the two set),
+ * through the same read-and-write-back `SandboxInstance.updateTtl` does.
+ */
+async function setBlaxelLifetime(name: string, lifetime: { ttl?: string; expires?: Date }): Promise<void> {
+	const { data, error } = await getSandbox({ path: { sandboxName: name } });
+	if (error !== undefined || !data) throw new Error(`Failed to read Blaxel sandbox ${name}: ${describeError(error)}`);
+	const { ttl: _ttl, expires: _expires, ...runtime } = data.spec?.runtime ?? {};
+	const next = {
+		...runtime,
+		...(lifetime.ttl !== undefined && { ttl: lifetime.ttl }),
+		...(lifetime.expires !== undefined && { expires: lifetime.expires.toISOString() }),
+	};
+	const { error: updateError } = await updateSandbox({
+		path: { sandboxName: name },
+		body: { ...data, spec: { ...data.spec, runtime: next } },
+	});
+	if (updateError !== undefined) throw new Error(`Failed to set the lifetime of Blaxel sandbox ${name}: ${describeError(updateError)}`);
 }
 
 /**
@@ -235,6 +255,18 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 						envs: Object.entries(envs || {}).map(([envName, value]) => ({ name: envName, value: value as string })),
 					});
 					const createdName = forkResult.name || forkName;
+					// A fork keeps the source's ttl/expires (fork takes no lifetime
+					// field, @blaxel/core SnapshotForkOptions), so a create timeout is
+					// written onto the fork straight after. Without one the fork keeps
+					// the lifetime it was snapshotted with.
+					if (optTimeout !== undefined) {
+						try {
+							await setBlaxelLifetime(createdName, lifetime);
+						} catch (error) {
+							await SandboxInstance.delete(createdName).catch(() => {});
+							throw error;
+						}
+					}
 					sandbox = await SandboxInstance.get(createdName);
 					if (!sandbox) {
 						throw new Error(`Sandbox ${forkName} not found after forking snapshot ${snapshotId}`);
@@ -366,10 +398,9 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 				};
 			},
 
-			// A sandbox without a ttl or expires date has no deadline: Blaxel's
-			// `updateTtl` docs say `null` removes the TTL, and `expiresIn` is
-			// "undefined when none is configured" (types/sandbox/sandbox.d.ts).
+			// Plan-dependent TTL limits (see blaxelLifetime).
 			lifetime: blaxelLifetime,
+			commandLimit: blaxelCommandLimit,
 			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
 				const name = sandbox.metadata?.name;
 				if (!name) throw new Error('Cannot extend a Blaxel sandbox that has no name');
@@ -1283,7 +1314,6 @@ async function executeWithStreaming(
 	if (result.status === 'failed' && exitCode === 0) {
 		exitCode = 1;
 	}
-
 	return { stdout, stderr, exitCode };
 }
 

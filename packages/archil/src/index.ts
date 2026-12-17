@@ -13,6 +13,7 @@
  * `execution: "exec"` (or ARCHIL_EXECUTION=exec) plus a disk id.
  */
 
+import { archilLifetime, archilCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import {
   archilRegions,
@@ -389,11 +390,11 @@ function toSandboxRequest(options?: ArchilCreateOptions): ArchilSandboxRequest {
       options?.memoryMiB ?? options?.memory ?? options?.memoryMb ?? options?.memMiB ??
       options?.sandbox?.memSizeMiB,
   };
-  if (options?.maxTtlSeconds !== undefined) {
+  if (options?.timeout !== undefined) {
+    // Archil accepts whole seconds and enforces a one-minute minimum.
+    request.maxTtlSeconds = Math.max(60, Math.ceil(options.timeout / 1000));
+  } else if (options?.maxTtlSeconds !== undefined) {
     request.maxTtlSeconds = options.maxTtlSeconds;
-  } else if (options?.timeout !== undefined) {
-    // CreateInstanceOptions.timeout is milliseconds; Archil's TTL is seconds.
-    request.maxTtlSeconds = Math.ceil(options.timeout / 1000);
   }
   return request;
 }
@@ -588,6 +589,8 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
   sizes: archilSizes,
   methods: {
     instances: {
+      lifetime: archilLifetime,
+      commandLimit: archilCommandLimit,
       create: async (config: ArchilConfig, options?: ArchilCreateOptions) => {
         const resolved = resolveConfig(config);
         const client = createClient(config, resolved);
@@ -600,6 +603,10 @@ const _provider = defineProvider<ArchilSandbox, ArchilConfig>({
               ? 'exec'
               : 'persistent'
             : resolved.execution;
+
+        if (options?.timeout !== undefined && (execution === 'exec' || options?.snapshotId || options?.sandboxId)) {
+          throw new Error('Archil can set a requested lifetime only when creating a fresh persistent VM');
+        }
 
         if (options?.snapshotId && execution === 'exec') {
           throw new Error(

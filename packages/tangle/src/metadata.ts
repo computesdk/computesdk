@@ -8,7 +8,9 @@
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
 import type {
   InstanceSizeManager,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
+  PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -34,6 +36,21 @@ export interface TangleMetadataConfig {
   timeout?: number;
 }
 
+// Unknown: `maxLifetimeSeconds` ("The sandbox stops when the interval ends")
+// has no documented default or maximum, and the docs never say a sandbox runs
+// until deleted (https://docs.tangle.tools/sandbox/lifecycle,
+// https://docs.tangle.tools/sandbox/limits). An SDK field with no `.max()` is
+// not evidence of no cap. Idle: `idleTimeoutSeconds` stops it (workspace kept).
+export const tangleLifetime = { unknown: true } as const;
+
+// `sandbox.exec` accepts `timeoutMs` 100..3600000 and rejects more
+// (@tangle-network/sandbox 1.0.1131 dist/sandbox-*.js `exec`); it is admitted
+// async and polled, so no single request bounds it. Untimed commands are sent
+// `EXEC_TIMEOUT_MS` (600 s, index.ts).
+export const tangleCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 600_000 };
+// https://docs.tangle.tools/sandbox/lifecycle
+export const tanglePauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `tangle(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -43,12 +60,12 @@ export function tangleMetadata(config: TangleMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'tangle',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...tangleLifetime, extendable: false }, commandLimit: tangleCommandLimit, pause: tanglePauseCapabilities },
   };
 }

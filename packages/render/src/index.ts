@@ -11,6 +11,7 @@ import type { Sandbox as RenderSandboxData, SandboxesClient, SandboxSnapshot } f
 import { defineProvider, escapeShellArg, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   InstanceInfo,
@@ -38,7 +39,7 @@ export interface RenderSandbox {
   ownerId?: OwnerId;
 }
 
-/** Render's runtime timeout range for nonzero values, in seconds. */
+/** Render's runtime timeout range for nonzero values, in seconds; 0 is no limit. */
 const MIN_TIMEOUT_S = 60;
 const MAX_TIMEOUT_S = 30 * 86400;
 
@@ -107,7 +108,9 @@ export function createInput(config: RenderConfig, options: CreateInstanceOptions
   if (options.snapshotId) input.snapshotId = options.snapshotId;
   else if (options.image ?? options.templateId) input.image = options.image ?? options.templateId;
   if (typeof options.timeout === 'number' && options.timeout > 0) {
-    input.timeoutSeconds = Math.min(MAX_TIMEOUT_S, Math.max(MIN_TIMEOUT_S, Math.ceil(options.timeout / 1000)));
+    const seconds = Math.max(MIN_TIMEOUT_S, Math.ceil(options.timeout / 1000));
+    // Past the 30 day range, no runtime limit (0): the sandbox runs at least as long as asked.
+    input.timeoutSeconds = seconds > MAX_TIMEOUT_S ? 0 : seconds;
   }
   if (typeof options.idleTimeoutSeconds === 'number') input.idleTimeoutSeconds = options.idleTimeoutSeconds;
   if (options.networkPolicy) input.networkPolicy = options.networkPolicy;
@@ -198,16 +201,26 @@ type Runner = (sandbox: RenderSandbox, command: string, options?: RunCommandOpti
 const shellFs = (sandbox: RenderSandbox, run: Runner) =>
   new ShellFileSystem((command, options) => run(sandbox, command, options));
 
+/**
+ * One foreground command streams SSE events from the exec endpoint (`execute` ->
+ * `@renderinc/sdk` 1.16.0 `SandboxesClient.exec`, a streamed `fetch`). Untimed, no abort signal is
+ * set; timed, the command is stopped in the sandbox by `timeout(1)` (`buildCommand`) and the stream
+ * aborted 30 s later. Render documents no exec maximum, and a stream silent for 300 s may hit Node's
+ * fetch body timeout, so: unknown.
+ */
+const RENDER_COMMAND_LIMIT: DeclaredCommandLimit = { unknown: true };
+
 export const render = defineProvider<RenderSandbox, RenderConfig>({
   name: 'render',
   methods: {
     instances: {
-      // `timeoutSeconds` ends the sandbox after that long running: 86400 s when
-      // unset, positive values at most 30 days (SandboxCreateInput in
-      // @renderinc/sdk sandboxes/index.d.ts). Render's 0 (no limit) is never
-      // sent: this adapter clamps `timeout` into 60 s - 30 days. The SDK has no
-      // call to lengthen a running sandbox's timeout.
-      lifetime: { defaultMs: 86_400_000, maxMs: MAX_TIMEOUT_S * 1000 },
+      // Unbounded: `timeoutSeconds` ends the sandbox after that long running (86400 s
+      // when unset, positive values at most 30 days), and "To run a sandbox
+      // indefinitely, set both of these timeouts to `0`"
+      // (https://render.com/docs/sandboxes-creating#timeouts). A timeout past 30 days
+      // is sent as 0. The SDK has no call to lengthen a running sandbox's timeout.
+      lifetime: { unbounded: true, defaultMs: 86_400_000 },
+      commandLimit: RENDER_COMMAND_LIMIT,
       create: async (config: RenderConfig, options?: CreateInstanceOptions) => {
         const auth = resolveClient(config);
         const data = await auth.client.create(createInput(config, options) as Parameters<SandboxesClient['create']>[0]);

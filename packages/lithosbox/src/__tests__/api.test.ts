@@ -50,6 +50,42 @@ describe('create', () => {
     expect(calls[0].body).toMatchObject({ image: 'node:22', cpus: 8, memory_mb: 16384, timeout_s: 900 })
   })
 
+  it('declares an unbounded lifetime with no default', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+  })
+
+  it('rounds a sub-second lifetime up to whole seconds', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 1_500 })
+    expect(calls[0].body.timeout_s).toBe(2)
+  })
+
+  it('sends a 72 h lifetime as timeout_s', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 72 * 3_600_000 })
+    expect(calls[0].body.timeout_s).toBe(259_200)
+  })
+
+  it('uses config.timeout when the create passes none', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, timeout: 600_000 }).sandbox.create()
+    expect(calls[0].body.timeout_s).toBe(600)
+  })
+
+  it('sends no lifetime past the 100-year timeout_s ceiling', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 3_153_600_000_001 })
+    expect(calls[0].body).not.toHaveProperty('timeout_s')
+  })
+
+  it('pauses by sleeping and resumes with /resume', async () => {
+    responder = (c) => ({ status: c.method === 'POST' && c.url.endsWith('/vms') ? 201 : 200, body: c.url.endsWith('/sleep') ? { slept: true } : vm() })
+    const sb = await provider().sandbox.create()
+    await sb.pause!()
+    await sb.resume!()
+    expect(calls.slice(1).map((c) => `${c.method} ${c.url.slice(baseUrl.length)}`)).toEqual(['POST /vms/vm-1/sleep', 'POST /vms/vm-1/resume'])
+  })
+
   it('maps a standard size class to its exact shape', async () => {
     responder = () => ({ status: 201, body: vm() })
     await provider().sandbox.create({ sizeClass: 'xl' })

@@ -73,7 +73,7 @@ interface LumiCageConfig {
   domain?: string;
   /** Template to boot per standard sizeClass (the template fixes CPU and memory). */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
-  /** Sandbox timeout in milliseconds (default 300000) */
+  /** Sandbox lifetime in milliseconds (default 300000; at most 1 h on Base, 24 h on Pro) */
   timeout?: number;
 }
 ```
@@ -83,7 +83,7 @@ interface LumiCageConfig {
 - **Command execution**: real exit codes, env and cwd per command; a non-zero exit is returned, not thrown
 - **Streaming and processes**: stdout/stderr streaming, stdin, background processes and signals (envd, as on E2B)
 - **Pause/resume**: pause keeps memory and the filesystem
-- **Lifetime**: 300,000 ms by default (`timeout`); `instance.extendLifetime(ms)` sets the sandbox to expire `ms` from now. No maximum is declared
+- **Lifetime**: 300,000 ms by default (`timeout`), at most 24 hours on Pro and 1 hour on Base (LumiCage's "Longest run", https://lumicage.com/pricing). `instance.extendLifetime(ms)` sets the sandbox to expire `ms` from now.
 - **Filesystem**: read, write, list, mkdir, exists, remove
 - **Preview URLs**: `getUrl({ port })` returns `https://{port}-{instanceId}.lumicage.dev`
 - **Snapshots and templates**: snapshot a running sandbox; list and delete templates

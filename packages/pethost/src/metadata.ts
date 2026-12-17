@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -27,9 +28,11 @@ export interface PethostMetadataConfig {
   template?: string;
   /** Size of new sandboxes: SMALL, DEFAULT, LARGE or XLARGE. */
   size?: unknown;
-  /** Idle timeout in milliseconds. */
+  /** Lifetime in milliseconds: deletes a sandbox this long after its create (lifecycle.deleteAfterSeconds). */
   timeout?: number;
-  /** Deletes a sandbox this many seconds after its create. */
+  /** Idle timeout in milliseconds (lifecycle.deleteAfterIdleSeconds). */
+  idleTimeout?: number;
+  /** Deletes a sandbox this many seconds after its create; `timeout` wins when both are set. */
   deleteAfterSeconds?: number;
   /** Who commands run as when a command names none. */
   user?: string;
@@ -62,9 +65,23 @@ export const pethostSizes: InstanceSizeResolver<PethostMetadataConfig> = (_confi
   };
 };
 
-// No default or cap to declare: a sandbox lives until deleted, by its idle timer (timeout), or at
-// the end of its deleteAfterSeconds, which create, the config or the template may set (0 = never).
-export const pethostLifetime = {} as const;
+/**
+ * No cap: lifecycle.deleteAfterSeconds is "Absent = never in createSandbox" and "0 = never"
+ * (pethost SDK 0.11.1, dist/sandboxes/index.d.ts `LifecycleInput.deleteAfterSeconds`; a uint32 of
+ * seconds when set). `timeout` maps to it; without one the sandbox runs until deleted, unless its
+ * template sets one. No default applied here.
+ */
+export const pethostLifetime = { unbounded: true } as const;
+
+/**
+ * One foreground command: `timeoutSeconds` "Kills it after this long. Absent = never" (pethost SDK
+ * 0.11.1, dist/sandboxes/index.d.ts `RunCommandRequest.timeoutSeconds`), and run() in commands.ts
+ * follows a long command over `watchCommand`'s stream rather than one buffered request. But that stream
+ * fails after five minutes with nothing received (dist/transport/exchange.js `quietMs = 300_000`), and
+ * run() then stops the command; Pethost does not say whether it sends anything while a command is
+ * silent. So the limit is unknown.
+ */
+export const pethostCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const pethostPauseCapabilities: PauseCapabilities = { memory: true };
@@ -78,12 +95,12 @@ export function pethostMetadata(config: PethostMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'pethost',
     sizes: createInstanceSizeManager(config, pethostSizes),
     regions: createRegionManager(config, pethostRegions),
-    sandbox: { lifetime: { ...pethostLifetime, extendable: true }, pause: pethostPauseCapabilities },
+    sandbox: { lifetime: { ...pethostLifetime, extendable: true }, pause: pethostPauseCapabilities, commandLimit: pethostCommandLimit },
   };
 }

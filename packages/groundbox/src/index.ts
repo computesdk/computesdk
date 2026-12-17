@@ -21,9 +21,9 @@ import {
 import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
 import {
   DEFAULT_LIFETIME_MINUTES,
-  MAX_LIFETIME_MINUTES,
   MAX_MEMORY_GB_PER_VCPU,
   MAX_VCPUS,
+  groundboxCommandLimit,
   groundboxLifetime,
   groundboxSizes,
   type GroundboxConfig,
@@ -154,10 +154,10 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Milliseconds to whole minutes, rounded up, within what the API takes. */
+/** Milliseconds to whole minutes, rounded up. The API refuses more than its maximum. */
 function toMinutes(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('Groundbox timeouts are a positive number of milliseconds');
-  return Math.min(Math.max(Math.ceil(ms / 60_000), 1), MAX_LIFETIME_MINUTES);
+  return Math.max(Math.ceil(ms / 60_000), 1);
 }
 
 /** Groundbox metadata values are strings: anything else is stored as its JSON. */
@@ -545,6 +545,7 @@ export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Temp
       pauseCapabilities: groundboxPauseCapabilities,
 
       lifetime: groundboxLifetime,
+      commandLimit: groundboxCommandLimit,
       extendLifetime: async (instance, ms) => {
         await instance.client.update_sandbox(instance.id, { timeout_minutes: toMinutes(ms) });
       },

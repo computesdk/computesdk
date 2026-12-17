@@ -21,9 +21,14 @@
 import { Sandbox as E2BSandbox, CommandExitError } from 'e2b';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
-import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
+import type { CommandResult, InstanceInfo, CreateInstanceOptions, DeclaredCommandLimit, FileEntry, InstanceSizeClass, RunCommandOptions } from '@computesdk/provider';
 
 type E2BExecutionResult = { stdout?: string; stderr?: string; exitCode?: number };
+
+// runCommand calls `sandbox.commands.run(fullCommand)` without `timeoutMs`, so the e2b SDK (2.30.1,
+// dist/index.mjs Commands.start) ends the command after its defaultProcessConnectionTimeout of 60 s,
+// whatever `timeout` was asked for.
+const LELANTOS_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 60_000 };
 
 /** Drains an E2B-compatible paginator (`hasNext` / `nextItems`) into one list. */
 async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<T[]> }): Promise<T[]> {
@@ -344,14 +349,18 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
         return { stdout: '', stderr: message, exitCode: 1, durationMs: Date.now() - startTime };
       },
 
-      getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => ({
-        id: sandbox.sandboxId || 'lelantos-unknown',
-        provider: 'lelantos',
-        status: 'running',
-        createdAt: new Date(),
-        timeout: 300000,
-        metadata: { lelantosSandboxId: sandbox.sandboxId }
-      }),
+      getInfo: async (sandbox: E2BSandbox): Promise<InstanceInfo> => {
+        // The sandbox's own start and end times give its lifetime; 0 when they can't be read.
+        const info = await sandbox.getInfo?.().catch(() => undefined);
+        return {
+          id: sandbox.sandboxId || 'lelantos-unknown',
+          provider: 'lelantos',
+          status: info?.state === 'paused' ? 'stopped' : 'running',
+          createdAt: info?.startedAt ?? new Date(),
+          timeout: info?.endAt && info.startedAt ? Math.max(0, info.endAt.getTime() - info.startedAt.getTime()) : 0,
+          metadata: { lelantosSandboxId: sandbox.sandboxId }
+        };
+      },
 
       getUrl: async (sandbox: E2BSandbox, options: { port: number; protocol?: string }): Promise<string> => {
         try {
@@ -380,8 +389,12 @@ export const lelantos = defineProvider<E2BSandbox, LelantosConfig>({
         remove: async (sandbox: E2BSandbox, path: string): Promise<void> => { await sandbox.files.remove(path); }
       },
 
-      lifetime: { defaultMs: 300_000 },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not Lelantos's.
+      // UNKNOWN: no maximum is declared. The 24-hour limit in the e2b SDK docs is E2B's plan limit, not
+      // Lelantos's, and Lelantos publishes no limit (lelantos.ai answered 404 on every page, 2026-12-16).
+      // Settled by a published sandbox time limit from Lelantos (docs or support@), including whether
+      // `timeoutMs` has a cap and whether `setTimeout` renews a window or extends one total cap.
+      lifetime: { unknown: true, defaultMs: 300_000 },
+      commandLimit: LELANTOS_COMMAND_LIMIT,
       // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
         await sandbox.setTimeout(ms);

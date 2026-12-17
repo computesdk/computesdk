@@ -10,6 +10,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -88,10 +89,25 @@ export const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, o
   };
 };
 
-// README of @luxorai/sandbox: "Without maxDurationMs, a session times
-// out 30 minutes after creation"; extend() "can be called repeatedly;
-// total lifetime is not capped", so there is no maxMs.
-export const luxorLifetime = { defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
+// Unbounded (any create `timeout` is delivered): one create makes a non-sticky
+// session with `maxDurationMs` = min(timeout, 24 h) and, for a longer timeout,
+// extends it during create until its deadline is at least now + timeout
+// (`extendSessionFromNow`), so the session runs at least `timeout` and is
+// paused or ended at that deadline. With no timeout it gets Luxor's fixed
+// 30-minute default (`defaultMs`). Luxor documents "Max duration at create or
+// update | 24 hours", "Time added by one `extend` call | Up to 24 hours",
+// "Total lifetime across repeated `extend`s | Not capped", and "The lifetime
+// is fixed: running commands or keeping connections open does not extend it"
+// (https://luxor.ai/docs/sandbox/sessions#session-lifetime), so no idle timer
+// cuts it short; plans set concurrency limits, not session length
+// (https://luxor.ai/docs/pricing). The adapter never creates sticky sessions.
+export const LUXOR_MAX_INITIAL_LIFETIME_MS = 24 * 3_600_000;
+export const luxorLifetime = { unbounded: true, defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
+
+// Unknown: `timeoutMs` is "omitted or `0` means unbounded. Enforced by the
+// guest-agent, which caps it at its own maximum" (@luxorai/sandbox 1.12.2
+// dist/esm/options.d.ts); that maximum is not stated.
+export const luxorCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const luxorPauseCapabilities: PauseCapabilities = { memory: true };
@@ -105,13 +121,13 @@ export function luxorMetadata(config: LuxorConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "tenki",
     sizes: createInstanceSizeManager(config, luxorSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...luxorLifetime, extendable: true }, pause: luxorPauseCapabilities },
+    sandbox: { lifetime: { ...luxorLifetime, extendable: true }, commandLimit: luxorCommandLimit, pause: luxorPauseCapabilities },
   };
 }
 

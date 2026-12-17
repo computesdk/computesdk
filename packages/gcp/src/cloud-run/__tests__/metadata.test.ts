@@ -15,7 +15,7 @@ function declarations(
   build: (config: never) => {
     sizes: { resolve(sizeClass: never, options?: never): unknown }
     regions?: { support(options?: never): unknown; catalog?(): unknown }
-    sandbox?: { lifetime?: unknown; pause?: unknown }
+    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown }
   },
   config: Record<string, unknown>,
 ) {
@@ -35,12 +35,18 @@ function declarations(
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
     pause: read(() => built.sandbox?.pause),
+    commandLimit: read(() => built.sandbox?.commandLimit),
   }
 }
 
 describe('cloudRunMetadata', () => {
   it.each(CONFIGS)('answers like the full adapter for %j', (config) => {
     expect(declarations(cloudRunMetadata as never, config)).toEqual(declarations(cloudRun as never, config))
+  })
+
+  it('declares its command limit', () => {
+    expect(cloudRunMetadata().sandbox.commandLimit).toEqual({ maxMs: 300_000 })
+    expect(cloudRun({} as never).sandbox.commandLimit).toEqual({ maxMs: 300_000 })
   })
 
   it('imports no provider SDK and does not cycle back to ./index', () => {

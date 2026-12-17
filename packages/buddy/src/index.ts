@@ -13,6 +13,7 @@
  * @see https://buddy.works/docs/api/sandboxes
  */
 
+import { buddyLifetime, buddyCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
@@ -101,6 +102,8 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
 
   methods: {
     instances: {
+      lifetime: buddyLifetime,
+      commandLimit: buddyCommandLimit,
       create: async (config: BuddyConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const created = await getClient(resolved).addSandbox({
@@ -109,7 +112,8 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
 
         const sandbox = toHandle(resolved, created, new Date(), false);
         try {
-          await ensureTimeout(sandbox, options?.timeout ?? resolved.timeout);
+          // Buddy's `timeout` is an idle stop, set from `idleTimeout`; a create `timeout` (lifetime) is not sent.
+          await ensureTimeout(sandbox, resolved.timeout);
         } catch (error) {
           // The framework has no id yet, so nothing else could clean this up.
           await deleteSandbox(sandbox.client, sandbox.sandboxId).catch(() => {});
@@ -167,8 +171,10 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
           provider: PROVIDER,
           status: mapStatus(data.status),
           createdAt: sandbox.createdAt,
-          timeout: data.timeout != null ? data.timeout * 1000 : sandbox.timeout,
+          // No fixed lifetime; Buddy's `timeout` is the inactivity stop, reported in metadata.
+          timeout: 0,
           metadata: {
+            idleTimeout: data.timeout != null ? data.timeout * 1000 : sandbox.timeout,
             createdAtIsReconnectTime: sandbox.createdAtIsReconnectTime,
             identifier: data.identifier ?? sandbox.identifier,
             name: data.name,
@@ -252,7 +258,7 @@ export function toSeconds(ms: number): number {
 
 function buildCreateBody(config: ResolvedBuddyConfig, options: CreateInstanceOptions = {}) {
   const name = options.name ?? generateSandboxName();
-  const timeoutMs = options.timeout ?? config.timeout;
+  const timeoutMs = config.timeout;
   // `templateId` is accepted alongside `snapshotId` because Buddy's template
   // methods are backed by snapshots — both carry a snapshot id.
   const snapshotId = options.snapshotId ?? options.templateId;

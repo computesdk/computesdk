@@ -4,6 +4,7 @@
  * Wraps `@superserve/sdk` to expose the ComputeSDK provider interface.
  */
 
+import { superserveCommandLimit, superserveLifetime } from './metadata';
 import { randomUUID } from 'node:crypto';
 import {
   AuthenticationError,
@@ -37,8 +38,6 @@ import type { SuperserveConfig } from './metadata';
 
 export { SUPERSERVE_SIZE_TEMPLATES, superserveMetadata } from './metadata';
 export type { SuperserveConfig } from './metadata';
-
-const DEFAULT_TIMEOUT_MS = 300_000;
 
 import type {
   CommandResult,
@@ -350,6 +349,8 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
   sizes: superserveSizes,
   methods: {
     instances: {
+      lifetime: superserveLifetime,
+      commandLimit: superserveCommandLimit,
       create: async (config: SuperserveConfig, options?: CreateInstanceOptions) => {
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);
@@ -471,7 +472,9 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
           provider: 'superserve',
           status,
           createdAt: info.createdAt,
-          timeout: info.timeoutSeconds ? info.timeoutSeconds * 1000 : DEFAULT_TIMEOUT_MS,
+          // The adapter sets no timer (0); a caller-set native auto-pause
+          // `timeoutSeconds` is the only deadline Superserve applies.
+          timeout: info.timeoutSeconds ? info.timeoutSeconds * 1000 : 0,
           metadata: info.metadata,
         };
       },

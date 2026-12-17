@@ -10,7 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
   RegionManager,
   RegionResolver,
   PauseCapabilities,
@@ -63,7 +63,12 @@ export interface BuddyConfig {
    * installation.
    */
   region?: BuddyRegion;
-  /** Sandbox lifetime in milliseconds, after which Buddy stops it. */
+  /**
+   * Inactivity in milliseconds after which Buddy stops a sandbox (disk kept;
+   * endpoint traffic wakes it, a command does not). Default one hour.
+   */
+  idleTimeout?: number;
+  /** @deprecated Buddy's timeout is an inactivity stop, not a lifetime: use `idleTimeout`. */
   timeout?: number;
   /** Ports to expose on every sandbox this provider creates. */
   ports?: BuddyPortInput[];
@@ -127,6 +132,18 @@ export const buddySizes: InstanceSizeResolver<BuddyConfig> = (_config, profile) 
 export const buddyPauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * No fixed runtime cap: Buddy "does not delete Sandboxes on a fixed schedule";
+ * its only automatic stop is `timeout`, "the number of seconds of inactivity
+ * after which it stops automatically" (https://buddy.works/docs/sandboxes/lifecycle.md).
+ * That idle stop (disk kept) is not a lifetime cap, so a create `timeout` is not sent.
+ */
+export const buddyLifetime = { unbounded: true } as const;
+
+// Untimed foreground commands use `POST .../exec`, which stops waiting after 60 s; timed ones use
+// `execs`, which Buddy stops after 90 minutes (commands.ts header, Buddy sandbox API docs).
+export const buddyCommandLimit: DeclaredCommandLimit = { maxMs: 5_400_000, defaultMs: 60_000 };
+
+/**
  * The provider's declarations for a config, matching `buddy(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -135,12 +152,12 @@ export function buddyMetadata(config: BuddyConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, buddySizes),
     regions: createRegionManager(config, buddyRegions),
-    sandbox: { pause: buddyPauseCapabilities },
+    sandbox: { lifetime: { ...buddyLifetime, extendable: false }, commandLimit: buddyCommandLimit, pause: buddyPauseCapabilities },
   };
 }

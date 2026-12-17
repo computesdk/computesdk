@@ -16,6 +16,7 @@
 
 import { defineProvider } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, FileEntry } from "computesdk";
+import type { DeclaredCommandLimit, PauseCapabilities } from "@computesdk/provider";
 import {
   CollimateClient,
   CollimateError,
@@ -31,9 +32,41 @@ export interface CollimateConfig {
   apiKey?: string;
   /** Default template ID for sandbox creation. */
   templateId?: string;
-  /** Default execution timeout in seconds. Default: 900 */
+  /**
+   * Unused. Collimate's session cap comes from the API key's tier (see
+   * `collimateLifetime`); the create API has no lifetime field.
+   */
   timeout?: number;
 }
+
+/**
+ * Collimate's "Max session duration" is set by the API key's tier: Demo 1 hour,
+ * Pro 24 hours, Enterprise unlimited ("limit `0` = no cap in the key record");
+ * "a sandbox that outlives your tier's max session is reaped"
+ * (https://docs.collimate.ai/reference/limits/, https://collimate.ai/pricing).
+ * The config can't name the tier, so `maxMs` is Demo's, the lowest; Pro is in
+ * `maxMsByPlan` and Enterprise (custom contract) is not declared. The create API
+ * has no lifetime field and no extend endpoint
+ * (https://docs.collimate.ai/openapi.yaml, `CreateSandboxRequest`), so the cap is
+ * the key's and `timeout` is not sent; the platform enforces shorter deadlines.
+ * No idle reaping is documented (`idle_secs` is reported only). Whether a
+ * suspended sandbox's time counts toward the cap is not documented.
+ */
+export const collimateLifetime = {
+  maxMs: 3_600_000,
+  maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 },
+} as const;
+
+/**
+ * One exec is one non-streaming `fetch` (client.ts `request`), so Node's fetch, which waits
+ * at most 300 s for response headers, ends any command past five minutes even though the
+ * API takes `timeout_seconds` "<= 3600" (https://docs.collimate.ai/openapi.yaml,
+ * https://docs.collimate.ai/core/exec/). No default for an untimed exec is documented.
+ */
+export const collimateCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
+/** Suspend snapshots "the exact process memory and filesystem" (https://docs.collimate.ai/core/suspend-resume/). */
+export const collimatePauseCapabilities: PauseCapabilities = { memory: true };
 
 export interface CollimateSandbox {
   sessionId: string;
@@ -42,7 +75,6 @@ export interface CollimateSandbox {
   serverUrl: string;
   createdAt: Date;
   createTimeMs: number;
-  timeoutMs: number;
 }
 
 function resolveConfig(config: CollimateConfig): {
@@ -74,7 +106,6 @@ function toSandbox(
   client: CollimateClient,
   serverUrl: string,
   session: CreateSessionResponse,
-  timeoutMs: number,
 ): CollimateSandbox {
   return {
     sessionId: session.session_id,
@@ -83,7 +114,6 @@ function toSandbox(
     serverUrl,
     createdAt: new Date(),
     createTimeMs: session.create_time_ms,
-    timeoutMs,
   };
 }
 
@@ -91,7 +121,6 @@ function toSandboxFromInfo(
   client: CollimateClient,
   serverUrl: string,
   info: SessionInfo,
-  timeoutMs: number,
 ): CollimateSandbox {
   return {
     sessionId: info.session_id,
@@ -100,7 +129,6 @@ function toSandboxFromInfo(
     serverUrl,
     createdAt: new Date(Date.now() - info.age_secs * 1000),
     createTimeMs: 0,
-    timeoutMs,
   };
 }
 
@@ -137,6 +165,8 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
   name: "collimate",
   methods: {
     instances: {
+      lifetime: collimateLifetime,
+      commandLimit: collimateCommandLimit,
       async create(config, options) {
         const { client, serverUrl } = makeClient(config);
         const templateId =
@@ -150,9 +180,9 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
           );
         }
 
-        const timeoutMs = (config.timeout ?? 900) * 1000;
+        // No lifetime field on create: the key's tier caps the session (collimateLifetime).
         const session = await client.createSession(templateId);
-        return { instance: toSandbox(client, serverUrl, session, timeoutMs), instanceId: session.session_id,
+        return { instance: toSandbox(client, serverUrl, session), instanceId: session.session_id,
         };
       },
 
@@ -160,16 +190,14 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
         const { client, serverUrl } = makeClient(config);
         const info = await client.getSession(sandboxId);
         if (!info) return null;
-        const timeoutMs = (config.timeout ?? 900) * 1000;
-        return { instance: toSandboxFromInfo(client, serverUrl, info, timeoutMs), instanceId: info.session_id,
+        return { instance: toSandboxFromInfo(client, serverUrl, info), instanceId: info.session_id,
         };
       },
 
       async list(config) {
         const { client, serverUrl } = makeClient(config);
         const sessions = await client.listSessions();
-        const timeoutMs = (config.timeout ?? 900) * 1000;
-        return sessions.map((info) => ({ instance: toSandboxFromInfo(client, serverUrl, info, timeoutMs), instanceId: info.session_id,
+        return sessions.map((info) => ({ instance: toSandboxFromInfo(client, serverUrl, info), instanceId: info.session_id,
         }));
       },
 
@@ -219,7 +247,8 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
           provider: "collimate",
           status: "running" as const,
           createdAt: sandbox.createdAt,
-          timeout: sandbox.timeoutMs,
+          // No adapter-set lifetime: the API key's tier caps the session.
+          timeout: 0,
           metadata: {
             runtime: sandbox.templateId.includes("node") ? "node" : "python",
             templateId: info.template_id,
@@ -241,6 +270,18 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
       getInstance(sandbox) {
         return sandbox;
       },
+
+      // Suspend snapshots memory, processes and disk; resume wakes the same id
+      // (https://docs.collimate.ai/core/suspend-resume/).
+      async pause(sandbox) {
+        await sandbox.client.suspendSession(sandbox.sessionId);
+      },
+
+      async resume(sandbox) {
+        await sandbox.client.resumeSession(sandbox.sessionId);
+      },
+
+      pauseCapabilities: collimatePauseCapabilities,
 
       filesystem: {
         async writeFile(sandbox, path, content, _runCommand) {

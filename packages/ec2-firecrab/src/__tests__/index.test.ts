@@ -12,6 +12,7 @@ runProviderTestSuite({
   supportsGetUrl: false,
   supportsStreaming: true,
   supportsProcesses: true,
+  supportsPauseResume: true,
   skipIntegration: !(
     process.env.EC2_FIRECRAB_MICRO_NETWORK_ID || process.env.EC2_FIRECRAB_MICRO_NETWORK
   ),

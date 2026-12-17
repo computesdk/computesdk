@@ -18,7 +18,7 @@ function declarations(
   build: (config: never) => {
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown; pause?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -40,6 +40,7 @@ function declarations(
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
     pause: read(() => built.sandbox?.pause),
+    commandLimit: read(() => built.sandbox?.commandLimit),
   };
 }
 
@@ -52,5 +53,11 @@ describe('mosaicMetadata', () => {
     const source = readFileSync(join(__dirname, '../metadata.ts'), 'utf8');
     const specifiers = [...source.matchAll(/(?:^import\s+(?:[^;'"]*?from\s+)?|^export\s+[^;'"]*?from\s+|\bimport\s*\(\s*)['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     expect(specifiers.filter((s) => !['@computesdk/provider', 'computesdk'].includes(s))).toEqual([]);
+  });
+
+  it('declares its command limit', () => {
+    const expected = { unknown: true, defaultMs: 120_000 };
+    expect(mosaicMetadata().sandbox.commandLimit).toEqual(expected);
+    expect(mosaic({ baseUrl: 'https://mosaic.test' } as never).sandbox.commandLimit).toEqual(expected);
   });
 });

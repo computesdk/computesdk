@@ -7,7 +7,7 @@
 
 import { RunloopSDK, type Runloop } from "@runloop/api-client";
 import { defineProvider } from "@computesdk/provider";
-import { runloopLifetime, runloopSizes } from "./metadata";
+import { runloopCommandLimit, runloopLifetime, runloopSizes } from "./metadata";
 import type { RunloopConfig } from "./metadata";
 
 export { runloopMetadata } from "./metadata";
@@ -488,6 +488,7 @@ export const runloop = defineProvider<
       // (LaunchParameters in @runloop/api-client resources/shared.d.ts).
       // `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
       lifetime: runloopLifetime,
+      commandLimit: runloopCommandLimit,
       create: async (config: RunloopConfig, options?: CreateInstanceOptions) => {
         const timeout = config.timeout;
 
