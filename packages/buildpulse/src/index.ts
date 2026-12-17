@@ -231,6 +231,103 @@ class BuildPulseApiError extends Error {
   }
 }
 
+// --- regional API entries ------------------------------------------------------
+//
+// A region may have its own API entry (GET /api/v1/sandboxes/regions, `apiUrl`; us-east-1 has one).
+// It serves that region's sandboxes in-region, so a client near it skips a cross-country round trip.
+// A call on a sandbox whose id names such a region, or a create that names the region (or a snapshot
+// there), goes to the entry; everything else goes to the API. The entries are read once per process
+// and key, only when such a region comes up; an entry is followed only if it is https on the API's own
+// site, and one that does not answer is left out for a minute (a call that is safe to repeat goes to
+// the API at once). BUILDPULSE_REGION_ROUTING=off turns it off.
+
+// The id code table is the API's: a version 8 UUID carries its region's code in byte 7; versions 4
+// and 5 are from before regions and live in us-west-2.
+const REGION_CODES: Record<number, string> = {
+  1: 'us-west-2', 2: 'us-east-1', 3: 'eu-central-1', 4: 'us-east-2', 5: 'us-west-1', 6: 'eu-west-1', 7: 'eu-west-2',
+  8: 'eu-north-1', 9: 'ca-central-1', 10: 'ap-southeast-1', 11: 'ap-southeast-2', 12: 'ap-northeast-1', 13: 'ap-south-1',
+  14: 'sa-east-1',
+};
+
+/** The region a sandbox or snapshot id names, or undefined. */
+export function regionOfId(id: string): string | undefined {
+  if (!VOLUME_ID.test(id)) return undefined;
+  const v = id[14];
+  if (v === '4' || v === '5') return 'us-west-2';
+  return v === '8' ? REGION_CODES[parseInt(id.slice(16, 18), 16)] : undefined;
+}
+
+/** The region a call concerns: its sandbox, or a create's named region or snapshot. */
+export function regionOfCall(method: string, path: string, body?: unknown): string | undefined {
+  const p = path.split('?')[0];
+  const m = /^\/sandboxes\/([^/]+)/.exec(p);
+  if (m) return regionOfId(m[1]);
+  if (method === 'POST' && p === '/sandboxes' && body && typeof body === 'object') {
+    const b = body as { region?: unknown; snapshotId?: unknown };
+    if (typeof b.snapshotId === 'string') return regionOfId(b.snapshotId);
+    if (typeof b.region === 'string') return b.region;
+  }
+  return undefined;
+}
+
+function parentDomain(base: string): string {
+  try {
+    return new URL(base).hostname.split('.').slice(1).join('.');
+  } catch {
+    return '';
+  }
+}
+
+/** An entry is followed only if it is https on the API's own site (same parent domain). */
+export function sameSite(entry: string, base: string): boolean {
+  try {
+    const e = new URL(entry);
+    const parent = parentDomain(base);
+    return e.protocol === 'https:' && parent.includes('.') && (e.hostname === parent || e.hostname.endsWith('.' + parent));
+  } catch {
+    return false;
+  }
+}
+
+const entryLookups = new Map<string, { failedAt?: number; urls: Promise<Map<string, string>> }>();
+const entryDownUntil = new Map<string, number>();
+
+function regionEntries(auth: Auth): Promise<Map<string, string>> {
+  const key = auth.baseUrl + '|' + auth.apiKey;
+  const hit = entryLookups.get(key);
+  if (hit && (hit.failedAt === undefined || Date.now() - hit.failedAt < 60_000)) return hit.urls;
+  const rec: { failedAt?: number; urls: Promise<Map<string, string>> } = { urls: Promise.resolve(new Map()) };
+  rec.urls = (async () => {
+    const res = await fetch(`${auth.baseUrl}/api/v1/sandboxes/regions`, { headers: { Authorization: `Bearer ${auth.apiKey}` } });
+    if (!res.ok) throw new Error(`regions: ${res.status}`);
+    const data = (await res.json()) as { regions?: { name: string; apiUrl?: string }[] };
+    const out = new Map<string, string>();
+    for (const r of data.regions ?? []) if (r.apiUrl) out.set(r.name, r.apiUrl.replace(/\/+$/, ''));
+    return out;
+  })().catch(() => {
+    rec.failedAt = Date.now();
+    return new Map<string, string>();
+  });
+  entryLookups.set(key, rec);
+  return rec.urls;
+}
+
+/** Where a call goes: its region's entry when there is one, else the API. */
+async function baseFor(auth: Auth, method: string, path: string, body?: unknown): Promise<string> {
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  if (env?.BUILDPULSE_REGION_ROUTING === 'off') return auth.baseUrl;
+  const region = regionOfCall(method, path, body);
+  if (!region || region === 'us-west-2' || !sameSite('https://x.' + parentDomain(auth.baseUrl), auth.baseUrl)) return auth.baseUrl;
+  const url = (await regionEntries(auth)).get(region);
+  return url && sameSite(url, auth.baseUrl) && (entryDownUntil.get(url) ?? 0) <= Date.now() ? url : auth.baseUrl;
+}
+
+/** Tests: forget the entries read so far. */
+export function resetRegionEntries(): void {
+  entryLookups.clear();
+  entryDownUntil.clear();
+}
+
 async function call(
   auth: Auth,
   method: string,
@@ -241,8 +338,11 @@ async function call(
   // A 429 means the API did nothing with the call, so it is safe to send again.
   const deadline = Date.now() + RATE_LIMIT_RETRY_MS;
   let res: Response;
+  // Safe to send again after a network failure: a read, a delete, or a create with its key.
+  const repeatable = method === 'GET' || method === 'DELETE' || 'Idempotency-Key' in extraHeaders;
   for (let attempt = 0; ; attempt++) {
-    res = await fetch(`${auth.baseUrl}/api/v1${path}`, {
+    const base = await baseFor(auth, method, path, body);
+    const init: RequestInit = {
       method,
       headers: {
         Authorization: `Bearer ${auth.apiKey}`,
@@ -251,7 +351,16 @@ async function call(
       },
       // A string body is sent as is (a file's content, as UTF-8); anything else as JSON.
       body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
-    });
+    };
+    try {
+      res = await fetch(`${base}/api/v1${path}`, init);
+    } catch (err) {
+      if (base === auth.baseUrl) throw err;
+      // The region's entry did not answer: the API serves every region too.
+      entryDownUntil.set(base, Date.now() + 60_000);
+      if (!repeatable) throw err;
+      res = await fetch(`${auth.baseUrl}/api/v1${path}`, init);
+    }
     if (res.status !== 429 || Date.now() >= deadline) break;
     const retry = Number(res.headers.get('Retry-After'));
     await res.body?.cancel();

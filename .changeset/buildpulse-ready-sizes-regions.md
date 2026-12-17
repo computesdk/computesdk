@@ -7,3 +7,5 @@ create() waits until the sandbox is ready (up to readyTimeoutMs, default 110 s, 
 Adds volumes: `volume.create`, `get`, `list` and `delete`, and create-time mounts with `volumes: [{ volume, mountPath }]`. A volume is a 1 to 20 GiB ext4 disk that outlives its sandbox, mounted read-write on one sandbox at a time.
 
 Adds `image` on create: a public container image reference (`ubuntu:24.04`) or a sandbox image id. A reference is built into an image the first time an organization uses it, then reused.
+
+Sends a us-east-1 sandbox's calls to the region's own API entry (the `apiUrl` GET /api/v1/sandboxes/regions lists), falling back to the main API; `BUILDPULSE_REGION_ROUTING=off` turns it off.

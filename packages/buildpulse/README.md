@@ -96,6 +96,8 @@ A sandbox is deleted `timeout` after create, 24 hours at most. The API has no ca
 
 `us-west-2` (the default), `us-east-1` and `eu-central-1`. Set `region` on create or in the config, or `BUILDPULSE_SANDBOX_REGION`; `regionClass` maps `us-west`, `us-east` and `eu-central` to them. A sandbox started from a snapshot runs in the snapshot's region.
 
+A region with its own API entry (us-east-1) serves its sandboxes in-region: the provider sends a us-east-1 sandbox's calls, and creates that name us-east-1, to the entry the API lists for it (`GET /api/v1/sandboxes/regions`, `apiUrl`), so a client near the region skips a cross-country round trip. The entries are read once per process, only when such a region comes up; if the entry does not answer, calls that are safe to repeat go to the main API. `BUILDPULSE_REGION_ROUTING=off` turns it off.
+
 ## Pause and resume
 
 ```typescript
