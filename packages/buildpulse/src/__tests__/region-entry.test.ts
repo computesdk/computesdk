@@ -11,13 +11,23 @@ function json(status: number, body: unknown) {
 }
 
 /** Answers by URL; records every URL. */
-function api(opts: { entryFails?: boolean; regionsFail?: boolean } = {}) {
+const keys: (string | undefined)[] = [];
+
+function api(opts: { entryFails?: boolean; regionsFail?: boolean; tlsFails?: number } = {}) {
   const urls: string[] = [];
+  keys.length = 0;
+  let tls = opts.tlsFails ?? 0;
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(url);
+      keys.push((init?.headers as Record<string, string> | undefined)?.['Idempotency-Key']);
       if (opts.entryFails && url.startsWith(EAST_URL)) throw new TypeError('fetch failed');
+      // What undici throws when the TLS handshake fails (6 in a burst of 100 against the new entry).
+      if (tls > 0 && url.startsWith(EAST_URL)) {
+        tls--;
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET' }) });
+      }
       if (url.endsWith('/api/v1/sandboxes/regions')) {
         if (opts.regionsFail) return json(500, {});
         return json(200, {
@@ -87,6 +97,18 @@ describe('regional API entries', () => {
     await p.instances.destroy(EAST);
     expect(urls.filter((u) => u.startsWith(EAST_URL))).toHaveLength(1);
     expect(urls[urls.length - 1]).toBe(`${BASE}/api/v1/sandboxes/${EAST}`);
+  });
+
+  it('a create whose TLS handshake with the entry fails goes to the API with the same key', async () => {
+    const urls = api({ tlsFails: 1 });
+    const sbx = await provider().instances.create({ region: 'us-east-1' } as never);
+    expect(sbx.instanceId).toBeTruthy();
+    const creates = urls.map((u, i) => ({ u, k: keys[i] })).filter((c) => c.u.endsWith('/api/v1/sandboxes'));
+    expect(creates).toHaveLength(2);
+    expect(creates[0].u.startsWith(EAST_URL)).toBe(true);
+    expect(creates[1].u).toBe(`${BASE}/api/v1/sandboxes`);
+    expect(creates[0].k).toBeTruthy();
+    expect(creates[1].k).toBe(creates[0].k);
   });
 
   it('a failed lookup sends everything to the API', async () => {
