@@ -99,6 +99,7 @@ compute actions settings                                  # routing policy
 compute actions settings set [--routing auto|cheapest|custom|daytona,e2b] [--weights daytona=70,e2b=30|none] [--fallback-strategy none|auto|cheapest]
 compute actions settings set [--[no-]byok-only] [--byok-provider e2b=first|fallback|only ...]   # org-wide BYOK routing
 compute actions settings set --min-lifetime 24h|none    # routing rule: only providers that keep a sandbox running that long
+compute actions settings set --pause files|memory|none  # routing rule: only providers that can pause (memory: processes survive)
 ```
 
 Routing (`GET/PATCH /api/v1/actions/routing`): `--routing` picks the lane's strategy, or saves a custom provider order and switches to it. `--weights` splits a custom order's traffic by provider (whole percents adding up to 100), and `--fallback-strategy auto|cheapest` follows the custom order with every other provider in that order (`none` stops there). BYOK routing is org-wide (the same for Sandboxes): `--byok-only` drops ComputeSDK's house accounts, and `--byok-provider <provider>=first|fallback|only` puts a provider's key before its house account, after it, or alone. `--byok <mode>` is deprecated and sets every keyed provider at once.

@@ -13,6 +13,7 @@ import type {
   InstanceSizeResources,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -54,21 +55,24 @@ export const upstashSizes: InstanceSizeResolver<UpstashConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { size: tier.size }, resolved: tier.resolved };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const upstashPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { ephemeral: false } };
+
 /**
  * The provider's declarations for a config, matching `upstash(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function upstashMetadata(config: UpstashConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'upstash',
     sizes: createInstanceSizeManager(config, upstashSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { pause: upstashPauseCapabilities },
   };
 }

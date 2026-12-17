@@ -35,6 +35,7 @@ import {
   nonempty,
   sizeTemplateOf,
   type GravixLayerConfig,
+  gravixlayerPauseCapabilities,
 } from './metadata'
 
 export { GRAVIXLAYER_SIZE_TEMPLATES, gravixlayerMetadata, type GravixLayerConfig } from './metadata'
@@ -707,7 +708,7 @@ const createGravixLayerProvider = defineProvider<
       },
 
       // Pause freezes memory: files and running processes survive resume.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: gravixlayerPauseCapabilities,
 
       // A runtime "runs until you stop it, or until a timeout you set expires"
       // (gravixlayer README, Runtimes); the adapter sets none unless asked.

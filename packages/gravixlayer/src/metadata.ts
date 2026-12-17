@@ -12,6 +12,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider'
 
 export interface GravixLayerConfig {
@@ -66,21 +67,24 @@ export const gravixlayerSizes: InstanceSizeResolver<GravixLayerConfig> = (config
 /** A runtime runs until stopped or until a requested timeout expires. */
 export const gravixlayerLifetime = { unbounded: true } as const
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const gravixlayerPauseCapabilities: PauseCapabilities = { memory: true }
+
 /**
  * The provider's declarations for a config, matching `gravixlayer(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without the SDK.
  */
 export function gravixlayerMetadata(config: GravixLayerConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
 } {
   return {
     name: 'gravixlayer',
     sizes: createInstanceSizeManager(config, gravixlayerSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...gravixlayerLifetime, extendable: true } },
+    sandbox: { lifetime: { ...gravixlayerLifetime, extendable: true }, pause: gravixlayerPauseCapabilities },
   }
 }

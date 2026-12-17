@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export type CodewireIsolationTier = 'standard' | 'gvisor' | 'confidential';
@@ -91,21 +92,24 @@ export const codewireSizes: InstanceSizeResolver<CodewireConfig> = (_config, pro
 // unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
 export const codewireLifetime = { defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const codewirePauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `codewire(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function codewireMetadata(config: CodewireConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'codewire',
     sizes: createInstanceSizeManager(config, codewireSizes),
     regions: createRegionManager(config, codewireRegions),
-    sandbox: { lifetime: { ...codewireLifetime, extendable: true } },
+    sandbox: { lifetime: { ...codewireLifetime, extendable: true }, pause: codewirePauseCapabilities },
   };
 }

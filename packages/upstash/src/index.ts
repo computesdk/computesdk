@@ -11,7 +11,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
 } from '@computesdk/provider';
-import { upstashSizes } from './metadata';
+import { upstashSizes, upstashPauseCapabilities } from './metadata';
 import type { UpstashConfig } from './metadata';
 
 export { UPSTASH_BOX_SIZES, upstashMetadata } from './metadata';
@@ -423,7 +423,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
       },
 
       // Files survive except on tmpfs mounts (/var/tmp, /var/cache, /var/log, /root, /run, /dev/shm); running processes do not.
-      pauseCapabilities: { memory: false, createOptions: { ephemeral: false } },
+      pauseCapabilities: upstashPauseCapabilities,
 
       // Provider-specific typed getInstance method
       getInstance: (sandbox: UpstashSandboxInstance): UpstashSandboxInstance => {

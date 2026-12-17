@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, LifetimeCapabilities, RegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
 
 /** Run Cloud's lifetime when `timeoutSeconds` is unset (`CreateSandboxOptions.timeoutSeconds`: "Defaults to 300"). */
 export const DEFAULT_LIFETIME_MS = 300_000;
@@ -46,21 +46,24 @@ export interface RunCloudConfig {
 // now and 0 removes the timer, so nothing caps the total.
 export const runCloudLifetime = { defaultMs: DEFAULT_LIFETIME_MS } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const runCloudPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `runCloud(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function runCloudMetadata(config: RunCloudConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'run-cloud',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runCloudLifetime, extendable: true } },
+    sandbox: { lifetime: { ...runCloudLifetime, extendable: true }, pause: runCloudPauseCapabilities },
   };
 }

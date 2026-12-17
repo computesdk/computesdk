@@ -15,6 +15,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `PromigenceConfig` without `@promigence/sdk` types. */
@@ -139,21 +140,24 @@ export const promigenceSizes: InstanceSizeResolver<PromigenceMetadataConfig> = (
 // default_timeout_s and max_session_s), not fixed by Promigence.
 export const promigenceLifetime = {} as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const promigencePauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `promigence(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without the SDK.
  */
 export function promigenceMetadata(config: PromigenceMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, promigenceSizes),
     regions: createRegionManager(config, promigenceRegions),
-    sandbox: { lifetime: { ...promigenceLifetime, extendable: true } },
+    sandbox: { lifetime: { ...promigenceLifetime, extendable: true }, pause: promigencePauseCapabilities },
   };
 }

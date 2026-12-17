@@ -17,6 +17,7 @@ import type {
 import {
   daytonaV0Lifetime,
   daytonaV0Metadata,
+  daytonaV0PauseCapabilities,
   daytonaV0Regions,
   daytonaV0Sizes,
 } from './metadata';
@@ -334,7 +335,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       resume: async (sandbox: DaytonaV0Sandbox): Promise<void> => {
         await sandbox.start(LIFECYCLE_TIMEOUT_S);
       },
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: daytonaV0PauseCapabilities,
 
       // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams);
       // auto-stop only stops the sandbox.

@@ -12,6 +12,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface KubiConfig {
@@ -42,21 +43,24 @@ export const kubiSizes: InstanceSizeResolver<KubiConfig> = (_config, profile) =>
 // after extends isn't stated, so 30 days is the max we promise.
 export const kubiLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_S * 1000 } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const kubiPauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `kubi(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without loading the full adapter.
  */
 export function kubiMetadata(config: KubiConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'kubi',
     sizes: createInstanceSizeManager(config, kubiSizes),
     regions: createRegionManager(config, kubiRegions),
-    sandbox: { lifetime: { ...kubiLifetime, extendable: true } },
+    sandbox: { lifetime: { ...kubiLifetime, extendable: true }, pause: kubiPauseCapabilities },
   };
 }

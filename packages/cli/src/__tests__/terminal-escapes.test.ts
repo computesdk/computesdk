@@ -9,6 +9,8 @@ import { formatByokDetail, formatByokRow, formatByokVerify, type ByokProvider } 
 import { formatDayCursor, formatRunDays } from '../actions-runs.js';
 import { conclusionLabel } from '../term.js';
 import { fail } from '../actions.js';
+import { pauseLines, printPause, printResume } from '../pause.js';
+import { printLaneRouting } from '../settings.js';
 import { ActionsApiError } from '../actions-client.js';
 
 /** An OSC title-set plus a bell and an escape: what a hostile field would carry. */
@@ -79,6 +81,25 @@ describe('API fields never reach the terminal with control sequences', () => {
     const text = [formatRunDays([{ day: EVIL, count: 2 }]), formatDayCursor({ startedAt: EVIL, id: EVIL }), conclusionLabel(EVIL)].join('\n');
     expect(text).toContain('x');
     expect(hasControl(text)).toBe(false);
+  });
+
+  it('pause, resume and the paused view: id, status and timestamps, even unparseable ones', () => {
+    // formatTime as the CLI's local-time formatter falls back to the raw string.
+    const raw = (iso: string) => iso;
+    const sandbox = { id: EVIL, status: EVIL, createdAt: '2026-12-15T10:00:00Z', timeoutMs: 3_600_000, pausedAt: EVIL, pausedMs: 60_000, pausedStorageUsd: 0.01 };
+    printPause({ sandbox: sandbox as never, hold: { reservedUsd: 0.5 } }, raw);
+    printResume({ sandbox: { ...sandbox, pausedAt: null } as never, storage: { chargedUsd: 0.01 } }, raw);
+    for (const line of pauseLines(sandbox, raw)) console.log(line);
+    expect(out).toContain('x');
+    expect(hasControl(out)).toBe(false);
+  });
+
+  it('the pause routing rule', () => {
+    printLaneRouting({
+      routing: 'default', managed: [], available: [], byok: { mode: 'off' as never }, rules: { requirePause: EVIL as never },
+    }, 'sandboxes');
+    expect(out).toContain('Pause');
+    expect(hasControl(out)).toBe(false);
   });
 
   it('error messages, which can quote the server, keep their lines but lose control sequences', () => {

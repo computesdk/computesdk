@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
 import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
-import { arkerLifetime, arkerSizes, env, GOLDEN_BOUNDS } from './metadata';
+import { arkerLifetime, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
 import type { ArkerConfig } from './metadata';
 
 export { arkerMetadata } from './metadata';
@@ -884,7 +884,7 @@ export const arker = defineProvider<VM, ArkerConfig>({
         }
         startHold(sandbox);
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: arkerPauseCapabilities,
 
       // Arker deletes a VM only by a rule: without a timeout (or with one past
       // the 30 days a rule schedules) a sandbox lives until it is destroyed.

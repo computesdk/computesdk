@@ -27,7 +27,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
-import { tensorlakeSizes } from "./metadata";
+import { tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
 import type { TensorlakeConfig } from "./metadata";
 
 export { tensorlakeMetadata } from "./metadata";
@@ -638,7 +638,7 @@ export const tensorlake = defineProvider<
       resume: async (ctx: TensorlakeSandboxContext): Promise<void> => {
         await ctx.sandbox.resume();
       },
-      pauseCapabilities: { memory: true, createOptions: { ephemeral: false } },
+      pauseCapabilities: tensorlakePauseCapabilities,
 
       attachVolume: async (
         ctx: TensorlakeSandboxContext,

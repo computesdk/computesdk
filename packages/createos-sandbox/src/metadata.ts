@@ -13,6 +13,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from "@computesdk/provider";
 
 export const PROVIDER_NAME = "createos-sandbox";
@@ -116,21 +117,24 @@ export const createosSandboxSizes: InstanceSizeResolver<CreateosConfig> = (_conf
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const createosSandboxPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `createosSandbox(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function createosSandboxMetadata(config: CreateosConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER_NAME,
     sizes: createInstanceSizeManager(config, createosSandboxSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { pause: createosSandboxPauseCapabilities },
   };
 }

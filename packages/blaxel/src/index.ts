@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
 import { defineProvider, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { blaxelLifetime, blaxelRegions, blaxelSizes } from './metadata';
+import { blaxelLifetime, blaxelRegions, blaxelSizes, blaxelPauseCapabilities } from './metadata';
 import type { BlaxelConfig } from './metadata';
 
 export { BLAXEL_SIZE_MEMORY, blaxelMetadata } from './metadata';
@@ -553,7 +553,7 @@ export const blaxel = defineProvider<SandboxInstance, BlaxelConfig, any, any>({
 				withBlaxelInstance(sandbox, async () => {
 					await sandbox.fs.ls('/');
 				}),
-			pauseCapabilities: { memory: true },
+			pauseCapabilities: blaxelPauseCapabilities,
 
 			// Provider-specific typed getInstance method
 			getInstance: (sandbox: SandboxInstance): SandboxInstance => {

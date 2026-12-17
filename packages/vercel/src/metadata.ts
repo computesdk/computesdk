@@ -12,6 +12,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface VercelConfig {
@@ -83,21 +84,24 @@ export const vercelRegions: RegionResolver<VercelConfig> = {
 
 export const vercelLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const vercelPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };
+
 /**
  * The provider's declarations for a config, matching `vercel(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function vercelMetadata(config: VercelConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'vercel',
     sizes: createInstanceSizeManager(config, resolveVercelSize),
     regions: createRegionManager(config, vercelRegions),
-    sandbox: { lifetime: { ...vercelLifetime, extendable: true } },
+    sandbox: { lifetime: { ...vercelLifetime, extendable: true }, pause: vercelPauseCapabilities },
   };
 }

@@ -6,7 +6,7 @@
  */
 
 import { defineProvider } from '@computesdk/provider';
-import { PROVIDER, sailLifetime, sailRegions, sailSizes } from './metadata';
+import { PROVIDER, sailLifetime, sailRegions, sailSizes, sailPauseCapabilities } from './metadata';
 
 export { SAIL_SIZE_SHAPES, sailMetadata } from './metadata';
 import type {
@@ -622,7 +622,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
       resume: async (sandbox) => {
         await sandbox.resume();
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: sailPauseCapabilities,
     },
 
     volume: {

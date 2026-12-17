@@ -24,7 +24,7 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { lithosboxMetadata, lithosboxSizes } from './metadata'
+import { lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
 import type { LithosBoxConfig } from './metadata'
 
 export { lithosboxMetadata }
@@ -659,7 +659,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         pausedVia.delete(sandbox)
         sandbox.state = 'running'
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: lithosboxPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: LithosBoxSandbox, path: string): Promise<string> => {

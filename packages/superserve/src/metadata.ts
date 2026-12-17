@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  PauseCapabilities,
 } from '@computesdk/provider';
 
 export interface SuperserveConfig {
@@ -107,21 +108,24 @@ export const superserveSizes: InstanceSizeResolver<SuperserveConfig> = (config, 
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const superservePauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `superserve(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
  */
 export function superserveMetadata(config: SuperserveConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'superserve',
     sizes: createInstanceSizeManager(config, superserveSizes),
     regions: createRegionManager(config, superserveRegions),
-    sandbox: {},
+    sandbox: { pause: superservePauseCapabilities },
   };
 }

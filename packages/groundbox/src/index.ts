@@ -27,6 +27,7 @@ import {
   groundboxLifetime,
   groundboxSizes,
   type GroundboxConfig,
+  groundboxPauseCapabilities,
 } from './metadata';
 import type {
   CommandResult,
@@ -541,7 +542,7 @@ export const groundbox = defineProvider<GroundboxInstance, GroundboxConfig, Temp
         await waitForStatus(instance, await instance.client.resume_sandbox(instance.id), 'running');
       },
       // A paused sandbox keeps its memory and disk: processes are running again after resume.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: groundboxPauseCapabilities,
 
       lifetime: groundboxLifetime,
       extendLifetime: async (instance, ms) => {

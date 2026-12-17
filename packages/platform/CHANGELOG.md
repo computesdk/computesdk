@@ -1,5 +1,12 @@
 # @computesdk/platform
 
+## 0.2.26
+
+### Patch Changes
+
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+
 ## 0.2.25
 
 ### Patch Changes

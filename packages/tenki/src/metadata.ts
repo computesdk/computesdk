@@ -12,6 +12,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from "@computesdk/provider";
 
 export interface LuxorConfig {
@@ -92,22 +93,25 @@ export const luxorSizes: InstanceSizeResolver<LuxorConfig> = (config, profile, o
 // total lifetime is not capped", so there is no maxMs.
 export const luxorLifetime = { defaultMs: DEFAULT_SESSION_LIFETIME_MS } as const;
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const luxorPauseCapabilities: PauseCapabilities = { memory: true };
+
 /**
  * The provider's declarations for a config, matching `luxor(config)` /
- * `tenki(config)`: `sizes`, `regions` and `sandbox.lifetime`, built the same
+ * `tenki(config)`: `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same
  * way `defineProvider` builds them, without the SDK.
  */
 export function luxorMetadata(config: LuxorConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "tenki",
     sizes: createInstanceSizeManager(config, luxorSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...luxorLifetime, extendable: true } },
+    sandbox: { lifetime: { ...luxorLifetime, extendable: true }, pause: luxorPauseCapabilities },
   };
 }
 

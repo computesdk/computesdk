@@ -19,7 +19,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
-import { baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi } from "./metadata";
+import { baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
 import type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
 
 export { DEFAULT_BASE_URL, MIOSA_SIZE_CONTRACTS, miosaMetadata } from "./metadata";
@@ -3328,10 +3328,7 @@ const createMiosaProvider = defineProvider<
       // Live-verified on Firecracker: files anywhere on the rootfs and
       // background processes survive pause/resume. SOMA (the default
       // runtime, served by the regional endpoint) has no pause.
-      pauseCapabilities: {
-        memory: true,
-        createOptions: { runtime: "firecracker" },
-      },
+      pauseCapabilities: miosaPauseCapabilities,
 
       attachVolume: async (sandbox, volume, mountPath) => {
         // Volume calls always go to the account API, never the regional

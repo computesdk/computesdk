@@ -11,6 +11,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  PauseCapabilities,
 } from '@computesdk/provider'
 
 export interface LithosBoxConfig {
@@ -48,21 +49,24 @@ export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, p
   }
 }
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const lithosboxPauseCapabilities: PauseCapabilities = { memory: true }
+
 /**
  * The provider's declarations for a config, matching `lithosbox(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
+ * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without loading the full adapter.
  */
 export function lithosboxMetadata(config: LithosBoxConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
 } {
   return {
     name: 'lithosbox',
     sizes: createInstanceSizeManager(config, lithosboxSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { pause: lithosboxPauseCapabilities },
   }
 }

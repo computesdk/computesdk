@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from "@computesdk/provider";
-import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager } from "@computesdk/provider";
+import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
 
 export type MiosaRuntime = "firecracker" | "soma" | "auto";
 export type MiosaRuntimeProfile = "standard" | "soma" | "auto";
@@ -150,21 +150,24 @@ export const miosaSizes: InstanceSizeResolver<MiosaConfig> = (_config, profile, 
   };
 };
 
+/** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
+export const miosaPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { runtime: "firecracker" } };
+
 /**
  * The provider's declarations for a config, matching `miosa(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function miosaMetadata(config: MiosaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "miosa",
     sizes: createInstanceSizeManager(config, miosaSizes),
     regions: createRegionManager(config, miosaRegions),
-    sandbox: {},
+    sandbox: { pause: miosaPauseCapabilities },
   };
 }
