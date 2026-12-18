@@ -27,6 +27,8 @@ import type {
   CommandResult as PlatformCommandResult,
   PathView,
   SandboxDetail,
+  SandboxGroupOptions,
+  SandboxGroupView,
   SandboxPlan,
   SandboxPlanResponse,
   SandboxProcess,
@@ -124,6 +126,24 @@ interface PlatformInstance {
 }
 
 const SANDBOXES = '/api/v1/sandboxes';
+const GROUPS = '/api/v1/sandboxes/groups';
+/** The platform's longest single `wait=ready` hold. */
+const GROUP_WAIT_MS = 25_000;
+const GROUP_DEFAULT_READY_TIMEOUT_MS = 60_000;
+/** Ready members read back as instance handles this many at a time. */
+const GROUP_READ_CONCURRENCY = 8;
+
+async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]);
+    }
+  }));
+  return results;
+}
 
 /** When a platform sandbox's running time runs out; null without a timeout. */
 export function platformDeadline(s: Pick<SandboxDetail, 'createdAt' | 'timeoutMs' | 'pausedAt' | 'pausedMs'>, now = Date.now()): Date | null {
@@ -607,6 +627,60 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           true,
         );
         return settleDryRunResponse(res, (id) => destroySandbox(client, id));
+      },
+
+      createGroup: async (config: PlatformConfig, options: CreateInstanceOptions & SandboxGroupOptions) => {
+        const { count, spares, readyTimeoutMs, deadlineMs, maxAttempts, ...createOptions } = options;
+        const client = await resolveClient(config);
+        const body: Record<string, unknown> = {
+          ...buildCreateBody(config, createOptions),
+          count,
+          ...(spares === undefined ? {} : { spares }),
+          ...(readyTimeoutMs === undefined ? {} : { readyTimeoutMs }),
+          ...(deadlineMs === undefined ? {} : { deadlineMs }),
+          ...(maxAttempts === undefined ? {} : { maxAttempts }),
+        };
+        const signal = createOptions.signal;
+        // The minted idempotency key makes a retried POST return the same group.
+        let { group } = await request(
+          () => client.post<{ group: SandboxGroupView }>(GROUPS, body, { signal }),
+          true,
+        );
+        const groupId = group.id;
+        try {
+          // The barrier: each read holds up to 25s; the server gives up by its
+          // own deadline, so allow a minute beyond it.
+          const until = Date.now() + (deadlineMs ?? readyTimeoutMs ?? GROUP_DEFAULT_READY_TIMEOUT_MS) + 60_000;
+          while (group.state === 'starting' && Date.now() < until) {
+            const waitMs = String(Math.max(0, Math.min(GROUP_WAIT_MS, until - Date.now())));
+            group = (await request(
+              () => client.get<{ group: SandboxGroupView }>(`${GROUPS}/${groupId}`, { wait: 'ready', waitMs }, { signal }),
+              true,
+            )).group;
+          }
+          const details = await mapLimited(group.sandboxes, GROUP_READ_CONCURRENCY, (summary) => request(
+            () => client.get<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${summary.id}`, undefined, { signal }),
+            true,
+          ));
+          return {
+            group,
+            instances: details.map(({ sandbox }) => ({
+              instance: toInstance(sandbox, client, createOptions.envs, createOptions.timeout),
+              instanceId: sandbox.id,
+            })),
+          };
+        } catch (error) {
+          // The group exists and bills, but the caller never gets its handle:
+          // release it rather than leave every box running, and say which it was.
+          await request(() => client.del(`${GROUPS}/${groupId}`), true).catch(() => undefined);
+          if (error && typeof error === 'object') (error as { groupId?: string }).groupId = groupId;
+          throw error;
+        }
+      },
+
+      releaseGroup: async (config: PlatformConfig, groupId: string) => {
+        const client = await resolveClient(config);
+        return (await request(() => client.del<{ group: SandboxGroupView }>(`${GROUPS}/${groupId}`), true)).group;
       },
 
       getById: async (config: PlatformConfig, instanceId: string) => {

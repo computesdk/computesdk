@@ -43,6 +43,22 @@ Use `compute use <id>` to change the selection, or `compute new --no-use` to lea
 it alone. A new sandbox bills until its timeout or destruction; `compute run`
 cleans up after its command finishes (unless you use `--keep` or `--detach`).
 
+## Create a batch together
+
+```bash
+compute new --count 32 --spares 4 --size small       # 32 sandboxes, returned once all are ready
+compute new --count 256 --deadline 3m -q > ids.txt   # replace slow creates until 3m; print the IDs
+compute sandboxes group <groupId>                    # the group: state, counts, ready sandboxes
+compute sandboxes group <groupId> --release          # destroy every sandbox in the group
+```
+
+`--count N` creates a sandbox group: N sandboxes placed together through your
+router, returned once all are ready, so a batch starts at the same moment.
+`--spares` starts extras and keeps the first N ready. `--ready-timeout` (default
+60s) is how long one may take; with `--deadline`, a slow or failed create is
+replaced until then, and the group keeps what's ready. It exits 1 when none is
+ready and prints why. A group can't sync a project or `--dry-run`.
+
 ## Dry-run a create
 
 ```bash

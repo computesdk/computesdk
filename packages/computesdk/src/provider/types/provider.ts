@@ -18,7 +18,7 @@ import type {
   SnapshotCapabilities,
   Volume,
 } from '../../index';
-import type { SandboxPlan } from '../../router/types';
+import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from '../../router/types';
 
 /**
  * Provider Instance - what provider implementations return
@@ -166,6 +166,13 @@ export interface ProviderInstanceManager<TInstance = any> {
    * (the ComputeSDK platform router).
    */
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
+  /**
+   * Create `count` instances together, returned once they are ready (or the
+   * group gives up). Present only on the ComputeSDK platform router.
+   */
+  readonly createGroup?: (options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{ group: SandboxGroupView; instances: ProviderInstance<TInstance>[] }>;
+  /** Release a group: every instance it started is destroyed. */
+  readonly releaseGroup?: (groupId: string) => Promise<SandboxGroupView>;
 }
 
 /** @deprecated Use {@link ProviderInstanceManager} instead. */
