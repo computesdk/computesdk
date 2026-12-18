@@ -58,7 +58,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [leap0](../../packages/leap0/src/metadata.ts#L68) | 8 h | 5 min | — | Yes | Excluded | 5 min |
 | [lelantos](../../packages/lelantos/src/index.ts#L409) | Unknown | 5 min | Yes | — | Excluded | 1 min |
 | [lightning](../../packages/lightning/src/metadata.ts#L90) | No cap | — | Yes | Yes | Eligible | 30 s |
-| [lithosbox](../../packages/lithosbox/src/metadata.ts#L81) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
+| [lithosbox](../../packages/lithosbox/src/metadata.ts#L89) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
 | [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
@@ -87,7 +87,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L306) | No cap | — | Yes | Yes | Eligible | 5 min |
 | [sandbox0](../../packages/sandbox0/src/metadata.ts#L66) | No cap | — | — | Yes | Eligible | Unknown |
 | [secure-exec](../../packages/secure-exec/src/index.ts#L125) | No cap | — | — | — | Eligible | Unknown |
-| [sprites](../../packages/sprites/src/metadata.ts#L56) | No cap | — | — | Yes | Eligible | 10 min |
+| [sprites](../../packages/sprites/src/metadata.ts#L62) | No cap | — | — | Yes | Eligible | 10 min |
 | [styne](../../packages/styne/src/metadata.ts#L110) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
@@ -95,7 +95,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
 | [uno](../../packages/uno/src/metadata.ts#L110) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | No cap | — | — | Yes | Eligible | 5 min |
-| [vercel](../../packages/vercel/src/metadata.ts#L96) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |
+| [vercel](../../packages/vercel/src/metadata.ts#L94) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |
 <!-- lifetimes-table:end -->
 
 ## How a limit is declared

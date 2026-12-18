@@ -30,6 +30,14 @@ export interface LithosBoxConfig {
   timeout?: number
   /** How long a create waits for a first-time image build, in milliseconds (default 15 minutes). */
   templateWaitMs?: number
+  /**
+   * How long a create keeps retrying LithosBox's "no capacity" answer
+   * (503 `capacity`), in milliseconds (default 60 seconds). 0 = give up on the
+   * first one, for a caller that would rather place the sandbox elsewhere at
+   * once (a router with other providers). The create was refused, so nothing
+   * was allocated.
+   */
+  capacityRetryMs?: number
 }
 
 /** Per-sandbox limits for every plan: 1-4 vCPU, 128-8192 MiB - https://docs.sandbox.lithosai.cloud/reference/limits */

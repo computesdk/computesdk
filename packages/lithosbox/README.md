@@ -43,6 +43,8 @@ interface LithosBoxConfig {
   timeout?: number
   /** How long a create waits for a first-time image build, in ms (default 15 minutes). */
   templateWaitMs?: number
+  /** How long a create keeps retrying a 503 "capacity" answer, in ms (default 60 seconds). 0 = fail on the first one. */
+  capacityRetryMs?: number
 }
 ```
 
