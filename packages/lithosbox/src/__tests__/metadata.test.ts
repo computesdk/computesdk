@@ -55,16 +55,13 @@ describe('lithosboxMetadata', () => {
     expect(lithosbox({ apiKey: 'k' } as never).sandbox.commandLimit).toEqual(expected)
   })
 
-  it('caps standard sizes at 4 vCPU / 8192 MiB', () => {
+  it('sends every standard size class at its exact shape', () => {
     const sizes = lithosboxMetadata().sizes
-    for (const sizeClass of ['xs', 'sm', 'md', 'lg'] as const) {
-      expect(sizes.resolve(sizeClass)).toMatchObject({ status: 'supported' })
-    }
-    for (const sizeClass of ['xl', '2xl', '3xl'] as const) {
-      expect(sizes.resolve(sizeClass)).toMatchObject({
-        status: 'unsupported',
-        reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB',
-      })
+    for (const sizeClass of SIZE_CLASSES) {
+      const resolution = sizes.resolve(sizeClass)
+      expect(resolution).toMatchObject({ status: 'supported' })
+      if (resolution.status !== 'supported') continue
+      expect(resolution.nativeOptions).toEqual({ cpus: resolution.resolved.vcpus, memoryMb: resolution.resolved.memoryMiB })
     }
   })
 
