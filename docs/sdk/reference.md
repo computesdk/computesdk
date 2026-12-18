@@ -19,6 +19,7 @@ Install `computesdk`. The exported `compute` singleton uses the ComputeSDK route
 | --- | --- |
 | `compute.instances.create(options)` | Create a sandbox |
 | `compute.instances.plan(options)` | Dry-run a create: where it would place and what it would cost, creating nothing |
+| `compute.instances.createMany(options)` | Create `count` instances together and return once they are all ready (a sandbox group) |
 | `compute.instances.getById(id)` | Reconnect to an existing sandbox |
 | `compute.instances.list()` | List running sandboxes |
 | `compute.instances.destroy(id)` | Destroy a sandbox |
@@ -67,6 +68,40 @@ Use either `size` or raw resources. Compatibility spellings include
 `vcpus`, `memoryMiB`, `memMiB`, `memory`, and `diskMiB`. Accepted option names do
 not imply that every provider offers the same resources, snapshots or images.
 Provider-specific direct-adapter `sizeClass` values are separate from router sizes.
+
+## Create a batch together
+
+`compute.instances.createMany(options)` creates `count` instances and returns
+once all of them are ready, so a batch can start working at the same moment
+instead of as each box comes up. It takes `create()`'s options plus the
+group's own, and places every instance the way `create()` would. Groups go
+through the ComputeSDK platform router; another provider throws.
+
+```typescript
+import { compute, InstanceGroupError } from 'computesdk';
+
+const group = await compute.instances.createMany({
+  count: 256,
+  spares: 12,              // start extras; the first 256 ready are kept, the rest destroyed
+  readyTimeoutMs: 30_000,  // how long one instance may take to be ready
+  deadlineMs: 120_000,     // replace slow and failed creates until then
+  size: 'small',
+});
+await Promise.all(group.instances.map((box) => box.runCommand('./job.sh')));
+await group.release();     // destroy every instance the group started
+```
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `ready` (all `count` are ready) or `partial` (the deadline passed with fewer; `instances` holds the ready ones) |
+| `instances` | The ready instances, ordinary handles you can use and destroy one by one |
+| `counts`, `attempts`, `errors` | How many are ready, failed or released; creates started; why creates failed, most common first |
+| `release()` | Stop the group and destroy every instance it started |
+
+Without `deadlineMs`, the group returns what's ready at `readyTimeoutMs`. With
+it, an instance not ready by `readyTimeoutMs` gets a replacement started beside
+it (the first ready wins). When no instance is ready, `createMany` throws an
+`InstanceGroupError` whose `group.failure` and `group.errors` say why.
 
 ## Dry-run a create
 

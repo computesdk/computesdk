@@ -55,7 +55,7 @@ import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeRes
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
 import { resolveLifetimeOptions, validateExtendMs } from '../lifetime';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
-import type { SandboxPlan } from '../router/types.js';
+import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
   token: string;
@@ -313,6 +313,17 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
    * the ComputeSDK platform router implements it.
    */
   plan?: (config: TConfig, options?: CreateInstanceOptions) => Promise<SandboxPlan>;
+  /**
+   * Optional: create `count` instances together and return once they are
+   * ready (or the group gives up). Only the ComputeSDK platform router
+   * implements it (`POST /api/v1/sandboxes/groups`).
+   */
+  createGroup?: (config: TConfig, options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{
+    group: SandboxGroupView;
+    instances: InstanceLifecycleResult<TInstance>[];
+  }>;
+  /** Releases a group: every instance it started is destroyed. */
+  releaseGroup?: (config: TConfig, groupId: string) => Promise<SandboxGroupView>;
 
   // Instance operations
   runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
@@ -1176,6 +1187,8 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
   readonly lifetime?: LifetimeCapabilities;
   readonly commandLimit?: DeclaredCommandLimit;
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
+  readonly createGroup?: (options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{ group: SandboxGroupView; instances: ProviderInstance<TInstance>[] }>;
+  readonly releaseGroup?: (groupId: string) => Promise<SandboxGroupView>;
   constructor(
     private config: TConfig,
     private providerName: string,
@@ -1209,6 +1222,17 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
         return plan(this.config, this.prepareCreate(options).options);
       };
     }
+    const createGroup = methods.createGroup;
+    if (createGroup) {
+      this.createGroup = async (options: CreateInstanceOptions & SandboxGroupOptions) => {
+        // The members are ordinary creates: the same size and region resolution.
+        const prepared = this.prepareCreate(options).options as CreateInstanceOptions & SandboxGroupOptions;
+        const { group, instances } = await createGroup(this.config, prepared);
+        return { group, instances: instances.map((result) => this.wrap(result)) };
+      };
+    }
+    const releaseGroup = methods.releaseGroup;
+    if (releaseGroup) this.releaseGroup = (groupId: string) => releaseGroup(this.config, groupId);
   }
 
   private wrap(result: InstanceLifecycleResult<TInstance>): GeneratedInstance<TInstance> {

@@ -44,6 +44,7 @@ import { registerBillingCommands } from './sandbox-billing.js';
 import { syncOnce, sourceFilter, type SyncPlan } from './sync.js';
 import { localTree } from './sync-fs.js';
 import { creationClient } from './onboarding.js';
+import { addGroupFlags, createGroup, groupFields, printGroup, printGroupNextSteps, registerGroupCommands, type GroupFlagOpts } from './groups.js';
 import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
 import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
@@ -891,7 +892,7 @@ async function showSandboxOptions(opts: CommonOpts): Promise<void> {
  * operands — name providers, as `--provider` does.
  */
 function registerCreate(command: Command, { providerShorthand = false }: { providerShorthand?: boolean } = {}): void {
-  addCreateFlags(command)
+  addGroupFlags(addCreateFlags(command))
     .option('--no-use', 'do not mark the new instance as this directory\'s current instance')
     .option('--no-browser', 'print the sign-in URL instead of opening a browser')
     .option('-q, --quiet', 'print only the new instance ID')
@@ -909,7 +910,7 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
   command
     .action(async (...args: unknown[]) => {
       const operands = providerShorthand ? (args[0] as string[]) : [];
-      const opts = args[providerShorthand ? 1 : 0] as QuietOpts & CreateFlagOpts & { use?: boolean; list?: boolean; dryRun?: boolean };
+      const opts = args[providerShorthand ? 1 : 0] as QuietOpts & CreateFlagOpts & GroupFlagOpts & { use?: boolean; list?: boolean; dryRun?: boolean };
       try {
         if (opts.list) {
           if (operands.length > 0) throw new Error('--list shows every option; drop the provider names.');
@@ -925,6 +926,20 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
           opts.provider = named.join(',');
         }
         const body = buildCreateBody(opts);
+        const group = groupFields(opts);
+        if (group) {
+          // A group hands back several sandboxes: there's no one to sync a
+          // project into, plan, or make this directory's current instance.
+          if (project) throw new Error('--count creates several sandboxes; sync a project into each with `compute sync` after.');
+          if (opts.dryRun) throw new Error('--dry-run plans one sandbox; drop --count (`compute sandboxes route` shows where it would land).');
+          const c = await creationClient(opts);
+          if (!opts.json && !opts.quiet) await previewPlacement(c, opts);
+          const result = await createGroup(c, body, group);
+          emitResult(opts, result, (g) => g.sandboxes.map((s) => s.id).join('\n'), printGroup);
+          if (!opts.json && !opts.quiet) printGroupNextSteps(result);
+          if (result.state === 'failed') process.exitCode = 1;
+          return;
+        }
         if (opts.dryRun) {
           if (opts.quiet) throw new Error('--dry-run prints a plan; drop --quiet (use --json for scripts).');
           const c = await creationClient(opts);
@@ -1078,6 +1093,7 @@ export function registerSandboxesCommands(program: Command): void {
   );
 
   registerSandboxOperations(cmd);
+  registerGroupCommands(cmd);
 
   // Each spelling needs its own Command (Commander stores parser state and
   // its parent on the object); both sets use the registrations below.
