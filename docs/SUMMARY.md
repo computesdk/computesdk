@@ -128,6 +128,7 @@
   * [Uno](providers/uno.md)
   * [Upstash](providers/upstash.md)
   * [Vercel](providers/vercel.md)
+  * [Zipbox](providers/zipbox.md)
 * [Routing and provider selection](guides/routing.md)
 * [Accounts and authentication](getting-started/authentication.md)
 * [Pricing and billing](guides/billing.md)
