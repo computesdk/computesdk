@@ -100,15 +100,19 @@ function warnOnce(field: string, reason: string) {
 }
 
 /**
+ * Session timeout used for `keepAlive: true` when no explicit `timeout` is
+ * given. Steel sessions stay alive after client disconnect until `timeout`
+ * elapses or are released explicitly; the API default is 300 s (5 minutes).
+ */
+const KEEP_ALIVE_TIMEOUT_SECONDS = 3600;
+
+/**
  * Map ComputeSDK session options to Steel create-session params.
  *
  * The following CreateBrowserSessionOptions fields are intentionally not
  * forwarded because Steel's API has no equivalent knob:
  * - `recording`: Steel always records sessions; fetch via the recording manager.
  * - `logging`:   Steel always captures console logs; fetch via the logs manager.
- * - `keepAlive`: Steel sessions run until `timeout` elapses or are released
- *                explicitly; there is no separate keep-alive flag. Use a long
- *                `timeout` to approximate the behavior.
  * - `userMetadata`: Steel does not support arbitrary user metadata on sessions.
  *
  * If a caller passes a non-default value for any of these, we warn once per
@@ -117,9 +121,6 @@ function warnOnce(field: string, reason: string) {
 function mapSessionOptions(options?: CreateBrowserSessionOptions): SessionCreateParams {
   if (!options) return {};
 
-  if (options.keepAlive === true) {
-    warnOnce('keepAlive', 'Steel has no keep-alive flag; use a long `timeout` instead.');
-  }
   if (options.recording === false) {
     warnOnce('recording', 'Steel always records sessions and cannot be disabled per session.');
   }
@@ -136,7 +137,11 @@ function mapSessionOptions(options?: CreateBrowserSessionOptions): SessionCreate
   if (options.extensionIds && options.extensionIds.length > 0) params.extensionIds = options.extensionIds;
   if (options.region) params.region = options.region as SessionCreateParams['region'];
   // Steel session timeout is in milliseconds (default 5 minutes)
-  if (options.timeout !== undefined) params.timeout = options.timeout * 1000;
+  if (options.timeout !== undefined) {
+    params.timeout = options.timeout * 1000;
+  } else if (options.keepAlive === true) {
+    params.timeout = KEEP_ALIVE_TIMEOUT_SECONDS * 1000;
+  }
   if (options.profileId) {
     params.profileId = options.profileId;
     params.persistProfile = true;

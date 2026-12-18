@@ -43,4 +43,17 @@ describe('steel option mapping', () => {
       useProxy: true,
     });
   });
+
+  it('maps keepAlive to a 3600s timeout unless timeout is set', async () => {
+    const provider = steel({ apiKey: 'test' });
+
+    await provider.session.create({ keepAlive: true });
+    expect(sdk.create).toHaveBeenLastCalledWith({ timeout: 3_600_000 });
+
+    await provider.session.create({ keepAlive: true, timeout: 900 });
+    expect(sdk.create).toHaveBeenLastCalledWith({ timeout: 900_000 });
+
+    await provider.session.create({ keepAlive: false });
+    expect(sdk.create).toHaveBeenLastCalledWith({});
+  });
 });
