@@ -663,6 +663,169 @@ describe('codewire context cache and snapshot delete retries', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('polls snapshot.waitUntilReady at 100ms intervals until READY', async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      let pollCount = 0;
+      fetchSpy.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith('/codewire.v1.SnapshotService/GetSnapshot')) {
+          pollCount += 1;
+          const state = pollCount < 3 ? 'SNAPSHOT_STATE_CREATING' : 'SNAPSHOT_STATE_READY';
+          return new Response(
+            JSON.stringify({ snapshot: { id: 'snap-fast-poll', state } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`unexpected fetch url: ${url}`);
+      });
+
+      const provider = codewire({
+        apiKey: 'cw_snap_poll_key',
+        organizationId: 'org-snap-poll',
+        apiUrl: 'https://snap-poll.example.invalid',
+      });
+
+      const waitPromise = provider.snapshot!.waitUntilReady!('snap-fast-poll', { timeoutMs: 5_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pollCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pollCount).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await waitPromise;
+      expect(pollCount).toBe(3);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('codewire native FileService upload and remove wiring', () => {
+  it('delegates >64 MiB workspace writeFile directly to environments.uploadFile without shell cat/rm', async () => {
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
+    probe.close();
+
+    const commandsRun = vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+    const fakeEnv = {
+      id: 'env-upload-1',
+      isolation_tier: 'standard',
+      state: 'running',
+      created_at: '2026-01-01T00:00:00.000Z',
+      files: Object.create(Files.prototype) as Files,
+    };
+    const fakeSandbox = {
+      id: 'env-upload-1',
+      state: 'running',
+      environment: fakeEnv,
+      commands: { run: commandsRun },
+      waitReady: vi.fn(async () => {}),
+    } as unknown as Sandbox;
+
+    const createSpy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox);
+    const uploadSpy = vi.spyOn(environmentsProto, 'uploadFile').mockResolvedValue(undefined);
+    const execSpy = vi.spyOn(environmentsProto, 'exec');
+
+    const provider = codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+
+    try {
+      const instance = await provider.instances.create();
+      const largeSize = 64 * 1024 * 1024 + 16;
+      const largeContent = 'x'.repeat(largeSize);
+
+      await instance.filesystem.writeFile('/workspace/large.bin', largeContent);
+
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      const [envId, bytes, remotePath] = uploadSpy.mock.calls[0]!;
+      expect(envId).toBe('env-upload-1');
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      expect(bytes.byteLength).toBe(largeSize);
+      expect(remotePath).toBe('/workspace/large.bin');
+      expect(commandsRun).not.toHaveBeenCalled();
+      expect(execSpy).not.toHaveBeenCalled();
+    } finally {
+      createSpy.mockRestore();
+      uploadSpy.mockRestore();
+      execSpy.mockRestore();
+    }
+  });
+
+  it('uses native files.remove for workspace paths and falls back to shell rm -rf outside /workspace', async () => {
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    probe.close();
+
+    const removeMock = vi.fn(async () => {});
+    const commandsRun = vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+    const fakeEnv = {
+      id: 'env-remove-1',
+      isolation_tier: 'standard',
+      state: 'running',
+      created_at: '2026-01-01T00:00:00.000Z',
+      files: Object.assign(Object.create(Files.prototype) as Files, {
+        remove: removeMock,
+      }),
+    };
+    const fakeSandbox = {
+      id: 'env-remove-1',
+      state: 'running',
+      environment: fakeEnv,
+      commands: { run: commandsRun },
+      waitReady: vi.fn(async () => {}),
+    } as unknown as Sandbox;
+
+    const createSpy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox);
+    const provider = codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+
+    try {
+      const instance = await provider.instances.create();
+
+      await instance.filesystem.remove('/workspace/foo.txt');
+      await instance.filesystem.remove('nested/dir');
+      expect(removeMock).toHaveBeenCalledTimes(2);
+      expect(removeMock).toHaveBeenNthCalledWith(1, '/workspace/foo.txt', {
+        recursive: true,
+        force: true,
+      });
+      expect(removeMock).toHaveBeenNthCalledWith(2, '/workspace/nested/dir', {
+        recursive: true,
+        force: true,
+      });
+      expect(commandsRun).not.toHaveBeenCalled();
+
+      await instance.filesystem.remove('/tmp/outside.txt');
+      expect(removeMock).toHaveBeenCalledTimes(2);
+      expect(commandsRun).toHaveBeenCalledTimes(1);
+      expect(commandsRun).toHaveBeenCalledWith(
+        ['sh', '-c', 'rm -rf "/tmp/outside.txt"'],
+        expect.anything()
+      );
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
 });
 
 describe('codewire lifetime', () => {

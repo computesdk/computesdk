@@ -144,6 +144,7 @@ async function codewireDeadline(handle: CodewireSandboxHandle) {
 const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 15_000;
 const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
 const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
+const SNAPSHOT_READY_POLL_INTERVAL_MS = 100;
 
 // Reuse resolved organization discovery and Codewire clients across repeated
 // `codewire({ apiKey })` factory calls with identical credentials so callers
@@ -471,7 +472,11 @@ async function waitForSnapshotReadyConnect(
       const code = snap?.failureCode ?? snap?.failure_code ?? 'unknown';
       throw new Error(`Codewire snapshot ${snapshotId} failed (${code})`);
     }
-    await new Promise((r) => setTimeout(r, 500));
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(SNAPSHOT_READY_POLL_INTERVAL_MS, remainingMs)));
   }
   throw new Error(`Codewire snapshot ${snapshotId} not ready after ${timeoutMs}ms`);
 }
@@ -845,57 +850,16 @@ export const codewire = defineProvider<
         ): Promise<void> => {
           const bytes = textEncoder.encode(content);
           const writeToWorkspace = async (absWorkspacePath: string) => {
-            // Stay under 100 MiB edge/gateway request body caps: files <= 64 MiB
-            // stream directly in one binary UploadFile RPC; larger files (e.g.
-            // 128 MiB) stream in 64 MiB binary UploadFile parts and concatenate.
-            const UPLOAD_PART_BYTES = 64 * 1024 * 1024;
-            if (bytes.byteLength <= UPLOAD_PART_BYTES) {
-              await withWriteSlot(handle, () =>
-                handle.client.environments.uploadFile(
-                  handle.id,
-                  bytes,
-                  absWorkspacePath
-                )
-              );
-              return;
-            }
-            const prefix = `/workspace/.computesdk-part-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-            const parts: Array<{ path: string; slice: Uint8Array }> = [];
-            for (let offset = 0, idx = 0; offset < bytes.byteLength; offset += UPLOAD_PART_BYTES, idx += 1) {
-              parts.push({
-                path: `${prefix}-${idx}`,
-                slice: bytes.subarray(offset, Math.min(offset + UPLOAD_PART_BYTES, bytes.byteLength)),
-              });
-            }
-            const partPaths = parts.map((p) => p.path);
-            try {
-              await Promise.all(
-                parts.map((part) =>
-                  withWriteSlot(handle, () =>
-                    handle.client.environments.uploadFile(
-                      handle.id,
-                      part.slice,
-                      part.path
-                    )
-                  )
-                )
-              );
-              const targetQ = `"${escapeShellArg(absWorkspacePath)}"`;
-              const partsQ = partPaths.map((p) => `"${escapeShellArg(p)}"`).join(' ');
-              const res = await runCommand(
-                handle,
-                `mkdir -p "$(dirname ${targetQ})" && cat ${partsQ} > ${targetQ} && rm -f ${partsQ}`
-              );
-              if (res.exitCode !== 0) {
-                throw new Error(`multipart writeFile assembly failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-              }
-            } catch (err) {
-              if (partPaths.length > 0) {
-                const partsQ = partPaths.map((p) => `"${escapeShellArg(p)}"`).join(' ');
-                await runCommand(handle, `rm -f ${partsQ}`).catch(() => {});
-              }
-              throw err;
-            }
+            // `@codewire/sdk` (>=0.2.2) transparently streams payloads <= 64 MiB via
+            // `UploadFile` and larger payloads via `UploadFilePart` without temp files
+            // or shell `cat`/`rm` assembly.
+            await withWriteSlot(handle, () =>
+              handle.client.environments.uploadFile(
+                handle.id,
+                bytes,
+                absWorkspacePath
+              )
+            );
           };
 
           if (isWorkspaceFilePath(filePath)) {
@@ -1009,6 +973,14 @@ export const codewire = defineProvider<
           targetPath: string,
           runCommand
         ): Promise<void> => {
+          if (isWorkspaceFilePath(targetPath)) {
+            const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+            await files.remove(toWorkspaceAbsolute(targetPath), {
+              recursive: true,
+              force: true,
+            });
+            return;
+          }
           const res = await runCommand(handle, `rm -rf "${escapeShellArg(targetPath)}"`);
           if (res.exitCode !== 0) {
             throw new Error(`remove failed (${res.exitCode}): ${res.stderr || res.stdout}`);
