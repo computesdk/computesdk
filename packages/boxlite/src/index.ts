@@ -180,8 +180,34 @@ async function resolvePrefix(auth: BoxLiteAuth): Promise<string> {
   }
 }
 
-async function boxesRoot(auth: BoxLiteAuth): Promise<string> {
-  const prefix = await resolvePrefix(auth);
+/**
+ * Poll a box's status until `matched` holds (or the box 404s, or `capMs`
+ * elapses). Per-iteration probe errors (transient 5xx, timeouts) are treated
+ * as "keep waiting" — a flaky status read must never fail the main operation,
+ * which then surfaces its own error if the state genuinely never settles.
+ */
+async function pollBoxStatus(
+  auth: BoxLiteAuth,
+  root: string,
+  id: string,
+  matched: (st: string | undefined, box: BoxLiteBox | null) => boolean,
+  capMs: number,
+): Promise<{ st: string | undefined; box: BoxLiteBox | null }> {
+  const deadline = Date.now() + capMs;
+  for (;;) {
+    let box: BoxLiteBox | null = null;
+    try {
+      box = await request<BoxLiteBox>(auth, 'GET', boxPath(root, id));
+    } catch {
+      // Transient probe error — keep polling until the deadline.
+    }
+    const st = (box as { status?: string } | null)?.status;
+    if (matched(st, box) || !box || Date.now() >= deadline) return { st, box };
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+async function boxesRoot(auth: BoxLiteAuth): Promise<string> {  const prefix = await resolvePrefix(auth);
   return `/v1${prefix ? `/${prefix}` : ''}/boxes`;
 }
 
@@ -597,28 +623,15 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         // A freshly created box is still provisioning and /stop answers 409
         // ("Box is not started") until first boot lands; wait for running.
         // A box that is already stopped is already paused — nothing to do.
-        const readyDeadline = Date.now() + 60_000;
-        for (;;) {
-          const box = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
-          const st = (box as { status?: string } | null)?.status;
-          if (!box || st === 'running' || st === 'started') break;
-          if (st === 'stopped' || st === 'idle') return;
-          if (Date.now() >= readyDeadline) break;
-          await new Promise((r) => setTimeout(r, 300));
-        }
+        const ready = await pollBoxStatus(sandbox, root, sandbox.id, (st) => st === 'running' || st === 'started', 60_000);
+        if (!ready.box) throw new Error(`BoxLite box ${sandbox.id} not found`);
+        if (ready.st === 'stopped' || ready.st === 'idle') return;
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/stop'));
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
         // The stop is asynchronous: /start on a still-stopping box answers 409
         // "Box is not started". Settle to stopped before pause returns so the
         // caller's resume lands on a stopped box and pauseMs reflects real time.
-        const stopDeadline = Date.now() + 30_000;
-        for (;;) {
-          const box = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
-          const st = (box as { status?: string } | null)?.status;
-          if (st === 'stopped' || st === 'idle' || !box) return;
-          if (Date.now() >= stopDeadline) return;
-          await new Promise((r) => setTimeout(r, 300));
-        }
+        await pollBoxStatus(sandbox, root, sandbox.id, (st) => st === 'stopped' || st === 'idle', 30_000);
       },
       resume: async (sandbox: BoxLiteSandbox): Promise<void> => {
         const root = await boxesRoot(sandbox);
@@ -626,14 +639,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         if (!data) throw new Error(`BoxLite box ${sandbox.id} not found`);
         // /start is asynchronous; wait until the box is actually running so the
         // caller's resume time reflects time-to-usable, not time-to-accepted.
-        const readyDeadline = Date.now() + 60_000;
-        for (;;) {
-          const box = await request<BoxLiteBox>(sandbox, 'GET', boxPath(root, sandbox.id));
-          const st = (box as { status?: string } | null)?.status;
-          if (!box || st === 'running' || st === 'started') return;
-          if (Date.now() >= readyDeadline) return;
-          await new Promise((r) => setTimeout(r, 300));
-        }
+        await pollBoxStatus(sandbox, root, sandbox.id, (st) => st === 'running' || st === 'started', 60_000);
       },
       pauseCapabilities: boxlitePauseCapabilities,
       lifetime: boxliteLifetime,
