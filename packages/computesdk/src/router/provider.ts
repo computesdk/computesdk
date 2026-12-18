@@ -646,27 +646,36 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           () => client.post<{ group: SandboxGroupView }>(GROUPS, body, { signal }),
           true,
         );
-        // The barrier: each read holds up to 25s; the server gives up by its
-        // own deadline, so allow a minute beyond it.
-        const until = Date.now() + (deadlineMs ?? readyTimeoutMs ?? GROUP_DEFAULT_READY_TIMEOUT_MS) + 60_000;
-        while (group.state === 'starting' && Date.now() < until) {
-          const waitMs = String(Math.max(0, Math.min(GROUP_WAIT_MS, until - Date.now())));
-          group = (await request(
-            () => client.get<{ group: SandboxGroupView }>(`${GROUPS}/${group.id}`, { wait: 'ready', waitMs }, { signal }),
+        const groupId = group.id;
+        try {
+          // The barrier: each read holds up to 25s; the server gives up by its
+          // own deadline, so allow a minute beyond it.
+          const until = Date.now() + (deadlineMs ?? readyTimeoutMs ?? GROUP_DEFAULT_READY_TIMEOUT_MS) + 60_000;
+          while (group.state === 'starting' && Date.now() < until) {
+            const waitMs = String(Math.max(0, Math.min(GROUP_WAIT_MS, until - Date.now())));
+            group = (await request(
+              () => client.get<{ group: SandboxGroupView }>(`${GROUPS}/${groupId}`, { wait: 'ready', waitMs }, { signal }),
+              true,
+            )).group;
+          }
+          const details = await mapLimited(group.sandboxes, GROUP_READ_CONCURRENCY, (summary) => request(
+            () => client.get<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${summary.id}`, undefined, { signal }),
             true,
-          )).group;
+          ));
+          return {
+            group,
+            instances: details.map(({ sandbox }) => ({
+              instance: toInstance(sandbox, client, createOptions.envs, createOptions.timeout),
+              instanceId: sandbox.id,
+            })),
+          };
+        } catch (error) {
+          // The group exists and bills, but the caller never gets its handle:
+          // release it rather than leave every box running, and say which it was.
+          await request(() => client.del(`${GROUPS}/${groupId}`), true).catch(() => undefined);
+          if (error && typeof error === 'object') (error as { groupId?: string }).groupId = groupId;
+          throw error;
         }
-        const details = await mapLimited(group.sandboxes, GROUP_READ_CONCURRENCY, (summary) => request(
-          () => client.get<{ sandbox: SandboxDetail }>(`${SANDBOXES}/${summary.id}`, undefined, { signal }),
-          true,
-        ));
-        return {
-          group,
-          instances: details.map(({ sandbox }) => ({
-            instance: toInstance(sandbox, client, createOptions.envs, createOptions.timeout),
-            instanceId: sandbox.id,
-          })),
-        };
       },
 
       releaseGroup: async (config: PlatformConfig, groupId: string) => {

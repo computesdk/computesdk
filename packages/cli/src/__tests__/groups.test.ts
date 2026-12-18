@@ -80,6 +80,34 @@ describe('compute new --count (sandbox groups)', () => {
     expect(out.mock.calls.flat().join('\n')).toContain('does not sell small');
   });
 
+  it('exits 1 when the wait gives up while the group is still starting', async () => {
+    post.mockResolvedValueOnce(group('starting'));
+    get.mockResolvedValue(group('starting'));
+    const now = Date.now();
+    // Each read moves the clock past the client's wait budget.
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + get.mock.calls.length * 10 * 60_000);
+    try {
+      await buildProgram().parseAsync(['new', '--count', '3', '-q'], { from: 'user' });
+    } finally {
+      clock.mockRestore();
+      get.mockReset();
+    }
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('keeps terminal control sequences in server strings off the terminal', async () => {
+    const evil = '\u001b]52;c;cHduZWQ=\u0007\u001b[2J';
+    const ready = group('ready', [{ id: `s1${evil}`, provider: 'lithosbox', status: `running${evil}`, label: null }]);
+    ready.group.id = `${GROUP_ID}${evil}`;
+    post.mockResolvedValueOnce(ready);
+    await buildProgram().parseAsync(['new', '--count', '1'], { from: 'user' });
+    post.mockResolvedValueOnce(ready);
+    await buildProgram().parseAsync(['new', '--count', '1', '-q'], { from: 'user' });
+    const printed = [...out.mock.calls, ...spies.err.mock.calls].flat().join('\n');
+    expect(printed).toContain('s1');
+    expect(printed).not.toMatch(/[\u001b\u0007]/);
+  });
+
   it('refuses group flags without --count, a project path, or --dry-run', async () => {
     for (const argv of [
       ['new', '--spares', '2', '-q'],

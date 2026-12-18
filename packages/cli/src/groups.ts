@@ -98,7 +98,8 @@ export function printGroup(g: SandboxGroupWire): void {
     ? ` in ${((Date.parse(g.finishedAt) - Date.parse(g.createdAt)) / 1000).toFixed(1)}s`
     : '';
   const ready = g.state === 'released' ? '' : `  ${g.counts.ready}/${g.count} ready${took}`;
-  console.log(`group ${g.id}  ${tone(g.state)}${ready}`);
+  console.log(`group ${safeTerm(g.id)}  ${tone(safeTerm(g.state))}${ready}`);
+  if (g.state === 'starting') console.log(pc.yellow(`  still starting: \`compute sandboxes group ${safeTerm(g.id)} --wait\` to keep waiting`));
   const extra = [
     g.spares > 0 ? `${g.spares} spare${g.spares === 1 ? '' : 's'}` : null,
     `${g.attempts} create${g.attempts === 1 ? '' : 's'} started`,
@@ -108,7 +109,7 @@ export function printGroup(g: SandboxGroupWire): void {
   console.log(pc.dim(`  ${extra}`));
   if (g.failure) console.log(pc.red(`  stopped: ${safeTerm(g.failure.message)}`));
   for (const e of g.errors ?? []) console.log(pc.dim(`  ${e.count}× ${safeTerm(e.message)}`));
-  for (const s of g.sandboxes) console.log(`  ${s.id}  ${s.status}  ${safeTerm(s.provider ?? 'unknown')}`);
+  for (const s of g.sandboxes) console.log(`  ${safeTerm(s.id)}  ${safeTerm(s.status)}  ${safeTerm(s.provider ?? 'unknown')}`);
 }
 
 /** How to use and release a group, on stderr so stdout stays scriptable. */
@@ -117,8 +118,8 @@ export function printGroupNextSteps(g: SandboxGroupWire): void {
   console.error('');
   console.error('Use them:');
   const steps: [string, string][] = [
-    [`compute exec ${g.sandboxes[0].id} echo hello`, 'run a command on one'],
-    [`compute sandboxes group ${g.id} --release`, 'destroy every sandbox in the group'],
+    [`compute exec ${safeTerm(g.sandboxes[0].id)} echo hello`, 'run a command on one'],
+    [`compute sandboxes group ${safeTerm(g.id)} --release`, 'destroy every sandbox in the group'],
   ];
   const width = Math.max(...steps.map(([command]) => command.length));
   for (const [command, does] of steps) console.error(`  ${command.padEnd(width)}  ${pc.dim(does)}`);
@@ -151,11 +152,12 @@ export function registerGroupCommands(cmd: Command): void {
           if (opts.wait) group = await waitForGroup(c, group, Date.parse(group.deadline) - Date.now() + 60_000);
         }
         if (opts.quiet) {
-          for (const s of group.sandboxes) console.log(s.id);
+          for (const s of group.sandboxes) console.log(safeTerm(s.id));
           return;
         }
         output(opts, group, printGroup);
         if (opts.release && !opts.json) console.error(pc.dim('Released: its sandboxes are being destroyed.'));
+        if (opts.wait && group.state === 'starting') process.exitCode = 1;
       } catch (e) {
         fail(e, opts);
       }

@@ -935,9 +935,11 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
           const c = await creationClient(opts);
           if (!opts.json && !opts.quiet) await previewPlacement(c, opts);
           const result = await createGroup(c, body, group);
-          emitResult(opts, result, (g) => g.sandboxes.map((s) => s.id).join('\n'), printGroup);
+          emitResult(opts, result, (g) => g.sandboxes.map((s) => safeTerm(s.id)).join('\n'), printGroup);
           if (!opts.json && !opts.quiet) printGroupNextSteps(result);
-          if (result.state === 'failed') process.exitCode = 1;
+          // Only ready or partial is a result; failed, or still starting when
+          // the wait gave up, must not read as success to a script.
+          if (result.state !== 'ready' && result.state !== 'partial') process.exitCode = 1;
           return;
         }
         if (opts.dryRun) {

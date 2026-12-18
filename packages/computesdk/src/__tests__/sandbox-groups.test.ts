@@ -67,6 +67,21 @@ describe('compute.instances.createMany', () => {
     expect(fetcher.mock.calls.some(([u, init]) => new URL(u).pathname === '/api/v1/sandboxes/groups/grp_1' && init?.method === 'DELETE')).toBe(true);
   });
 
+  it('releases the group when the wait fails, so no box is left without a handle', async () => {
+    const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname === '/api/v1/sandboxes/groups' && init?.method === 'POST') return json(group('starting', []), 202);
+      if (init?.method === 'DELETE') return json(group('released', []));
+      return json({ error: 'Forbidden', code: 'forbidden' }, 403);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const { compute } = await import('../compute');
+    const error = await compute.instances.createMany({ count: 2, size: 'small' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { groupId?: string }).groupId).toBe('grp_1');
+    expect(fetcher.mock.calls.some(([u, init]) => new URL(u).pathname === '/api/v1/sandboxes/groups/grp_1' && init?.method === 'DELETE')).toBe(true);
+  });
+
   it('throws InstanceGroupError with the reason when nothing was ready', async () => {
     const failed = group('failed', [], {
       failure: { status: 503, code: 'house_unavailable', message: 'The promigence managed account does not sell small on Sandboxes' },
