@@ -103,6 +103,7 @@
   * [NeevCloud](providers/neevcloud.md)
   * [Northflank](providers/northflank.md)
   * [Novita](providers/novita.md)
+  * [Offbox](providers/offbox.md)
   * [Offstage](providers/offstage.md)
   * [OpenComputer](providers/opencomputer.md)
   * [Orble](providers/orble.md)

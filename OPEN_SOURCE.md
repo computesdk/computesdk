@@ -67,6 +67,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **NeevCloud** | `NEEV_API_KEY`, `NEEV_ORG_ID`, `NEEV_PROJECT_ID` | Cloud sandboxes with snapshots, streaming exec and preview URLs |
 | **Northflank** | `NORTHFLANK_TOKEN`, `NORTHFLANK_PROJECT_ID` | Cloud sandboxes with preview URLs |
 | **Novita** | `NOVITA_API_KEY` | Cloud sandboxes with native command streaming, filesystem access, snapshots, and template builds |
+| **Offbox** | `OFFBOX_API_KEY` | Sandboxes that sleep with their memory and wake on the next command, with streamed commands, files, share links and disk snapshots |
 | **Offstage** | `OFFSTAGE_API_KEY` | Real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions |
 | **OpenComputer** | `OPENCOMPUTER_API_KEY` | Persistent cloud VMs with checkpoints and preview URLs |
 | **Orble** | `ORBLE_API_KEY` | Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs |
@@ -311,6 +312,7 @@ npm install @computesdk/miosa            # MIOSA provider
 npm install @computesdk/mosaic           # Mosaic provider
 npm install @computesdk/northflank       # Northflank provider
 npm install @computesdk/novita           # Novita Sandbox provider
+npm install @computesdk/offbox           # Offbox sandboxes
 npm install @computesdk/offstage         # Offstage macOS sandboxes
 npm install @computesdk/orble            # Orble provider
 npm install @computesdk/pethost          # Pethost Agent Sandboxes provider
@@ -382,6 +384,7 @@ See individual provider READMEs for details:
 - **[@computesdk/neevcloud](./packages/neevcloud)** - Secure cloud sandboxes with command execution, filesystem, snapshots, and preview URLs
 - **[@computesdk/novita](./packages/novita)** - Novita cloud sandboxes with native streaming, filesystem access, snapshots, and template management
 - **[@computesdk/northflank](./packages/northflank)** - Cloud sandboxes with preview URLs
+- **[@computesdk/offbox](./packages/offbox)** - Sandboxes that sleep with their memory and wake on the next command, with streamed commands, files, share links and disk snapshots
 - **[@computesdk/offstage](./packages/offstage)** - Real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions
 - **[@computesdk/orble](./packages/orble)** - Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs
 - **[@computesdk/pethost](./packages/pethost)** - Pethost Agent Sandboxes: Firecracker microVMs with native commands and files, port URLs, pause with memory kept, and templates
