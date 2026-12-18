@@ -106,6 +106,7 @@
   * [Offstage](providers/offstage.md)
   * [OpenComputer](providers/opencomputer.md)
   * [Orble](providers/orble.md)
+  * [PC Place](providers/pcplace.md)
   * [Pethost](providers/pethost.md)
   * [Platinum](providers/platinum.md)
   * [Promigence](providers/promigence.md)
