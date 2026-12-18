@@ -87,7 +87,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L306) | No cap | — | Yes | Yes | Eligible | 5 min |
 | [sandbox0](../../packages/sandbox0/src/metadata.ts#L66) | No cap | — | — | Yes | Eligible | Unknown |
 | [secure-exec](../../packages/secure-exec/src/index.ts#L125) | No cap | — | — | — | Eligible | Unknown |
-| [sprites](../../packages/sprites/src/metadata.ts#L56) | No cap | — | — | Yes | Eligible | 10 min |
+| [sprites](../../packages/sprites/src/metadata.ts#L62) | No cap | — | — | Yes | Eligible | 10 min |
 | [styne](../../packages/styne/src/metadata.ts#L110) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
