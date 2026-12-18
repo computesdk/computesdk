@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Spies on floo-sandbox's client, to check what the provider passes to create without a real sandbox.
-const { mockCreate, mockFromName, mockFromRegistry, mockList } = vi.hoisted(() => ({
+const { mockCreate, mockFromName, mockFromRegistry, mockList, mockFromId, mockTerminate } = vi.hoisted(() => ({
   mockList: vi.fn(),
+  mockFromId: vi.fn(),
+  mockTerminate: vi.fn(),
   mockCreate: vi.fn(),
   mockFromName: vi.fn(),
   mockFromRegistry: vi.fn(),
@@ -23,7 +25,8 @@ vi.mock('floo-sandbox', () => {
       fromId: (id: string) => ({ imageId: id }),
     };
     sandboxes = {
-      create: async (...args: unknown[]) => { mockCreate(...args); return { sandboxId: 'sb_1' }; },
+      create: async (...args: unknown[]) => { mockCreate(...args); return { sandboxId: 'sb_1', terminate: async () => mockTerminate('sb_1') }; },
+      fromId: async (id: string) => { mockFromId(id); return { sandboxId: id, terminate: async () => mockTerminate(id) }; },
       list: async function* (...args: unknown[]) { mockList(...args); yield { sandboxId: 'sb_2' }; yield { sandboxId: 'sb_1' }; },
     };
   }
@@ -34,7 +37,7 @@ import { floo, DEFAULT_IMAGE, DEFAULT_IMAGE_SETUP } from '../index';
 
 describe('create', () => {
   beforeEach(() => {
-    mockCreate.mockReset(); mockFromName.mockReset(); mockFromRegistry.mockReset();
+    mockCreate.mockReset(); mockFromName.mockReset(); mockFromRegistry.mockReset(); mockFromId.mockReset(); mockTerminate.mockReset();
     for (const key of ['FLOO_API_KEY', 'FLOO_API_URL', 'FLOO_ORG_ID', 'FLOO_APP_NAME']) vi.stubEnv(key, '');
   });
   afterEach(() => { vi.unstubAllEnvs(); });
@@ -83,5 +86,17 @@ describe('create', () => {
     const listed = await floo({ apiKey: 'k', appName: 'a6' }).sandbox.list();
     expect(mockList).toHaveBeenCalledWith({ appId: 'app_1' });
     expect(listed.map((s: any) => s.sandboxId)).toEqual(['sb_2', 'sb_1']);
+  });
+
+  it('destroys a sandbox it made with the handle it has, and asks floo only for one it did not make', async () => {
+    const compute = floo({ apiKey: 'k', appName: 'a7' });
+    const sandbox = await compute.sandbox.create();
+    await sandbox.destroy();
+    expect(mockFromId).not.toHaveBeenCalled();
+    expect(mockTerminate).toHaveBeenCalledWith('sb_1');
+    const other = await compute.sandbox.getById('sb_9');
+    await other!.destroy();
+    expect(mockFromId).toHaveBeenCalledWith('sb_9');
+    expect(mockTerminate).toHaveBeenCalledWith('sb_9');
   });
 });
