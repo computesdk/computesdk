@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.7.18",
+  "version": "2.8.0",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1877,6 +1877,11 @@
         "--min-lifetime",
         "--pause",
         "--secret",
+        "--count",
+        "--spares",
+        "--ready-timeout",
+        "--deadline",
+        "--max-attempts",
         "--no-use",
         "--no-browser",
         "--quiet",
@@ -2885,6 +2890,36 @@
     },
     {
       "path": [
+        "instances",
+        "group"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "group"
+        ],
+        [
+          "sbx",
+          "group"
+        ]
+      ],
+      "args": [
+        "<groupId>"
+      ],
+      "flags": [
+        "--wait",
+        "--release",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox group (from `compute new --count`); --wait holds until it is ready, --release destroys it"
+    },
+    {
+      "path": [
         "new"
       ],
       "aliases": [],
@@ -2910,6 +2945,11 @@
         "--min-lifetime",
         "--pause",
         "--secret",
+        "--count",
+        "--spares",
+        "--ready-timeout",
+        "--deadline",
+        "--max-attempts",
         "--no-use",
         "--no-browser",
         "--quiet",

@@ -27,8 +27,20 @@ describe('steel option mapping', () => {
 
     expect(sdk.create).toHaveBeenCalledWith({
       dimensions: { width: 1920, height: 1080 },
-      stealthConfig: { humanizeInteractions: false },
+      stealth: false,
       useProxy: false,
+    });
+  });
+
+  it('turns on CAPTCHA solving with stealth', async () => {
+    const provider = steel({ apiKey: 'test' });
+
+    await provider.session.create({ stealth: true, proxies: true });
+
+    expect(sdk.create).toHaveBeenCalledWith({
+      stealth: true,
+      solveCaptcha: true,
+      useProxy: true,
     });
   });
 });

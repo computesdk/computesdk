@@ -127,6 +127,16 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
   }
 }
 
+const RUNTIME_IMAGES: Record<string, string> = {
+  node: 'vercel/sandbox/node:24',
+  node22: 'vercel/sandbox/node:22',
+  node24: 'vercel/sandbox/node:24',
+  node26: 'vercel/sandbox/node:26',
+  python: 'vercel/sandbox/python:3.14',
+  'python3.13': 'vercel/sandbox/python:3.14',
+  'python3.14': 'vercel/sandbox/python:3.14',
+};
+
 /**
  * The running session's deadline as epoch ms, read fresh with `Sandbox.get` (no resume): `expiresAt`, "When
  * the currently running session will time out", else the session's `startedAt` + `timeout` (@vercel/sandbox
@@ -159,7 +169,7 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
             timeout: _timeout, envs, name, metadata: _metadata,
             templateId, snapshotId: optSnapshotId, sandboxId: _sandboxId,
             namespace: _namespace, directory: _directory,
-            volumes,
+            volumes, runtime: optRuntime,
             ...providerOptions
           } = options || {};
           // `volumes` only counts as unified VolumeMount[] when every entry
@@ -167,7 +177,6 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
           // providerOptions and reaches the wire untouched.
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
-          const optRuntime = (options as any)?.runtime;
           const optPorts = (options as any)?.ports;
           const optSource = (options as any)?.source;
 
@@ -183,19 +192,20 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) params.ports = ports;
 
-          if (optRuntime) {
-            params.runtime =
-              optRuntime === 'node' ? 'node24' :
-              optRuntime === 'python' ? 'python3.13' :
-              optRuntime;
-          }
-
           const snapshotId = optSnapshotId || templateId ||
             (optSource?.type === 'snapshot' && optSource?.snapshotId);
           if (snapshotId) {
             params.source = { type: 'snapshot', snapshotId };
           } else if (optSource) {
             params.source = optSource;
+          }
+
+          if (optRuntime && !params.image && !snapshotId) {
+            const image = RUNTIME_IMAGES[optRuntime];
+            if (!image) {
+              throw new Error(`Unsupported Vercel runtime "${optRuntime}". Pass a container image via \`image\` instead.`);
+            }
+            params.image = image;
           }
 
           // Unified mounts → vercel's {path: {drive, mode}} wire shape.
