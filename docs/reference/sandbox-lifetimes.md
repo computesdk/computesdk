@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 84 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 25 declare a finite limit, 45 declare no cap, and 14 still have an unresolved limit.
+The SDK has 85 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 25 declare a finite limit, 46 declare no cap, and 14 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -34,6 +34,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [codewire](../../packages/codewire/src/metadata.ts#L98) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 5 min) |
 | [collimate](../../packages/collimate/src/index.ts#L60) | 1 h | — | — | Yes | Excluded | 5 min |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L143) | No cap | — | — | Yes | Eligible | Unknown (untimed 1 min) |
+| [cubicle](../../packages/cubicle/src/metadata.ts#L98) | No cap | — | — | Yes | Eligible | 7 d (untimed 1 min) |
 | [daytona-v0](../../packages/daytona/src/metadata.ts#L127) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
 | [daytona](../../packages/daytona/src/metadata.ts#L127) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |
@@ -95,7 +96,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
 | [uno](../../packages/uno/src/metadata.ts#L110) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | No cap | — | — | Yes | Eligible | 5 min |
-| [vercel](../../packages/vercel/src/metadata.ts#L96) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |
+| [vercel](../../packages/vercel/src/metadata.ts#L94) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |
 <!-- lifetimes-table:end -->
 
 ## How a limit is declared
