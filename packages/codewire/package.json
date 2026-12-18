@@ -47,7 +47,7 @@
     "compute"
   ],
   "dependencies": {
-    "@codewire/sdk": "^0.2.2",
+    "@codewire/sdk": "^0.2.3",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

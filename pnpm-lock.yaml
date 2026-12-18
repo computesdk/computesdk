@@ -1292,8 +1292,8 @@ importers:
   packages/codewire:
     dependencies:
       '@codewire/sdk':
-        specifier: ^0.2.2
-        version: 0.2.2
+        specifier: ^0.2.3
+        version: 0.2.3
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -5021,8 +5021,8 @@ packages:
     resolution: {integrity: sha512-pwz/+xNPLiCEvIYLxk2VJwiAFuy28V3J6FuO+xIB5U3AV/EylHlm77Lsi/WNYeXoSljIlaLLU7IemAjw3ojNfg==}
     hasBin: true
 
-  '@codewire/sdk@0.2.2':
-    resolution: {integrity: sha512-LlXNHOigy6VIeQmeK9nyq7Sjf+ckMakf5GbgmdXXJVneqhKe8G/ZjsO3UX4GRX3Xl0xHE2FY+SektojoFgjKZA==}
+  '@codewire/sdk@0.2.3':
+    resolution: {integrity: sha512-zVvU5QgsWrdgWir9F3I1qjm74BAvGzb9mlMUH/HF3olOq7FTHeogWoE6Cro40rIxRA1HXv7ug/qlO2I2tAYFOA==}
     engines: {node: '>=22'}
     bundledDependencies:
       - '@codewire/proto-ts'
@@ -13044,7 +13044,7 @@ snapshots:
       - ink
       - supports-color
 
-  '@codewire/sdk@0.2.2':
+  '@codewire/sdk@0.2.3':
     dependencies:
       '@bufbuild/protobuf': 2.12.1
       '@connectrpc/connect': 2.1.2(@bufbuild/protobuf@2.12.1)
