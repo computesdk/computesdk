@@ -1,10 +1,11 @@
 import { Sandbox as E2BSandbox } from 'e2b';
-// Load the same Undici package the E2B SDK uses before the first request.
+// Load the shared Undici instance at module load so the first request doesn't pay for the lazy import.
 import 'undici';
 
 export class BeadSandbox extends E2BSandbox {
   constructor(options: ConstructorParameters<typeof E2BSandbox>[0]) {
     const { domain, sandboxDomain } = options;
+    // Shared hosts are served on node subdomains. The deployment domain uses per-sandbox hosts.
     const sharedHost = domain && sandboxDomain?.endsWith(`.${domain}`)
       && /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/i.test(sandboxDomain)
       ? `https://sandbox.${sandboxDomain}`
