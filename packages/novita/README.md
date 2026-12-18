@@ -108,8 +108,10 @@ Pausing keeps memory, so files anywhere on the filesystem and running
 processes survive (`sdk.sandbox.pause` is `{ memory: true }`). Resuming
 reconnects with the lifetime the sandbox was created with.
 
-`sandbox.extendLifetime(ms)` sets the sandbox to expire `ms` from now (the
-default lifetime is 300,000 ms; no maximum is declared).
+`sandbox.extendLifetime(ms)` moves the sandbox's current end time `ms` later
+(the default lifetime is 300,000 ms). Novita caps a session at 1 hour on the free
+tier and 24 hours on Pay-as-you-go; the provider declares `maxMs` 1 hour, with
+the paid tier's 24 hours in `maxMsByPlan`, or the paid tier's with `lifetimePlan: 'paid'`.
 
 PTY and other SDK features remain available through
 `sandbox.getInstance()` or a separate `Novita` client.

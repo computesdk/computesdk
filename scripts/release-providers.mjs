@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import semver from 'semver';
 import {
-  dependencyPin, hasReleaseNote, publishedManifest, readAt, readChangesets, releasePackages,
+  dependencyPin, hasReleaseNote, highestPublishedVersion, publishedManifest, readAt, readChangesets, releasePackages,
   workspaceDependencies,
 } from './release-packages.mjs';
 
@@ -122,7 +122,12 @@ async function planProvider(name, ancestors = []) {
       return { version: published.version };
     }
     const bump = ['major', 'minor'].find(type => notes.some(note => note.type === type)) ?? 'patch';
-    const version = published ? semver.inc(published.version, bump) : packageJson.version;
+    // Continue from the highest version ever published, not just `latest`: a
+    // package whose version line restarted (render: 1.3.2, then latest 1.0.21)
+    // can't publish below it, and pnpm/yarn would resolve ranges to the old line.
+    const highest = published ? await highestPublishedVersion(name) : null;
+    const from = highest && semver.gt(highest, published.version) ? highest : published?.version;
+    const version = published ? semver.inc(from, bump) : packageJson.version;
     if (!version || !semver.valid(version)) throw new Error(`Invalid release version for ${name}`);
     const core = coreDependencies(name);
     const plan = {

@@ -15,7 +15,7 @@ function declarations(
   build: (config: never) => {
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown; pause?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -35,12 +35,19 @@ function declarations(
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
     pause: read(() => built.sandbox?.pause),
+    commandLimit: read(() => built.sandbox?.commandLimit),
   };
 }
 
 describe('freestyleMetadata', () => {
   it.each(CONFIGS)('answers like the full adapter for %j', (config) => {
     expect(declarations(freestyleMetadata as never, config)).toEqual(declarations(freestyle as never, config));
+  });
+
+  it('declares its command limit', () => {
+    const expected = { maxMs: 86_400_000, defaultMs: 300_000 };
+    expect(freestyleMetadata().sandbox.commandLimit).toEqual(expected);
+    expect(freestyle({} as never).sandbox.commandLimit).toEqual(expected);
   });
 
   it('imports no provider SDK and does not cycle back to ./index', () => {

@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@platinum-dev/sdk": "^0.13.2",
+    "@platinum-dev/sdk": "^0.13.7",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

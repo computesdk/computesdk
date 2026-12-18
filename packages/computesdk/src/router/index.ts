@@ -51,6 +51,8 @@ export type {
   SandboxProcessStatus,
   SandboxSnapshot,
   SandboxSummary,
+  SandboxGroupOptions,
+  SandboxGroupView,
   SandboxPlan,
   SandboxPlanRate,
   SandboxPlanResponse,

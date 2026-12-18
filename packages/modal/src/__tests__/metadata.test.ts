@@ -16,7 +16,7 @@ function declarations(
   build: (config: never) => {
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown; pause?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -38,6 +38,7 @@ function declarations(
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
     pause: read(() => built.sandbox?.pause),
+    commandLimit: read(() => built.sandbox?.commandLimit),
   };
 }
 

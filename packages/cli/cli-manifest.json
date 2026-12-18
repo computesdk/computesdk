@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.7.16",
+  "version": "2.8.0",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1511,6 +1511,7 @@
         "--byok",
         "--byok-order",
         "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -1874,7 +1875,13 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
+        "--count",
+        "--spares",
+        "--ready-timeout",
+        "--deadline",
+        "--max-attempts",
         "--no-use",
         "--no-browser",
         "--quiet",
@@ -1945,6 +1952,7 @@
         "--region-prefer",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -2103,7 +2111,63 @@
         "--org",
         "--help"
       ],
-      "summary": "Keep a running instance alive longer: --for adds time from now, --to sets its total lifetime since creation"
+      "summary": "Keep a running instance alive longer: --for moves its deadline later, --to sets its total running time (paused time never counts)"
+    },
+    {
+      "path": [
+        "instances",
+        "pause"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "pause"
+        ],
+        [
+          "sbx",
+          "pause"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Pause a running instance: no compute is billed and its timeout stops; destroyed after 7 days paused"
+    },
+    {
+      "path": [
+        "instances",
+        "resume"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resume"
+        ],
+        [
+          "sbx",
+          "resume"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resume a paused instance with the running time it had left"
     },
     {
       "path": [
@@ -2140,6 +2204,7 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",
@@ -2785,6 +2850,7 @@
         "--byok",
         "--byok-order",
         "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -2824,6 +2890,36 @@
     },
     {
       "path": [
+        "instances",
+        "group"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "group"
+        ],
+        [
+          "sbx",
+          "group"
+        ]
+      ],
+      "args": [
+        "<groupId>"
+      ],
+      "flags": [
+        "--wait",
+        "--release",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox group (from `compute new --count`); --wait holds until it is ready, --release destroys it"
+    },
+    {
+      "path": [
         "new"
       ],
       "aliases": [],
@@ -2847,7 +2943,13 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
+        "--count",
+        "--spares",
+        "--ready-timeout",
+        "--deadline",
+        "--max-attempts",
         "--no-use",
         "--no-browser",
         "--quiet",
@@ -2969,6 +3071,7 @@
         "--disk-mb",
         "--timeout-ms",
         "--min-lifetime",
+        "--pause",
         "--secret",
         "--no-browser",
         "--keep",

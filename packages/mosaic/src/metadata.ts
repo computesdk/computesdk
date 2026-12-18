@@ -8,6 +8,7 @@
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeProfile,
@@ -152,6 +153,24 @@ export const mosaicSizes: InstanceSizeResolver<MosaicConfig> = (
   return { status: 'unsupported', reason: `The configured Mosaic template '${config.template}' serves only 1, 2 and 4 vCPU; configure template '${LARGE_SHAPE_TEMPLATE}' or pass templateId '${LARGE_SHAPE_TEMPLATE}' for ${profile.vcpus} vCPU.` };
 };
 
+/**
+ * A create's `timeout` becomes the optional `max_lifetime_seconds` deadline on
+ * `POST /v1/sandboxes` (CHANGELOG e3e15cd). Mosaic publishes no upper bound for
+ * it and no statement that a sandbox without one runs until destroyed (the
+ * "keep running until destroyed" line in docs/providers/mosaic.md is ours, not
+ * the vendor's), so the limit is unknown. No API moves the deadline.
+ */
+export const mosaicLifetime = { unknown: true } as const;
+
+/**
+ * One foreground command (`runCommand` in index.ts): with no `timeout` it is one buffered
+ * `POST /v1/sandboxes/:id/exec` that the adapter aborts at `requestTimeoutMs` (default 120 s,
+ * `DEFAULT_TIMEOUT_MS`). A `timeout` of 60 s or more runs it as a durable process polled through
+ * `/processes` (`execDetached`), so no HTTP timeout caps it, and Mosaic publishes no exec limit
+ * of its own. So the command limit is unknown, stopped by default at 120 s.
+ */
+export const mosaicCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 120_000 };
+
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const mosaicPauseCapabilities: PauseCapabilities = { memory: true };
 
@@ -164,12 +183,12 @@ export function mosaicMetadata(config: MosaicConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, mosaicSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: mosaicPauseCapabilities },
+    sandbox: { lifetime: { ...mosaicLifetime, extendable: false }, pause: mosaicPauseCapabilities, commandLimit: mosaicCommandLimit },
   };
 }

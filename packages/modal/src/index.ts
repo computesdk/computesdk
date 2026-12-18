@@ -9,7 +9,7 @@ import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, Run
 import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
-import { modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
+import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
 import type { ModalConfig } from './metadata';
 
 export { modalMetadata };
@@ -123,6 +123,8 @@ function sharedResources(config: ModalConfig, appName: string): ModalResources {
 
 interface ModalSandbox {
   instance: ModalNativeSandbox; instanceId: string;
+  /** Lifetime sent on create, in ms; unknown for a sandbox attached by id. */
+  lifetimeMs?: number;
 }
 
 /** The framework-supplied command runner handed to filesystem callbacks. */
@@ -188,6 +190,9 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   sizes: modalSizes,
   methods: {
     instances: {
+      lifetime: modalLifetime,
+      // See metadata.ts: exec streams over gRPC; Modal states no exec limit of its own.
+      commandLimit: modalCommandLimit,
       create: async (config: ModalInternalConfig, options?: CreateInstanceOptions) => {
         try {
           const client = config._client;
@@ -243,8 +248,11 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) sandboxOptions.encryptedPorts = ports;
 
-          const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxOptions.timeoutMs = wholeSeconds(timeout);
+          // Absolute lifetime (Modal terminates the Sandbox when it runs out), sent
+          // unchanged; Modal rejects one past its maximum.
+          const configTimeout = config.timeout !== undefined && config.timeout > 0 ? config.timeout : undefined;
+          const lifetimeMs = wholeSeconds(optTimeout ?? configTimeout ?? modalLifetime.defaultMs)!;
+          sandboxOptions.timeoutMs = lifetimeMs;
 
           if (envs && Object.keys(envs).length > 0) sandboxOptions.env = envs;
           if (name) sandboxOptions.name = name;
@@ -266,7 +274,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const sandbox = await client.sandboxes.create(app, image, sandboxOptions);
           const sandboxId = sandbox.sandboxId;
 
-          return { instance: { instance: sandbox, instanceId: sandboxId }, instanceId: sandboxId };
+          return { instance: { instance: sandbox, instanceId: sandboxId, lifetimeMs }, instanceId: sandboxId };
         } catch (error) {
           // gRPC RESOURCE_EXHAUSTED is Modal's rate limit: a retry-later answer, not a
           // quota. Keep it recognisable (message and the SDK error as `cause`).
@@ -350,7 +358,8 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           provider: 'modal',
           status,
           createdAt: new Date(),
-          timeout: 300000,
+          // Configured lifetime; 0 when unknown (a sandbox attached by id).
+          timeout: modalSandbox.lifetimeMs ?? 0,
           metadata: { modalSandboxId: modalSandbox.instanceId, realModalImplementation: true, runtime: 'node' }
         };
       },

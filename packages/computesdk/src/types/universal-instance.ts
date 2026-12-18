@@ -37,7 +37,10 @@ export interface InstanceInfo {
   status: 'running' | 'stopped' | 'error';
   /** When the instance was created */
   createdAt: Date;
-  /** Execution timeout in milliseconds */
+  /**
+   * The instance's configured lifetime in ms (the create's `timeout`, or the
+   * provider default). 0 when the provider sets none (unbounded) or can't tell.
+   */
   timeout: number;
   /** Additional provider-specific metadata */
   metadata?: Record<string, any>;
@@ -232,26 +235,78 @@ export interface SnapshotCapabilities {
 }
 
 /**
- * How long an instance may live, and whether that can be extended.
+ * The provider's known maximum timeout: the longest `timeout` it honors before
+ * ending the instance, so a router knows where a job of a given length can go.
  *
- * A provider's limit is known only when it says so: `maxMs` is the limit,
- * `unbounded: true` says there is none, and neither means unknown. Never read
- * a missing `maxMs` alone as "no limit".
+ * Information only. The SDK passes a caller's `timeout` and extensions to the
+ * provider unchanged, since an account may have a higher limit than the one
+ * published; the provider accepts or rejects it. Idle stops, spend caps and
+ * credit pools are not part of the maximum timeout. A maximum that isn't
+ * documented is `unknown`; never read a missing `maxMs` alone as "no limit".
  */
 export interface LifetimeCapabilities {
   /** Lifetime when the caller sets no timeout, in ms. */
   defaultMs?: number;
   /**
-   * Longest an instance can stay running, in ms, extensions included. An
-   * idle timer, or an expiry that pauses or stops the instance instead of
-   * deleting it, doesn't extend this: a paused instance isn't running.
+   * Longest timeout the provider honors, in ms, including extensions the
+   * adapter completes during create. When it depends on the plan and the plan
+   * isn't known from config, this is the lowest plan's limit; every plan's
+   * limit goes in `maxMsByPlan`.
    */
   maxMs?: number;
-  /** The provider never ends an instance on its own (it runs until deleted). Never with `maxMs`. */
+  /** The provider has no maximum timeout. Never with `maxMs`. */
   unbounded?: true;
+  /**
+   * The provider routes each create to a backend that does its own lifetime
+   * routing (the hosted platform): `timeout` and `minLifetimeMs` pass through
+   * unchecked, and the backend answers for them.
+   */
+  routed?: true;
+  /** The provider doesn't document its maximum timeout. */
+  unknown?: true;
+  /**
+   * Published maximum timeout by vendor plan, keyed by plan name. A router that
+   * knows the account's plan uses that plan's limit; `maxMs` otherwise.
+   */
+  maxMsByPlan?: Readonly<Record<string, number>>;
   /** Whether `instance.extendLifetime()` is available. */
   extendable: boolean;
 }
+
+/**
+ * The lifetime an adapter declares. Every adapter states its known maximum
+ * timeout (`maxMs`), `unbounded`, or `unknown`. `defaultMs` is what the adapter applies when the caller sets
+ * no `timeout`.
+ */
+export type DeclaredLifetime = (
+  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never; readonly maxMsByPlan?: Readonly<Record<string, number>> }
+  | { readonly unbounded: true; readonly defaultMs?: number; readonly maxMs?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
+  | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
+);
+
+/**
+ * How long one foreground `runCommand` can run through the adapter. A
+ * declaration only: it doesn't change how commands run, and background
+ * commands (`background: true`) aren't covered.
+ *
+ * - `maxMs`: a cap documented by the vendor or evident in code (vendor exec
+ *   limit, SDK or HTTP timeout, adapter constant) that holds even when the
+ *   caller passes a longer `timeout`.
+ * - `unbounded`: the vendor states commands have no time limit, or the
+ *   infrastructure is self-hosted and the adapter sets none.
+ * - `unknown`: anything else. Silence in the docs is not evidence of no limit.
+ * - `routed`: only the hosted platform provider.
+ *
+ * `defaultMs` is where a command with no `timeout` is stopped, when that is
+ * sooner than `maxMs` (or when there is no maximum).
+ */
+export type DeclaredCommandLimit = (
+  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly unbounded: true; readonly defaultMs?: number; readonly maxMs?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
+  | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
+);
 
 /**
  * What `instance.pause()`/`resume()` keep, and what the instance needs.
@@ -481,7 +536,21 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * Providers that offer only one surface ignore this field.
    */
   ephemeral?: boolean;
+  /**
+   * How long the instance may run, in ms, counted from creation. The adapter
+   * maps it to the vendor's absolute lifetime (never an idle timer). Omitted:
+   * the provider's `lifetime.defaultMs`. Must be positive; any length is passed
+   * to the provider unchanged, and the provider accepts or rejects it. A
+   * non-positive value is refused before create (`InstanceLifetimeError`).
+   */
   timeout?: number;
+  /**
+   * Only create on a provider that can keep the instance running at least
+   * this long (ms): its `lifetime.maxMs` is at least this, or it's unbounded.
+   * Fills an omitted `timeout`. A provider that declares no lifetime never
+   * qualifies.
+   */
+  minLifetimeMs?: number;
   /** Provider-agnostic template/image ID to boot from */
   templateId?: string;
   /**
@@ -635,8 +704,18 @@ export interface Instance {
   resume?(): Promise<void>;
 
   /**
-   * Keep this instance alive for `ms` more from now, within the provider's
-   * `lifetime.maxMs`. Present only on providers that can extend a lifetime.
+   * Move this instance's deadline `ms` later: a sandbox due to stop at 3pm,
+   * extended by 1h, stops at 4pm. An instance with no deadline is left as it
+   * is. `ms` is passed to the provider, which accepts or rejects it. Each call
+   * adds again, so don't retry one that may have succeeded. Present only on
+   * providers that can extend a lifetime.
    */
   extendLifetime?(ms: number): Promise<void>;
+
+  /**
+   * When this instance is due to stop, read fresh from the provider: `null`
+   * when it has no deadline. Present whenever `extendLifetime` is: to bring a
+   * deadline to a target, extend by `target - getExpiresAt()` when positive.
+   */
+  getExpiresAt?(): Promise<Date | null>;
 }

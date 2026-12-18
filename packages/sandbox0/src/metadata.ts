@@ -9,7 +9,8 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit,
+  LifetimeCapabilities, PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -53,6 +54,25 @@ export const sandbox0Sizes: InstanceSizeResolver<Sandbox0Config> = (_config, pro
   };
 };
 
+// Unbounded: `ttl` is "Time to live in seconds (soft limit, triggers
+// auto-pause; default: `0`, disabled)" and `hard_ttl` is "Hard sandbox lifetime
+// in seconds (deletes identity and durable state; default: `0`, disabled)";
+// "Either limit can independently be disabled with `0`"
+// (https://sandbox0.ai/docs/sandbox#sandbox-configuration, #ttl-vs-hard-ttl).
+// No plan caps a sandbox's runtime (https://sandbox0.ai/pricing: "No monthly
+// plan fee"). With no `timeout` the adapter sends neither TTL (unless
+// config.ttl/hardTtl does); with one, both are set to it on every claim
+// (fresh, template and snapshot), so nothing pauses the sandbox earlier.
+export const sandbox0Lifetime = { unbounded: true } as const;
+
+// Unknown: a command starts as a context (`ttlSec` = the caller's timeout, none
+// when untimed) and is followed over a WebSocket with a polling fallback
+// (index.ts `observeCommandCompletion`); sandbox0 0.9.5 documents no maximum.
+export const sandbox0CommandLimit: DeclaredCommandLimit = { unknown: true };
+
+// https://sandbox0.ai/docs/sandbox/pause-resume#default-filesystem-only-behavior
+export const sandbox0PauseCapabilities: PauseCapabilities = { memory: false };
+
 /**
  * The provider's declarations for a config, matching `sandbox0(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -62,12 +82,12 @@ export function sandbox0Metadata(config: Sandbox0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'sandbox0',
     sizes: createInstanceSizeManager(config, sandbox0Sizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...sandbox0Lifetime, extendable: false }, commandLimit: sandbox0CommandLimit, pause: sandbox0PauseCapabilities },
   };
 }

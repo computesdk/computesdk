@@ -21,10 +21,10 @@ describe('Arker sandbox lifetime (mock)', () => {
     });
   });
 
-  it('leaves a sandbox without a timeout, or with timeout 0, to live until it is destroyed', async () => {
+  it('leaves a sandbox without a timeout to live until it is destroyed', async () => {
     const fork = mockFork();
     await arker({ apiKey: 'ark_test' }).instances.create();
-    await arker({ apiKey: 'ark_test' }).instances.create({ timeout: 0 });
+    await expect(arker({ apiKey: 'ark_test' }).instances.create({ timeout: 0 })).rejects.toMatchObject({ code: 'invalid' });
     for (const [request] of fork.mock.calls) expect(request).not.toHaveProperty('policies');
   });
 
@@ -73,15 +73,27 @@ describe('Arker extendLifetime (mock)', () => {
 
   const rule = (after_created: number) => ({ type: 'schedule', after_created, action: 'delete' });
 
-  it("moves the lifetime rule to the sandbox's age plus ms, in whole seconds", async () => {
+  it('moves the lifetime rule ms later, in whole seconds', async () => {
     const { instance, sent } = await setup({ [RULE]: rule(3600), other: { type: 'inbound' } });
+    await instance.extendLifetime!(600_000);
+    expect(sent()).toEqual([{ policies: { rules: { [RULE]: rule(4200) } } }]);
+  });
+
+  it('never shortens a deadline further out than ms', async () => {
+    const { instance, sent } = await setup({ [RULE]: rule(86_400) });
+    await instance.extendLifetime!(1_000);
+    expect(sent()).toEqual([{ policies: { rules: { [RULE]: rule(86_401) } } }]);
+  });
+
+  it('counts a deadline already passed from the sandbox age', async () => {
+    const { instance, sent } = await setup({ [RULE]: rule(500) });
     await instance.extendLifetime!(600_000);
     expect(sent()).toEqual([{ policies: { rules: { [RULE]: rule(1601) } } }]);
   });
 
   it('schedules up to the 30 days Arker allows', async () => {
     const { instance, sent } = await setup({ [RULE]: rule(3600) });
-    await instance.extendLifetime!(30 * 86_400_000 - 1_000_500);
+    await instance.extendLifetime!(30 * 86_400_000 - 3_600_000);
     expect(sent()).toEqual([{ policies: { rules: { [RULE]: rule(2_592_000) } } }]);
   });
 
@@ -91,9 +103,19 @@ describe('Arker extendLifetime (mock)', () => {
     expect(sent()).toEqual([{ policies: { rules: { [RULE]: null } } }]);
   });
 
+  it('reports creation plus after_created as getExpiresAt, and extend sends it plus ms', async () => {
+    const { instance, sent } = await setup({ [RULE]: rule(3600) });
+    const end = await instance.getExpiresAt!();
+    expect(end).toEqual(new Date(created + 3_600_000));
+    await instance.extendLifetime!(600_000);
+    const sentSeconds = (sent()[0] as { policies: { rules: Record<string, { after_created: number }> } }).policies.rules[RULE].after_created;
+    expect(created + sentSeconds * 1000).toBe(end!.getTime() + 600_000);
+  });
+
   it('changes nothing for a sandbox without a lifetime rule', async () => {
     for (const rules of [undefined, {}, { other: { type: 'inbound' } }]) {
       const { instance, sent } = await setup(rules);
+      expect(await instance.getExpiresAt!()).toBeNull();
       await instance.extendLifetime!(600_000);
       expect(sent()).toEqual([]);
       vi.restoreAllMocks();

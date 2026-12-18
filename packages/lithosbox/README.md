@@ -39,10 +39,12 @@ interface LithosBoxConfig {
   apiUrl?: string
   /** Default image for creates that name none. Omit for the default sandbox. */
   image?: string
-  /** Default sandbox lifetime in ms: the platform deletes the sandbox after this long. */
+  /** Default sandbox lifetime in ms: the platform deletes the sandbox after this long. Omit for no lifetime. */
   timeout?: number
   /** How long a create waits for a first-time image build, in ms (default 15 minutes). */
   templateWaitMs?: number
+  /** How long a create keeps retrying a 503 "capacity" answer, in ms (default 60 seconds). 0 = fail on the first one. */
+  capacityRetryMs?: number
 }
 ```
 

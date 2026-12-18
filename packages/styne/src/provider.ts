@@ -9,7 +9,8 @@
  * sandboxes.
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, ShellFileSystem } from '@computesdk/provider';
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, lifetimeSeconds, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -32,12 +33,12 @@ import type { ClientConfig, Reply } from './client';
 import { forgetRoute, learnRoute, sandboxRequest } from './region';
 import {
   DEFAULT_LIFETIME_MS,
-  MAX_LIFETIME_MS,
   SIZE_FIELDS,
   STYNE_SIZES,
   STYNE_SIZE_SHAPES,
   sizeFieldsIn,
-  styneLifetime,
+  styneCommandLimit,
+  styneLifetimeFor,
   styneRegions,
   styneSizes,
   stynePauseCapabilities,
@@ -243,7 +244,7 @@ export function createBody(config: StyneConfig, options: CreateInstanceOptions =
 
   const timeout = options.timeout ?? config.timeout;
   if (typeof timeout === 'number' && timeout > 0) {
-    body.timeout = Math.ceil(Math.min(timeout, MAX_LIFETIME_MS) / 1000);
+    body.timeout = lifetimeSeconds(timeout);
   }
   if (options.envs) body.envVars = options.envs;
 
@@ -338,6 +339,14 @@ async function readSandbox(sandbox: SandboxRef): Promise<SandboxRecord | null> {
   const record = JSON.parse(reply.body.toString('utf8')) as SandboxRecord;
   learnRoute(sandbox.client, sandbox.id, record.domain);
   return record;
+}
+
+/** The sandbox's deadline, `endAt`, read fresh, as epoch ms. Every Styne sandbox has a timeout, so none is an error. */
+async function endAtOf(sandbox: SandboxRef): Promise<number> {
+  const record = await readSandbox(sandbox);
+  const endAt = record?.endAt ? Date.parse(record.endAt) : NaN;
+  if (!Number.isFinite(endAt)) throw new Error(`Styne did not report when sandbox ${sandbox.id} ends (endAt).`);
+  return endAt;
 }
 
 function infoStatus(state: string | undefined): InstanceInfo['status'] {
@@ -714,7 +723,7 @@ async function destroySandbox(client: ClientConfig, id: string): Promise<void> {
   forgetRoute(client, id);
 }
 
-const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Snapshot>({
+const defineStyne = (config: StyneConfig) => defineProvider<StyneInstance, StyneConfig, StyneTemplate, Snapshot>({
   name: 'styne',
   regions: styneRegions,
   sizes: styneSizes,
@@ -775,12 +784,17 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
 
       pauseCapabilities: stynePauseCapabilities,
 
-      lifetime: styneLifetime,
+      lifetime: styneLifetimeFor(config),
+      commandLimit: styneCommandLimit,
 
-      // `/refreshes` keeps the sandbox alive for at least `duration` more seconds and never shortens its life.
+      // `/refreshes` `duration` is "Seconds the sandbox lives from now, if longer than what is left"
+      // (https://docs.styne.ai/api-reference/sandboxes/extend-the-lifetime-of-a-running-sandbox), so it gets the
+      // time left until `endAt`, read fresh, plus `ms`. Every Styne sandbox has a timeout (https://docs.styne.ai/limits).
+      getExpiresAt: async (instance) => new Date(await endAtOf(instance)),
       extendLifetime: async (instance, ms) => {
+        const endAt = await endAtOf(instance);
         const reply = await sandboxRequest(instance, 'POST', sandboxPath(instance.id, '/refreshes'), {
-          body: JSON.stringify({ duration: Math.ceil(Math.min(ms, MAX_LIFETIME_MS) / 1000) }),
+          body: JSON.stringify({ duration: lifetimeSeconds(extendFromNowMs(endAt, ms)) }),
         });
         expectStatus(reply, 'extend sandbox lifetime', [200, 204]);
       },
@@ -823,4 +837,4 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
  * Creates a Styne provider. A create sized with the universal `vcpus`, `memoryMiB` or `diskMiB` fields gets the
  * Styne size that has them, or an `InstanceSizeError` before any sandbox starts.
  */
-export const styne = defineStyne;
+export const styne = (config: StyneConfig & ProcessRuntimeOptions = {}) => defineStyne(config)(config);

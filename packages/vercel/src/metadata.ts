@@ -5,10 +5,11 @@
  * that only need to price, size or route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -22,6 +23,8 @@ export interface VercelConfig {
   timeout?: number;
   ports?: number[];
   daemonSsePort?: number | false;
+  /** Your Vercel plan, so the declared maximum lifetime is that plan's (default: Hobby's 45 minutes). */
+  lifetimePlan?: 'hobby' | 'pro' | 'enterprise';
 }
 
 /** Session timeout when the caller sets none (the adapter sends this). */
@@ -34,11 +37,10 @@ export const DEFAULT_TIMEOUT_MS = 300_000;
 export const MAX_LIFETIME_MS = 24 * 3_600_000;
 
 // Vercel Sandbox takes 1 or an even 2-32 vCPUs at 2048 MiB per vCPU. Disk is a
-// fixed 64 GB, or 32 GB for sandboxes on a (deprecated) `runtime`.
+// fixed 64 GB.
 const VERCEL_MAX_VCPUS = 32;
 const VERCEL_MEMORY_MIB_PER_VCPU = 2048;
 const VERCEL_DISK_MIB = 64 * 1024;
-const VERCEL_RUNTIME_DISK_MIB = 32 * 1024;
 
 export const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
@@ -53,8 +55,7 @@ export const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, p
     const max = VERCEL_MAX_VCPUS * VERCEL_MEMORY_MIB_PER_VCPU;
     return { status: 'unsupported', reason: `Vercel Sandbox takes 1 or an even 2-${VERCEL_MAX_VCPUS} vCPU at 2048 MiB per vCPU (max ${VERCEL_MAX_VCPUS} vCPU / ${max} MiB); it has no ${profile.sizeClass} shape (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).` };
   }
-  const diskMiB = native?.runtime !== undefined ? VERCEL_RUNTIME_DISK_MIB : VERCEL_DISK_MIB;
-  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB } };
+  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB: VERCEL_DISK_MIB } };
 };
 
 const hasFailover = (value: unknown): boolean =>
@@ -84,7 +85,27 @@ export const vercelRegions: RegionResolver<VercelConfig> = {
   nativeOptions: region => ({ region }),
 };
 
-export const vercelLifetime = { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_LIFETIME_MS } as const;
+/**
+ * "Max Session Duration | 45 minutes | 24 hours | 24 hours" for Hobby / Pro / Enterprise
+ * (https://vercel.com/docs/vercel-sandbox/pricing#runtime-limits). Without `lifetimePlan`,
+ * `maxMs` is the Hobby limit; `timeout` is sent as the absolute session timeout on every create path.
+ */
+export const HOBBY_MAX_LIFETIME_MS = 45 * 60_000;
+export const vercelLifetime = {
+  defaultMs: DEFAULT_TIMEOUT_MS,
+  maxMs: HOBBY_MAX_LIFETIME_MS,
+  maxMsByPlan: { hobby: HOBBY_MAX_LIFETIME_MS, pro: MAX_LIFETIME_MS, enterprise: MAX_LIFETIME_MS },
+} as const;
+
+/** {@link vercelLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function vercelLifetimeFor(config: VercelConfig = {}) {
+  return lifetimeForPlan('vercel', vercelLifetime, config.lifetimePlan);
+}
+
+// Unknown: `sandbox.runCommand` streams NDJSON through an undici Agent with
+// `bodyTimeout: 0` (@vercel/sandbox 4.1.0 dist/api-client/base-client.js), and
+// Vercel documents no limit on one command apart from the sandbox's own timeout.
+export const vercelCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const vercelPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };
@@ -98,12 +119,12 @@ export function vercelMetadata(config: VercelConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'vercel',
     sizes: createInstanceSizeManager(config, resolveVercelSize),
     regions: createRegionManager(config, vercelRegions),
-    sandbox: { lifetime: { ...vercelLifetime, extendable: true }, pause: vercelPauseCapabilities },
+    sandbox: { lifetime: { ...vercelLifetimeFor(config), extendable: true }, commandLimit: vercelCommandLimit, pause: vercelPauseCapabilities },
   };
 }

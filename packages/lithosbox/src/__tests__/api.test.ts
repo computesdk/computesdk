@@ -50,10 +50,56 @@ describe('create', () => {
     expect(calls[0].body).toMatchObject({ image: 'node:22', cpus: 8, memory_mb: 16384, timeout_s: 900 })
   })
 
+  it('declares an unbounded lifetime with no default', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+  })
+
+  it('rounds a sub-second lifetime up to whole seconds', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 1_500 })
+    expect(calls[0].body.timeout_s).toBe(2)
+  })
+
+  it('sends a 72 h lifetime as timeout_s', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 72 * 3_600_000 })
+    expect(calls[0].body.timeout_s).toBe(259_200)
+  })
+
+  it('uses config.timeout when the create passes none', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, timeout: 600_000 }).sandbox.create()
+    expect(calls[0].body.timeout_s).toBe(600)
+  })
+
+  it('sends no lifetime past the 100-year timeout_s ceiling', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await provider().sandbox.create({ timeout: 3_153_600_000_001 })
+    expect(calls[0].body).not.toHaveProperty('timeout_s')
+  })
+
+  it('pauses by sleeping and resumes with /resume', async () => {
+    responder = (c) => ({ status: c.method === 'POST' && c.url.endsWith('/vms') ? 201 : 200, body: c.url.endsWith('/sleep') ? { slept: true } : vm() })
+    const sb = await provider().sandbox.create()
+    await sb.pause!()
+    await sb.resume!()
+    expect(calls.slice(1).map((c) => `${c.method} ${c.url.slice(baseUrl.length)}`)).toEqual(['POST /vms/vm-1/sleep', 'POST /vms/vm-1/resume'])
+  })
+
   it('maps a standard size class to its exact shape', async () => {
     responder = () => ({ status: 201, body: vm() })
-    await provider().sandbox.create({ sizeClass: 'xl' })
-    expect(calls[0].body).toMatchObject({ cpus: 8, memory_mb: 16384 })
+    await provider().sandbox.create({ sizeClass: 'lg' })
+    expect(calls[0].body).toMatchObject({ cpus: 4, memory_mb: 8192 })
+  })
+
+  it('refuses a standard size class above the 4 vCPU / 8192 MiB cap', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await expect(provider().sandbox.create({ sizeClass: 'xl' })).rejects.toMatchObject({
+      code: 'unsupported',
+      fallback: false,
+      resolution: { status: 'unsupported', reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB' },
+    })
+    expect(calls).toHaveLength(0)
   })
 
   it('waits for a first-time image build, then retries with the same id', async () => {
@@ -81,6 +127,21 @@ describe('create', () => {
       : { status: 201, body: vm() })
     await provider().sandbox.create()
     expect(posts).toBe(2)
+  })
+
+  it('gives up on the first capacity answer with capacityRetryMs: 0', async () => {
+    responder = () => ({ status: 503, body: { error: 'capacity', kind: 'placement' }, headers: { 'retry-after': '0' } })
+    await expect(lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, capacityRetryMs: 0 }).sandbox.create())
+      .rejects.toMatchObject({ name: 'LithosBoxApiError', status: 503, json: { error: 'capacity' } })
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('never waits past capacityRetryMs for a long Retry-After', async () => {
+    responder = () => ({ status: 503, body: { error: 'capacity', kind: 'placement' }, headers: { 'retry-after': '30' } })
+    const started = Date.now()
+    await expect(lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, capacityRetryMs: 200 }).sandbox.create())
+      .rejects.toMatchObject({ status: 503 })
+    expect(Date.now() - started).toBeLessThan(2_000)
   })
 
   it('surfaces a cap refusal instead of retrying it', async () => {

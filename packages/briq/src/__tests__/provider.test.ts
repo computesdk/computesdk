@@ -137,7 +137,6 @@ afterAll(async () => {
 it('fails unsupported create policy before allocation', async () => {
   const provider = briq({ apiKey: 'fixture' });
   for (const options of [
-    { timeout: 1000 },
     { image: 'other' },
     { resources: { vcpus: 2 } },
     { egress: {} },

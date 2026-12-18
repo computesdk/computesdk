@@ -5,13 +5,14 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
   InstanceSizeResources,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -38,6 +39,8 @@ export interface PromigenceMetadataConfig {
   client?: unknown;
   /** Snapshot (id or alias) to boot per standard `sizeClass`; defaults to {@link PROMIGENCE_SIZE_SNAPSHOTS}. */
   sizeSnapshots?: Partial<Record<InstanceSizeClass, string>>;
+  /** Your Promigence plan, so the declared maximum lifetime is that plan's (default: the hour every account gets). */
+  lifetimePlan?: PromigenceLifetimePlan;
 }
 
 export type PromigenceSizeTier = 'xsmall' | 'small' | 'medium' | 'large-16' | 'xlarge' | '2xlarge';
@@ -136,9 +139,45 @@ export const promigenceSizes: InstanceSizeResolver<PromigenceMetadataConfig> = (
   };
 };
 
-// Neither a default nor a cap to declare: both are account limits (`me().limits`
-// default_timeout_s and max_session_s), not fixed by Promigence.
-export const promigenceLifetime = {} as const;
+/** Longest session on Promigence's best plan (Dedicated): "Sessions that run up to 24 hours" (https://www.promigence.ai/pricing). */
+export const PROMIGENCE_MAX_LIFETIME_MS = 86_400_000;
+
+/**
+ * A sandbox's timeout is a total of running time; paused time does not count (@promigence/sdk
+ * 0.1.0-beta.27, client.d.ts `SandboxRecord.timeout_ms`). The cap is the account's session limit
+ * (`me().limits.max_session_s`, "The longest a sandbox may live, extensions included"): "A new
+ * account runs 20 sandboxes at once, each for up to an hour (15 minutes unless `--timeout` asks for
+ * more)" (https://www.promigence.ai/docs/limits); Dedicated "Sessions that run up to 24 hours"
+ * (https://www.promigence.ai/pricing). Without `lifetimePlan`, maxMs is the hour every
+ * account gets. Idle pause is opt-in ("Auto-pause on idle is opt-in", pricing FAQ), and the default
+ * spend cap is the run's quote, priced "as if every sandbox ran for its whole timeout" (pricing FAQ;
+ * client.d.ts `default_spend_cap`: "`0` names none (the run is capped at its quote)"). Default when
+ * none is asked for: an account setting (default_timeout_s, 15 minutes unless changed), so not
+ * declared as `defaultMs`.
+ */
+export const promigenceLifetime = {
+  maxMs: 3_600_000,
+  maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: PROMIGENCE_MAX_LIFETIME_MS },
+} as const;
+
+/** A Promigence plan named in `lifetimePlan`. */
+export type PromigenceLifetimePlan = keyof typeof promigenceLifetime.maxMsByPlan;
+
+/** {@link promigenceLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function promigenceLifetimeFor(config: { lifetimePlan?: PromigenceLifetimePlan } = {}) {
+  return lifetimeForPlan(PROVIDER, promigenceLifetime, config.lifetimePlan);
+}
+
+/**
+ * One foreground command: `Sandbox.commands.run` (@promigence/sdk 0.1.0-beta.27, sandbox.js) sends
+ * its bound as `timeout_ms`: the caller's `timeout`, else the config's `timeout`, else the timeout
+ * the sandbox was created with, else 15 minutes (client.js `exec`, `?? 15 * 60_000`). Untimed, the
+ * command therefore stops at a bound that depends on how the sandbox was created, so no single
+ * `defaultMs` holds. With a timeout the SDK widens Node's fetch timeouts to it (dispatcher.js
+ * `longRequestDispatcher`), so no HTTP limit caps it, and Promigence documents no exec maximum of
+ * its own; a command ends with its sandbox, whose lifetime is declared above. So: unknown.
+ */
+export const promigenceCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const promigencePauseCapabilities: PauseCapabilities = { memory: true };
@@ -152,12 +191,12 @@ export function promigenceMetadata(config: PromigenceMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, promigenceSizes),
     regions: createRegionManager(config, promigenceRegions),
-    sandbox: { lifetime: { ...promigenceLifetime, extendable: true }, pause: promigencePauseCapabilities },
+    sandbox: { lifetime: { ...promigenceLifetimeFor(config), extendable: true }, pause: promigencePauseCapabilities, commandLimit: promigenceCommandLimit },
   };
 }

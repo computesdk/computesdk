@@ -1,5 +1,5 @@
 /**
- * What Modal declares — sizes and regions — without the `modal` SDK.
+ * What Modal declares — sizes, regions, lifetime — without the `modal` SDK.
  * `index.ts` passes these to `defineProvider`; `modalMetadata` is published as
  * `@computesdk/modal/metadata` for callers that only need to price, size or
  * route. Keep SDK imports out of this file.
@@ -7,6 +7,7 @@
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -23,6 +24,32 @@ export interface ModalConfig {
   daemonSsePort?: number | false;
   appName?: string;
 }
+
+/**
+ * Sandbox lifetime when neither the create options nor the config set
+ * `timeout`: Modal's own default, sent explicitly. "Sandboxes have a default
+ * maximum lifetime of 5 minutes" (https://modal.com/docs/guide/sandboxes;
+ * `SandboxCreateParams.timeoutMs` in modal/dist/index.d.ts: "Defaults to 5 minutes").
+ */
+export const MODAL_DEFAULT_LIFETIME_MS = 300_000;
+/**
+ * Longest a Modal Sandbox can run: "passing a `timeout` of up to 24 hours to
+ * the `Sandbox.create(...)` function" (https://modal.com/docs/guide/sandboxes).
+ * Same on every plan. Expiry terminates the Sandbox. There is no API to move
+ * a running Sandbox's deadline, and pause/resume (`experimentalPause`) is an
+ * experimental preview for persistent Sandboxes only, so neither is declared.
+ */
+export const MODAL_MAX_LIFETIME_MS = 86_400_000;
+export const modalLifetime = { maxMs: MODAL_MAX_LIFETIME_MS, defaultMs: MODAL_DEFAULT_LIFETIME_MS } as const;
+
+/**
+ * One foreground command: `Sandbox.exec` streams over gRPC and its result is long-polled
+ * (`modal` SDK `ContainerProcess.wait`), so no HTTP timeout caps it, and the adapter sends
+ * `timeoutMs` only when the caller passes one. Modal states no exec time limit of its own
+ * (https://modal.com/docs/guide/sandboxes); a command ends with its sandbox, whose lifetime is
+ * declared above. So the command limit is unknown.
+ */
+export const modalCommandLimit = { unknown: true } as const;
 
 const DEFAULT_MODAL_CPU_REQUEST = 0.125;
 // The gVisor CPU quota uses physical cores, with two vCPUs per core.
@@ -101,12 +128,12 @@ export function modalMetadata(config: ModalConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'modal',
     sizes: createInstanceSizeManager(config, modalSizes),
     regions: createRegionManager(config, modalRegions),
-    sandbox: {},
+    sandbox: { lifetime: { ...modalLifetime, extendable: false }, commandLimit: modalCommandLimit },
   };
 }

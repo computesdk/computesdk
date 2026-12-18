@@ -167,7 +167,7 @@ await compute.instances.destroy('sandbox-id');
 // Each sandbox is ephemeral and single-use
 ```
 
-Lifetime: sessions run 5 minutes by default (`timeout`), at most 24 hours (45 minutes on Hobby). `sandbox.extendLifetime(ms)` keeps a running session alive until now + `ms`, within that cap.
+Lifetime: sessions run 5 minutes by default (`timeout`), at most 24 hours (45 minutes on Hobby). `sandbox.extendLifetime(ms)` moves a running session's deadline `ms` later; Vercel refuses more than the plan allows. Set `lifetimePlan` (`'pro'`, `'enterprise'`) to declare that plan's maximum.
 
 ### Persistence
 

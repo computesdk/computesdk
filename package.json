@@ -13,6 +13,7 @@
     "test:coverage": "pnpm -r run test:coverage",
     "typecheck": "pnpm --filter '@computesdk/cmd' --filter '@computesdk/provider' --filter '@computesdk/sail' --filter '@computesdk/tangle' --filter 'computesdk' --filter '@computesdk/events' --filter '@computesdk/workbench' --filter '@computesdk/docker' --filter '@computesdk/microsandbox' --filter '@computesdk/novita' --filter '@computesdk/run-cloud' --filter '@computesdk/boat' --filter '@computesdk/aws' --filter '@computesdk/gcp' --filter 'daemond' run typecheck",
     "changeset": "changeset",
+    "lifetimes:table": "node scripts/vite-node.mjs scripts/sandbox-lifetimes-table.mts --",
     "version": "changeset version && pnpm install --no-frozen-lockfile",
     "version-packages": "node scripts/release-core.mjs version",
     "release": "pnpm run build && node scripts/release-core.mjs publish",

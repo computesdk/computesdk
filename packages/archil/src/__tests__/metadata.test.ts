@@ -13,6 +13,7 @@ const CONFIGS: Record<string, unknown>[] = [
   { region: 'aws-us-west-2', baseUrl: 'https://custom.example.com' },
   { region: 'gcp-us-central1', execution: 'exec' },
   { region: 'eu-west-1' },
+  { lifetimePlan: 'team' },
 ];
 
 function declarations(
@@ -53,5 +54,20 @@ describe('archilMetadata', () => {
     const source = readFileSync(join(__dirname, '../metadata.ts'), 'utf8');
     const specifiers = [...source.matchAll(/(?:^import\s+(?:[^;'"]*?from\s+)?|^export\s+[^;'"]*?from\s+|\bimport\s*\(\s*)['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     expect(specifiers.filter((s) => !['@computesdk/provider', 'computesdk'].includes(s))).toEqual([]);
+  });
+});
+
+describe('archil lifetimePlan', () => {
+  it('declares the Free limit with every plan listed, and the stated plan as maxMs', () => {
+    expect(archil().instances.lifetime).toEqual({
+      maxMs: 1_800_000,
+      maxMsByPlan: { free: 1_800_000, developer: 86_400_000, team: 86_400_000 },
+      extendable: false,
+    });
+    expect(archil({ lifetimePlan: 'developer' }).instances.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+  });
+
+  it('lets minLifetimeMs route on the stated plan', async () => {
+    await expect(archil({ apiKey: 'k' }).instances.create({ minLifetimeMs: 3_600_000 })).rejects.toMatchObject({ code: 'insufficient' });
   });
 });

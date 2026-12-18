@@ -46,7 +46,7 @@ To call Isorun directly from your own code with your own credentials, use the ad
 
 `pause()`/`resume()` preserve memory and processes. Snapshot capabilities declare rootfs and memory preservation with the source kept. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).
 
-Lifetime: a sandbox is destroyed 5 minutes after create unless you pass `timeout`; Isorun states no maximum. `sandbox.extendLifetime(ms)` resets that timer to `ms` from now (whole seconds, rounded up).
+Lifetime: a sandbox is destroyed 5 minutes after create unless you pass `timeout`; Isorun states no maximum. There is no `extendLifetime`: Isorun reports no deadline or configured timeout, so the current deadline can't be moved later.
 
 ## Installation & Setup
 

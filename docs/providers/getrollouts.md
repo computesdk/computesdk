@@ -74,12 +74,14 @@ interface GetrolloutsConfig {
   templateId?: string;
   /** Template per standard sizeClass; a template fixes CPU and memory */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+  /** Account plan for the declared lifetime limit: 'trial' (1 h, the default) or 'paid' (24 h) */
+  lifetimePlan?: 'trial' | 'paid';
 }
 ```
 
 ## Lifecycle
 
-`pause()`/`resume()` preserve memory, files and running processes; the sandbox keeps its ID. `getUrl({ port })` returns `https://<port>-<sandboxId>.getrollouts.dev`.
+`pause()`/`resume()` preserve memory, files and running processes; the sandbox keeps its ID. `extendLifetime(ms)` moves the sandbox's current end (`endAt`) `ms` later; `getExpiresAt()` reads `endAt` fresh, `null` when there is none. `getUrl({ port })` returns `https://<port>-<sandboxId>.getrollouts.dev`.
 
 ## Limitations
 

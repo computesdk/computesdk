@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -24,7 +24,7 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
+import { lithosboxLifetime, lithosboxCommandLimit, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
 import type { LithosBoxConfig } from './metadata'
 
 export { lithosboxMetadata }
@@ -479,6 +479,8 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
   sizes: lithosboxSizes,
   methods: {
     instances: {
+      lifetime: lithosboxLifetime,
+      commandLimit: lithosboxCommandLimit,
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {
         const api = getApi(config)
         const native = (options ?? {}) as CreateInstanceOptions & Record<string, unknown>
@@ -515,8 +517,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
           })
         }
 
-        const lifetimeMs = options?.timeout ?? config.timeout
-        if (lifetimeMs !== undefined && lifetimeMs > 0) body.timeout_s = Math.max(1, Math.ceil(lifetimeMs / 1000))
+        // `timeout_s` is the absolute lifetime (deleted that long after
+        // creation). None, 0, or one past the 100-year ceiling runs with no
+        // lifetime; the platform then enforces its own deadline.
+        const requestedMs = options?.timeout ?? config.timeout
+        const lifetimeMs = requestedMs !== undefined && requestedMs > 0 && requestedMs <= LITHOSBOX_MAX_TIMEOUT_MS ? requestedMs : undefined
+        if (lifetimeMs !== undefined) body.timeout_s = lifetimeSeconds(lifetimeMs)
 
         const createDeadline = Date.now() + (config.templateWaitMs ?? DEFAULT_TEMPLATE_WAIT_MS)
         let capacitySince: number | undefined
@@ -537,9 +543,14 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
             }
             if (isCapacity(err)) {
               capacitySince ??= Date.now()
-              if (Date.now() - capacitySince > CAPACITY_RETRY_WINDOW_MS) throw err
+              // Never wait past the window, whatever Retry-After says. A window
+              // that isn't a finite number (a misread setting) fails at once
+              // rather than retrying forever.
+              const windowMs = config.capacityRetryMs ?? CAPACITY_RETRY_WINDOW_MS
+              const remainingMs = Number.isFinite(windowMs) ? windowMs - (Date.now() - capacitySince) : 0
+              if (remainingMs <= 0) throw err
               const ra = (err as LithosBoxApiError).retryAfterMs
-              await sleep(ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4)))
+              await sleep(Math.min(remainingMs, ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4))))
               continue
             }
             if (err instanceof LithosBoxTransportError) {
@@ -552,7 +563,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         }
         const sandbox = toSandbox(api, checkCreated(doc), { ...(options?.envs ?? {}) })
         if (!sandbox.id) sandbox.id = String(body.vm_id)
-        if (lifetimeMs !== undefined && lifetimeMs > 0) sandbox.timeoutMs = lifetimeMs
+        if (lifetimeMs !== undefined) sandbox.timeoutMs = lifetimeMs
         return { instance: sandbox, instanceId: sandbox.id }
       },
 

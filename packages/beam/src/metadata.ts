@@ -6,17 +6,26 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { CreateInstanceOptions, InstanceSizeManager, InstanceSizeProfile, InstanceSizeResolver, InstanceSizeSupport, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
+import type { CreateInstanceOptions, InstanceSizeManager, InstanceSizeProfile, InstanceSizeResolver, InstanceSizeSupport, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
 
 export interface BeamConfig {
   token?: string;
   workspaceId?: string;
   gatewayUrl?: string;
+  /**
+   * Sandbox lifetime in ms when create sets no `timeout`, sent as Beam's
+   * `keepWarmSeconds` (rounded up). Defaults to {@link DEFAULT_KEEP_WARM_SECONDS}.
+   */
   timeout?: number;
+  /** HTTP request timeout for Beam API calls, in ms. Defaults to {@link DEFAULT_REQUEST_TIMEOUT_MS}. */
+  requestTimeout?: number;
 }
 
 /** The keep-warm this adapter sends when create sets no timeout, in seconds. */
 export const DEFAULT_KEEP_WARM_SECONDS = 300;
+
+/** Per-request HTTP timeout for the Beam API (beam-js's own default). */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Beam's Shared CPU tier caps a workload at 8 vCPU / 16 GiB (docs.beam.cloud pricing-and-billing). */
 const SHARED_TIER_MAX_VCPUS = 8;
@@ -58,7 +67,22 @@ export const beamSizes: InstanceSizeResolver<BeamConfig> = (
   return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memory: profile.memoryMiB } };
 };
 
-export const beamLifetime = { defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
+/**
+ * Beam ends a sandbox when its keep-warm (`keepWarmSeconds`) runs out; `-1` means it never times out and runs until
+ * terminated. beam-js `Sandbox` doc ("Use -1 for sandboxes that never
+ * timeout", dist/lib/resources/abstraction/sandbox.d.ts:35) and
+ * https://docs.beam.cloud/v2/sandbox/overview publish no maximum, so any
+ * lifetime can be requested: unbounded. `defaultMs` is the keep-warm this
+ * adapter sends when neither create nor config sets `timeout` (a
+ * `config.timeout` replaces it for that provider instance).
+ */
+export const beamLifetime = { unbounded: true, defaultMs: DEFAULT_KEEP_WARM_SECONDS * 1000 } as const;
+
+// An untimed command is one exec call with `wait: true`, which the gateway holds until the command
+// ends, on beam-js's axios client whose timeout is `requestTimeout` (DEFAULT_REQUEST_TIMEOUT_MS,
+// 30 s): the call gives up there. A timed command launches with `wait: false` and polls, and Beam
+// documents no per-command maximum.
+export const beamCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: DEFAULT_REQUEST_TIMEOUT_MS };
 
 /**
  * The provider's declarations for a config, matching `beam(config)`: `sizes`,
@@ -69,12 +93,12 @@ export function beamMetadata(config: BeamConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'beam',
     sizes: createInstanceSizeManager(config, beamSizes),
     regions: createRegionManager(config, beamRegions),
-    sandbox: { lifetime: { ...beamLifetime, extendable: true } },
+    sandbox: { lifetime: { ...beamLifetime, extendable: false }, commandLimit: beamCommandLimit },
   };
 }

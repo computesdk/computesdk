@@ -10,6 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -35,7 +36,7 @@ export interface CodewireConfig {
   memoryMiB?: number;
   /** Default workspace disk in GiB when not overridden per-create. Omit to use platform warm-pool defaults. */
   diskGiB?: number;
-  /** Per-request HTTP timeout in milliseconds. Defaults to `120_000`. */
+  /** Per-request HTTP timeout in milliseconds (not a sandbox lifetime; use `defaultTtlSeconds`). Defaults to `120_000`. */
   timeout?: number;
 }
 
@@ -87,10 +88,23 @@ export const codewireSizes: InstanceSizeResolver<CodewireConfig> = (_config, pro
   };
 };
 
-// Codewire has no total cap in its SDK, and each TTL extension may be
-// repeated, so no maxMs is declared. The adapter sends a one-hour TTL
-// unless the caller sets `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
-export const codewireLifetime = { defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
+/**
+ * Unbounded, with the adapter's one-hour TTL default. Codewire docs
+ * (https://codewire.sh/docs/environments/resources, "Defaults" table): a cloud sandbox
+ * "Runs until stopped or `--ttl` expires", and the TTL is optional
+ * (`ttl_seconds?: number | null`, @codewire/sdk dist/esm/types.d.ts `CreateEnvironmentRequest`)
+ * with no documented maximum, so any `timeout` becomes the TTL as is.
+ */
+export const codewireLifetime = { unbounded: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
+
+/**
+ * Unknown, with a five-minute default. `runCodewireCommand` (process.ts) sends the caller's
+ * `timeout`, or DEFAULT_EXEC_TIMEOUT_MS (300 s) when there is none, as the command's server
+ * deadline. @codewire/sdk routes any deadline over 60 s to the `StreamExec` RPC, whose
+ * keepalives get past the 100 s Cloudflare proxy limit on unary calls (dist/esm/exec.js:3-19),
+ * and sets no ceiling of its own. Codewire documents no maximum and no unbounded commands.
+ */
+export const codewireCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 300_000 };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const codewirePauseCapabilities: PauseCapabilities = { memory: true };
@@ -104,12 +118,12 @@ export function codewireMetadata(config: CodewireConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'codewire',
     sizes: createInstanceSizeManager(config, codewireSizes),
     regions: createRegionManager(config, codewireRegions),
-    sandbox: { lifetime: { ...codewireLifetime, extendable: true }, pause: codewirePauseCapabilities },
+    sandbox: { lifetime: { ...codewireLifetime, extendable: true }, pause: codewirePauseCapabilities, commandLimit: codewireCommandLimit },
   };
 }

@@ -76,6 +76,18 @@ describe('quilt provider unit behavior', () => {
     });
   });
 
+  it('declares an unknown lifetime and sends no lifetime field for a long timeout', async () => {
+    const fetchMock = mockQuiltApi({ stdout: '', stderr: '', exit_code: 0 });
+    const provider = quilt({});
+    expect(provider.instances.lifetime).toEqual({ unknown: true, extendable: false });
+    const sandbox = await provider.instances.create({ timeout: 72 * 3_600_000, name: 'long' });
+    const createCall = fetchMock.mock.calls.find(([url, init]) =>
+      String(url) === 'https://quilt.example.test/api/containers' && (init as RequestInit).method === 'POST');
+    const body = JSON.parse(String((createCall![1] as RequestInit).body));
+    expect(body).toEqual({ name: 'long', image: 'prod' });
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
   it('reuses or creates published services for getUrl', async () => {
     mockQuiltApi({ stdout: '', stderr: '', exit_code: 0 }, [], {
       service_id: 'lnx_123',

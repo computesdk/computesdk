@@ -100,7 +100,7 @@ const copy = await compute.instances.create({ snapshotId: snapshot.id });
 ## Limitations
 
 - **Command timeout** - A command stops after 30 seconds (or `commandTimeoutMs`) unless `timeout` is set, up to 1 hour.
-- **Lifetime** - Sessions run until you destroy them. `timeout` sets a lifetime of up to 24 hours. A session awake for 24 hours pauses and resumes once, taking a few seconds.
+- **Lifetime** - Sessions run until you destroy them, so `instances.lifetime` is `unbounded`. `timeout` sets a lifetime of up to 24 hours; a longer one sets none. A session awake for 24 hours (6 hours on a new, unverified trial account) pauses and resumes once, taking a few seconds, which interrupts anything in flight.
 - **Concurrency** - An account runs up to 10 live sessions at once by default. More fail with `account_concurrency_exceeded`.
 - **Sized sessions** - Sessions created with `sizeClass` (or `vcpus`/`memMb`) share an awake cap, 8 vCPU / 16 GiB by default on a funded account.
 - **Snapshots** - `snapshot.list` needs `{ instanceId }`: checkpoints are listed per session.

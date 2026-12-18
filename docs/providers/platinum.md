@@ -106,9 +106,9 @@ ComputeSDK's own options (`timeout`, `envs`, `name`, `metadata`, `templateId`, `
 
 ## Lifetime
 
-The create option `timeout` (ms) becomes Platinum's hard lifetime, `ttl_seconds`: the sandbox is **deleted** that long after create, in whole seconds rounded up, and at least 60 seconds, so never sooner than asked. Platinum's longest lifetime is 24 hours (`compute.sandbox.lifetime.maxMs`); a longer `timeout` is refused. Without a `timeout` a sandbox has no fixed lifetime. `getInfo().timeout` reports the lifetime, or `0`.
+The create option `timeout` (ms) becomes Platinum's hard lifetime, `ttl_seconds`: the sandbox is **deleted** that long after create, in whole seconds rounded up, and at least Platinum's documented minimum of 60 seconds, so never sooner than asked. Platinum's longest lifetime is 24 hours (`compute.sandbox.lifetime.maxMs`); a longer `timeout` is sent as is, for Platinum to judge. Without a `timeout` a sandbox has no fixed lifetime. `getInfo().timeout` reports the lifetime, or `0`.
 
-`instance.extendLifetime(ms)` keeps a sandbox alive at least `ms` more from now. It never shortens a lifetime, and leaves a sandbox without one as it is.
+`instance.extendLifetime(ms)` moves the sandbox's current deadline (`expires_at`) `ms` later, and leaves a sandbox without a lifetime as it is. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 `config.timeout` is different: how long create waits for the sandbox to reach `running`.
 

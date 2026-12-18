@@ -90,11 +90,13 @@ interface RunCloudConfig {
   on the factory or on a create/restore call for a hard lifetime limit, such
   as a CI job. It requires a positive timeout; `timeout: 0` disables expiry.
   Idle-paused sandboxes continue to resume normally before the deadline.
-- The default lifetime is 5 minutes. `sandbox.extendLifetime(ms)` restarts
-  it at `ms` from now (at most 24 hours per call, no total maximum) and leaves
-  a sandbox with expiry disabled alone.
+- The default lifetime is 5 minutes. `extendLifetime` is not available: Run
+  Cloud's `setTimeout` restarts the window from now and a sandbox doesn't report
+  when its timer fires, so its deadline can't be moved.
 - `tunnelTtlSeconds` controls public port URL lifetime and defaults to one hour.
 - `idlePauseSeconds` is seconds; set it to `0` to disable automatic pause.
+- The provider declares its lifetime unbounded: a timeout past Run Cloud's 24
+  hour window is sent as `0` (no timer).
 - `templateId` and `image` both select a registered Run Cloud OCI image.
 - `snapshotId` restores a previously created Run Cloud snapshot.
 - Fresh creates accept per-create `cpu`, `memory`, `disk`, `idlePauseSeconds`,

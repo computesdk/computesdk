@@ -99,6 +99,10 @@ jobs:
         MODAL_TOKEN_ID: ""
         MODAL_TOKEN_SECRET: ""
     
+    - name: Check sandbox lifetime table
+      if: steps.skip_check.outputs.skip != 'true'
+      run: pnpm lifetimes:table --check
+
     - name: Run CLI tests and type checking
       if: steps.skip_check.outputs.skip != 'true'
       run: pnpm --filter @computesdk/cli run test && pnpm --filter @computesdk/cli run typecheck

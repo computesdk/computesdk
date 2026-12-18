@@ -52,7 +52,7 @@
     "@computesdk/provider": "workspace:*",
     "@inis-run/sdk": "^0.8.1",
     "computesdk": "workspace:*",
-    "ws": "^8.23.2"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",

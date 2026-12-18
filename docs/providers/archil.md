@@ -75,7 +75,8 @@ Commands, streaming, and `startProcess` use Archil's native process API.
 
 Create accepts `name`, `baseImage` (or `image`), `env` (or `envs`), native
 `vcpus`/`memoryMiB`, and `maxTtlSeconds`. Unified `timeout` is milliseconds
-and maps to the session lifetime budget in seconds.
+and maps to the session lifetime budget in seconds. The declared maximum is the
+Free plan's 30 minutes; set `lifetimePlan` (`developer` or `team`) to declare 24 hours.
 
 ### Pause, snapshots, and forks
 

@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager } from '@computesdk/prov
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -28,6 +29,12 @@ export interface SpritesConfig {
    * rather than ignore the option.
    */
   user?: string;
+  /**
+   * How long a create keeps retrying Sprites' rate limit (429), in
+   * milliseconds. Default 180000 (3 minutes). `0` gives up on the first 429,
+   * for a caller with somewhere else to place the sandbox.
+   */
+  rateLimitRetryMs?: number;
 }
 
 /** S2 accepts 1-16 vCPUs and up to 32 GiB. */
@@ -48,8 +55,17 @@ export const spritesSizes: InstanceSizeResolver<SpritesConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { config: { max_cpus: vcpus, max_ram_gb: ramGb } } };
 };
 
-// A sprite persists until it is deleted; idle only suspends it.
+// Unbounded: a sprite is "a persistent Linux environment that sleeps when
+// nothing is using it", has no lifetime setting, and its limits table lists no
+// run-time limit; always-on sprites keep "running until you stop it"
+// (https://docs.fly.io/sprites/sprites-2/overview.md). Sleep keeps the filesystem.
 export const spritesLifetime = { unbounded: true } as const;
+
+// 600 s: S2 caps exec at 600 s and v1/HTTP exec is sent `timeout_ms` of at most
+// that (`S2_MAX_EXEC_TIMEOUT_MS`, index.ts `execTimeoutMs`). v1's streamed HTTP exec
+// also loses a command silent for 300 s (Node fetch), and S2's WebSocket exec sends
+// no `timeout_ms`, so the 600 s cap there is the documented S2 limit, not a sent one.
+export const spritesCommandLimit: DeclaredCommandLimit = { maxMs: 600_000 };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const spritesPauseCapabilities: PauseCapabilities = { memory: true };
@@ -63,12 +79,12 @@ export function spritesMetadata(config: SpritesConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'sprites',
     sizes: createInstanceSizeManager(config, spritesSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...spritesLifetime, extendable: false }, pause: spritesPauseCapabilities },
+    sandbox: { lifetime: { ...spritesLifetime, extendable: false }, commandLimit: spritesCommandLimit, pause: spritesPauseCapabilities },
   };
 }

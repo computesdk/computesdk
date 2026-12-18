@@ -106,7 +106,7 @@ describe('create', () => {
     expect(String(body.name)).toMatch(/^bench-/);
   });
 
-  it('sets no lifetime unless the caller asks for one of up to 24 hours', async () => {
+  it('sets no lifetime unless the caller asks for one, and none for one over 24 hours', async () => {
     sessionThenExec();
     await provider().sandbox.create();
     await provider().sandbox.create({ timeout: 24 * 3600_000 + 1 });
@@ -114,8 +114,9 @@ describe('create', () => {
     expect(calls.map((c) => c.body!.max_lifetime_ms)).toEqual([undefined, undefined, 24 * 3600_000]);
   });
 
-  it('declares no default or maximum lifetime', () => {
-    expect(provider().sandbox.lifetime).toEqual({ extendable: false });
+  it('declares no maximum lifetime and no default, and its command limit', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 300_000, defaultMs: 30_000 });
   });
 
   it('maps a standard size class to exact vCPU and memory', async () => {

@@ -17,7 +17,7 @@ export interface SandboxSummary {
   label: string | null;
   provider: string | null;
   providerSandboxId: string | null;
-  status: 'creating' | 'running' | 'destroyed' | string;
+  status: 'creating' | 'running' | 'paused' | 'destroyed' | string;
   placementAttempts: unknown[];
   commandCount: number;
   secrets: string[];
@@ -30,6 +30,13 @@ export interface SandboxSummary {
   destroyError: string | null;
   /** The sandbox's configured timeout, when one was set at create. */
   timeoutMs: number | null;
+  /** When the current pause began; null unless paused. Absent from older servers. */
+  pausedAt?: string | null;
+  /** Time spent in completed pauses, in ms. Paused time is billed as storage,
+   * not compute, and doesn't count toward `timeoutMs`. */
+  pausedMs?: number;
+  /** Disk storage charged for completed pauses (managed-account sandboxes only). */
+  pausedStorageUsd?: number;
   /** How the sandbox was placed — source (`house`: a ComputeSDK managed
    * account, billed from credit; `own-key`: the org's BYOK key), the
    * requested platform `size`, and the rate. */
@@ -180,4 +187,48 @@ export interface SandboxPlan {
 export interface SandboxPlanResponse {
   dryRun: true;
   plan: SandboxPlan;
+}
+
+/**
+ * A sandbox group — POST /api/v1/sandboxes/groups and GET/DELETE
+ * /api/v1/sandboxes/groups/{id}: `count` sandboxes created together and
+ * handed back once they are ready (benchmarks-platform
+ * docs/2026-12-17-sandbox-groups.md).
+ */
+export interface SandboxGroupView {
+  id: string;
+  /** starting → ready (count ready) | partial (deadline, some ready) | failed (none, or a refusal no retry fixes) | released (DELETE). */
+  state: 'starting' | 'ready' | 'partial' | 'failed' | 'released';
+  count: number;
+  spares: number;
+  readyTimeoutMs: number;
+  /** Stragglers and failed creates are replaced until the deadline. */
+  replace: boolean;
+  deadline: string;
+  maxAttempts: number;
+  /** Creates started so far, replacements included. */
+  attempts: number;
+  counts: { starting: number; ready: number; failed: number; released: number };
+  /** A refusal no retry fixes (credit, routing rules, access, a size nothing sells): the group stopped. */
+  failure: { status: number; message: string; code?: string } | null;
+  /** Why member creates failed, most common first. */
+  errors?: { message: string; count: number }[];
+  /** The ready sandboxes the group keeps. */
+  sandboxes: SandboxSummary[];
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+/** The group fields `compute.instances.createMany` takes beside ordinary create options. */
+export interface SandboxGroupOptions {
+  /** Ready sandboxes to hand back (1–1000). */
+  count: number;
+  /** Extra sandboxes started alongside; the first `count` ready are kept, the rest destroyed. */
+  spares?: number;
+  /** How long one sandbox may take to be ready (ms, default 60000). */
+  readyTimeoutMs?: number;
+  /** Replace stragglers and failed creates until this (ms); then keep what's ready. */
+  deadlineMs?: number;
+  /** Most creates the group may start, replacements included. */
+  maxAttempts?: number;
 }

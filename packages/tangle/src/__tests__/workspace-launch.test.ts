@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { compute } from 'computesdk';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { tangle, type TangleCreateOptions } from '../index';
 
 const workspace = { name: 'alice' };
@@ -64,6 +64,21 @@ it('keeps the default and selects a durable workspace directly or through an inl
     expect(requests[1]).not.toHaveProperty('backend');
     expect(requests[2]).toMatchObject({ workspace, backend, cwd: 'checkout', ownerContext: 'isolated' });
     expect(requests[3]).toMatchObject({ workspace, backend, fromSandboxId: 'source', fromSnapshot: 'capture' });
+  } finally { await close(); }
+});
+
+it('pauses by stopping the native sandbox and resumes the same sandbox', async () => {
+  const { provider, close } = await receiver();
+  try {
+    const sandbox = await provider.sandbox.create();
+    const native = sandbox.getInstance();
+    const stop = vi.spyOn(native, 'stop').mockResolvedValue();
+    const resume = vi.spyOn(native, 'resume').mockResolvedValue();
+    expect(provider.sandbox.pause).toEqual({ memory: false });
+    await sandbox.pause!();
+    await sandbox.resume!();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(resume).toHaveBeenCalledOnce();
   } finally { await close(); }
 });
 

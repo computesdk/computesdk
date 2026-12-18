@@ -91,18 +91,24 @@ describe('compute sandboxes extend', () => {
     expect(failed).toBe(false);
     expect(get).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/extend`, { timeoutMs: 6 * HOUR });
-    expect(out).toContain('lifetime 6h');
+    expect(out).toContain('6h of running time');
   });
 
-  it('--for counts from now: it reads createdAt and asks for the elapsed time plus the duration', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(Date.parse(CREATED) + 45 * 60_000));
+  it('--for adds to the current timeout, moving the deadline later', async () => {
     get.mockResolvedValueOnce({ sandbox: sandbox(HOUR) });
-    post.mockResolvedValueOnce({ sandbox: sandbox(45 * 60_000 + 2 * HOUR), hold: null });
+    post.mockResolvedValueOnce({ sandbox: sandbox(3 * HOUR), hold: null });
     const { failed } = await run(['extend', ID, '--for', '2h']);
     expect(failed).toBe(false);
     expect(get).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}`);
-    expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/extend`, { timeoutMs: 45 * 60_000 + 2 * HOUR });
+    expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/extend`, { timeoutMs: 3 * HOUR });
+  });
+
+  it('--for on a sandbox without a timeout says there is nothing to extend', async () => {
+    get.mockResolvedValueOnce({ sandbox: sandbox(null) });
+    const { err, failed } = await run(['extend', ID, '--for', '2h']);
+    expect(failed).toBe(true);
+    expect(err).toMatch(/no timeout/);
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('prints the credit a managed sandbox reserved', async () => {
@@ -133,12 +139,28 @@ describe('compute sandboxes extend', () => {
   });
 
   it('--for past the lifetime limit is refused locally', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(Date.parse(CREATED) + 20 * 24 * HOUR));
-    get.mockResolvedValueOnce({ sandbox: sandbox(HOUR) });
+    get.mockResolvedValueOnce({ sandbox: sandbox(20 * 24 * HOUR) });
     const { err, failed } = await run(['extend', ID, '--for', '5d']);
     expect(failed).toBe(true);
     expect(err).toMatch(/at most 2,147,483,647 ms/);
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('--timeout-ms', () => {
+  it('takes whole ms or a duration with a unit', async () => {
+    post.mockResolvedValue({ sandbox: sandbox(2 * HOUR) });
+    await run(['create', '--timeout-ms', '7200000', '--json']);
+    expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { timeoutMs: 2 * HOUR });
+    await run(['create', '--timeout-ms', '2h', '--json']);
+    expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { timeoutMs: 2 * HOUR });
+  });
+
+  it('refuses zero, junk and a timeout below --min-lifetime before any request', async () => {
+    for (const args of [['--timeout-ms', '0'], ['--timeout-ms', '2x'], ['--timeout-ms', '1h', '--min-lifetime', '2h']]) {
+      const { failed } = await run(['create', ...args]);
+      expect(failed).toBe(true);
+    }
     expect(post).not.toHaveBeenCalled();
   });
 });
@@ -188,13 +210,13 @@ describe('extend output', () => {
   it('spells an uneven lifetime in hours, minutes and seconds', async () => {
     post.mockResolvedValueOnce({ sandbox: sandbox(609_000), hold: null });
     const { out } = await run(['extend', ID, '--to', '609s']);
-    expect(out).toContain('lifetime 10m 9s');
+    expect(out).toContain('10m 9s of running time');
   });
 
   it('says when nothing changed because it already runs longer', async () => {
     post.mockResolvedValueOnce({ sandbox: sandbox(20 * 60_000), hold: { addedUsd: 0, heldUsd: 0.05 } });
     const { out } = await run(['extend', ID, '--to', '1m']);
-    expect(out).toContain('unchanged: it already runs at least 1m since creation');
+    expect(out).toContain('unchanged: it already runs at least 1m in total');
     expect(out).not.toContain('held');
   });
 });
@@ -203,7 +225,7 @@ describe('extend retry output', () => {
   it('a repeated --to on a managed instance (same total, nothing added) says unchanged', async () => {
     post.mockResolvedValueOnce({ sandbox: sandbox(6 * HOUR), hold: { addedUsd: 0, heldUsd: 0.72 } });
     const { out } = await run(['extend', ID, '--to', '6h']);
-    expect(out).toContain('unchanged: it already runs at least 6h since creation');
+    expect(out).toContain('unchanged: it already runs at least 6h in total');
     expect(out).not.toContain('held');
   });
 
