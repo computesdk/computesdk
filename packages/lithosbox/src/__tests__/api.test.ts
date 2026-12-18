@@ -136,6 +136,14 @@ describe('create', () => {
     expect(calls.filter(c => c.method === 'POST')).toHaveLength(1)
   })
 
+  it('never waits past capacityRetryMs for a long Retry-After', async () => {
+    responder = () => ({ status: 503, body: { error: 'capacity', kind: 'placement' }, headers: { 'retry-after': '30' } })
+    const started = Date.now()
+    await expect(lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, capacityRetryMs: 200 }).sandbox.create())
+      .rejects.toMatchObject({ status: 503 })
+    expect(Date.now() - started).toBeLessThan(2_000)
+  })
+
   it('surfaces a cap refusal instead of retrying it', async () => {
     responder = () => ({ status: 429, body: { error: 'sandbox limit reached' } })
     await expect(provider().sandbox.create()).rejects.toThrow(/429/)
