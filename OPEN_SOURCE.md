@@ -32,6 +32,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **bead** | `BEAD_API_KEY` | E2B-compatible Firecracker microVMs with standard sizes, streaming, files, preview URLs, pause/resume and snapshots |
 | **Beam** | `BEAM_TOKEN`, `BEAM_WORKSPACE_ID` | Serverless cloud sandboxes |
 | **Blaxel** | `BL_API_KEY`, `BL_WORKSPACE` | Agent sandboxes with custom images |
+| **BlinkVM** | `BLINK_SANDBOX_API_KEY` or `BLINKVM_API_KEY` | Linux microVM sandboxes with command streaming, files, private preview URLs, pause with memory kept, and snapshots |
 | **Boat** | `BOAT_API_KEY` | Ubuntu cloud sandboxes with command streaming, named snapshots, file transfers, and protected preview URLs |
 | **BoxLite** | `BOXLITE_API_KEY` | Hardware-isolated microVMs (any OCI image, 0.125–16 vCPU / ≥128 MiB) with synchronous exec and lazy boot |
 | **Brezel** | `BREZEL_API_KEY`, `BREZEL_API_URL`, `BREZEL_PROJECT_ID`, `BREZEL_ENVIRONMENT_REVISION` | Self-hosted Firecracker sandboxes |
@@ -275,6 +276,7 @@ npm install @computesdk/aws              # AWS providers (@computesdk/aws/ec2, @
 npm install @computesdk/bead             # bead provider
 npm install @computesdk/beam             # Beam provider
 npm install @computesdk/blaxel           # Blaxel provider
+npm install @computesdk/blinkvm          # BlinkVM microVM sandboxes
 npm install @computesdk/boat             # Boat Ubuntu cloud sandboxes
 npm install @computesdk/boxlite          # BoxLite provider
 npm install @computesdk/brezel           # Brezel provider
@@ -348,6 +350,7 @@ See individual provider READMEs for details:
 - **[@computesdk/bead](./packages/bead)** - E2B-compatible Firecracker microVMs with standard sizes, streaming, files, preview URLs, pause/resume and snapshots
 - **[@computesdk/beam](./packages/beam)** - Serverless cloud sandboxes
 - **[@computesdk/blaxel](./packages/blaxel)** - Agent sandboxes with custom images
+- **[@computesdk/blinkvm](./packages/blinkvm)** - BlinkVM Linux microVM sandboxes with command streaming, files, private preview URLs, pause/resume and snapshots
 - **[@computesdk/boat](./packages/boat)** - Boat Ubuntu cloud sandboxes with reconnecting command streams, named snapshots/templates, signed file transfers, and HTTPS previews
 - **[@computesdk/boxlite](./packages/boxlite)** - BoxLite hardware-isolated microVMs over the BoxLite REST API, with synchronous exec and lazy VM boot
 - **[@computesdk/brezel](./packages/brezel)** - Self-hosted Firecracker sandboxes with immutable environments
