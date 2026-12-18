@@ -164,8 +164,6 @@ const textDecoder = new TextDecoder();
 /** The TTL (ms) each created handle was given, for `getInfo().timeout`. */
 const sandboxTimeouts = new WeakMap<CodewireSandboxHandle, number>();
 
-
-
 function resolveApiKey(config: CodewireConfig): string {
   const apiKey = config.apiKey ?? process.env.CODEWIRE_API_KEY;
   if (!apiKey) {
@@ -804,6 +802,12 @@ export const codewire = defineProvider<
           }
         },
 
+        // Hosted Codewire daemons serve `/workspace`, `/tmp`, `/var/tmp`, `/home`,
+        // and non-platform rootfs paths natively over FileService (only platform
+        // dirs, kernel pseudo-fs, and symlinks are refused). `environments.uploadFile`
+        // uses client-streaming `FileService/UploadFile` (and `UploadFilePart` above
+        // 64 MiB), which is not subject to the 2-concurrent-batch admission limit
+        // that applies only to `FileService/WriteFiles`.
         writeFile: async (
           handle: CodewireSandboxHandle,
           filePath: string,

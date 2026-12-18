@@ -869,7 +869,114 @@ describe('codewire native FileService upload and remove wiring', () => {
       listFilesSpy.mockRestore();
     }
   });
+
+  it('dispatches concurrent writeFile calls in parallel via UploadFile without 2-slot serialization', async () => {
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
+    probe.close();
+
+    const fakeEnv = {
+      id: 'env-conc-1',
+      isolation_tier: 'standard',
+      state: 'running',
+      created_at: '2026-01-01T00:00:00.000Z',
+      files: Object.create(Files.prototype) as Files,
+    };
+    const fakeSandbox = {
+      id: 'env-conc-1',
+      state: 'running',
+      environment: fakeEnv,
+      commands: { run: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })) },
+      waitReady: vi.fn(async () => {}),
+    } as unknown as Sandbox;
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    const createSpy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox);
+    const uploadSpy = vi.spyOn(environmentsProto, 'uploadFile').mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>((resolve) => resolvers.push(resolve));
+      inFlight -= 1;
+    });
+
+    const provider = codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+
+    try {
+      const instance = await provider.instances.create();
+      const writes = Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+          instance.filesystem.writeFile(i % 2 === 0 ? `/workspace/c-${i}.txt` : `/tmp/c-${i}.txt`, `payload-${i}`)
+        )
+      );
+      await vi.waitFor(() => expect(resolvers.length).toBe(6));
+      expect(maxInFlight).toBe(6);
+      for (const resolve of resolvers) resolve();
+      await writes;
+      expect(uploadSpy).toHaveBeenCalledTimes(6);
+    } finally {
+      createSpy.mockRestore();
+      uploadSpy.mockRestore();
+    }
+  });
 });
+
+describe.skipIf(skipIntegration)(
+  'codewire live FileService non-workspace paths and concurrent writes',
+  () => {
+    it(
+      'supports mkdir, writeFile, exists, readFile, readdir, remove on /tmp and 8-way concurrent Promise.all writeFile',
+      async () => {
+        const provider = codewire({});
+        const sandbox = await provider.sandbox.create();
+        const tmpBase = `/tmp/csdk-fs-${Date.now()}`;
+        try {
+          // 1. Non-workspace paths (/tmp) through native FileService
+          await sandbox.filesystem.mkdir(`${tmpBase}/nested`);
+          await sandbox.filesystem.writeFile(`${tmpBase}/nested/hello.txt`, 'outside-workspace-ok');
+          expect(await sandbox.filesystem.exists(`${tmpBase}/nested/hello.txt`)).toBe(true);
+          expect(await sandbox.filesystem.readFile(`${tmpBase}/nested/hello.txt`)).toBe('outside-workspace-ok');
+          const entries = await sandbox.filesystem.readdir(`${tmpBase}/nested`);
+          expect(entries.some((e) => e.name === 'hello.txt' && e.type === 'file')).toBe(true);
+
+          // 2. 8-way concurrent Promise.all writeFile across /workspace and /tmp (no resource_exhausted)
+          const count = 8;
+          await Promise.all(
+            Array.from({ length: count }, (_, i) => {
+              const target = i % 2 === 0 ? `/workspace/conc-${i}.txt` : `${tmpBase}/conc-${i}.txt`;
+              return sandbox.filesystem.writeFile(target, `concurrent-payload-${i}`);
+            })
+          );
+          const readbacks = await Promise.all(
+            Array.from({ length: count }, (_, i) => {
+              const target = i % 2 === 0 ? `/workspace/conc-${i}.txt` : `${tmpBase}/conc-${i}.txt`;
+              return sandbox.filesystem.readFile(target);
+            })
+          );
+          for (let i = 0; i < count; i += 1) {
+            expect(readbacks[i]).toBe(`concurrent-payload-${i}`);
+          }
+
+          await sandbox.filesystem.remove(tmpBase);
+          expect(await sandbox.filesystem.exists(tmpBase)).toBe(false);
+        } finally {
+          await sandbox.destroy();
+        }
+      },
+      120_000
+    );
+  }
+);
 
 describe('codewire lifetime', () => {
   const NOW = Date.parse('2026-06-01T12:00:00.000Z');
