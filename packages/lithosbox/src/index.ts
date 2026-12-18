@@ -543,7 +543,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
             }
             if (isCapacity(err)) {
               capacitySince ??= Date.now()
-              if (Date.now() - capacitySince > CAPACITY_RETRY_WINDOW_MS) throw err
+              if (Date.now() - capacitySince >= (config.capacityRetryMs ?? CAPACITY_RETRY_WINDOW_MS)) throw err
               const ra = (err as LithosBoxApiError).retryAfterMs
               await sleep(ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4)))
               continue

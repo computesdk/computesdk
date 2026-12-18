@@ -129,6 +129,13 @@ describe('create', () => {
     expect(posts).toBe(2)
   })
 
+  it('gives up on the first capacity answer with capacityRetryMs: 0', async () => {
+    responder = () => ({ status: 503, body: { error: 'capacity', kind: 'placement' }, headers: { 'retry-after': '0' } })
+    await expect(lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, capacityRetryMs: 0 }).sandbox.create())
+      .rejects.toMatchObject({ name: 'LithosBoxApiError', status: 503, json: { error: 'capacity' } })
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+
   it('surfaces a cap refusal instead of retrying it', async () => {
     responder = () => ({ status: 429, body: { error: 'sandbox limit reached' } })
     await expect(provider().sandbox.create()).rejects.toThrow(/429/)
