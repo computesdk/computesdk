@@ -3875,8 +3875,8 @@ importers:
         specifier: ^1.40.0
         version: 1.58.2
       steel-sdk:
-        specifier: ^0.18.0
-        version: 0.18.0
+        specifier: ^0.26.0
+        version: 0.26.0
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -11125,8 +11125,8 @@ packages:
     resolution: {integrity: sha512-UhDfHmA92YAlNnCfhmq0VeNL5bDbiZGg7sZ2IvPsXubGkiNa9EC+tUTsjBRsYUAz87btI6/1wf4XoVvQ3uRnmQ==}
     engines: {node: '>=18'}
 
-  steel-sdk@0.18.0:
-    resolution: {integrity: sha512-OdW4OIakOooeqgLdn+BRf3yyfeFx4HJ713/7pSa3g82t8NmlURs9xPg4oBLWUttRzaY6oMGNTQtq0DEYg2nOJA==}
+  steel-sdk@0.26.0:
+    resolution: {integrity: sha512-mN/4fwBUSZqRzfy1SnkBH4M10HmSaSKBNAfkXcUidAoitCutcEKOifNctqB/vXITLSdK1GFUvutc+iSVqLF1SQ==}
 
   stream-browserify@3.0.0:
     resolution: {integrity: sha512-H73RAHsVBapbim0tU2JwwOiXUj+fikfiaoYAKHF3VJfA0pe2BCzkhAHBlLG6REzE+2WNZcxOXjK7lkso+9euLA==}
@@ -19978,7 +19978,7 @@ snapshots:
 
   stdin-discarder@0.2.2: {}
 
-  steel-sdk@0.18.0:
+  steel-sdk@0.26.0:
     dependencies:
       '@types/node': 18.19.123
       '@types/node-fetch': 2.6.13
