@@ -7,7 +7,10 @@ const { setTimeout, create } = vi.hoisted(() => {
 });
 vi.mock('e2b', async (importOriginal) => {
   const actual = await importOriginal<typeof import('e2b')>();
-  return { ...actual, Sandbox: { ...actual.Sandbox, create: (...args: unknown[]) => create(...args) } };
+  class Sandbox extends actual.Sandbox {
+    static create = create;
+  }
+  return { ...actual, Sandbox };
 });
 
 describe('bead lifetime (mock-only)', () => {

@@ -1,5 +1,6 @@
 import { ApiClient, ConnectionConfig, Sandbox as E2BSandbox, SandboxNotFoundError, type SandboxOpts } from 'e2b';
 import type { CreateInstanceOptions } from '@computesdk/provider';
+import { BeadSandbox } from './sandbox';
 
 type Config = { timeout?: number; nestedKvm?: boolean };
 type Receipt = { sandboxID?: unknown; domain?: unknown; envdVersion?: unknown; envdAccessToken?: unknown; trafficAccessToken?: unknown; nestedKvm?: unknown };
@@ -33,8 +34,7 @@ async function cleanup(id: string, connection: ApiOptions): Promise<boolean> {
 
 function sandbox(receipt: Receipt, connection: ApiOptions): E2BSandbox {
   if (!isUuid(receipt.sandboxID) || typeof receipt.domain !== 'string' || receipt.domain.trim() === '' || typeof receipt.envdVersion !== 'string' || !supportedEnvd(receipt.envdVersion) || typeof receipt.envdAccessToken !== 'string' || receipt.envdAccessToken === '' || typeof receipt.trafficAccessToken !== 'string' || receipt.trafficAccessToken === '') throw new Error('nestedKvm create failed: response omitted required sandbox access fields');
-  type ConstructorOptions = ConstructorParameters<typeof E2BSandbox>[0];
-  return new E2BSandbox({ ...connection, sandboxId: receipt.sandboxID, sandboxDomain: receipt.domain, envdVersion: receipt.envdVersion, envdAccessToken: receipt.envdAccessToken, trafficAccessToken: receipt.trafficAccessToken } as ConstructorOptions);
+  return new BeadSandbox({ ...connection, sandboxId: receipt.sandboxID, sandboxDomain: receipt.domain, envdVersion: receipt.envdVersion, envdAccessToken: receipt.envdAccessToken, trafficAccessToken: receipt.trafficAccessToken });
 }
 
 export async function createNestedKvmSandbox(config: Config, options: CreateInstanceOptions, baseConnection: ApiOptions, templateOrSnapshot?: string): Promise<E2BSandbox> {

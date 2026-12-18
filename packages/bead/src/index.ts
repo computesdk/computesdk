@@ -13,6 +13,7 @@ import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
 import { createNestedKvmSandbox } from './nested-kvm';
+import { BeadSandbox } from './sandbox';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions, StartProcessOptions,
@@ -142,8 +143,8 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
             return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
           }
           const sandbox = templateOrSnapshot
-            ? await E2BSandbox.create(templateOrSnapshot, createOpts)
-            : await E2BSandbox.create(createOpts);
+            ? await BeadSandbox.create(templateOrSnapshot, createOpts)
+            : await BeadSandbox.create(createOpts);
           if (!sandbox.sandboxId) throw new Error('bead create() returned a sandbox without an ID');
           return opened(sandbox, config);
         } catch (error) {
@@ -161,7 +162,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           const timeoutMs = info.state === 'paused'
             ? config.timeout ?? DEFAULT_TIMEOUT_MS
             : MIN_CONNECT_TIMEOUT_MS;
-          return opened(await E2BSandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
+          return opened(await BeadSandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
         } catch { return null; }
       },
 

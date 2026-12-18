@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "e2b": "^2.68.0",
+    "undici": "^8.14.1",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },
