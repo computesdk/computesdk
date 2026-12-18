@@ -15,11 +15,12 @@ import {
   escapeShellArg,
   InstanceSizeError,
   isUnifiedVolumeMounts,
+  lifetimeSeconds,
   resolveVolumeRef,
   withVolumeSettle,
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
-import { baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
+import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
 import type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
 
 export { DEFAULT_BASE_URL, MIOSA_SIZE_CONTRACTS, miosaMetadata } from "./metadata";
@@ -2861,6 +2862,9 @@ const createMiosaProvider = defineProvider<
   sizes: miosaSizes,
   methods: {
     instances: {
+      lifetime: miosaLifetime,
+      // See metadata.ts: 30 s server default for an untimed command; no published maximum.
+      commandLimit: miosaCommandLimit,
       create: async (config: MiosaConfig, options?: CreateInstanceOptions) => {
         const rawVolumes: unknown = options?.volumes;
         const hasVolumes =
@@ -2886,7 +2890,8 @@ const createMiosaProvider = defineProvider<
         }
 
         const timeoutMs =
-          options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+          options?.timeout ??
+          (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_TIMEOUT_MS);
         const persistentOption = (
           options as { persistent?: unknown } | undefined
         )?.persistent;
@@ -2905,7 +2910,12 @@ const createMiosaProvider = defineProvider<
           // default of persistent=true would checkpoint throwaway VMs and race
           // teardown, adding latency and leaving unnecessary storage behind.
           persistent: parsePersistentOption(persistentOption),
-          timeout_sec: Math.ceil(timeoutMs / 1000),
+          // `timeout_sec` tops out at 86400 s; a longer lifetime runs as
+          // `always_on` (no timeout enforcement until deleted) and the platform
+          // enforces its own deadline. See `miosaLifetime`.
+          ...(timeoutMs > MIOSA_MAX_TIMEOUT_MS
+            ? { always_on: true }
+            : { timeout_sec: lifetimeSeconds(timeoutMs) }),
         };
         const region = options?.region;
         if (region !== undefined) body.region = region;
@@ -3274,7 +3284,8 @@ const createMiosaProvider = defineProvider<
           provider: "miosa",
           status: missing ? "stopped" : toStatus(record.state),
           createdAt: toCreatedAt(record.created_at),
-          timeout: toMs(record.timeout_sec),
+          // always_on sandboxes have no timeout: 0 means unbounded.
+          timeout: record.always_on === true ? 0 : toMs(record.timeout_sec),
           metadata: {
             slug: record.slug,
             templateId: record.template_id,

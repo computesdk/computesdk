@@ -140,7 +140,7 @@ describe('modal sandbox creation', () => {
 
     expect(sandbox.sandboxId).toBe('sb-test');
     expect(createSandbox).toHaveBeenCalledTimes(1);
-    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'vm', encryptedPorts: [38989] });
+    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'vm', encryptedPorts: [38989], timeoutMs: 300000 });
   });
 
   it('boots from a caller-supplied registry image instead of the default', async () => {
@@ -150,7 +150,7 @@ describe('modal sandbox creation', () => {
     expect(fromRegistry).toHaveBeenCalledWith('python:3.12-slim');
     expect(fromId).not.toHaveBeenCalled();
     // `image` is a provider-level option, not a Modal create parameter.
-    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'vm', encryptedPorts: [38989] });
+    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'vm', encryptedPorts: [38989], timeoutMs: 300000 });
   });
 
   it('falls back to the default image for a blank one', async () => {
@@ -181,7 +181,7 @@ describe('modal sandbox creation', () => {
     const provider = modal({ tokenId: 't', tokenSecret: 's' });
     await provider.sandbox.create({ runtime: 'gvisor' });
 
-    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'gvisor', encryptedPorts: [38989] });
+    expect(createSandbox).toHaveBeenCalledWith({}, {}, { runtime: 'gvisor', encryptedPorts: [38989], timeoutMs: 300000 });
   });
 
   it('defaults GPU sandboxes to gVisor and keeps other sandbox options', async () => {
@@ -203,6 +203,44 @@ describe('modal sandbox creation', () => {
       env: { TEST: 'value' },
       name: 'gpu-sandbox',
     });
+  });
+});
+
+describe('modal lifetime', () => {
+  beforeEach(() => { createSandbox.mockClear(); });
+  const sentTimeout = () => createSandbox.mock.calls.at(-1)![2].timeoutMs;
+
+  it('declares the 24h max and 5 min default, not extendable', () => {
+    expect(modal({ tokenId: 't', tokenSecret: 's' }).sandbox.lifetime).toEqual({ maxMs: 86_400_000, defaultMs: 300_000, extendable: false });
+  });
+
+  it('sends the default lifetime when no timeout is set, and reports it from getInfo', async () => {
+    const sandbox = await modal({ tokenId: 't', tokenSecret: 's' }).sandbox.create();
+    expect(sentTimeout()).toBe(300_000);
+    expect((await sandbox.getInfo()).timeout).toBe(300_000);
+  });
+
+  it('rounds a create timeout up to whole seconds', async () => {
+    const sandbox = await modal({ tokenId: 't', tokenSecret: 's' }).sandbox.create({ timeout: 90_500 });
+    expect(sentTimeout()).toBe(91_000);
+    expect((await sandbox.getInfo()).timeout).toBe(91_000);
+  });
+
+  it('uses config.timeout, sent unchanged past the 24h max', async () => {
+    await modal({ tokenId: 't', tokenSecret: 's', timeout: 120_000 }).sandbox.create();
+    expect(sentTimeout()).toBe(120_000);
+    await modal({ tokenId: 't', tokenSecret: 's', timeout: 7 * 86_400_000 }).sandbox.create();
+    expect(sentTimeout()).toBe(7 * 86_400_000);
+  });
+
+  it('forwards the lifetime when restoring a snapshot', async () => {
+    await modal({ tokenId: 't', tokenSecret: 's' }).sandbox.create({ snapshotId: 'im-snap', timeout: 3_600_000 });
+    expect(sentTimeout()).toBe(3_600_000);
+  });
+
+  it('passes a create timeout above 24h through for Modal to accept or reject', async () => {
+    await modal({ tokenId: 't', tokenSecret: 's' }).sandbox.create({ timeout: 86_401_000 });
+    expect(sentTimeout()).toBe(86_401_000);
   });
 });
 

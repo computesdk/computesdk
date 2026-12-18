@@ -5,8 +5,8 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 // Persistent sandbox limits: vcpu_count 1-32, mem_size_mib 256-65536 (integers).
 export const ARCHIL_MAX_VCPUS = 32;
@@ -58,7 +58,15 @@ export interface ArchilConfig {
    * persistent VM).
    */
   execution?: ArchilExecutionMode;
+  /**
+   * The account's plan, for the declared lifetime limit (`maxMs`). Without it the Free
+   * plan's 30 minutes are declared. Timeouts are sent as given either way.
+   */
+  lifetimePlan?: ArchilLifetimePlan;
 }
+
+/** Plans with a published session length (see archilLifetime). */
+export type ArchilLifetimePlan = 'free' | 'developer' | 'team';
 
 export function resolveExecution(config: ArchilConfig): ArchilExecutionMode {
   if (config.execution) return config.execution;
@@ -127,6 +135,26 @@ export const archilSizes: InstanceSizeResolver<ArchilConfig> = (config, profile,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const archilPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
+// `maxTtlSeconds` is "60–86,400 seconds" (a session pauses after at most 24 hours), and "On the Free
+// plan, a session lasts at most 30 minutes ... a longer `maxTtlSeconds` ... is refused with `403`"
+// (https://docs.archil.com/compute/sandboxes/introduction, "Setting a time to live";
+// https://docs.archil.com/reference/limits, "Max session length"). No `defaultMs`: Archil's own
+// default (24 h, 30 min on Free) applies when no `timeout` is sent, and it depends on the plan.
+export const archilLifetime: { readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<ArchilLifetimePlan, number>> } = {
+  maxMs: 1_800_000,
+  maxMsByPlan: { free: 1_800_000, developer: 86_400_000, team: 86_400_000 },
+};
+
+/** The lifetime for a config: with `lifetimePlan`, that plan's limit is `maxMs`. */
+export function archilLifetimeFor(config: ArchilConfig = {}): { readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+  return lifetimeForPlan('Archil', archilLifetime, config.lifetimePlan);
+}
+
+// Persistent VMs (the default) run commands over Archil's process WebSocket (`disk` SDK
+// vm.processes.start), with no client deadline unless `timeout` is given; Archil documents no
+// per-command maximum. Opt-in exec mode is one HTTP request (disks.exec) on the SDK's undici agent.
+export const archilCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /**
  * The provider's declarations for a config, matching `archil(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -136,12 +164,12 @@ export function archilMetadata(config: ArchilConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'archil',
     sizes: createInstanceSizeManager(config, archilSizes),
     regions: createRegionManager(config, archilRegions),
-    sandbox: { pause: archilPauseCapabilities },
+    sandbox: { lifetime: { ...archilLifetimeFor(config), extendable: false }, commandLimit: archilCommandLimit, pause: archilPauseCapabilities },
   };
 }

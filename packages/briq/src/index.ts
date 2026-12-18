@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { BriqOperationError, type SandboxSize, fail, nativeSandbox } from '@briq-cloud/sdk';
+import { Briq, BriqOperationError, type SandboxSize, fail, nativeSandbox } from '@briq-cloud/sdk';
 import {
   type CommandResult,
   type CreateInstanceOptions,
@@ -9,7 +9,7 @@ import {
 } from '@computesdk/provider';
 import { protect, sanitized } from './factory-errors';
 import { DAEMON_SHA256, IMAGE, daemonPayload, launch } from './launcher';
-import { BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
+import { briqLifetime, briqCommandLimit, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
 import type { BriqConfig, BriqInstance } from './types';
 export { briqMetadata };
 export type { BriqConfig, BriqInstance } from './types';
@@ -47,6 +47,13 @@ export function briq(config: BriqConfig = {}) {
       marker: 'briq/computesdk-provider',
       // create is the POST alone: the first exec is the caller's own command.
       eagerChecks: false,
+    }));
+  // The REST client, for the stop/start calls the native factory doesn't make.
+  let rest: Briq | undefined;
+  const client = () =>
+    (rest ??= new Briq(resolveApiKey(config), {
+      baseUrl: config.baseUrl || process.env.BRIQ_API_URL || undefined,
+      ...(config.fetch ? { fetch: config.fetch } : {}),
     }));
   const directories = new Map<string, string>();
   const directory = (id: string) => directories.get(id) ?? '/workspace';
@@ -167,6 +174,8 @@ export function briq(config: BriqConfig = {}) {
     sizes: briqSizes,
     methods: {
       instances: {
+        lifetime: briqLifetime,
+        commandLimit: briqCommandLimit,
         async create(_config, options: CreateInstanceOptions = {}) {
           const supported = new Set([
             'provider',
@@ -177,6 +186,8 @@ export function briq(config: BriqConfig = {}) {
             'directory',
             'ephemeral',
             'size',
+            // Accepted and not sent: Briq has no lifetime cap (see briqLifetime).
+            'timeout',
           ]);
           for (const [key, value] of Object.entries(options)) {
             if (value !== undefined && !supported.has(key))
@@ -251,6 +262,14 @@ export function briq(config: BriqConfig = {}) {
         },
         runCommand: execute,
         streamCommand: execute,
+        // Briq's stop/start: the disk stays, the process starts again on resume.
+        async pause(instance) {
+          await client().stop(instance.id);
+        },
+        async resume(instance) {
+          await client().start(instance.id);
+        },
+        pauseCapabilities: briqPauseCapabilities,
         async getInfo(instance) {
           const row = await backend().native(instance.id).status();
           return {
@@ -259,7 +278,8 @@ export function briq(config: BriqConfig = {}) {
             status:
               row.state === 'running' ? 'running' : row.state === 'error' ? 'error' : 'stopped',
             createdAt: new Date(row.createdAt),
-            timeout: COMMAND_TIMEOUT,
+            // No fixed lifetime (see briqLifetime).
+            timeout: 0,
             metadata: JSON.parse(row.labels[META] ?? '{}'),
           };
         },
@@ -321,6 +341,8 @@ export function briq(config: BriqConfig = {}) {
     instance.runCommand = protect(instance.runCommand.bind(instance));
     instance.getInfo = protect(instance.getInfo.bind(instance));
     instance.destroy = protect(instance.destroy.bind(instance));
+    if (instance.pause) instance.pause = protect(instance.pause.bind(instance));
+    if (instance.resume) instance.resume = protect(instance.resume.bind(instance));
     const fs = instance.filesystem;
     fs.readFile = protect(fs.readFile.bind(fs));
     fs.writeFile = protect(fs.writeFile.bind(fs));
@@ -366,6 +388,9 @@ export function briq(config: BriqConfig = {}) {
     return instance;
   };
   const manager = {
+    lifetime: original.lifetime,
+    commandLimit: original.commandLimit,
+    pause: original.pause,
     create: protect(async (options?: CreateInstanceOptions) =>
       facade(await original.create(options)),
     ),

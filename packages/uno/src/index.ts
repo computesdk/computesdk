@@ -10,6 +10,7 @@
  * @see https://uno.place/docs/api
  */
 
+import { unoCommandLimit, unoLifetime } from './metadata'
 import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
 import type {
   CommandResult,
@@ -147,6 +148,8 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
   sizes: unoSizes,
   methods: {
     instances: {
+      lifetime: unoLifetime,
+      commandLimit: unoCommandLimit,
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         if (options?.snapshotId) return createFromSnapshot(config, options.snapshotId, options)
         const client = getClient(config)

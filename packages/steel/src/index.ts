@@ -142,10 +142,13 @@ function mapSessionOptions(options?: CreateBrowserSessionOptions): SessionCreate
     params.persistProfile = true;
   }
 
-  // Stealth wraps a few related flags. We toggle humanizeInteractions as the
-  // most user-visible knob and preserve explicit false values.
-  if (options.stealth !== undefined) {
-    params.stealthConfig = { humanizeInteractions: options.stealth };
+  // `stealth: true` runs Steel's Stealth browser. The CAPTCHA solver is turned
+  // on by `solveCaptcha` (off by default), so it is set alongside stealth.
+  if (options.stealth === true) {
+    params.stealth = true;
+    params.solveCaptcha = true;
+  } else if (options.stealth === false) {
+    params.stealth = false;
   }
 
   if (typeof options.proxies === 'boolean') {

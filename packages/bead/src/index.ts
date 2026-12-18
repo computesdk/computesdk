@@ -9,7 +9,7 @@
  */
 
 import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
 
 import type {
@@ -98,6 +98,15 @@ const opened = (sandbox: E2BSandbox, config: BeadConfig) => {
   configOf.set(sandbox, config);
   return { instance: sandbox, instanceId: sandbox.sandboxId };
 };
+
+/** The sandbox's end (`getInfo().endAt`), read fresh. Every sandbox has one. */
+async function sandboxEndAt(sandbox: E2BSandbox): Promise<Date> {
+  const endAt = (await sandbox.getInfo()).endAt;
+  if (!(endAt instanceof Date) || Number.isNaN(endAt.getTime())) {
+    throw new Error(`bead reported no readable end for sandbox ${sandbox.sandboxId}`);
+  }
+  return endAt;
+}
 
 export const bead = defineProvider<E2BSandbox, BeadConfig>({
   name: 'bead',
@@ -240,12 +249,22 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       },
       pauseCapabilities: { memory: true },
 
-      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS },
-      // No maximum is declared: the 24-hour limit in the e2b SDK docs is E2B's plan limit, not bead's.
-      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      // Unknown: bead publishes no maximum lifetime for create. `NewSandboxV2.timeout` is whole
+      // seconds, `format: int32, minimum: 1` (https://docs.bead.run/openapi.json): a field width,
+      // not a documented cap; the billing limits table names none either (https://docs.bead.run/billing.md).
+      // At the deadline the machine is deleted (https://docs.bead.run/sandbox.md).
+      lifetime: { unknown: true, defaultMs: DEFAULT_TIMEOUT_MS },
+      // Commands run through the e2b SDK's envd stream with its 60 s default disabled
+      // (`timeoutMs: 0`, launch() in process.ts); untimed commands run until they exit.
+      // bead documents no per-command maximum.
+      commandLimit: { unknown: true },
+      // setTimeout sets the sandbox to expire `timeoutMs` from now (e2b SDK index.d.ts `Sandbox.setTimeout`; bead serves the same API), so it gets
+      // what's left until `getInfo().endAt` (read fresh) plus `ms`. Every sandbox has an `endAt`.
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(ms);
+        const deadline = await sandboxEndAt(sandbox);
+        await sandbox.setTimeout(extendFromNowMs(deadline.getTime(), ms));
       },
+      getExpiresAt: (sandbox: E2BSandbox) => sandboxEndAt(sandbox),
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

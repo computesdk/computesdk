@@ -9,7 +9,8 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
-  LifetimeCapabilities,
+  DeclaredCommandLimit, LifetimeCapabilities,
+  PauseCapabilities,
   RegionManager,
 } from '@computesdk/provider';
 
@@ -45,20 +46,39 @@ export const briqSizes: InstanceSizeResolver<BriqConfig> = (_config, profile, op
 };
 
 /**
+ * No maximum: "Only a `ttl`, which you set, ends a briq at a given time", and
+ * "Without it, a briq lives until it is destroyed". This adapter sets none (a
+ * create `timeout` is accepted and not sent).
+ * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("Maximum lifetime", "Other stops")
+ */
+export const briqLifetime = { unbounded: true } as const;
+
+/**
+ * `pause` is Briq's stop: "Machine stopped, disk kept"; `resume` starts it and
+ * its process begins again, so memory and processes do not survive.
+ * https://briq.cloud/docs/concepts/lifecycle-and-sleep.md ("States").
+ */
+export const briqPauseCapabilities: PauseCapabilities = { memory: false };
+
+// @briq-cloud/sdk refuses a command `timeoutMs` above 3600000 (validate() in dist/index.js);
+// untimed commands are sent with COMMAND_TIMEOUT, 30 s (index.ts).
+export const briqCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 30_000 };
+
+/**
  * The provider's declarations for a config, matching `briq(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function briqMetadata(config: BriqConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'briq',
     sizes: createInstanceSizeManager(config, briqSizes),
     regions: createRegionManager(config),
-    sandbox: {},
+    sandbox: { lifetime: { ...briqLifetime, extendable: false }, commandLimit: briqCommandLimit, pause: briqPauseCapabilities },
   };
 }

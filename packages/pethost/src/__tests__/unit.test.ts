@@ -97,40 +97,57 @@ describe('pethost lifetime and idle timeout', () => {
     return mock.sent()[0].settings?.lifecycle;
   };
 
-  it('sends timeout as the idle timer, never as a lifetime', async () => {
-    expect(await lifecycleOf({}, { timeout: 90_500 })).toEqual({ deleteAfterIdleSeconds: 91 });
+  it("keeps a create's own idle timers when it also sets a timeout", async () => {
+    expect(await lifecycleOf({}, { timeout: 60_000, settings: { lifecycle: { pauseAfterIdleSeconds: 120, stopAfterIdleSeconds: 600 } } }))
+      .toEqual({ pauseAfterIdleSeconds: 120, stopAfterIdleSeconds: 600, deleteAfterSeconds: 60 });
   });
 
-  it('sends deleteAfterSeconds as the lifetime, beside the idle timer and the native lifecycle', async () => {
+  it('sends timeout as the lifetime (deleteAfterSeconds), rounded up, never as an idle timer', async () => {
+    expect(await lifecycleOf({}, { timeout: 90_500 })).toEqual({ deleteAfterSeconds: 91 });
+    expect(await lifecycleOf({}, { timeout: 72 * 3_600_000 })).toEqual({ deleteAfterSeconds: 259_200 });
+  });
+
+  it('sends idleTimeout as the idle timer, beside the lifetime and the native lifecycle', async () => {
     const native = { lifecycle: { pauseAfterIdleSeconds: 0 } };
-    expect(await lifecycleOf({ settings: native }, { deleteAfterSeconds: 240, timeout: 240_000 }))
+    expect(await lifecycleOf({ settings: native }, { idleTimeout: 240_000, timeout: 240_000 }))
       .toEqual({ pauseAfterIdleSeconds: 0, deleteAfterIdleSeconds: 240, deleteAfterSeconds: 240 });
   });
 
-  it("takes the config's lifetime, which a create's own replaces, 0 included", async () => {
+  it('lets timeout win over the native deleteAfterSeconds', async () => {
+    expect(await lifecycleOf({}, { deleteAfterSeconds: 60, timeout: 120_000 })).toEqual({ deleteAfterSeconds: 120 });
+  });
+
+  it("takes the config's lifetime (timeout or deleteAfterSeconds), which a create's own replaces, 0 included", async () => {
     expect(await lifecycleOf({ deleteAfterSeconds: 3600 })).toEqual({ deleteAfterSeconds: 3600 });
+    expect(await lifecycleOf({ timeout: 600_500 })).toEqual({ deleteAfterSeconds: 601 });
+    expect(await lifecycleOf({ timeout: 600_000, deleteAfterSeconds: 3600 })).toEqual({ deleteAfterSeconds: 600 });
     expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { deleteAfterSeconds: 0 })).toEqual({ deleteAfterSeconds: 0 });
+    expect(await lifecycleOf({ timeout: 600_000 }, { timeout: 60_000 })).toEqual({ deleteAfterSeconds: 60 });
+  });
+
+  it("sends a very long config timeout unchanged, for Pethost to judge", async () => {
+    expect(await lifecycleOf({ timeout: 1e13 })).toEqual({ deleteAfterSeconds: 1e10 });
   });
 
   it("lets a create's native lifecycle replace the config's timers, 0 included", async () => {
     for (const deleteAfterSeconds of [60, 0]) {
-      expect(await lifecycleOf({ deleteAfterSeconds: 3600 }, { settings: { lifecycle: { deleteAfterSeconds } } }))
+      expect(await lifecycleOf({ deleteAfterSeconds: 3600, timeout: 7_200_000 }, { settings: { lifecycle: { deleteAfterSeconds } } }))
         .toEqual({ deleteAfterSeconds });
     }
     for (const deleteAfterIdleSeconds of [60, 0]) {
-      expect(await lifecycleOf({ timeout: 600_000 }, { settings: { lifecycle: { deleteAfterIdleSeconds } } }))
+      expect(await lifecycleOf({ idleTimeout: 600_000 }, { settings: { lifecycle: { deleteAfterIdleSeconds } } }))
         .toEqual({ deleteAfterIdleSeconds });
     }
   });
 
   it("keeps the config's timers beside another native timer of a create", async () => {
-    expect(await lifecycleOf({ deleteAfterSeconds: 3600, timeout: 600_000 }, { settings: { lifecycle: { pauseAfterIdleSeconds: 0 } } }))
+    expect(await lifecycleOf({ deleteAfterSeconds: 3600, idleTimeout: 600_000 }, { settings: { lifecycle: { pauseAfterIdleSeconds: 0 } } }))
       .toEqual({ pauseAfterIdleSeconds: 0, deleteAfterIdleSeconds: 600, deleteAfterSeconds: 3600 });
   });
 
   it("lets a create's flat options replace its own native timers", async () => {
     const settings = { lifecycle: { deleteAfterSeconds: 60, deleteAfterIdleSeconds: 60 } };
-    expect(await lifecycleOf({}, { settings, deleteAfterSeconds: 120, timeout: 30_000 }))
+    expect(await lifecycleOf({}, { settings, timeout: 120_000, idleTimeout: 30_000 }))
       .toEqual({ deleteAfterSeconds: 120, deleteAfterIdleSeconds: 30 });
   });
 
@@ -176,20 +193,51 @@ describe('pethost extendLifetime', () => {
     return { provider, instance, sent: () => update.mock.calls.map(([request]) => request as UpdateSandboxRequest) };
   }
 
-  it('declares no default or cap, and extends', async () => {
-    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ extendable: true });
+  it('declares an unbounded lifetime with no default, and extends', async () => {
+    expect(pethost({ token: 't' }).instances.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
-  it('sets deleteAfterSeconds to the age plus ms, in whole seconds, keeping the other timers', async () => {
+  it('reports the lifetime (deleteAfterSeconds) as getInfo().timeout, 0 without one', async () => {
+    const { instance } = await setup(3600);
+    expect((await instance.getInfo()).timeout).toBe(3_600_000);
+    vi.restoreAllMocks();
+    const none = await setup(undefined);
+    expect((await none.instance.getInfo()).timeout).toBe(0);
+  });
+
+  it('adds ms to deleteAfterSeconds, in whole seconds, keeping the other timers', async () => {
     const { instance, sent } = await setup(3600);
     await instance.extendLifetime!(600_000);
-    expect(sent()).toEqual([{ sandboxId: 'sbx-1', ifRevision: 7n, settings: { lifecycle: { ...lifecycle, deleteAfterSeconds: 1601 } } }]);
+    expect(sent()).toEqual([{ sandboxId: 'sbx-1', ifRevision: 7n, settings: { lifecycle: { ...lifecycle, deleteAfterSeconds: 4200 } } }]);
   });
 
-  it('clamps to the largest deleteAfterSeconds Pethost takes', async () => {
+  it('adds ms to a deadline further out than ms, never shortening it', async () => {
+    const { instance, sent } = await setup(86_400);
+    await instance.extendLifetime!(60_000.5);
+    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBe(86_461);
+  });
+
+  it('sends a very long extension unchanged, for Pethost to judge', async () => {
     const { instance, sent } = await setup(3600);
     await instance.extendLifetime!(1e13);
-    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBe(0xffffffff);
+    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBeGreaterThanOrEqual(1e10);
+  });
+
+  it('reports createTime + deleteAfterSeconds as getExpiresAt, and extend sends that + ms', async () => {
+    const { instance, sent } = await setup(3600);
+    const expires = await instance.getExpiresAt!();
+    expect(expires).toEqual(new Date(created.getTime() + 3_600_000));
+    await instance.extendLifetime!(60_000);
+    const seconds = sent()[0].settings!.lifecycle!.deleteAfterSeconds!;
+    expect(created.getTime() + seconds * 1000).toBe(expires!.getTime() + 60_000);
+  });
+
+  it('reports null for a sandbox without a lifetime', async () => {
+    for (const none of [undefined, 0]) {
+      const { instance } = await setup(none);
+      expect(await instance.getExpiresAt!()).toBeNull();
+      vi.restoreAllMocks();
+    }
   });
 
   it('changes nothing for a sandbox without a lifetime', async () => {
@@ -205,7 +253,7 @@ describe('pethost extendLifetime', () => {
     const { instance, sent } = await setup(3600, [new SandboxesError('ABORTED', 'revision changed')]);
     await instance.extendLifetime!(60_000);
     expect(sent()).toHaveLength(2);
-    expect(sent()[1].settings?.lifecycle?.deleteAfterSeconds).toBe(1061);
+    expect(sent()[1].settings?.lifecycle?.deleteAfterSeconds).toBe(3660);
   });
 });
 

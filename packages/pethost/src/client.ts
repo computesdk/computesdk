@@ -19,15 +19,19 @@ export interface PethostConfig {
   /** Size of new sandboxes: SMALL, DEFAULT, LARGE or XLARGE. Default: the template's (DEFAULT for `base`). */
   size?: Size;
   /**
-   * Deletes a sandbox once it has been idle this many milliseconds (lifecycle.deleteAfterIdleSeconds,
-   * rounded up to a second). It counts idle time, so a sandbox kept busy lives on: deleteAfterSeconds
-   * caps its life.
+   * Lifetime in milliseconds: deletes a sandbox this long after its create, however busy it is
+   * (lifecycle.deleteAfterSeconds, rounded up to a second). A create's own `timeout` replaces it.
+   * Default: none (the sandbox runs until deleted), unless the template has one.
    */
   timeout?: number;
   /**
-   * Deletes a sandbox this many seconds after its create, however busy it is
-   * (lifecycle.deleteAfterSeconds), for a job, an eval or an agent's run that must not outlive its
-   * budget. 0 is never. Default: none, unless the template has one.
+   * Deletes a sandbox once it has been idle this many milliseconds (lifecycle.deleteAfterIdleSeconds,
+   * rounded up to a second). It counts idle time, so a sandbox kept busy lives on.
+   */
+  idleTimeout?: number;
+  /**
+   * The lifetime in seconds (lifecycle.deleteAfterSeconds) — the native form of `timeout`, which wins
+   * when both are set. 0 is never.
    */
   deleteAfterSeconds?: number;
   /**

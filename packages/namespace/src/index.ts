@@ -9,7 +9,7 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { namespaceMetadata, namespaceSizes, plainObject } from './metadata';
+import { namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, namespaceMetadata, namespaceSizes, plainObject } from './metadata';
 import type { NamespaceConfig, NamespaceSnapshotVolumeOptions } from './metadata';
 
 export { namespaceMetadata };
@@ -32,6 +32,8 @@ export interface NamespaceSandbox {
    * `snapshotId` restore). Commands default to it as their cwd.
    */
   snapshotVolumeMountPoint?: string;
+  /** Lifetime requested at create, in ms (unknown for an instance looked up by id). */
+  timeoutMs?: number;
 }
 
 
@@ -92,7 +94,8 @@ const API_ENDPOINTS = {
   CREATE_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/CreateInstance',
   DESCRIBE_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/DescribeInstance',
   LIST_INSTANCES: '/namespace.cloud.compute.v1beta.ComputeService/ListInstances',
-  DESTROY_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/DestroyInstance'
+  DESTROY_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/DestroyInstance',
+  EXTEND_INSTANCE: '/namespace.cloud.compute.v1beta.ComputeService/ExtendInstance'
 };
 
 const COMMAND_SERVICE = {
@@ -330,6 +333,22 @@ const handleApiErrors = (response: any) => {
     throw new Error(`Namespace API error: ${response.error}`);
   }
 };
+
+/**
+ * The instance's deadline (DescribeInstance `metadata.deadline`), read fresh, as epoch ms. Every Namespace
+ * instance has one, so a missing or unreadable one is an error.
+ */
+async function deadlineOf(sandbox: NamespaceSandbox): Promise<number> {
+  const responseData = await fetchNamespace(sandbox.token, API_ENDPOINTS.DESCRIBE_INSTANCE, {
+    method: 'POST',
+    body: JSON.stringify({ instance_id: sandbox.instanceId }),
+  });
+  const deadline = Date.parse(responseData?.metadata?.deadline ?? '');
+  if (!Number.isFinite(deadline)) {
+    throw new Error(`Namespace did not report instance ${sandbox.instanceId}'s deadline (metadata.deadline).`);
+  }
+  return deadline;
+}
 
 /** Calls that are safe to repeat: reads, and destroys (a second destroy is a no-op). */
 const IDEMPOTENT_ENDPOINTS = new Set<string>([
@@ -619,6 +638,8 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
 
   methods: {
     instances: {
+      lifetime: namespaceLifetime,
+      commandLimit: namespaceCommandLimit,
       create: async (config: NamespaceConfig, options?: CreateInstanceOptions) => {
         const { token } = await getAndValidateCredentials(config);
         const containerName = config.targetContainerName || 'main-container';
@@ -627,6 +648,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         const unifiedMounts = isUnifiedVolumeMounts(mounts) ? mounts : [];
         const instanceOptions = plainObject(options?.instanceOptions) as Record<string, any>;
         const containerOptions = plainObject(options?.containerOptions) as Record<string, any>;
+        const lifetimeMs = options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : NAMESPACE_DEFAULT_TIMEOUT_MS);
 
         try {
           // Snapshot volume: opt-in (config or per-create `snapshotVolume`),
@@ -735,14 +757,8 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
               }),
             }],
             documented_purpose: config.documentedPurpose || 'ComputeSDK sandbox',
-            deadline: new Date(
-              Date.now() +
-                (typeof options?.timeout === 'number' &&
-                Number.isFinite(options.timeout) &&
-                options.timeout > 0
-                  ? options.timeout
-                  : 60 * 60 * 1000)
-            ).toISOString()
+            // Absolute lifetime: Namespace deletes the instance at `deadline`.
+            deadline: new Date(Date.now() + Math.ceil(lifetimeMs)).toISOString()
           };
 
           const responseData = await fetchNamespace(token, API_ENDPOINTS.CREATE_INSTANCE, {
@@ -764,6 +780,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
             token,
             targetContainerName: containerName,
             createdAt: new Date(),
+            timeoutMs: lifetimeMs,
             ...(snapshotVolume && { snapshotVolumeMountPoint: snapshotVolume.mountPath }),
           };
 
@@ -936,6 +953,21 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options)), options);
       },
 
+      // "Every instance has a deadline, returned in `metadata.deadline`"; ExtendInstance `new_deadline` "Sets a
+      // later time" (https://namespace.so/docs/platform/instances/lifecycle.md#deadline; @namespacelabs/sdk 1.7.0
+      // compute_pb.d.ts `ExtendInstanceRequest`), so it gets that deadline (deadlineOf) plus `ms`.
+      getExpiresAt: async (sandbox: NamespaceSandbox): Promise<Date | null> => new Date(await deadlineOf(sandbox)),
+      extendLifetime: async (sandbox: NamespaceSandbox, ms: number): Promise<void> => {
+        const deadline = await deadlineOf(sandbox);
+        await fetchNamespace(sandbox.token, API_ENDPOINTS.EXTEND_INSTANCE, {
+          method: 'POST',
+          body: JSON.stringify({
+            instance_id: sandbox.instanceId,
+            new_deadline: new Date(deadline + Math.ceil(ms)).toISOString(),
+          }),
+        });
+      },
+
       getInfo: async (sandbox: NamespaceSandbox): Promise<InstanceInfo> => {
         // The handle's status is a snapshot; describe the instance live so a
         // long-held handle sees suspensions and destruction as they happen.
@@ -970,7 +1002,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
                 ? 'stopped'
                 : 'running',
           createdAt: sandbox.createdAt,
-          timeout: 0,
+          timeout: sandbox.timeoutMs ?? 0,
           metadata: {
             name: sandbox.name,
             commandServiceEndpoint: sandbox.commandServiceEndpoint,

@@ -15,11 +15,12 @@ import type {
   SandboxTemplate,
   SavedSnapshot,
 } from 'maritime-sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 
 import type {
   CommandResult,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   CreateTemplateOptions,
   FileEntry,
   InstanceInfo,
@@ -33,7 +34,11 @@ export interface MaritimeConfig {
   apiKey?: string;
   /** API base URL. Falls back to `MARITIME_API_URL`, then `https://api.maritime.sh` (both resolved by `maritime-sdk`). */
   baseUrl?: string;
-  /** Default sandbox time limit in milliseconds (60s to 24h). Maritime kills the sandbox when it passes. */
+  /**
+   * Default sandbox time limit in milliseconds when a create passes no `timeout`.
+   * Maritime kills the sandbox when it passes (60 s to 24 h; shorter rounds up
+   * to 60 s). Unset, or longer than 24 h: no time limit.
+   */
   timeout?: number;
 }
 
@@ -45,6 +50,28 @@ const NATIVE_CREATE_KEYS = [
 
 /** Foreground commands default to Maritime's 60s limit when no timeout is set; raise it to the API maximum. */
 const MAX_COMMAND_TIMEOUT_SECONDS = 3600;
+
+/**
+ * One foreground command: Maritime's `timeoutSeconds` is "1 to 3,600" (maritime-sdk 0.12.0
+ * `RunCommandOptions.timeoutSeconds`), and `runCommand` here clamps to it and sends 3600 when no
+ * `timeout` is given. Output streams over SSE, with an SDK attempt timeout of timeoutSeconds + 30.
+ */
+export const maritimeCommandLimit: DeclaredCommandLimit = { maxMs: MAX_COMMAND_TIMEOUT_SECONDS * 1000 };
+
+/**
+ * `timeLimitSeconds` is 60 to 86,400 (maritime-sdk `CreateSandboxParams.timeLimitSeconds`);
+ * without it a sandbox has no time limit. A lifetime beyond 24 h therefore sets no limit.
+ */
+const MIN_TIME_LIMIT_SECONDS = 60;
+const MAX_TIME_LIMIT_SECONDS = 86_400;
+
+/** ms → `timeLimitSeconds`: rounded up, at least 60 s; undefined (no limit) when unset, non-positive or over 24 h. */
+function maritimeTimeLimitSeconds(ms: number | undefined): number | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return undefined;
+  const seconds = lifetimeSeconds(ms);
+  if (seconds > MAX_TIME_LIMIT_SECONDS) return undefined;
+  return Math.max(MIN_TIME_LIMIT_SECONDS, seconds);
+}
 
 const clients = new Map<string, Maritime>();
 
@@ -195,7 +222,9 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
         for (const key of NATIVE_CREATE_KEYS) {
           if (options?.[key] !== undefined) (native as Record<string, unknown>)[key] = options[key];
         }
-        const timeLimitMs = timeout ?? config.timeout;
+        // A lifetime over 24 h can't be a Maritime time limit, so the sandbox gets none
+        // (it runs until deleted; the ComputeSDK platform enforces the deadline).
+        const timeLimitSeconds = maritimeTimeLimitSeconds(timeout ?? config.timeout);
         const from = snapshotId ?? templateId ?? image;
         try {
           const sandbox = await client.sandboxes.create({
@@ -204,9 +233,7 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
             ...(from ? { from } : {}),
             ...(envs ? { env: envs } : {}),
             ...(metadata ? { metadata: toStringRecord(metadata) } : {}),
-            ...(timeLimitMs !== undefined
-              ? { timeLimitSeconds: Math.min(86_400, Math.max(60, Math.ceil(timeLimitMs / 1000))) }
-              : {}),
+            ...(timeLimitSeconds !== undefined ? { timeLimitSeconds } : {}),
           });
           return { instance: sandbox, instanceId: sandbox.id };
         } catch (error) {
@@ -343,6 +370,14 @@ export const maritime = defineProvider<MaritimeSandbox, MaritimeConfig, Maritime
 
       // A resume may restore only the disk (`restoredFrom: 'disk_only'`), so running processes are not promised.
       pauseCapabilities: { memory: false },
+
+      // Without `timeLimitSeconds` a Maritime sandbox never ends by itself (maritime-sdk
+      // README: "`expiresAt` is null for a sandbox that never ends by itself (an idle
+      // timer, ...)"; `CreateSandboxParams.timeLimitSeconds` is optional). The idle
+      // timer pauses by default and the next call resumes it. Maritime has no call that
+      // moves a standard sandbox's time limit (`UpdateSandboxParams` has none), so no extend.
+      lifetime: { unbounded: true },
+      commandLimit: maritimeCommandLimit,
 
       getInstance: (sandbox: MaritimeSandbox): MaritimeSandbox => sandbox,
     },

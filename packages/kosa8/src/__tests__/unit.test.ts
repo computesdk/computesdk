@@ -113,6 +113,11 @@ describe('kosa8 create options', () => {
     expect(createBody({}, { timeout: 5_000 })).toEqual({ ttl_s: 60 });
   });
 
+  it('sends a timeout past 90 days as no delete time, and 90 days exactly as ttl_s', () => {
+    expect(createBody({}, { timeout: 90 * 86_400_000 })).toEqual({ ttl_s: 7_776_000 });
+    expect(createBody({}, { timeout: 91 * 86_400_000 })).toEqual({});
+  });
+
   it('boots an OCI image without the configured default template', () => {
     expect(createBody({ template: 'node', region: 'us-ash1' }, { image: 'node:22', timeout: 120_000 })).toEqual({
       image: 'node:22',
@@ -242,11 +247,11 @@ describe('kosa8 lifecycle', () => {
     ]);
   });
 
-  it('declares no lifetime limit', () => {
+  it('declares no maximum lifetime', () => {
     expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: true });
   });
 
-  it('extends delete_after to now + ms (not the old deadline + ms), never earlier, and leaves an unbounded sandbox alone', async () => {
+  it('moves delete_after ms later, never earlier, and leaves an unbounded sandbox alone', async () => {
     const deleteAfter = Date.now() + 600_000;
     let row: Record<string, unknown> = { ...sandboxRow, delete_after: deleteAfter };
     const calls = mockFetch((call) => {
@@ -254,21 +259,32 @@ describe('kosa8 lifecycle', () => {
       if (call.method === 'GET') return { status: 200, body: { sandbox: row } };
       return { status: 201, body: { sandbox: row } };
     });
+    const patches = () => calls.filter((c) => c.method === 'PATCH');
     const sandbox = await provider().sandbox.create();
-    // Already later than now + 60 s: nothing to do.
+    // Due in 10 minutes, extended 1 minute: due in 11, not shortened to 1.
     await sandbox.extendLifetime!(60_000);
-    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(0);
+    expect(patches()[0].url).toBe(`${API}/v1/sandboxes/sbx_123`);
+    expect(patches()[0].body).toEqual({ delete_after: deleteAfter + 60_000 });
+    // getExpiresAt reads the same delete_after that extend moved by ms.
+    expect(await sandbox.getExpiresAt!()).toEqual(new Date(deleteAfter));
+
+    // A delete time already passed counts from now.
+    row = { ...sandboxRow, delete_after: Date.now() - 5_000 };
     const now = Date.now();
     await sandbox.extendLifetime!(3_600_000);
-    const patch = calls.find((c) => c.method === 'PATCH')!;
-    expect(patch.url).toBe(`${API}/v1/sandboxes/sbx_123`);
-    expect(patch.body.delete_after).toBeGreaterThanOrEqual(now + 3_600_000);
-    expect(patch.body.delete_after).toBeLessThan(now + 3_600_000 + 5_000);
+    expect(patches()[1].body.delete_after).toBeGreaterThanOrEqual(now + 3_600_000);
+    expect(patches()[1].body.delete_after).toBeLessThan(now + 3_600_000 + 5_000);
+
+    // Past 90 days from now the delete time is cleared rather than refused.
+    row = { ...sandboxRow, delete_after: Date.now() + 2 * 86_400_000 };
+    await sandbox.extendLifetime!(89 * 86_400_000);
+    expect(patches().at(-1)!.body).toEqual({ delete_after: null });
 
     row = { ...sandboxRow, delete_after: null };
     const before = calls.length;
     await sandbox.extendLifetime!(60_000);
     expect(calls.slice(before).map((c) => c.method)).toEqual(['GET']);
+    expect(await sandbox.getExpiresAt!()).toBeNull();
   });
 
   it('fails to extend a lifetime when the sandbox is deleted before the update (PATCH 404)', async () => {

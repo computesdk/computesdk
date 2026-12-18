@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -50,6 +51,18 @@ export const railwaySizes: InstanceSizeResolver<RailwayConfig> = (_config, profi
   return { status: 'supported', nativeOptions: { resources: { cpu: profile.vcpus, memoryGB } } };
 };
 
+// Unbounded: a sandbox has no lifetime field, only an idle timer, and "On Hobby
+// and Pro, set `idleTimeoutMinutes: 0` for an infinite TTL"
+// (https://docs.railway.com/sandboxes#disable-the-idle-timeout). The idle timer
+// itself does not count as a maximum timeout.
+export const railwayLifetime = { unbounded: true } as const;
+
+// Unknown: commands stream over the SDK's exec WebSocket (`sandbox.exec`, no
+// `timeoutSec` sent; railway 3.23.1 dist/index.js) and the docs state no limit on
+// one command (https://docs.railway.com/sandboxes). Only `execHttp`, which this
+// adapter doesn't use, documents one (2 min default, 10 max).
+export const railwayCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /**
  * The provider's declarations for a config, matching `railway(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
@@ -59,12 +72,12 @@ export function railwayMetadata(config: RailwayConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'railway',
     sizes: createInstanceSizeManager(config, railwaySizes),
     regions: createRegionManager(config, railwayRegions),
-    sandbox: {},
+    sandbox: { lifetime: { ...railwayLifetime, extendable: false }, commandLimit: railwayCommandLimit },
   };
 }

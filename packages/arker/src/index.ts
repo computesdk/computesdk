@@ -7,8 +7,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
-import { arkerLifetime, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
+import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef } from '@computesdk/provider';
+import { arkerLifetime, arkerCommandLimit, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
 import type { ArkerConfig } from './metadata';
 
 export { arkerMetadata } from './metadata';
@@ -101,7 +101,7 @@ const MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
  */
 const lifetimeRule = (timeoutMs: number | undefined): ScheduleRule | null =>
   timeoutMs && timeoutMs <= MAX_LIFETIME_MS
-    ? { type: 'schedule', after_created: Math.max(1, Math.ceil(timeoutMs / 1000)), action: 'delete' }
+    ? { type: 'schedule', after_created: lifetimeSeconds(timeoutMs), action: 'delete' }
     : null;
 /** How long `pause` waits for the suspend to take effect. */
 const PAUSE_TIMEOUT_MS = 60_000;
@@ -115,20 +115,37 @@ const patchRule = (vm: VM, id: string, rule: Record<string, unknown> | null) =>
   vm.update({ policies: { rules: { [id]: rule } } } as unknown as PatchVmRequest);
 
 /**
- * Keep a sandbox `ms` more from now. Its lifetime rule counts from its
- * creation, so `after_created` becomes its age plus `ms`, in whole seconds
- * rounded up. Past the 30 days Arker schedules, the rule is removed, as
- * create leaves such a sandbox without one: it lives until it is destroyed.
- * A sandbox without the rule has no deadline, so nothing changes.
+ * Move a sandbox's deletion `ms` later. Its lifetime rule counts from its
+ * creation (`after_created`, seconds), so the rule becomes its current
+ * `after_created` plus `ms`; one already passed counts from the sandbox's age.
+ * Past the 30 days Arker schedules, the rule is removed, as create leaves such
+ * a sandbox without one: it lives until it is destroyed. A sandbox without the
+ * rule has no deadline, so nothing changes.
  */
 async function extendLifetime(sandbox: VM, ms: number): Promise<void> {
+  const deadline = await arkerDeadline(sandbox);
+  if (!deadline) return;
+  // `after_created` + ms, from the deadline; one already passed counts from now.
+  const lifetimeMs = Math.max(deadline.at, Date.now()) + ms - deadline.created;
+  await patchRule(sandbox, LIFETIME_RULE, lifetimeRule(lifetimeMs));
+}
+
+/**
+ * A sandbox's deletion time, read fresh: its creation plus the lifetime rule's
+ * `after_created`. Null for a sandbox without the rule.
+ */
+async function arkerDeadline(sandbox: VM): Promise<{ at: number; created: number } | null> {
   const fresh = await sandbox.refresh();
   const rule = fresh.policies?.rules?.[LIFETIME_RULE] as ScheduleRule | undefined | null;
-  if (rule?.type !== 'schedule' || rule.after_created === undefined) return;
+  if (rule?.type !== 'schedule' || rule.after_created === undefined) return null;
   const created = fresh.created_at ? Date.parse(fresh.created_at) : Number.NaN;
-  if (Number.isNaN(created)) throw new Error(`Arker did not answer when VM ${sandbox.id} was created, so its lifetime cannot be extended`);
-  const lifetimeMs = Date.now() - created + Math.max(ms, 0);
-  await patchRule(sandbox, LIFETIME_RULE, lifetimeRule(Math.max(lifetimeMs, 1)));
+  if (Number.isNaN(created)) throw new Error(`Arker did not answer when VM ${sandbox.id} was created, so its deletion time is unknown`);
+  return { at: created + rule.after_created * 1000, created };
+}
+
+async function getExpiresAt(sandbox: VM): Promise<Date | null> {
+  const deadline = await arkerDeadline(sandbox);
+  return deadline ? new Date(deadline.at) : null;
 }
 
 const isNotFound = (err: unknown): boolean => err instanceof ArkerError && err.status === 404;
@@ -285,7 +302,7 @@ async function holdAwake(vm: VM, timeoutMs: number): Promise<boolean> {
       session_id,
       time_to_background: 0,
       idempotencyKey: randomUUID(),
-      ...(timeoutMs ? { timeout: Math.max(1, Math.ceil(timeoutMs / 1000)) } : {}),
+      ...(timeoutMs ? { timeout: lifetimeSeconds(timeoutMs) } : {}),
     });
   } catch (err) {
     await vm.deleteSession(session_id).catch(() => {});
@@ -746,7 +763,7 @@ export const arker = defineProvider<VM, ArkerConfig>({
         const runOptions: Omit<RunOptions, 'time_to_background'> = {};
         // ComputeSDK's timeout is milliseconds; Arker's is seconds (rounded up so a
         // sub-second timeout stays non-zero — 0 means "no limit" to Arker).
-        if (options?.timeout) runOptions.timeout = Math.max(1, Math.ceil(options.timeout / 1000));
+        if (options?.timeout) runOptions.timeout = lifetimeSeconds(options.timeout);
 
         // A command starts a paused VM, so the sandbox is no longer paused.
         pausedVms.delete(sandbox.id);
@@ -886,10 +903,12 @@ export const arker = defineProvider<VM, ArkerConfig>({
       },
       pauseCapabilities: arkerPauseCapabilities,
 
-      // Arker deletes a VM only by a rule: without a timeout (or with one past
-      // the 30 days a rule schedules) a sandbox lives until it is destroyed.
+      // A timeout up to 30 days becomes an `after_created` delete rule; a longer
+      // one (or none) sets no rule. See arkerLifetime.
       lifetime: arkerLifetime,
+      commandLimit: arkerCommandLimit,
       extendLifetime,
+      getExpiresAt,
 
       // --- Filesystem: file bodies over Arker's native sync API, the rest over runCommand ---
 

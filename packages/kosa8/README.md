@@ -84,7 +84,7 @@ interface Kosa8Config {
 |---|---|---|
 | `templateId` | `template` | A template key from `template.list()`. The template sets the sandbox's vCPUs, memory and image. |
 | `region` | `region` | A region id such as `eu-hel1`. |
-| `timeout` (ms) | `ttl_s` | The sandbox is deleted when its lifetime ends. Rounded up to whole seconds; the API's minimum is 60 s and maximum 90 days. Without it, a sandbox lives until destroyed. |
+| `timeout` (ms) | `ttl_s` | The sandbox is deleted when its lifetime ends. Rounded up to whole seconds; the API's minimum is 60 s. Past its maximum of 90 days, no `ttl_s` is sent. Without it, a sandbox lives until destroyed. |
 | `sleepAfterSeconds` | `sleep_after_s` | Idle seconds before the sandbox sleeps; `0` never sleeps. |
 | `image` | `image` | An OCI image reference such as `node:22`. The sandbox boots a VM of its own (2 vCPU / 4 GiB) from it, and `create` resolves once it runs. Needs a payment method on the organization. The configured default template does not apply. |
 | `snapshotId` | `snapshot` | A snapshot from `snapshot.create()`. The new sandbox is restored from it, memory and disk, on the snapshot's host, and takes its template, size and image from it, so `templateId`, `image` and `region` are refused with it. |
@@ -98,7 +98,7 @@ interface Kosa8Config {
 - **Command output**: `runCommand` results also carry `truncated`, `stdoutTruncated`, `stderrTruncated`, `stdoutBytes` and `stderrBytes` when the API reports them, so output cut off at the API's limit is not mistaken for the whole.
 - **Snapshots**: `snapshot.create(sandboxId)` saves the sandbox's memory and disk while it keeps running; `sandbox.create({ snapshotId })` restores it, as many times as you like, including after the source is destroyed. `snapshot.list()` and `snapshot.delete(id)` manage them.
 - **Pause and resume**: `pause()` puts the sandbox to sleep (memory and disk are snapshotted, its RAM is freed) and `resume()` wakes it. A command or file call sent to a sleeping sandbox also wakes it, so `getInfo()` reports a sleeping sandbox as `running`.
-- **Lifetime**: `extendLifetime(ms)` moves the delete time of a sandbox created with `timeout` to `ms` from now (at most 90 days ahead), never earlier. A sandbox created without `timeout` has no delete time, so `instances.lifetime` declares no limit (`unbounded: true`).
+- **Lifetime**: `extendLifetime(ms)` moves the delete time of a sandbox created with `timeout` `ms` later, never earlier; past the API's 90 days from now it clears the delete time. A sandbox created without `timeout` has no delete time, so `instances.lifetime` declares `unbounded`. An idle sandbox still sleeps after 300 s unless you pass `sleepAfterSeconds: 0`.
 - **Templates**: `template.list()` returns the templates your organization can start, with their size and regions
 
 ## Limitations

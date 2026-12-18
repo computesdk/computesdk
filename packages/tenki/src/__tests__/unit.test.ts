@@ -226,30 +226,73 @@ describe('luxor provider (mocked SDK)', () => {
     expect(sharedSession.state).toBe('RUNNING');
   });
 
-  it('declares its lifetime and extends from the refreshed deadline', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
-    expect(provider.sandbox.lifetime).toEqual({ defaultMs: 1_800_000, extendable: true });
-    const sandbox = await provider.sandbox.create();
+  it('sets up the full requested lifetime before returning a 72-hour sandbox', async () => {
     const now = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const session = new FakeSession();
+    session.timeoutAt = new Date(now + 24 * 3_600_000);
+    const create = vi.spyOn(FakeLuxorSandbox.prototype, 'createAndWait').mockImplementationOnce(async (options) => {
+      expect(options.maxDurationMs).toBe(24 * 3_600_000);
+      return session;
+    });
+    try {
+      await tenki({ apiKey: 'tk_test' }).sandbox.create({ minLifetimeMs: 72 * 3_600_000 });
+      expect(session.extends).toEqual([24 * 3_600_000, 24 * 3_600_000]);
+      expect(session.timeoutAt.getTime()).toBe(now + 72 * 3_600_000);
+    } finally {
+      clock.mockRestore();
+      create.mockRestore();
+    }
+  });
+
+  it('declares its lifetime and moves the refreshed deadline ms later', async () => {
+    const provider = tenki({ apiKey: 'tk_test' });
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true });
+    const sandbox = await provider.sandbox.create();
     sharedSession.extends = [];
     sharedSession.refreshes = 0;
-    sharedSession.timeoutAt = new Date(now + 300_000);
-    // 10 minutes wanted, 5 left: add 5 more.
+    sharedSession.timeoutAt = new Date(Date.now() + 3_600_000);
     await sandbox.extendLifetime!(600_000);
     expect(sharedSession.refreshes).toBe(1);
-    expect(sharedSession.extends).toEqual([300_000]);
-    // The deadline is already later: no call.
+    expect(sharedSession.extends).toEqual([600_000]);
+    // A deadline further out than ms still gets all of ms added: never shortened.
     await sandbox.extendLifetime!(60_000);
-    expect(sharedSession.extends).toEqual([300_000]);
+    expect(sharedSession.extends).toEqual([600_000, 60_000]);
     // Over 24h is split into calls of at most 24h each (one call is truncated at 24h).
     await sandbox.extendLifetime!(50 * 3_600_000 + 0.5);
-    expect(sharedSession.extends).toEqual([300_000, 86_400_000, 86_400_000, 2 * 3_600_000 - 600_000 + 1]);
-    // A sticky session has no deadline: nothing to extend.
+    expect(sharedSession.extends).toEqual([600_000, 60_000, 86_400_000, 86_400_000, 2 * 3_600_000 + 1]);
+  });
+
+  it('reports timeoutAt as getExpiresAt, and extend adds ms to it', async () => {
+    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    sharedSession.extends = [];
+    sharedSession.timeoutAt = new Date(Date.now() + 3_600_000);
+    const expires = await sandbox.getExpiresAt!();
+    expect(expires).toEqual(sharedSession.timeoutAt);
+    await sandbox.extendLifetime!(60_000);
+    expect(expires!.getTime() + sharedSession.extends.reduce((a, b) => a + b, 0)).toBe(expires!.getTime() + 60_000);
+  });
+
+  it('reports null for a sticky session', async () => {
+    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
     sharedSession.sticky = true;
-    await sandbox.extendLifetime!(100 * 3_600_000);
-    expect(sharedSession.extends).toHaveLength(4);
-    sharedSession.sticky = false;
+    try {
+      expect(await sandbox.getExpiresAt!()).toBeNull();
+    } finally {
+      sharedSession.sticky = false;
+    }
+  });
+
+  it('leaves a sticky session, which has no deadline, as it is', async () => {
+    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    sharedSession.extends = [];
+    sharedSession.sticky = true;
+    try {
+      await sandbox.extendLifetime!(100 * 3_600_000);
+      expect(sharedSession.extends).toEqual([]);
+    } finally {
+      sharedSession.sticky = false;
+    }
   });
 
   it('restores from a snapshot via create({ snapshotId })', async () => {

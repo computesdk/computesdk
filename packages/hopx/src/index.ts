@@ -12,7 +12,7 @@
  */
 
 import { Sandbox as HopxSandbox } from '@hopx-ai/sdk';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, lifetimeSeconds } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -36,6 +36,14 @@ export interface HopxConfig {
   template?: string;
   /** Base API URL for custom/staging environments */
   baseURL?: string;
+}
+
+/** When the sandbox expires: now plus `getTimeToExpiry()` (seconds), read fresh; null with no timeout. */
+async function hopxExpiresAt(sandbox: HopxSandbox): Promise<Date | null> {
+  const remainingS = await sandbox.getTimeToExpiry();
+  if (remainingS === null) return null;
+  if (typeof remainingS !== 'number' || !Number.isFinite(remainingS)) throw new Error(`HopX reported an unreadable time to expiry (${String(remainingS)})`);
+  return new Date(Date.now() + remainingS * 1000);
 }
 
 /**
@@ -404,13 +412,23 @@ export const hopx = defineProvider<HopxSandbox, HopxConfig>({
         return sandbox;
       },
 
-      // `timeoutSeconds` on create: "Auto-kill sandbox after specified seconds (default: no timeout)".
+      // No maximum: `timeoutSeconds` on create: "Auto-kill sandbox after specified seconds (default: no
+      // timeout)", and "No maximum - There's no maximum timeout limit (subject to your plan)"
+      // (https://docs.hopx.ai/api/control-plane/set-timeout); no plan publishes a lower one.
       lifetime: { unbounded: true },
-      // `setTimeout(seconds)` ends the sandbox that many seconds from now (must be > 0).
+      // `/commands/run` "timeout: Command timeout in seconds (default: 30)"
+      // (https://docs.hopx.ai/api/vm-agent/run-command.md); @hopx-ai/sdk 0.5.1 Commands.run sends
+      // `timeout || 30` with an axios (not fetch) deadline of timeout + 30 s. No maximum is documented.
+      commandLimit: { unknown: true, defaultMs: 30_000 },
+      // `setTimeout(seconds)` ends the sandbox that many seconds from now (must be > 0), so it gets
+      // what's left (`getTimeToExpiry()`: seconds, negative once expired, null with no timeout)
+      // plus `ms` (@hopx-ai/sdk dist/index.d.ts). A sandbox with no timeout is left as it is.
       extendLifetime: async (sandbox: HopxSandbox, ms: number): Promise<void> => {
-        if ((await sandbox.getTimeToExpiry()) === null) return;
-        await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)));
+        const deadline = await hopxExpiresAt(sandbox);
+        if (!deadline) return;
+        await sandbox.setTimeout(lifetimeSeconds(extendFromNowMs(deadline.getTime(), ms)));
       },
+      getExpiresAt: (sandbox: HopxSandbox) => hopxExpiresAt(sandbox),
     }
   }
 });

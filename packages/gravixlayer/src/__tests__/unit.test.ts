@@ -511,20 +511,9 @@ describe('create', () => {
     expect(calls('runtime.create')).toHaveLength(0)
   })
 
-  it('rejects a negative or non-finite timeout', async () => {
-    await expect(provider().sandbox.create({ timeout: -1 })).rejects.toThrow(/non-negative finite/)
-    await expect(provider().sandbox.create({ timeout: Number.NaN })).rejects.toThrow(
-      /non-negative finite/,
-    )
+  it.each([-1, 0, Number.NaN])('rejects an invalid lifetime (%s) before creating', async (timeout) => {
+    await expect(provider().sandbox.create({ timeout })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls('runtime.create')).toHaveLength(0)
-  })
-
-  it('allows a zero timeout and passes lifetime 0', async () => {
-    await provider().sandbox.create({ timeout: 0 })
-    expect(calls('runtime.create')[0].args[0]).toMatchObject({
-      timeout: 0,
-      requestTimeoutMs: 180_000,
-    })
   })
 
   it('sends the boot budget as requestTimeoutMs, keeping the lifetime field free', async () => {
@@ -791,36 +780,53 @@ describe('lifetime', () => {
     vi.useRealTimers()
   })
 
-  it('declares no deadline of its own; counted from now, it overshoots first and then sets now + ms in whole seconds', async () => {
+  it('declares no maximum lifetime; counted from now, it overshoots first and then moves the deadline ms later', async () => {
     const p = provider()
     expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true })
     const sandbox = await p.sandbox.create({ timeout: 60_000 })
     await sandbox.extendLifetime!(90_500)
-    // The runtime started an hour ago: the first value is safe under either
-    // reading, then the read-back shows "from now" and it comes down to ms.
-    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([3691, 91])
-    expect(timeoutAt()).toBe(NOW + 91_000)
+    // Due in 10 minutes, so the target is 691 s from now. The runtime started an
+    // hour ago: the first value is safe under either reading, then the read-back
+    // shows "from now" and it comes down to the target.
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([4291, 691])
+    expect(timeoutAt()).toBe(NOW + 691_000)
     await sandbox.extendLifetime!(1)
-    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([3691, 91, 3601, 1])
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([4291, 691, 4292, 692])
     // The create-time lease no longer describes the runtime; getInfo reads its deadline.
-    expect((await sandbox.getInfo()).timeout).toBe(3_601_000)
+    expect((await sandbox.getInfo()).timeout).toBe(4_292_000)
   })
 
-  it('counted from the start, reaches now + ms in one call and never sets a deadline in the past', async () => {
+  it('counted from the start, moves the deadline ms later in one call', async () => {
     h.state.timeoutCountsFrom = 'start'
     const sandbox = await provider().sandbox.create()
     await sandbox.extendLifetime!(1_800_000)
-    // Sending only 1800 s would land an hour in the past and could end the
-    // runtime before a fix-up; elapsed + ms is right under this reading.
-    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([5400])
-    expect(timeoutAt()).toBe(NOW + 1_800_000)
+    // The start-to-target time is right under this reading; it never moves the deadline earlier.
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([6000])
+    expect(timeoutAt()).toBe(NOW + 600_000 + 1_800_000)
   })
 
-  it('sends ms alone when the start time is unknown', async () => {
+  it('reports timeoutAt as getExpiresAt, and extend lands on it plus ms', async () => {
+    const sandbox = await provider().sandbox.create()
+    const end = await sandbox.getExpiresAt!()
+    expect(end).toEqual(new Date(NOW + 600_000))
+    await sandbox.extendLifetime!(90_000)
+    expect(timeoutAt()).toBe(end!.getTime() + 90_000)
+    h.state.timeoutAt = undefined
+    expect(await sandbox.getExpiresAt!()).toBeNull()
+  })
+
+  it('never shortens a deadline further out than ms', async () => {
+    h.state.timeoutAt = '2026-09-26T01:00:00.000Z'
+    const sandbox = await provider().sandbox.create()
+    await sandbox.extendLifetime!(60_000)
+    expect(timeoutAt()).toBe(NOW + 86_400_000 + 60_000)
+  })
+
+  it('refuses rather than guesses when the start time is unknown', async () => {
     const sandbox = await provider().sandbox.create()
     h.state.noStartedAt = true
-    await sandbox.extendLifetime!(600_000)
-    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([600])
+    await expect(sandbox.extendLifetime!(600_000)).rejects.toThrow(/no start time/)
+    expect(calls('setTimeout')).toEqual([])
   })
 
   it('leaves a runtime without a deadline alone', async () => {

@@ -124,6 +124,58 @@ describe("miosa provider", () => {
       expect(sandbox.provider).toBe("miosa");
     });
 
+    it("declares an unbounded lifetime with the 5-minute default", () => {
+      const provider = miosa({ apiKey: API_KEY });
+      expect(provider.sandbox.lifetime).toMatchObject({ unbounded: true, defaultMs: 300_000 });
+      expect("maxMs" in (provider.sandbox.lifetime ?? {})).toBe(false);
+    });
+
+    it("sends the 5-minute default as timeout_sec when no timeout is given", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY }).sandbox.create();
+      expect(requestBody(fetchMock).timeout_sec).toBe(300);
+      expect(requestBody(fetchMock).always_on).toBeUndefined();
+    });
+
+    it("rounds a sub-second timeout up to whole seconds", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY }).sandbox.create({ timeout: 90_500 });
+      expect(requestBody(fetchMock).timeout_sec).toBe(91);
+    });
+
+    it("sends exactly 24 h as timeout_sec 86400", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY }).sandbox.create({ timeout: 86_400_000 });
+      expect(requestBody(fetchMock).timeout_sec).toBe(86_400);
+      expect(requestBody(fetchMock).always_on).toBeUndefined();
+    });
+
+    it("runs a lifetime longer than 24 h as always_on with no timeout_sec", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY }).sandbox.create({ timeout: 72 * 3_600_000 });
+      const body = requestBody(fetchMock);
+      expect(body.always_on).toBe(true);
+      expect(body).not.toHaveProperty("timeout_sec");
+    });
+
+    it("uses always_on for a config timeout longer than 24 h", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY, timeout: 48 * 3_600_000 }).sandbox.create();
+      expect(requestBody(fetchMock).always_on).toBe(true);
+    });
+
+    it("treats a config timeout of 0 as unset, not a 1 s sandbox", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY, timeout: 0 }).sandbox.create();
+      expect(requestBody(fetchMock).timeout_sec).toBe(300);
+    });
+
+    it("uses always_on on the snapshot restore path too", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      await miosa({ apiKey: API_KEY }).sandbox.create({ snapshotId: "snap-1", timeout: 30 * 3_600_000 });
+      expect(requestBody(fetchMock)).toMatchObject({ snapshot_id: "snap-1", always_on: true });
+    });
+
     it("should map snapshotId to snapshot_id", async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
       const provider = miosa({ apiKey: API_KEY });
@@ -378,6 +430,13 @@ describe("miosa provider", () => {
         timeout: 300_000,
       });
       expect(info.metadata?.previewUrl).toBe("https://a1b2c3d4.miosa.ai");
+    });
+
+    it("reports timeout 0 for an always_on sandbox", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      const sandbox = await miosa({ apiKey: API_KEY }).sandbox.create({ timeout: 72 * 3_600_000 });
+      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord({ timeout_sec: null, always_on: true })));
+      expect((await sandbox.getInfo()).timeout).toBe(0);
     });
 
     it("should report live state rather than the cached create record", async () => {

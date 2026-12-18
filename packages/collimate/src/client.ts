@@ -137,6 +137,22 @@ export class CollimateClient {
     return this.request<SessionInfo[]>("GET", "/v1/sessions");
   }
 
+  /** Snapshot the sandbox to disk (memory and processes kept) and stop the meter. */
+  async suspendSession(sessionId: string): Promise<void> {
+    await this.request<unknown>(
+      "POST",
+      `/v1/sandboxes/${encodeURIComponent(sessionId)}/suspend`,
+    );
+  }
+
+  /** Resume a suspended sandbox by the same id. */
+  async resumeSession(sessionId: string): Promise<void> {
+    await this.request<unknown>(
+      "POST",
+      `/v1/sandboxes/${encodeURIComponent(sessionId)}/resume`,
+    );
+  }
+
   async deleteSession(sessionId: string, force = true): Promise<void> {
     const qs = force ? "?force=true" : "";
     try {

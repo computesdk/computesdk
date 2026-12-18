@@ -11,7 +11,9 @@ import type {
 import { TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import { runProviderCrudTest, runProviderTestSuite } from '@computesdk/test-utils';
 import { codewire } from '../index';
+import { codewireMetadata } from '../metadata';
 import {
+  DEFAULT_EXEC_TIMEOUT_MS,
   runCodewireCommand,
   startCodewireProcess,
   streamCodewireCommand,
@@ -666,7 +668,7 @@ describe('codewire context cache and snapshot delete retries', () => {
 describe('codewire lifetime', () => {
   const NOW = Date.parse('2026-06-01T12:00:00.000Z');
 
-  async function setup(envData: Record<string, unknown>) {
+  async function setup(envData: Record<string, unknown>, createOptions: Record<string, unknown> = {}) {
     const probe = new Codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
     const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
     const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
@@ -675,31 +677,132 @@ describe('codewire lifetime', () => {
     const fakeEnv = { id: 'env-1', isolation_tier: 'standard', state: 'running', created_at: '2026-06-01T11:00:00.000Z' };
     const fakeSandbox = { id: 'env-1', state: 'running', environment: fakeEnv, waitReady: vi.fn(async () => {}) } as unknown as Sandbox;
     const extendTtl = vi.fn(async (_s: number) => {});
+    const sandboxCreate = vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox);
+    const environmentCreate = vi.spyOn(environmentsProto, 'create').mockResolvedValue({ ...fakeEnv, waitReady: vi.fn(async () => {}) } as never);
     const spies = [
-      vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox),
+      sandboxCreate,
+      environmentCreate,
       vi.spyOn(environmentsProto, 'get').mockImplementation(async () => ({ ...fakeEnv, ...envData, extendTtl }) as never),
     ];
     const provider = codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
-    const instance = await provider.instances.create({});
-    return { provider, instance, extendTtl, restore: () => spies.forEach((s) => s.mockRestore()) };
+    const instance = await provider.instances.create(createOptions as never);
+    return { provider, instance, extendTtl, sandboxCreate, environmentCreate, restore: () => spies.forEach((s) => s.mockRestore()) };
   }
 
-  it('declares a one-hour default, no fixed max, and is extendable', () => {
-    expect(codewire({}).instances.lifetime).toEqual({ defaultMs: 3_600_000, extendable: true });
+  it('declares unbounded with a one-hour default, extendable', () => {
+    expect(codewire({}).instances.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
+    expect(codewireMetadata().sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 3_600_000, extendable: true });
   });
 
-  it('adds only what reaches now + ms, in whole seconds of at least 60', async () => {
+  it('declares an unknown command limit with the adapter default exec deadline', () => {
+    expect(codewire({}).instances.commandLimit).toEqual({ unknown: true, defaultMs: DEFAULT_EXEC_TIMEOUT_MS });
+    expect(codewireMetadata().sandbox.commandLimit).toEqual({ unknown: true, defaultMs: 300_000 });
+  });
+
+  it.each([
+    [undefined, 3600],
+    [1_500, 60],
+    [90_500, 91],
+    [72 * 3_600_000, 259_200],
+  ])('sends timeout %s as a %s-second TTL and reports it in getInfo', async (timeout, ttl) => {
+    const { instance, sandboxCreate, restore } = await setup({}, timeout === undefined ? {} : { timeout });
+    try {
+      expect(sandboxCreate).toHaveBeenCalledWith(expect.objectContaining({ timeout: ttl }));
+      expect((await instance.getInfo()).timeout).toBe(ttl * 1000);
+    } finally {
+      restore();
+    }
+  });
+
+  it('does not use the lifetime as the readiness deadline', async () => {
+    const probe = new Codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
+    const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    probe.close();
+    const waitReady = vi.fn(async () => {});
+    const spy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue({ id: 'env-1', state: 'starting', environment: { id: 'env-1' }, waitReady } as never);
+    try {
+      await codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' }).instances.create({ timeout: 72 * 3_600_000 });
+      expect(waitReady).toHaveBeenCalledWith({ timeout: 120_000, interval: 250 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('sends the TTL as ttl_seconds on the ports and snapshot-restore path', async () => {
+    const { environmentCreate, restore } = await setup({}, { timeout: 48 * 3_600_000, ports: [3000], snapshotId: 'snap-1' });
+    try {
+      expect(environmentCreate).toHaveBeenCalledWith(expect.objectContaining({ ttl_seconds: 172_800, source_snapshot_id: 'snap-1' }));
+    } finally {
+      restore();
+    }
+  });
+
+  it('moves the deadline ms later, in whole seconds of at least 60', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW + 600_000).toISOString() });
     try {
       await instance.extendLifetime!(1_800_500);
-      expect(extendTtl).toHaveBeenLastCalledWith(1201);
-      await instance.extendLifetime!(610_000);
+      expect(extendTtl).toHaveBeenLastCalledWith(1801);
+      await instance.extendLifetime!(10_000);
       expect(extendTtl).toHaveBeenLastCalledWith(60);
-      extendTtl.mockClear();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports shutdown_at as getExpiresAt, and extend adds ms to it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW + 600_000).toISOString() });
+    try {
+      const end = await instance.getExpiresAt!();
+      expect(end).toEqual(new Date(NOW + 600_000));
+      await instance.extendLifetime!(120_000);
+      // extendTtl adds to shutdown_at, so the new deadline is getExpiresAt + ms.
+      expect(end!.getTime() + extendTtl.mock.calls[0][0] * 1000).toBe(end!.getTime() + 120_000);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('getExpiresAt is null with no TTL and throws when shutdown_at is missing', async () => {
+    const none = await setup({});
+    try {
+      expect(await none.instance.getExpiresAt!()).toBeNull();
+    } finally {
+      none.restore();
+    }
+    const unknown = await setup({ ttl_seconds: 3600 });
+    try {
+      await expect(unknown.instance.getExpiresAt!()).rejects.toThrow(/shutdown_at/);
+    } finally {
+      unknown.restore();
+    }
+  });
+
+  it('never shortens a deadline further out than ms', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 86_400, shutdown_at: new Date(NOW + 20 * 3_600_000).toISOString() });
+    try {
       await instance.extendLifetime!(300_000);
-      expect(extendTtl).not.toHaveBeenCalled();
+      expect(extendTtl.mock.calls).toEqual([[300]]);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts a deadline already passed from now', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW - 120_000).toISOString() });
+    try {
+      await instance.extendLifetime!(600_000);
+      expect(extendTtl.mock.calls).toEqual([[720]]);
     } finally {
       restore();
       vi.useRealTimers();
@@ -719,7 +822,7 @@ describe('codewire lifetime', () => {
     }
   });
 
-  it('adds the whole ms when the deadline is unknown, and nothing when there is no TTL', async () => {
+  it('adds ms when the deadline is unknown, and nothing when there is no TTL', async () => {
     const unknown = await setup({ ttl_seconds: 3600 });
     try {
       await unknown.instance.extendLifetime!(600_000);

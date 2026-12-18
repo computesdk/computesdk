@@ -5,8 +5,8 @@
  * (the SDK carries a 16 MiB native binding). Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB } from "@computesdk/provider";
-import type { InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB, lifetimeForPlan } from "@computesdk/provider";
+import type { InstanceSizeResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
 
 export interface TensorlakeConfig {
   /** Tensorlake API key — falls back to TENSORLAKE_API_KEY environment variable */
@@ -19,6 +19,8 @@ export interface TensorlakeConfig {
   image?: string;
   /** Default timeout in milliseconds for sandboxes */
   timeout?: number;
+  /** Your Tensorlake plan, so the declared maximum lifetime is that plan's (default: Free's 2 hours) */
+  lifetimePlan?: "free" | "usage-credits";
 }
 
 /** Root disk pinned for standard sizes: Tensorlake's default and minimum. */
@@ -62,6 +64,26 @@ export const tensorlakeSizes: InstanceSizeResolver<TensorlakeConfig> = (_config,
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const tensorlakePauseCapabilities: PauseCapabilities = { memory: true, createOptions: { ephemeral: false } };
 
+// "Maximum session duration": Free "2 hours", Usage Credits "24 hours", Pro and
+// Enterprise "Unlimited" (https://docs.tensorlake.ai/platform/billing.md#plans-and-limits).
+// Without `lifetimePlan`, `maxMs` is Free's. Pro's "Unlimited" has no
+// number to list in `maxMsByPlan`, so it is left out.
+export const tensorlakeLifetime = {
+  maxMs: 7_200_000,
+  maxMsByPlan: { free: 7_200_000, 'usage-credits': 86_400_000 },
+} as const;
+
+/** {@link tensorlakeLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function tensorlakeLifetimeFor(config: TensorlakeConfig = {}) {
+  return lifetimeForPlan("tensorlake", tensorlakeLifetime, config.lifetimePlan);
+}
+
+// Unknown: untimed commands run as one streaming `POST /api/v1/processes/run`
+// through the SDK's native proxy client, created with no request timeout
+// (tensorlake 0.5.165 dist/index.js `run`, `proxyRequestTimeoutSec`); timed ones
+// start a process and follow it (streaming.ts). No documented maximum.
+export const tensorlakeCommandLimit: DeclaredCommandLimit = { unknown: true };
+
 /**
  * The provider's declarations for a config, matching `tensorlake(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -71,12 +93,12 @@ export function tensorlakeMetadata(config: TensorlakeConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: "tensorlake",
     sizes: createInstanceSizeManager(config, tensorlakeSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: tensorlakePauseCapabilities },
+    sandbox: { lifetime: { ...tensorlakeLifetimeFor(config), extendable: false }, commandLimit: tensorlakeCommandLimit, pause: tensorlakePauseCapabilities },
   };
 }

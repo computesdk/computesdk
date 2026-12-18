@@ -1,5 +1,50 @@
 # computesdk
 
+## 4.2.0
+
+### Minor Changes
+
+- 1d795be: Sandbox groups: create N sandboxes together and get them back once all are ready.
+
+  - SDK: `compute.instances.createMany({ count, spares, readyTimeoutMs, deadlineMs, maxAttempts, ...createOptions })` creates a group through the ComputeSDK platform router (`POST /api/v1/sandboxes/groups`), waits until it is ready, and returns ordinary instance handles plus `release()`. `spares` starts extras and keeps the first `count` ready; with `deadlineMs`, slow and failed creates are replaced until then. A group with nothing ready throws `InstanceGroupError` with the reason. Other providers refuse `createMany`.
+  - CLI: `compute new --count N [--spares --ready-timeout --deadline --max-attempts]` creates a group and prints the ready sandbox IDs (`-q` prints only the IDs); `compute sandboxes group <id> [--wait | --release]` reads, waits for, or releases one.
+
+## 4.1.40
+
+### Patch Changes
+
+- c742c3c: `extendLifetime(ms)` now moves an instance's deadline `ms` later on every adapter: a sandbox due at 3pm, extended by 1h, is due at 4pm. Before, some adapters set the deadline to now + ms (which could shorten it) and others only lengthened it to now + ms.
+
+  - New `instance.getExpiresAt()`: the current deadline, read fresh from the provider (`null` when there is none). Every adapter with `extendLifetime` has it, and the factory refuses one without it, so a caller can bring a deadline to a target by extending `target - getExpiresAt()`.
+  - Adapters read the current deadline fresh at extend time and never add a deadline to a sandbox that has none. beam, isorun, run-cloud and sandbox0 can't report or move their deadline by an amount, so they no longer offer `extendLifetime`.
+  - The platform provider adds to the sandbox's current timeout, so paused time no longer inflates an extension, and gains `pause()`/`resume()` and the `requirePause` create option.
+  - Adapters with plan-dependent limits take an optional `lifetimePlan` config; with it, `minLifetimeMs` is checked against that plan's limit instead of the lowest one. New core helpers `lifetimeForPlan` and `extendFromNowMs`.
+  - CLI: `sandboxes extend --for` adds to the timeout; `--timeout-ms` is validated (and accepts `2h`) and must cover `--min-lifetime`.
+  - Removed unused `extensionBasis`, the never-thrown `exceeds` error code and `lifetimeCeilingMs`.
+
+## 4.1.39
+
+### Patch Changes
+
+- 8f589e5: Lifetime metadata is information only. `lifetime.maxMs` is the provider's known maximum timeout: the longest time a sandbox can run before the provider ends it. For plan-dependent limits, `maxMs` is the lowest plan, and every plan is listed in `maxMsByPlan`. `unbounded` means the provider documents no maximum timeout. `unknown` means no maximum is documented. Idle stops, spend caps, credit pools, and spot interruption are not part of this value.
+
+  The SDK no longer refuses or shortens a timeout or extension because of its length. Adapters send the requested value to the provider, which accepts or rejects it. Core checks only invalid or non-positive values and an explicit `minLifetimeMs`. The adapters that clamped or refused long timeouts now pass them through. The idle-timer and default-timeout overrides are removed from Daytona and E2B. Heaven is `unknown`, because the service shuts down on December 24, 2026. Instabox declares the Free plan's 2-hour maximum run.
+
+- 70490b6: Declare how long one foreground command can run on each sandbox provider (`sandbox.commandLimit` / `instances.commandLimit`), alongside the lifetime declaration.
+
+  - New `DeclaredCommandLimit` type: `maxMs` when a vendor limit, SDK or HTTP timeout, or adapter constant caps a command even with a longer `timeout`; `unbounded` when the vendor states no limit or the adapter is self-hosted; `routed` for the platform provider; otherwise `unknown`. `defaultMs` records where an untimed command is stopped.
+  - Declaration only: no adapter changes how commands run. Each value cites its source next to the declaration, and the offline conformance suite checks every adapter declares exactly one kind.
+  - `docs/reference/sandbox-lifetimes.md` gains a "One command" column.
+
+- ff04748: Declare each sandbox provider's lifetime so the router can place minimum-lifetime requests ("needs 72h") only where they fit.
+
+  - Every adapter declares `lifetime`: `maxMs` when the vendor documents a hard maximum, `unbounded` when the vendor states a sandbox runs until deleted (or it is self-hosted), otherwise `unknown`. Unknown providers never satisfy `minLifetimeMs`.
+  - Core checks `timeout`, `minLifetimeMs` and `extendLifetime(ms)` against the declaration before calling the adapter (`InstanceLifetimeError`). New `minLifetimeMs` create option; `lifetime.routed` for the platform provider. Adds `lifetimeSeconds` / `lifetimeMinutes` helpers and offline conformance tests for the declaration.
+  - Adapters map `timeout` to the vendor's absolute lifetime field on every create path, and expose real `extendLifetime` and pause/resume where the vendor has them.
+  - `timeout` means the sandbox lifetime on every adapter. Adapters that used it as an idle timer or operation deadline now take those under their own config fields (Pethost `idleTimeout`, OpenComputer `idleTimeout`, Quilt `operationTimeoutMs`, Buddy `idleTimeout`, with `timeout` kept as a deprecated alias).
+  - `getInfo().timeout` reports the configured lifetime, or 0, instead of made-up constants.
+  - `docs/reference/sandbox-lifetimes.md` is generated by `pnpm lifetimes:table`.
+
 ## 4.1.38
 
 ### Patch Changes

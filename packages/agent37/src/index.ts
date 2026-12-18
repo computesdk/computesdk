@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { agent37Lifetime, agent37Regions, agent37Sizes, megabytesToGb } from './metadata';
+import { agent37Lifetime, agent37CommandLimit, agent37Regions, agent37Sizes, megabytesToGb } from './metadata';
 import type { Agent37Config } from './metadata';
 
 export { agent37Metadata } from './metadata';
@@ -190,6 +190,7 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
   methods: {
     instances: {
       lifetime: agent37Lifetime,
+      commandLimit: agent37CommandLimit,
       create: async (config: Agent37Config, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const { data } = await request<Agent37InstanceData>(auth, 'POST', '/v1/instances', createBody(options));

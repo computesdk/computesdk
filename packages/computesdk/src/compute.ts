@@ -5,15 +5,18 @@
  */
 
 import { platform } from './router/provider';
-import type { SandboxPlan } from './router/types';
+import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from './router/types';
 
 import { assertInstanceSizeSupported, hasInstanceSizeRequest, validateInstanceSizeOptions } from './sizes';
 import { assertRegionSupported, getRegionRequest, isRegionManager } from './regions';
+import { InstanceLifetimeError, resolveLifetimeOptions } from './lifetime';
 
 import type {
   Instance as InstanceInterface,
   CreateInstanceOptions as UniversalCreateInstanceOptions,
   Volume,
+  LifetimeCapabilities,
+  DeclaredCommandLimit,
   CreateVolumeOptions,
   ListVolumesOptions,
 } from './types/universal-instance';
@@ -41,11 +44,41 @@ export interface ComputeCreateVolumeOptions extends CreateVolumeOptions {
 }
 
 interface ProviderInstanceManager {
+  readonly lifetime?: LifetimeCapabilities;
+  readonly commandLimit?: DeclaredCommandLimit;
   create(options?: CreateInstanceOptions): Promise<InstanceInterface>;
   getById(instanceId: string): Promise<InstanceInterface | null>;
   list?(): Promise<InstanceInterface[]>;
   destroy(instanceId: string): Promise<void>;
   plan?(options?: CreateInstanceOptions): Promise<SandboxPlan>;
+  createGroup?(options: CreateInstanceOptions & SandboxGroupOptions): Promise<{ group: SandboxGroupView; instances: InstanceInterface[] }>;
+  releaseGroup?(groupId: string): Promise<SandboxGroupView>;
+}
+
+/** Options for `compute.instances.createMany`: an ordinary create plus the group's own fields. */
+export type CreateInstanceGroupOptions = CreateInstanceOptions & SandboxGroupOptions;
+
+/** What `compute.instances.createMany` returns. */
+export interface InstanceGroup {
+  id: string;
+  /** ready: `count` are ready. partial: the deadline passed with fewer. starting: still going when the wait gave up. */
+  state: SandboxGroupView['state'];
+  /** The ready instances the group keeps: yours to use and destroy. */
+  instances: InstanceInterface[];
+  counts: SandboxGroupView['counts'];
+  attempts: number;
+  errors: NonNullable<SandboxGroupView['errors']>;
+  /** Destroy every instance the group started, the ready ones included. */
+  release(): Promise<void>;
+}
+
+/** A group that finished with no ready instance: `group` says why. */
+export class InstanceGroupError extends Error {
+  constructor(readonly group: SandboxGroupView) {
+    const why = group.failure?.message ?? group.errors?.[0]?.message ?? `no instance was ready by the deadline`;
+    super(`Sandbox group ${group.id} failed: ${why}`);
+    this.name = 'InstanceGroupError';
+  }
 }
 
 interface ProviderSnapshotManager {
@@ -281,19 +314,22 @@ class ComputeManager {
     // create options, where strict validators (e.g. Sail) reject it.
     const { provider: _providerName, kind: _kind, ...providerOptions } = options || {};
     const candidates = this.getCreateCandidates(preferredProviderName);
-    const canFallback = this.fallbackOnError && !preferredProviderName && providerOptions.sizeClass === undefined && regionRequest?.mode !== 'only';
+    const canSelectAnotherProvider = this.fallbackOnError && !preferredProviderName;
+    const canFallback = canSelectAnotherProvider && providerOptions.sizeClass === undefined && regionRequest?.mode !== 'only';
     const errors: string[] = [];
     const providerErrors: unknown[] = [];
 
     for (const [index, provider] of candidates.entries()) {
       try {
-        assertInstanceSizeSupported(provider, providerOptions);
+        const manager = getInstanceManager(provider)!;
+        const lifetimeOptions = resolveLifetimeOptions(getProviderLabel(provider, index), manager.lifetime, providerOptions)!;
+        assertInstanceSizeSupported(provider, lifetimeOptions);
         assertRegionSupported(provider, providerOptions);
         // A preference is dropped for providers with no region contract rather than leaked as a native option.
         const createOptions = regionRequest && !isRegionManager(provider.regions)
-          ? (({ regionClass: _regionClass, regionMode: _regionMode, ...rest }) => rest)(providerOptions)
-          : providerOptions;
-        const instance = await getInstanceManager(provider)!.create(createOptions);
+          ? (({ regionClass: _regionClass, regionMode: _regionMode, ...rest }) => rest)(lifetimeOptions)
+          : lifetimeOptions;
+        const instance = await manager.create(createOptions);
         if (
           providerOptions?.egress &&
           typeof providerOptions.egress === 'object' &&
@@ -326,9 +362,9 @@ class ComputeManager {
         }
         providerErrors.push(error);
         errors.push(`${getProviderLabel(provider, index)}: ${getProviderErrorDetail(error)}`);
-        if (!canFallback) {
-          throw error;
-        }
+        if (error instanceof InstanceLifetimeError && error.code === 'invalid') throw error;
+        const lifetimeMismatch = error instanceof InstanceLifetimeError && canSelectAnotherProvider;
+        if (!canFallback && !lifetimeMismatch) throw error;
       }
     }
 
@@ -376,6 +412,45 @@ class ComputeManager {
       assertInstanceSizeSupported(provider, providerOptions);
       assertRegionSupported(provider, providerOptions);
       return manager.plan(providerOptions);
+    },
+
+    /**
+     * Create `count` instances together and return once they are all ready:
+     * a batch that should start working at the same moment. `spares` starts
+     * extras (the first `count` ready are kept, the rest destroyed);
+     * `deadlineMs` replaces stragglers and failed creates until then. Every
+     * instance is placed as `create` would place the same options. Only the
+     * ComputeSDK platform router serves groups. Throws `InstanceGroupError`
+     * when none is ready; a `partial` group returns what is ready.
+     */
+    createMany: async (options: CreateInstanceGroupOptions): Promise<InstanceGroup> => {
+      if (hasInstanceSizeRequest(options)) validateInstanceSizeOptions(options);
+      const { provider: providerName, kind: _kind, ...providerOptions } = options;
+      const provider = providerName
+        ? this.getProviderByName(providerName)
+        : this.getProviders().find((p) => typeof getInstanceManager(p)?.createGroup === 'function');
+      const manager = provider ? getInstanceManager(provider) : undefined;
+      if (!provider || !manager?.createGroup || !manager.releaseGroup) {
+        const subject = providerName ? `Provider "${providerName}" does not support` : 'No configured provider supports';
+        throw new Error(`${subject} createMany(); sandbox groups go through the ComputeSDK platform router.`);
+      }
+      assertInstanceSizeSupported(provider, providerOptions);
+      assertRegionSupported(provider, providerOptions);
+      const { group, instances } = await manager.createGroup(providerOptions as CreateInstanceGroupOptions);
+      if (group.state === 'failed') throw new InstanceGroupError(group);
+      for (const instance of instances) this.registerInstanceProvider(instance, provider);
+      const releaseGroup = manager.releaseGroup;
+      return {
+        id: group.id,
+        state: group.state,
+        instances,
+        counts: group.counts,
+        attempts: group.attempts,
+        errors: group.errors ?? [],
+        release: async () => {
+          await releaseGroup(group.id);
+        },
+      };
     },
 
     getById: async (instanceId: string): Promise<InstanceInterface | null> => {
