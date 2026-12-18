@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Codewire, Files, NotFoundError, TimeoutError } from '@codewire/sdk';
+import { Codewire, CodewireError, Files, NotFoundError, TimeoutError } from '@codewire/sdk';
 import type {
   CommandHandle,
   CommandRunOptions,
@@ -149,8 +149,25 @@ describe('codewire streaming command execution', () => {
     expect(bg.stdout).toBe('');
     expect(sandbox.commands.run).toHaveBeenLastCalledWith(
       ['sh', '-c', 'nohup sh -c "sleep 60" >/dev/null 2>&1 </dev/null &'],
-      expect.objectContaining({ timeout: 300 })
+      expect.objectContaining({ timeout: 60 })
     );
+  });
+
+  it('catches HTTP 499 (Code.Canceled) on expired StreamExec timeout in runCodewireCommand', async () => {
+    vi.useFakeTimers();
+    try {
+      const sandbox = createFakeSandbox(async () => {
+        await new Promise((r) => setTimeout(r, 1500));
+        throw new CodewireError(499, 'stream canceled');
+      });
+
+      const promise = runCodewireCommand(sandbox, 'sleep 60', { timeout: 1000 });
+      await vi.advanceTimersByTimeAsync(1500);
+      const result = await promise;
+      expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -183,6 +200,9 @@ describe('codewire startProcess over CommandHandle', () => {
             outputEndOffset: 0n,
             statusMessage: '',
             name: '',
+            cleanupUnknown: false,
+            launchGeneration: 0n,
+            endAfterDetachedSeconds: 0,
           };
         }
         const entry = states[Math.min(stateIdx, states.length - 1)]!;
@@ -198,17 +218,25 @@ describe('codewire startProcess over CommandHandle', () => {
           outputEndOffset: 0n,
           statusMessage: '',
           name: '',
+          cleanupUnknown: false,
+          launchGeneration: 0n,
+          endAfterDetachedSeconds: 0,
         };
       }),
       readOutput: vi.fn(async (): Promise<SessionOutputPage> => {
         if (pageIdx < pages.length) {
           return pages[pageIdx++]!;
         }
+        const end = pages.length > 0 ? pages[pages.length - 1]!.nextOffset : 0n;
         return {
           chunks: [],
-          nextOffset: pages.length > 0 ? pages[pages.length - 1]!.nextOffset : 0n,
+          nextOffset: end,
           eof: false,
           retainedStartOffset: 0n,
+          outputStartOffset: 0n,
+          outputEndOffset: end,
+          hasMore: false,
+          truncated: false,
           historyGap: false,
         };
       }),
@@ -252,6 +280,10 @@ describe('codewire startProcess over CommandHandle', () => {
           nextOffset: 10n,
           eof: true,
           retainedStartOffset: 0n,
+          outputStartOffset: 0n,
+          outputEndOffset: 10n,
+          hasMore: false,
+          truncated: false,
           historyGap: false,
         },
       ],
@@ -526,34 +558,32 @@ describe('codewire @codewire/sdk@0.2.0 typed method wiring', () => {
 
 describe('codewire context cache and snapshot delete retries', () => {
   it('caches organization discovery across separate codewire() instances and evicts on failure', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const orgsProto = Object.getPrototypeOf(probe.organizations) as typeof probe.organizations;
+    const snapshotsProto = Object.getPrototypeOf(probe.snapshots) as typeof probe.snapshots;
+    probe.close();
+
     const prevOrg = process.env.CODEWIRE_ORGANIZATION_ID;
     const prevShortOrg = process.env.CODEWIRE_ORG_ID;
     delete process.env.CODEWIRE_ORGANIZATION_ID;
     delete process.env.CODEWIRE_ORG_ID;
 
-    try {
-      let listOrgCalls = 0;
-      let listSnapCalls = 0;
-      fetchSpy.mockImplementation(async (input) => {
-        const url = String(input);
-        if (url.endsWith('/codewire.v1.OrganizationService/ListOrganizations')) {
-          listOrgCalls += 1;
-          return new Response(
-            JSON.stringify({ organizations: [{ organization: { id: 'org-cached-1' } }] }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.endsWith('/codewire.v1.SnapshotService/ListSnapshots')) {
-          listSnapCalls += 1;
-          return new Response(JSON.stringify({ snapshots: [] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        throw new Error(`unexpected fetch url: ${url}`);
-      });
+    let listOrgCalls = 0;
+    let listSnapCalls = 0;
+    const listOrgSpy = vi.spyOn(orgsProto, 'list').mockImplementation(async () => {
+      listOrgCalls += 1;
+      return [{ id: 'org-cached-1', name: 'Cached', slug: 'cached' }];
+    });
+    const listSnapSpy = vi.spyOn(snapshotsProto, 'list').mockImplementation(async () => {
+      listSnapCalls += 1;
+      return [];
+    });
 
+    try {
       const p1 = codewire({
         apiKey: 'cw_cache_test_key_1',
         apiUrl: 'https://cache-test.example.invalid',
@@ -572,36 +602,20 @@ describe('codewire context cache and snapshot delete retries', () => {
       // Transient discovery failure must not poison the cache for subsequent calls.
       let failOnce = true;
       let retryOrgCalls = 0;
-      fetchSpy.mockImplementation(async (input) => {
-        const url = String(input);
-        if (url.endsWith('/codewire.v1.OrganizationService/ListOrganizations')) {
-          retryOrgCalls += 1;
-          if (failOnce) {
-            failOnce = false;
-            return new Response(JSON.stringify({ code: 'unavailable', message: 'temporary' }), {
-              status: 503,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          return new Response(
-            JSON.stringify({ organizations: [{ organization: { id: 'org-recovered' } }] }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+      listOrgSpy.mockImplementation(async () => {
+        retryOrgCalls += 1;
+        if (failOnce) {
+          failOnce = false;
+          throw new CodewireError(503, 'temporary unavailable');
         }
-        if (url.endsWith('/codewire.v1.SnapshotService/ListSnapshots')) {
-          return new Response(JSON.stringify({ snapshots: [] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        throw new Error(`unexpected fetch url: ${url}`);
+        return [{ id: 'org-recovered', name: 'Recovered', slug: 'recovered' }];
       });
 
       const pFail = codewire({
         apiKey: 'cw_cache_test_key_retry',
         apiUrl: 'https://cache-retry.example.invalid',
       });
-      await expect(pFail.snapshot!.list()).rejects.toThrow(/ListOrganizations failed/);
+      await expect(pFail.snapshot!.list()).rejects.toThrow(/temporary unavailable/);
 
       const pRecover = codewire({
         apiKey: 'cw_cache_test_key_retry',
@@ -610,34 +624,34 @@ describe('codewire context cache and snapshot delete retries', () => {
       await expect(pRecover.snapshot!.list()).resolves.toEqual([]);
       expect(retryOrgCalls).toBe(2);
     } finally {
-      fetchSpy.mockRestore();
+      listOrgSpy.mockRestore();
+      listSnapSpy.mockRestore();
       if (prevOrg !== undefined) process.env.CODEWIRE_ORGANIZATION_ID = prevOrg;
       if (prevShortOrg !== undefined) process.env.CODEWIRE_ORG_ID = prevShortOrg;
     }
   });
 
-  it('retries snapshot.delete on 409 SNAPSHOT_IN_USE and does not retry 500 errors', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    try {
-      let attempts = 0;
-      fetchSpy.mockImplementation(async (input) => {
-        const url = String(input);
-        if (url.endsWith('/codewire.v1.SnapshotService/DeleteSnapshot')) {
-          attempts += 1;
-          if (attempts < 3) {
-            return new Response(
-              JSON.stringify({ code: 'failed_precondition', message: 'SNAPSHOT_IN_USE' }),
-              { status: 409, headers: { 'Content-Type': 'application/json' } }
-            );
-          }
-          return new Response('{}', {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        throw new Error(`unexpected fetch url: ${url}`);
-      });
+  it('retries snapshot.delete on 409 SNAPSHOT_IN_USE and 400 invalid_state, and does not retry 500 errors', async () => {
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const snapshotsProto = Object.getPrototypeOf(probe.snapshots) as typeof probe.snapshots;
+    probe.close();
 
+    let attempts = 0;
+    const deleteSpy = vi.spyOn(snapshotsProto, 'delete').mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new CodewireError(409, 'SNAPSHOT_IN_USE', 'snapshot_in_use');
+      }
+      if (attempts === 2) {
+        throw new CodewireError(400, 'snapshot is capturing (invalid_state)', 'invalid_state');
+      }
+    });
+
+    try {
       const provider = codewire({
         apiKey: 'cw_snap_retry_key',
         organizationId: 'org-snap-retry',
@@ -649,39 +663,42 @@ describe('codewire context cache and snapshot delete retries', () => {
 
       // Non-retryable 500 error fails on first attempt.
       let errAttempts = 0;
-      fetchSpy.mockImplementation(async () => {
+      deleteSpy.mockImplementation(async () => {
         errAttempts += 1;
-        return new Response(JSON.stringify({ code: 'internal', message: 'boom' }), {
-          status: 500,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        throw new CodewireError(500, 'boom');
       });
 
-      await expect(provider.snapshot!.delete('snap-boom')).rejects.toThrow(/DeleteSnapshot failed/);
+      await expect(provider.snapshot!.delete('snap-boom')).rejects.toThrow(/boom/);
       expect(errAttempts).toBe(1);
     } finally {
-      fetchSpy.mockRestore();
+      deleteSpy.mockRestore();
     }
   });
 
-  it('polls snapshot.waitUntilReady at 100ms intervals until READY', async () => {
+  it('polls snapshot.waitUntilReady at 100ms intervals until ready', async () => {
     vi.useFakeTimers();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    try {
-      let pollCount = 0;
-      fetchSpy.mockImplementation(async (input) => {
-        const url = String(input);
-        if (url.endsWith('/codewire.v1.SnapshotService/GetSnapshot')) {
-          pollCount += 1;
-          const state = pollCount < 3 ? 'SNAPSHOT_STATE_CREATING' : 'SNAPSHOT_STATE_READY';
-          return new Response(
-            JSON.stringify({ snapshot: { id: 'snap-fast-poll', state } }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        throw new Error(`unexpected fetch url: ${url}`);
-      });
+    const probe = new Codewire({
+      apiKey: 'cw_test_key',
+      organizationId: 'org-1',
+      apiUrl: 'https://example.invalid',
+    });
+    const snapshotsProto = Object.getPrototypeOf(probe.snapshots) as typeof probe.snapshots;
+    probe.close();
 
+    let pollCount = 0;
+    const getSpy = vi.spyOn(snapshotsProto, 'get').mockImplementation(async (snapshotId: string) => {
+      pollCount += 1;
+      return {
+        id: snapshotId,
+        orgId: 'org-snap-poll',
+        name: 'snap',
+        sourceEnvironmentId: 'env-1',
+        state: pollCount < 3 ? 'capturing' : 'ready',
+        hasLiveCheckpoint: false,
+      };
+    });
+
+    try {
       const provider = codewire({
         apiKey: 'cw_snap_poll_key',
         organizationId: 'org-snap-poll',
@@ -699,7 +716,7 @@ describe('codewire context cache and snapshot delete retries', () => {
       await waitPromise;
       expect(pollCount).toBe(3);
     } finally {
-      fetchSpy.mockRestore();
+      getSpy.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -764,16 +781,19 @@ describe('codewire native FileService upload and remove wiring', () => {
     }
   });
 
-  it('uses native files.remove for workspace paths and falls back to shell rm -rf outside /workspace', async () => {
+  it('routes all filesystem methods (including /tmp paths) through native FileService RPCs', async () => {
     const probe = new Codewire({
       apiKey: 'cw_test_key',
       organizationId: 'org-1',
       apiUrl: 'https://example.invalid',
     });
     const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
     probe.close();
 
     const removeMock = vi.fn(async () => {});
+    const mkdirMock = vi.fn(async () => '/tmp/sub');
+    const existsMock = vi.fn(async () => true);
     const commandsRun = vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
     const fakeEnv = {
       id: 'env-remove-1',
@@ -782,6 +802,8 @@ describe('codewire native FileService upload and remove wiring', () => {
       created_at: '2026-01-01T00:00:00.000Z',
       files: Object.assign(Object.create(Files.prototype) as Files, {
         remove: removeMock,
+        mkdir: mkdirMock,
+        exists: existsMock,
       }),
     };
     const fakeSandbox = {
@@ -793,6 +815,12 @@ describe('codewire native FileService upload and remove wiring', () => {
     } as unknown as Sandbox;
 
     const createSpy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue(fakeSandbox);
+    const uploadSpy = vi.spyOn(environmentsProto, 'uploadFile').mockResolvedValue(undefined);
+    const downloadSpy = vi
+      .spyOn(environmentsProto, 'downloadFile')
+      .mockResolvedValue(new TextEncoder().encode('hello').buffer);
+    const listFilesSpy = vi.spyOn(environmentsProto, 'listFiles').mockResolvedValue([]);
+
     const provider = codewire({
       apiKey: 'cw_test_key',
       organizationId: 'org-1',
@@ -802,9 +830,25 @@ describe('codewire native FileService upload and remove wiring', () => {
     try {
       const instance = await provider.instances.create();
 
+      await instance.filesystem.mkdir('/tmp/sub');
+      expect(mkdirMock).toHaveBeenCalledWith('/tmp/sub', { parents: true });
+
+      await instance.filesystem.writeFile('/tmp/sub/big.txt', 'a'.repeat(128 * 1024));
+      expect(uploadSpy).toHaveBeenCalledWith('env-remove-1', expect.any(Uint8Array), '/tmp/sub/big.txt');
+
+      expect(await instance.filesystem.readFile('/tmp/sub/big.txt')).toBe('hello');
+      expect(downloadSpy).toHaveBeenCalledWith('env-remove-1', '/tmp/sub/big.txt');
+
+      expect(await instance.filesystem.readdir('/tmp/sub')).toEqual([]);
+      expect(listFilesSpy).toHaveBeenCalledWith('env-remove-1', '/tmp/sub');
+
+      expect(await instance.filesystem.exists('/tmp/sub/big.txt')).toBe(true);
+      expect(existsMock).toHaveBeenCalledWith('/tmp/sub/big.txt');
+
       await instance.filesystem.remove('/workspace/foo.txt');
       await instance.filesystem.remove('nested/dir');
-      expect(removeMock).toHaveBeenCalledTimes(2);
+      await instance.filesystem.remove('/tmp/outside.txt');
+      expect(removeMock).toHaveBeenCalledTimes(3);
       expect(removeMock).toHaveBeenNthCalledWith(1, '/workspace/foo.txt', {
         recursive: true,
         force: true,
@@ -813,17 +857,16 @@ describe('codewire native FileService upload and remove wiring', () => {
         recursive: true,
         force: true,
       });
+      expect(removeMock).toHaveBeenNthCalledWith(3, '/tmp/outside.txt', {
+        recursive: true,
+        force: true,
+      });
       expect(commandsRun).not.toHaveBeenCalled();
-
-      await instance.filesystem.remove('/tmp/outside.txt');
-      expect(removeMock).toHaveBeenCalledTimes(2);
-      expect(commandsRun).toHaveBeenCalledTimes(1);
-      expect(commandsRun).toHaveBeenCalledWith(
-        ['sh', '-c', 'rm -rf "/tmp/outside.txt"'],
-        expect.anything()
-      );
     } finally {
       createSpy.mockRestore();
+      uploadSpy.mockRestore();
+      downloadSpy.mockRestore();
+      listFilesSpy.mockRestore();
     }
   });
 });
@@ -859,7 +902,7 @@ describe('codewire lifetime', () => {
 
   it('declares an unknown command limit with the adapter default exec deadline', () => {
     expect(codewire({}).instances.commandLimit).toEqual({ unknown: true, defaultMs: DEFAULT_EXEC_TIMEOUT_MS });
-    expect(codewireMetadata().sandbox.commandLimit).toEqual({ unknown: true, defaultMs: 300_000 });
+    expect(codewireMetadata().sandbox.commandLimit).toEqual({ unknown: true, defaultMs: 60_000 });
   });
 
   it.each([
@@ -877,17 +920,69 @@ describe('codewire lifetime', () => {
     }
   });
 
-  it('does not use the lifetime as the readiness deadline', async () => {
+  it('does not use the lifetime as the readiness deadline and cleans up orphaned VMs on waitReady timeout', async () => {
     const probe = new Codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
     const sandboxesProto = Object.getPrototypeOf(probe.sandboxes) as typeof probe.sandboxes;
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
     probe.close();
     const waitReady = vi.fn(async () => {});
     const spy = vi.spyOn(sandboxesProto, 'create').mockResolvedValue({ id: 'env-1', state: 'starting', environment: { id: 'env-1' }, waitReady } as never);
+    const deleteSpy = vi.spyOn(environmentsProto, 'delete').mockResolvedValue(undefined);
     try {
       await codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' }).instances.create({ timeout: 72 * 3_600_000 });
-      expect(waitReady).toHaveBeenCalledWith({ timeout: 120_000, interval: 250 });
+      expect(waitReady).toHaveBeenCalledWith({ timeout: 300_000, interval: 250 });
+
+      await codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' }).instances.create({ snapshotId: 'snap-1' });
+      expect(waitReady).toHaveBeenLastCalledWith({ timeout: 600_000, interval: 250 });
+
+      await codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid', readyTimeoutMs: 420_000 }).instances.create();
+      expect(waitReady).toHaveBeenLastCalledWith({ timeout: 420_000, interval: 250 });
+
+      waitReady.mockRejectedValueOnce(new TimeoutError('waitReady timed out'));
+      await expect(
+        codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' }).instances.create()
+      ).rejects.toThrow(/waitReady timed out/);
+      expect(deleteSpy).toHaveBeenCalledWith('env-1');
     } finally {
       spy.mockRestore();
+      deleteSpy.mockRestore();
+    }
+  });
+
+  it('destroy treats 400 invalid_state as idempotent and retries transient 5xx, and getInfo refreshes from server', async () => {
+    const probe = new Codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
+    const environmentsProto = Object.getPrototypeOf(probe.environments) as typeof probe.environments;
+    probe.close();
+
+    let attempts = 0;
+    const deleteSpy = vi.spyOn(environmentsProto, 'delete').mockImplementation(async (id: string) => {
+      attempts += 1;
+      if (id === 'env-invalid-state') {
+        throw new CodewireError(400, 'environment already destroying (invalid_state)', 'invalid_state');
+      }
+      if (id === 'env-in-progress') {
+        throw new CodewireError(409, 'environment destruction is in progress');
+      }
+      if (id === 'env-5xx' && attempts < 3) {
+        throw new CodewireError(500, 'cleanup_failed');
+      }
+    });
+
+    const { instance, restore } = await setup({ state: 'stopped' });
+    try {
+      const provider = codewire({ apiKey: 'cw_test_key', organizationId: 'org-1', apiUrl: 'https://example.invalid' });
+      await expect(provider.instances.destroy('env-invalid-state')).resolves.toBeUndefined();
+      await expect(provider.instances.destroy('env-in-progress')).resolves.toBeUndefined();
+
+      attempts = 0;
+      await expect(provider.instances.destroy('env-5xx')).resolves.toBeUndefined();
+      expect(attempts).toBe(3);
+
+      const info = await instance.getInfo();
+      expect(info.status).toBe('stopped');
+    } finally {
+      deleteSpy.mockRestore();
+      restore();
     }
   });
 

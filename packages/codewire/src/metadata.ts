@@ -38,6 +38,8 @@ export interface CodewireConfig {
   diskGiB?: number;
   /** Per-request HTTP timeout in milliseconds (not a sandbox lifetime; use `defaultTtlSeconds`). Defaults to `120_000`. */
   timeout?: number;
+  /** How long `create` waits for a new sandbox to report `running` in milliseconds. Defaults to `300_000` (`600_000` for snapshot restores). */
+  readyTimeoutMs?: number;
 }
 
 export const DEFAULT_TTL_SECONDS = 3600;
@@ -98,13 +100,12 @@ export const codewireSizes: InstanceSizeResolver<CodewireConfig> = (_config, pro
 export const codewireLifetime = { unbounded: true, defaultMs: DEFAULT_TTL_SECONDS * 1000 } as const;
 
 /**
- * Unknown, with a five-minute default. `runCodewireCommand` (process.ts) sends the caller's
- * `timeout`, or DEFAULT_EXEC_TIMEOUT_MS (300 s) when there is none, as the command's server
- * deadline. @codewire/sdk routes any deadline over 60 s to the `StreamExec` RPC, whose
- * keepalives get past the 100 s Cloudflare proxy limit on unary calls (dist/esm/exec.js:3-19),
- * and sets no ceiling of its own. Codewire documents no maximum and no unbounded commands.
+ * Unknown, with a 60-second default. `runCodewireCommand` (process.ts) sends the caller's
+ * `timeout`, or DEFAULT_EXEC_TIMEOUT_MS (60 s) when there is none, as the command's server
+ * deadline. Deadlines <= 60 s use fast unary `Exec`; deadlines over 60 s automatically route
+ * through `StreamExec` with periodic keepalives past the 100 s edge proxy limit.
  */
-export const codewireCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 300_000 };
+export const codewireCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 60_000 };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const codewirePauseCapabilities: PauseCapabilities = { memory: true };

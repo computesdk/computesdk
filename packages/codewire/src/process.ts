@@ -14,7 +14,7 @@ import type {
   StartProcessOptions,
 } from '@computesdk/provider';
 
-export const DEFAULT_EXEC_TIMEOUT_MS = 300_000;
+export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
 
 // SendSessionInput caps each RPC payload at 64 KiB; 24 KiB raw -> 32 KiB base64 + newline.
 const STDIN_RAW_CHUNK_BYTES = 24 * 1024;
@@ -66,10 +66,18 @@ function signalExitCode(signal: string): number {
   return num ? 128 + num : 143;
 }
 
-function isTimeoutError(error: unknown): boolean {
+export function isCommandTimeoutError(
+  error: unknown,
+  timeoutMs: number | undefined,
+  elapsedMs: number
+): boolean {
   return (
     error instanceof TimeoutError ||
-    (error instanceof CodewireError && error.status === 504)
+    (error instanceof CodewireError && error.status === 504) ||
+    (error instanceof CodewireError &&
+      error.status === 499 &&
+      timeoutMs !== undefined &&
+      elapsedMs >= timeoutMs)
   );
 }
 
@@ -208,13 +216,7 @@ export async function streamCodewireCommand(
       durationMs: durationMs(),
     };
   } catch (error) {
-    if (
-      isTimeoutError(error) ||
-      (error instanceof CodewireError &&
-        error.status === 499 &&
-        options.timeout !== undefined &&
-        durationMs() >= options.timeout)
-    ) {
+    if (isCommandTimeoutError(error, options.timeout, durationMs())) {
       return {
         stdout,
         stderr,
@@ -263,7 +265,7 @@ export async function runCodewireCommand(
       durationMs: durationMs(),
     };
   } catch (error) {
-    if (isTimeoutError(error)) {
+    if (isCommandTimeoutError(error, timeoutMs, durationMs())) {
       return {
         stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
