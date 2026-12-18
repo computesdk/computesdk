@@ -50,7 +50,7 @@ await sandbox.destroy()
 | `xl` | `large` | 8 | 16 GiB | 80 GiB |
 | `2xl` | `xlarge` | 16 | 32 GiB | 160 GiB |
 
-`xs` (1 vCPU / 1 GiB), `sm` (1 vCPU / 2 GiB), and `3xl` (32 vCPU / 64 GiB) are not offered by Cubicle and report `status: 'unsupported'` through `cubicleMetadata().sizes`.
+`xs` (1 vCPU / 1 GiB), `sm` (1 vCPU / 2 GiB), and `3xl` (32 vCPU / 64 GiB) are not offered by Cubicle and report `status: 'unsupported'` through `cubicleMetadata().sizes`. The default `payg` plan allows `small` (`md`) and `default` (`lg`); `large` (`xl`) requires the `team` plan and `xlarge` (`2xl`) requires `scale`.
 
 ## Configuration Options
 
@@ -76,5 +76,6 @@ interface CubicleConfig {
 - **Pause / Resume:** QEMU memory-pause preserves running processes and RAM (`pauseCapabilities: { memory: true }`).
 - **Snapshots:** Captures rootfs and memory while keeping the source Box running; saved snapshots survive deletion of the source Box (`capabilities: { scope: 'rootfs', memory: true, destroysSource: false }`). Restore into a new Box with `compute.instances.create({ snapshotId })`.
 - **Streaming:** Native live `onStdout`/`onStderr` streaming through Cubicle's command output streams.
-- **Previews (`getUrl`):** Cubicle previews are auth-protected by default. `getUrl({ port })` returns Cubicle's one-click `browserUrl` (exchanging the `#fragment` token for a browser session cookie) and rotates the token when `newToken: true` is passed. Unauthenticated `public: true` previews are not currently supported.
+- **Filesystem:** Native file operations (`readFile`, `writeFile`, `readdir`, `exists`, `remove`). `writeFile` always writes with mode `0600` and replaces final symlinks; `readFile` follows symlinks via a shell fallback when needed.
+- **Previews (`getUrl`):** Cubicle previews are auth-protected by default. `getUrl({ port })` returns Cubicle's browser-only `/_cubicle/access#token` link (exchanging the `#fragment` token for a browser session cookie), so calling `fetch(url)` directly or appending a path to it will not reach the app. For programmatic access with `X-Cubicle-Preview-Token`, read `url` and `token` from `sandbox.getInstance().previews.get(port)` after calling `getUrl({ port })`. Tokens are only returned on creation or rotation: pass `newToken: true` to rotate the token (invalidating earlier URLs and browser sessions), or when calling `getUrl` on a re-fetched sandbox handle whose port already has a preview. Unauthenticated `public: true` previews and direct `ws`/`wss` URLs are not supported.
 - **Lifetime & Command Limits:** Paid Boxes have no fixed maximum runtime (`lifetime: { unbounded: true }`). Foreground commands default to 60 s and support timeouts up to 7 days (`commandLimit: { maxMs: 604_800_000, defaultMs: 60_000 }`).

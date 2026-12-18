@@ -49,6 +49,11 @@ export {
 } from './metadata'
 
 const VALID_LABEL_KEY = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/
+const TEST_CLIENT_SYMBOL = Symbol.for('@computesdk/cubicle/test-client')
+const DETACH_SCRIPT =
+  'if command -v setsid >/dev/null 2>&1; then setsid nohup sh -c "$1" >/dev/null 2>&1 </dev/null & else nohup sh -c "$1" >/dev/null 2>&1 </dev/null & fi'
+
+const clientCache = new WeakMap<CubicleConfig, Cubicle>()
 
 /** Native sandbox handle exposed via `sandbox.getInstance()`. */
 export interface CubicleSandbox {
@@ -77,10 +82,12 @@ type CubicleCreateOptions = CreateInstanceOptions & {
   labels?: Record<string, string>
 }
 
-type ConfigWithClient = CubicleConfig & { __client?: Cubicle }
+function getClient(config: CubicleConfig): Cubicle {
+  const injected = (config as Record<symbol, unknown>)[TEST_CLIENT_SYMBOL] as Cubicle | undefined
+  if (injected) return injected
 
-function getClient(config: ConfigWithClient): Cubicle {
-  if (!config.__client) {
+  let client = clientCache.get(config)
+  if (!client) {
     const apiKey = config.apiKey ?? process.env.CUBICLE_API_KEY ?? process.env.CB_SDK_API_KEY
     if (!apiKey) {
       throw new Error(
@@ -91,17 +98,23 @@ function getClient(config: ConfigWithClient): Cubicle {
       )
     }
     const apiUrl = config.apiUrl ?? process.env.CUBICLE_API_URL
-    config.__client = new Cubicle({ apiKey, apiUrl, org: config.org })
+    client = new Cubicle({ apiKey, apiUrl, org: config.org })
+    clientCache.set(config, client)
   }
-  return config.__client
+  return client
 }
 
 const isNotFound = (err: unknown) =>
   err instanceof CubicleApiError && (err.status === 404 || err.detail.errno === 'ENOENT')
 
 const isNonEmptyDir = (err: unknown) =>
-  err instanceof CubicleApiError &&
-  (err.detail.errno === 'ENOTEMPTY' || err.detail.errno === 'EISDIR' || err.status === 409)
+  err instanceof CubicleApiError && err.detail.errno === 'ENOTEMPTY'
+
+const isSymlinkLoop = (err: unknown) =>
+  err instanceof CubicleApiError && err.detail.errno === 'ELOOP'
+
+const isBoxNotRunning = (err: unknown) =>
+  err instanceof CubicleApiError && err.reason === 'box_not_running'
 
 async function ignoreNotFound<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   try {
@@ -109,6 +122,38 @@ async function ignoreNotFound<T>(fn: () => Promise<T>, fallback: T): Promise<T> 
   } catch (err) {
     if (isNotFound(err)) return fallback
     throw err
+  }
+}
+
+async function execWithWake(sandbox: CubicleSandbox, argv: string[], options?: ExecOptions) {
+  try {
+    return await sandbox.box.exec(argv, options)
+  } catch (err) {
+    if (!isBoxNotRunning(err)) throw err
+    return await sandbox.box.exec(argv, { ...options, wake: true })
+  }
+}
+
+async function startCommandWithWake(
+  sandbox: CubicleSandbox,
+  argv: string[],
+  options?: ExecOptions,
+) {
+  try {
+    return await sandbox.box.commands.start(argv, options)
+  } catch (err) {
+    if (!isBoxNotRunning(err)) throw err
+    return await sandbox.box.commands.start(argv, { ...options, wake: true })
+  }
+}
+
+async function withBoxWake<T>(sandbox: CubicleSandbox, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    if (!isBoxNotRunning(err)) throw err
+    await sandbox.box.start()
+    return await fn()
   }
 }
 
@@ -126,7 +171,7 @@ function toLabels(
   for (const [k, v] of Object.entries(metadata ?? {})) {
     if (v == null || !VALID_LABEL_KEY.test(k)) continue
     const str = String(v)
-    if (str.length <= 255) labels[k] = str
+    if (str.length <= 256) labels[k] = str
   }
   Object.assign(labels, explicit)
   return Object.keys(labels).length > 0 ? labels : undefined
@@ -136,7 +181,7 @@ function toExecParams(
   sandbox: CubicleSandbox,
   command: string,
   options?: RunCommandOptions,
-): { argv: string[]; execOptions: ExecOptions } {
+): { shellCommand: string; argv: string[]; execOptions: ExecOptions } {
   const env = { ...sandbox.envs, ...options?.env }
   const absoluteCwd = options?.cwd?.startsWith('/') ? options.cwd : undefined
   const shellCommand =
@@ -144,16 +189,17 @@ function toExecParams(
       ? `cd "${escapeShellArg(options.cwd)}" && ${command}`
       : command
   const timeoutSeconds =
-    options?.timeout !== undefined
+    !options?.background && options?.timeout !== undefined
       ? Math.ceil(Math.min(Math.max(1000, options.timeout), cubicleCommandLimit.maxMs) / 1000)
       : undefined
 
   return {
+    shellCommand,
     argv: ['sh', '-c', shellCommand],
     execOptions: {
       ...(Object.keys(env).length > 0 ? { env } : {}),
-      cwd: absoluteCwd,
-      timeoutSeconds,
+      ...(absoluteCwd !== undefined ? { cwd: absoluteCwd } : {}),
+      ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
     },
   }
 }
@@ -177,20 +223,24 @@ function toSnapshotRecord(snap: Snapshot): CubicleSnapshot {
 async function drainTextStream(
   iterable: AsyncIterable<Uint8Array>,
   onChunk?: (data: string) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
   const decoder = new TextDecoder()
   let full = ''
   for await (const chunk of iterable) {
+    if (signal?.aborted) break
     const text = decoder.decode(chunk, { stream: true })
     if (text) {
       full += text
       onChunk?.(text)
     }
   }
-  const tail = decoder.decode()
-  if (tail) {
-    full += tail
-    onChunk?.(tail)
+  if (!signal?.aborted) {
+    const tail = decoder.decode()
+    if (tail) {
+      full += tail
+      onChunk?.(tail)
+    }
   }
   return full
 }
@@ -202,12 +252,12 @@ const makeSandbox = (id: string, box: BoxRef, envs: Record<string, string> = {})
   previews: new Map(),
 })
 
-export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, CubicleSnapshot>({
+export const cubicle = defineProvider<CubicleSandbox, CubicleConfig, never, CubicleSnapshot>({
   name: 'cubicle',
   sizes: cubicleSizes,
   methods: {
     instances: {
-      create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
+      create: async (config: CubicleConfig, options?: CreateInstanceOptions) => {
         const opts = (options ?? {}) as CubicleCreateOptions
         const snapshotId = opts.snapshotId
         const box = await getClient(config).boxes.create({
@@ -225,7 +275,7 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
         return { instance: makeSandbox(box.id, box, opts.envs), instanceId: box.id }
       },
 
-      getById: async (config: ConfigWithClient, instanceId: string) => {
+      getById: async (config: CubicleConfig, instanceId: string) => {
         const client = getClient(config)
         return ignoreNotFound(async () => {
           const info = await client.boxes.get(instanceId)
@@ -233,7 +283,7 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
         }, null)
       },
 
-      list: async (config: ConfigWithClient) => {
+      list: async (config: CubicleConfig) => {
         const client = getClient(config)
         return collect(client.boxes.list(), (info) => ({
           instance: makeSandbox(info.id, client.boxes.ref(info)),
@@ -241,7 +291,7 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
         }))
       },
 
-      destroy: async (config: ConfigWithClient, instanceId: string) => {
+      destroy: async (config: CubicleConfig, instanceId: string) => {
         await ignoreNotFound(() => getClient(config).boxes.delete(instanceId), undefined)
       },
 
@@ -251,21 +301,38 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
         options?: RunCommandOptions,
       ): Promise<CommandResult> => {
         const startTime = Date.now()
-        const { argv, execOptions } = toExecParams(sandbox, command, options)
+        const { shellCommand, argv, execOptions } = toExecParams(sandbox, command, options)
 
         if (options?.background) {
-          await sandbox.box.commands.start(argv, execOptions)
-          return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime }
+          const res = await execWithWake(
+            sandbox,
+            ['sh', '-c', DETACH_SCRIPT, '_', shellCommand],
+            execOptions,
+          )
+          return {
+            stdout: res.stdout,
+            stderr: res.stderr,
+            exitCode: res.exitCode,
+            durationMs: Date.now() - startTime,
+          }
         }
 
         try {
-          const { stdout, stderr, exitCode } = await sandbox.box.exec(argv, execOptions)
+          const { stdout, stderr, exitCode } = await execWithWake(sandbox, argv, execOptions)
           return { stdout, stderr, exitCode, durationMs: Date.now() - startTime }
         } catch (err) {
           if (err instanceof CubicleCommandError && err.command.state === 'timeout') {
+            const [stdout, stderr] = await Promise.all([
+              drainTextStream(
+                sandbox.box.commands.stdout(err.command.id, { follow: false }),
+              ).catch(() => ''),
+              drainTextStream(
+                sandbox.box.commands.stderr(err.command.id, { follow: false }),
+              ).catch(() => ''),
+            ])
             return {
-              stdout: '',
-              stderr: err.message,
+              stdout,
+              stderr: stderr || err.message,
               exitCode: 124,
               durationMs: Date.now() - startTime,
             }
@@ -281,31 +348,51 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
       ): Promise<CommandResult> => {
         const startTime = Date.now()
         const { argv, execOptions } = toExecParams(sandbox, command, options)
-        const started = await sandbox.box.commands.start(argv, execOptions)
+        const started = await startCommandWithWake(sandbox, argv, execOptions)
         const waitTimeoutMs =
           (execOptions.timeoutSeconds ?? cubicleCommandLimit.defaultMs / 1000) * 1000 + 120_000
+        const abort = new AbortController()
 
-        const [stdout, stderr, finished] = await Promise.all([
-          drainTextStream(sandbox.box.commands.stdout(started.id, { follow: true }), options.onStdout),
-          drainTextStream(sandbox.box.commands.stderr(started.id, { follow: true }), options.onStderr),
-          sandbox.box.commands.wait(started.id, { timeoutMs: waitTimeoutMs }),
-        ])
+        try {
+          const [stdout, stderr, finished] = await Promise.all([
+            drainTextStream(
+              sandbox.box.commands.stdout(started.id, { follow: true, signal: abort.signal }),
+              options.onStdout,
+              abort.signal,
+            ),
+            drainTextStream(
+              sandbox.box.commands.stderr(started.id, { follow: true, signal: abort.signal }),
+              options.onStderr,
+              abort.signal,
+            ),
+            sandbox.box.commands.wait(started.id, {
+              timeoutMs: waitTimeoutMs,
+              signal: abort.signal,
+            }),
+          ])
 
-        if (finished.state === 'timeout') {
+          if (finished.state === 'timeout') {
+            return {
+              stdout,
+              stderr: stderr || 'Command timed out',
+              exitCode: 124,
+              durationMs: Date.now() - startTime,
+            }
+          }
+          if (finished.state !== 'complete') throw new CubicleCommandError(finished)
+
           return {
             stdout,
-            stderr: stderr || 'Command timed out',
-            exitCode: 124,
+            stderr,
+            exitCode: finished.exitCode ?? 1,
             durationMs: Date.now() - startTime,
           }
-        }
-        if (finished.state !== 'complete') throw new CubicleCommandError(finished)
-
-        return {
-          stdout,
-          stderr,
-          exitCode: finished.exitCode ?? 1,
-          durationMs: Date.now() - startTime,
+        } catch (err) {
+          abort.abort()
+          void sandbox.box.commands.cancel(started.id).catch(() => {})
+          throw err
+        } finally {
+          abort.abort()
         }
       },
 
@@ -334,15 +421,28 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
             'Cubicle preview URLs are authenticated by default and do not currently support unauthenticated public URLs.',
           )
         }
+        const protocol = options.protocol ?? 'https'
+        if (protocol === 'ws' || protocol === 'wss') {
+          throw new Error(
+            'Cubicle authenticated preview URLs cannot be opened directly as WebSocket URLs; open the https URL in a browser first or authenticate with X-Cubicle-Preview-Token via sandbox.getInstance().previews.get(port).',
+          )
+        }
         let preview = options.newToken ? undefined : sandbox.previews.get(options.port)
         if (!preview) {
+          if (!options.newToken) {
+            const existing = await sandbox.box.previews.list()
+            if (existing.some((p) => p.port === options.port)) {
+              throw new Error(
+                `Cubicle preview for port ${options.port} on box ${sandbox.id} already exists and its access token is only returned once; ` +
+                  `pass newToken: true to rotate the token and get a new URL (previous URLs and browser sessions will stop working).`,
+              )
+            }
+          }
           preview = await sandbox.box.previews.create(options.port)
           sandbox.previews.set(options.port, preview)
         }
-        const protocol = options.protocol ?? 'https'
-        const base = protocol === 'wss' || protocol === 'ws' ? preview.url : preview.browserUrl
-        if (protocol === 'https') return base
-        const u = new URL(base)
+        if (protocol === 'https') return preview.browserUrl
+        const u = new URL(preview.browserUrl)
         u.protocol = `${protocol}:`
         return u.toString()
       },
@@ -363,41 +463,55 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
       commandLimit: cubicleCommandLimit,
 
       filesystem: {
-        readFile: (sandbox: CubicleSandbox, path: string) =>
-          sandbox.box.files.read(path, { format: 'text' }),
+        readFile: async (sandbox: CubicleSandbox, path: string): Promise<string> => {
+          try {
+            return await withBoxWake(sandbox, () =>
+              sandbox.box.files.read(path, { format: 'text' }),
+            )
+          } catch (err) {
+            if (!isSymlinkLoop(err)) throw err
+            const res = await execWithWake(sandbox, ['cat', '--', path])
+            if (res.exitCode !== 0) {
+              throw new Error(res.stderr.trim() || `Failed to read file: ${path}`)
+            }
+            return res.stdout
+          }
+        },
 
         writeFile: async (sandbox: CubicleSandbox, path: string, content: string) => {
-          await sandbox.box.files.write(path, content)
+          await withBoxWake(sandbox, () => sandbox.box.files.write(path, content))
         },
 
         mkdir: async (sandbox: CubicleSandbox, path: string) => {
-          const res = await sandbox.box.exec(['mkdir', '-p', '--', path])
+          const res = await execWithWake(sandbox, ['mkdir', '-p', '--', path])
           if (res.exitCode !== 0) {
             throw new Error(res.stderr.trim() || `Failed to create directory: ${path}`)
           }
         },
 
         readdir: (sandbox: CubicleSandbox, path: string): Promise<FileEntry[]> =>
-          collect(sandbox.box.files.list(path), (entry) => ({
-            name: entry.name,
-            type: entry.type === 'dir' ? 'directory' : 'file',
-            size: entry.size,
-            modified: new Date(entry.modifiedAt),
-          })),
+          withBoxWake(sandbox, () =>
+            collect(sandbox.box.files.list(path), (entry) => ({
+              name: entry.name,
+              type: entry.type === 'dir' ? 'directory' : 'file',
+              size: entry.size,
+              modified: new Date(entry.modifiedAt),
+            })),
+          ),
 
         exists: (sandbox: CubicleSandbox, path: string) =>
           ignoreNotFound(async () => {
-            await sandbox.box.files.getInfo(path)
+            await withBoxWake(sandbox, () => sandbox.box.files.getInfo(path))
             return true
           }, false),
 
         remove: async (sandbox: CubicleSandbox, path: string) => {
           await ignoreNotFound(async () => {
             try {
-              await sandbox.box.files.remove(path)
+              await withBoxWake(sandbox, () => sandbox.box.files.remove(path))
             } catch (err) {
               if (!isNonEmptyDir(err)) throw err
-              const res = await sandbox.box.exec(['rm', '-rf', '--', path])
+              const res = await execWithWake(sandbox, ['rm', '-rf', '--', path])
               if (res.exitCode !== 0) {
                 throw new Error(res.stderr.trim() || `Failed to remove: ${path}`)
               }
@@ -413,19 +527,21 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
       capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
 
       create: async (
-        config: ConfigWithClient,
+        config: CubicleConfig,
         instanceId: string,
         options?: CreateSnapshotOptions,
       ): Promise<CubicleSnapshot> => {
         const name = options?.name ?? `csdk-${randomUUID().slice(0, 8)}`
-        const snap = await getClient(config).boxes.snapshot(instanceId, name, {
-          includeMemory: true,
-        })
+        const snap = await getClient(config).boxes.snapshot(
+          instanceId,
+          name,
+          options?.scope === 'disk' ? { includeMemory: false } : {},
+        )
         return toSnapshotRecord(snap)
       },
 
       list: async (
-        config: ConfigWithClient,
+        config: CubicleConfig,
         options?: ListSnapshotsOptions,
       ): Promise<CubicleSnapshot[]> => {
         const instanceId = (options as (ListSnapshotsOptions & { instanceId?: string }) | undefined)
@@ -436,7 +552,7 @@ export const cubicle = defineProvider<CubicleSandbox, ConfigWithClient, never, C
         )
       },
 
-      delete: async (config: ConfigWithClient, snapshotId: string) => {
+      delete: async (config: CubicleConfig, snapshotId: string) => {
         await ignoreNotFound(() => getClient(config).snapshots.delete(snapshotId), undefined)
       },
     },
