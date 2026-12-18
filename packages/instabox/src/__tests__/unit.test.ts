@@ -183,7 +183,15 @@ describe('snapshots', () => {
 });
 
 describe('lifetime', () => {
-  it('declares no lifetime limit: sandboxes have had no lifetime timeout since SDK 0.6.0', () => {
-    expect(provider.instances.lifetime).toEqual({ unbounded: true, extendable: false });
+  it('declares the Free max-run pause as the maximum', () => {
+    expect(provider.instances.lifetime).toEqual({ maxMs: 7_200_000, maxMsByPlan: { free: 7_200_000 }, extendable: false });
+  });
+
+  it('declares the stated plan\'s maximum', () => {
+    expect(instabox({ apiKey: 'ibk_test', lifetimePlan: 'free' }).instances.lifetime).toEqual({ maxMs: 7_200_000, extendable: false });
+  });
+
+  it('declares the command limit: 60 s untimed, 300 s at most through one fetch', () => {
+    expect(provider.instances.commandLimit).toEqual({ maxMs: 300_000, defaultMs: 60_000 });
   });
 });

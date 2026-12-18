@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { RequestQueue } from './request-queue.js';
-import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, startShellProcess } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, startShellProcess } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -23,6 +23,8 @@ import {
   mosaicMetadata,
   mosaicSizes,
   PROVIDER,
+  mosaicLifetime,
+  mosaicCommandLimit,
   mosaicPauseCapabilities,
 } from './metadata';
 import type { MosaicConfig } from './metadata';
@@ -73,6 +75,8 @@ export interface MosaicSandbox {
   state: string;
   createdAt: Date;
   config: MosaicConfig;
+  /** The `max_lifetime_seconds` deadline this sandbox was created with, in ms; 0 = none. */
+  lifetimeMs: number;
   /** Hibernate the sandbox (POST /v1/sandboxes/{id}/pause); its disk and memory stay. */
   pause(options?: { killProcesses?: boolean }): Promise<void>;
   /** Wake a hibernated or archived sandbox under the same id. */
@@ -239,7 +243,7 @@ function maxLifetimeSecondsFor(timeoutMs?: number): number | undefined {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return undefined;
   }
-  return Math.max(1, Math.ceil(timeoutMs / 1000));
+  return lifetimeSeconds(timeoutMs);
 }
 
 class MosaicApiError extends Error {
@@ -643,6 +647,7 @@ function fromInfo(config: MosaicConfig, info: MarVmInfo): MosaicSandbox {
     state: info.state,
     createdAt: new Date(),
     config,
+    lifetimeMs: 0,
   });
 }
 
@@ -899,10 +904,8 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         const volumes = mapVolumes(options?.volumes);
         const maxLifetimeSeconds = maxLifetimeSecondsFor(options?.timeout);
         const defaultCreateHttpTimeoutMs = boot.image ? 210_000 : DEFAULT_TIMEOUT_MS;
-        const createHttpTimeoutMs = Math.max(
-          config.requestTimeoutMs ?? defaultCreateHttpTimeoutMs,
-          typeof options?.timeout === 'number' && Number.isFinite(options.timeout) ? options.timeout : 0,
-        );
+        // The sandbox lifetime is not an HTTP deadline; the create wait has its own.
+        const createHttpTimeoutMs = config.requestTimeoutMs ?? defaultCreateHttpTimeoutMs;
         const created = await request<MarCreateResponse>(
           config,
           '/v1/sandboxes',
@@ -932,6 +935,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
           state: created.state,
           createdAt: new Date(),
           config,
+          lifetimeMs: maxLifetimeSeconds !== undefined ? maxLifetimeSeconds * 1000 : 0,
         });
         return { instance: sandbox, instanceId: sandbox.id };
       },
@@ -999,7 +1003,8 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
           provider: PROVIDER,
           status: info.state === 'running' ? 'running' : info.state === 'paused' ? 'stopped' : 'error',
           createdAt: sandbox.createdAt,
-          timeout: resolvedConfig(sandbox.config).requestTimeoutMs,
+          // The configured lifetime (max_lifetime_seconds), 0 when none.
+          timeout: sandbox.lifetimeMs,
           metadata: {
             template: info.template,
             memoryMb: info.memory_mb,
@@ -1183,6 +1188,8 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
         await sandbox.resume();
       },
       pauseCapabilities: mosaicPauseCapabilities,
+      lifetime: mosaicLifetime,
+      commandLimit: mosaicCommandLimit,
     },
 
     snapshot: {

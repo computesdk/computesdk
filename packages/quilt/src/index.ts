@@ -2,6 +2,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
   CommandResult,
+  DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   FileEntry,
@@ -13,7 +14,8 @@ import type { Snapshot } from 'computesdk';
 
 const PROVIDER = 'quilt' as const;
 const DEFAULT_IMAGE = 'prod';
-const DEFAULT_TIMEOUT_MS = 300000;
+/** How long create (snapshot clone) and snapshot create wait for Quilt's async operation. */
+const DEFAULT_OPERATION_TIMEOUT_MS = 300000;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 
 type QuiltAuthMode = 'apiKey' | 'accessToken';
@@ -31,7 +33,13 @@ export interface QuiltConfig {
   accessToken?: string;
   tenantId?: string;
   image?: string;
+  /**
+   * Sandbox lifetime in milliseconds. Quilt containers have no lifetime field, so this sets
+   * nothing; the platform enforces its own deadline.
+   */
   timeout?: number;
+  /** How long to wait for Quilt's async operations (snapshot clone, snapshot create). Default 5 minutes. */
+  operationTimeoutMs?: number;
   publishedServiceAuthMode?: QuiltServiceAuthMode;
   publishedServiceTtlSecs?: number;
   pollIntervalMs?: number;
@@ -43,7 +51,7 @@ interface QuiltResolvedConfig {
   authToken: string;
   tenantId?: string;
   image: string;
-  timeout: number;
+  operationTimeoutMs: number;
   publishedServiceAuthMode: QuiltServiceAuthMode;
   publishedServiceTtlSecs?: number;
   pollIntervalMs: number;
@@ -131,7 +139,7 @@ function resolveConfig(config: QuiltConfig): QuiltResolvedConfig {
   }
 
   const tenantId = config.tenantId ?? getEnv('QUILT_TENANT_ID');
-  const timeoutFromEnv = getEnv('QUILT_TIMEOUT_MS');
+  const operationTimeoutFromEnv = getEnv('QUILT_OPERATION_TIMEOUT_MS');
   const pollFromEnv = getEnv('QUILT_POLL_INTERVAL_MS');
   const ttlFromEnv = getEnv('QUILT_PUBLISHED_SERVICE_TTL_SECS');
   const authModeFromEnv = getEnv('QUILT_PUBLISHED_SERVICE_AUTH_MODE');
@@ -142,7 +150,8 @@ function resolveConfig(config: QuiltConfig): QuiltResolvedConfig {
     authToken: apiKey ?? accessToken ?? '',
     tenantId,
     image: config.image ?? getEnv('QUILT_IMAGE') ?? DEFAULT_IMAGE,
-    timeout: config.timeout ?? parseOptionalInt(timeoutFromEnv) ?? DEFAULT_TIMEOUT_MS,
+    operationTimeoutMs:
+      config.operationTimeoutMs ?? parseOptionalInt(operationTimeoutFromEnv) ?? DEFAULT_OPERATION_TIMEOUT_MS,
     publishedServiceAuthMode:
       config.publishedServiceAuthMode ??
       (authModeFromEnv === 'public' ? 'public' : 'service_token'),
@@ -453,14 +462,27 @@ async function createPublishedService(
   return created;
 }
 
+/**
+ * One foreground command is one buffered `POST /api/containers/{id}/exec` answered when the command
+ * ends (`runCommand` -> `requestJson`, plain `fetch`), so Node's fetch gives up after 300 s waiting
+ * for the response headers, whatever `timeout` (sent as `timeout_ms`) asks for.
+ */
+const QUILT_COMMAND_LIMIT: DeclaredCommandLimit = { maxMs: 300_000 };
+
 export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snapshot>({
   name: PROVIDER,
   methods: {
     instances: {
+      // CreateContainerRequest has no TTL, timeout or expiry field (quilt-sdk 0.1.0,
+      // dist/generated/platform-contract.d.ts), nor does quilt-core's create
+      // (github.com/ariacomputecompany/quilt-core proto), but Quilt states no "runs until
+      // deleted" either, so the limit is unknown. `timeout` sets nothing.
+      lifetime: { unknown: true },
+      commandLimit: QUILT_COMMAND_LIMIT,
       create: async (config: QuiltConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const {
-          timeout: requestedTimeout,
+          timeout: _timeout,
           envs,
           metadata,
           templateId,
@@ -501,7 +523,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           const operation = await pollOperation(
             resolved,
             requireOperationId(cloneEnvelope, 'snapshot clone'),
-            requestedTimeout ?? resolved.timeout
+            resolved.operationTimeoutMs
           );
           const containerId = resolveContainerResultId(operation);
           if (!containerId) {
@@ -657,7 +679,8 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
           provider: PROVIDER,
           status: mapStatus(container.state),
           createdAt: parseDate(container.created_at),
-          timeout: handle.config.timeout,
+          // Quilt containers have no lifetime field: nothing to report.
+          timeout: 0,
           metadata: {
             name: container.name,
             tenantId: container.tenant_id,
@@ -812,7 +835,7 @@ export const quilt = defineProvider<QuiltSandboxHandle, QuiltConfig, never, Snap
         const operation = await pollOperation(
           resolved,
           requireOperationId(envelope, 'snapshot create'),
-          resolved.timeout
+          resolved.operationTimeoutMs
         );
         const snapshotId = resolveSnapshotResultId(operation);
         if (!snapshotId) {

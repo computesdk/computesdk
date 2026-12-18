@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
 } from '@computesdk/provider';
@@ -65,11 +66,21 @@ export const runloopSizes: InstanceSizeResolver<RunloopConfig> = (_config, { siz
   };
 };
 
-// keep_alive_time_seconds shuts the devbox down for good: this adapter sends
-// 1800 s unless told otherwise, and Runloop allows at most 48 hours
-// (LaunchParameters in @runloop/api-client resources/shared.d.ts).
-// `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
+// keep_alive_time_seconds shuts the devbox down for good: "Use
+// `keep_alive_time_seconds` when you want a fixed maximum lifetime for the
+// Devbox", and "By default, Runloop will do nothing if your Devbox is idle"
+// (https://docs.runloop.ai/docs/devboxes/start-stop). This adapter sends
+// 1800 s unless told otherwise, on fresh, blueprint and snapshot creates, and
+// Runloop allows "Maximum is 48 hours (172800 seconds)" (LaunchParameters in
+// @runloop/api-client 1.30.0 resources/shared.d.ts). `keepAlive` only resets an
+// idle timer; nothing lengthens the keep-alive.
 export const runloopLifetime = { defaultMs: 1_800_000, maxMs: 172_800_000 } as const;
+
+// Unknown: commands start an execution and long-poll it (`devbox.cmd.exec` /
+// `execAsync` + `result()`, @runloop/api-client 1.30.0 sdk/devbox.js,
+// lib/polling.js), so no single HTTP request bounds them, and the docs state no
+// limit on one command.
+export const runloopCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
  * The provider's declarations for a config, matching `runloop(config)`: `sizes`,
@@ -80,12 +91,12 @@ export function runloopMetadata(config: RunloopConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'runloop',
     sizes: createInstanceSizeManager(config, runloopSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runloopLifetime, extendable: false } },
+    sandbox: { lifetime: { ...runloopLifetime, extendable: false }, commandLimit: runloopCommandLimit },
   };
 }

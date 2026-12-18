@@ -1,12 +1,12 @@
 import { BoatApi, Configuration, ResponseError } from '@boatdev/sdk';
 import type { CreateSandboxRequest, InitOverrideFunction, RequestOpts, Sandbox } from '@boatdev/sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeSeconds } from '@computesdk/provider';
 import type { Provider, ProviderSnapshotManager, ProviderTemplateManager, CreateTemplateOptions, InstanceSizeManager } from '@computesdk/provider';
-import { boatLifetime, boatSizes, boatPauseCapabilities } from './metadata';
-import type { BoatPreviewDefaults } from './metadata';
+import { boatLifetimeFor, boatCommandLimit, boatSizes, boatPauseCapabilities, DEFAULT_LIFETIME_MS } from './metadata';
+import type { BoatLifetimePlan, BoatPreviewDefaults } from './metadata';
 
 export { boatMetadata } from './metadata';
-export type { BoatMetadataConfig, BoatPreviewDefaults } from './metadata';
+export type { BoatLifetimePlan, BoatMetadataConfig, BoatPreviewDefaults } from './metadata';
 import { checked, run } from './commands';
 import { readBoatFile, writeBoatFile } from './files';
 import { saveSnapshot, listSnapshots, templateInfo } from './snapshots';
@@ -28,6 +28,8 @@ export interface BoatConfig {
   snapshotTimeout?: number;
   /** Default HTTPS preview settings. */
   preview?: BoatPreviewDefaults;
+  /** The account's plan, for the declared lifetime limit; the trial's without it. Timeouts are sent as given. */
+  lifetimePlan?: BoatLifetimePlan;
 }
 
 /** Boat has an account-level client; retain it alongside the sandbox ID. */
@@ -73,12 +75,32 @@ function client(config: BoatConfig): BoatApi {
 }
 
 const LIFECYCLE_TIMEOUT_MS = 300_000;
-/** Boat stops a sandbox after one hour when no TTL is given (the SDK's ForkRequest.ttlSeconds). */
 const LIFECYCLE_POLL_MS = 500;
 
 function seconds(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('Boat timeout must be a positive number of milliseconds.');
-  return Math.ceil(ms / 1000);
+  return lifetimeSeconds(ms);
+}
+
+/**
+ * Boat's absolute auto-stop for a create (fresh, template or snapshot restore alike): the
+ * ComputeSDK `timeout` (create, then config) wins, then a native `ttlSeconds` (create, then
+ * `createOptions`, where `null` disables auto-stop), then the one-hour default.
+ */
+function ttlSeconds(lifetimeMs: number | undefined, native: number | null | undefined, configured: number | null | undefined): number | null {
+  if (lifetimeMs !== undefined) return seconds(lifetimeMs);
+  if (native !== undefined) return native;
+  if (configured !== undefined) return configured;
+  return seconds(DEFAULT_LIFETIME_MS);
+}
+
+/** The sandbox's auto-stop (`archiveAfter`), read fresh; null when auto-stop is disabled. */
+async function autoStopAt({ api, id: sandboxId }: BoatSandbox): Promise<Date | null> {
+  const { archiveAfter } = (await api.get({ sandboxId })).sandbox;
+  if (archiveAfter === null || archiveAfter === undefined) return null;
+  const at = new Date(archiveAfter);
+  if (Number.isNaN(at.getTime())) throw new Error(`Boat reported an unreadable auto-stop for ${sandboxId}`);
+  return at;
 }
 
 function isNotFound(error: unknown): boolean {
@@ -156,7 +178,7 @@ export interface BoatProvider extends Provider<BoatSandbox, BoatTemplate, BoatSn
   readonly sizes: InstanceSizeManager;
 }
 
-const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate, BoatSnapshot>({
+const createBoatProvider = (boatConfig: BoatConfig) => defineProvider<BoatSandbox, BoatConfig, BoatTemplate, BoatSnapshot>({
   name: 'boat',
   sizes: boatSizes,
   methods: {
@@ -182,7 +204,7 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
           org: options?.org ?? options?.teamId ?? defaults?.org,
           from: options?.snapshotId ?? options?.templateId ?? options?.from ?? defaults?.from,
           env: options?.envs ?? options?.env ?? defaults?.env,
-          ttlSeconds: lifetime === undefined ? (options?.ttlSeconds === undefined ? defaults?.ttlSeconds : options.ttlSeconds) : seconds(lifetime),
+          ttlSeconds: ttlSeconds(lifetime, options?.ttlSeconds, defaults?.ttlSeconds),
         };
         if (options?.signal?.aborted) throw options.signal.reason ?? new Error('Boat creation aborted.');
         const { sandbox } = await api.create({ createSandboxRequest: request });
@@ -257,13 +279,20 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
       pause: stopAndWait,
       resume: resumeAndWait,
       pauseCapabilities: boatPauseCapabilities,
-      // Boat's TTL stops (archives) the sandbox, which can be resumed; no total cap is published.
-      lifetime: boatLifetime,
-      // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds. extendOnly never moves it
-      // earlier and leaves a sandbox with auto-stop disabled as it is (UpdateSandboxRequest).
+      // Boat's TTL stops (archives) the sandbox and can be disabled; see boatLifetime for sources.
+      lifetime: boatLifetimeFor(boatConfig),
+      commandLimit: boatCommandLimit,
+      // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds (UpdateSandboxRequest), so it gets
+      // what's left until the current auto-stop (`archiveAfter`, read fresh; Sandbox model) plus `ms`.
+      // A sandbox with auto-stop disabled (`archiveAfter` null) is left as it is; extendOnly never
+      // moves the auto-stop earlier.
       extendLifetime: async (sandbox, ms) => {
-        await sandbox.api.update({ sandboxId: sandbox.id, updateSandboxRequest: { ttlSeconds: seconds(ms), extendOnly: true } });
+        const archiveAfter = await autoStopAt(sandbox);
+        if (!archiveAfter) return;
+        const ttlSeconds = seconds(extendFromNowMs(archiveAfter.getTime(), ms));
+        await sandbox.api.update({ sandboxId: sandbox.id, updateSandboxRequest: { ttlSeconds, extendOnly: true } });
       },
+      getExpiresAt: autoStopAt,
     },
     snapshot: {
       create: (config, sandboxId, options) => saveSnapshot(client(config), config, sandboxId, options),
@@ -287,7 +316,7 @@ const createBoatProvider = defineProvider<BoatSandbox, BoatConfig, BoatTemplate,
       },
     },
   },
-});
+})(boatConfig);
 
 export function boat(config: BoatConfig = {}): BoatProvider {
   const provider = createBoatProvider(config);

@@ -4,7 +4,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { defineProvider } from '@computesdk/provider';
-import { heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities } from './metadata';
+import { heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit } from './metadata';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
@@ -158,6 +158,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
   sizes: heavenSizes,
   methods: {
     instances: {
+      // A Computer runs until it is deleted; `options.timeout` has no Heaven field (see heavenLifetime).
       create: async (config, options) => {
         const body = createBody(config, options);
         const timeoutMs = config.createTimeoutMs ?? 300_000;
@@ -236,6 +237,8 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
       // A paused Computer keeps its memory and processes.
       pauseCapabilities: heavenPauseCapabilities,
       lifetime: heavenLifetime,
+      // Streamed exec: one hour per command (metadata.ts).
+      commandLimit: heavenCommandLimit,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: computer => computer,
     },

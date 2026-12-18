@@ -5,9 +5,10 @@
  * price, size or route. Keep client and runtime imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -24,6 +25,8 @@ export interface StyneConfig {
   apiUrl?: string;
   /** Default sandbox lifetime in milliseconds when `create` gets no `timeout` (the API default is 300000) */
   timeout?: number;
+  /** Your Styne plan, so the declared maximum lifetime is that plan's (default: the free tier's hour) */
+  lifetimePlan?: 'free' | 'paid';
 }
 
 export const DEFAULT_LIFETIME_MS = 300_000;
@@ -99,7 +102,30 @@ export const styneSizes: InstanceSizeResolver<StyneConfig> = (_config, profile, 
   };
 };
 
-export const styneLifetime = { defaultMs: DEFAULT_LIFETIME_MS, maxMs: MAX_LIFETIME_MS } as const;
+/**
+ * The create `timeout` is the sandbox's absolute lifetime, "1 to 86,400 seconds on every plan and trial ... **300
+ * seconds when a create leaves it out**", but "An account still on the free tier is held to 3,600 seconds"
+ * (https://docs.styne.ai/limits). Without `lifetimePlan`, `maxMs` is the free tier's limit.
+ */
+export const styneLifetime = {
+  maxMs: 3_600_000,
+  defaultMs: DEFAULT_LIFETIME_MS,
+  maxMsByPlan: { free: 3_600_000, paid: MAX_LIFETIME_MS },
+} as const;
+
+/** {@link styneLifetime} for a config: the stated `lifetimePlan`'s maximum when one is set. */
+export function styneLifetimeFor(config: StyneConfig = {}) {
+  return lifetimeForPlan('styne', styneLifetime, config.lifetimePlan);
+}
+
+/**
+ * One foreground command streams NDJSON frames over the adapter's own HTTP/2 client
+ * (provider.ts `runCommand`), which sets no request limit when the command is untimed (client.ts
+ * `timeoutMs` 0); a caller's `timeout` is sent to the API as `timeoutMs` (provider.ts
+ * `execRequest`). Styne documents no exec maximum (https://docs.styne.ai/limits), and silence is
+ * no evidence of none, so: unknown.
+ */
+export const styneCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `provider.ts` declares the same. */
 export const stynePauseCapabilities: PauseCapabilities = { memory: true };
@@ -113,12 +139,12 @@ export function styneMetadata(config: StyneConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'styne',
     sizes: createInstanceSizeManager(config, styneSizes),
     regions: createRegionManager(config, styneRegions),
-    sandbox: { lifetime: { ...styneLifetime, extendable: true }, pause: stynePauseCapabilities },
+    sandbox: { lifetime: { ...styneLifetimeFor(config), extendable: true }, pause: stynePauseCapabilities, commandLimit: styneCommandLimit },
   };
 }

@@ -11,6 +11,7 @@ import type {
   InstanceSizeManager,
   InstanceSizeResolver,
   InstanceSizeResources,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -58,6 +59,20 @@ export const upstashSizes: InstanceSizeResolver<UpstashConfig> = (_config, profi
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const upstashPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { ephemeral: false } };
 
+// Unbounded: a full box (the default) has no lifetime setting; its states are
+// creating, idle, running, paused, error and deleted, an idle one only pauses
+// (files kept) and "can be resumed days or even weeks later"
+// (https://upstash.com/docs/box/overall/how-it-works). An ephemeral box
+// (`ephemeral: true`) ends at its `ttl`, "Max 259200 (3 days)"
+// (EphemeralBoxConfig.ttl in @upstash/box).
+export const upstashLifetime = { unbounded: true } as const;
+
+// `box.exec.command` is one buffered POST /v2/box/{id}/exec through Node fetch
+// (@upstash/box 0.8.3 dist/client.js `_execCommand`, `_request`), aborted at the
+// SDK `timeout` (600 s default) but cut first by Node fetch's 300 s. The adapter
+// sends no per-command timeout.
+export const upstashCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `upstash(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -67,12 +82,12 @@ export function upstashMetadata(config: UpstashConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'upstash',
     sizes: createInstanceSizeManager(config, upstashSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: upstashPauseCapabilities },
+    sandbox: { lifetime: { ...upstashLifetime, extendable: false }, commandLimit: upstashCommandLimit, pause: upstashPauseCapabilities },
   };
 }

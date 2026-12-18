@@ -117,6 +117,10 @@ describe('Brezel provider lifecycle boundaries', () => {
     expect(provider().sandbox.lifetime).toEqual({ defaultMs: 300_000, maxMs: 2_592_000_000, extendable: false })
   })
 
+  it('declares the one-hour relay command ceiling and the 5 minute untimed default', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 3_600_000, defaultMs: 300_000 })
+  })
+
   it('clamps short sandbox lifetimes to Brezel minimum', async () => {
     const sandbox = await provider().sandbox.create({ timeout: 5_000 })
     expect(h.state.createOptions).toEqual([
@@ -125,11 +129,11 @@ describe('Brezel provider lifecycle boundaries', () => {
     expect((await sandbox.getInfo()).timeout).toBe(5_000)
   })
 
-  it('rejects lifetimes above Brezel maximum before provisioning', async () => {
-    await expect(
-      provider().sandbox.create({ timeout: 2_592_000_001 }),
-    ).rejects.toThrow(/cannot exceed.*30 days/)
-    expect(h.state.createOptions).toHaveLength(0)
+  it('sends lifetimes above Brezel maximum unchanged, for Brezel to refuse', async () => {
+    await provider().sandbox.create({ timeout: 2_592_000_001 })
+    expect(h.state.createOptions).toEqual([
+      expect.objectContaining({ ttlSeconds: 2_592_001 }),
+    ])
   })
 
   it('lets the ComputeSDK factory clean up a sandbox created after abort', async () => {

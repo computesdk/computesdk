@@ -212,6 +212,17 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
     name: 'agentuity',
     methods: {
         instances: {
+          // Agentuity documents no maximum sandbox lifetime: its create API has an
+          // idle timeout (`timeout.idle`, "Idle timeout before cleanup"), a
+          // per-command limit (`timeout.execution`) and a paused timeout, but no
+          // absolute deadline and no statement that sandboxes run until deleted.
+          // https://github.com/agentuity/sdk/blob/main/docs/src/web/content/services/sandbox/sdk-usage.mdx
+          // Idle sandboxes are cleaned up after the idle timeout; that is idle
+          // behaviour, not a lifetime cap.
+          lifetime: { unknown: true },
+          // Every command is sent with Agentuity's `timeout: '2m'` and polled for at most 120 s
+          // (runCommand and waitForExecution below), whatever `timeout` the caller passes.
+          commandLimit: { maxMs: 120_000 },
             // ── Lifecycle ─────────────────────────────────────────────────────
 
             /**
@@ -420,6 +431,15 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                 return { ...result, durationMs: Date.now() - startTime };
             },
 
+            // ── Pause / resume ────────────────────────────────────────────────
+
+            // POST /sandbox/{id}/pause checkpoints the filesystem and suspends the
+            // sandbox; resume restarts it from that checkpoint. Processes and
+            // memory do not survive (a checkpoint is "a filesystem state").
+            pause: (sandbox: AgentuityHandle) => pauseSandbox(sandbox),
+            resume: (sandbox: AgentuityHandle) => resumeSandbox(sandbox),
+            pauseCapabilities: { memory: false },
+
             // ── Metadata ──────────────────────────────────────────────────────
 
             /**
@@ -441,7 +461,7 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                         provider: 'agentuity',
                         status: 'running',
                         createdAt: new Date(),
-                        timeout: 300_000,
+                        timeout: 0,
                         metadata: {},
                     };
                 }
@@ -473,7 +493,7 @@ export const agentuity = defineProvider<AgentuityHandle, AgentuityConfig>({
                     provider: 'agentuity',
                     status: statusMap[data.status] ?? 'running',
                     createdAt: data.createdAt ? new Date(data.createdAt) : new Date(),
-                    timeout: 300_000,
+                    timeout: 0,
                     metadata: {
                         region: data.region,
                         name: data.name,

@@ -89,3 +89,9 @@ describe('Railway standard sizes (mock-only)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe('Railway lifetime', () => {
+  it('declares its lifetime unbounded (no lifetime field; "infinite TTL" with the idle timer off)', () => {
+    expect(railway({ apiToken: 'test' } as never).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});

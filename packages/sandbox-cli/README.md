@@ -97,6 +97,14 @@ never loosen it, and one it cannot honour is refused rather than weakened.
 
 - Sandbox lifecycle: `create`, `getById`, `list`, `destroy`
 - `runCommand`, with `cwd`, `env`, `timeout` and `background`
+- Lifetime: unbounded (`lifetime: { unbounded: true }`): a self-hosted server whose
+  `limits.max_lifetime_secs` is none by default. A sandbox created without `timeout` has no lifetime unless the server sets
+  that limit. `extendLifetime(ms)` adds
+  `ms` to `lifetime_secs`, so the deadline moves `ms` later. A sandbox with no process
+  running and no request using it is ended after the server's idle timeout
+  (1800 s by default)
+- `pause` / `resume` (`POST …/suspend`, `…/resume`), keeping memory and
+  processes, on servers with the `suspend` capability (others answer 501)
 - Live output (`onStdout` / `onStderr`) through the API's own process stream
 - Filesystem: `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`
 - `getInfo`

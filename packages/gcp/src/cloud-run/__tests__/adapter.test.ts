@@ -41,6 +41,16 @@ runProviderTestSuite({
 describe('cloudRun adapter against the local gateway', () => {
   const provider = cloudRun({ sandboxUrl: gatewayUrl, sandboxSecret: SECRET })
 
+  it('declares no fixed lifetime and reports none', async () => {
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    const sandbox = await provider.sandbox.create({ ephemeral: false })
+    try {
+      expect((await sandbox.getInfo()).timeout).toBe(0)
+    } finally {
+      await sandbox.destroy()
+    }
+  })
+
   it('declares rootfs snapshots that keep the source', () => {
     expect(provider.snapshot?.capabilities).toEqual({
       scope: 'rootfs',

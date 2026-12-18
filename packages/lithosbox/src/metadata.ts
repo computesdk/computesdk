@@ -9,6 +9,7 @@ import { createInstanceSizeManager, createRegionManager, InstanceSizeError } fro
 import type {
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
@@ -31,6 +32,10 @@ export interface LithosBoxConfig {
   templateWaitMs?: number
 }
 
+/** Per-sandbox limits for every plan: 1-4 vCPU, 128-8192 MiB - https://docs.sandbox.lithosai.cloud/reference/limits */
+const LITHOSBOX_MAX_VCPUS = 4
+const LITHOSBOX_MAX_MEMORY_MIB = 8192
+
 export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, profile, options) => {
   const native = options as Record<string, unknown> | undefined
   if (native?.cpus !== undefined || native?.memoryMb !== undefined || native?.memory_mb !== undefined) {
@@ -39,9 +44,12 @@ export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, p
   if (options?.snapshotId !== undefined || options?.templateId !== undefined) {
     return { status: 'unsupported', reason: 'A LithosBox snapshot or template restore keeps its own shape; drop snapshotId/templateId to boot a standard size.' }
   }
-  // LithosBox takes any vCPU count and memory size, so every standard size is
-  // its exact shape. The account's plan may cap the largest shape; the API
-  // refuses a shape above that cap with a message naming the maximum.
+  // LithosBox takes any vCPU count and memory size, but the account's plan caps
+  // standard shapes at 4 vCPU / 8192 MiB; the API refuses a larger shape with a
+  // message naming the maximum, so xl / 2xl / 3xl cannot be requested.
+  if (profile.vcpus > LITHOSBOX_MAX_VCPUS || profile.memoryMiB > LITHOSBOX_MAX_MEMORY_MIB) {
+    return { status: 'unsupported', reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB' }
+  }
   return {
     status: 'supported',
     nativeOptions: { cpus: profile.vcpus, memoryMb: profile.memoryMiB },
@@ -53,6 +61,32 @@ export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, p
 export const lithosboxPauseCapabilities: PauseCapabilities = { memory: true }
 
 /**
+ * Largest `timeout_s`: 3,153,600,000 s (100 years), fixed at creation -
+ * https://docs.sandbox.lithosai.cloud/reference/limits ("Lifetime (`timeout_s`)").
+ */
+export const LITHOSBOX_MAX_TIMEOUT_MS = 3_153_600_000_000
+
+/**
+ * No fixed cap: "Omit `timeout_s` for the platform default, which is no
+ * lifetime" - https://docs.sandbox.lithosai.cloud/guides/lifecycle#set-a-lifetime,
+ * https://docs.sandbox.lithosai.cloud/reference/http-api (POST /vms). A
+ * requested `timeout` becomes `timeout_s` (deleted that long after creation);
+ * none (or one past the 100-year `timeout_s` ceiling) sends no lifetime. Idle:
+ * a sandbox sleeps ~60 s after its last activity, but "Servers and background
+ * jobs keep a sandbox awake while they are active", and a sleeping one keeps
+ * memory and processes and wakes on the next command, file call or port
+ * request (same docs, "Leave a sandbox idle"). The lifetime cannot be moved
+ * after creation, so no extend.
+ */
+export const lithosboxLifetime = { unbounded: true } as const;
+
+// With no `timeout` (and no output callbacks), runCommand (index.ts) uses the synchronous exec, which
+// stops a command after "about 110 seconds" (https://docs.sandbox.lithosai.cloud/reference/limits,
+// "Synchronous command"). With a `timeout` it uses the streamed exec, read by long poll, which has no
+// time limit and kills the command when `timeout_s` passes (README "Commands", streamedExec).
+export const lithosboxCommandLimit: DeclaredCommandLimit = { unbounded: true, defaultMs: 110_000 }
+
+/**
  * The provider's declarations for a config, matching `lithosbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without loading the full adapter.
@@ -61,12 +95,12 @@ export function lithosboxMetadata(config: LithosBoxConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
 } {
   return {
     name: 'lithosbox',
     sizes: createInstanceSizeManager(config, lithosboxSizes),
     regions: createRegionManager(config),
-    sandbox: { pause: lithosboxPauseCapabilities },
+    sandbox: { lifetime: { ...lithosboxLifetime, extendable: false }, pause: lithosboxPauseCapabilities, commandLimit: lithosboxCommandLimit },
   }
 }

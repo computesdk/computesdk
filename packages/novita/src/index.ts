@@ -1,6 +1,6 @@
 import { CommandExitError, FileType, NotFoundError, Novita, TimeoutError, Volume as NovitaVolume } from 'novita-sandbox';
 import type { BuildOptions, SandboxOpts, SnapshotInfo, TemplateClass, TemplateInfo } from 'novita-sandbox';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult, CreateTemplateOptions, Provider, ProviderTemplateManager,
   RunCommandOptions, InstanceInfo, InstanceSizeClass, InstanceSizeManager, RegionManager,
@@ -8,6 +8,8 @@ import type {
 import {
   NOVITA_SIZE_TEMPLATES,
   novitaLifetime,
+  novitaLifetimeFor,
+  novitaCommandLimit,
   novitaMetadata,
   novitaRegions,
   novitaSizes,
@@ -129,7 +131,20 @@ function snapshotInfo(snapshot: SnapshotInfo): NovitaSnapshot {
   return { ...snapshot, id: snapshot.snapshotId, provider: 'novita' };
 }
 
-const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaTemplate, NovitaSnapshot>({
+/**
+ * The sandbox's deadline, `endAt` ("Time when the sandbox will expire", novita-sandbox `SandboxInfo`), read fresh, as epoch ms.
+ * Every sandbox has one, so a missing or unreadable one is an error.
+ */
+async function endAtOf(sandbox: NovitaSandbox): Promise<number> {
+  const endAt = (await sandbox.getInfo()).endAt?.getTime();
+  if (endAt === undefined || !Number.isFinite(endAt)) {
+    throw new Error(`Novita did not report when sandbox ${sandbox.sandboxId} expires (endAt).`);
+  }
+  return endAt;
+}
+
+
+const createNovitaProvider = (config: NovitaConfig) => defineProvider<NovitaSandbox, NovitaConfig, NovitaTemplate, NovitaSnapshot>({
   name: 'novita',
   regions: novitaRegions,
   sizes: novitaSizes,
@@ -141,7 +156,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
         }
         const sdk = client(config);
         const createOptions: SandboxOpts = {
-          timeoutMs: options?.timeout ?? config.timeout ?? 300_000,
+          timeoutMs: options?.timeout ?? config.timeout ?? novitaLifetime.defaultMs,
           envs: options?.envs,
           metadata: options?.metadata,
           secure: options?.secure,
@@ -233,11 +248,13 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
       resume: (sandbox) => sandbox.connect({ timeoutMs: sandboxTimeouts.get(sandbox) }),
       pauseCapabilities: novitaPauseCapabilities,
 
-      lifetime: novitaLifetime,
-      // setTimeout posts E2B's POST /sandboxes/{id}/timeout, which sets the expiry to `ms` from now
-      // (the SDK rounds up to whole seconds).
+      lifetime: novitaLifetimeFor(config),
+      commandLimit: novitaCommandLimit,
+      // setTimeout makes the sandbox expire `n` ms from now, so `n` is the time left on the current `endAt`
+      // (endAtOf) plus `ms`. Every sandbox has an `endAt`, so getExpiresAt is never null.
+      getExpiresAt: async (sandbox) => new Date(await endAtOf(sandbox)),
       extendLifetime: async (sandbox, ms) => {
-        await sandbox.setTimeout(ms);
+        await sandbox.setTimeout(extendFromNowMs(await endAtOf(sandbox), ms));
       },
 
       attachVolume: async (sandbox, volume, mountPath) => {
@@ -342,7 +359,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
 
 /** Preserve the Novita-specific template creation options on the public provider. */
 export function novita(config: NovitaConfig): NovitaProvider {
-  const provider = createNovitaProvider(config);
+  const provider = createNovitaProvider(config)(config);
   // This factory always registers the template manager above.
   return { ...provider, regions: provider.regions, template: provider.template! };
 }

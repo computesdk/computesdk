@@ -18,7 +18,7 @@ import {
   type FirewallSpec,
   type SnapshotData,
 } from 'freestyle';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -28,7 +28,7 @@ import type {
   FileEntry,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { freestyleSizes, freestylePauseCapabilities } from './metadata';
+import { freestyleCommandLimit, freestyleLifetime, freestyleSizes, freestylePauseCapabilities } from './metadata';
 
 export { freestyleMetadata, type FreestyleMetadataConfig } from './metadata';
 
@@ -337,6 +337,15 @@ function toSnapshot(data: SnapshotData): FreestyleSnapshot {
   };
 }
 
+/** A VM's `ttlSeconds` (ms) and creation time, read fresh; null for a VM with no deadline. */
+async function freestyleTtl(sandbox: Vm): Promise<{ ttlMs: number; created?: number } | null> {
+  const data = await sandbox.data();
+  const ttl = data.ttlSeconds;
+  if (ttl === undefined || ttl === null || ttl < 0) return null;
+  const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
+  return { ttlMs: ttl * 1000, ...(Number.isNaN(created) ? {} : { created }) };
+}
+
 /**
  * Create a Freestyle provider instance.
  */
@@ -345,6 +354,8 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
   sizes: freestyleSizes,
   methods: {
     instances: {
+      lifetime: freestyleLifetime,
+      commandLimit: freestyleCommandLimit,
       // ── Collection operations (compute.sandbox.*) ──────────────────────
       create: async (config: FreestyleConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
@@ -369,6 +380,11 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             : options?.ephemeral === false || config.persistent
               ? AUTO_DELETE_NEVER
               : AUTO_DELETE_AFTER_STOP_SECS;
+        // `timeout` is the VM's absolute lifetime: `ttlSeconds` deletes it that
+        // long after creation. No timeout: no deadline (see freestyleLifetime).
+        const timeout = options?.timeout;
+        const ttlSeconds = timeout !== undefined ? lifetimeSeconds(timeout) : undefined;
+
         try {
           return await boot(snapshotId);
         } catch (error) {
@@ -394,6 +410,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
           const { vm, vmId } = await client.vms.create({
             snapshotId: snapshot,
             autoDeleteSeconds,
+            ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
             automaticRestart: false,
             idleTimeoutSeconds: config.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS,
             // Marker last, so a caller's own metadata can never overwrite it and
@@ -490,26 +507,29 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
           provider: 'freestyle',
           status,
           createdAt: data.createdAt ? new Date(data.createdAt) : new Date(),
-          timeout: (data.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS) * 1000,
+          // The VM's deadline (`ttlSeconds`, from creation); 0 when it has none.
+          timeout: typeof data.ttlSeconds === 'number' && data.ttlSeconds > 0 ? data.ttlSeconds * 1000 : 0,
           metadata: { freestyleVmId: sandbox.id, state: data.state, ...(data.metadata ?? {}) },
         };
       },
 
-      // No `lifetime` values: the adapter sets no `ttlSeconds`, so a running
-      // VM has no deadline, but Freestyle still pauses it when idle and
-      // deletes it after `autoDeleteSeconds` stopped, so it isn't unbounded.
+      // A VM created with a `timeout` gets
+      // `ttlSeconds`, which this moves; one without has no deadline to move.
       extendLifetime: async (sandbox: Vm, ms: number) => {
-        const data = await sandbox.data();
-        const ttl = data.ttlSeconds;
-        if (ttl === undefined || ttl === null || ttl < 0) return; // no deadline
+        const current = await freestyleTtl(sandbox);
+        if (!current) return; // no deadline
         // `ttlSeconds` counts from creation, not from now (vms/types.d.ts
-        // UpdateVmOptions.ttlSeconds). Without a creation time, add ms to the
-        // ttl, which never shortens it.
-        const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
-        const totalMs = Number.isNaN(created)
-          ? ttl * 1000 + Math.max(0, ms)
-          : Date.now() + Math.max(0, ms) - created;
-        await sandbox.update({ ttlSeconds: Math.ceil(totalMs / 1000) });
+        // UpdateVmOptions.ttlSeconds), so it grows by ms; one already passed
+        // counts from now. Without a creation time, ms is added to the ttl.
+        const ageMs = current.created === undefined ? 0 : Date.now() - current.created;
+        await sandbox.update({ ttlSeconds: lifetimeSeconds(Math.max(current.ttlMs, ageMs) + ms) });
+      },
+      // Creation + `ttlSeconds`, read fresh: the deadline extend moves.
+      getExpiresAt: async (sandbox: Vm) => {
+        const current = await freestyleTtl(sandbox);
+        if (!current) return null;
+        if (current.created === undefined) throw new Error(`Freestyle did not report when VM ${sandbox.id} was created, so its deadline is unknown`);
+        return new Date(current.created + current.ttlMs);
       },
 
       getUrl: async (_sandbox: Vm, options: { port: number; protocol?: string }): Promise<string> => {

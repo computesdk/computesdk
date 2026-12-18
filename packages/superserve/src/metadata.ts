@@ -10,6 +10,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -22,8 +23,9 @@ export interface SuperserveConfig {
   /** API base URL. Falls back to `SUPERSERVE_BASE_URL` env var, then the `@superserve/sdk` default. */
   baseUrl?: string;
   /**
-   * Ignored. In ComputeSDK a timeout ends (deletes) a sandbox, and Superserve
-   * has no delete-at-time timer: its `timeoutSeconds` and
+   * Ignored. Superserve sandboxes have no runtime cap (lifetime is unbounded;
+   * the platform enforces a timeout by calling `destroy()`). In ComputeSDK a
+   * timeout ends (deletes) a sandbox, and Superserve has no delete-at-time timer: its `timeoutSeconds` and
    * `idleTimeoutSeconds` pause the sandbox, and `autoDeleteSeconds` arms on
    * every pause, user-initiated ones included. Enforce lifetime by calling
    * `destroy()`; pass Superserve's own pause timers as create options.
@@ -111,6 +113,23 @@ export const superserveSizes: InstanceSizeResolver<SuperserveConfig> = (config, 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const superservePauseCapabilities: PauseCapabilities = { memory: true };
 
+// No runtime cap: every plan lists "Unlimited runtime" (https://superserve.ai/pricing).
+// `timeoutSeconds` is an auto-pause timer on active time, and
+// "Leave it unset (the default) to disable auto-pause; the sandbox stays active
+// until you pause or kill it" (https://docs.superserve.ai/sandbox/lifecycle.md#auto-pause).
+// `idleTimeoutSeconds` (idle pause) is also off when omitted
+// (https://docs.superserve.ai/sandbox/create.md). The adapter sets none of these
+// timers, so a sandbox runs until deleted; the platform enforces `timeout` by
+// calling destroy(). A caller who passes `timeoutSeconds`/`idleTimeoutSeconds`
+// natively opts into Superserve pausing the sandbox when they fire.
+export const superserveLifetime = { unbounded: true } as const;
+
+// Without callbacks `commands.run` is one buffered POST /exec (@superserve/sdk
+// 0.13.0 dist/index.js `_runSync`), so Node fetch's 300 s ends it whatever
+// `timeoutMs` says; untimed, the SDK's request default `DEFAULT_TIMEOUT_MS` (30 s)
+// applies. With callbacks it streams (`_runStreaming`, 300 s when untimed).
+export const superserveCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 30_000 };
+
 /**
  * The provider's declarations for a config, matching `superserve(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
@@ -120,12 +139,12 @@ export function superserveMetadata(config: SuperserveConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: 'superserve',
     sizes: createInstanceSizeManager(config, superserveSizes),
     regions: createRegionManager(config, superserveRegions),
-    sandbox: { pause: superservePauseCapabilities },
+    sandbox: { lifetime: { ...superserveLifetime, extendable: false }, commandLimit: superserveCommandLimit, pause: superservePauseCapabilities },
   };
 }

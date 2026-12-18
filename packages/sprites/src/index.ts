@@ -24,7 +24,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { spritesLifetime, spritesSizes, spritesPauseCapabilities } from './metadata';
+import { spritesCommandLimit, spritesLifetime, spritesSizes, spritesPauseCapabilities } from './metadata';
 import type { SpritesConfig } from './metadata';
 
 export { spritesMetadata } from './metadata';
@@ -842,6 +842,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
   methods: {
     instances: {
       lifetime: spritesLifetime,
+      commandLimit: spritesCommandLimit,
       create: async (config: SpritesConfig, options?: CreateInstanceOptions) => {
         const { token, baseUrl } = credentials(config);
         requireToken(token);

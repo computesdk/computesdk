@@ -5,15 +5,23 @@ import {
   Exec,
   type V1Pod,
 } from '@kubernetes/client-node';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   RunCommandOptions,
 } from '@computesdk/provider';
 
 const PROVIDER = 'k8s' as const;
+/** How long `create` waits for the pod to reach Running when `readyTimeout` isn't set. */
+export const DEFAULT_READY_TIMEOUT_MS = 120_000;
+/**
+ * Self-hosted: execInPod runs a command over the @kubernetes/client-node `Exec` websocket and
+ * waits for its status with no timer, and runCommand ignores `timeout`.
+ */
+const K8S_COMMAND_LIMIT: DeclaredCommandLimit = { unbounded: true };
 const LABEL_MANAGED = 'computesdk.io/managed';
 const LABEL_RUNTIME = 'computesdk.io/runtime';
 const LABEL_SID = 'computesdk.io/sandbox-id';
@@ -26,7 +34,13 @@ export interface K8sConfig {
   namespace?: string;
   image?: string;
   runtime?: Runtime;
+  /**
+   * Pod lifetime in ms when a create sets no `timeout`, applied as the pod's
+   * `activeDeadlineSeconds`. Unset: the pod runs until it is deleted.
+   */
   timeout?: number;
+  /** How long `create` waits for the pod to reach Running, in ms. Defaults to {@link DEFAULT_READY_TIMEOUT_MS}. */
+  readyTimeout?: number;
   podNamePrefix?: string;
   urlTemplate?: string;
 }
@@ -36,6 +50,7 @@ interface K8sSandboxHandle {
   namespace: string;
   runtime: Runtime;
   createdAt: Date;
+  /** The pod's `activeDeadlineSeconds` in ms; 0 when it has none (runs until deleted). */
   timeout: number;
   kubeConfigPath?: string;
   context?: string;
@@ -241,17 +256,30 @@ function parseExitCode(stdout: string, stderr: string): { stdout: string; stderr
   return { stdout, stderr, exitCode: stderr.trim().length > 0 ? 1 : 0 };
 }
 
+/** The pod's `activeDeadlineSeconds` in ms, 0 when it has none. */
+function deadlineMsOf(pod: V1Pod): number {
+  const seconds = pod.spec?.activeDeadlineSeconds;
+  return typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : 0;
+}
+
 const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
   name: PROVIDER,
   methods: {
     instances: {
-      // The pod runs a keep-alive loop with no activeDeadlineSeconds, so it
-      // lives until it is deleted. `timeout` only bounds the wait for Running.
+      // Kubernetes never ends a pod on its own: the pod runs a keep-alive loop and
+      // lives until it is deleted, unless it sets `activeDeadlineSeconds` ("Optional
+      // duration in seconds the pod may be active ... before the system will actively
+      // try to mark it failed and kill associated containers", V1PodSpec,
+      // @kubernetes/client-node dist/gen/models/V1PodSpec.d.ts:32). A create's
+      // `timeout` becomes that deadline; without one the pod has none. The field can't
+      // be raised on a running pod (only set or lowered), so there's no extendLifetime.
       lifetime: { unbounded: true },
+      commandLimit: K8S_COMMAND_LIMIT,
       create: async (config: K8sConfig, options?: CreateInstanceOptions) => {
         const namespace = getNamespace(config, options);
         const runtime = parseRuntime(options?.runtime || config.runtime || 'node');
-        const timeout = options?.timeout ?? config.timeout ?? 120000;
+        const timeout = options?.timeout ?? config.timeout;
+        const readyTimeout = config.readyTimeout ?? DEFAULT_READY_TIMEOUT_MS;
         const podNamePrefix = config.podNamePrefix || 'computesdk-sbx';
 
         const kc = loadKubeConfig(config);
@@ -283,6 +311,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
           spec: {
             restartPolicy: 'Never',
             terminationGracePeriodSeconds: 5,
+            ...(timeout !== undefined && timeout > 0 ? { activeDeadlineSeconds: lifetimeSeconds(timeout) } : {}),
             containers: [
               {
                 name: 'sandbox',
@@ -299,7 +328,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
         };
 
         await core.createNamespacedPod({ namespace, body: pod });
-        await waitForPodRunning(core, namespace, podName, timeout);
+        await waitForPodRunning(core, namespace, podName, readyTimeout);
         if (config.kubeConfigRaw) {
           rawKubeConfigBySandboxId.set(`${namespace}/${podName}`, config.kubeConfigRaw);
         }
@@ -309,7 +338,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
             namespace,
             runtime,
             createdAt: new Date(),
-            timeout,
+            timeout: timeout !== undefined && timeout > 0 ? lifetimeSeconds(timeout) * 1000 : 0,
             kubeConfigPath: config.kubeConfigPath,
             context: config.context,
             urlTemplate: config.urlTemplate,
@@ -335,7 +364,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
               namespace,
               runtime,
               createdAt: pod.metadata?.creationTimestamp || new Date(),
-              timeout: config.timeout ?? 120000,
+              timeout: deadlineMsOf(pod),
               kubeConfigPath: config.kubeConfigPath,
               context: config.context,
               urlTemplate: config.urlTemplate,
@@ -364,7 +393,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
               namespace,
               runtime,
               createdAt: pod.metadata?.creationTimestamp || new Date(),
-              timeout: config.timeout ?? 120000,
+              timeout: deadlineMsOf(pod),
               kubeConfigPath: config.kubeConfigPath,
               context: config.context,
               urlTemplate: config.urlTemplate,
@@ -419,7 +448,7 @@ const createK8sProvider = defineProvider<K8sSandboxHandle, K8sConfig>({
           provider: PROVIDER,
           status: phase === 'Running' ? 'running' : phase === 'Succeeded' ? 'stopped' : 'error',
           createdAt: pod.metadata?.creationTimestamp || sandbox.createdAt,
-          timeout: sandbox.timeout,
+          timeout: deadlineMsOf(pod) || sandbox.timeout,
           metadata: {
             runtime: sandbox.runtime,
             namespace: sandbox.namespace,

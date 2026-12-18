@@ -33,6 +33,11 @@ describe('Offstage provider (local API)', () => {
     expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
   });
 
+  it('declares its command limit: 10 min by default, 30 min at most', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 1_800_000, defaultMs: 600_000 });
+    expect(provider().instances.commandLimit).toEqual({ maxMs: 1_800_000, defaultMs: 600_000 });
+  });
+
   afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();

@@ -5,7 +5,7 @@
 
 import { CodewireError, TimeoutError } from '@codewire/sdk';
 import type { CommandHandle, Sandbox, SandboxSessionState } from '@codewire/sdk';
-import { escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { escapeShellArg, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   ProcessHandle,
@@ -159,7 +159,7 @@ export async function streamCodewireCommand(
   if (options.background) {
     const detached = `nohup sh -c "${escapeShellArg(command)}" >/dev/null 2>&1 </dev/null &`;
     const timeoutMs = options.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-    const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+    const timeoutSeconds = lifetimeSeconds(timeoutMs);
     const result = await sandbox.commands.run(['sh', '-c', detached], {
       cwd: options.cwd,
       env: options.env,
@@ -248,7 +248,7 @@ export async function runCodewireCommand(
   }
 
   const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-  const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const timeoutSeconds = lifetimeSeconds(timeoutMs);
 
   try {
     const result = await sandbox.commands.run(['sh', '-c', command], {

@@ -33,7 +33,7 @@ import {
   startMicrosandboxProcess,
   streamMicrosandboxCommand,
 } from './process';
-import { microsandboxSizes } from './metadata';
+import { microsandboxCommandLimit, microsandboxLifetime, microsandboxSizes } from './metadata';
 import type { MicrosandboxPort } from './metadata';
 
 export { microsandboxMetadata } from './metadata';
@@ -574,6 +574,9 @@ function makeProvider(backend: 'local' | 'cloud') {
     sizes: microsandboxSizes,
     methods: {
       instances: {
+        lifetime: microsandboxLifetime,
+        // See metadata.ts: local is uncapped; cloud polls a detached command, limit unknown.
+        commandLimit: microsandboxCommandLimit(backend),
         create: async (config, options) => {
           options?.signal?.throwIfAborted();
           const ctx = await config._getContext();

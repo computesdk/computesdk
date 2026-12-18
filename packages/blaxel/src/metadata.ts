@@ -5,8 +5,8 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 /**
  * Blaxel-specific configuration options
@@ -24,7 +24,15 @@ export interface BlaxelConfig {
 	memory?: number | 4096;
 	/** Default ports for sandbox */
 	ports?: number[] | [3000];
+	/**
+	 * The workspace's quota tier, for the declared lifetime limit (`maxMs`). Without it
+	 * the lowest tier's limit is declared. Timeouts are sent as given either way.
+	 */
+	lifetimePlan?: BlaxelLifetimePlan;
 }
+
+/** Quota tiers with a published expiration limit (see blaxelLifetime). */
+export type BlaxelLifetimePlan = 'tier-0' | 'tier-1';
 
 /**
  * Standard sizes as Blaxel `memory` (MB). Blaxel takes no CPU field: the API
@@ -67,10 +75,30 @@ export const blaxelSizes: InstanceSizeResolver<BlaxelConfig> = (_config, profile
 	return { status: 'supported', nativeOptions: { memory }, resolved: { vcpus: memory / 2048, memoryMiB: memory } };
 };
 
-export const blaxelLifetime = { unbounded: true } as const;
+/**
+ * Plan-dependent: "Some quota tiers enforce expiration dates (Tier 0 and 1, with
+ * respectively up to 7 and 30 days). In higher tiers, unlimited persistence is
+ * permitted" (https://docs.blaxel.ai/Sandboxes/Expiration). Tiers above 1 have no
+ * maximum, which `maxMsByPlan` cannot express, so they are left out. The adapter
+ * sends a ttl/expires (`SandboxRuntime.ttl`/`expires`) only for a create `timeout`.
+ */
+export const blaxelLifetime: { readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<BlaxelLifetimePlan, number>> } = {
+	maxMs: 604_800_000,
+	maxMsByPlan: { 'tier-0': 604_800_000, 'tier-1': 2_592_000_000 },
+};
+
+/** The lifetime for a config: with `lifetimePlan`, that tier's limit is `maxMs`. */
+export function blaxelLifetimeFor(config: BlaxelConfig = {}): { readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+	return lifetimeForPlan('Blaxel', blaxelLifetime, config.lifetimePlan);
+}
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };
+
+// An untimed command whose exec returns while still running is polled for DEFAULT_PROCESS_WAIT_MS
+// (5 min, index.ts) and then killed; a timed one is polled until its `timeout`. Blaxel documents
+// no per-command maximum.
+export const blaxelCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 300_000 };
 
 /**
  * The provider's declarations for a config, matching `blaxel(config)`: `sizes`,
@@ -81,12 +109,12 @@ export function blaxelMetadata(config: BlaxelConfig = {}): {
 	readonly name: string;
 	readonly sizes: InstanceSizeManager;
 	readonly regions: RegionManager;
-	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
 	return {
 		name: 'blaxel',
 		sizes: createInstanceSizeManager(config, blaxelSizes),
 		regions: createRegionManager(config, blaxelRegions),
-		sandbox: { lifetime: { ...blaxelLifetime, extendable: true }, pause: blaxelPauseCapabilities },
+		sandbox: { lifetime: { ...blaxelLifetimeFor(config), extendable: true }, commandLimit: blaxelCommandLimit, pause: blaxelPauseCapabilities },
 	};
 }

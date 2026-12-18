@@ -48,12 +48,13 @@ try {
 | `baseUrl` | API address; falls back to `PETHOST_URL`, then `https://console.pethost.dev` |
 | `template` | Template new sandboxes start from; default `base` |
 | `size` | `SMALL` (2 vCPU, 4 GiB), `DEFAULT` (4, 8), `LARGE` (8, 16) or `XLARGE` (16, 32); default: the template's, `DEFAULT` for `base` |
-| `timeout` | Deletes a sandbox once it has been idle this many milliseconds (`lifecycle.deleteAfterIdleSeconds`); a busy one lives on |
-| `deleteAfterSeconds` | Deletes a sandbox this many seconds (unlike `timeout`, which is in milliseconds) after its create, however busy it is (`lifecycle.deleteAfterSeconds`); `0` is never |
+| `timeout` | Lifetime in milliseconds: deletes a sandbox this long after its create, however busy it is (`lifecycle.deleteAfterSeconds`, rounded up to a second) |
+| `idleTimeout` | Deletes a sandbox once it has been idle this many milliseconds (`lifecycle.deleteAfterIdleSeconds`); a busy one lives on |
+| `deleteAfterSeconds` | The lifetime in seconds, the native form of `timeout` (which wins when both are set); `0` is never |
 | `user` | Who commands run as: `user` (the default) or `root`; a command's own `user` option overrides it |
 | `settings` | Native settings for every create: `lifecycle`, `egress`, `ingress`, `environment` |
 
-`create()` takes `templateId`, `snapshotId`, `sizeClass` or native `size`, `name`, `envs` (added to the variables of `settings.environment`, workspace secrets among them), `metadata` (stored as labels), `timeout`, `deleteAfterSeconds` and native `settings`. It refuses other providers' CPU and memory fields and `image`, rather than ignore them.
+`create()` takes `templateId`, `snapshotId`, `sizeClass` or native `size`, `name`, `envs` (added to the variables of `settings.environment`, workspace secrets among them), `metadata` (stored as labels), `timeout`, `idleTimeout`, `deleteAfterSeconds` and native `settings`. It refuses other providers' CPU and memory fields and `image`, rather than ignore them.
 
 ## Features
 
@@ -74,13 +75,13 @@ Use `sandbox.getInstance().client`, the [`pethost`](https://www.npmjs.com/packag
 ## Notes
 
 - A sandbox idle for 5 minutes pauses, and after 30 minutes it stops, keeping its disk. Any command, file call or request to a port wakes a paused one; `getById` wakes one too, since the factory reads its egress pointer through the file API. Change the timers in `settings.lifecycle`.
-- Lifetime: a sandbox has no default lifetime or cap; it lives until deleted, by its idle `timeout`, or at the end of its `deleteAfterSeconds` (from create, the config or its template). `extendLifetime(ms)` sets `deleteAfterSeconds` to the sandbox's age plus `ms`, rounded up to a second, and does nothing for a sandbox without one.
+- Lifetime: unbounded (`lifetime: { unbounded: true }`): a sandbox has no default lifetime or cap; it lives until deleted, by its `idleTimeout`, or at the end of its `timeout` / `deleteAfterSeconds` (from create, the config or its template). `extendLifetime(ms)` adds `ms` to `deleteAfterSeconds`, rounded up to a second, so the deadline moves `ms` later; it does nothing for a sandbox without one.
 - A foreground command that runs past 10 seconds is followed through the command stream. Pethost keeps the newest 64 KiB of a command's output for a late reader, so pass `onStdout`/`onStderr` when a command writes more than that in its first seconds.
-- Templates keep files and settings, not memory; a new version is ready to start from after `snapshot.waitUntilReady(id)`. The settings include the source's `deleteAfterSeconds`, which a sandbox started from the template counts from its own create. Sending `timeout` or `deleteAfterSeconds` sends the whole `lifecycle` settings group, so the template's other lifecycle timers (including its `deleteAfterSeconds`) revert to Pethost's defaults unless passed in `settings.lifecycle`; pass `deleteAfterSeconds: 0` to drop a template's lifetime.
+- Templates keep files and settings, not memory; a new version is ready to start from after `snapshot.waitUntilReady(id)`. The settings include the source's `deleteAfterSeconds`, which a sandbox started from the template counts from its own create. Sending `timeout`, `idleTimeout` or `deleteAfterSeconds` sends the whole `lifecycle` settings group, so the template's other lifecycle timers (including its `deleteAfterSeconds`) revert to Pethost's defaults unless passed in `settings.lifecycle`; pass `deleteAfterSeconds: 0` to drop a template's lifetime.
 - `user` applies to commands, and to processes started through them; file calls go through Pethost's file API whoever runs the commands.
 - `template.delete(id)` deletes every version of the id's name: Pethost deletes a name whole. `snapshot.delete(id)` deletes a snapshot whose version is its name's only one, as every name `snapshot.create` gives is, and refuses one that has other versions.
 - Sandboxes run in one region, in the EU. `regionClass` names US areas, so with `regionMode: 'only'` a create fails before it starts, and without it the sandbox runs in the EU.
 
 ## Billing
 
-Sandboxes are billed by the second at your workspace's plan; a paused one at a lower rate, and a stopped one by the disk it keeps. Delete a sandbox when you are done (`destroy()`), pass `timeout` to delete it once idle, or `deleteAfterSeconds` to delete it that long after its create. Docs: [pethost.dev/docs/sandboxes](https://pethost.dev/docs/sandboxes/).
+Sandboxes are billed by the second at your workspace's plan; a paused one at a lower rate, and a stopped one by the disk it keeps. Delete a sandbox when you are done (`destroy()`), pass `idleTimeout` to delete it once idle, or `timeout` to delete it that long after its create. Docs: [pethost.dev/docs/sandboxes](https://pethost.dev/docs/sandboxes/).

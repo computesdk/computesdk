@@ -79,7 +79,7 @@ interface PromigenceConfig {
   spendCap?: number;
   /** The snapshot create() starts from when it names none (id, alias or alias@commit); default: the built-in base snapshot */
   snapshot?: string;
-  /** Sandbox lifetime in milliseconds when create() sets none; also the bound on a command that sets none */
+  /** Sandbox lifetime in milliseconds (running time) when create() sets none, sent as is; also the bound on a command that sets none */
   timeout?: number;
   /** Size of a sandbox created from an image: 'xsmall', 'small', 'small-6', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge'; rejected without an image */
   tier?: string;
@@ -120,7 +120,7 @@ Commands take `cwd`, `env`, `timeout` and `background`, and one that exits non-z
 
 The filesystem API reads, writes, lists and removes files, creates directories and checks whether a path exists. Sandboxes are managed with `create`, `getById`, `list` (every sandbox that has not ended) and `destroy`; snapshots with `snapshot.create(sandboxId)`, `snapshot.list()` and `snapshot.delete(id)`. Every sandbox runs under a spend cap: yours, `PROMIGENCE_SPEND_CAP`, or your organization's default.
 
-Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies, and no sandbox runs past your account's session limit (`me().limits.max_session_s`), so the provider declares neither. `extendLifetime(ms)` sets the timeout to what the sandbox has run plus `ms` (at least 60 s), clamped to that session limit.
+Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies (15 minutes unless raised). No sandbox runs past your account's session limit (`me().limits.max_session_s`): up to an hour on Pay as you go (raised on request) and up to 24 hours on Dedicated ([pricing](https://www.promigence.ai/pricing)), so the provider declares `maxMs` 1 h (what every account gets) with 24 h for Dedicated in `maxMsByPlan`. `extendLifetime(ms)` adds `ms` to the sandbox's timeout, so its deadline moves `ms` later. Set `lifetimePlan: 'dedicated'` to declare Dedicated's 24 hours. Timeouts and extensions are sent as asked; Promigence rejects one past your session limit.
 
 ### Supported runtimes
 

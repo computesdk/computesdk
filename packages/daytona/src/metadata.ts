@@ -6,8 +6,9 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
+  DeclaredCommandLimit,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -29,7 +30,15 @@ export interface DaytonaConfig {
   timeout?: number;
   /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
   sizeImage?: string;
+  /**
+   * The organization's plan, for the declared lifetime limit (`maxMs`). Without it the
+   * Starter limit is declared. Timeouts are sent as given either way.
+   */
+  lifetimePlan?: DaytonaLifetimePlan;
 }
+
+/** Plans with a published session length (see daytonaLifetime). */
+export type DaytonaLifetimePlan = 'starter' | 'team';
 
 export interface DaytonaV0Config {
   /** Daytona API key - if not provided, will fallback to DAYTONA_API_KEY environment variable */
@@ -68,7 +77,21 @@ export const DAYTONA_V0_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass
   lg: 20,
 });
 
-/** v2's default and maximum sandbox lifetime (https://www.daytona.com/docs/linux-sandboxes). */
+/**
+ * v2's default and maximum sandbox lifetime (`lifecyclePolicy.timeoutSeconds`).
+ * https://www.daytona.com/docs/lifecycle: default "the project's lifecycle
+ * default ... otherwise 300"; maximum "86400, unless the organization or its plan
+ * sets a different maximum", and the plans' "Session length" is 24 hours on
+ * Starter, 48 on Team, custom on Enterprise (https://www.daytona.com/docs/limits).
+ * The timeout can't be disabled (SDK v2/types.d.ts
+ * `DISABLED`). When it fires, `onTimeout` deletes the sandbox, or pauses a
+ * persistent Linux one; a resume or `updateLifecyclePolicy` re-arms the full
+ * budget. A pause still ends the running stretch, so 24h is the cap on one
+ * continuous run. The adapter always sends `timeoutSeconds` (300s when the
+ * caller and config set none), so a project lifecycle default is not inherited.
+ * A `timeout` or extension is sent as given; Daytona rejects one above the
+ * organization's maximum.
+ */
 export const DEFAULT_LIFETIME_S = 300;
 export const MAX_LIFETIME_S = 86_400;
 
@@ -101,10 +124,26 @@ export const daytonaSizes: InstanceSizeResolver<DaytonaConfig> = (config, profil
   };
 };
 
-export const daytonaLifetime = {
+export const daytonaLifetime: { readonly defaultMs: number; readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<DaytonaLifetimePlan, number>> } = {
   defaultMs: DEFAULT_LIFETIME_S * 1000,
   maxMs: MAX_LIFETIME_S * 1000,
-} as const;
+  maxMsByPlan: { starter: MAX_LIFETIME_S * 1000, team: 2 * MAX_LIFETIME_S * 1000 },
+};
+
+/** The v2 lifetime for a config: with `lifetimePlan`, that plan's limit is `maxMs`. */
+export function daytonaLifetimeFor(config: DaytonaConfig = {}): { readonly defaultMs: number; readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+  return lifetimeForPlan('Daytona', daytonaLifetime, config.lifetimePlan);
+}
+
+/**
+ * v2 `sandbox.exec` starts the process and waits for it in long-poll rounds of
+ * at most 30 s (@daytona/sdk 2.15.0 dist/esm/v2/Process.js `run`), so no HTTP
+ * timeout caps it. `executionTimeoutSeconds` is sent only with a `timeout`, and
+ * the SDK states "Omitted or `0` means no deadline" and `timeoutSeconds`
+ * "omitted or 0 waits unbounded" (v2/Process.js `run`). A command still ends with
+ * its sandbox, whose lifetime is declared above.
+ */
+export const daytonaCommandLimit: DeclaredCommandLimit = { unbounded: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const daytonaPauseCapabilities: PauseCapabilities = { memory: true };
@@ -118,13 +157,13 @@ export function daytonaMetadata(config: DaytonaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'daytona',
     sizes: createInstanceSizeManager(config, daytonaSizes),
     regions: createRegionManager(config, daytonaRegions),
-    sandbox: { lifetime: { ...daytonaLifetime, extendable: true }, pause: daytonaPauseCapabilities },
+    sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit },
   };
 }
 
@@ -159,7 +198,24 @@ export const daytonaV0Sizes: InstanceSizeResolver<DaytonaV0Config> = (config, pr
   };
 };
 
+/**
+ * Unbounded. v0 has no default wall-clock deadline: `ttlMinutes` "0 means disabled"
+ * and auto-delete is "disabled" by default (@daytona/sdk dist/cjs/v0/Daytona.d.ts
+ * `CreateSandboxBaseParams`), and no maximum `ttlMinutes` is documented.
+ */
 export const daytonaV0Lifetime = { unbounded: true } as const;
+
+/**
+ * v0 `process.executeCommand` is one buffered toolbox request over axios's Node
+ * http adapter, whose client-wide timeout is 24 h when no `requestTimeoutMs` is
+ * configured (@daytona/sdk 2.15.0 dist/esm/v0/Daytona.js `DEFAULT_REQUEST_TIMEOUT_MS`;
+ * v0/Process.js `execRequestOptions` lifts it only when one is). The adapter sends
+ * no `timeout` when the caller passes none, and the toolbox then stops the
+ * command after 10 s ("Timeout in seconds, defaults to 10 seconds",
+ * @daytona/toolbox-api-client `ExecuteRequest`; "The default timeout is 10
+ * seconds when not specified", https://www.daytona.io/docs/en/process-code-execution).
+ */
+export const daytonaV0CommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000, defaultMs: 10_000 };
 
 /** What survives `pause`/`resume` on v0 (`provider.sandbox.pause`); `v0.ts` declares the same. */
 export const daytonaV0PauseCapabilities: PauseCapabilities = { memory: false };
@@ -173,12 +229,12 @@ export function daytonaV0Metadata(config: DaytonaV0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'daytona-v0',
     sizes: createInstanceSizeManager(config, daytonaV0Sizes),
     regions: createRegionManager(config, daytonaV0Regions),
-    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities },
+    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities, commandLimit: daytonaV0CommandLimit },
   };
 }

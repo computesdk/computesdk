@@ -484,9 +484,19 @@ const createInisProvider = defineProvider<InisInstance, InisConfig, InisTemplate
       },
       pauseCapabilities: { memory: true },
 
-      // No default lifetime and no maximum: a session runs until it is destroyed.
-      // `timeout` on create sets a lifetime of up to 24 hours; a longer one sets none.
-      lifetime: {},
+      // No maximum: a session "lives until you destroy it, it idles out, or its own opt-in
+      // `max_lifetime_ms` fires", and `max_lifetime_ms` defaults to "Off (no cap of your own)"
+      // (https://inis.run/docs/session-lifecycle#limits). `timeout` on create sets `max_lifetime_ms`
+      // up to its 24-hour limit; a longer one sets none. The continuous-live backstop pauses and
+      // resumes a session, it doesn't end it.
+      lifetime: { unbounded: true },
+
+      // runCommand answers in one non-streaming request (`Session.exec` in @inis-run/sdk 0.8.1,
+      // dist/client.js request(): global fetch), and Node's fetch waits at most 300 s for the
+      // response headers, so a command past 300 s loses its result even though internal.ts
+      // MAX_COMMAND_TIMEOUT_MS lets the API run it for an hour. Untimed commands get
+      // DEFAULT_COMMAND_TIMEOUT_MS (30 s, inis.run's own default; `commandTimeoutMs` changes it).
+      commandLimit: { maxMs: 300_000, defaultMs: 30_000 },
 
       // Paths resolve against /workspace. Under it, the native file API serves
       // them; elsewhere, or where the API refuses a path it does not serve

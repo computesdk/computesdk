@@ -291,6 +291,12 @@ describe('uno provider', () => {
     expect(calls[4]).toMatchObject({ method: 'DELETE', url: 'https://api.test/api/v1/boxes/42?purge=now' })
   })
 
+  it('declares an unbounded lifetime with in-memory pause', () => {
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
+    expect(compute.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    expect(compute.sandbox.pause).toEqual({ memory: true })
+  })
+
   it('deletes the machine when it fails to start', async () => {
     const calls = mockFetch([
       () => [201, box({ status: 'provisioning', provision_state: 'pending' })],

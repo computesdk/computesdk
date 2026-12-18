@@ -50,6 +50,8 @@ interface InstaboxConfig {
   apiKey?: string;
   /** API base URL - if not provided, will use INSTABOX_API_URL, then https://api.instabox.sh */
   apiUrl?: string;
+  /** 'free': declares the Free plan's 2-hour max run as the maximum lifetime */
+  lifetimePlan?: 'free';
 }
 ```
 

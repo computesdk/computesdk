@@ -99,7 +99,7 @@ describe('sprites standard sizes', () => {
 });
 
 describe('sprites lifetime', () => {
-  it('declares no lifetime limit: a sprite only suspends when idle and runs until deleted', () => {
+  it('declares its lifetime unbounded: a persistent environment with no lifetime limit', () => {
     expect(sprites({ apiKey: 'test' }).sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
   });
 });

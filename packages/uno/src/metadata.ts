@@ -11,6 +11,7 @@ import type {
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -100,6 +101,19 @@ export const unoSizes: InstanceSizeResolver<UnoConfig> = (config, profile, optio
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const unoPauseCapabilities: PauseCapabilities = { memory: true };
 
+// Unbounded: a box from `POST /api/v1/boxes` is `lifecycle: user_managed`,
+// "only an explicit sleep/stop puts it down"; hard expiry (PATCH
+// /boxes/{id}/expiry, "the platform deletes the machine") applies only to
+// run-managed boxes, which this adapter never creates. `max_lifetime_s`
+// (default 86400, "0 = no ceiling") only sleeps the box, memory kept (OpenAPI
+// https://console.uno4.dev/api/v1/openapi.json, Box).
+export const unoLifetime = { unbounded: true } as const;
+
+// `timeout_s` is clamped to 3600 (index.ts `runCommand`; the API's per-run max),
+// and untimed commands get `DEFAULT_COMMAND_TIMEOUT_MS` (300 s). The run is
+// waited on and polled (client.ts `runNow`), so no single request bounds it.
+export const unoCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 300_000 };
+
 /**
  * The provider's declarations for a config, matching `uno(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
@@ -109,12 +123,12 @@ export function unoMetadata(config: UnoConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities }
 } {
   return {
     name: 'uno',
     sizes: createInstanceSizeManager(config, unoSizes),
     regions: createRegionManager(config, unoRegions),
-    sandbox: { pause: unoPauseCapabilities },
+    sandbox: { lifetime: { ...unoLifetime, extendable: false }, commandLimit: unoCommandLimit, pause: unoPauseCapabilities },
   }
 }

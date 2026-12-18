@@ -20,6 +20,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   MAX_LIFETIME_S,
   kubiLifetime,
+  kubiCommandLimit,
   kubiMetadata,
   kubiRegions,
   kubiSizes,
@@ -161,9 +162,18 @@ function envName(k: string): string {
   return k;
 }
 
-/** The lifetime Kubi takes, in seconds, from a ComputeSDK timeout in milliseconds. */
+/** A ComputeSDK timeout in milliseconds as Kubi's lifetime in seconds, raised to Kubi's minimum. */
 export function lifetimeSeconds(timeoutMs: number): number {
-  return Math.min(MAX_LIFETIME_S, Math.max(MIN_LIFETIME_S, Math.ceil(timeoutMs / 1000)));
+  return Math.max(MIN_LIFETIME_S, Math.ceil(timeoutMs / 1000));
+}
+
+/** The screen's end time (`ends_at`) as epoch ms, read fresh; null when it has none. */
+async function endsAt(sandbox: KubiSandbox): Promise<number | null> {
+  sandbox.screen = await call<KubiScreen>(sandbox, 'GET', `/screens/${sandbox.screen.id}`);
+  if (!sandbox.screen.ends_at) return null;
+  const ms = Date.parse(sandbox.screen.ends_at);
+  if (!Number.isFinite(ms)) throw new Error(`Kubi answered an unreadable end time for screen ${sandbox.screen.id}: ${sandbox.screen.ends_at}`);
+  return ms;
 }
 
 async function waitRunning(conn: { apiKey: string; baseUrl: string }, screenId: string, operationId?: string): Promise<KubiScreen> {
@@ -333,7 +343,8 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
           key: `computesdk-${crypto.randomUUID()}`,
           body: {
             kind: 'disposable',
-            ends_in_s: lifetimeSeconds(timeout),
+            // Past what `ends_in_s` takes (30 days), the screen gets no end time instead, which outlasts the request.
+            ...(timeout <= MAX_LIFETIME_S * 1000 && { ends_in_s: lifetimeSeconds(timeout) }),
             ...(name && { name }),
             ...((options?.snapshotId ?? options?.templateId) && { template_id: options?.snapshotId ?? options?.templateId }),
             ...(Object.keys(labels).length && { labels }),
@@ -436,16 +447,20 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
       pauseCapabilities: kubiPauseCapabilities,
 
       lifetime: kubiLifetime,
+      commandLimit: kubiCommandLimit,
+      // `ends_at` is absolute (UpdateScreen, https://docs.trykubi.com/api/2026-10-22/openapi.json): the current
+      // end time moves `ms` later, sent as given. A screen with no end time keeps none.
+      getExpiresAt: async (sandbox: KubiSandbox): Promise<Date | null> => {
+        const ms = await endsAt(sandbox);
+        return ms === null ? null : new Date(ms);
+      },
       extendLifetime: async (sandbox: KubiSandbox, ms: number): Promise<void> => {
-        const current = await call<KubiScreen>(sandbox, 'GET', `/screens/${sandbox.screen.id}`);
-        sandbox.screen = current;
-        // `ms` more from now, within 30 days; a deadline already that late stays.
-        const target = Date.now() + Math.min(ms, MAX_LIFETIME_S * 1000);
-        if (current.ends_at && Date.parse(current.ends_at) >= target) return;
-        const endsAt = new Date(target);
+        const current = await endsAt(sandbox);
+        if (current === null) return;
         sandbox.screen = await call<KubiScreen>(sandbox, 'PATCH', `/screens/${sandbox.screen.id}`, {
           key: `computesdk-extend-${crypto.randomUUID()}`,
-          body: { ends_at: endsAt.toISOString() },
+          // A deadline already passed counts from now, as `extendFromNowMs` does elsewhere.
+          body: { ends_at: new Date(Math.max(current, Date.now()) + ms).toISOString() },
         });
       },
 

@@ -15,6 +15,7 @@
  * native files, preview URLs and snapshots are used only when it lists them.
  */
 
+import { cloudflareLifetime, cloudflareCommandLimit } from './metadata';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import type {
   CommandResult,
@@ -626,6 +627,8 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
   sizes: cloudflareSizes,
   methods: {
     instances: {
+      lifetime: cloudflareLifetime,
+      commandLimit: cloudflareCommandLimit,
       create: async (
         config: CloudflareConfig,
         options?: CreateInstanceOptions
@@ -803,7 +806,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             provider: 'cloudflare',
             status: 'running',
             createdAt: new Date(),
-            timeout: cfSandbox.timeoutMs,
+            timeout: 0, // no configured lifetime (see cloudflareLifetime)
             metadata: { mode: cfSandbox.remote ? 'remote' : 'direct' },
           };
         } catch (error) {
@@ -812,7 +815,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             provider: 'cloudflare',
             status: 'error',
             createdAt: new Date(),
-            timeout: cfSandbox.timeoutMs,
+            timeout: 0, // no configured lifetime (see cloudflareLifetime)
             metadata: {
               mode: cfSandbox.remote ? 'remote' : 'direct',
               error: error instanceof Error ? error.message : String(error),
