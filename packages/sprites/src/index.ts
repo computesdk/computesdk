@@ -53,9 +53,9 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** S2 caps exec at 600 s; without an explicit timeout_ms it kills a command after 30 s of silence. */
 const S2_MAX_EXEC_TIMEOUT_MS = 600_000;
-/** Name prefix of snapshot holder sprites, so `snapshot.list` can find them. */
 /** How long a create retries a 429 by default (`rateLimitRetryMs`). */
 const CREATE_RATE_LIMIT_WINDOW_MS = 180_000;
+/** Name prefix of snapshot holder sprites, so `snapshot.list` can find them. */
 const SNAPSHOT_PREFIX = 'csdk-snap-';
 const SNAPSHOT_READY_TIMEOUT_MS = 180_000;
 /** S2 idle window bounds (idle_timeout_ms) and the adapter's default. */
