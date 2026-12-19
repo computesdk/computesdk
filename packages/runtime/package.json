@@ -52,7 +52,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "withruntime": "^1.25.1"
+    "withruntime": "^1.28.2"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",
