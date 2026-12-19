@@ -22,7 +22,10 @@ beforeEach(() => {
   request.mockReset();
   vi.stubGlobal('fetch', request);
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it('creates a ready toolbox VM with the default lifetime and private ports', async () => {
   reply(vm);
@@ -52,13 +55,15 @@ it('restores a memory snapshot without overriding its resources', async () => {
   expect(payload(0)).toEqual({ kind: 'microvm', os: 'toolbox', restoreFrom: 'saved', lifetimeSeconds: 121 });
 });
 
-it('extends from the fresh deletion deadline, independent of the idle lease', async () => {
+it('extends the refreshed deadline by sending remaining seconds plus the extension', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-01-01T01:00:00Z'));
   reply(vm);
   reply({ ...vm, destroyAt: '2026-01-01T02:00:00Z' });
   reply(vm);
   const instance = await provider.instances.create();
   await instance.extendLifetime!(1001);
-  expect(payload(2)).toEqual({ lifetimeSeconds: 7202 });
+  expect(payload(2)).toEqual({ lifetimeSeconds: 3602 });
   expect(guplet({ lifetimePlan: 'growth' }).instances.lifetime?.maxMs).toBe(60 * 86400000);
 });
 

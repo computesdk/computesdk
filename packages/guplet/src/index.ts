@@ -1,5 +1,5 @@
 import {
-  defineProvider, InstanceSizeError, lifetimeForPlan, lifetimeSeconds,
+  defineProvider, extendFromNowMs, InstanceSizeError, lifetimeForPlan, lifetimeSeconds,
   type CommandResult, type ProcessRuntimeOptions, type RunCommandOptions,
 } from '@computesdk/provider';
 import { Client, ExecTimeout, Gone, NotFound, type Gup } from 'guplet-sdk';
@@ -162,8 +162,8 @@ export const guplet = (config: GupletConfig & ProcessRuntimeOptions = {}) => def
       extendLifetime: async (gup, ms) => {
         await gup.refresh();
         if (!gup.destroyAt) return;
-        // setLifetime takes total seconds since creation, not remaining time.
-        await gup.setLifetime(lifetimeSeconds(gup.destroyAt.getTime() - createdAt(gup).getTime() + ms));
+        // setLifetime replaces the deadline with a duration measured from now.
+        await gup.setLifetime(lifetimeSeconds(extendFromNowMs(gup.destroyAt.getTime(), ms)));
       },
       getInstance: gup => gup,
     },
