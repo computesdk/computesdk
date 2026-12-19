@@ -33,14 +33,16 @@ export const DEFAULT_LIFETIME_MS = 300_000;
 export const MAX_LIFETIME_MS = 86_400_000;
 
 /** The sandbox sizes `POST /sandboxes` takes as `size`, smallest first. */
-export const STYNE_SIZES = ['small', 'default', 'large', 'xlarge'] as const;
+export const STYNE_SIZES = ['xsmall', 'small', 'default', 'large', 'xlarge'] as const;
 export type StyneSize = (typeof STYNE_SIZES)[number];
 
 /**
- * The shape of each size (https://docs.styne.ai/limits#sandbox-sizes), and the standard size it is. Sizes start at
- * 2 vCPU and end at 16 vCPU, so `xs`, `sm` and `3xl` have no Styne size.
+ * The shape of each size (https://docs.styne.ai/limits#sandbox-sizes), and the standard size it is. `xs` and `sm` are
+ * both `xsmall` (1 vCPU / 2 GiB); sizes end at 16 vCPU, so `3xl` has no Styne size.
  */
 export const STYNE_SIZE_SHAPES: Readonly<Partial<Record<InstanceSizeClass, { size: StyneSize; vcpus: number; memoryMiB: number; diskMiB: number }>>> = Object.freeze({
+  xs: Object.freeze({ size: 'xsmall', vcpus: 1, memoryMiB: 2048, diskMiB: 52224 }),
+  sm: Object.freeze({ size: 'xsmall', vcpus: 1, memoryMiB: 2048, diskMiB: 52224 }),
   md: Object.freeze({ size: 'small', vcpus: 2, memoryMiB: 4096, diskMiB: 52224 }),
   lg: Object.freeze({ size: 'default', vcpus: 4, memoryMiB: 8192, diskMiB: 52224 }),
   xl: Object.freeze({ size: 'large', vcpus: 8, memoryMiB: 16384, diskMiB: 113664 }),
@@ -73,7 +75,7 @@ export const styneRegions: RegionResolver<StyneConfig> = {
   support: () => ({ placement: 'fixed', regions: { 'us-east': ['ash'] } }),
 };
 
-// A sandbox is a clone of its template, so it has the template's size: `size` picks one of the four standard
+// A sandbox is a clone of its template, so it has the template's size: `size` picks one of the five standard
 // templates, and a snapshot, an image or another template keeps the size it was made with.
 export const styneSizes: InstanceSizeResolver<StyneConfig> = (_config, profile, options) => {
   if (options?.size !== undefined) throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the native Styne size');
@@ -92,7 +94,7 @@ export const styneSizes: InstanceSizeResolver<StyneConfig> = (_config, profile, 
       status: 'unsupported',
       reason: profile.vcpus > 16
         ? 'The largest Styne size is xlarge, 16 vCPU / 32 GiB.'
-        : 'The smallest Styne size is small, 2 vCPU / 4 GiB; Styne has no 1-vCPU size.',
+        : 'The smallest Styne size is xsmall, 1 vCPU / 2 GiB.',
     };
   }
   return {
