@@ -2703,8 +2703,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       microsandbox:
-        specifier: ^0.8.6
-        version: 0.8.6
+        specifier: ^0.8.7
+        version: 0.8.7
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -6138,12 +6138,12 @@ packages:
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
 
-  '@microsandbox/core@0.8.6':
-    resolution: {integrity: sha512-d6WtH9MXJRMouGj/fwxUXitTPdRn73ikfJ57qoWiERoW9R5xRPrmugmjXMsg0AQGi1hDWh44Ex5uV/jlt79TjA==}
+  '@microsandbox/core@0.8.7':
+    resolution: {integrity: sha512-vGLE6QFrRMfXhGrTq8VOzXq0iB+gIGi+ZjRgoDJm07ZeevHhUxiTI+6L/lTA2Tlg3jn2OH0KU/lvBYg1Hv8fYg==}
     engines: {node: '>= 22'}
 
-  '@microsandbox/types@0.8.6':
-    resolution: {integrity: sha512-VyjnsjQ1HJ+cf4Nqb3zkiiFycU14GYbt8w/iG27TYLet20SDEAA1fuJKUJG3pwbTXKFS+2BVkh/0IdFYIJu+5Q==}
+  '@microsandbox/types@0.8.7':
+    resolution: {integrity: sha512-77TsPfYdFsykIQlgHOeWbbWCpM/qrNAqQzH1lsYtnKuCom05qC5eqeQu9Ivknz0iUWtRZ5bk2wzpc4HOsAz3pQ==}
 
   '@microsoft/kiota-abstractions@1.0.0-preview.97':
     resolution: {integrity: sha512-ENazW/UmJWG5Si8jea2TfhYEsEmKEY+xDMzQW2tx4D7n7a6h6M6sVWLouz//jZ9oxMDIykXuP/fUcO7pHTdwgA==}
@@ -7253,32 +7253,32 @@ packages:
   '@std-uritemplate/std-uritemplate@2.0.13':
     resolution: {integrity: sha512-T1E3n3OUphqYkGWyOJt0MAUgKc1DO8TcGFdgX+iXmIOB+qXSNRVsQQDiV6S8o6blMqOOuL93hanYzH3PHyiI0g==}
 
-  '@superradcompany/microsandbox-darwin-arm64@0.8.6':
-    resolution: {integrity: sha512-60A1hURAeo0ukPN+gWmtDVDtyQJowcbm1fpvYyC8JNrHeUPyBjY8rLG+cp/fTC4cc9TnwO/Ogin6wQIFPec77g==}
+  '@superradcompany/microsandbox-darwin-arm64@0.8.7':
+    resolution: {integrity: sha512-tsbVCIAavAnK61krHx5Ayc27n1GarkvB8kU/MSNuDj/ZpXNtwxHq+65aGP2QZP2BhuX7arX037j7rD43UB358w==}
     engines: {node: '>= 22'}
     cpu: [arm64]
     os: [darwin]
 
-  '@superradcompany/microsandbox-linux-arm64-gnu@0.8.6':
-    resolution: {integrity: sha512-DMhKhFvLARZ8ZuQ9SlX93FUhu1H1XxUF6q1FXkods7zjyVNPgwbsj8m8s/0w5KucM5hhUyyolnm/44dTLE1CEw==}
+  '@superradcompany/microsandbox-linux-arm64-gnu@0.8.7':
+    resolution: {integrity: sha512-CqY5RzgTj0MoPYcTiXIXnOTgoJznK5sxZfmpVN12FDLIgqva2gcsy9Weg+AWVNXm7dr1cjKSN65q2v96e5zqJg==}
     engines: {node: '>= 22'}
     cpu: [arm64]
     os: [linux]
 
-  '@superradcompany/microsandbox-linux-x64-gnu@0.8.6':
-    resolution: {integrity: sha512-oBzO7yl2FpGNpkSRg1wrLA8Js3J/bjqDzOj+KWJR+/CflMuR53NQDnb7QMg5vmdBanQrd4kIczAOKHRB4bMCvA==}
+  '@superradcompany/microsandbox-linux-x64-gnu@0.8.7':
+    resolution: {integrity: sha512-WI8Qii0IhimMJ0Dj3BZnr77XbsSRpkekGFxTOsqTBmhvN/OPTpaXqDcCix3TVrMa9UxzWGSbjkS29V1ROl7O+g==}
     engines: {node: '>= 22'}
     cpu: [x64]
     os: [linux]
 
-  '@superradcompany/microsandbox-win32-arm64-msvc@0.8.6':
-    resolution: {integrity: sha512-RxE4tvrAoRr+8vj98ogMjPxfXmJIiRvMMbT5plYV8q+1WTnrKrnbJ14ujQVRIbfJSo0Us4HhjicSLwXObY4CHA==}
+  '@superradcompany/microsandbox-win32-arm64-msvc@0.8.7':
+    resolution: {integrity: sha512-jd3Z7UGrUeXxhjBANiC01JUkGHvresI9Jly1C/Qpm3FWrMgudb5CgV9ne8jJnDvwB7WPpXRXwJYFslTQKXhegg==}
     engines: {node: '>= 22'}
     cpu: [arm64]
     os: [win32]
 
-  '@superradcompany/microsandbox-win32-x64-msvc@0.8.6':
-    resolution: {integrity: sha512-S1jHlibuaf+LyUDLD3BNWg5EYcmRXTcA32Cr8/gJpSSbeXvGzztowgRlEZb2o0mB9SSVR4KEEC8EcXEradpGcw==}
+  '@superradcompany/microsandbox-win32-x64-msvc@0.8.7':
+    resolution: {integrity: sha512-pnu6CwMkp/NBDsLK2W+BesRGTjvnO+q8IPwntYM63BcpgjdJmXK35AYbl7Se4Mltx3b/QNV4PXrOJYvT3vmMWQ==}
     engines: {node: '>= 22'}
     cpu: [x64]
     os: [win32]
@@ -9871,8 +9871,8 @@ packages:
     resolution: {integrity: sha512-PXwfBhYu0hBCPw8Dn0E+WDYb7af3dSLVWKi3HGv84IdF4TyFoC0ysxFd0Goxw7nSv4T/PzEJQxsYsEiFCKo2BA==}
     engines: {node: '>=8.6'}
 
-  microsandbox@0.8.6:
-    resolution: {integrity: sha512-vTHgyocs/9oAFNClRl2w2FGz1Ix4vqRuJnMpzEjDh+3Gs2Tu8j8ZDarOcPqvjabc24BX8E5QzvXCoZPeLzlyYA==}
+  microsandbox@0.8.7:
+    resolution: {integrity: sha512-05HUsrUW4nLOFtqNV6p4wAqqqQPFrqdFQJ8uvU6ziMUdE5HBQlxo64FnqIZF2FqmcZDuqzslSr4e4dT7b6tpOg==}
     engines: {node: '>= 22'}
     hasBin: true
 
@@ -13847,11 +13847,11 @@ snapshots:
       zod: 4.6.7
       zod-from-json-schema: 0.5.2
 
-  '@microsandbox/core@0.8.6':
+  '@microsandbox/core@0.8.7':
     dependencies:
-      '@microsandbox/types': 0.8.6
+      '@microsandbox/types': 0.8.7
 
-  '@microsandbox/types@0.8.6': {}
+  '@microsandbox/types@0.8.7': {}
 
   '@microsoft/kiota-abstractions@1.0.0-preview.97':
     dependencies:
@@ -15152,19 +15152,19 @@ snapshots:
 
   '@std-uritemplate/std-uritemplate@2.0.13': {}
 
-  '@superradcompany/microsandbox-darwin-arm64@0.8.6':
+  '@superradcompany/microsandbox-darwin-arm64@0.8.7':
     optional: true
 
-  '@superradcompany/microsandbox-linux-arm64-gnu@0.8.6':
+  '@superradcompany/microsandbox-linux-arm64-gnu@0.8.7':
     optional: true
 
-  '@superradcompany/microsandbox-linux-x64-gnu@0.8.6':
+  '@superradcompany/microsandbox-linux-x64-gnu@0.8.7':
     optional: true
 
-  '@superradcompany/microsandbox-win32-arm64-msvc@0.8.6':
+  '@superradcompany/microsandbox-win32-arm64-msvc@0.8.7':
     optional: true
 
-  '@superradcompany/microsandbox-win32-x64-msvc@0.8.6':
+  '@superradcompany/microsandbox-win32-x64-msvc@0.8.7':
     optional: true
 
   '@superserve/sdk@0.13.0': {}
@@ -18446,15 +18446,15 @@ snapshots:
       braces: 3.0.3
       picomatch: 2.3.1
 
-  microsandbox@0.8.6:
+  microsandbox@0.8.7:
     dependencies:
-      '@microsandbox/core': 0.8.6
+      '@microsandbox/core': 0.8.7
     optionalDependencies:
-      '@superradcompany/microsandbox-darwin-arm64': 0.8.6
-      '@superradcompany/microsandbox-linux-arm64-gnu': 0.8.6
-      '@superradcompany/microsandbox-linux-x64-gnu': 0.8.6
-      '@superradcompany/microsandbox-win32-arm64-msvc': 0.8.6
-      '@superradcompany/microsandbox-win32-x64-msvc': 0.8.6
+      '@superradcompany/microsandbox-darwin-arm64': 0.8.7
+      '@superradcompany/microsandbox-linux-arm64-gnu': 0.8.7
+      '@superradcompany/microsandbox-linux-x64-gnu': 0.8.7
+      '@superradcompany/microsandbox-win32-arm64-msvc': 0.8.7
+      '@superradcompany/microsandbox-win32-x64-msvc': 0.8.7
 
   miller-rabin@4.0.1:
     dependencies:
