@@ -161,17 +161,19 @@ function createBody(api: OffboxApi, options: CreateInstanceOptions | undefined):
 
 /**
  * Creates the workspace. Offbox's create has no idempotency key, so when the
- * answer is lost the workspace is looked up by the name the adapter gave it
- * rather than created a second time.
+ * answer is lost the workspace is looked up by name rather than created a
+ * second time. Only a name the adapter generated is looked up: a caller's
+ * name may already belong to a workspace this call did not make, which the
+ * adapter must neither adopt nor destroy.
  */
-async function createWorkspace(api: OffboxApi, body: CreateBody, signal?: AbortSignal): Promise<Workspace> {
+async function createWorkspace(api: OffboxApi, body: CreateBody, generatedName: boolean, signal?: AbortSignal): Promise<Workspace> {
   try {
     return await api.create(body, signal)
   } catch (error) {
     if (error instanceof OffboxError && error.status !== undefined && error.status < 500) throw error
-    if (signal?.aborted) throw error
+    if (signal?.aborted || !generatedName) throw error
     const made = await api.get(body.name).catch(() => null)
-    if (made && !isGone(made)) return made
+    if (made && made.project === body.project && !isGone(made)) return made
     throw error
   }
 }
@@ -258,7 +260,7 @@ export const offbox = defineProvider<OffboxSandbox, ConfigWithApi, never, Snapsh
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {
         const api = getApi(config)
         const signal = options?.signal
-        const ws = await createWorkspace(api, createBody(api, options), signal)
+        const ws = await createWorkspace(api, createBody(api, options), !options?.name, signal)
         try {
           const ready = await waitFor(api, ws.id, isAwake, 'ready', signal)
           return { instance: handle(api, ready), instanceId: ready.id }

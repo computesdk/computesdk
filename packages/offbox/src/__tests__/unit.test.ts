@@ -145,6 +145,20 @@ describe('create', () => {
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
   })
 
+  it('does not adopt a caller-named workspace when the create answer is lost', async () => {
+    on('POST', '/v1/workspaces', () => json(502, { detail: 'bad gateway' }))
+    on('GET', '/v1/workspaces/mine', () => json(200, ws({ name: 'mine' })))
+    await expect(provider().sandbox.create({ name: 'mine' })).rejects.toThrow(/502/)
+    expect(calls.filter((c) => c.method === 'GET' || c.method === 'DELETE')).toHaveLength(0)
+  })
+
+  it('does not adopt a workspace of another project when the create answer is lost', async () => {
+    on('POST', '/v1/workspaces', () => json(502, { detail: 'bad gateway' }))
+    on('GET', /^\/v1\/workspaces\/csdk-/, () => json(200, ws({ project: 'other' })))
+    await expect(provider().sandbox.create()).rejects.toThrow(/502/)
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+  })
+
   it('passes a refusal through without retrying', async () => {
     on('POST', '/v1/workspaces', () => json(429, { detail: 'plan limit' }))
     await expect(provider().sandbox.create()).rejects.toThrow(/429: plan limit/)
