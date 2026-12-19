@@ -62,7 +62,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
 | [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
-| [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | — | Eligible | Unknown |
+| [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | Yes | Eligible | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
 | [modal](../../packages/modal/src/metadata.ts#L43) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L163) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
