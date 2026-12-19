@@ -77,6 +77,7 @@
   * [getrollouts](providers/getrollouts.md)
   * [GravixLayer](providers/gravixlayer.md)
   * [Groundbox](providers/groundbox.md)
+  * [guplet](providers/guplet.md)
   * [Heaven](providers/heaven.md)
   * [HopX](providers/hopx.md)
   * [inis.run](providers/inis.md)

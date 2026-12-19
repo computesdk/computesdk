@@ -49,6 +49,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **getrollouts.dev** | `GETROLLOUTS_API_KEY` | E2B-compatible Firecracker sandboxes in Switzerland with files, preview URLs and pause/resume, over one shared HTTP/2 connection |
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
 | **Groundbox** | `GROUNDBOX_API_KEY` | Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes |
+| **guplet** | `GUPLET_API_KEY` | Firecracker microVMs with streaming commands, files, authenticated ports and memory-preserving pause and resume |
 | **Heaven** | `HEAVEN_API_KEY`, `HEAVEN_POOL` | Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports, snapshots and pause with memory kept |
 | **HopX** | `HOPX_API_KEY` | Fast ephemeral sandboxes |
 | **inis.run** | `INIS_API_KEY` | Firecracker microVMs in the EU with command streaming, files, port URLs, pause with memory kept, checkpoints, templates and volumes |
@@ -294,6 +295,7 @@ npm install @computesdk/getrollouts      # getrollouts.dev provider
 npm install @computesdk/givemeanode      # givemeanode provider
 npm install @computesdk/gravixlayer      # GravixLayer provider
 npm install @computesdk/groundbox        # Groundbox provider
+npm install @computesdk/guplet           # guplet provider
 npm install @computesdk/heaven           # Heaven provider
 npm install @computesdk/hopx             # HopX provider
 npm install @computesdk/inis             # inis.run provider
@@ -365,6 +367,7 @@ See individual provider READMEs for details:
 - **[@computesdk/getrollouts](./packages/getrollouts)** - E2B-compatible Firecracker sandboxes in Switzerland with files, preview URLs and pause/resume
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
 - **[@computesdk/groundbox](./packages/groundbox)** - Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes
+- **[@computesdk/guplet](./packages/guplet)** - Firecracker microVMs with streaming commands, files, authenticated ports and memory-preserving pause and resume
 - **[@computesdk/heaven](./packages/heaven)** - Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports and pause with memory kept
 - **[@computesdk/hopx](./packages/hopx)** - Fast ephemeral sandboxes
 - **[@computesdk/inis](./packages/inis)** - Isolated Linux VMs in the EU, with a median start under a second
