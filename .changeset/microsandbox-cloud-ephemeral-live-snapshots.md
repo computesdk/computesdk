@@ -10,3 +10,4 @@ Improve Microsandbox Cloud snapshots, command execution, pause/resume, deadlines
 - Set `maxDurationSeconds` alongside `idleTimeoutSeconds` when an explicit sandbox `timeout` is provided so instance deadlines are enforced.
 - Resolve provider-assigned volume IDs in `volume.get()` and `volume.delete()` so ID-based cleanup destroys the matching volume.
 - Skip upfront `exists()` / `stat()` calls in `filesystem.writeFile()` and `filesystem.remove()`, and stream larger writes in 2 MiB chunks.
+- Bump `microsandbox` dependency to `^0.8.6`.
