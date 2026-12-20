@@ -7,7 +7,10 @@ const { create } = vi.hoisted(() => ({
 
 vi.mock('e2b', async (importOriginal) => {
   const actual = await importOriginal<typeof import('e2b')>();
-  return { ...actual, Sandbox: { ...actual.Sandbox, create } };
+  class Sandbox extends actual.Sandbox {
+    static create = create;
+  }
+  return { ...actual, Sandbox };
 });
 
 it('only uses bead provider config for the create connection', async () => {

@@ -7,7 +7,7 @@
  * @see https://gravixlayer.ai
  */
 
-import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
+import { defineProvider, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -197,6 +197,15 @@ function toTimeoutSeconds(ms: number, what: string): number {
     throw new Error(`GravixLayer ${what} must be a non-negative finite number of milliseconds`)
   }
   return Math.ceil(ms / 1000)
+}
+
+/** The runtime's `timeoutAt`, read fresh; null for a runtime without a timeout. */
+async function runtimeTimeoutAt(sandbox: Runtime): Promise<Date | null> {
+  await sandbox.refresh()
+  if (!sandbox.timeoutAt) return null
+  const deadline = Date.parse(sandbox.timeoutAt)
+  if (!Number.isFinite(deadline)) throw new Error(`GravixLayer reported an unreadable timeoutAt (${sandbox.timeoutAt})`)
+  return new Date(deadline)
 }
 
 function resolveClientOptions(config: GravixLayerConfig): ResolvedClientOptions {
@@ -715,33 +724,36 @@ const createGravixLayerProvider = defineProvider<
       commandLimit: gravixlayerCommandLimit,
       // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);
       // the SDK takes a positive whole number of seconds and returns the new `timeoutAt`.
-      // It doesn't say whether the seconds count from now or from the start, so the
-      // deadline is read back, and a deadline short of now + ms is fixed once by
-      // sending the time since the start plus ms.
+      // It doesn't say whether the seconds count from now or from the start ("Change how
+      // long the runtime may keep running", gravixlayer dist/index.d.ts), so the target
+      // (the current `timeoutAt` plus ms) is reached by probing, then read back.
       extendLifetime: async (sandbox: Runtime, ms: number): Promise<void> => {
-        await sandbox.refresh()
-        if (!sandbox.timeoutAt) return
-        // The SDK doesn't say whether setTimeout counts from now or from the
-        // runtime's start. First send elapsed + ms: counted from the start it
-        // lands on `target`, counted from now it lands later. Either way the
-        // deadline is never short of `target`, so it never falls in the past.
-        // Then read it back; if it landed well past `target`, it counts from
-        // now, so bring it down to ms.
-        const target = Date.now() + ms
+        const currentAt = await runtimeTimeoutAt(sandbox)
+        if (!currentAt) return
+        const current = currentAt.getTime()
+        // First send the time from the start to the target: counted from the start
+        // it lands on `target`, counted from now it lands later, so the deadline never
+        // moves earlier. Then read it back; if it landed well past `target`, it counts
+        // from now, so send the time from now to `target`.
+        const now = Date.now()
+        const target = Math.max(current, now) + ms
         const startedAt = sandbox.startedAt ? Date.parse(sandbox.startedAt) : NaN
         if (!Number.isFinite(startedAt)) {
-          await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+          // Without a start time the safe first step can't be sent, and guessing "from now"
+          // would move the deadline earlier if the API counts from the start.
+          throw new Error(`GravixLayer runtime ${sandbox.runtimeId} reported no start time, so its timeout can't be extended without risking an earlier deadline`)
         } else {
-          await sandbox.setTimeout(Math.max(1, Math.ceil((target - startedAt) / 1000)))
+          await sandbox.setTimeout(lifetimeSeconds(target - startedAt))
           await sandbox.refresh()
           const deadline = sandbox.timeoutAt ? Date.parse(sandbox.timeoutAt) : NaN
           if (Number.isFinite(deadline) && deadline > target + 5_000) {
-            await sandbox.setTimeout(Math.max(1, Math.ceil(ms / 1000)))
+            await sandbox.setTimeout(lifetimeSeconds(target - Date.now()))
           }
         }
         // getInfo reads the lease from startedAt/timeoutAt from now on.
         createTimeoutMs.delete(sandbox)
       },
+      getExpiresAt: (sandbox: Runtime) => runtimeTimeoutAt(sandbox),
 
       filesystem: {
         readFile: async (sandbox: Runtime, path: string): Promise<string> => {

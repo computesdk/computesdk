@@ -25,6 +25,27 @@ export function parseDuration(value: string, flag: string): number {
   return ms;
 }
 
+/**
+ * `--timeout-ms`: a whole number of ms (`7200000`), or a duration with a unit
+ * (`2h`). Positive and at most MAX_LIFETIME_MS, so a typo never reaches the
+ * platform as `null` and silently becomes its default.
+ */
+export function parseTimeoutMs(value: string, flag = '--timeout-ms'): number {
+  const text = value.trim();
+  if (!/^\d+$/.test(text)) return parseDuration(text, flag);
+  const ms = Number(text);
+  if (ms <= 0) throw new Error(`${flag} must be above 0; omit it for the provider's default.`);
+  checkLifetime(ms, flag);
+  return ms;
+}
+
+/** `--timeout-ms` below `--min-lifetime` can't keep the sandbox running that long. */
+export function checkTimeoutCoversMinimum(timeoutMs: number | undefined, minLifetimeMs: number | undefined): void {
+  if (timeoutMs !== undefined && minLifetimeMs !== undefined && timeoutMs < minLifetimeMs) {
+    throw new Error(`--timeout-ms (${formatDuration(timeoutMs)}) is shorter than --min-lifetime (${formatDuration(minLifetimeMs)}).`);
+  }
+}
+
 /** A lifetime past the platform's ceiling is refused before any request. */
 export function checkLifetime(ms: number, flag: string): void {
   if (ms > MAX_LIFETIME_MS) {

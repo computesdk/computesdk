@@ -116,7 +116,7 @@ const provider = luxor({ apiKey: process.env.LUXOR_API_KEY, user: 'root' });
 - `runCommand` wraps the command in `sh -lc` because Luxor's exec runs argv directly (execve, no shell).
 - A long-running process started with a bare `&` would hold the exec output stream open; use `{ background: true }`, which detaches stdio for you.
 - For advanced features (SSH, tunnels, git operations), use the underlying SDK directly via `sandbox.getInstance()`, which returns the Luxor Sandbox SDK `Session`.
-- Lifetime: a session times out 30 minutes after creation unless `timeout` is set (it then pauses, or ends if never used); there is no total cap. `sandbox.extendLifetime(ms)` keeps it alive until now + `ms`.
+- Lifetime: a session times out 30 minutes after creation unless `timeout` is set (it then pauses, or ends if never used); there is no total cap. `sandbox.extendLifetime(ms)` moves its deadline `ms` later.
 
 ## License
 

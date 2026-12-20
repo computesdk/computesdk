@@ -108,7 +108,7 @@ A request no Styne size gives exactly (1, 3 or 32 vCPU; 2 vCPU with 8 GiB; more 
 - **Snapshots**: `sdk.snapshot.create(sandboxId, { name })` saves memory, processes and disk without stopping the sandbox; start any number of sandboxes from it with `instances.create({ snapshotId })`
 - **Templates**: `sdk.template.create({ name, image?, templateId? })` saves a start state; `template.list()` returns the built-in and saved templates
 - **Volumes**: `sdk.volume.create({ name })`, mounted with `instances.create({ volumes: [{ volume, mountPath }] })`
-- **Pause and resume** with memory kept, **lifetime extension** (`extendLifetime(ms)` keeps the sandbox alive for at least `ms` more and never shortens it), **port URLs** with `getUrl({ port })`, and `instances.list()` (all sandboxes, page by page)
+- **Pause and resume** with memory kept, **lifetime extension** (`extendLifetime(ms)` moves the sandbox's current end `ms` later), **port URLs** with `getUrl({ port })`, and `instances.list()` (all sandboxes, page by page)
 
 ```typescript
 const base = await sdk.instances.create();

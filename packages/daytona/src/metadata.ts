@@ -6,7 +6,7 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
   InstanceSizeClass,
@@ -30,7 +30,15 @@ export interface DaytonaConfig {
   timeout?: number;
   /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
   sizeImage?: string;
+  /**
+   * The organization's plan, for the declared lifetime limit (`maxMs`). Without it the
+   * Starter limit is declared. Timeouts are sent as given either way.
+   */
+  lifetimePlan?: DaytonaLifetimePlan;
 }
+
+/** Plans with a published session length (see daytonaLifetime). */
+export type DaytonaLifetimePlan = 'starter' | 'team';
 
 export interface DaytonaV0Config {
   /** Daytona API key - if not provided, will fallback to DAYTONA_API_KEY environment variable */
@@ -116,11 +124,16 @@ export const daytonaSizes: InstanceSizeResolver<DaytonaConfig> = (config, profil
   };
 };
 
-export const daytonaLifetime = {
+export const daytonaLifetime: { readonly defaultMs: number; readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<DaytonaLifetimePlan, number>> } = {
   defaultMs: DEFAULT_LIFETIME_S * 1000,
   maxMs: MAX_LIFETIME_S * 1000,
   maxMsByPlan: { starter: MAX_LIFETIME_S * 1000, team: 2 * MAX_LIFETIME_S * 1000 },
-} as const;
+};
+
+/** The v2 lifetime for a config: with `lifetimePlan`, that plan's limit is `maxMs`. */
+export function daytonaLifetimeFor(config: DaytonaConfig = {}): { readonly defaultMs: number; readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+  return lifetimeForPlan('Daytona', daytonaLifetime, config.lifetimePlan);
+}
 
 /**
  * v2 `sandbox.exec` starts the process and waits for it in long-poll rounds of
@@ -150,7 +163,7 @@ export function daytonaMetadata(config: DaytonaConfig = {}): {
     name: 'daytona',
     sizes: createInstanceSizeManager(config, daytonaSizes),
     regions: createRegionManager(config, daytonaRegions),
-    sandbox: { lifetime: { ...daytonaLifetime, extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit },
+    sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit },
   };
 }
 

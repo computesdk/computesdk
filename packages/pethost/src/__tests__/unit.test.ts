@@ -205,16 +205,39 @@ describe('pethost extendLifetime', () => {
     expect((await none.instance.getInfo()).timeout).toBe(0);
   });
 
-  it('sets deleteAfterSeconds to the age plus ms, in whole seconds, keeping the other timers', async () => {
+  it('adds ms to deleteAfterSeconds, in whole seconds, keeping the other timers', async () => {
     const { instance, sent } = await setup(3600);
     await instance.extendLifetime!(600_000);
-    expect(sent()).toEqual([{ sandboxId: 'sbx-1', ifRevision: 7n, settings: { lifecycle: { ...lifecycle, deleteAfterSeconds: 1601 } } }]);
+    expect(sent()).toEqual([{ sandboxId: 'sbx-1', ifRevision: 7n, settings: { lifecycle: { ...lifecycle, deleteAfterSeconds: 4200 } } }]);
+  });
+
+  it('adds ms to a deadline further out than ms, never shortening it', async () => {
+    const { instance, sent } = await setup(86_400);
+    await instance.extendLifetime!(60_000.5);
+    expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBe(86_461);
   });
 
   it('sends a very long extension unchanged, for Pethost to judge', async () => {
     const { instance, sent } = await setup(3600);
     await instance.extendLifetime!(1e13);
     expect(sent()[0].settings?.lifecycle?.deleteAfterSeconds).toBeGreaterThanOrEqual(1e10);
+  });
+
+  it('reports createTime + deleteAfterSeconds as getExpiresAt, and extend sends that + ms', async () => {
+    const { instance, sent } = await setup(3600);
+    const expires = await instance.getExpiresAt!();
+    expect(expires).toEqual(new Date(created.getTime() + 3_600_000));
+    await instance.extendLifetime!(60_000);
+    const seconds = sent()[0].settings!.lifecycle!.deleteAfterSeconds!;
+    expect(created.getTime() + seconds * 1000).toBe(expires!.getTime() + 60_000);
+  });
+
+  it('reports null for a sandbox without a lifetime', async () => {
+    for (const none of [undefined, 0]) {
+      const { instance } = await setup(none);
+      expect(await instance.getExpiresAt!()).toBeNull();
+      vi.restoreAllMocks();
+    }
   });
 
   it('changes nothing for a sandbox without a lifetime', async () => {
@@ -230,7 +253,7 @@ describe('pethost extendLifetime', () => {
     const { instance, sent } = await setup(3600, [new SandboxesError('ABORTED', 'revision changed')]);
     await instance.extendLifetime!(60_000);
     expect(sent()).toHaveLength(2);
-    expect(sent()[1].settings?.lifecycle?.deleteAfterSeconds).toBe(1061);
+    expect(sent()[1].settings?.lifecycle?.deleteAfterSeconds).toBe(3660);
   });
 });
 

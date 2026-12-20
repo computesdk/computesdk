@@ -29,6 +29,12 @@ export interface SpritesConfig {
    * rather than ignore the option.
    */
   user?: string;
+  /**
+   * How long a create keeps retrying Sprites' rate limit (429), in
+   * milliseconds. Default 180000 (3 minutes). `0` gives up on the first 429,
+   * for a caller with somewhere else to place the sandbox.
+   */
+  rateLimitRetryMs?: number;
 }
 
 /** S2 accepts 1-16 vCPUs and up to 32 GiB. */

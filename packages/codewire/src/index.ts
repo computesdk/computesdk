@@ -131,6 +131,16 @@ const MIN_TTL_SECONDS = 60;
 // `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
 const MIN_TTL_EXTENSION_SECONDS = 60;
 const MAX_TTL_EXTENSION_SECONDS = 86_400;
+/**
+ * The environment's deadline, read fresh: `shutdown_at` (undefined when unreadable). Null for an
+ * environment with no TTL.
+ */
+async function codewireDeadline(handle: CodewireSandboxHandle) {
+  const env = await handle.client.environments.get(handle.id);
+  if (env.ttl_seconds === undefined && !env.shutdown_at) return null;
+  const at = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
+  return { env, at: Number.isNaN(at) ? undefined : at };
+}
 const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 15_000;
 const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
 const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
@@ -664,7 +674,7 @@ export const codewire = defineProvider<
           };
         }
         const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-        const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+        const timeoutSeconds = lifetimeSeconds(timeoutMs);
 
         try {
           const result = await handle.client.environments.exec(handle.id, {
@@ -716,19 +726,26 @@ export const codewire = defineProvider<
       // See codewireCommandLimit (metadata.ts).
       commandLimit: codewireCommandLimit,
       extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
-        // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
-        // add what it takes to reach now + ms from the current deadline.
-        const env = await handle.client.environments.get(handle.id);
-        if (env.ttl_seconds === undefined && !env.shutdown_at) return; // no TTL: nothing ends it
-        const target = Date.now() + Math.max(0, ms);
-        const deadline = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
-        // Unknown deadline: add the whole `ms`, which never shortens its life.
-        let remaining = Math.ceil((Number.isNaN(deadline) ? ms : target - deadline) / 1000);
+        // `extendTtl` adds to the TTL (environment.d.ts:90, "Extend the environment's TTL by
+        // `additionalSeconds`"), so adding `ms` moves the deadline `ms` later. A deadline already
+        // passed (`shutdown_at`) also gets the time since it, so it counts from now.
+        const current = await codewireDeadline(handle);
+        if (!current) return; // no TTL: nothing ends it
+        const overdueMs = current.at === undefined ? 0 : Math.max(0, Date.now() - current.at);
+        // 60..86400 seconds per call: the last call rounds up to 60.
+        let remaining = lifetimeSeconds(overdueMs + ms);
         while (remaining > 0) {
           const seconds = Math.min(Math.max(remaining, MIN_TTL_EXTENSION_SECONDS), MAX_TTL_EXTENSION_SECONDS);
-          await env.extendTtl(seconds);
+          await current.env.extendTtl(seconds);
           remaining -= seconds;
         }
+      },
+      // `shutdown_at`, read fresh: the deadline extend moves.
+      getExpiresAt: async (handle: CodewireSandboxHandle) => {
+        const current = await codewireDeadline(handle);
+        if (!current) return null;
+        if (current.at === undefined) throw new Error(`Codewire reported a TTL but no shutdown_at for ${handle.id}`);
+        return new Date(current.at);
       },
 
       getInfo: async (handle: CodewireSandboxHandle): Promise<InstanceInfo> => ({

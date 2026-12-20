@@ -13,7 +13,7 @@ import {
 import type {
   SandboxSnapshotRow, SandboxSpec, SandboxState, SandboxUpdate, SnapshotResult, VolumeData, VolumeMountInput,
 } from '@platinum-dev/sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 
 import type {
   CommandResult, CreateInstanceOptions, CreateSnapshotOptions, CreateTemplateOptions, CreateVolumeOptions, FileEntry,
@@ -121,7 +121,7 @@ const IN_FLIGHT = 8;
 /** Reads of a file that changes while it is read, before readFile gives up. */
 const FILE_READ_ATTEMPTS = 3;
 
-/** `ttl_seconds` bounds the API accepts: a hard lifetime is 60 s to 24 h. */
+/** `ttl_seconds` bounds the API accepts: a hard lifetime is "60..86400" s (@platinum-dev/sdk index.d.ts `ttl_seconds`). */
 const TTL_MIN_S = 60;
 const TTL_MAX_S = 86_400;
 
@@ -202,12 +202,24 @@ function at(client: Platinum, origin: string | null | undefined): Platinum {
 
 /**
  * ComputeSDK's `timeout` (ms) as Platinum's hard lifetime, `ttl_seconds`: the sandbox is deleted that long after it
- * is created, never sooner than asked (whole seconds, rounded up; at least Platinum's 60 s). A ttl past Platinum's
+ * is created, never sooner than asked (whole seconds, rounded up; at least Platinum's documented 60 s). A ttl past Platinum's
  * 24 h is sent as is, for the API to judge.
  */
 function ttlOf(timeoutMs: unknown): number | undefined {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined;
   return Math.max(TTL_MIN_S, Math.ceil(timeoutMs / 1000));
+}
+
+/**
+ * The sandbox's hard deadline, `expires_at` ("When a sandbox with a hard lifetime (`ttl_seconds`) is deleted;
+ * null or absent without one", @platinum-dev/sdk index.d.ts), read fresh, as epoch ms; null without one.
+ */
+async function expiresAtOf(sandbox: PlatinumSandbox): Promise<number | null> {
+  const state = await sandbox.refresh();
+  if (!state.expires_at) return null;
+  const at = Date.parse(state.expires_at);
+  if (!Number.isFinite(at)) throw new Error(`Platinum answered an unreadable expires_at for sandbox ${sandbox.id}: ${state.expires_at}`);
+  return at;
 }
 
 /** ComputeSDK mounts as Platinum's `volumes` map, keyed by mount path. A non-array value is Platinum's own map, passed through. */
@@ -684,13 +696,17 @@ export const platinum = defineProvider<PlatinumSandbox, PlatinumConfig, Platinum
       // Fresh, template and snapshot creates all carry the ttl (specOf, createFromSnapshot).
       lifetime: { maxMs: TTL_MAX_S * 1000 },
       commandLimit: PLATINUM_COMMAND_LIMIT,
-      // Alive for at least `ms` more: PATCH ttl_seconds counts from now. A sandbox with no lifetime, or a longer one,
-      // is left as it is, so an extension never shortens a lifetime.
+      // PATCH ttl_seconds makes `expires_at` "now + ttl_seconds" (@platinum-dev/sdk index.d.ts), so it gets the time
+      // left on the current `expires_at`, read fresh, plus `ms`. A sandbox with no hard lifetime is left without one.
+      getExpiresAt: async (sandbox: PlatinumSandbox): Promise<Date | null> => {
+        const expiresAt = await expiresAtOf(sandbox);
+        return expiresAt === null ? null : new Date(expiresAt);
+      },
       extendLifetime: async (sandbox: PlatinumSandbox, ms: number): Promise<void> => {
-        const ttl = ttlOf(ms);
+        const expiresAt = await expiresAtOf(sandbox);
+        if (expiresAt === null) return;
+        const ttl = ttlOf(extendFromNowMs(expiresAt, ms));
         if (ttl === undefined) throw new RangeError(`extendLifetime needs a positive number of ms, not ${ms}.`);
-        const state = await sandbox.refresh();
-        if (!state.expires_at || Date.parse(state.expires_at) >= Date.now() + ttl * 1000) return;
         await sandbox.client.sandboxes.update(sandbox.id, { ttl_seconds: ttl });
       },
 

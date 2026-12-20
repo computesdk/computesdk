@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Freestyle's `ttlSeconds` counts from creation, so renewing a VM sets it to
-// its age plus the time asked for, and a VM without a deadline is left alone.
+// Freestyle's `ttlSeconds` counts from creation, so extending a VM grows it by
+// the time asked for, and a VM without a deadline is left alone.
 const mocks = vi.hoisted(() => ({
   data: vi.fn(), update: vi.fn(), create: vi.fn(), exec: vi.fn(), pause: vi.fn(), start: vi.fn(),
 }));
@@ -77,14 +77,38 @@ describe('freestyle lifetime', () => {
     expect(mocks.start).toHaveBeenCalledOnce();
   });
 
-  it('sets ttlSeconds to the age plus ms, rounded up to whole seconds', async () => {
+  it('grows ttlSeconds by ms, rounded up to whole seconds', async () => {
+    // Created an hour ago with a 2h ttl (due in an hour), extended 30 min: 2.5h.
     await extend({ createdAt, ttlSeconds: 7200 }, 1_800_500);
-    expect(mocks.update).toHaveBeenCalledWith({ ttlSeconds: 5401 });
+    expect(mocks.update).toHaveBeenCalledWith({ ttlSeconds: 9001 });
+  });
+
+  it('never shortens a deadline further out than ms', async () => {
+    await extend({ createdAt, ttlSeconds: 86_400 }, 60_000);
+    expect(mocks.update).toHaveBeenCalledWith({ ttlSeconds: 86_460 });
+  });
+
+  it('counts a deadline already passed from the age', async () => {
+    await extend({ createdAt, ttlSeconds: 600 }, 600_000);
+    expect(mocks.update).toHaveBeenCalledWith({ ttlSeconds: 4200 });
   });
 
   it('adds ms to the ttl when the creation time is unknown', async () => {
     await extend({ ttlSeconds: 7200 }, 600_000);
     expect(mocks.update).toHaveBeenCalledWith({ ttlSeconds: 7800 });
+  });
+
+  it('reports creation + ttlSeconds as getExpiresAt, and extend sends it plus ms', async () => {
+    mocks.data.mockResolvedValue({ createdAt, ttlSeconds: 7200 });
+    const instance = await freestyle({ apiKey: 'test-key' }).instances.create({ sandboxId: 'vm-1' } as never);
+    const end = await instance.getExpiresAt!();
+    expect(end).toEqual(new Date(now.getTime() + 3_600_000));
+    await instance.extendLifetime!(600_000);
+    expect(Date.parse(createdAt) + mocks.update.mock.calls[0][0].ttlSeconds * 1000).toBe(end!.getTime() + 600_000);
+    mocks.data.mockResolvedValue({ ttlSeconds: 7200 });
+    await expect(instance.getExpiresAt!()).rejects.toThrow(/created/);
+    mocks.data.mockResolvedValue({ createdAt, ttlSeconds: -1 });
+    expect(await instance.getExpiresAt!()).toBeNull();
   });
 
   it('does nothing for a VM without a deadline', async () => {

@@ -783,14 +783,24 @@ describe('pause/resume and snapshot capabilities', () => {
 
   it('wires lifetime extension and derives extendable', async () => {
     const extendLifetime = vi.fn().mockResolvedValue(undefined)
+    const deadline = new Date('2026-12-17T15:00:00Z')
+    const getExpiresAt = vi.fn().mockResolvedValue(deadline)
     const provider = defineProvider({
       name: 'mock',
-      methods: { sandbox: { ...base(), lifetime: { defaultMs: 300000, maxMs: 86400000 }, extendLifetime } },
+      methods: { sandbox: { ...base(), lifetime: { defaultMs: 300000, maxMs: 86400000 }, extendLifetime, getExpiresAt } },
     })({})
     expect(provider.sandbox.lifetime).toEqual({ defaultMs: 300000, maxMs: 86400000, extendable: true })
     const instance = await provider.sandbox.create()
     await instance.extendLifetime!(60000)
     expect(extendLifetime).toHaveBeenCalledWith({ id: 'v1' }, 60000)
+    expect(await instance.getExpiresAt!()).toBe(deadline)
+    expect(getExpiresAt).toHaveBeenCalledWith({ id: 'v1' })
+
+    // An extend the caller can't size: refused when the provider is defined.
+    expect(() => defineProvider({
+      name: 'mock',
+      methods: { sandbox: { ...base(), lifetime: { maxMs: 3600000 }, extendLifetime } },
+    })({})).toThrow(/extendLifetime needs getExpiresAt/)
 
     const fixed = defineProvider({ name: 'mock', methods: { sandbox: { ...base(), lifetime: { maxMs: 3600000 } } } })({})
     expect(fixed.sandbox.lifetime).toEqual({ maxMs: 3600000, extendable: false })
@@ -900,7 +910,7 @@ describe('lifetime contract', () => {
 
   it('refuses only a non-positive extendLifetime and passes a long one to the adapter', async () => {
     const extendLifetime = vi.fn().mockResolvedValue(undefined)
-    const { provider } = capped({ extendLifetime })
+    const { provider } = capped({ extendLifetime, getExpiresAt: vi.fn().mockResolvedValue(null) })
     const instance = await provider.sandbox.create()
     expect(await refusal(instance.extendLifetime!(-1))).toMatchObject({ code: 'invalid' })
     expect(extendLifetime).not.toHaveBeenCalled()

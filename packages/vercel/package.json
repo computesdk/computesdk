@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@vercel/sandbox": "^4.1.0",
+    "@vercel/sandbox": "^5.4.0",
     "computesdk": "workspace:*",
     "ms": "^2.1.3"
   },

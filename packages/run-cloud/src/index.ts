@@ -671,16 +671,10 @@ const _provider = defineProvider<
       lifetime: runCloudLifetime,
 
       commandLimit: runCloudCommandLimit,
-      extendLifetime: async (handle, ms): Promise<void> => {
-        handle.sandbox = await handle.client.sandboxes.get(handle.sandbox.id);
-        // timeoutSeconds 0: no timer, so there is nothing to extend.
-        if (handle.sandbox.timeoutSeconds === 0) return;
-        handle.sandbox = await handle.client.sandboxes.setTimeout(
-          handle.sandbox.id,
-          // Past the 24h ceiling of one window, remove the timer (0).
-          ms > RUN_CLOUD_MAX_TIMEOUT_SECONDS * 1_000 ? 0 : Math.max(1, Math.ceil(ms / 1_000)),
-        );
-      },
+      // No extendLifetime: `sandboxes.setTimeout` restarts the window from now, and a sandbox reports neither
+      // when its timer fires nor when its window started (@run-cloud/sdk 0.66.0 dist/index.d.ts `Sandbox`:
+      // `timeoutSeconds`, `createdAt`, `stateChangedAt` only; a setTimeout or resume restarts it unseen), so
+      // the current deadline can't be moved `ms` later.
 
       filesystem: {
         readFile: async (handle, path): Promise<string> => {

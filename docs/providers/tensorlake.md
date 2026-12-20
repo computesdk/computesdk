@@ -92,6 +92,8 @@ interface TensorlakeConfig {
   image?: string;
   /** Execution timeout in milliseconds */
   timeout?: number;
+  /** 'free' or 'usage-credits': declares that plan's maximum lifetime (default: Free's 2 hours) */
+  lifetimePlan?: 'free' | 'usage-credits';
 }
 ```
 

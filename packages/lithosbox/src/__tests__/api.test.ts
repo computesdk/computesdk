@@ -88,8 +88,18 @@ describe('create', () => {
 
   it('maps a standard size class to its exact shape', async () => {
     responder = () => ({ status: 201, body: vm() })
-    await provider().sandbox.create({ sizeClass: 'xl' })
-    expect(calls[0].body).toMatchObject({ cpus: 8, memory_mb: 16384 })
+    await provider().sandbox.create({ sizeClass: 'lg' })
+    expect(calls[0].body).toMatchObject({ cpus: 4, memory_mb: 8192 })
+  })
+
+  it('refuses a standard size class above the 4 vCPU / 8192 MiB cap', async () => {
+    responder = () => ({ status: 201, body: vm() })
+    await expect(provider().sandbox.create({ sizeClass: 'xl' })).rejects.toMatchObject({
+      code: 'unsupported',
+      fallback: false,
+      resolution: { status: 'unsupported', reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB' },
+    })
+    expect(calls).toHaveLength(0)
   })
 
   it('waits for a first-time image build, then retries with the same id', async () => {
@@ -117,6 +127,21 @@ describe('create', () => {
       : { status: 201, body: vm() })
     await provider().sandbox.create()
     expect(posts).toBe(2)
+  })
+
+  it('gives up on the first capacity answer with capacityRetryMs: 0', async () => {
+    responder = () => ({ status: 503, body: { error: 'capacity', kind: 'placement' }, headers: { 'retry-after': '0' } })
+    await expect(lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, capacityRetryMs: 0 }).sandbox.create())
+      .rejects.toMatchObject({ name: 'LithosBoxApiError', status: 503, json: { error: 'capacity' } })
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('never waits past capacityRetryMs for a long Retry-After', async () => {
+    responder = () => ({ status: 503, body: { error: 'capacity', kind: 'placement' }, headers: { 'retry-after': '30' } })
+    const started = Date.now()
+    await expect(lithosbox({ apiKey: 'test-key', apiUrl: baseUrl, capacityRetryMs: 200 }).sandbox.create())
+      .rejects.toMatchObject({ status: 503 })
+    expect(Date.now() - started).toBeLessThan(2_000)
   })
 
   it('surfaces a cap refusal instead of retrying it', async () => {

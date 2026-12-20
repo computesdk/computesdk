@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoatApi, Configuration, runCommand } from '@boatdev/sdk';
-import { boat, getBoatUrl, readBoatFile, writeBoatFile } from '../index';
+import { boat, boatMetadata, getBoatUrl, readBoatFile, writeBoatFile } from '../index';
 
 const api = vi.hoisted(() => ({
   create: vi.fn(), get: vi.fn(), sandboxes: vi.fn(), deleteSandbox: vi.fn(),
@@ -197,21 +197,57 @@ describe('Boat lifecycle', () => {
     await expect(instance.pause!()).rejects.toThrow('snapshot upload failed');
   });
 
-  it('declares an unbounded lifetime with a one-hour default and renews it from now in whole seconds', async () => {
-    const sdk = provider();
-    expect(sdk.instances.lifetime).toEqual({
+  it('declares the trial limit with a one-hour default, and the stated plan with lifetimePlan', () => {
+    expect(provider().instances.lifetime).toEqual({
       maxMs: 7_200_000,
       defaultMs: 3_600_000,
       maxMsByPlan: { trial: 7_200_000, paid: 2_592_000_000 },
       extendable: true,
     });
-    const instance = await sdk.instances.create();
-    api.update.mockResolvedValue({ sandbox: info });
-    await instance.extendLifetime!(1_500);
-    // extendOnly: never moves the auto-stop earlier and leaves a sandbox without one as it is.
-    expect(api.update).toHaveBeenLastCalledWith({ sandboxId: info.id, updateSandboxRequest: { ttlSeconds: 2, extendOnly: true } });
-    await expect(instance.extendLifetime!(0)).rejects.toThrow('positive');
-    expect(api.update).toHaveBeenCalledTimes(1);
+    const paid = boat({ apiKey: 'test-key', lifetimePlan: 'paid' });
+    expect(paid.instances.lifetime).toEqual({ maxMs: 2_592_000_000, defaultMs: 3_600_000, extendable: true });
+    expect(boatMetadata({ lifetimePlan: 'paid' }).sandbox.lifetime).toEqual(paid.instances.lifetime);
+  });
+
+  it('routes minLifetimeMs on the stated plan', async () => {
+    await expect(provider().instances.create({ minLifetimeMs: 86_400_000 })).rejects.toMatchObject({ code: 'insufficient' });
+    await boat({ apiKey: 'test-key', lifetimePlan: 'paid' }).instances.create({ minLifetimeMs: 86_400_000 });
+    expect(api.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves the current auto-stop ms later, sent as seconds from now', async () => {
+    const now = Date.parse('2026-01-01T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const instance = await provider().instances.create();
+      api.update.mockResolvedValue({ sandbox: info });
+      api.get.mockResolvedValueOnce({ sandbox: { ...info, archiveAfter: new Date(now + 600_000) } });
+      await instance.extendLifetime!(1_500);
+      expect(api.update).toHaveBeenLastCalledWith({ sandboxId: info.id, updateSandboxRequest: { ttlSeconds: 602, extendOnly: true } });
+      // Due in 5 hours, extended 1 minute: not shortened to 1 minute.
+      api.get.mockResolvedValueOnce({ sandbox: { ...info, archiveAfter: new Date(now + 5 * 3_600_000) } });
+      await instance.extendLifetime!(60_000);
+      expect(api.update).toHaveBeenLastCalledWith({ sandboxId: info.id, updateSandboxRequest: { ttlSeconds: 5 * 3_600 + 60, extendOnly: true } });
+      await expect(instance.extendLifetime!(0)).rejects.toThrow('positive');
+      expect(api.update).toHaveBeenCalledTimes(2);
+      // getExpiresAt reads the same auto-stop; extend sends it plus ms, as seconds from now.
+      api.get.mockResolvedValue({ sandbox: { ...info, archiveAfter: new Date(now + 600_000) } });
+      const end = await instance.getExpiresAt!();
+      expect(end).toEqual(new Date(now + 600_000));
+      await instance.extendLifetime!(60_000);
+      expect(api.update.mock.calls.at(-1)![0].updateSandboxRequest.ttlSeconds * 1000).toBe(end!.getTime() + 60_000 - now);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a sandbox with auto-stop disabled as it is', async () => {
+    const instance = await provider().instances.create();
+    api.get.mockResolvedValueOnce({ sandbox: { ...info, ttlSeconds: null, archiveAfter: null } });
+    await instance.extendLifetime!(60_000);
+    expect(api.update).not.toHaveBeenCalled();
+    api.get.mockResolvedValueOnce({ sandbox: { ...info, ttlSeconds: null, archiveAfter: null } });
+    expect(await instance.getExpiresAt!()).toBeNull();
   });
 
   it('returns the protected preview URL intact', async () => {

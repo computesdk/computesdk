@@ -146,19 +146,33 @@ async function resume(sandbox: PethostSandbox): Promise<PethostSandbox> {
 }
 
 /**
- * Keeps a sandbox `ms` more from now: deleteAfterSeconds counts from its create, so it becomes the
- * sandbox's age plus `ms`, in whole seconds rounded up. A sandbox without one (absent or 0) has no
- * deadline, so nothing changes. The whole lifecycle group is sent back, since a group sent replaces
- * the sandbox's.
+ * A sandbox record's deadline as epoch ms: `createTime` plus `deleteAfterSeconds`, which counts "since its
+ * createTime" (pethost SDK dist/sandboxes/index.d.ts, `LIFETIME`). Null when it has none (absent or 0).
+ */
+function deadlineOf(record: Sandbox): number | null {
+  const seconds = record.settings?.lifecycle?.deleteAfterSeconds;
+  if (!seconds) return null;
+  if (!record.createTime) throw new Error(`Pethost did not answer when sandbox ${record.sandboxId} was created, so its deadline is unknown.`);
+  return record.createTime.getTime() + seconds * 1000;
+}
+
+async function getExpiresAt(sandbox: PethostSandbox): Promise<Date | null> {
+  const deadline = deadlineOf(await sandbox.client.getSandbox({ sandboxId: sandbox.sandboxId }));
+  return deadline === null ? null : new Date(deadline);
+}
+
+/**
+ * Moves a sandbox's deadline (deadlineOf, read fresh) `ms` later: deleteAfterSeconds grows by `ms`, in whole
+ * seconds rounded up. A sandbox without one has no deadline, so nothing changes. The whole lifecycle group is
+ * sent back, since a group sent replaces the sandbox's.
  */
 async function extendLifetime(sandbox: PethostSandbox, ms: number): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     const record = await sandbox.client.getSandbox({ sandboxId: sandbox.sandboxId });
-    const current = record.settings?.lifecycle;
-    if (!current?.deleteAfterSeconds) return;
-    if (!record.createTime) throw new Error(`Pethost did not answer when sandbox ${sandbox.sandboxId} was created, so its lifetime cannot be extended.`);
-    const age = Date.now() - record.createTime.getTime();
-    const deleteAfterSeconds = Math.max(Math.ceil((age + Math.max(ms, 0)) / 1000), 1);
+    const deadline = deadlineOf(record);
+    if (deadline === null) return;
+    const current = record.settings!.lifecycle!;
+    const deleteAfterSeconds = lifetimeSeconds(deadline + ms - record.createTime!.getTime());
     try {
       await sandbox.client.updateSandbox({
         sandboxId: sandbox.sandboxId,
@@ -256,6 +270,7 @@ const createPethostProvider = defineProvider<PethostSandbox, PethostConfig, Peth
       lifetime: pethostLifetime,
       commandLimit: pethostCommandLimit,
       extendLifetime,
+      getExpiresAt,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: sandbox => sandbox,
     },

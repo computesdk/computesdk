@@ -737,18 +737,72 @@ describe('codewire lifetime', () => {
     }
   });
 
-  it('adds only what reaches now + ms, in whole seconds of at least 60', async () => {
+  it('moves the deadline ms later, in whole seconds of at least 60', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW + 600_000).toISOString() });
     try {
       await instance.extendLifetime!(1_800_500);
-      expect(extendTtl).toHaveBeenLastCalledWith(1201);
-      await instance.extendLifetime!(610_000);
+      expect(extendTtl).toHaveBeenLastCalledWith(1801);
+      await instance.extendLifetime!(10_000);
       expect(extendTtl).toHaveBeenLastCalledWith(60);
-      extendTtl.mockClear();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports shutdown_at as getExpiresAt, and extend adds ms to it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW + 600_000).toISOString() });
+    try {
+      const end = await instance.getExpiresAt!();
+      expect(end).toEqual(new Date(NOW + 600_000));
+      await instance.extendLifetime!(120_000);
+      // extendTtl adds to shutdown_at, so the new deadline is getExpiresAt + ms.
+      expect(end!.getTime() + extendTtl.mock.calls[0][0] * 1000).toBe(end!.getTime() + 120_000);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('getExpiresAt is null with no TTL and throws when shutdown_at is missing', async () => {
+    const none = await setup({});
+    try {
+      expect(await none.instance.getExpiresAt!()).toBeNull();
+    } finally {
+      none.restore();
+    }
+    const unknown = await setup({ ttl_seconds: 3600 });
+    try {
+      await expect(unknown.instance.getExpiresAt!()).rejects.toThrow(/shutdown_at/);
+    } finally {
+      unknown.restore();
+    }
+  });
+
+  it('never shortens a deadline further out than ms', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 86_400, shutdown_at: new Date(NOW + 20 * 3_600_000).toISOString() });
+    try {
       await instance.extendLifetime!(300_000);
-      expect(extendTtl).not.toHaveBeenCalled();
+      expect(extendTtl.mock.calls).toEqual([[300]]);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts a deadline already passed from now', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const { instance, extendTtl, restore } = await setup({ ttl_seconds: 3600, shutdown_at: new Date(NOW - 120_000).toISOString() });
+    try {
+      await instance.extendLifetime!(600_000);
+      expect(extendTtl.mock.calls).toEqual([[720]]);
     } finally {
       restore();
       vi.useRealTimers();
@@ -768,7 +822,7 @@ describe('codewire lifetime', () => {
     }
   });
 
-  it('adds the whole ms when the deadline is unknown, and nothing when there is no TTL', async () => {
+  it('adds ms when the deadline is unknown, and nothing when there is no TTL', async () => {
     const unknown = await setup({ ttl_seconds: 3600 });
     try {
       await unknown.instance.extendLifetime!(600_000);

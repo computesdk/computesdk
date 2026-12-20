@@ -1,5 +1,77 @@
 # @computesdk/workbench
 
+## 34.0.11
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/provider@2.1.47
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.10
+
+### Patch Changes
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+  - @computesdk/provider@2.1.46
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
 ## 34.0.9
 
 ### Patch Changes

@@ -26,14 +26,19 @@ describe('getrollouts lifecycle capabilities', () => {
 describe('getrollouts lifetime and extend (mocked API)', () => {
   const calls: Array<{ method: string; path: string; body?: any }> = [];
   let commandStatus = 200;
+  let endAt: string | undefined;
 
   beforeEach(() => {
     calls.length = 0;
     commandStatus = 200;
+    endAt = undefined;
     vi.mocked(apiRequest).mockImplementation(async (_origin: string, method: string, path: string, options: any) => {
       calls.push({ method, path, body: options.body });
       if (method === 'POST' && path === '/sandboxes') {
         return { status: 201, data: { sandboxID: 'sbx1', startedAt: new Date().toISOString() } } as any;
+      }
+      if (method === 'GET' && path === '/sandboxes/sbx1') {
+        return { status: 200, data: { sandboxID: 'sbx1', ...(endAt ? { endAt } : {}) } } as any;
       }
       if (path.endsWith('/commands')) {
         return commandStatus === 504
@@ -87,12 +92,42 @@ describe('getrollouts lifetime and extend (mocked API)', () => {
     expect(createBody().timeout).toBe(300);
   });
 
-  it('extends through POST /sandboxes/{id}/timeout with now + ms', async () => {
+  it('declares the stated plan with lifetimePlan, so minLifetimeMs can route on it', async () => {
+    expect(getrollouts({ lifetimePlan: 'paid' }).sandbox.lifetime).toEqual({ maxMs: 86_400_000, defaultMs: 300_000, extendable: true });
+    await expect(getrollouts({ apiKey: 'k' }).sandbox.create({ minLifetimeMs: 7_200_000 })).rejects.toMatchObject({ code: 'insufficient' });
+    await getrollouts({ apiKey: 'k', lifetimePlan: 'paid' }).sandbox.create({ minLifetimeMs: 7_200_000 });
+    expect(createBody().timeout).toBe(7_200);
+  });
+
+  it('moves the current endAt ms later through POST /sandboxes/{id}/timeout', async () => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
+      endAt = new Date(now + 300_000).toISOString();
+      await sandbox.extendLifetime!(7_200_000);
+      const timeouts = () => calls.filter((c) => c.path === '/sandboxes/sbx1/timeout');
+      expect(timeouts()[0]).toMatchObject({ method: 'POST', body: { timeout: 7_500 } });
+      // Due in 20 hours, extended 1 minute: not shortened to 1 minute.
+      endAt = new Date(now + 20 * 3_600_000).toISOString();
+      await sandbox.extendLifetime!(60_000);
+      expect(timeouts()[1].body).toEqual({ timeout: 20 * 3_600 + 60 });
+      // getExpiresAt reads the same endAt; extend sends it plus ms, as seconds from now.
+      endAt = new Date(now + 600_000).toISOString();
+      const end = await sandbox.getExpiresAt!();
+      expect(end).toEqual(new Date(endAt));
+      await sandbox.extendLifetime!(30_000);
+      expect(timeouts()[2].body.timeout * 1000).toBe(end!.getTime() + 30_000 - now);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a sandbox reporting no endAt as it is', async () => {
     const sandbox = await getrollouts({ apiKey: 'k' }).sandbox.create();
-    await sandbox.extendLifetime!(7_200_000);
-    const call = calls.find((c) => c.path === '/sandboxes/sbx1/timeout')!;
-    expect(call.method).toBe('POST');
-    expect(call.body).toEqual({ timeout: 7_200 });
+    await sandbox.extendLifetime!(60_000);
+    expect(calls.some((c) => c.path === '/sandboxes/sbx1/timeout')).toBe(false);
+    expect(await sandbox.getExpiresAt!()).toBeNull();
   });
 
   it('pauses and resumes the sandbox', async () => {

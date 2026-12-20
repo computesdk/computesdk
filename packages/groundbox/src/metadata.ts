@@ -5,7 +5,7 @@
  * or route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
   InstanceSizeManager,
@@ -30,7 +30,15 @@ export interface GroundboxConfig {
   fetch?: typeof fetch;
   /** The WebSocket live output and `startProcess` use. Defaults to the runtime's own (Node 22 has one; on Node 20 pass one, such as the `ws` package's). */
   WebSocket?: typeof WebSocket;
+  /**
+   * Whether the team has a card on file, for the declared lifetime limit (`maxMs`). Without
+   * it the no-card 60 minutes are declared. Timeouts are sent as given either way.
+   */
+  lifetimePlan?: GroundboxLifetimePlan;
 }
+
+/** Account states with a published lifetime limit (see groundboxLifetime). */
+export type GroundboxLifetimePlan = 'no-card' | 'card-on-file';
 
 /** Sandbox sizes Groundbox sells: 1 to 16 whole vCPUs, and whole GB of memory up to 4 GB per vCPU. */
 export const MAX_VCPUS = 16;
@@ -74,11 +82,16 @@ export const NO_CARD_MAX_LIFETIME_MS = 60 * 60_000;
  * the adapter can't tell which a key belongs to, so 60 minutes is all it guarantees. The idle pause
  * (`idle_timeout_seconds`) is opt-in and the adapter never sets it.
  */
-export const groundboxLifetime = {
+export const groundboxLifetime: { readonly defaultMs: number; readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<GroundboxLifetimePlan, number>> } = {
   defaultMs: DEFAULT_LIFETIME_MINUTES * 60_000,
   maxMs: NO_CARD_MAX_LIFETIME_MS,
   maxMsByPlan: { 'no-card': NO_CARD_MAX_LIFETIME_MS, 'card-on-file': MAX_LIFETIME_MINUTES * 60_000 },
-} as const;
+};
+
+/** The lifetime for a config: with `lifetimePlan`, that limit is `maxMs`. */
+export function groundboxLifetimeFor(config: GroundboxConfig = {}): { readonly defaultMs: number; readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+  return lifetimeForPlan('Groundbox', groundboxLifetime, config.lifetimePlan);
+}
 
 /**
  * One foreground command: runCommand in index.ts calls `run_command` (@groundbox/sdk 0.6.44,
@@ -107,6 +120,6 @@ export function groundboxMetadata(config: GroundboxConfig = {}): {
     name: 'groundbox',
     sizes: createInstanceSizeManager(config, groundboxSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...groundboxLifetime, extendable: true }, pause: groundboxPauseCapabilities, commandLimit: groundboxCommandLimit },
+    sandbox: { lifetime: { ...groundboxLifetimeFor(config), extendable: true }, pause: groundboxPauseCapabilities, commandLimit: groundboxCommandLimit },
   };
 }

@@ -543,9 +543,14 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
             }
             if (isCapacity(err)) {
               capacitySince ??= Date.now()
-              if (Date.now() - capacitySince > CAPACITY_RETRY_WINDOW_MS) throw err
+              // Never wait past the window, whatever Retry-After says. A window
+              // that isn't a finite number (a misread setting) fails at once
+              // rather than retrying forever.
+              const windowMs = config.capacityRetryMs ?? CAPACITY_RETRY_WINDOW_MS
+              const remainingMs = Number.isFinite(windowMs) ? windowMs - (Date.now() - capacitySince) : 0
+              if (remainingMs <= 0) throw err
               const ra = (err as LithosBoxApiError).retryAfterMs
-              await sleep(ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4)))
+              await sleep(Math.min(remainingMs, ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4))))
               continue
             }
             if (err instanceof LithosBoxTransportError) {

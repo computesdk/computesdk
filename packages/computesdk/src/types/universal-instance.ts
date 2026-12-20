@@ -269,8 +269,6 @@ export interface LifetimeCapabilities {
    * knows the account's plan uses that plan's limit; `maxMs` otherwise.
    */
   maxMsByPlan?: Readonly<Record<string, number>>;
-  /** A bounded extension restarts the window from now when set to `remaining`. */
-  extensionBasis?: 'remaining';
   /** Whether `instance.extendLifetime()` is available. */
   extendable: boolean;
 }
@@ -281,7 +279,7 @@ export interface LifetimeCapabilities {
  * no `timeout`.
  */
 export type DeclaredLifetime = (
-  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never; readonly maxMsByPlan?: Readonly<Record<string, number>>; readonly extensionBasis?: 'remaining' }
+  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never; readonly maxMsByPlan?: Readonly<Record<string, number>> }
   | { readonly unbounded: true; readonly defaultMs?: number; readonly maxMs?: never; readonly routed?: never; readonly unknown?: never }
   | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
   | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
@@ -706,9 +704,18 @@ export interface Instance {
   resume?(): Promise<void>;
 
   /**
-   * Keep this instance alive for `ms` more from now. `ms` is passed to the
-   * provider, which accepts or rejects it. Present only on providers that can
-   * extend a lifetime.
+   * Move this instance's deadline `ms` later: a sandbox due to stop at 3pm,
+   * extended by 1h, stops at 4pm. An instance with no deadline is left as it
+   * is. `ms` is passed to the provider, which accepts or rejects it. Each call
+   * adds again, so don't retry one that may have succeeded. Present only on
+   * providers that can extend a lifetime.
    */
   extendLifetime?(ms: number): Promise<void>;
+
+  /**
+   * When this instance is due to stop, read fresh from the provider: `null`
+   * when it has no deadline. Present whenever `extendLifetime` is: to bring a
+   * deadline to a target, extend by `target - getExpiresAt()` when positive.
+   */
+  getExpiresAt?(): Promise<Date | null>;
 }

@@ -7,7 +7,7 @@
  * @see https://withruntime.com
  */
 
-import { defineProvider } from '@computesdk/provider'
+import { defineProvider, extendFromNowMs, lifetimeSeconds } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -152,6 +152,19 @@ interface SandboxState {
 
 const sandboxState = new WeakMap<RuntimeSandbox, SandboxState>()
 
+/**
+ * When Runtime deletes the sandbox, `deleteAt` ("none: kept until deleted", withruntime
+ * dist/generated/sandboxes.d.ts), read fresh, as epoch ms; null when it is kept until deleted.
+ */
+async function deleteAtOf(sandbox: RuntimeSandbox): Promise<number | null> {
+  await sandbox.refresh()
+  const { deleteAt } = sandbox.info
+  if (!deleteAt) return null
+  const at = Date.parse(deleteAt)
+  if (!Number.isFinite(at)) throw new Error(`Runtime answered an unreadable deleteAt for sandbox ${sandbox.id}: ${deleteAt}`)
+  return at
+}
+
 function track(
   sandbox: RuntimeSandbox,
   config: RuntimeConfig,
@@ -241,7 +254,7 @@ function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}):
   const labels = toLabels(options.metadata)
   if (labels) body.labels = { ...body.labels, ...labels }
   if (options.timeout !== undefined) {
-    const seconds = Math.ceil(positiveMs(options.timeout, 'sandbox timeout') / 1000)
+    const seconds = lifetimeSeconds(positiveMs(options.timeout, 'sandbox timeout'))
     // Past the most Runtime takes, no lifetime at all: kept until deleted.
     body.deleteAfterSeconds = seconds > MAX_DELETE_AFTER_SECONDS ? 0 : seconds
   }
@@ -436,13 +449,20 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
       // sandbox 30 minutes.
       lifetime: { unbounded: true, defaultMs: DEFAULT_LIFETIME_MS },
       commandLimit: RUNTIME_COMMAND_LIMIT,
-      // `deleteAfterSeconds` on update counts from now and renews the end.
+      // `deleteAfterSeconds` on update is "Seconds from now" (withruntime dist/generated/sandboxes.d.ts), so it
+      // gets the time left until the current `deleteAt`, read fresh, plus `ms`.
+      getExpiresAt: async (sandbox: RuntimeSandbox): Promise<Date | null> => {
+        const deleteAt = await deleteAtOf(sandbox)
+        return deleteAt === null ? null : new Date(deleteAt)
+      },
       extendLifetime: async (sandbox: RuntimeSandbox, ms: number) => {
-        const wanted = Math.ceil(positiveMs(ms, 'lifetime extension') / 1000)
+        positiveMs(ms, 'lifetime extension')
+        // No deleteAt: kept until deleted, so there is no end to move.
+        const deleteAt = await deleteAtOf(sandbox)
+        if (deleteAt === null) return
+        const wanted = lifetimeSeconds(extendFromNowMs(deleteAt, ms))
         // Past the most one update takes, take the end off: kept until deleted.
         const seconds = wanted > MAX_DELETE_AFTER_SECONDS ? 0 : wanted
-        // No deleteAt: kept until deleted, so there is no end to move.
-        if (!sandbox.info.deleteAt) return
         await sandbox.update({ deleteAfterSeconds: seconds })
         // getInfo now reads the lifetime from the new deleteAt.
         const state = sandboxState.get(sandbox)

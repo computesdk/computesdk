@@ -53,6 +53,8 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** S2 caps exec at 600 s; without an explicit timeout_ms it kills a command after 30 s of silence. */
 const S2_MAX_EXEC_TIMEOUT_MS = 600_000;
+/** How long a create retries a 429 by default (`rateLimitRetryMs`). */
+const CREATE_RATE_LIMIT_WINDOW_MS = 180_000;
 /** Name prefix of snapshot holder sprites, so `snapshot.list` can find them. */
 const SNAPSHOT_PREFIX = 'csdk-snap-';
 const SNAPSHOT_READY_TIMEOUT_MS = 180_000;
@@ -888,15 +890,21 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
           if (metadata && typeof metadata === 'object') body.metadata = metadata;
 
           // Creation is rate-limited per account; a 429 body carries
-          // retry_after_seconds, so retry within a bounded window instead of
-          // surfacing a transient throttle as a create failure.
+          // retry_after_seconds, so retry within a bounded window
+          // (`rateLimitRetryMs`) instead of surfacing a transient throttle as
+          // a create failure.
+          const retryMs = config.rateLimitRetryMs ?? CREATE_RATE_LIMIT_WINDOW_MS;
           const res = await fetchWithRateLimit(`${baseUrl}/sprites`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
-          }, 'create');
+          }, 'create', Number.isFinite(retryMs) ? Math.max(0, retryMs) : 0);
 
-          if (!res.ok) { const text = await res.text(); throw new Error(`Sprites API error (${res.status}): ${text}`); }
+          if (!res.ok) {
+            const text = await res.text();
+            // `status` lets a caller tell a refused create (429: nothing was made) from other failures.
+            throw Object.assign(new Error(`Sprites API error (${res.status}): ${text}`), { status: res.status });
+          }
 
           const data = await res.json() as SpritesSandbox;
           data._token = token;

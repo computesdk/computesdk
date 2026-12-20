@@ -31,6 +31,15 @@ describe('collimate lifetime', () => {
     expect(provider().instances.lifetime).toEqual({ ...collimateLifetime, extendable: false });
   });
 
+  it('declares the stated tier as maxMs with lifetimePlan, so minLifetimeMs can route on it', async () => {
+    const pro = collimate({ apiKey: 'col_test', templateId: 'python', serverUrl: 'https://api.example', lifetimePlan: 'pro' });
+    expect(pro.instances.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+    await expect(provider().instances.create({ minLifetimeMs: 7_200_000 })).rejects.toMatchObject({ code: 'insufficient' });
+    expect(calls).toHaveLength(0);
+    await pro.instances.create({ minLifetimeMs: 7_200_000 });
+    expect(calls[0]).toMatchObject({ method: 'POST', url: 'https://api.example/v1/sessions' });
+  });
+
   it('declares the 300 s fetch ceiling as its command limit', () => {
     expect(provider().instances.commandLimit).toEqual({ maxMs: 300_000 });
   });

@@ -104,6 +104,8 @@ interface SpritesConfig {
   timeout?: number;
   /** S2 only: the account commands and file calls run as, such as "root" - defaults to the image's user */
   user?: string;
+  /** How long a create keeps retrying a 429 rate limit, in ms - defaults to 180000; 0 gives up on the first one */
+  rateLimitRetryMs?: number;
 }
 ```
 
