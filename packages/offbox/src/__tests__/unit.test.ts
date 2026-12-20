@@ -107,6 +107,25 @@ describe('create', () => {
     expect(calls[0].body.spec.size).toBeUndefined()
   })
 
+  it('sends timeout as ttl_seconds, rounded up', async () => {
+    on('POST', '/v1/workspaces', () => json(201, ws()))
+    on('GET', '/v1/workspaces/ws_1', () => json(200, ws()))
+    await provider().sandbox.create({ timeout: 240_000 })
+    await provider().sandbox.create({ timeout: 1_500 })
+    await provider().sandbox.create({})
+    const creates = calls.filter((c) => c.method === 'POST')
+    expect(creates.map((c) => c.body.spec.ttl_seconds)).toEqual([240, 2, undefined])
+  })
+
+  it('asks for no limit when the timeout is longer than Offbox takes', async () => {
+    on('POST', '/v1/workspaces', () => json(201, ws()))
+    on('GET', '/v1/workspaces/ws_1', () => json(200, ws()))
+    await provider().sandbox.create({ timeout: 30 * 24 * 3_600_000 })
+    await provider().sandbox.create({ timeout: 30 * 24 * 3_600_000 + 1_000 })
+    const creates = calls.filter((c) => c.method === 'POST')
+    expect(creates.map((c) => c.body.spec.ttl_seconds)).toEqual([2_592_000, undefined])
+  })
+
   it('takes a native size', async () => {
     on('POST', '/v1/workspaces', () => json(201, ws()))
     on('GET', '/v1/workspaces/ws_1', () => json(200, ws()))

@@ -30,6 +30,7 @@ import {
   offboxLifetime,
   offboxPauseCapabilities,
   offboxSizes,
+  OFFBOX_MAX_TTL_SECONDS,
   type OffboxConfig,
 } from './metadata'
 
@@ -147,12 +148,26 @@ function shape(options: CreateInstanceOptions | undefined): Pick<CreateBody['spe
 
 const toResources = (size: { cpus: number; memoryMb: number }): Resources => ({ cpus: size.cpus, memory_mb: size.memoryMb })
 
+/**
+ * `timeout` as Offbox's `ttl_seconds`: whole seconds, rounded up so the
+ * machine never ends before the time asked. Offbox takes up to 30 days; a
+ * longer timeout, or none, asks for no limit, so the machine still lives at
+ * least as long as asked.
+ */
+function ttlSeconds(timeoutMs: number | undefined): number | undefined {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined
+  const seconds = Math.ceil(timeoutMs / 1000)
+  return seconds <= OFFBOX_MAX_TTL_SECONDS ? seconds : undefined
+}
+
 function createBody(api: OffboxApi, options: CreateInstanceOptions | undefined): CreateBody {
   const spec: CreateBody['spec'] = { agent: { kind: 'claude' }, ...shape(options) }
   // A machine made from a snapshot takes the snapshot's image.
   if (!options?.snapshotId) spec.image = options?.image || options?.templateId || api.config.image
   if (options?.envs && Object.keys(options.envs).length > 0) spec.env = options.envs
   if (api.config.idleTimeoutMs !== undefined) spec.idle_timeout_seconds = Math.max(1, Math.ceil(api.config.idleTimeoutMs / 1000))
+  const ttl = ttlSeconds(options?.timeout)
+  if (ttl !== undefined) spec.ttl_seconds = ttl
   const body: CreateBody = { name: options?.name || randomName(), project: api.config.project, spec }
   if (api.config.pool) body.pool = api.config.pool
   if (options?.snapshotId) body.snapshot = options.snapshotId
@@ -255,7 +270,7 @@ export const offbox = defineProvider<OffboxSandbox, ConfigWithApi, never, Snapsh
   sizes: offboxSizes,
   methods: {
     instances: {
-      // `timeout` is not sent: an Offbox machine has no deadline, so it runs at least as long as asked (see `lifetime`).
+      // `timeout` is sent as `ttl_seconds`: Offbox removes the machine that long after it is created, asleep or not.
       // Native options: `size` (small, standard, large, xlarge) or `cpus` with `memoryMb`, and `diskGb`.
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {
         const api = getApi(config)
@@ -303,7 +318,7 @@ export const offbox = defineProvider<OffboxSandbox, ConfigWithApi, never, Snapsh
           provider: 'offbox',
           status: ws.status === 'running' || ws.status === 'idle' ? 'running' : ws.status === 'failed' ? 'error' : 'stopped',
           createdAt: new Date(ws.created_at),
-          timeout: 0,
+          timeout: (ws.spec?.ttl_seconds ?? 0) * 1000,
           metadata: {
             name: ws.name,
             project: ws.project,

@@ -29,7 +29,7 @@ export interface Workspace {
   desired_state?: string
   guest_connected?: boolean
   created_at: string
-  spec?: { image?: string; size?: string; resources?: Resources; snapshot?: string }
+  spec?: { image?: string; size?: string; resources?: Resources; snapshot?: string; ttl_seconds?: number }
 }
 
 export interface Resources {
@@ -53,6 +53,8 @@ export interface CreateBody {
     resources?: Resources
     env?: Record<string, string>
     idle_timeout_seconds?: number
+    /** The workspace is removed this long after it is created. Absent: no limit. */
+    ttl_seconds?: number
   }
 }
 

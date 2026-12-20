@@ -65,12 +65,16 @@ export const offboxSizes: InstanceSizeResolver<OffboxConfig> = (_config, profile
 }
 
 /**
- * No deadline: an Offbox machine runs until it is destroyed. An idle one
- * sleeps with its memory and wakes on the next command, which is not an end
- * of its lifetime ("An idle machine sleeps with its programs still running,
- * and wakes when something needs it", https://offbox.sh/docs/sleep).
+ * No maximum: without a `timeout` an Offbox machine runs until it is
+ * destroyed. With one, Offbox removes it that long after it was created
+ * (`ttl_seconds`), asleep or not. An idle machine sleeps with its memory and
+ * wakes on the next command, which is not an end of its lifetime
+ * (https://offbox.sh/docs/sleep).
  */
 export const offboxLifetime = { unbounded: true } as const
+
+/** The longest `ttl_seconds` Offbox takes: 30 days. A longer `timeout` asks for no limit. */
+export const OFFBOX_MAX_TTL_SECONDS = 30 * 24 * 60 * 60
 
 /** The most `timeout_ms` of `POST /v1/workspaces/{id}/exec` takes. */
 export const EXEC_MAX_TIMEOUT_MS = 3_600_000

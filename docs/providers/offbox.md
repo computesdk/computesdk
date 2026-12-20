@@ -112,7 +112,9 @@ with `snapshot.waitUntilReady()`.
 
 ## Lifetime
 
-No limit: a sandbox runs until it is destroyed. An idle one sleeps and wakes on use.
+No limit unless asked: without a `timeout` a sandbox runs until it is destroyed. With one, Offbox removes it
+that long after it was created, asleep or not (up to 30 days; a longer `timeout` asks for no limit). An idle
+sandbox sleeps and wakes on use, which does not pause its `timeout`.
 
 ## Limits
 
