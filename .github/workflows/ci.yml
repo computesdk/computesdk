@@ -65,7 +65,7 @@ jobs:
     
     - name: Install pnpm
       if: steps.skip_check.outputs.skip != 'true'
-      uses: pnpm/action-setup@v4
+      uses: pnpm/action-setup@v6
     
     - name: Use Node.js
       if: steps.skip_check.outputs.skip != 'true'
@@ -134,7 +134,7 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
     
     - name: Install pnpm
-      uses: pnpm/action-setup@v4
+      uses: pnpm/action-setup@v6
     
     - name: Use Node.js
       uses: actions/setup-node@v4
@@ -250,7 +250,7 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
     
     - name: Install pnpm
-      uses: pnpm/action-setup@v4
+      uses: pnpm/action-setup@v6
     
     - name: Use Node.js
       uses: actions/setup-node@v4
@@ -349,7 +349,7 @@ jobs:
         persist-credentials: false
 
     - name: Install pnpm
-      uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
     - name: Use Node.js
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
