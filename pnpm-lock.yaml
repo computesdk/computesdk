@@ -587,8 +587,8 @@ importers:
   packages/bead:
     dependencies:
       '@beadrun/sdk':
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.2.1
+        version: 0.2.1
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -4805,8 +4805,8 @@ packages:
   '@bcoe/v8-coverage@0.2.3':
     resolution: {integrity: sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==}
 
-  '@beadrun/sdk@0.2.0':
-    resolution: {integrity: sha512-yP9qhXQy1h+301f8nKQVb3LA5XHBqP/7kGSy3xn3y1uG8DpelNxUcgggpdTXIY/1yOFUQO4HtY4eCw7ZZLBBBQ==}
+  '@beadrun/sdk@0.2.1':
+    resolution: {integrity: sha512-cfUJJQZ8dQkfYmKLe3XmV6qt2NQ/Bn9iXqSd1DRrWPgWJdTtnnIGF9Cf1Yg3LMaOyjoroRdG+Uhn+mlXQwDA/w==}
     engines: {node: '>=22.19.0'}
 
   '@beamcloud/beam-js@1.1.6':
@@ -12580,7 +12580,7 @@ snapshots:
 
   '@bcoe/v8-coverage@0.2.3': {}
 
-  '@beadrun/sdk@0.2.0':
+  '@beadrun/sdk@0.2.1':
     dependencies:
       e2b: 2.68.0
 
