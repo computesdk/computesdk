@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 85 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 26 declare a finite limit, 45 declare no cap, and 14 still have an unresolved limit.
+The SDK has 86 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 26 declare a finite limit, 46 declare no cap, and 14 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [archil](../../packages/archil/src/metadata.ts#L143) | 30 min | — | — | Yes | Excluded | Unknown |
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
-| [bead](../../packages/bead/src/index.ts#L256) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
+| [bead](../../packages/bead/src/index.ts#L264) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
 | [beam](../../packages/beam/src/metadata.ts#L79) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
 | [blinkvm](../../packages/blinkvm/src/metadata.ts#L84) | 1 d | 5 min | Yes | Yes | Excluded | Unknown |
@@ -32,7 +32,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [cloudflare](../../packages/cloudflare/src/metadata.ts#L151) | Unknown | — | — | — | Excluded | 15 min (untimed 30 s) |
 | [cocoonstack](../../packages/cocoonstack/src/index.ts#L602) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
 | [codesandbox](../../packages/codesandbox/src/metadata.ts#L98) | Unknown | — | — | Yes | Excluded | Unknown |
-| [codewire](../../packages/codewire/src/metadata.ts#L98) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 5 min) |
+| [codewire](../../packages/codewire/src/metadata.ts#L100) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 1 min) |
 | [collimate](../../packages/collimate/src/index.ts#L60) | 1 h | — | — | Yes | Excluded | 5 min |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L143) | No cap | — | — | Yes | Eligible | Unknown (untimed 1 min) |
 | [daytona-v0](../../packages/daytona/src/metadata.ts#L127) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
@@ -71,6 +71,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [neevcloud](../../packages/neevcloud/src/index.ts#L48) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
 | [novita](../../packages/novita/src/metadata.ts#L100) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
+| [offbox](../../packages/offbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [offstage](../../packages/offstage/src/index.ts#L368) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
