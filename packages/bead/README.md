@@ -2,9 +2,7 @@
 
 bead provider for ComputeSDK: E2B-compatible Firecracker microVMs with standard sizes, streaming commands, filesystem access, pause/resume, snapshots and per-port preview URLs.
 
-[bead](https://bead.run) serves E2B's API. This provider wraps the `e2b` npm SDK and points every call at bead: control calls always go to `https://api.bead.run`, and commands and files to each machine's own domain from the create or connect answer.
-
-bead runs in the EU (Falkenstein, Germany). A US region is planned.
+The [bead SDK](https://www.npmjs.com/package/@beadrun/sdk) powers this provider. It reuses connections across sandboxes and keeps commands and files on the selected deployment.
 
 ## Installation
 

@@ -586,15 +586,15 @@ importers:
 
   packages/bead:
     dependencies:
+      '@beadrun/sdk':
+        specifier: ^0.2.0
+        version: 0.2.0
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
-      e2b:
-        specifier: ^2.68.0
-        version: 2.68.0
       undici:
         specifier: ^8.14.1
         version: 8.14.1
@@ -4804,6 +4804,10 @@ packages:
 
   '@bcoe/v8-coverage@0.2.3':
     resolution: {integrity: sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==}
+
+  '@beadrun/sdk@0.2.0':
+    resolution: {integrity: sha512-yP9qhXQy1h+301f8nKQVb3LA5XHBqP/7kGSy3xn3y1uG8DpelNxUcgggpdTXIY/1yOFUQO4HtY4eCw7ZZLBBBQ==}
+    engines: {node: '>=22.19.0'}
 
   '@beamcloud/beam-js@1.1.6':
     resolution: {integrity: sha512-Cy+0hd9hztfH647yDYD/5f0rA3TdVe0DHRZhniMYn3K+THZkzhESz8HCY6CW2HsMuZH3DMce/JGVv7uhs5yOmQ==}
@@ -12575,6 +12579,10 @@ snapshots:
   '@balena/dockerignore@1.0.2': {}
 
   '@bcoe/v8-coverage@0.2.3': {}
+
+  '@beadrun/sdk@0.2.0':
+    dependencies:
+      e2b: 2.68.0
 
   '@beamcloud/beam-js@1.1.6(bufferutil@4.1.0)(typescript@5.8.3)(utf-8-validate@6.0.6)':
     dependencies:
