@@ -1,6 +1,6 @@
 # @computesdk/runtime
 
-[Runtime](https://withruntime.com) provider for ComputeSDK. Each sandbox is a
+[Runtime Cloud](https://withruntime.com) provider for ComputeSDK. Each sandbox is a
 Firecracker microVM with its own Linux kernel and disk, driven through
 Runtime's TypeScript SDK, [`withruntime`](https://www.npmjs.com/package/withruntime).
 
@@ -40,7 +40,13 @@ saves.
 
 `create` takes `templateId` (a Runtime image), `snapshotId`, `name`,
 `metadata` (stored as labels), `timeout`, `vcpus`, `memoryMiB`, `diskMiB` and
-`envs`. `timeout` is the sandbox's lifetime: Runtime deletes it then, 30 minutes
+`envs` (the sandbox's own environment, kept by every handle to it), plus
+`cpu: 'max'` for Runtime's fastest vCPUs (AMD Zen 5, 4 GB of memory per vCPU)
+and any of Runtime's own create fields (`user`, `idlePauseSeconds`,
+`autoWake`, ...). `memoryMiB` and `diskMiB` are converted to Runtime's GB
+(10^9 bytes), so 16384 MiB is 17.18 GB, never less than asked. `volumes:
+[{ volume, mountPath }]` mounts one volume at create, and `compute.volume`
+creates, finds, lists and deletes volumes. `timeout` is the sandbox's lifetime: Runtime deletes it then, 30 minutes
 when none is given (`create: { deleteAfterSeconds: 0 }` keeps it until
 destroyed). `sandbox.extendLifetime(ms)` moves the current end `ms` later
 (whole seconds, renewable without a total cap); it does nothing for a sandbox
