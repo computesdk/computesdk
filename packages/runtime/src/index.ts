@@ -171,6 +171,10 @@ function loadSdk(): Promise<RuntimeModule> {
   return sdk
 }
 
+// Begun as this module loads, as a static import would be (e2b, modal and
+// daytona import their SDKs at the top): the first create does not wait for it.
+loadSdk().catch(() => {})
+
 const clients = new WeakMap<RuntimeConfig, Promise<Runtime>>()
 
 function getClient(config: RuntimeConfig): Promise<Runtime> {
