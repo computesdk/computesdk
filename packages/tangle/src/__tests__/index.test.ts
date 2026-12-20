@@ -139,7 +139,7 @@ it('creates, reads, lists and deletes volumes, and waits out a volume its last s
   }
 });
 
-it('mounts each volume at create by its id or name, and refuses a read-only mount before any request', async () => {
+it('mounts by id or name, refuses read-only locally and surfaces an active writer without retry', async () => {
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/sandboxes') {
@@ -149,6 +149,11 @@ it('mounts each volume at create by its id or name, and refuses a read-only moun
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    if (requests.length === 2) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'VOLUME_ATTACHED', message: 'The volume is attached to another sandbox.' }));
+      return;
+    }
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ code: 'VALIDATION_ERROR', message: 'Test receiver recorded the create request.' }));
   });
@@ -172,6 +177,10 @@ it('mounts each volume at create by its id or name, and refuses a read-only moun
       volumes: [{ volume: 'cache', mountPath: '/data/cache', readOnly: true }],
     })).rejects.toThrow('Tangle volumes mount read-write only.');
     expect(requests).toHaveLength(1);
+    await expect(provider.instances.create({
+      volumes: [{ volume: 'cache', mountPath: '/data/cache' }],
+    })).rejects.toMatchObject({ status: 409, code: 'VOLUME_ATTACHED', volumeHeld: true });
+    expect(requests).toHaveLength(2);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

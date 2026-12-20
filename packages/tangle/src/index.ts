@@ -265,6 +265,11 @@ async function createInstance(config: TangleConfig, options: TangleCreateOptions
     if (error instanceof SandboxError && error.allocationId !== undefined && owned(error.createReceipt)) {
       await discard(sdk, error.allocationId, error);
     }
+    // A final attach refusal needs the writer to release its volume. Do not retry this create.
+    if (request.volumes?.length && error instanceof SandboxError &&
+        error.status === 409 && error.code === 'VOLUME_ATTACHED' && !error.retryable) {
+      Object.assign(error, { volumeHeld: true });
+    }
     throw error;
   }
   try {
