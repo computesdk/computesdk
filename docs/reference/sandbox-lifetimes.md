@@ -31,7 +31,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [cloudflare](../../packages/cloudflare/src/metadata.ts#L151) | Unknown | — | — | — | Excluded | 15 min (untimed 30 s) |
 | [cocoonstack](../../packages/cocoonstack/src/index.ts#L602) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
 | [codesandbox](../../packages/codesandbox/src/metadata.ts#L98) | Unknown | — | — | Yes | Excluded | Unknown |
-| [codewire](../../packages/codewire/src/metadata.ts#L98) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 5 min) |
+| [codewire](../../packages/codewire/src/metadata.ts#L100) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 1 min) |
 | [collimate](../../packages/collimate/src/index.ts#L60) | 1 h | — | — | Yes | Excluded | 5 min |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L143) | No cap | — | — | Yes | Eligible | Unknown (untimed 1 min) |
 | [daytona-v0](../../packages/daytona/src/metadata.ts#L127) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
