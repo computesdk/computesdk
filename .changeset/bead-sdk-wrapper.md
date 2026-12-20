@@ -2,4 +2,4 @@
 "@computesdk/bead": patch
 ---
 
-Use the bead SDK for sandbox connections while preserving the ComputeSDK provider API.
+Update the bead provider to use @beadrun/sdk 0.2.0.
