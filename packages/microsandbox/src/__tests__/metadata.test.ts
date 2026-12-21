@@ -8,7 +8,7 @@ import { microsandbox } from '../index';
 import { microsandboxMetadata } from '../metadata';
 
 const SIZE_CLASSES = ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'] as const;
-const CONFIGS: Record<string, unknown>[] = [{}, { apiKey: "k" }];
+const CONFIGS: Record<string, unknown>[] = [{}, { apiKey: "k" }, { backend: "local" }];
 
 function declarations(build: (config: never) => { sizes: { resolve(sizeClass: never, options?: never): unknown }; regions?: { support(options?: never): unknown; catalog?(): unknown }; sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown } }, config: Record<string, unknown>) {
   const read = (f: () => unknown) => {
