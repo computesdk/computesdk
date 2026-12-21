@@ -4,7 +4,8 @@
  */
 import { randomBytes } from 'node:crypto';
 import { defineProvider } from '@computesdk/provider';
-import { heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit } from './metadata';
+import { projectProvider, type HeavenProjectProvider } from './project';
+import { usesSandboxes, heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit } from './metadata';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
@@ -258,7 +259,13 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
   },
 });
 
-export function heaven(config: HeavenConfig = {}): HeavenProvider {
+export type { HeavenProjectProvider } from './project';
+
+export function heaven(config: HeavenConfig & { api: 'sandboxes' }): HeavenProjectProvider;
+export function heaven(config: HeavenConfig & ({ api: 'computers' } | { pool: string })): HeavenProvider;
+export function heaven(config?: HeavenConfig): HeavenProvider | HeavenProjectProvider;
+export function heaven(config: HeavenConfig = {}): HeavenProvider | HeavenProjectProvider {
+  if (usesSandboxes(config)) return projectProvider(config);
   return createHeavenProvider(config) as HeavenProvider;
 }
 
