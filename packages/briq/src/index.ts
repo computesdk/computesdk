@@ -1,5 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { Briq, BriqOperationError, type SandboxSize, fail, nativeSandbox } from '@briq-cloud/sdk';
+import {
+  Briq,
+  BriqApiError,
+  type BriqRecord,
+  BriqOperationError,
+  type SandboxSize,
+  fail,
+  nativeSandbox,
+} from '@briq-cloud/sdk';
 import {
   type CommandResult,
   type CreateInstanceOptions,
@@ -16,6 +25,32 @@ export type { BriqConfig, BriqInstance } from './types';
 const META = 'briq/computesdk-metadata';
 const DIRECTORY = 'briq/computesdk-directory';
 const COMMAND_TIMEOUT = 30000;
+const MARKER = 'briq/computesdk-provider';
+/** Set on a sandbox made with a volume: its forks (the snapshots) inherit it, so it is what a snapshot's identity rests on. */
+const SOURCE = 'briq/computesdk-snapshot-source';
+const REQUEST_TIMEOUT_MS = 60000;
+const CLEANUP_TIMEOUT_MS = 20000;
+const WORKSPACE = '/workspace';
+/** Snapshots are stopped forks of a volume-backed sandbox; the name only reserves a recognizable prefix. */
+const SNAPSHOT_PREFIX = 'snap-';
+const SNAPSHOT_VOLUME_GB = 2;
+const BOOT_WAIT_MS = 25000;
+const BOOT_TIMEOUT_MS = 75000;
+/**
+ * A snapshot's name carries the id of the sandbox it was taken from: a fork of a snapshot keeps the
+ * name of the snapshot but has another parent, so only the snapshot itself matches its parent.
+ */
+const snapshotTag = (sourceId: string) => sourceId.replace(/^bq_/, '').toLowerCase().slice(0, 12);
+const snapshotName = (sourceId: string) =>
+  `${SNAPSHOT_PREFIX}${snapshotTag(sourceId)}-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+const isSnapshotName = (name: string, parent: string) => {
+  const head = `${SNAPSHOT_PREFIX}${snapshotTag(parent)}-`;
+  return name.startsWith(head) && /^[0-9a-f]{8}$/.test(name.slice(head.length));
+};
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** An OCI reference as the Briq API takes it: no whitespace or control characters. */
+const isImageRef = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\s\x00-\x1f]/.test(value);
 const isSize = (value: unknown): value is SandboxSize =>
   typeof value === 'string' && Object.values(BRIQ_SIZES).includes(value as SandboxSize);
 /** The API key from the config, else `BRIQ_API_KEY`; fails with the setup steps when neither is set. */
@@ -36,27 +71,55 @@ function resolveApiKey(config: BriqConfig): string {
 /** ComputeSDK provider for Briq: the official factory and daemon, with foreground commands run through Briq's own command API. */
 export function briq(config: BriqConfig = {}) {
   // Built on first use, so a provider can be constructed before the key is known and the missing
-  // key is reported by the first call that needs it, with the setup steps.
-  let native: ReturnType<typeof nativeSandbox> | undefined;
-  const backend = () =>
-    (native ??= nativeSandbox({
-      ...config,
-      apiKey: resolveApiKey(config),
-      baseUrl: config.baseUrl || process.env.BRIQ_API_URL || undefined,
-      image: IMAGE,
-      marker: 'briq/computesdk-provider',
-      // create is the POST alone: the first exec is the caller's own command.
-      eagerChecks: false,
-    }));
+  // key is reported by the first call that needs it, with the setup steps. One per image: a
+  // sandbox made from an `image` option is only visible to the backend of that image.
+  const natives = new Map<string, ReturnType<typeof nativeSandbox>>();
+  const backendFor = (image: string) => {
+    let native = natives.get(image);
+    if (!native) {
+      native = nativeSandbox({
+        ...config,
+        apiKey: resolveApiKey(config),
+        baseUrl: config.baseUrl || process.env.BRIQ_API_URL || undefined,
+        image,
+        marker: MARKER,
+        // create is the POST alone: the first exec is the caller's own command.
+        eagerChecks: false,
+      });
+      natives.set(image, native);
+    }
+    return native;
+  };
+  const backend = () => backendFor(IMAGE);
+  // The image of each sandbox this provider made from another one than the default.
+  const images = new Map<string, string>();
+  const backendOf = (id: string) => backendFor(images.get(id) ?? IMAGE);
+  // The ids of the sandboxes this provider made in this process: any other id may belong to an image
+  // this process has not seen (after a reconnect), whose backend is found from the briq itself.
+  const seen = new Set<string>();
   // The REST client, for the stop/start calls the native factory doesn't make.
   let rest: Briq | undefined;
   const client = () =>
     (rest ??= new Briq(resolveApiKey(config), {
       baseUrl: config.baseUrl || process.env.BRIQ_API_URL || undefined,
-      ...(config.fetch ? { fetch: config.fetch } : {}),
+      fetch: (input, init) => {
+        const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+        return (config.fetch ?? fetch)(input, {
+          ...init,
+          redirect: 'error',
+          signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+        });
+      },
     }));
   const directories = new Map<string, string>();
-  const directory = (id: string) => directories.get(id) ?? '/workspace';
+  const directory = (id: string) => directories.get(id) ?? WORKSPACE;
+  /** A relative path is the instance's working directory's, where its commands run too. */
+  const resolve = (instance: BriqInstance, path: string) =>
+    typeof path !== 'string' || path === ''
+      ? path
+      : posix.isAbsolute(path)
+        ? posix.normalize(path)
+        : posix.join(directory(instance.id), path);
   const execute = async (
     instance: BriqInstance,
     command: string,
@@ -67,7 +130,7 @@ export function briq(config: BriqConfig = {}) {
       // The command is an argument of the script, never part of it. Its output goes nowhere and
       // its stdin is closed, so nothing keeps the exec stream open.
       const started = performance.now();
-      const launched = await backend().run(instance.id, {
+      const launched = await backendOf(instance.id).run(instance.id, {
         cmd: ['/bin/sh', '-c', 'nohup sh -c "$1" </dev/null >/dev/null 2>&1 &', 'sh', command],
         cwd: options.cwd ?? directory(instance.id),
         env: options.env ?? {},
@@ -88,7 +151,7 @@ export function briq(config: BriqConfig = {}) {
         // Read the persisted guest environment anew for every job, including after reconnect.
         // Values stay in RAM and the job payload; never install them on the control launcher.
         let text = '';
-        const inherited = await backend().run(instance.id, {
+        const inherited = await backendOf(instance.id).run(instance.id, {
           cmd: [
             '/usr/local/bin/python3',
             '-I',
@@ -128,7 +191,7 @@ export function briq(config: BriqConfig = {}) {
     const started = performance.now();
     let stdout = '';
     let stderr = '';
-    const result = await backend().run(instance.id, {
+    const result = await backendOf(instance.id).run(instance.id, {
       ...(control ?? {
         cmd: ['/bin/sh', '-c', command],
         cwd: options.cwd ?? directory(instance.id),
@@ -167,7 +230,183 @@ export function briq(config: BriqConfig = {}) {
   };
   const remember = (row: { id: string; labels: Record<string, string> }) => {
     directories.set(row.id, row.labels[DIRECTORY] ?? '/workspace');
+    seen.add(row.id);
     return { instance: { id: row.id }, instanceId: row.id };
+  };
+  /** `snapshotVolume: true` or `{ gb }`: the size of the /workspace volume, undefined for none. */
+  const snapshotVolumeGb = (value: unknown): number | undefined => {
+    if (value === undefined || value === false) return undefined;
+    if (value === true) return SNAPSHOT_VOLUME_GB;
+    const gb = (value as { gb?: unknown } | null)?.gb;
+    if (typeof value === 'object' && value !== null && gb === undefined) return SNAPSHOT_VOLUME_GB;
+    if (typeof gb === 'number' && Number.isInteger(gb) && gb >= 1 && gb <= 100) return gb;
+    throw fail('invalid_argument', 'snapshotVolume must be true or { gb } of 1 to 100');
+  };
+  const sandboxName = (name: string | undefined) => {
+    const value = name ?? `oc-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) || value.length > 32)
+      throw fail('invalid_argument', 'Invalid sandbox name');
+    if (value.startsWith(SNAPSHOT_PREFIX))
+      throw fail('invalid_argument', `Names starting with ${SNAPSHOT_PREFIX} are reserved for snapshots`);
+    return value;
+  };
+  /** A briq that is `creating` or `starting` read until it runs, within the boot budget. */
+  const untilRunning = async (first: BriqRecord, signal?: AbortSignal) => {
+    const until = Date.now() + BOOT_TIMEOUT_MS;
+    let current = first;
+    while (current.state !== 'running') {
+      if (current.state !== 'creating' && current.state !== 'starting')
+        throw fail('unavailable', 'Briq failed to start');
+      if (signal?.aborted) throw fail('aborted', 'Creation cancelled');
+      if (Date.now() >= until) throw fail('timeout', 'Briq boot deadline exceeded');
+      await sleep(500);
+      current = (await client().status(first.id)).briq;
+    }
+    return current;
+  };
+  /**
+   * Destroys a briq created here and waits until it is gone. The error to throw: the original one
+   * when the briq is gone, else an `outcome_unknown` that names the briq so the caller can destroy it.
+   */
+  const discard = async (id: string, original: unknown) => {
+    try {
+      await client().destroy(id);
+      const until = Date.now() + CLEANUP_TIMEOUT_MS;
+      for (;;) {
+        let state: string;
+        try {
+          state = (await client().status(id)).briq.state;
+        } catch (error) {
+          if (error instanceof BriqApiError && error.status === 404) return original;
+          throw error;
+        }
+        if (state === 'destroyed') return original;
+        if (Date.now() >= until) throw new Error('deadline');
+        await sleep(500);
+      }
+    } catch {
+      return fail(
+        'outcome_unknown',
+        `Cleanup of briq ${id} was not confirmed and it may still be running and billed: destroy it by id`,
+      );
+    }
+  };
+  /** A snapshot is a stopped fork of a volume-backed sandbox of this provider, named for that sandbox. */
+  const isSnapshot = (row: BriqRecord) =>
+    row.labels?.[MARKER] === '1' &&
+    row.labels?.[SOURCE] === '1' &&
+    row.image === IMAGE &&
+    row.forkedFrom !== null &&
+    isSnapshotName(row.name, row.forkedFrom) &&
+    row.volume?.mount === WORKSPACE &&
+    row.state !== 'destroyed';
+  /** The sandbox of the default image with a volume at /workspace: what a snapshot can capture. */
+  const createWithVolume = async (
+    options: CreateInstanceOptions,
+    labels: Record<string, string>,
+    gb: number,
+  ) => {
+    if (options.envs && Object.keys(options.envs).length > 0)
+      throw fail('unsupported', 'envs cannot be combined with snapshotVolume');
+    if (options.signal?.aborted) throw fail('aborted', 'Creation cancelled before request');
+    const result = await client().run({
+      wait: true,
+      waitTimeoutMs: BOOT_WAIT_MS,
+      spec: {
+        name: sandboxName(options.name),
+        image: IMAGE,
+        size: (options.size ?? 'small') as SandboxSize,
+        cmd: ['sh', '-c', `mkdir -p ${WORKSPACE} && exec sleep infinity`],
+        labels: { ...labels, [MARKER]: '1', [SOURCE]: '1' },
+        volume: { mount: WORKSPACE, gb },
+      },
+    });
+    const made = result.briqs?.length === 1 ? result.briqs[0]! : undefined;
+    if (!made || !/^bq_[a-zA-Z0-9]+$/.test(made.id))
+      throw fail('outcome_unknown', 'Briq returned an invalid creation receipt');
+    try {
+      await untilRunning(made, options.signal);
+      // Registers the briq with the backend, which refuses anything but this provider's own.
+      return await backend().connect(made.id);
+    } catch (error) {
+      throw await discard(made.id, error);
+    }
+  };
+  /** Only a briq this provider made, that is not gone: a snapshot or a volume-backed sandbox. */
+  const owned = async (id: string) => {
+    let row: BriqRecord;
+    try {
+      row = (await client().status(id)).briq;
+    } catch (error) {
+      if (error instanceof BriqApiError && error.status === 404)
+        throw fail('not_found', 'Briq is not managed by this provider');
+      if (error instanceof BriqOperationError) throw error;
+      throw fail('unavailable', 'Briq status could not be read');
+    }
+    if (row.state === 'destroyed') throw fail('not_found', 'Briq is not managed by this provider');
+    if (row.labels?.[MARKER] !== '1' || row.image !== IMAGE)
+      throw fail('invalid_argument', 'Briq is not managed by this provider');
+    return row;
+  };
+  /** A new sandbox from a snapshot: a fork of its stopped briq, which keeps the snapshot as it was. */
+  const restore = async (options: CreateInstanceOptions) => {
+    for (const key of ['image', 'snapshotVolume', 'directory', 'metadata'] as const)
+      if (options[key] !== undefined)
+        throw fail('unsupported', `${key} cannot be combined with snapshotId`);
+    if (options.envs && Object.keys(options.envs).length > 0)
+      throw fail('unsupported', 'envs cannot be combined with snapshotId');
+    const snapshot = await owned(options.snapshotId!);
+    if (!isSnapshot(snapshot))
+      throw fail('invalid_argument', 'snapshotId is not a snapshot of this provider');
+    if (snapshot.state !== 'stopped')
+      throw fail('unavailable', 'The snapshot is not ready: it is not stopped');
+    if (options.size !== undefined && options.size !== snapshot.size)
+      throw fail('unsupported', 'A restored sandbox keeps the size of its snapshot');
+    const name = sandboxName(options.name);
+    if (options.signal?.aborted) throw fail('aborted', 'Creation cancelled before request');
+    const forked = await client().fork(snapshot.id, {
+      name,
+      wait: true,
+      waitTimeoutMs: BOOT_WAIT_MS,
+    });
+    const made = forked.briqs?.length === 1 ? forked.briqs[0]! : undefined;
+    if (!made || !/^bq_[a-zA-Z0-9]+$/.test(made.id))
+      throw fail('outcome_unknown', 'Briq returned an invalid fork receipt');
+    try {
+      if (forked.copied?.[made.id] !== 'disk')
+        throw fail('unsupported', 'The restored sandbox did not get the snapshot disk');
+      await untilRunning(made, options.signal);
+      return remember(await backend().connect(made.id));
+    } catch (error) {
+      throw await discard(made.id, error);
+    }
+  };
+  /** Where a path leads once its symbolic links are followed, when that is not the path itself. */
+  const linkTarget = async (instance: BriqInstance, path: string) => {
+    let stdout = '';
+    const result = await backendOf(instance.id).run(instance.id, {
+      cmd: ['readlink', '-f', '--', path],
+      cwd: '/',
+      env: {},
+      stdin: '',
+      timeoutMs: COMMAND_TIMEOUT,
+      live: false,
+      onChunk(chunk) {
+        if (chunk.stream === 'stdout' && stdout.length < 8192) stdout += chunk.text;
+      },
+    });
+    // Only the terminator is not part of the path: a name may end in a space.
+    // An answer without it may be cut short; U+FFFD means the transport could not carry the name's bytes.
+    const real = stdout.endsWith('\n') ? stdout.slice(0, -1) : '';
+    if (
+      result.exitCode !== 0 ||
+      stdout.length >= 8192 ||
+      /[\n\uFFFD]/.test(real) ||
+      !posix.isAbsolute(real) ||
+      real === posix.normalize(path)
+    )
+      return undefined;
+    return real;
   };
   const factory = defineProvider<BriqInstance, BriqConfig>({
     name: 'briq',
@@ -188,6 +427,12 @@ export function briq(config: BriqConfig = {}) {
             'size',
             // Accepted and not sent: Briq has no lifetime cap (see briqLifetime).
             'timeout',
+            // The OCI image to boot instead of the pinned sandbox image.
+            'image',
+            // Restore a snapshot of this provider.
+            'snapshotId',
+            // Mount a volume at /workspace so the sandbox can be snapshotted.
+            'snapshotVolume',
           ]);
           for (const [key, value] of Object.entries(options)) {
             if (value !== undefined && !supported.has(key))
@@ -202,7 +447,16 @@ export function briq(config: BriqConfig = {}) {
             throw fail('unsupported', 'size must be small, medium, large or xlarge');
           if (options.provider !== undefined && options.provider !== 'briq')
             throw fail('invalid_argument', 'Provider name does not match');
-          const cwd = options.directory ?? '/workspace';
+          if (options.snapshotId !== undefined) return restore(options);
+          if (options.name?.startsWith(SNAPSHOT_PREFIX))
+            throw fail('invalid_argument', `Names starting with ${SNAPSHOT_PREFIX} are reserved for snapshots`);
+          if (options.image !== undefined && !isImageRef(options.image))
+            throw fail('invalid_argument', 'image must be an OCI image reference');
+          const image = options.image ?? IMAGE;
+          const gb = snapshotVolumeGb(options.snapshotVolume);
+          if (gb !== undefined && image !== IMAGE)
+            throw fail('unsupported', 'snapshotVolume needs the default sandbox image');
+          const cwd = options.directory ?? WORKSPACE;
           if (!posix.isAbsolute(cwd) || cwd.includes('\0'))
             throw fail('invalid_argument', 'Directory must be an absolute POSIX path');
           let metadata: string;
@@ -215,19 +469,24 @@ export function briq(config: BriqConfig = {}) {
           }
           if (metadata.length > 1024 || cwd.length > 1024)
             throw fail('invalid_argument', 'Metadata or directory exceeds label limits');
-          const row = await backend().create({
-            labels: {
-              ...(metadata === '{}' ? {} : { [META]: metadata }),
-              ...(cwd === '/workspace' ? {} : { [DIRECTORY]: cwd }),
-            },
-            env: options.envs ?? {},
-            ...(options.size === undefined ? {} : { size: options.size }),
-            ...(options.name === undefined ? {} : { name: options.name }),
-            ...(options.signal ? { signal: options.signal } : {}),
-          });
+          const labels = {
+            ...(metadata === '{}' ? {} : { [META]: metadata }),
+            ...(cwd === WORKSPACE ? {} : { [DIRECTORY]: cwd }),
+          };
+          const row =
+            gb === undefined
+              ? await backendFor(image).create({
+                  labels,
+                  env: options.envs ?? {},
+                  ...(options.size === undefined ? {} : { size: options.size }),
+                  ...(options.name === undefined ? {} : { name: options.name }),
+                  ...(options.signal ? { signal: options.signal } : {}),
+                })
+              : await createWithVolume(options, labels, gb);
+          if (image !== IMAGE) images.set(row.id, image);
           try {
             // The sandbox command (`mkdir -p /workspace`) creates /workspace before the row is running.
-            if (cwd !== '/workspace') await backend().files.mkdir(row.id, cwd);
+            if (cwd !== WORKSPACE) await backendOf(row.id).files.mkdir(row.id, cwd);
             // Nothing else runs here. The pinned image is Node's guarantee for a plain command; the
             // launcher guard (Node hash, private directories, daemon hash) opens the stdin of every
             // daemon job (`launch`), so it runs before the first daemon use and again on each one,
@@ -235,7 +494,8 @@ export function briq(config: BriqConfig = {}) {
             return remember(row);
           } catch (error) {
             try {
-              await backend().destroy(row.id);
+              await backendOf(row.id).destroy(row.id);
+              images.delete(row.id);
             } catch {
               throw fail(
                 'outcome_unknown',
@@ -246,19 +506,41 @@ export function briq(config: BriqConfig = {}) {
           }
         },
         async getById(_config, id) {
+          let row: { id: string; labels: Record<string, string> };
           try {
-            return remember(await backend().connect(id));
+            row = await backend().connect(id);
           } catch (error) {
             if (error instanceof BriqOperationError && error.code === 'not_found') return null;
             throw error;
           }
+          // A snapshot is not an instance: it is reached through `snapshot` and `snapshotId`.
+          if (row.labels[SOURCE] === '1' && isSnapshot((await client().status(id)).briq)) return null;
+          return remember(row);
         },
         async list() {
-          return (await backend().list({})).map(remember);
+          const rows = await backend().list({});
+          if (!rows.some((row) => row.labels[SOURCE] === '1')) return rows.map(remember);
+          const snapshots = new Set(
+            (await client().list()).briqs.filter(isSnapshot).map((row) => row.id),
+          );
+          return rows.filter((row) => !snapshots.has(row.id)).map(remember);
         },
         async destroy(_config, id) {
-          await backend().destroy(id);
+          if (!seen.has(id) && !images.has(id)) {
+            // After a reconnect the image of the briq is not known: the default backend would report
+            // another image's briq as absent and send no DELETE.
+            try {
+              const row = (await client().status(id)).briq;
+              if (isSnapshot(row)) throw fail('invalid_argument', 'A snapshot is deleted with snapshot.delete');
+              if (row.image !== IMAGE) images.set(id, row.image);
+            } catch (error) {
+              if (!(error instanceof BriqApiError && error.status === 404)) throw error;
+            }
+          }
+          await backendOf(id).destroy(id);
           directories.delete(id);
+          images.delete(id);
+          seen.delete(id);
         },
         runCommand: execute,
         streamCommand: execute,
@@ -271,7 +553,7 @@ export function briq(config: BriqConfig = {}) {
         },
         pauseCapabilities: briqPauseCapabilities,
         async getInfo(instance) {
-          const row = await backend().native(instance.id).status();
+          const row = await backendOf(instance.id).native(instance.id).status();
           return {
             id: row.id,
             provider: 'briq',
@@ -289,7 +571,18 @@ export function briq(config: BriqConfig = {}) {
         },
         filesystem: {
           async readFile(instance, path) {
-            const bytes = await backend().files.read(instance.id, path);
+            const target = resolve(instance, path);
+            let bytes: Uint8Array;
+            try {
+              bytes = await backendOf(instance.id).files.read(instance.id, target);
+            } catch (error) {
+              // The file transfer never follows a symbolic link; a read through one follows it here.
+              if (!(error instanceof BriqOperationError && error.code === 'file_not_found'))
+                throw error;
+              const real = await linkTarget(instance, target);
+              if (real === undefined) throw error;
+              bytes = await backendOf(instance.id).files.read(instance.id, real);
+            }
             try {
               return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
             } catch {
@@ -297,14 +590,14 @@ export function briq(config: BriqConfig = {}) {
             }
           },
           async writeFile(instance, path, text) {
-            await backend().files.write(instance.id, path, new TextEncoder().encode(text));
+            await backendOf(instance.id).files.write(instance.id, resolve(instance, path), new TextEncoder().encode(text));
           },
           async mkdir(instance, path) {
-            await backend().files.mkdir(instance.id, path);
+            await backendOf(instance.id).files.mkdir(instance.id, resolve(instance, path));
           },
           async exists(instance, path) {
             try {
-              await backend().files.stat(instance.id, path);
+              await backendOf(instance.id).files.stat(instance.id, resolve(instance, path));
               return true;
             } catch (error) {
               if (error instanceof BriqOperationError && error.code === 'file_not_found')
@@ -313,10 +606,10 @@ export function briq(config: BriqConfig = {}) {
             }
           },
           async remove(instance, path) {
-            await backend().files.remove(instance.id, path, { recursive: true });
+            await backendOf(instance.id).files.remove(instance.id, resolve(instance, path), { recursive: true });
           },
           async readdir(instance, path) {
-            const entries = await backend().files.list(instance.id, path);
+            const entries = await backendOf(instance.id).files.list(instance.id, resolve(instance, path));
             return entries.map((entry) => {
               if (entry.type === 'symlink')
                 throw fail(
@@ -331,6 +624,100 @@ export function briq(config: BriqConfig = {}) {
               };
             });
           },
+        },
+      },
+      // A snapshot is a stopped fork of a sandbox made with `snapshotVolume`: a copy of its disk
+      // (the /workspace volume and the rest of the root disk, not /tmp, memory or processes) as it
+      // is when the fork is taken. The source is left running.
+      snapshot: {
+        capabilities: {
+          scope: 'rootfs',
+          memory: false,
+          destroysSource: false,
+          source: 'kept',
+          excludes: ['/tmp', '/run', '/dev', '/etc/hosts', '/etc/hostname', '/etc/resolv.conf'],
+          fork: true,
+          readiness: 'immediate',
+          createOptions: { snapshotVolume: true },
+        },
+        async create(_config, sandboxId, options) {
+          const source = await owned(sandboxId);
+          if (isSnapshot(source) || source.name.startsWith(SNAPSHOT_PREFIX))
+            throw fail('invalid_argument', 'A snapshot cannot be snapshotted');
+          if (source.labels[SOURCE] !== '1' || source.volume?.mount !== WORKSPACE)
+            throw fail(
+              'unsupported',
+              'Snapshots need a sandbox created with snapshotVolume: true',
+            );
+          const forked = await client().fork(source.id, {
+            name: snapshotName(source.id),
+            wait: true,
+            waitTimeoutMs: BOOT_WAIT_MS,
+          });
+          const made = forked.briqs?.length === 1 ? forked.briqs[0]! : undefined;
+          if (!made || !/^bq_[a-zA-Z0-9]+$/.test(made.id))
+            throw fail('outcome_unknown', 'Briq returned an invalid fork receipt');
+          try {
+            if (forked.copied?.[made.id] !== 'disk')
+              throw fail('unsupported', 'Briq did not copy the disk of the sandbox');
+            // Stopping is only accepted once the fork runs: a fork that is still starting waits.
+            const running = await untilRunning(made);
+            let current = (await client().stop(running.id)).briq;
+            const until = Date.now() + BOOT_TIMEOUT_MS;
+            while (current.state !== 'stopped') {
+              if (current.state !== 'stopping' && current.state !== 'running')
+                throw fail('unavailable', 'The snapshot could not be stopped');
+              if (Date.now() >= until) throw fail('timeout', 'Briq stop deadline exceeded');
+              await sleep(300);
+              current = (await client().status(made.id)).briq;
+            }
+            return {
+              id: made.id,
+              provider: 'briq',
+              createdAt: new Date(made.createdAt),
+              metadata: { sourceInstanceId: source.id, ...(options?.name ? { name: options.name } : {}) },
+            };
+          } catch (error) {
+            throw await discard(made.id, error);
+          }
+        },
+        async list(_config, options) {
+          const instanceId = options?.instanceId ?? options?.sandboxId;
+          const limit = options?.limit;
+          const found = (await client().list()).briqs
+            .filter(
+              (row) =>
+                isSnapshot(row) &&
+                row.state === 'stopped' &&
+                (instanceId === undefined || row.forkedFrom === instanceId),
+            )
+            .map((row) => ({
+              id: row.id,
+              provider: 'briq',
+              createdAt: new Date(row.createdAt),
+              metadata: { sourceInstanceId: row.forkedFrom },
+            }));
+          return limit === undefined ? found : found.slice(0, Math.max(0, limit));
+        },
+        async delete(_config, snapshotId) {
+          let row: BriqRecord;
+          try {
+            row = await owned(snapshotId);
+          } catch (error) {
+            // Only an answer that the briq does not exist is a deletion already done.
+            if (error instanceof BriqOperationError && error.code === 'not_found') return;
+            throw error;
+          }
+          if (!isSnapshot(row))
+            throw fail('invalid_argument', 'snapshotId is not a snapshot of this provider');
+          try {
+            await backend().destroy(snapshotId);
+          } catch {
+            throw fail(
+              'outcome_unknown',
+              `Deleting snapshot ${snapshotId} was not confirmed: check it and delete it again`,
+            );
+          }
         },
       },
     },
@@ -383,7 +770,7 @@ export function briq(config: BriqConfig = {}) {
       if (newToken) throw fail('unsupported', "Briq can't replace a preview URL's token");
       if (protocol !== undefined && protocol !== 'http' && protocol !== 'https')
         throw fail('unsupported', 'Only HTTP previews are supported');
-      return (await backend().previewUrl(instance.instanceId, port)).url;
+      return (await backendOf(instance.instanceId).previewUrl(instance.instanceId, port)).url;
     });
     return instance;
   };

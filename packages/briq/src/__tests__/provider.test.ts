@@ -137,7 +137,7 @@ afterAll(async () => {
 it('fails unsupported create policy before allocation', async () => {
   const provider = briq({ apiKey: 'fixture' });
   for (const options of [
-    { image: 'other' },
+    { image: 'not an image' },
     { resources: { vcpus: 2 } },
     { egress: {} },
     { volumes: [{ volume: 'x', mountPath: '/x' }] },
