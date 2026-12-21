@@ -36,16 +36,11 @@ const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
 
 export const FLOO_API_URL = 'https://api.getfloo.com';
-/** The default image's base: Node 22 with git, curl and openssl. */
-export const DEFAULT_IMAGE = 'node:22';
 /**
- * What the default image adds to `node:22`: what a Linux host has for its network and file
- * systems (ip, iptables, fusermount, fuse-overlayfs), as floo's own default image has. floo
- * builds it once per host, on first use, and caches it.
+ * The default image: Node 22 with git, curl and openssl. Every floo host builds it before it
+ * takes sandboxes, so a default create builds nothing. For Docker, use `preset: 'docker'`.
  */
-export const DEFAULT_IMAGE_SETUP = [
-  'RUN apt-get update && apt-get install -y --no-install-recommends iproute2 iptables fuse3 fuse-overlayfs && rm -rf /var/lib/apt/lists/*',
-];
+export const DEFAULT_IMAGE = 'node:22';
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 
 /**
@@ -106,22 +101,22 @@ interface Shared {
   _getClient: () => FlooClient;
   _getApp: () => Promise<any>;
   _imageCache: Map<string, Promise<any>>;
+  /** Ids of memory snapshots taken with these credentials: `create` restores these, not images. */
+  _memorySnapshots: Set<string>;
+  /** The sandboxes made with these credentials, by id, until destroyed: a later call by id
+   *  (destroy, snapshot, getById) uses the handle it already has instead of asking floo again.
+   *  Kept per credentials, so one configuration never reaches a sandbox another made. */
+  _madeHere: Map<string, any>;
 }
 
 const sharedByKey = new Map<string, Shared>();
 
-/** Ids of memory snapshots this process took: `create` restores these, not images. */
-const memorySnapshots = new Set<string>();
-
-/** The sandboxes this process made, by id, until destroyed: a later call by id (destroy, snapshot,
- *  getById) uses the handle it already has instead of asking floo for the sandbox again. */
-const madeHere = new Map<string, any>();
-function made(sandbox: any): { instance: any; instanceId: string } {
-  madeHere.set(sandbox.sandboxId, sandbox);
+function made(config: any, sandbox: any): { instance: any; instanceId: string } {
+  config._madeHere.set(sandbox.sandboxId, sandbox);
   return { instance: sandbox, instanceId: sandbox.sandboxId };
 }
 async function sandboxById(config: any, sandboxId: string): Promise<any> {
-  return madeHere.get(sandboxId) ?? config._getClient().sandboxes.fromId(sandboxId);
+  return config._madeHere.get(sandboxId) ?? config._getClient().sandboxes.fromId(sandboxId);
 }
 
 function sharedResources(config: FlooConfig, appName: string): Shared {
@@ -140,7 +135,13 @@ function sharedResources(config: FlooConfig, appName: string): Shared {
     });
     return appPromise;
   };
-  const shared: Shared = { _getClient: getClient, _getApp: getApp, _imageCache: new Map() };
+  const shared: Shared = {
+    _getClient: getClient,
+    _getApp: getApp,
+    _imageCache: new Map(),
+    _memorySnapshots: new Set(),
+    _madeHere: new Map(),
+  };
   sharedByKey.set(key, shared);
   return shared;
 }
@@ -153,6 +154,15 @@ const DOCKER_DAEMON_JSON = JSON.stringify({
   'default-network-opts': { bridge: { 'com.docker.network.driver.mtu': '1400' } },
 });
 
+/** How long a preset create is made again while floo says its host restarts, and how often. */
+export const RESTARTS_WITHIN_MS = 300_000;
+export const RESTARTS_RETRY_MS = 5_000;
+
+/** Whether floo did not make a call because the sandbox's host restarts (its 503). */
+function restarting(status: number, body: any): boolean {
+  return status === 503 && body?.detail?.code === 'SANDBOX_HOST_RESTARTING';
+}
+
 /** Create from an image preset (e.g. `docker`) through floo's REST API, which floo-sandbox does
  *  not expose yet. The size is the smallest that holds the request, medium at least (presets need
  *  it); the machine stays attached for the sandbox's life, so a daemon a command starts keeps
@@ -164,7 +174,7 @@ async function createFromPreset(config: any, options: any, preset: string): Prom
   const timeoutS = Math.min(86400, Math.ceil((options.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS) / 1000));
   const orgId = config.orgId ?? env('FLOO_ORG_ID');
   const url = `${(config.apiUrl ?? env('FLOO_API_URL') ?? FLOO_API_URL).replace(/\/+$/, '')}/v1/orgs/sandboxes`;
-  const response = await fetch(url, {
+  const send = () => fetch(url, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${config.apiKey ?? env('FLOO_API_KEY')}`,
@@ -176,7 +186,17 @@ async function createFromPreset(config: any, options: any, preset: string): Prom
       ...(options.envs && Object.keys(options.envs).length > 0 ? { env: options.envs } : {}),
     }),
   });
-  const body: any = await response.json().catch(() => ({}));
+  // floo answers 503 SANDBOX_HOST_RESTARTING for a create it did not make while its host restarts
+  // for a release or builds the preset's image. floo-sandbox makes such a call again for up to
+  // 5 minutes; so does this.
+  const began = Date.now();
+  let response = await send();
+  let body: any = await response.json().catch(() => ({}));
+  while (restarting(response.status, body) && Date.now() - began < RESTARTS_WITHIN_MS) {
+    await new Promise((resolve) => setTimeout(resolve, RESTARTS_RETRY_MS));
+    response = await send();
+    body = await response.json().catch(() => ({}));
+  }
   if (!response.ok) throw new Error(`floo preset create ${response.status}: ${JSON.stringify(body).slice(0, 300)}`);
   const sandbox = await config._getClient().sandboxes.fromId(body?.data?.id ?? body?.id);
   if (preset === 'docker') {
@@ -196,9 +216,7 @@ function looksLikeImageId(source: string): boolean {
 async function loadImage(client: FlooClient, source: string | undefined): Promise<any> {
   return source && looksLikeImageId(source)
     ? client.images.fromId(source)
-    : source
-      ? client.images.fromRegistry(source)
-      : client.images.fromRegistry(DEFAULT_IMAGE).dockerfileCommands(DEFAULT_IMAGE_SETUP);
+    : client.images.fromRegistry(source ?? DEFAULT_IMAGE);
 }
 
 /** The directory a command starts in, probed once per sandbox, so `writeFile('a.txt')` and
@@ -259,18 +277,17 @@ const _floo = defineProvider<any, any>({
       create: async (config: any, options: any = {}) => {
         const client: FlooClient = config._getClient();
         const { timeout, envs, name, templateId, snapshotId, image: imageTag, volumes, preset } = options;
-        if (snapshotId && memorySnapshots.has(snapshotId)) {
+        if (snapshotId && config._memorySnapshots.has(snapshotId)) {
           // A restore keeps the snapshot's image, env, network and timeout; floo takes nothing else.
           const snapshot = await client.sandboxSnapshots.fromId(snapshotId);
-          return made(await client.sandboxes.experimentalFromSnapshot(snapshot));
+          return made(config, await client.sandboxes.experimentalFromSnapshot(snapshot));
         }
         const app = await config._getApp();
         if (preset && !snapshotId) {
-          return made(await createFromPreset(config, options, preset));
+          return made(config, await createFromPreset(config, options, preset));
         }
         const source: string | undefined = snapshotId || templateId || imageTag;
-        // The default image is not bare `node:22`, so it caches apart from an explicit one.
-        const cacheKey = source ?? '';
+        const cacheKey = source ?? DEFAULT_IMAGE;
         let image = config._imageCache.get(cacheKey);
         if (!image) {
           image = loadImage(client, source);
@@ -303,7 +320,7 @@ const _floo = defineProvider<any, any>({
           }
           params.volumes = map;
         }
-        return made(await client.sandboxes.create(app, await image, params));
+        return made(config, await client.sandboxes.create(app, await image, params));
       },
       getById: async (config: any, sandboxId: string) => {
         try {
@@ -328,7 +345,7 @@ const _floo = defineProvider<any, any>({
         } catch (error) {
           if (!(error instanceof NotFoundError)) throw error;
         }
-        madeHere.delete(sandboxId);
+        config._madeHere.delete(sandboxId);
       },
       // A command that runs and exits nonzero returns its exit code; a failed API call throws.
       runCommand: async (sandbox: any, command: string, options: any = {}) => {
@@ -401,13 +418,13 @@ const _floo = defineProvider<any, any>({
     snapshot: {
       create: async (config: any, sandboxId: string) => {
         const snapshot = await (await sandboxById(config, sandboxId)).experimentalSnapshot();
-        memorySnapshots.add(snapshot.snapshotId);
+        config._memorySnapshots.add(snapshot.snapshotId);
         return { id: snapshot.snapshotId, snapshot, provider: 'floo', createdAt: new Date() };
       },
       list: async () => [],
       // floo's client has no delete for a memory snapshot; it expires by itself.
-      delete: async (_config: any, snapshotId: string) => {
-        memorySnapshots.delete(snapshotId);
+      delete: async (config: any, snapshotId: string) => {
+        config._memorySnapshots.delete(snapshotId);
       },
       capabilities: {
         scope: 'rootfs',

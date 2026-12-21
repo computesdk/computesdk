@@ -33,7 +33,7 @@ vi.mock('floo-sandbox', () => {
   return { FlooClient, NotFoundError, SandboxFilesystemNotFoundError };
 });
 
-import { floo, DEFAULT_IMAGE, DEFAULT_IMAGE_SETUP } from '../index';
+import { floo, DEFAULT_IMAGE } from '../index';
 
 describe('create', () => {
   beforeEach(() => {
@@ -58,7 +58,6 @@ describe('create', () => {
   it('boots the default image and creates the app if missing', async () => {
     await floo({ apiKey: 'k', appName: 'a2' }).sandbox.create();
     expect(mockFromRegistry).toHaveBeenCalledWith(DEFAULT_IMAGE);
-    expect(mockCreate.mock.calls[0][1].commands).toEqual(DEFAULT_IMAGE_SETUP);
     expect(mockFromName).toHaveBeenCalledWith('a2', { createIfMissing: true });
   });
 
@@ -98,5 +97,46 @@ describe('create', () => {
     await other!.destroy();
     expect(mockFromId).toHaveBeenCalledWith('sb_9');
     expect(mockTerminate).toHaveBeenCalledWith('sb_9');
+  });
+
+  it("never hands one key's sandbox to a provider with another key", async () => {
+    await floo({ apiKey: 'k1', appName: 'a8' }).sandbox.create();
+    const theirs = await floo({ apiKey: 'k2', appName: 'a8' }).sandbox.getById('sb_1');
+    await theirs!.destroy();
+    expect(mockFromId).toHaveBeenCalledWith('sb_1'); // asked floo, with k2, not the handle k1 made
+  });
+});
+
+describe('create from a preset', () => {
+  beforeEach(() => { mockFromId.mockReset(); vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  const answer = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body });
+  const restarting = answer(503, { detail: { code: 'SANDBOX_HOST_RESTARTING', message: 'The sandbox\'s host is restarting for a release. The call was not made.' } });
+
+  it('makes the create again while floo says its host restarts', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(restarting)
+      .mockResolvedValueOnce(answer(201, { data: { id: 'sb_p' } }));
+    vi.stubGlobal('fetch', fetch);
+    const made = floo({ apiKey: 'k', appName: 'p1' }).sandbox.create({ preset: 'custom' } as any);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await made;
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(mockFromId).toHaveBeenCalledWith('sb_p');
+  });
+
+  it('gives up after five minutes, and at once on any other refusal', async () => {
+    const fetch = vi.fn().mockResolvedValue(restarting);
+    vi.stubGlobal('fetch', fetch);
+    const made = floo({ apiKey: 'k', appName: 'p2' }).sandbox.create({ preset: 'custom' } as any);
+    const failed = expect(made).rejects.toThrow('floo preset create 503');
+    await vi.advanceTimersByTimeAsync(300_000);
+    await failed;
+
+    const refused = vi.fn().mockResolvedValue(answer(503, { detail: { code: 'SANDBOX_HOST_AWAY' } }));
+    vi.stubGlobal('fetch', refused);
+    await expect(floo({ apiKey: 'k', appName: 'p3' }).sandbox.create({ preset: 'custom' } as any)).rejects.toThrow('floo preset create 503');
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 });
