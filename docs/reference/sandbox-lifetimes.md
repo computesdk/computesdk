@@ -75,6 +75,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [offstage](../../packages/offstage/src/index.ts#L368) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
+| [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
 | [pethost](../../packages/pethost/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [platform](../../packages/platform/src/index.ts) | Router decides | — | Yes | Yes | Router decides | Router decides |
 | [platinum](../../packages/platinum/src/index.ts#L697) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
