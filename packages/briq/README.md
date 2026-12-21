@@ -66,7 +66,7 @@ Without a key, the first call fails with the setup steps.
 | `directory` | Absolute path used as the working directory. Default `/workspace`. |
 | `sizeClass` | `sm`, `md`, `lg` or `xl`. See [Sizes](#sizes). |
 | `image` | An OCI image reference (`ubuntu:24.04`) to boot instead of the sandbox image. Commands and the filesystem work; `startProcess` needs Node in the image and is refused otherwise. The image needs `sh`, `mkdir` and `sleep`, and `python3` for filesystem metadata calls. `getById`, `list` and `destroy` reach it from any process, through the image recorded on it. |
-| `snapshotVolume` | `true`, or `{ gb }` (1 to 100, default 2): mounts a volume at `/workspace` so the instance can be snapshotted. Not with `envs` or `image`. |
+| `snapshotVolume` | `true`, or `{ gb }` (1 to 100, default 4): mounts a volume at `/workspace` so the instance can be snapshotted. Not with `envs` or `image`. |
 | `snapshotId` | Creates the instance from a snapshot (see [Snapshots](#snapshots)). |
 | `signal` | Cancels creation. |
 

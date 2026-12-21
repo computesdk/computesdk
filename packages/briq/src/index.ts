@@ -33,7 +33,7 @@ const CLEANUP_TIMEOUT_MS = 20000;
 const WORKSPACE = '/workspace';
 /** Snapshots are stopped forks of a volume-backed sandbox; the name only reserves a recognizable prefix. */
 const SNAPSHOT_PREFIX = 'snap-';
-const SNAPSHOT_VOLUME_GB = 2;
+const SNAPSHOT_VOLUME_GB = 4;
 const BOOT_WAIT_MS = 25000;
 const BOOT_TIMEOUT_MS = 75000;
 /**

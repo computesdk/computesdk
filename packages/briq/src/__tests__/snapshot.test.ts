@@ -321,7 +321,7 @@ describe('snapshots', () => {
     const created = world.requests.find((r) => r.method === 'POST' && r.path === '/v1/briqs')!;
     expect(created.body.spec).toMatchObject({
       image: IMAGE,
-      volume: { mount: '/workspace', gb: 2 },
+      volume: { mount: '/workspace', gb: 4 },
       labels: { 'briq/computesdk-provider': '1', 'briq/computesdk-snapshot-source': '1' },
     });
     expect(created.body.spec.name).not.toMatch(/^snap-/);
