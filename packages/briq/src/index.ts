@@ -91,10 +91,14 @@ export function briq(config: BriqConfig = {}) {
     return native;
   };
   const backend = () => backendFor(IMAGE);
-  // The image of each sandbox this provider made from another one than the default.
+  // The image of each sandbox or snapshot that is on another one than the default.
   const images = new Map<string, string>();
   const backendOf = (id: string) => backendFor(images.get(id) ?? IMAGE);
-  // The ids of the sandboxes this provider made in this process: any other id may belong to an image
+  /** A briq read from the API is reached through the backend of the image recorded on it. */
+  const recordImage = (row: BriqRecord) => {
+    if (row.image !== IMAGE) images.set(row.id, row.image);
+  };
+  // The ids of the sandboxes this process made or looked up: any other id may belong to an image
   // this process has not seen (after a reconnect), whose backend is found from the briq itself.
   const seen = new Set<string>();
   // The REST client, for the stop/start calls the native factory doesn't make.
@@ -228,6 +232,21 @@ export function briq(config: BriqConfig = {}) {
       throw fail('outcome_unknown', 'Command did not report a confirmed exit');
     return { stdout, stderr, exitCode: result.exitCode, durationMs: performance.now() - started };
   };
+  /** A read of the API, failing with the codes the native backend gives. */
+  const read = async <T>(request: () => Promise<T>) => {
+    try {
+      return await request();
+    } catch (error) {
+      if (error instanceof BriqOperationError) throw error;
+      if (error instanceof BriqApiError) {
+        if (error.status === 404) throw fail('not_found', 'Briq is not managed by this provider');
+        if (error.status === 401 || error.status === 403) throw fail('auth', 'Briq refused the API key');
+      }
+      throw fail('unavailable', 'Briq status could not be read');
+    }
+  };
+  /** A briq of this provider that is not gone, whatever its image. */
+  const isOurs = (row: BriqRecord) => row.labels?.[MARKER] === '1' && row.state !== 'destroyed';
   const remember = (row: { id: string; labels: Record<string, string> }) => {
     directories.set(row.id, row.labels[DIRECTORY] ?? '/workspace');
     seen.add(row.id);
@@ -291,15 +310,16 @@ export function briq(config: BriqConfig = {}) {
       );
     }
   };
-  /** A snapshot is a stopped fork of a volume-backed sandbox of this provider, named for that sandbox. */
+  /**
+   * A snapshot is a stopped fork of a volume-backed sandbox of this provider, named for that sandbox.
+   * Its image is not part of that: it outlives the release that pinned it.
+   */
   const isSnapshot = (row: BriqRecord) =>
-    row.labels?.[MARKER] === '1' &&
-    row.labels?.[SOURCE] === '1' &&
-    row.image === IMAGE &&
+    isOurs(row) &&
+    row.labels[SOURCE] === '1' &&
     row.forkedFrom !== null &&
     isSnapshotName(row.name, row.forkedFrom) &&
-    row.volume?.mount === WORKSPACE &&
-    row.state !== 'destroyed';
+    row.volume?.mount === WORKSPACE;
   /** The sandbox of the default image with a volume at /workspace: what a snapshot can capture. */
   const createWithVolume = async (
     options: CreateInstanceOptions,
@@ -334,18 +354,9 @@ export function briq(config: BriqConfig = {}) {
   };
   /** Only a briq this provider made, that is not gone: a snapshot or a volume-backed sandbox. */
   const owned = async (id: string) => {
-    let row: BriqRecord;
-    try {
-      row = (await client().status(id)).briq;
-    } catch (error) {
-      if (error instanceof BriqApiError && error.status === 404)
-        throw fail('not_found', 'Briq is not managed by this provider');
-      if (error instanceof BriqOperationError) throw error;
-      throw fail('unavailable', 'Briq status could not be read');
-    }
+    const row = (await read(() => client().status(id))).briq;
     if (row.state === 'destroyed') throw fail('not_found', 'Briq is not managed by this provider');
-    if (row.labels?.[MARKER] !== '1' || row.image !== IMAGE)
-      throw fail('invalid_argument', 'Briq is not managed by this provider');
+    if (!isOurs(row)) throw fail('invalid_argument', 'Briq is not managed by this provider');
     return row;
   };
   /** A new sandbox from a snapshot: a fork of its stopped briq, which keeps the snapshot as it was. */
@@ -376,7 +387,9 @@ export function briq(config: BriqConfig = {}) {
       if (forked.copied?.[made.id] !== 'disk')
         throw fail('unsupported', 'The restored sandbox did not get the snapshot disk');
       await untilRunning(made, options.signal);
-      return remember(await backend().connect(made.id));
+      // The fork keeps the image of its snapshot, which an earlier release may have pinned.
+      recordImage(made);
+      return remember(await backendOf(made.id).connect(made.id));
     } catch (error) {
       throw await discard(made.id, error);
     }
@@ -506,24 +519,27 @@ export function briq(config: BriqConfig = {}) {
           }
         },
         async getById(_config, id) {
-          let row: { id: string; labels: Record<string, string> };
+          let row: BriqRecord;
           try {
-            row = await backend().connect(id);
+            row = (await read(() => client().status(id))).briq;
+            // A snapshot is not an instance: it is reached through `snapshot` and `snapshotId`.
+            if (!isOurs(row) || isSnapshot(row)) return null;
+            recordImage(row);
+            return remember(await backendOf(id).connect(id));
           } catch (error) {
             if (error instanceof BriqOperationError && error.code === 'not_found') return null;
             throw error;
           }
-          // A snapshot is not an instance: it is reached through `snapshot` and `snapshotId`.
-          if (row.labels[SOURCE] === '1' && isSnapshot((await client().status(id)).briq)) return null;
-          return remember(row);
         },
         async list() {
-          const rows = await backend().list({});
-          if (!rows.some((row) => row.labels[SOURCE] === '1')) return rows.map(remember);
-          const snapshots = new Set(
-            (await client().list()).briqs.filter(isSnapshot).map((row) => row.id),
-          );
-          return rows.filter((row) => !snapshots.has(row.id)).map(remember);
+          // The native backend of an image lists that image only: read the account's briqs here.
+          const rows = (await read(() => client().list())).briqs;
+          return rows
+            .filter((row) => isOurs(row) && !isSnapshot(row))
+            .map((row) => {
+              recordImage(row);
+              return remember(row);
+            });
         },
         async destroy(_config, id) {
           if (!seen.has(id) && !images.has(id)) {
@@ -532,7 +548,7 @@ export function briq(config: BriqConfig = {}) {
             try {
               const row = (await client().status(id)).briq;
               if (isSnapshot(row)) throw fail('invalid_argument', 'A snapshot is deleted with snapshot.delete');
-              if (row.image !== IMAGE) images.set(id, row.image);
+              recordImage(row);
             } catch (error) {
               if (!(error instanceof BriqApiError && error.status === 404)) throw error;
             }
@@ -710,8 +726,10 @@ export function briq(config: BriqConfig = {}) {
           }
           if (!isSnapshot(row))
             throw fail('invalid_argument', 'snapshotId is not a snapshot of this provider');
+          recordImage(row);
           try {
-            await backend().destroy(snapshotId);
+            await backendOf(snapshotId).destroy(snapshotId);
+            images.delete(snapshotId);
           } catch {
             throw fail(
               'outcome_unknown',

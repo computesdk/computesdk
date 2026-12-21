@@ -65,7 +65,7 @@ Without a key, the first call fails with the setup steps.
 | `metadata` | A JSON object, 1024 characters serialized. Returned by `getInfo`. |
 | `directory` | Absolute path used as the working directory. Default `/workspace`. |
 | `sizeClass` | `sm`, `md`, `lg` or `xl`. See [Sizes](#sizes). |
-| `image` | An OCI image reference (`ubuntu:24.04`) to boot instead of the sandbox image. Commands and the filesystem work; `startProcess` needs Node in the image and is refused otherwise. The image needs `sh`, `mkdir` and `sleep`, and `python3` for filesystem metadata calls. Such an instance is reached through the object `create` returns: `getById` and `list` find only sandbox-image instances; `instances.destroy(id)` looks up the image of an id it did not create. |
+| `image` | An OCI image reference (`ubuntu:24.04`) to boot instead of the sandbox image. Commands and the filesystem work; `startProcess` needs Node in the image and is refused otherwise. The image needs `sh`, `mkdir` and `sleep`, and `python3` for filesystem metadata calls. `getById`, `list` and `destroy` reach it from any process, through the image recorded on it. |
 | `snapshotVolume` | `true`, or `{ gb }` (1 to 100, default 2): mounts a volume at `/workspace` so the instance can be snapshotted. Not with `envs` or `image`. |
 | `snapshotId` | Creates the instance from a snapshot (see [Snapshots](#snapshots)). |
 | `signal` | Cancels creation. |
@@ -104,7 +104,10 @@ your account (the dashboard lists it; only a stopped fork of a `snapshotVolume` 
 taken from, counts as a snapshot, and `snap-` names are refused for anything else; a fork made by
 hand outside this adapter under exactly such a name from that instance is taken for one). Delete it with `snapshot.delete`.
 
-A restored instance keeps its snapshot's size, and takes no `envs`.
+A restored instance keeps its snapshot's size and image, and takes no `envs`. A snapshot taken with
+an earlier release of this adapter stays listed, restorable and deletable after the release changes
+the sandbox image; `startProcess` on an instance restored from it is refused if that image's Node
+differs from the current one.
 
 ## Sizes
 

@@ -235,6 +235,49 @@ describe('image', () => {
   });
 });
 
+describe('after a reconnect', () => {
+  const ids = (instances: Array<{ instanceId: string }>) => instances.map((i) => i.instanceId);
+
+  it('find an image sandbox again by id, and run a command in it through its image', async () => {
+    world.run.mockResolvedValue({ exitCode: 0, timedOut: false });
+    const a = await provider().instances.create({ image: 'ubuntu:24.04' } as never);
+    const found = await provider().instances.getById(a.instanceId);
+    expect(found?.instanceId).toBe(a.instanceId);
+    await found!.runCommand('true');
+    expect(world.run.mock.calls.at(-1)?.[0]).toBe('ubuntu:24.04');
+  });
+
+  it('list the sandboxes of every image, and run a command in a listed one through its image', async () => {
+    world.run.mockResolvedValue({ exitCode: 0, timedOut: false });
+    const first = provider();
+    const plain = await first.instances.create();
+    const other = await first.instances.create({ image: 'ubuntu:24.04' } as never);
+    const listed = await provider().instances.list();
+    expect(ids(listed)).toEqual([plain.instanceId, other.instanceId]);
+    await listed[1]!.runCommand('true');
+    expect(world.run.mock.calls.at(-1)?.[0]).toBe('ubuntu:24.04');
+    await listed[0]!.runCommand('true');
+    expect(world.run.mock.calls.at(-1)?.[0]).toBe(IMAGE);
+  });
+
+  it('never hand back a briq without the provider label, or one that is destroyed', async () => {
+    const foreign = [add({ labels: {} }), add({ labels: {}, image: 'ubuntu:24.04' }), add({ state: 'destroyed' })];
+    const compute = provider();
+    for (const row of foreign) expect(await compute.instances.getById(row.id)).toBeNull();
+    expect(await compute.instances.getById('bq_missing')).toBeNull();
+    expect(await compute.instances.list()).toEqual([]);
+    expect(world.natives).toEqual([]);
+  });
+
+  it('do not report a sandbox as absent when its status could not be read', async () => {
+    const row = add({});
+    for (const [status, code] of [[503, 'unavailable'], [401, 'auth']] as const) {
+      world.failStatus = status;
+      await expect(provider().instances.getById(row.id)).rejects.toMatchObject({ code });
+    }
+  });
+});
+
 describe('snapshots', () => {
   it('declare a disk copy without /tmp that keeps the source', () => {
     const { capabilities } = provider().snapshot!;
@@ -438,6 +481,29 @@ describe('snapshots', () => {
     expect(await ids({ instanceId: b.instanceId })).toEqual([b1.id]);
     expect(await ids({ instanceId: a.instanceId, limit: 1 })).toHaveLength(1);
     expect(await ids({})).toHaveLength(3);
+  });
+
+  it('list, restore and delete a snapshot taken on the image of another release', async () => {
+    const earlier = 'ghcr.io/briq-cloud/sandbox@sha256:' + '0'.repeat(64);
+    world.run.mockResolvedValue({ exitCode: 0, timedOut: false });
+    const { compute: first, source } = await volumeSource();
+    (world.rows.get(source.instanceId) as Row).image = earlier;
+    const snapshot = await first.snapshot!.create(source.instanceId);
+    expect((world.rows.get(snapshot.id) as Row).image).toBe(earlier);
+
+    const compute = provider();
+    expect((await compute.snapshot!.list()).map((s) => s.id)).toEqual([snapshot.id]);
+    expect(await compute.instances.getById(snapshot.id)).toBeNull();
+    expect((await compute.instances.list()).map((i) => i.instanceId)).toEqual([source.instanceId]);
+    await expect(compute.instances.destroy(snapshot.id)).rejects.toMatchObject({ code: 'invalid_argument' });
+
+    const restored = await provider().instances.create({ snapshotId: snapshot.id } as never);
+    await restored.runCommand('true');
+    expect(world.run.mock.calls.at(-1)?.[0]).toBe(earlier);
+
+    await provider().snapshot!.delete(snapshot.id);
+    expect(world.destroys).toContain(snapshot.id);
+    expect(world.rows.has(snapshot.id)).toBe(false);
   });
 
   it('refuse to delete a live briq that is not a snapshot, even from another image', async () => {
