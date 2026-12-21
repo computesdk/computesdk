@@ -82,7 +82,7 @@ The SDK has 84 direct sandbox adapter declarations and 1 hosted router declarati
 | [render](../../packages/render/src/index.ts#L222) | No cap | 1 d | — | — | Eligible | Unknown |
 | [run-cloud](../../packages/run-cloud/src/metadata.ts#L51) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [runloop](../../packages/runloop/src/metadata.ts#L77) | 2 d | 30 min | — | — | Excluded | Unknown |
-| [runtime](../../packages/runtime/src/index.ts#L450) | No cap | 30 min | Yes | Yes | Eligible | No cap |
+| [runtime](../../packages/runtime/src/index.ts#L577) | No cap | 30 min | Yes | Yes | Eligible | No cap |
 | [sail](../../packages/sail/src/metadata.ts#L85) | No cap | — | — | Yes | Eligible | Unknown |
 | [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L306) | No cap | — | Yes | Yes | Eligible | 5 min |
 | [sandbox0](../../packages/sandbox0/src/metadata.ts#L66) | No cap | — | — | Yes | Eligible | Unknown |
