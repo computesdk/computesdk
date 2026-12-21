@@ -86,7 +86,7 @@ Other options are refused before anything is created: `timeout`, `image`, templa
 
 | Capability | Supported | Notes |
 |---|---|---|
-| `runCommand` | Yes | Output streams live. Default timeout 30 seconds, maximum one hour. Output is limited to 8 MiB. |
+| `runCommand` | Yes | Output streams live. Default timeout 30 seconds, maximum one hour. Output is limited to 8 MiB. A command over 32 KiB is sent to the shell on stdin, up to 512 KiB. |
 | `runCommand` with `background` | Yes | Detached with `nohup`; returns exit code 0 once started. No output, no handle. Use `startProcess` to manage a process. |
 | `startProcess` | Yes | stdin, status, wait, kill and callbacks. |
 | Filesystem | Yes | UTF-8 text. Listings refuse symbolic links. |
