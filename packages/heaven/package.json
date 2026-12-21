@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@heavendotdev/sdk": "^0.8.0",
+    "@heavendotdev/sdk": "^0.8.0 || ^0.11.0",
     "computesdk": "workspace:*"
   },
   "devDependencies": {

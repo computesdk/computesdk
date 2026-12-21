@@ -2052,7 +2052,7 @@ importers:
         specifier: workspace:*
         version: link:../provider
       '@heavendotdev/sdk':
-        specifier: ^0.8.0
+        specifier: ^0.8.0 || ^0.11.0
         version: 0.8.0
       computesdk:
         specifier: workspace:*

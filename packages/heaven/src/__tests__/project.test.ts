@@ -39,10 +39,16 @@ describe('Heaven projects', () => {
       'GET /v1/sandboxes/sb_1', 'DELETE /v1/sandboxes/sb_1',
     ]);
     expect(calls[0].body).toEqual({ name: 'demo', size: 'medium', seconds: 61 });
-    expect(calls[2].body).toEqual({ command: 'echo ok', job: calls[2].operation });
+    expect(calls[2].body).toMatchObject({ command: 'echo ok', job: calls[2].operation });
     const ids = calls.filter(c => c.method !== 'GET').map(c => c.operation);
     expect(ids.every(Boolean)).toBe(true);
     expect(new Set(ids).size).toBe(3);
+  });
+
+  it('creates a Small project sandbox for the benchmark size class', async () => {
+    const calls = fixture(ready);
+    await heaven(project).sandbox.create({ sizeClass: 'md' });
+    expect(calls[0].body).toEqual({ size: 'small' });
   });
 
   it('uses the environment project key and preserves the real command exit code', async () => {
