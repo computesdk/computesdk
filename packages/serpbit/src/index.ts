@@ -189,7 +189,9 @@ export function mapSessionOptions(options: SerpbitSessionOptions = {}): Record<s
   if (options.proxies === false) {
     warnOnce('proxies', 'every Serpbit session goes out through a residential exit');
   }
-  const country = options.country ?? (Array.isArray(options.proxies) ? countryOf(options.proxies) : undefined);
+  // Scan the proxies even when country is set, so the settings they drop still warn.
+  const proxyCountry = Array.isArray(options.proxies) ? countryOf(options.proxies) : undefined;
+  const country = options.country ?? proxyCountry;
   if (country) body.country = country.toLowerCase();
   if (options.platform) body.platform = options.platform;
   if (options.site) body.site = options.site;
@@ -273,6 +275,13 @@ export const serpbit = defineBrowserProvider<SerpbitSession, SerpbitConfig>({
         const s = (await r.json()) as SerpbitSession;
         const connectUrl = connectUrlOf(s);
         if (!s.id || !connectUrl) {
+          // The session may already exist: end it so it does not run until its TTL.
+          if (s.id) {
+            await fetch(`${baseUrl}/v1/browser/sessions/${enc(s.id)}`, {
+              method: 'DELETE',
+              headers: headers(apiKey),
+            }).catch(() => {});
+          }
           throw new Error('serpbit create: the response has no id or connect URL');
         }
         return { session: s, sessionId: s.id, connectUrl, status: mapStatus(s) };

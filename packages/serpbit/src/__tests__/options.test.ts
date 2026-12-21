@@ -81,6 +81,16 @@ describe('serpbit option mapping', () => {
     ).toEqual({ client: 'cdp', country: 'gb' });
   });
 
+  it('still warns about dropped proxy settings when country is set', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const body = mapSessionOptions({
+      country: 'de',
+      proxies: [{ type: 'residential', geolocation: { country: 'US', city: 'Austin' } }],
+    });
+    expect(body).toEqual({ client: 'cdp', country: 'de' });
+    expect(warn.mock.calls.some((c) => String(c[0]).includes("'proxies.geolocation'"))).toBe(true);
+  });
+
   it('warns about what Serpbit cannot do and sends none of it', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const body = mapSessionOptions({
@@ -122,6 +132,15 @@ describe('serpbit session methods', () => {
     expect(calls[0].method).toBe('POST');
     expect(calls[0].headers['X-API-Key']).toBe('k');
     expect(calls[0].body).toEqual({ client: 'cdp', country: 'de' });
+  });
+
+  it('ends a created session whose answer has no connect URL', async () => {
+    const calls = stubFetch((_url, method) =>
+      method === 'POST' ? { status: 200, body: { id: 's_9', state: 'starting' } } : { status: 200, body: {} },
+    );
+    await expect(serpbit({ apiKey: 'k' }).session.create()).rejects.toThrow(/no id or connect URL/);
+    expect(calls[1].method).toBe('DELETE');
+    expect(calls[1].url).toBe(`${DEFAULT_BASE_URL}/v1/browser/sessions/s_9`);
   });
 
   it('turns API errors into SerpbitError without the key', async () => {
