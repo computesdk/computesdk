@@ -266,15 +266,26 @@ describe('after a reconnect', () => {
     for (const row of foreign) expect(await compute.instances.getById(row.id)).toBeNull();
     expect(await compute.instances.getById('bq_missing')).toBeNull();
     expect(await compute.instances.list()).toEqual([]);
-    expect(world.natives).toEqual([]);
+    expect(world.natives.map((n) => n.image)).toEqual([IMAGE]);
   });
 
   it('do not report a sandbox as absent when its status could not be read', async () => {
     const row = add({});
-    for (const [status, code] of [[503, 'unavailable'], [401, 'auth']] as const) {
+    for (const [status, code] of [[503, 'unavailable'], [401, 'auth'], [429, 'quota'], [422, 'invalid_argument']] as const) {
       world.failStatus = status;
       await expect(provider().instances.getById(row.id)).rejects.toMatchObject({ code });
     }
+  });
+});
+
+describe('destroy after the image of a sandbox changed', () => {
+  it('send the DELETE through the image now on the row', async () => {
+    const a = await provider().instances.create({ image: 'ubuntu:24.04' } as never);
+    const compute = provider();
+    await compute.instances.list();
+    (world.rows.get(a.instanceId) as Row).image = IMAGE;
+    await compute.instances.destroy(a.instanceId);
+    expect(world.destroys).toContain(a.instanceId);
   });
 });
 

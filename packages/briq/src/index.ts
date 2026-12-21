@@ -96,15 +96,18 @@ export function briq(config: BriqConfig = {}) {
   const backendOf = (id: string) => backendFor(images.get(id) ?? IMAGE);
   /** A briq read from the API is reached through the backend of the image recorded on it. */
   const recordImage = (row: BriqRecord) => {
-    if (row.image !== IMAGE) images.set(row.id, row.image);
+    if (row.image === IMAGE) images.delete(row.id);
+    else images.set(row.id, row.image);
   };
-  // The ids of the sandboxes this process made or looked up: any other id may belong to an image
+  // The ids of the sandboxes this provider made in this process: any other id may belong to an image
   // this process has not seen (after a reconnect), whose backend is found from the briq itself.
-  const seen = new Set<string>();
+  const created = new Set<string>();
   // The REST client, for the stop/start calls the native factory doesn't make.
   let rest: Briq | undefined;
-  const client = () =>
-    (rest ??= new Briq(resolveApiKey(config), {
+  const client = () => {
+    // The native backend refuses a missing key and an API address that is not an origin: REST too.
+    backend();
+    return (rest ??= new Briq(resolveApiKey(config), {
       baseUrl: config.baseUrl || process.env.BRIQ_API_URL || undefined,
       fetch: (input, init) => {
         const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -115,6 +118,7 @@ export function briq(config: BriqConfig = {}) {
         });
       },
     }));
+  };
   const directories = new Map<string, string>();
   const directory = (id: string) => directories.get(id) ?? WORKSPACE;
   /** A relative path is the instance's working directory's, where its commands run too. */
@@ -238,18 +242,25 @@ export function briq(config: BriqConfig = {}) {
       return await request();
     } catch (error) {
       if (error instanceof BriqOperationError) throw error;
-      if (error instanceof BriqApiError) {
-        if (error.status === 404) throw fail('not_found', 'Briq is not managed by this provider');
-        if (error.status === 401 || error.status === 403) throw fail('auth', 'Briq refused the API key');
-      }
-      throw fail('unavailable', 'Briq status could not be read');
+      const status = error instanceof BriqApiError ? error.status : undefined;
+      if (status === 404) throw fail('not_found', 'Briq is not managed by this provider');
+      const code =
+        status === undefined || status >= 500 && status !== 507
+          ? 'unavailable'
+          : status === 401 || status === 403
+            ? 'auth'
+            : status === 402 || status === 429 || status === 507
+              ? 'quota'
+              : status === 400 || status === 422
+                ? 'invalid_argument'
+                : 'provider';
+      throw fail(code, `Briq request failed (${code})`);
     }
   };
   /** A briq of this provider that is not gone, whatever its image. */
   const isOurs = (row: BriqRecord) => row.labels?.[MARKER] === '1' && row.state !== 'destroyed';
   const remember = (row: { id: string; labels: Record<string, string> }) => {
     directories.set(row.id, row.labels[DIRECTORY] ?? '/workspace');
-    seen.add(row.id);
     return { instance: { id: row.id }, instanceId: row.id };
   };
   /** `snapshotVolume: true` or `{ gb }`: the size of the /workspace volume, undefined for none. */
@@ -389,7 +400,9 @@ export function briq(config: BriqConfig = {}) {
       await untilRunning(made, options.signal);
       // The fork keeps the image of its snapshot, which an earlier release may have pinned.
       recordImage(made);
-      return remember(await backendOf(made.id).connect(made.id));
+      const restored = await backendOf(made.id).connect(made.id);
+      created.add(restored.id);
+      return remember(restored);
     } catch (error) {
       throw await discard(made.id, error);
     }
@@ -504,6 +517,7 @@ export function briq(config: BriqConfig = {}) {
             // launcher guard (Node hash, private directories, daemon hash) opens the stdin of every
             // daemon job (`launch`), so it runs before the first daemon use and again on each one,
             // after a reconnect included.
+            created.add(row.id);
             return remember(row);
           } catch (error) {
             try {
@@ -542,7 +556,7 @@ export function briq(config: BriqConfig = {}) {
             });
         },
         async destroy(_config, id) {
-          if (!seen.has(id) && !images.has(id)) {
+          if (!created.has(id)) {
             // After a reconnect the image of the briq is not known: the default backend would report
             // another image's briq as absent and send no DELETE.
             try {
@@ -556,7 +570,7 @@ export function briq(config: BriqConfig = {}) {
           await backendOf(id).destroy(id);
           directories.delete(id);
           images.delete(id);
-          seen.delete(id);
+          created.delete(id);
         },
         runCommand: execute,
         streamCommand: execute,
