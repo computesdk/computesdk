@@ -340,15 +340,32 @@ describe('create', () => {
   })
 
   it("sends Runtime's own create fields given per call, over the configured ones", async () => {
-    await provider({ create: { user: 'runtime', idlePauseSeconds: 300 } }).sandbox.create({
-      user: 'root',
+    await provider({ create: { user: 'root', idlePauseSeconds: 300 } }).sandbox.create({
       idlePauseSeconds: 0,
       autoWake: false,
+      restoreHistoryDays: 7,
+      deleteProtection: true,
+      maxCost: '5.00',
+      doors: [],
+      copies: 2,
+      makePassword: true,
+      getOrCreate: true,
+      memoryGB: 4,
+      diskGB: 20,
     } as never)
     expect(calls('sandboxes.create')[0].args[0]).toEqual({
       user: 'root',
       idlePauseSeconds: 0,
       autoWake: false,
+      restoreHistoryDays: 7,
+      deleteProtection: true,
+      maxCost: '5.00',
+      doors: [],
+      copies: 2,
+      makePassword: true,
+      getOrCreate: true,
+      memoryGB: 4,
+      diskGB: 20,
       deleteAfterSeconds: 1800,
     })
   })
@@ -362,6 +379,19 @@ describe('create', () => {
       resources: { vcpus: 2 },
       size: 'small',
       cpuType: 'zen3',
+      // Generic names other adapters read in their own shapes: Runtime takes these from config.create only.
+      network: 'none',
+      run: ['echo hi'],
+      user: 'alice',
+      secrets: ['TOKEN'],
+      start: 'npm start',
+      env: { A: '1' },
+      files: { '/a': 'b' },
+      labels: { team: 'a' },
+      networks: ['n'],
+      schedule: '* * * * *',
+      source: 'x',
+      deleteAfterSeconds: 0,
     } as never)
     expect(calls('sandboxes.create')[0].args[0]).toEqual({ deleteAfterSeconds: 1800 })
   })
@@ -423,6 +453,29 @@ describe('runCommand', () => {
       'echo "$A $B"',
       { cwd: '/workspace', env: { B: 'override' }, timeoutSeconds: 5 },
     ])
+  })
+
+  it("sends envs past Runtime's create cap (32 vars, 32768 bytes) with every command, as 0.1.x did", async () => {
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`V${i}`, String(i)]))
+    const byCount = await provider({ create: { env: { C: '0' } } }).sandbox.create({ envs: many })
+    const big = { A: 'x'.repeat(32_768) }
+    const byBytes = await provider().sandbox.create({ envs: big })
+    const [first, second] = calls('sandboxes.create').map((call) => call.args[0])
+    expect(first).toEqual({ env: { C: '0' }, deleteAfterSeconds: 1800 })
+    expect(second).toEqual({ deleteAfterSeconds: 1800 })
+    await byCount.runCommand('true', { env: { V0: 'override' } })
+    await byBytes.runCommand('true', { background: true })
+    expect(calls('exec')[0].args).toEqual(['true', { env: { ...many, V0: 'override' } }])
+    expect(calls('spawn')[0].args).toEqual(['true', { env: big }])
+  })
+
+  it('sends envs that fill the cap exactly on the create', async () => {
+    const full = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`V${i}`, String(i)]))
+    await provider().sandbox.create({ envs: full })
+    await provider().sandbox.create({ envs: { A: 'x'.repeat(32_767) } })
+    const [first, second] = calls('sandboxes.create').map((call) => call.args[0])
+    expect(first).toMatchObject({ env: full })
+    expect(second).toMatchObject({ env: { A: 'x'.repeat(32_767) } })
   })
 
   it('runs a sandbox reached by getById as its create did: Runtime holds its env', async () => {

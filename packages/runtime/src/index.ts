@@ -65,7 +65,9 @@ export interface RuntimeConfig {
   /**
    * Defaults for every sandbox this provider creates: `image`, `vcpu`,
    * `memoryGB`, `diskGB`, `network`, `deleteAfterSeconds` and any other field
-   * Runtime's create accepts. Per-call options override them.
+   * Runtime's create accepts. Per-call options override them; a call gives only `cpu`,
+   * `memoryGB`, `diskGB`, `idlePauseSeconds`, `autoWake`, `restoreHistoryDays`,
+   * `deleteProtection`, `maxCost`, `doors`, `copies`, `makePassword` and `getOrCreate` as Runtime's.
    */
   create?: RuntimeCreateFields
   /** `private` (default): the URL from getUrl carries a signed token. `public`: anyone with the address. */
@@ -122,16 +124,19 @@ const VOLUME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 /** What each vCPU is (`cpu`): `standard`, or `max`, Runtime's fastest (AMD Zen 5). */
 const CPU_CLASSES = new Set(['standard', 'max'])
 /**
- * Runtime's own create fields a call may give as they are (withruntime `SandboxCreate`). Any
- * other option is ComputeSDK's (mapped below) or another provider's, and is not sent: `cpu` is
+ * Runtime's create fields a call may give as they are: only names no other provider's options use,
+ * plus the sizes. Any other option is ComputeSDK's (mapped below) or may be another provider's
+ * (`network`, `run`, `user`, `secrets`, `env`, ...), since `compute` falls back across providers with
+ * the same options, so it is not sent: Runtime's generic fields go under `config.create`. `cpu` is
  * sent only as Runtime's class, `standard` or `max`, since other providers give it as cores.
  */
 const RUNTIME_CREATE_FIELDS = new Set([
-  'memoryGB', 'diskGB', 'secrets', 'start', 'user', 'doors', 'schedule', 'copies', 'source',
-  'makePassword', 'networks', 'run', 'labels', 'getOrCreate', 'maxCost', 'idlePauseSeconds',
-  'network', 'env', 'autoWake', 'deleteAfterSeconds', 'files', 'deleteProtection',
-  'restoreHistoryDays',
+  'idlePauseSeconds', 'autoWake', 'restoreHistoryDays', 'deleteProtection', 'maxCost', 'doors',
+  'copies', 'makePassword', 'getOrCreate', 'memoryGB', 'diskGB',
 ])
+/** The most a create's `env` holds: "at most 32 and 32768 bytes of names and values" (withruntime `SandboxCreate`). */
+const MAX_CREATE_ENV_VARS = 32
+const MAX_CREATE_ENV_BYTES = 32_768
 
 /** MiB, as ComputeSDK sizes memory and disk, in Runtime's GB (10^9 bytes): 16384 MiB is 17.18 GB. */
 function mibToGB(mib: number): number {
@@ -192,6 +197,11 @@ function getClient(config: RuntimeConfig): Promise<Runtime> {
 }
 
 interface SandboxState {
+  /**
+   * Create-time `envs` too many or too large for Runtime's create `env`, sent with every command
+   * instead, as 0.1.x sent them all.
+   */
+  env?: Record<string, string>
   /** The lifetime set at create, in milliseconds. */
   timeoutMs?: number
   config: RuntimeConfig
@@ -307,17 +317,39 @@ function volumeMounts(volumes: unknown): SandboxCreate['volumes'] {
   })
 }
 
-/** Maps ComputeSDK's create options onto Runtime's create body. */
-function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}): SandboxCreate {
+/** Whether an environment fits Runtime's create `env`: at most 32 vars and 32768 bytes of names and values. */
+function fitsCreateEnv(env: Record<string, string>): boolean {
+  const entries = Object.entries(env)
+  if (entries.length > MAX_CREATE_ENV_VARS) return false
+  const encoder = new TextEncoder()
+  let bytes = 0
+  for (const [name, value] of entries) bytes += encoder.encode(name).length + encoder.encode(value).length
+  return bytes <= MAX_CREATE_ENV_BYTES
+}
+
+/**
+ * Maps ComputeSDK's create options onto Runtime's create body, and the `envs` that did not fit it,
+ * to be sent with every command.
+ */
+function createBody(
+  config: RuntimeConfig,
+  options: CreateInstanceOptions = {},
+): { body: SandboxCreate; commandEnv?: Record<string, string> } {
   const image = options.templateId ?? options.image
   if (image && options.snapshotId) {
     throw new Error('Runtime starts a sandbox from an image or a snapshot, not both')
   }
-  // `envs` are the sandbox's own environment, held by Runtime: every command and
-  // process gets them, from any handle to it (getById, list) as from this one.
+  // `envs` within Runtime's create cap are the sandbox's own environment, held by Runtime:
+  // every command and process gets them, from any handle to it (getById, list) as from this
+  // one. Past the cap, all of them are sent with each command instead, as 0.1.x did.
   const env = validateEnvironment(options.envs)
   const body = configuredCreate({ ...config.create, ...nativeCreate(options) })
-  if (Object.keys(env).length > 0) body.env = { ...body.env, ...env }
+  let commandEnv: Record<string, string> | undefined
+  if (Object.keys(env).length > 0) {
+    const merged = { ...body.env, ...env }
+    if (fitsCreateEnv(merged)) body.env = merged
+    else commandEnv = env
+  }
   const volumes = volumeMounts(options.volumes)
   if (volumes) body.volumes = volumes
   if (image) {
@@ -344,7 +376,7 @@ function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}):
   const memoryMiB = firstNumber(options.memoryMiB, options.memMiB)
   if (memoryMiB !== undefined) body.memoryGB = mibToGB(memoryMiB)
   if (options.diskMiB !== undefined) body.diskGB = mibToGB(options.diskMiB)
-  return body
+  return { body, ...(commandEnv ? { commandEnv } : {}) }
 }
 
 function status(state: RuntimeSandboxInfo['state']): SandboxInfo['status'] {
@@ -389,7 +421,7 @@ async function runCommand(
   if (timeoutMs !== undefined && timeoutMs > MAX_COMMAND_TIMEOUT_MS) {
     throw new Error('Runtime command timeout cannot exceed 86400000 milliseconds (24 hours)')
   }
-  const env = validateEnvironment(options.env)
+  const env = { ...sandboxState.get(sandbox)?.env, ...validateEnvironment(options.env) }
   const shared = {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(Object.keys(env).length > 0 ? { env } : {}),
@@ -449,7 +481,7 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
   methods: {
     instances: {
       create: async (config: RuntimeConfig, options?: CreateInstanceOptions) => {
-        const body = createBody(config, options)
+        const { body, commandEnv } = createBody(config, options)
         const client = await getClient(config)
         const sandbox = await client.sandboxes
           .create(body, options?.signal ? { signal: options.signal } : {})
@@ -462,6 +494,7 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
             throw error
           })
         track(sandbox, config, {
+          ...(commandEnv ? { env: commandEnv } : {}),
           // The lifetime Runtime was given: whole seconds, rounded up.
           ...(body.deleteAfterSeconds ? { timeoutMs: body.deleteAfterSeconds * 1000 } : {}),
         })
