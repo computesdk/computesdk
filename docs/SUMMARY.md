@@ -127,6 +127,7 @@
   * [Superserve](providers/superserve.md)
   * [Tangle Sandbox](providers/tangle.md)
   * [Tensorlake](providers/tensorlake.md)
+  * [Tuist](providers/tuist.md)
   * [Uno](providers/uno.md)
   * [Upstash](providers/upstash.md)
   * [Vercel](providers/vercel.md)
