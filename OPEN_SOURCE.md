@@ -286,6 +286,7 @@ npm install @computesdk/cloudflare       # Cloudflare provider
 npm install @computesdk/cocoonstack      # Cocoon Stack provider
 npm install @computesdk/codesandbox      # CodeSandbox provider
 npm install @computesdk/createos-sandbox # CreateOS VM sandbox provider
+npm install @computesdk/cubicle          # Cubicle provider
 npm install @computesdk/daytona          # Daytona provider
 npm install @computesdk/digitalocean     # DigitalOcean Sandboxes provider
 npm install @computesdk/e2b              # E2B provider
@@ -360,6 +361,7 @@ See individual provider READMEs for details:
 - **[@computesdk/cocoonstack](./packages/cocoonstack)** - Self-hosted microVM sandboxes served from warm pools by sandboxd
 - **[@computesdk/codesandbox](./packages/codesandbox)** - Collaborative development
 - **[@computesdk/createos-sandbox](./packages/createos-sandbox)** - NodeOps VM sandboxes, with pause/resume/fork snapshots and a native-handle escape hatch
+- **[@computesdk/cubicle](./packages/cubicle)** - QEMU/KVM microVM sandboxes with native command streaming, filesystem operations, memory-preserving pause/resume, and decoupled snapshots
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
 - **[@computesdk/digitalocean](./packages/digitalocean)** - DigitalOcean Sandboxes: hardware-isolated microVMs with native exec and `/workspace` files
 - **[@computesdk/e2b](./packages/e2b)** - Data science, Python/Node.js, terminals

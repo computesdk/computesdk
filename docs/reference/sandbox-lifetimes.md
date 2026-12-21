@@ -34,6 +34,7 @@ The SDK has 85 direct sandbox adapter declarations and 1 hosted router declarati
 | [codewire](../../packages/codewire/src/metadata.ts#L100) | No cap | 1 h | Yes | Yes | Eligible | Unknown (untimed 1 min) |
 | [collimate](../../packages/collimate/src/index.ts#L60) | 1 h | — | — | Yes | Excluded | 5 min |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L143) | No cap | — | — | Yes | Eligible | Unknown (untimed 1 min) |
+| [cubicle](../../packages/cubicle/src/metadata.ts#L98) | No cap | — | — | Yes | Eligible | 7 d (untimed 1 min) |
 | [daytona-v0](../../packages/daytona/src/metadata.ts#L127) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
 | [daytona](../../packages/daytona/src/metadata.ts#L127) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |

@@ -69,6 +69,7 @@
   * [Codewire](providers/codewire.md)
   * [Collimate](providers/collimate.md)
   * [CreateOS](providers/createos-sandbox.md)
+  * [Cubicle](providers/cubicle.md)
   * [Daytona](providers/daytona.md)
   * [Docker](providers/docker.md)
   * [E2B](providers/e2b.md)
