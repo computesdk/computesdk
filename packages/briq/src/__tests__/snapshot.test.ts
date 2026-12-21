@@ -287,6 +287,16 @@ describe('destroy after the image of a sandbox changed', () => {
     await compute.instances.destroy(a.instanceId);
     expect(world.destroys).toContain(a.instanceId);
   });
+
+  it('read the row again for a sandbox created here that was seen on another image', async () => {
+    const compute = provider();
+    const a = await compute.instances.create();
+    (world.rows.get(a.instanceId) as Row).image = 'ubuntu:24.04';
+    await compute.instances.list();
+    (world.rows.get(a.instanceId) as Row).image = IMAGE;
+    await compute.instances.destroy(a.instanceId);
+    expect(world.destroys).toContain(a.instanceId);
+  });
 });
 
 describe('snapshots', () => {

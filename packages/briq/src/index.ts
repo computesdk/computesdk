@@ -556,9 +556,9 @@ export function briq(config: BriqConfig = {}) {
             });
         },
         async destroy(_config, id) {
-          if (!created.has(id)) {
-            // After a reconnect the image of the briq is not known: the default backend would report
-            // another image's briq as absent and send no DELETE.
+          if (!created.has(id) || images.has(id)) {
+            // A backend reports another image's briq as absent and sends no DELETE. Only a sandbox
+            // created here on the default image is registered with its backend: read the others.
             try {
               const row = (await client().status(id)).briq;
               if (isSnapshot(row)) throw fail('invalid_argument', 'A snapshot is deleted with snapshot.delete');
