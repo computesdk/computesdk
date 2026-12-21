@@ -99,9 +99,9 @@ export function briq(config: BriqConfig = {}) {
     if (row.image === IMAGE) images.delete(row.id);
     else images.set(row.id, row.image);
   };
-  // The ids of the sandboxes this provider made in this process: any other id may belong to an image
-  // this process has not seen (after a reconnect), whose backend is found from the briq itself.
-  const created = new Set<string>();
+  // The sandboxes this provider made in this process, by the image whose backend registered them: that
+  // backend sends the DELETE whatever image the row has since. Any other id is read before destroy.
+  const created = new Map<string, string>();
   // The REST client, for the stop/start calls the native factory doesn't make.
   let rest: Briq | undefined;
   const client = () => {
@@ -401,7 +401,7 @@ export function briq(config: BriqConfig = {}) {
       // The fork keeps the image of its snapshot, which an earlier release may have pinned.
       recordImage(made);
       const restored = await backendOf(made.id).connect(made.id);
-      created.add(restored.id);
+      created.set(restored.id, made.image);
       return remember(restored);
     } catch (error) {
       throw await discard(made.id, error);
@@ -517,7 +517,7 @@ export function briq(config: BriqConfig = {}) {
             // launcher guard (Node hash, private directories, daemon hash) opens the stdin of every
             // daemon job (`launch`), so it runs before the first daemon use and again on each one,
             // after a reconnect included.
-            created.add(row.id);
+            created.set(row.id, image);
             return remember(row);
           } catch (error) {
             try {
@@ -556,9 +556,10 @@ export function briq(config: BriqConfig = {}) {
             });
         },
         async destroy(_config, id) {
-          if (!created.has(id) || images.has(id)) {
-            // A backend reports another image's briq as absent and sends no DELETE. Only a sandbox
-            // created here on the default image is registered with its backend: read the others.
+          const registered = created.get(id);
+          if (registered === undefined) {
+            // After a reconnect the image of the briq is not known: the default backend would report
+            // another image's briq as absent and send no DELETE.
             try {
               const row = (await client().status(id)).briq;
               if (isSnapshot(row)) throw fail('invalid_argument', 'A snapshot is deleted with snapshot.delete');
@@ -567,7 +568,7 @@ export function briq(config: BriqConfig = {}) {
               if (!(error instanceof BriqApiError && error.status === 404)) throw error;
             }
           }
-          await backendOf(id).destroy(id);
+          await (registered === undefined ? backendOf(id) : backendFor(registered)).destroy(id);
           directories.delete(id);
           images.delete(id);
           created.delete(id);

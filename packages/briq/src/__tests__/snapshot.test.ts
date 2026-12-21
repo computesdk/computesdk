@@ -288,14 +288,17 @@ describe('destroy after the image of a sandbox changed', () => {
     expect(world.destroys).toContain(a.instanceId);
   });
 
-  it('read the row again for a sandbox created here that was seen on another image', async () => {
-    const compute = provider();
-    const a = await compute.instances.create();
-    (world.rows.get(a.instanceId) as Row).image = 'ubuntu:24.04';
-    await compute.instances.list();
-    (world.rows.get(a.instanceId) as Row).image = IMAGE;
-    await compute.instances.destroy(a.instanceId);
-    expect(world.destroys).toContain(a.instanceId);
+  it('send it for a sandbox created here, whichever images its row has had', async () => {
+    for (const [from, to] of [[IMAGE, 'ubuntu:24.04'], ['ubuntu:24.04', IMAGE]] as const) {
+      const compute = provider();
+      const a = await compute.instances.create({ image: from } as never);
+      const row = world.rows.get(a.instanceId) as Row;
+      row.image = to;
+      await compute.instances.list();
+      row.image = from;
+      await compute.instances.destroy(a.instanceId);
+      expect(world.destroys).toContain(a.instanceId);
+    }
   });
 });
 
