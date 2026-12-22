@@ -69,11 +69,11 @@ Pass `cpu` and `memoryMiB` on create. Of ComputeSDK's standard size classes, `xl
 
 - **Persistent by default.** A persistent sandbox keeps what runs in it between commands, can pause and resume, and lives 24 hours: floo-sandbox gives it a day whatever `timeout` says, so a persistent sandbox does not end at a create `timeout`. Pass `persistent: false` in config for sandboxes that start a machine only while a command runs.
 - **Lifetime:** at most 24 hours on Pro, Team and Enterprise, and one hour on Starter. On Starter, pass `persistent: false` and a `timeout` of an hour or less. There is no API to extend a running sandbox.
-- **Pause and resume** are on the instance handle: `sandbox.getInstance().pause()` / `.resume()`.
-- **Snapshots** are memory snapshots: the source keeps running, and `create({ snapshotId })` restores one, processes included. A snapshot expires by itself.
+- **Pause and resume:** `sandbox.pause()` / `sandbox.resume()` keep files, memory and running processes. Only a persistent sandbox can pause.
+- **Snapshots** are memory snapshots: the source keeps running, and `create({ snapshotId })` restores one, processes included, on this or any other machine. Create the source with `experimentalEnableSnapshot: true`; such a sandbox is not persistent. A snapshot expires by itself.
 - **Images:** `image` or `templateId` takes a registry reference (built and cached on first use) or a floo image id. The default is `node:22`, which every floo host has built, so a default create builds nothing. For Docker, use `preset: 'docker'` (below).
 - **Volumes** mount at create through ComputeSDK's unified `volumes` option.
-- **Presets:** `create({ preset: 'docker' })` starts a sandbox with a Docker daemon available.
+- **Presets:** `create({ preset: 'docker' })` starts a sandbox with a Docker daemon available. A preset takes no `ports`, `volumes`, `secrets` or `command`, and create throws when given one.
 - **URLs:** `getUrl({ port })` returns the tunnel for a port passed in `ports` on create.
 - **Listing:** `list()` returns the provider's own sandboxes, those of its floo app that have not finished, newest first.
 

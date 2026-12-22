@@ -10,8 +10,8 @@
  * - `create` refuses options it does not know, so only floo's own are passed on.
  * - Sandboxes are persistent by default (`persistent: false` turns it off): a persistent sandbox
  *   keeps what runs in it between commands, can pause and resume, and lives a day at most.
- * - Pause and resume are floo's `experimentalPause` / `experimentalResume`, offered on the
- *   handle `getInstance()` returns as `pause()` / `resume()`.
+ * - Pause and resume are floo's `experimentalPause` / `experimentalResume`; the handle
+ *   `getInstance()` returns offers them too.
  */
 import { defineProvider, isValidInstanceSizeShape, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import { FlooClient, NotFoundError, SandboxFilesystemNotFoundError } from 'floo-sandbox';
@@ -48,7 +48,8 @@ const DEFAULT_TIMEOUT_MS = 15 * 60_000;
  * be a positive number of seconds, 86400 at most"). A persistent sandbox (the default here) is
  * given that day by floo-sandbox whatever `timeout` says; one made with `persistent: false`, or
  * from a preset, ends at its `timeout` (15 minutes when none is given). There is no API to move
- * a running sandbox's deadline, so none is declared extendable.
+ * a running sandbox's deadline, so none is declared extendable. No `defaultMs`: with no `timeout`
+ * a persistent sandbox gets the day and any other 15 minutes.
  */
 export const FLOO_MAX_LIFETIME_MS = 86_400_000;
 /** Starter sandboxes live an hour at most (https://getfloo.com/docs/guides/sandboxes). */
@@ -101,9 +102,7 @@ interface Shared {
   _getClient: () => FlooClient;
   _getApp: () => Promise<any>;
   _imageCache: Map<string, Promise<any>>;
-  /** Ids of memory snapshots taken with these credentials: `create` restores these, not images. */
-  _memorySnapshots: Set<string>;
-  /** The sandboxes made with these credentials, by id, until destroyed: a later call by id
+  /** The latest sandboxes made with these credentials, by id, until destroyed: a later call by id
    *  (destroy, snapshot, getById) uses the handle it already has instead of asking floo again.
    *  Kept per credentials, so one configuration never reaches a sandbox another made. */
   _madeHere: Map<string, any>;
@@ -111,8 +110,13 @@ interface Shared {
 
 const sharedByKey = new Map<string, Shared>();
 
+/** How many handles `_madeHere` keeps: a sandbox that ends by itself is never destroyed here, so
+ *  past this the oldest goes, and a call by its id asks floo. */
+export const HANDLES_KEPT = 1_000;
+
 function made(config: any, sandbox: any): { instance: any; instanceId: string } {
   config._madeHere.set(sandbox.sandboxId, sandbox);
+  if (config._madeHere.size > HANDLES_KEPT) config._madeHere.delete(config._madeHere.keys().next().value);
   return { instance: sandbox, instanceId: sandbox.sandboxId };
 }
 async function sandboxById(config: any, sandboxId: string): Promise<any> {
@@ -139,7 +143,6 @@ function sharedResources(config: FlooConfig, appName: string): Shared {
     _getClient: getClient,
     _getApp: getApp,
     _imageCache: new Map(),
-    _memorySnapshots: new Set(),
     _madeHere: new Map(),
   };
   sharedByKey.set(key, shared);
@@ -153,6 +156,9 @@ const DOCKER_DAEMON_JSON = JSON.stringify({
   mtu: 1400,
   'default-network-opts': { bridge: { 'com.docker.network.driver.mtu': '1400' } },
 });
+
+/** Create options floo's REST create has no field for. */
+const PRESET_CANNOT_TAKE = ['ports', 'encryptedPorts', 'volumes', 'secrets', 'command'] as const;
 
 /** How long a preset create is made again while floo says its host restarts, and how often. */
 export const RESTARTS_WITHIN_MS = 300_000;
@@ -168,6 +174,8 @@ function restarting(status: number, body: any): boolean {
  *  it); the machine stays attached for the sandbox's life, so a daemon a command starts keeps
  *  running. */
 async function createFromPreset(config: any, options: any, preset: string): Promise<any> {
+  const refused = PRESET_CANNOT_TAKE.filter((key) => (Array.isArray(options[key]) ? options[key].length > 0 : options[key]));
+  if (refused.length > 0) throw new Error(`floo: a sandbox made from a preset takes no ${refused.join(', ')}`);
   const cpu = Number(options.cpu ?? 0);
   const mem = Number(options.memoryMiB ?? 0);
   const fit = FLOO_SIZES.find((s) => s.vcpus >= Math.max(cpu, 2) && s.memoryMiB >= Math.max(mem, 2048)) ?? LARGEST;
@@ -184,6 +192,11 @@ async function createFromPreset(config: any, options: any, preset: string): Prom
     body: JSON.stringify({
       app: config.appName, preset, size: fit.name, timeout: timeoutS, keep_warm: timeoutS,
       ...(options.envs && Object.keys(options.envs).length > 0 ? { env: options.envs } : {}),
+      // JSON leaves out those not given.
+      name: options.name,
+      block_network: options.blockNetwork,
+      outbound_cidr_allowlist: options.outboundCidrAllowlist,
+      outbound_domain_allowlist: options.outboundDomainAllowlist,
     }),
   });
   // floo answers 503 SANDBOX_HOST_RESTARTING for a create it did not make while its host restarts
@@ -200,14 +213,25 @@ async function createFromPreset(config: any, options: any, preset: string): Prom
   if (!response.ok) throw new Error(`floo preset create ${response.status}: ${JSON.stringify(body).slice(0, 300)}`);
   const sandbox = await config._getClient().sandboxes.fromId(body?.data?.id ?? body?.id);
   if (preset === 'docker') {
-    const proc = await sandbox.exec(['sh', '-c', `mkdir -p /etc/docker && printf '%s' '${DOCKER_DAEMON_JSON}' > /etc/docker/daemon.json`]);
-    const code = await proc.wait();
-    if (code !== 0) throw new Error(`writing /etc/docker/daemon.json exited ${code}`);
+    try {
+      const proc = await sandbox.exec(['sh', '-c', `mkdir -p /etc/docker && printf '%s' '${DOCKER_DAEMON_JSON}' > /etc/docker/daemon.json`]);
+      const code = await proc.wait();
+      if (code !== 0) throw new Error(`writing /etc/docker/daemon.json exited ${code}`);
+    } catch (error) {
+      // The caller never gets this sandbox, so end it. The write's error is the one to report.
+      await sandbox.terminate().catch(() => {});
+      throw error;
+    }
   }
   return sandbox;
 }
 
-/** A snapshot's id is floo's image id; anything else is a registry tag. */
+/** floo's memory snapshot ids are `sn-…`; its image ids, `im-…`. */
+function isMemorySnapshotId(id: string): boolean {
+  return id.startsWith('sn-');
+}
+
+/** A floo image id (`im-…`, a filesystem snapshot's too) has neither; a registry tag has one. */
 function looksLikeImageId(source: string): boolean {
   return !source.includes(':') && !source.includes('/');
 }
@@ -242,13 +266,22 @@ async function resolvePath(sandbox: any, path: string, runCommand: (s: any, c: s
   return '/' + combined.split('/').filter((s) => s !== '' && s !== '.').join('/');
 }
 
+async function pause(sandbox: any): Promise<void> {
+  await sandbox.experimentalPause();
+  PAUSED.add(sandbox);
+}
+async function resume(sandbox: any): Promise<void> {
+  await sandbox.experimentalResume();
+  PAUSED.delete(sandbox);
+}
+
 /** The handle `getInstance()` gives: floo's sandbox, with pause/resume under the usual names. */
 function handleOf(sandbox: any) {
   return {
     sandbox,
     sandboxId: sandbox.sandboxId,
-    pause: async () => { await sandbox.experimentalPause(); PAUSED.add(sandbox); },
-    resume: async () => { await sandbox.experimentalResume(); PAUSED.delete(sandbox); },
+    pause: () => pause(sandbox),
+    resume: () => resume(sandbox),
   };
 }
 
@@ -274,10 +307,14 @@ const _floo = defineProvider<any, any>({
     instances: {
       lifetime: flooLifetime,
       commandLimit: flooCommandLimit,
+      pause,
+      resume,
+      // What runs in the sandbox is kept too. floo pauses only a persistent sandbox.
+      pauseCapabilities: { memory: true, createOptions: { persistent: true } },
       create: async (config: any, options: any = {}) => {
         const client: FlooClient = config._getClient();
         const { timeout, envs, name, templateId, snapshotId, image: imageTag, volumes, preset } = options;
-        if (snapshotId && config._memorySnapshots.has(snapshotId)) {
+        if (snapshotId && isMemorySnapshotId(snapshotId)) {
           // A restore keeps the snapshot's image, env, network and timeout; floo takes nothing else.
           const snapshot = await client.sandboxSnapshots.fromId(snapshotId);
           return made(config, await client.sandboxes.experimentalFromSnapshot(snapshot));
@@ -302,7 +339,8 @@ const _floo = defineProvider<any, any>({
           params.encryptedPorts = options.ports;
         }
         const persistent = config.persistent ?? true;
-        if (persistent && params.experimentalPersistent === undefined && !params.command) params.experimentalPersistent = true;
+        // Neither one with a `command` nor one made for memory snapshots can be persistent.
+        if (persistent && params.experimentalPersistent === undefined && !params.command && !params.experimentalEnableSnapshot) params.experimentalPersistent = true;
         // `persistent: true` on create asks for a sandbox that can pause. A persistent sandbox
         // takes no memory snapshot, so the snapshot flag goes.
         if (options.persistent === true) {
@@ -418,22 +456,18 @@ const _floo = defineProvider<any, any>({
     snapshot: {
       create: async (config: any, sandboxId: string) => {
         const snapshot = await (await sandboxById(config, sandboxId)).experimentalSnapshot();
-        config._memorySnapshots.add(snapshot.snapshotId);
         return { id: snapshot.snapshotId, snapshot, provider: 'floo', createdAt: new Date() };
       },
       list: async () => [],
       // floo's client has no delete for a memory snapshot; it expires by itself.
-      delete: async (config: any, snapshotId: string) => {
-        config._memorySnapshots.delete(snapshotId);
-      },
+      delete: async () => {},
       capabilities: {
         scope: 'rootfs',
         memory: true,
         source: 'kept',
         destroysSource: false,
         fork: true,
-        // floo takes no memory snapshot of a persistent sandbox.
-        createOptions: { experimentalEnableSnapshot: true, experimentalPersistent: false },
+        createOptions: { experimentalEnableSnapshot: true },
       },
     },
     volume: {
