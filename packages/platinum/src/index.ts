@@ -282,6 +282,12 @@ async function ownerHandle(client: Platinum, sandboxId: string): Promise<Platinu
 }
 
 /** The client for the control plane that holds a snapshot (see the note on snapshotOrigins). */
+/** The hosted region an API origin serves, or undefined for any other host (a self-hosted API: not checked). */
+function regionOfOrigin(origin: string): string | undefined {
+  for (const [name, host] of Object.entries(KNOWN_REGIONAL_HOSTS)) if (host === origin) return name;
+  return origin === DEFAULT_API_URL ? 'eu-west' : undefined;
+}
+
 async function snapshotClient(client: Platinum, snapshotId: string): Promise<Platinum> {
   const known = snapshotOrigins.get(snapshotId);
   if (known) return at(client, known);
@@ -348,7 +354,10 @@ function snapshotOf(row: SandboxSnapshotRow): PlatinumSnapshot {
  * has its lifetime from the start. Without one, the API holds the POST until the sandbox runs: one round trip.
  */
 async function createFromSnapshot(config: PlatinumConfig, client: Platinum, options: CreateInstanceOptions): Promise<PlatinumSandbox> {
-  const platinumOptions = platinumOptionsOf(options);
+  // `region` places a new sandbox, and a restore is placed where its snapshot is: one that names the snapshot's own
+  // region is satisfied as is (a config that pins every create to a region restores its own snapshots), one that
+  // names another is refused below, before anything is made.
+  const { region, ...platinumOptions } = platinumOptionsOf(options);
   const refused = [
     ...NOT_FROM_SNAPSHOT.filter((key) => isGiven(options[key])),
     ...Object.keys(platinumOptions).filter((key) => !PATCHED_FROM_SNAPSHOT.has(key)),
@@ -369,6 +378,15 @@ async function createFromSnapshot(config: PlatinumConfig, client: Platinum, opti
 
   const snapshotId = options.snapshotId as string;
   const from = await snapshotClient(client, snapshotId);
+  if (region !== undefined) {
+    const held = regionOfOrigin(from.apiUrl);
+    if (typeof region !== 'string' || (held !== undefined && held !== region)) {
+      throw new Error(
+        `Platinum restores a snapshot where it is: snapshot ${snapshotId} is in ${held ?? 'another region'}, ` +
+          `so region ${String(region)} cannot be combined with this snapshotId.`,
+      );
+    }
+  }
   const waitMs = config.timeout ?? RESTORE_WAIT_MS;
   const serverWaitMs = Math.min(waitMs, SERVER_WAIT_MAX_MS);
   const startedAt = Date.now();
