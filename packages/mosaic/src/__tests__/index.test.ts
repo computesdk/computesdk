@@ -1085,13 +1085,90 @@ describe('Mosaic ComputeSDK provider', () => {
 
     const sandbox = await mosaic(config).sandbox.create();
     const started = Date.now();
-    const runPromise = sandbox.runCommand('bg.sh', { timeout: 120_000 });
-    await vi.runAllTimersAsync();
-    const result = await runPromise;
+    try {
+      const runPromise = sandbox.runCommand('bg.sh', { timeout: 120_000 });
+      await vi.runAllTimersAsync();
+      const result = await runPromise;
 
-    expect(result.stdout).toBe('bg\n');
-    expect(result.exitCode).toBe(0);
-    expect(Date.now() - started).toBeLessThan(10_000);
+      expect(result.stdout).toBe('bg\n');
+      expect(result.exitCode).toBe(0);
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not hold a requestQueue slot across an open SSE stream', async () => {
+    const { subscribe, unsubscribe } = await import('node:diagnostics_channel');
+    const encoder = new TextEncoder();
+    let finishStream!: () => void;
+    let streamOpened!: () => void;
+    const streamOpenedPromise = new Promise<void>((resolve) => {
+      streamOpened = resolve;
+    });
+    const queueEvents: Array<{ event: string; inFlight: number; queued: boolean }> = [];
+    const onQueue = (msg: unknown) => {
+      queueEvents.push(msg as { event: string; inFlight: number; queued: boolean });
+    };
+    subscribe('mosaic:benchmark:adapter_queue', onQueue);
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-sse-slot', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-sse-slot', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/stream' && init?.method === 'GET') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamOpened();
+            finishStream = () => {
+              controller.enqueue(encoder.encode(
+                `event: logs\ndata: ${JSON.stringify({ stdout: 'done\n', stderr: '', next_stdout_offset: 5, next_stderr_offset: 0, state: 'finished', draining: false })}\n\n`,
+              ));
+              controller.close();
+            };
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/exec' && init?.method === 'POST') {
+        return json({ exit_code: 0, stdout: 'quick\n', stderr: '' });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/logs' && init?.method === 'GET') {
+        return json({ stdout: '', stderr: '', next_stdout_offset: 5, next_stderr_offset: 0, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot' && init?.method === 'GET') {
+        return json({ id: 'proc-sse-slot', state: 'finished', draining: false, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    try {
+      const sandbox = await mosaic(config).sandbox.create();
+      const longRun = sandbox.runCommand('long.sh', { timeout: 120_000 });
+      await streamOpenedPromise;
+
+      const acquiredBeforeQuick = queueEvents.filter((e) => e.event === 'acquire').length;
+      const releasedBeforeQuick = queueEvents.filter((e) => e.event === 'release').length;
+      // All prior RPC slots (create, start, stdin-close) are released while SSE stays open.
+      expect(acquiredBeforeQuick).toBe(releasedBeforeQuick);
+
+      const quickResult = await sandbox.runCommand('echo quick', { timeout: 5_000 });
+      expect(quickResult.stdout).toBe('quick\n');
+
+      finishStream();
+      const longResult = await longRun;
+      expect(longResult.stdout).toBe('done\n');
+      expect(longResult.exitCode).toBe(0);
+    } finally {
+      unsubscribe('mosaic:benchmark:adapter_queue', onQueue);
+    }
   });
 
   it('prioritizes queued exec requests when requestQueuePolicy is exec-first and honors abort while queued', async () => {

@@ -343,10 +343,6 @@ async function streamDetachedLogs(
     throw new CommandTimeoutError(timeoutMs);
   }
   const resolved = resolvedConfig(sandbox.config);
-  const releaseRequestSlot = await requestQueue.acquire(
-    resolved.maxConcurrentRequests,
-    resolved.requestQueuePolicy === 'exec-first',
-  );
   const controller = new AbortController();
   const drainGraceSentinel = Symbol('drain-grace');
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -356,6 +352,8 @@ async function streamDetachedLogs(
   );
   let { stdout, stderr, stdoutOffset, stderrOffset, finishedAt } = state;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let callbackError: unknown;
+  let hasCallbackError = false;
 
   const armDrainTimer = () => {
     if (drainTimer !== undefined || finishedAt === undefined) return;
@@ -422,16 +420,28 @@ async function streamDetachedLogs(
           } catch {
             return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: false };
           }
+          stdoutOffset = logs.next_stdout_offset;
+          stderrOffset = logs.next_stderr_offset;
           if (logs.stdout) {
             stdout += logs.stdout;
-            options.onStdout?.(logs.stdout);
+            try {
+              options.onStdout?.(logs.stdout);
+            } catch (err) {
+              callbackError = err;
+              hasCallbackError = true;
+              throw err;
+            }
           }
           if (logs.stderr) {
             stderr += logs.stderr;
-            options.onStderr?.(logs.stderr);
+            try {
+              options.onStderr?.(logs.stderr);
+            } catch (err) {
+              callbackError = err;
+              hasCallbackError = true;
+              throw err;
+            }
           }
-          stdoutOffset = logs.next_stdout_offset;
-          stderrOffset = logs.next_stderr_offset;
 
           if (logs.state === 'finished') {
             if (!logs.draining) {
@@ -452,6 +462,9 @@ async function streamDetachedLogs(
       }
     }
   } catch (error) {
+    if (hasCallbackError) {
+      throw callbackError;
+    }
     if (controller.signal.aborted) {
       if (controller.signal.reason === drainGraceSentinel) {
         return { stdout, stderr, stdoutOffset, stderrOffset, finishedAt, finished: true };
@@ -468,7 +481,6 @@ async function streamDetachedLogs(
     }
     clearTimeout(deadlineTimer);
     if (drainTimer !== undefined) clearTimeout(drainTimer);
-    releaseRequestSlot();
   }
 }
 
