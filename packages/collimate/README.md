@@ -35,6 +35,7 @@ await sandbox.destroy();
 | `serverUrl` | `string` | `https://api.collimate.ai` | API server URL |
 | `templateId` | `string` | — | Template ID (`node`, `python`, etc.) |
 | `timeout` | `number` | — | Unused. The session cap comes from your API key's tier (Demo 1 h, Pro 24 h, Enterprise none). |
+| `lifetimePlan` | `'demo' \| 'pro'` | `'demo'` | Your key's tier, so the declared lifetime limit is that tier's. |
 
 ## Supported operations
 

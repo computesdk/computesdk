@@ -54,4 +54,30 @@ describe('lithosboxMetadata', () => {
     expect(lithosboxMetadata().sandbox.commandLimit).toEqual(expected)
     expect(lithosbox({ apiKey: 'k' } as never).sandbox.commandLimit).toEqual(expected)
   })
+
+  it('caps standard sizes at 4 vCPU / 8192 MiB', () => {
+    const sizes = lithosboxMetadata().sizes
+    for (const sizeClass of ['xs', 'sm', 'md', 'lg'] as const) {
+      expect(sizes.resolve(sizeClass)).toMatchObject({ status: 'supported' })
+    }
+    for (const sizeClass of ['xl', '2xl', '3xl'] as const) {
+      expect(sizes.resolve(sizeClass)).toMatchObject({
+        status: 'unsupported',
+        reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB',
+      })
+    }
+  })
+
+  it('still rejects a sizeClass combined with native cpus and snapshot/template restores', () => {
+    const sizes = lithosboxMetadata().sizes
+    let conflict: unknown
+    try {
+      sizes.resolve('md', { cpus: 2 } as never)
+    } catch (error) {
+      conflict = error
+    }
+    expect(conflict).toMatchObject({ name: 'InstanceSizeError', code: 'conflict' })
+    expect(sizes.resolve('lg', { snapshotId: 'snap' } as never)).toMatchObject({ status: 'unsupported' })
+    expect(sizes.resolve('lg', { templateId: 'tpl' } as never)).toMatchObject({ status: 'unsupported' })
+  })
 })

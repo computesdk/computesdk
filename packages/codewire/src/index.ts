@@ -5,7 +5,7 @@
  * Codewire's hosted Cloud Hypervisor VM (`standard`) and `gvisor` sandboxes.
  */
 
-import { Codewire, CodewireError, Environment, Sandbox, TimeoutError } from '@codewire/sdk';
+import { Codewire, CodewireError, Environment, Sandbox } from '@codewire/sdk';
 import type {
   CreateEnvironmentRequest,
   CreatePresetRequest,
@@ -33,6 +33,7 @@ import type {
 } from '@computesdk/provider';
 import {
   DEFAULT_EXEC_TIMEOUT_MS,
+  isCommandTimeoutError,
   runCodewireCommand,
   startCodewireProcess,
   streamCodewireCommand,
@@ -125,15 +126,31 @@ type ConfigWithContext = CodewireConfig & {
 
 const DEFAULT_API_URL = 'https://codewire.sh';
 /** How long create waits for a new environment to report running (not its lifetime). */
-const DEFAULT_READY_TIMEOUT_MS = 120_000;
+const DEFAULT_READY_TIMEOUT_MS = 300_000;
+/** How long snapshot-restore create waits for the restored environment to report running. */
+const DEFAULT_SNAPSHOT_READY_TIMEOUT_MS = 600_000;
+const DESTROY_RETRY_BUDGET_MS = 15_000;
+const DESTROY_INITIAL_BACKOFF_MS = 500;
+const DESTROY_MAX_BACKOFF_MS = 2_000;
 /** Shortest TTL the adapter sends, matching `extendTtl`'s 60 s minimum. */
 const MIN_TTL_SECONDS = 60;
 // `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
 const MIN_TTL_EXTENSION_SECONDS = 60;
 const MAX_TTL_EXTENSION_SECONDS = 86_400;
-const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 15_000;
+/**
+ * The environment's deadline, read fresh: `shutdown_at` (undefined when unreadable). Null for an
+ * environment with no TTL.
+ */
+async function codewireDeadline(handle: CodewireSandboxHandle) {
+  const env = await handle.client.environments.get(handle.id);
+  if (env.ttl_seconds === undefined && !env.shutdown_at) return null;
+  const at = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
+  return { env, at: Number.isNaN(at) ? undefined : at };
+}
+const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 60_000;
 const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
 const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
+const SNAPSHOT_READY_POLL_INTERVAL_MS = 100;
 
 // Reuse resolved organization discovery and Codewire clients across repeated
 // `codewire({ apiKey })` factory calls with identical credentials so callers
@@ -146,39 +163,6 @@ const textDecoder = new TextDecoder();
 
 /** The TTL (ms) each created handle was given, for `getInfo().timeout`. */
 const sandboxTimeouts = new WeakMap<CodewireSandboxHandle, number>();
-
-// Codewire FileService/WriteFiles caps concurrent write batches per environment at 2.
-// Queue writeFile calls per sandbox handle so Promise.all([writeFile(...), ...])
-// never hits `resource_exhausted`.
-const WRITE_BATCH_CONCURRENCY = 2;
-const writeSemaphores = new WeakMap<
-  CodewireSandboxHandle,
-  { active: number; queue: Array<() => void> }
->();
-
-async function withWriteSlot<T>(
-  handle: CodewireSandboxHandle,
-  fn: () => Promise<T>
-): Promise<T> {
-  let state = writeSemaphores.get(handle);
-  if (!state) {
-    state = { active: 0, queue: [] };
-    writeSemaphores.set(handle, state);
-  }
-  if (state.active >= WRITE_BATCH_CONCURRENCY) {
-    await new Promise<void>((resolve) => state!.queue.push(resolve));
-  }
-  state.active += 1;
-  try {
-    return await fn();
-  } finally {
-    state.active -= 1;
-    const next = state.queue.shift();
-    if (next) next();
-  }
-}
-
-
 
 function resolveApiKey(config: CodewireConfig): string {
   const apiKey = config.apiKey ?? process.env.CODEWIRE_API_KEY;
@@ -202,76 +186,25 @@ function resolveApiUrl(config: CodewireConfig): string {
   ).replace(/\/+$/, '');
 }
 
-/**
- * Connect-JSON helper retained only for RPCs not yet exposed on `@codewire/sdk@0.2.0`'s
- * public client (`OrganizationService/ListOrganizations` and SnapshotService
- * `GetSnapshot` / `ListSnapshots` / `DeleteSnapshot`).
- */
-async function connectPost<T>(
-  apiUrl: string,
-  apiKey: string,
-  procedure: string,
-  body: Record<string, unknown>,
-  timeoutMs = 120_000
-): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${apiUrl}/${procedure}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Connect-Protocol-Version': '1',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    let parsed: Record<string, unknown> = {};
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        // leave parsed empty
-      }
-    }
-    if (!res.ok) {
-      const code = typeof parsed.code === 'string' ? parsed.code : `http_${res.status}`;
-      const msg = typeof parsed.message === 'string' ? parsed.message : text || `HTTP ${res.status}`;
-      const err = new Error(`Codewire ${procedure} failed (${code}): ${msg}`) as Error & {
-        status?: number;
-        code?: string;
-        details?: unknown;
-      };
-      err.status = res.status;
-      err.code = code;
-      err.details = parsed.details;
-      throw err;
-    }
-    return parsed as T;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function discoverOrganizationId(apiUrl: string, apiKey: string): Promise<string> {
-  const data = await connectPost<{
-    organizations?: Array<{ organization?: { id?: string } }>;
-  }>(apiUrl, apiKey, 'codewire.v1.OrganizationService/ListOrganizations', {}, 30_000);
-  const orgs = data.organizations ?? [];
-  if (orgs.length > 1) {
-    throw new Error(
-      'This Codewire credential belongs to multiple organizations. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
-    );
+  const client = new Codewire({ apiKey, apiUrl, timeout: 30_000 });
+  try {
+    const orgs = await client.organizations.list();
+    if (orgs.length > 1) {
+      throw new Error(
+        'This Codewire credential belongs to multiple organizations. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
+      );
+    }
+    const orgId = orgs[0]?.id;
+    if (!orgId) {
+      throw new Error(
+        'Could not auto-discover a Codewire organization for this API key. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
+      );
+    }
+    return orgId;
+  } finally {
+    client.close();
   }
-  const orgId = orgs[0]?.organization?.id;
-  if (!orgId) {
-    throw new Error(
-      'Could not auto-discover a Codewire organization for this API key. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
-    );
-  }
-  return orgId;
 }
 
 async function getContext(config: ConfigWithContext): Promise<ResolvedContext> {
@@ -316,17 +249,49 @@ async function getContext(config: ConfigWithContext): Promise<ResolvedContext> {
   return cached;
 }
 
-function isSnapshotInUseError(err: unknown): boolean {
-  const e = err as Error & { status?: number; code?: string };
+function isAlreadyDestroyedError(err: unknown): boolean {
+  if (!(err instanceof CodewireError)) {
+    return false;
+  }
+  if (err.status === 404) {
+    return true;
+  }
+  if (err.status === 400 || err.status === 409) {
+    const text = `${err.reason ?? ''} ${err.message}`.toLowerCase();
+    return (
+      text.includes('invalid_state') ||
+      text.includes('destruction is in progress') ||
+      text.includes('already destroying') ||
+      text.includes('already destroyed') ||
+      text.includes('deleting') ||
+      text.includes('deleted')
+    );
+  }
+  return false;
+}
+
+function isTransientDestroyError(err: unknown): boolean {
+  return err instanceof CodewireError && err.status >= 500 && err.status < 600;
+}
+
+function isSnapshotRetryableDeleteError(err: unknown): boolean {
+  const e = err as Error & { status?: number; code?: string; reason?: string };
   if (e?.status === 409) {
     return true;
   }
   const code = typeof e?.code === 'string' ? e.code.toLowerCase() : '';
+  const reason = typeof e?.reason === 'string' ? e.reason.toLowerCase() : '';
   if (code === 'failed_precondition' || code === 'already_exists') {
     return true;
   }
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-  return msg.includes('snapshot_in_use') || msg.includes('in use');
+  if (
+    e?.status === 400 &&
+    (reason.includes('invalid_state') || msg.includes('invalid_state') || msg.includes('capturing'))
+  ) {
+    return true;
+  }
+  return msg.includes('snapshot_in_use') || msg.includes('in use') || msg.includes('invalid_state');
 }
 
 function mapStatus(state: string): 'running' | 'stopped' | 'error' {
@@ -344,16 +309,8 @@ function mapStatus(state: string): 'running' | 'stopped' | 'error' {
   return 'stopped';
 }
 
-function isWorkspaceFilePath(p: string): boolean {
-  if (!p) return false;
-  if (p === '/workspace' || p.startsWith('/workspace/')) {
-    return !p.split('/').includes('..');
-  }
-  return !p.startsWith('/') && !p.split('/').includes('..');
-}
-
-function toWorkspaceAbsolute(p: string): string {
-  if (p === '/workspace' || p.startsWith('/workspace/')) return p;
+function resolveFilePath(p: string): string {
+  if (p.startsWith('/')) return p;
   return `/workspace/${p.replace(/^\/+/, '')}`;
 }
 
@@ -438,30 +395,25 @@ async function waitForStopped(
   throw new Error(`Codewire environment ${envId} did not stop within ${timeoutMs}ms`);
 }
 
-async function waitForSnapshotReadyConnect(
+async function waitForSnapshotReady(
   ctx: ResolvedContext,
   snapshotId: string,
   timeoutMs: number
-): Promise<Record<string, unknown>> {
+): Promise<SandboxSnapshot> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const res = await connectPost<{ snapshot?: Record<string, unknown> }>(
-      ctx.apiUrl,
-      ctx.apiKey,
-      'codewire.v1.SnapshotService/GetSnapshot',
-      { orgId: ctx.orgId, snapshotId },
-      30_000
-    );
-    const snap = res.snapshot;
-    const state = String(snap?.state ?? '').toUpperCase();
-    if (state === 'SNAPSHOT_STATE_READY' || state === 'READY') {
-      return snap ?? { id: snapshotId, state };
+    const snap = await ctx.client.snapshots.get(snapshotId);
+    if (snap.state === 'ready') {
+      return snap;
     }
-    if (state === 'SNAPSHOT_STATE_FAILED' || state === 'FAILED') {
-      const code = snap?.failureCode ?? snap?.failure_code ?? 'unknown';
-      throw new Error(`Codewire snapshot ${snapshotId} failed (${code})`);
+    if (snap.state === 'failed') {
+      throw new Error(`Codewire snapshot ${snapshotId} failed (${snap.failureCode ?? 'unknown'})`);
     }
-    await new Promise((r) => setTimeout(r, 500));
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(SNAPSHOT_READY_POLL_INTERVAL_MS, remainingMs)));
   }
   throw new Error(`Codewire snapshot ${snapshotId} not ready after ${timeoutMs}ms`);
 }
@@ -486,6 +438,7 @@ export const codewire = defineProvider<
           isolationTier?: CodewireIsolationTier;
           ttlSeconds?: number;
           ports?: number[];
+          readyTimeoutMs?: number;
         };
 
         const sizeShape = raw.size ? CODEWIRE_SIZE_SHAPES[raw.size] : undefined;
@@ -517,7 +470,6 @@ export const codewire = defineProvider<
         // `timeout` is the sandbox lifetime: it becomes the TTL (auto-delete), which
         // has no documented cap (see codewireLifetime), so any length is sent as is. Readiness
         // waits its own budget, never the lifetime.
-        const readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS;
         const ttlSeconds =
           raw.ttlSeconds ??
           (raw.timeout ? Math.max(MIN_TTL_SECONDS, lifetimeSeconds(raw.timeout)) : undefined) ??
@@ -530,6 +482,11 @@ export const codewire = defineProvider<
           typeof sourceSnapshotId === 'string' && sourceSnapshotId.length > 0
             ? sourceSnapshotId
             : undefined;
+
+        const readyTimeoutMs =
+          raw.readyTimeoutMs ??
+          config.readyTimeoutMs ??
+          (snapshotId ? DEFAULT_SNAPSHOT_READY_TIMEOUT_MS : DEFAULT_READY_TIMEOUT_MS);
 
         // Omit default `workspace` image when restoring from a snapshot or booting a preset,
         // unless the caller explicitly overrode `image`.
@@ -572,7 +529,12 @@ export const codewire = defineProvider<
           // state === "running" inline) avoid an extra getEnvironment() round trip.
           const env = await ctx.client.environments.create(createReq);
           if (env.state !== 'running') {
-            await env.waitReady({ timeout: readyTimeoutMs, interval: 250 });
+            try {
+              await env.waitReady({ timeout: readyTimeoutMs, interval: 250 });
+            } catch (err) {
+              await ctx.client.environments.delete(env.id).catch(() => {});
+              throw err;
+            }
           }
 
           const handle = fromEnvironment(ctx, env);
@@ -603,7 +565,12 @@ export const codewire = defineProvider<
           wait: false,
         });
         if (sandbox.state !== 'running') {
-          await sandbox.waitReady({ timeout: readyTimeoutMs, interval: 250 });
+          try {
+            await sandbox.waitReady({ timeout: readyTimeoutMs, interval: 250 });
+          } catch (err) {
+            await ctx.client.environments.delete(sandbox.id).catch(() => {});
+            throw err;
+          }
         }
 
         const handle = fromSandbox(ctx, sandbox);
@@ -635,13 +602,23 @@ export const codewire = defineProvider<
 
       destroy: async (config: ConfigWithContext, instanceId: string) => {
         const ctx = await getContext(config);
-        try {
-          await ctx.client.environments.delete(instanceId);
-        } catch (err) {
-          if (err instanceof CodewireError && err.status === 404) {
+        const deadline = Date.now() + DESTROY_RETRY_BUDGET_MS;
+        let backoffMs = DESTROY_INITIAL_BACKOFF_MS;
+        for (;;) {
+          try {
+            await ctx.client.environments.delete(instanceId);
             return;
+          } catch (err) {
+            if (isAlreadyDestroyedError(err)) {
+              return;
+            }
+            const remainingMs = deadline - Date.now();
+            if (!isTransientDestroyError(err) || remainingMs <= 0) {
+              throw err;
+            }
+            await new Promise((r) => setTimeout(r, Math.min(backoffMs, remainingMs)));
+            backoffMs = Math.min(backoffMs * 2, DESTROY_MAX_BACKOFF_MS);
           }
-          throw err;
         }
       },
 
@@ -664,7 +641,7 @@ export const codewire = defineProvider<
           };
         }
         const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
-        const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+        const timeoutSeconds = lifetimeSeconds(timeoutMs);
 
         try {
           const result = await handle.client.environments.exec(handle.id, {
@@ -680,10 +657,7 @@ export const codewire = defineProvider<
             durationMs: Date.now() - startTime,
           };
         } catch (error) {
-          if (
-            error instanceof TimeoutError ||
-            (error instanceof CodewireError && error.status === 504)
-          ) {
+          if (isCommandTimeoutError(error, timeoutMs, Date.now() - startTime)) {
             return {
               stdout: '',
               stderr: error instanceof Error ? error.message : String(error),
@@ -716,35 +690,51 @@ export const codewire = defineProvider<
       // See codewireCommandLimit (metadata.ts).
       commandLimit: codewireCommandLimit,
       extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
-        // `extendTtl` only adds time (`Sandbox.setTimeout` calls it too), so
-        // add what it takes to reach now + ms from the current deadline.
-        const env = await handle.client.environments.get(handle.id);
-        if (env.ttl_seconds === undefined && !env.shutdown_at) return; // no TTL: nothing ends it
-        const target = Date.now() + Math.max(0, ms);
-        const deadline = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
-        // Unknown deadline: add the whole `ms`, which never shortens its life.
-        let remaining = Math.ceil((Number.isNaN(deadline) ? ms : target - deadline) / 1000);
+        // `extendTtl` adds to the TTL (environment.d.ts:90, "Extend the environment's TTL by
+        // `additionalSeconds`"), so adding `ms` moves the deadline `ms` later. A deadline already
+        // passed (`shutdown_at`) also gets the time since it, so it counts from now.
+        const current = await codewireDeadline(handle);
+        if (!current) return; // no TTL: nothing ends it
+        const overdueMs = current.at === undefined ? 0 : Math.max(0, Date.now() - current.at);
+        // 60..86400 seconds per call: the last call rounds up to 60.
+        let remaining = lifetimeSeconds(overdueMs + ms);
         while (remaining > 0) {
           const seconds = Math.min(Math.max(remaining, MIN_TTL_EXTENSION_SECONDS), MAX_TTL_EXTENSION_SECONDS);
-          await env.extendTtl(seconds);
+          await current.env.extendTtl(seconds);
           remaining -= seconds;
         }
       },
+      // `shutdown_at`, read fresh: the deadline extend moves.
+      getExpiresAt: async (handle: CodewireSandboxHandle) => {
+        const current = await codewireDeadline(handle);
+        if (!current) return null;
+        if (current.at === undefined) throw new Error(`Codewire reported a TTL but no shutdown_at for ${handle.id}`);
+        return new Date(current.at);
+      },
 
-      getInfo: async (handle: CodewireSandboxHandle): Promise<InstanceInfo> => ({
-        id: handle.id,
-        provider: 'codewire',
-        status: mapStatus(handle.state),
-        createdAt: new Date(handle.createdAt),
-        // The TTL this adapter sent; 0 for a handle it didn't create (TTL unknown).
-        timeout: sandboxTimeouts.get(handle) ?? 0,
-        metadata: {
-          isolationTier: handle.isolationTier,
-          cpuMillicores: handle.cpuMillicores,
-          memoryMb: handle.memoryMb,
-          diskGb: handle.diskGb,
-        },
-      }),
+      getInfo: async (handle: CodewireSandboxHandle): Promise<InstanceInfo> => {
+        const env = await handle.client.environments.get(handle.id);
+        handle.env = env;
+        handle.state = env.state;
+        handle.createdAt = env.created_at;
+        handle.cpuMillicores = env.cpu_millicores;
+        handle.memoryMb = env.memory_mb;
+        handle.diskGb = env.disk_gb;
+        return {
+          id: handle.id,
+          provider: 'codewire',
+          status: mapStatus(env.state),
+          createdAt: new Date(env.created_at),
+          // The TTL this adapter sent; 0 for a handle it didn't create (TTL unknown).
+          timeout: sandboxTimeouts.get(handle) ?? 0,
+          metadata: {
+            isolationTier: env.isolation_tier ?? handle.isolationTier,
+            cpuMillicores: env.cpu_millicores,
+            memoryMb: env.memory_mb,
+            diskGb: env.disk_gb,
+          },
+        };
+      },
 
       getUrl: async (
         handle: CodewireSandboxHandle,
@@ -790,212 +780,89 @@ export const codewire = defineProvider<
           filePath: string,
           runCommand
         ): Promise<string> => {
-          if (isWorkspaceFilePath(filePath)) {
-            const abs = toWorkspaceAbsolute(filePath);
-            try {
-              const buf = await handle.client.environments.downloadFile(
-                handle.id,
-                abs
-              );
-              return textDecoder.decode(buf);
-            } catch (err) {
-              // Codewire FileService rejects symlinks by design (O_NOFOLLOW);
-              // fall back to in-sandbox shell read only when the target is a symlink.
-              const q = `"${escapeShellArg(abs)}"`;
-              const sym = await runCommand(
-                handle,
-                `test -L ${q} && test -f ${q} && base64 < ${q} | tr -d '\\n'`
-              );
-              if (sym.exitCode === 0) {
-                return Buffer.from(sym.stdout, 'base64').toString('utf8');
-              }
-              throw err;
+          const abs = resolveFilePath(filePath);
+          try {
+            const buf = await handle.client.environments.downloadFile(
+              handle.id,
+              abs
+            );
+            return textDecoder.decode(buf);
+          } catch (err) {
+            // Codewire FileService rejects symlinks by design (O_NOFOLLOW);
+            // fall back to in-sandbox shell read only when the target is a symlink.
+            const q = `"${escapeShellArg(abs)}"`;
+            const sym = await runCommand(
+              handle,
+              `test -L ${q} && test -f ${q} && base64 < ${q} | tr -d '\\n'`
+            );
+            if (sym.exitCode === 0) {
+              return Buffer.from(sym.stdout, 'base64').toString('utf8');
             }
+            throw err;
           }
-          const q = `"${escapeShellArg(filePath)}"`;
-          const res = await runCommand(handle, `test -f ${q} && base64 < ${q} | tr -d '\\n'`);
-          if (res.exitCode !== 0) {
-            throw new Error(`Failed to read file ${filePath}: ${res.stderr || 'not found'}`);
-          }
-          return Buffer.from(res.stdout, 'base64').toString('utf8');
         },
 
+        // Hosted Codewire daemons serve `/workspace`, `/tmp`, `/var/tmp`, `/home`,
+        // and non-platform rootfs paths natively over FileService (only platform
+        // dirs, kernel pseudo-fs, and symlinks are refused). `environments.uploadFile`
+        // uses client-streaming `FileService/UploadFile` (and `UploadFilePart` above
+        // 64 MiB), which is not subject to the 2-concurrent-batch admission limit
+        // that applies only to `FileService/WriteFiles`.
         writeFile: async (
           handle: CodewireSandboxHandle,
           filePath: string,
-          content: string,
-          runCommand
+          content: string
         ): Promise<void> => {
           const bytes = textEncoder.encode(content);
-          const writeToWorkspace = async (absWorkspacePath: string) => {
-            // Stay under 100 MiB edge/gateway request body caps: files <= 64 MiB
-            // stream directly in one binary UploadFile RPC; larger files (e.g.
-            // 128 MiB) stream in 64 MiB binary UploadFile parts and concatenate.
-            const UPLOAD_PART_BYTES = 64 * 1024 * 1024;
-            if (bytes.byteLength <= UPLOAD_PART_BYTES) {
-              await withWriteSlot(handle, () =>
-                handle.client.environments.uploadFile(
-                  handle.id,
-                  bytes,
-                  absWorkspacePath
-                )
-              );
-              return;
-            }
-            const prefix = `/workspace/.computesdk-part-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-            const parts: Array<{ path: string; slice: Uint8Array }> = [];
-            for (let offset = 0, idx = 0; offset < bytes.byteLength; offset += UPLOAD_PART_BYTES, idx += 1) {
-              parts.push({
-                path: `${prefix}-${idx}`,
-                slice: bytes.subarray(offset, Math.min(offset + UPLOAD_PART_BYTES, bytes.byteLength)),
-              });
-            }
-            const partPaths = parts.map((p) => p.path);
-            try {
-              await Promise.all(
-                parts.map((part) =>
-                  withWriteSlot(handle, () =>
-                    handle.client.environments.uploadFile(
-                      handle.id,
-                      part.slice,
-                      part.path
-                    )
-                  )
-                )
-              );
-              const targetQ = `"${escapeShellArg(absWorkspacePath)}"`;
-              const partsQ = partPaths.map((p) => `"${escapeShellArg(p)}"`).join(' ');
-              const res = await runCommand(
-                handle,
-                `mkdir -p "$(dirname ${targetQ})" && cat ${partsQ} > ${targetQ} && rm -f ${partsQ}`
-              );
-              if (res.exitCode !== 0) {
-                throw new Error(`multipart writeFile assembly failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-              }
-            } catch (err) {
-              if (partPaths.length > 0) {
-                const partsQ = partPaths.map((p) => `"${escapeShellArg(p)}"`).join(' ');
-                await runCommand(handle, `rm -f ${partsQ}`).catch(() => {});
-              }
-              throw err;
-            }
-          };
-
-          if (isWorkspaceFilePath(filePath)) {
-            await writeToWorkspace(toWorkspaceAbsolute(filePath));
-            return;
-          }
-
-          const q = `"${escapeShellArg(filePath)}"`;
-          // Stay well below Linux MAX_ARG_STRLEN (128 KiB) for inline shell writes;
-          // stage larger payloads through /workspace via FileService/uploadFile and mv.
-          if (bytes.byteLength <= 48 * 1024) {
-            const b64 = Buffer.from(bytes).toString('base64');
-            const res = await runCommand(
-              handle,
-              `mkdir -p "$(dirname ${q})" && printf '%s' '${b64}' | base64 -d > ${q}`
-            );
-            if (res.exitCode !== 0) {
-              throw new Error(`writeFile failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-            }
-            return;
-          }
-
-          const stageRel = `.computesdk-stage-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-          const stageAbs = `/workspace/${stageRel}`;
-          const sq = `"${escapeShellArg(stageAbs)}"`;
-          await writeToWorkspace(stageAbs);
-          const res = await runCommand(
-            handle,
-            `mkdir -p "$(dirname ${q})" && mv -f ${sq} ${q}`
+          await handle.client.environments.uploadFile(
+            handle.id,
+            bytes,
+            resolveFilePath(filePath)
           );
-          if (res.exitCode !== 0) {
-            await runCommand(handle, `rm -f ${sq}`).catch(() => {});
-            throw new Error(`writeFile failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-          }
         },
 
         mkdir: async (
           handle: CodewireSandboxHandle,
-          dirPath: string,
-          runCommand
+          dirPath: string
         ): Promise<void> => {
-          const res = await runCommand(handle, `mkdir -p "${escapeShellArg(dirPath)}"`);
-          if (res.exitCode !== 0) {
-            throw new Error(`mkdir failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-          }
+          const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+          await files.mkdir(resolveFilePath(dirPath), { parents: true });
         },
 
         readdir: async (
           handle: CodewireSandboxHandle,
-          dirPath: string,
-          runCommand
+          dirPath: string
         ): Promise<FileEntry[]> => {
-          if (isWorkspaceFilePath(dirPath)) {
-            const entries = await handle.client.environments.listFiles(
-              handle.id,
-              toWorkspaceAbsolute(dirPath)
-            );
-            return entries.map((entry) => ({
-              name: entry.name,
-              path: joinPath(dirPath, entry.name),
-              type: entry.is_dir ? 'directory' : 'file',
-              size: Number(entry.size),
-              modified: entry.mod_time ? new Date(entry.mod_time) : new Date(0),
-            }));
-          }
-          const q = `"${escapeShellArg(dirPath)}"`;
-          const res = await runCommand(
-            handle,
-            `ls -1Ap -- ${q} | while IFS= read -r n; do ` +
-              `[ -z "$n" ] && continue; ` +
-              `case "$n" in */) t=directory; n="\${n%/}" ;; *) t=file ;; esac; ` +
-              `p="${escapeShellArg(dirPath)}/$n"; ` +
-              `s=$(stat -c '%s %Y' -- "$p" 2>/dev/null || echo "0 0"); ` +
-              `printf '%s\\t%s\\t%s\\n' "$t" "$s" "$n"; ` +
-              `done`
+          const entries = await handle.client.environments.listFiles(
+            handle.id,
+            resolveFilePath(dirPath)
           );
-          if (res.exitCode !== 0) {
-            throw new Error(`readdir failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-          }
-          return res.stdout
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => {
-              const [type, sizeAndMtime, name] = line.split('\t');
-              const [sizeStr, mtimeStr] = (sizeAndMtime ?? '0 0').split(' ');
-              return {
-                name: name ?? '',
-                path: joinPath(dirPath, name ?? ''),
-                type: type === 'directory' ? 'directory' : 'file',
-                size: Number.parseInt(sizeStr ?? '0', 10) || 0,
-                modified: new Date((Number.parseInt(mtimeStr ?? '0', 10) || 0) * 1000),
-              };
-            });
+          return entries.map((entry) => ({
+            name: entry.name,
+            path: joinPath(dirPath, entry.name),
+            type: entry.is_dir ? 'directory' : 'file',
+            size: Number(entry.size),
+            modified: entry.mod_time ? new Date(entry.mod_time) : new Date(0),
+          }));
         },
 
         exists: async (
           handle: CodewireSandboxHandle,
-          targetPath: string,
-          runCommand
+          targetPath: string
         ): Promise<boolean> => {
-          if (isWorkspaceFilePath(targetPath)) {
-            const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
-            return await files.exists(toWorkspaceAbsolute(targetPath));
-          }
-          const res = await runCommand(handle, `test -e "${escapeShellArg(targetPath)}"`);
-          return res.exitCode === 0;
+          const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+          return await files.exists(resolveFilePath(targetPath));
         },
 
         remove: async (
           handle: CodewireSandboxHandle,
-          targetPath: string,
-          runCommand
+          targetPath: string
         ): Promise<void> => {
-          const res = await runCommand(handle, `rm -rf "${escapeShellArg(targetPath)}"`);
-          if (res.exitCode !== 0) {
-            throw new Error(`remove failed (${res.exitCode}): ${res.stderr || res.stdout}`);
-          }
+          const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+          await files.remove(resolveFilePath(targetPath), {
+            recursive: true,
+            force: true,
+          });
         },
       },
     },
@@ -1071,27 +938,21 @@ export const codewire = defineProvider<
         options?: { timeoutMs?: number }
       ): Promise<void> => {
         const ctx = await getContext(config);
-        await waitForSnapshotReadyConnect(ctx, snapshotId, options?.timeoutMs ?? 5 * 60_000);
+        await waitForSnapshotReady(ctx, snapshotId, options?.timeoutMs ?? 5 * 60_000);
       },
 
       list: async (config: ConfigWithContext): Promise<CodewireSnapshot[]> => {
         const ctx = await getContext(config);
-        const res = await connectPost<{ snapshots?: Array<Record<string, unknown>> }>(
-          ctx.apiUrl,
-          ctx.apiKey,
-          'codewire.v1.SnapshotService/ListSnapshots',
-          { orgId: ctx.orgId },
-          30_000
-        );
-        return (res.snapshots ?? []).map((snap) => ({
-          id: String(snap.id ?? ''),
+        const snaps = await ctx.client.snapshots.list();
+        return snaps.map((snap) => ({
+          id: snap.id,
           provider: 'codewire' as const,
-          createdAt: new Date(String(snap.createdAt ?? new Date().toISOString())),
+          createdAt: new Date(snap.createdAt ?? new Date().toISOString()),
           metadata: {
             name: snap.name,
             sourceEnvironmentId: snap.sourceEnvironmentId,
             state: snap.state,
-            sizeBytes: snap.sizeBytes,
+            sizeBytes: snap.sizeBytes !== undefined ? Number(snap.sizeBytes) : undefined,
           },
         }));
       },
@@ -1102,13 +963,7 @@ export const codewire = defineProvider<
         let backoffMs = SNAPSHOT_DELETE_INITIAL_BACKOFF_MS;
         for (;;) {
           try {
-            await connectPost(
-              ctx.apiUrl,
-              ctx.apiKey,
-              'codewire.v1.SnapshotService/DeleteSnapshot',
-              { orgId: ctx.orgId, snapshotId },
-              30_000
-            );
+            await ctx.client.snapshots.delete(snapshotId);
             return;
           } catch (err) {
             const e = err as Error & { status?: number; code?: string };
@@ -1116,7 +971,7 @@ export const codewire = defineProvider<
               return;
             }
             const remainingMs = deadline - Date.now();
-            if (!isSnapshotInUseError(err) || remainingMs <= 0) {
+            if (!isSnapshotRetryableDeleteError(err) || remainingMs <= 0) {
               throw err;
             }
             await new Promise((r) => setTimeout(r, Math.min(backoffMs, remainingMs)));

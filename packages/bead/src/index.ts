@@ -1,3 +1,4 @@
+/// <reference lib="es2022.error" />
 /**
  * bead Provider - Factory-based Implementation
  *
@@ -9,8 +10,10 @@
  */
 
 import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
+import { createNestedKvmSandbox } from './nested-kvm';
+import { BeadSandbox } from './sandbox';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions, StartProcessOptions,
@@ -25,6 +28,8 @@ export interface BeadConfig {
   timeout?: number;
   /** Guest user for commands, processes and filesystem operations. Defaults to the sandbox user. */
   user?: 'root' | 'user';
+  /** Request bead's opt-in nested-KVM guest capability for every create. */
+  nestedKvm?: boolean;
 }
 
 /** The domain used when none is configured. */
@@ -99,6 +104,15 @@ const opened = (sandbox: E2BSandbox, config: BeadConfig) => {
   return { instance: sandbox, instanceId: sandbox.sandboxId };
 };
 
+/** The sandbox's end (`getInfo().endAt`), read fresh. Every sandbox has one. */
+async function sandboxEndAt(sandbox: E2BSandbox): Promise<Date> {
+  const endAt = (await sandbox.getInfo()).endAt;
+  if (!(endAt instanceof Date) || Number.isNaN(endAt.getTime())) {
+    throw new Error(`bead reported no readable end for sandbox ${sandbox.sandboxId}`);
+  }
+  return endAt;
+}
+
 export const bead = defineProvider<E2BSandbox, BeadConfig>({
   name: 'bead',
   sizes: (_config, profile, options) => {
@@ -124,6 +138,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           allowInternetAccess, network, iam, mcp, volumeMounts, lifecycle,
           idempotencyKey, requestTimeoutMs, retries, signal,
         } = options || {};
+        const templateOrSnapshot = templateId || snapshotId;
         // Forward only sandbox settings and request controls. Connection identity
         // and transport come from the provider, never from the create options.
         const createOpts: SandboxOpts = {
@@ -133,14 +148,16 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           ...connectionOptions(config),
         };
         try {
-          const templateOrSnapshot = templateId || snapshotId;
+          if (config.nestedKvm !== undefined) {
+            return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
+          }
           const sandbox = templateOrSnapshot
-            ? await E2BSandbox.create(templateOrSnapshot, createOpts)
-            : await E2BSandbox.create(createOpts);
+            ? await BeadSandbox.create(templateOrSnapshot, createOpts)
+            : await BeadSandbox.create(createOpts);
           if (!sandbox.sandboxId) throw new Error('bead create() returned a sandbox without an ID');
           return opened(sandbox, config);
         } catch (error) {
-          throw new Error(`Failed to create bead sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw new Error(`Failed to create bead sandbox: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       },
 
@@ -154,7 +171,7 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           const timeoutMs = info.state === 'paused'
             ? config.timeout ?? DEFAULT_TIMEOUT_MS
             : MIN_CONNECT_TIMEOUT_MS;
-          return opened(await E2BSandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
+          return opened(await BeadSandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
         } catch { return null; }
       },
 
@@ -249,10 +266,13 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
       // (`timeoutMs: 0`, launch() in process.ts); untimed commands run until they exit.
       // bead documents no per-command maximum.
       commandLimit: { unknown: true },
-      // setTimeout makes the sandbox expire `ms` from now (the SDK rounds up to whole seconds).
+      // setTimeout sets the sandbox to expire `timeoutMs` from now (e2b SDK index.d.ts `Sandbox.setTimeout`; bead serves the same API), so it gets
+      // what's left until `getInfo().endAt` (read fresh) plus `ms`. Every sandbox has an `endAt`.
       extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
-        await sandbox.setTimeout(ms);
+        const deadline = await sandboxEndAt(sandbox);
+        await sandbox.setTimeout(extendFromNowMs(deadline.getTime(), ms));
       },
+      getExpiresAt: (sandbox: E2BSandbox) => sandboxEndAt(sandbox),
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },

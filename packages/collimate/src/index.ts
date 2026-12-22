@@ -14,9 +14,9 @@
  *   await sandbox.destroy();
  */
 
-import { defineProvider } from "@computesdk/provider";
+import { defineProvider, lifetimeForPlan } from "@computesdk/provider";
 import type { RunCommandOptions, CommandResult, InstanceInfo, FileEntry } from "computesdk";
-import type { DeclaredCommandLimit, PauseCapabilities } from "@computesdk/provider";
+import type { DeclaredCommandLimit, PauseCapabilities, ProcessRuntimeOptions } from "@computesdk/provider";
 import {
   CollimateClient,
   CollimateError,
@@ -37,6 +37,11 @@ export interface CollimateConfig {
    * `collimateLifetime`); the create API has no lifetime field.
    */
   timeout?: number;
+  /**
+   * The API key's tier, for the declared lifetime limit (`maxMs`). Without it Demo's
+   * hour is declared.
+   */
+  lifetimePlan?: "demo" | "pro";
 }
 
 /**
@@ -44,7 +49,7 @@ export interface CollimateConfig {
  * Pro 24 hours, Enterprise unlimited ("limit `0` = no cap in the key record");
  * "a sandbox that outlives your tier's max session is reaped"
  * (https://docs.collimate.ai/reference/limits/, https://collimate.ai/pricing).
- * The config can't name the tier, so `maxMs` is Demo's, the lowest; Pro is in
+ * Without `lifetimePlan`, `maxMs` is Demo's, the lowest; Pro is in
  * `maxMsByPlan` and Enterprise (custom contract) is not declared. The create API
  * has no lifetime field and no extend endpoint
  * (https://docs.collimate.ai/openapi.yaml, `CreateSandboxRequest`), so the cap is
@@ -52,10 +57,10 @@ export interface CollimateConfig {
  * No idle reaping is documented (`idle_secs` is reported only). Whether a
  * suspended sandbox's time counts toward the cap is not documented.
  */
-export const collimateLifetime = {
+export const collimateLifetime: { readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<NonNullable<CollimateConfig["lifetimePlan"]>, number>> } = {
   maxMs: 3_600_000,
   maxMsByPlan: { demo: 3_600_000, pro: 86_400_000 },
-} as const;
+};
 
 /**
  * One exec is one non-streaming `fetch` (client.ts `request`), so Node's fetch, which waits
@@ -161,11 +166,11 @@ function buildCommand(
   return cmd;
 }
 
-export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
+export const collimate = (collimateConfig: CollimateConfig & ProcessRuntimeOptions) => defineProvider<CollimateSandbox, CollimateConfig>({
   name: "collimate",
   methods: {
     instances: {
-      lifetime: collimateLifetime,
+      lifetime: lifetimeForPlan("Collimate", collimateLifetime, collimateConfig.lifetimePlan),
       commandLimit: collimateCommandLimit,
       async create(config, options) {
         const { client, serverUrl } = makeClient(config);
@@ -348,7 +353,7 @@ export const collimate = defineProvider<CollimateSandbox, CollimateConfig>({
       },
     },
   },
-});
+})(collimateConfig);
 
 export { CollimateClient, CollimateError } from "./client.js";
 export type {

@@ -109,7 +109,7 @@ Platinum enforces template minimums on `cpu` and `ram_mb`, so keep the template'
   - A `sharedfs` create where no host serves shared volumes is refused (503 `sharedfs_unavailable`) after the SDK's retries; leave the type out to get a block volume.
   - A create that mounts a volume a just-destroyed sandbox is still saving to (409 `volume_flushing`) is sent again for up to 60 s.
 - **Pause/resume** are Platinum's stop and start: memory, processes and disk are kept, and resume continues them. Each returns once the sandbox is `stopped` / `running`. Only a running sandbox can be paused.
-- **Lifetime**: `compute.sandbox.lifetime` is `{ maxMs: 86400000, extendable: true }`. `instance.extendLifetime(ms)` keeps a sandbox alive at least `ms` more from now; it never shortens a lifetime or gives one to a sandbox that has none.
+- **Lifetime**: `compute.sandbox.lifetime` is `{ maxMs: 86400000, extendable: true }`. `instance.extendLifetime(ms)` moves a sandbox's current deadline (`expires_at`) `ms` later; it never gives a lifetime to a sandbox that has none.
 - **`getUrl()`** exposes the port and returns its preview URL. The URL carries its access token.
 - **`list()`** returns the organization's sandboxes that are not deleted.
 

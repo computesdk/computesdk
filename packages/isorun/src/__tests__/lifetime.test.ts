@@ -1,7 +1,7 @@
 /**
  * Isorun lifetime, mock-only: the declared lifetime, the create `timeout` →
- * `timeoutSec` mapping (fresh and restore), `extendLifetime` (maps to
- * `sandbox.setTimeout(seconds)`, the auto-destroy timer reset from now).
+ * `timeoutSec` mapping (fresh and restore), and no `extendLifetime` (isorun
+ * reports no deadline to move).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -41,7 +41,7 @@ describe('Isorun lifetime (mock-only)', () => {
   })
 
   it('declares no maximum lifetime, with a five-minute default', () => {
-    expect(isorun({ apiKey: 'iso_test' }).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: true })
+    expect(isorun({ apiKey: 'iso_test' }).instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: false })
   })
 
   it('maps timeout to timeoutSec, rounding up; config.timeout then the 300 s default', async () => {
@@ -59,12 +59,8 @@ describe('Isorun lifetime (mock-only)', () => {
     expect((await sandbox.getInfo()).timeout).toBe(3_600_000)
   })
 
-  it('resets the auto-destroy timer from now in whole seconds, never 0', async () => {
+  it('declares no extend: isorun reports no deadline to move', async () => {
     const sandbox = await isorun({ apiKey: 'iso_test' }).instances.create({ timeout: 60_000 })
-    await sandbox.extendLifetime!(600_000)
-    await sandbox.extendLifetime!(1_500)
-    await sandbox.extendLifetime!(1)
-    // 0 would turn the timer off, so the smallest extension is one second.
-    expect(h.state.timeouts).toEqual([600, 2, 1])
+    expect(sandbox.extendLifetime).toBeUndefined()
   })
 })

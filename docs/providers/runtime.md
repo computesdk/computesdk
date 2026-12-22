@@ -116,9 +116,11 @@ try {
 ## Lifetime
 
 A sandbox created without a `timeout` is deleted after 30 minutes.
-`sandbox.extendLifetime(ms)` sets its end to `ms` from now (rounded up to whole
-seconds, at most ten years per call); renewals have no total cap. A sandbox
-with no end (created with `deleteAfterSeconds: 0`) is left as it is.
+`sandbox.extendLifetime(ms)` moves its current end (`deleteAt`) `ms` later,
+rounded up to whole seconds; renewals have no total cap. An end more than ten
+years out (the most Runtime takes) is taken off, so the sandbox is kept until
+deleted, as is a `timeout` that long at create. A sandbox with no end (created
+with `deleteAfterSeconds: 0`) is left as it is. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 ## Commands
 

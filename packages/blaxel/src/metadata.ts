@@ -5,7 +5,7 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
 
 /**
@@ -24,7 +24,15 @@ export interface BlaxelConfig {
 	memory?: number | 4096;
 	/** Default ports for sandbox */
 	ports?: number[] | [3000];
+	/**
+	 * The workspace's quota tier, for the declared lifetime limit (`maxMs`). Without it
+	 * the lowest tier's limit is declared. Timeouts are sent as given either way.
+	 */
+	lifetimePlan?: BlaxelLifetimePlan;
 }
+
+/** Quota tiers with a published expiration limit (see blaxelLifetime). */
+export type BlaxelLifetimePlan = 'tier-0' | 'tier-1';
 
 /**
  * Standard sizes as Blaxel `memory` (MB). Blaxel takes no CPU field: the API
@@ -74,10 +82,15 @@ export const blaxelSizes: InstanceSizeResolver<BlaxelConfig> = (_config, profile
  * maximum, which `maxMsByPlan` cannot express, so they are left out. The adapter
  * sends a ttl/expires (`SandboxRuntime.ttl`/`expires`) only for a create `timeout`.
  */
-export const blaxelLifetime = {
+export const blaxelLifetime: { readonly maxMs: number; readonly maxMsByPlan: Readonly<Record<BlaxelLifetimePlan, number>> } = {
 	maxMs: 604_800_000,
 	maxMsByPlan: { 'tier-0': 604_800_000, 'tier-1': 2_592_000_000 },
-} as const;
+};
+
+/** The lifetime for a config: with `lifetimePlan`, that tier's limit is `maxMs`. */
+export function blaxelLifetimeFor(config: BlaxelConfig = {}): { readonly maxMs: number; readonly maxMsByPlan?: Readonly<Record<string, number>> } {
+	return lifetimeForPlan('Blaxel', blaxelLifetime, config.lifetimePlan);
+}
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };
@@ -102,6 +115,6 @@ export function blaxelMetadata(config: BlaxelConfig = {}): {
 		name: 'blaxel',
 		sizes: createInstanceSizeManager(config, blaxelSizes),
 		regions: createRegionManager(config, blaxelRegions),
-		sandbox: { lifetime: { ...blaxelLifetime, extendable: true }, commandLimit: blaxelCommandLimit, pause: blaxelPauseCapabilities },
+		sandbox: { lifetime: { ...blaxelLifetimeFor(config), extendable: true }, commandLimit: blaxelCommandLimit, pause: blaxelPauseCapabilities },
 	};
 }

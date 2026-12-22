@@ -39,6 +39,7 @@ await sandbox.destroy()
 | `timeout` | | `300000` | Sandbox lifetime in milliseconds |
 | `templateId` | | `base` | Template used when `create()` gets no `templateId` |
 | `sizeTemplates` | | | Template per standard `sizeClass` (see below) |
+| `lifetimePlan` | | | `trial` or `paid`: declares that plan's lifetime limit (1 h or 24 h) instead of the trial's |
 
 ## Sandbox API
 

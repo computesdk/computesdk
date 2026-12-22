@@ -72,7 +72,7 @@ interface KubiConfig {
   apiKey?: string;
   /** API base URL - defaults to KUBI_API_URL or https://api.trykubi.com */
   baseUrl?: string;
-  /** Sandbox lifetime in milliseconds (60 s to 30 days); default 5 minutes */
+  /** Sandbox lifetime in milliseconds (at least 60 s; over 30 days, no end time); default 5 minutes */
   timeout?: number;
 }
 ```
@@ -83,8 +83,9 @@ interface KubiConfig {
   accessibility tree, a live view) through [Kubi's API](https://docs.trykubi.com), for computer-use agents.
 - **Lifetime:** `timeout` becomes the screen's end time; Kubi deletes the screen at that time even if your program
   has gone away.
-  `extendLifetime(ms)` moves the end time to `ms` from now (at most 30 days ahead), never earlier.
-  `instances.lifetime` declares a 30-day max.
+  `extendLifetime(ms)` moves the current end time `ms` later, with no cap; a screen with no end time keeps none. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
+  A `timeout` over 30 days (the most `ends_in_s` takes) gives the screen no end time, so it runs until destroyed.
+  `instances.lifetime` declares no maximum.
 - **Ports:** `getUrl({ port })` opens one of the screen's 3 ports and returns its HTTPS URL.
 - **Environment:** `envs` at create are sourced before every command; a command's own `env` wins.
 - **Size and region:** one size (4 vCPU, 8 GB, 50 GB), in France.

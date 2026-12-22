@@ -33,7 +33,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@blaxel/core": "^0.3.47",
+    "@blaxel/core": "^0.3.48",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

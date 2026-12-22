@@ -82,6 +82,8 @@ interface LumiCageConfig {
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /** Sandbox timeout in milliseconds */
   timeout?: number;
+  /** 'base' or 'pro': declares that plan's maximum lifetime */
+  lifetimePlan?: 'base' | 'pro';
 }
 ```
 
@@ -91,7 +93,7 @@ A LumiCage template fixes CPU and memory. `sizeClass` boots the template set for
 
 ## Lifetime
 
-A sandbox lives 300,000 ms by default (`timeout`). `instance.extendLifetime(ms)` sets it to expire `ms` from now. No maximum lifetime is declared.
+A sandbox lives 300,000 ms by default (`timeout`). `instance.extendLifetime(ms)` moves its current end time `ms` later. The declared maximum is Base's 1 hour; set `lifetimePlan: 'pro'` to declare Pro's 24 hours. A `timeout` is sent as given either way. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 ## Limitations
 

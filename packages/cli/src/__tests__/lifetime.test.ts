@@ -94,15 +94,21 @@ describe('compute sandboxes extend', () => {
     expect(out).toContain('6h of running time');
   });
 
-  it('--for counts from now: it reads createdAt and asks for the elapsed time plus the duration', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(Date.parse(CREATED) + 45 * 60_000));
+  it('--for adds to the current timeout, moving the deadline later', async () => {
     get.mockResolvedValueOnce({ sandbox: sandbox(HOUR) });
-    post.mockResolvedValueOnce({ sandbox: sandbox(45 * 60_000 + 2 * HOUR), hold: null });
+    post.mockResolvedValueOnce({ sandbox: sandbox(3 * HOUR), hold: null });
     const { failed } = await run(['extend', ID, '--for', '2h']);
     expect(failed).toBe(false);
     expect(get).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}`);
-    expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/extend`, { timeoutMs: 45 * 60_000 + 2 * HOUR });
+    expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/extend`, { timeoutMs: 3 * HOUR });
+  });
+
+  it('--for on a sandbox without a timeout says there is nothing to extend', async () => {
+    get.mockResolvedValueOnce({ sandbox: sandbox(null) });
+    const { err, failed } = await run(['extend', ID, '--for', '2h']);
+    expect(failed).toBe(true);
+    expect(err).toMatch(/no timeout/);
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('prints the credit a managed sandbox reserved', async () => {
@@ -133,12 +139,28 @@ describe('compute sandboxes extend', () => {
   });
 
   it('--for past the lifetime limit is refused locally', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(Date.parse(CREATED) + 20 * 24 * HOUR));
-    get.mockResolvedValueOnce({ sandbox: sandbox(HOUR) });
+    get.mockResolvedValueOnce({ sandbox: sandbox(20 * 24 * HOUR) });
     const { err, failed } = await run(['extend', ID, '--for', '5d']);
     expect(failed).toBe(true);
     expect(err).toMatch(/at most 2,147,483,647 ms/);
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('--timeout-ms', () => {
+  it('takes whole ms or a duration with a unit', async () => {
+    post.mockResolvedValue({ sandbox: sandbox(2 * HOUR) });
+    await run(['create', '--timeout-ms', '7200000', '--json']);
+    expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { timeoutMs: 2 * HOUR });
+    await run(['create', '--timeout-ms', '2h', '--json']);
+    expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { timeoutMs: 2 * HOUR });
+  });
+
+  it('refuses zero, junk and a timeout below --min-lifetime before any request', async () => {
+    for (const args of [['--timeout-ms', '0'], ['--timeout-ms', '2x'], ['--timeout-ms', '1h', '--min-lifetime', '2h']]) {
+      const { failed } = await run(['create', ...args]);
+      expect(failed).toBe(true);
+    }
     expect(post).not.toHaveBeenCalled();
   });
 });

@@ -296,11 +296,10 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
 
       lifetime: isorunLifetime,
       commandLimit: isorunCommandLimit,
-      // `setTimeout` resets the auto-destroy timer from now. 0 would disable it, so send at least 1 s.
-      extendLifetime: async (sandbox: Sandbox, ms: number) => {
-        await sandbox.setTimeout(lifetimeSeconds(ms))
-        sandboxTimeouts.set(sandbox, ms)
-      },
+      // No extendLifetime: `setTimeout(seconds)` resets the auto-destroy timer from now (isorun README,
+      // "keep-alive; 0 disables auto-destroy"), and isorun reports no deadline or configured timeout
+      // (`Sandbox.info()` has only `createdAt`; dist/index.d.ts `SandboxInfo`), so the current
+      // deadline can't be moved `ms` later, nor a sandbox without one told apart.
 
       filesystem: {
         readFile: async (sandbox: Sandbox, path: string): Promise<string> => {

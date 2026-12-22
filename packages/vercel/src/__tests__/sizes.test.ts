@@ -2,8 +2,7 @@
  * Vercel standard-size mapping (mock-only; no sandboxes booted).
  *
  * Vercel sizes a sandbox by `resources.vcpus` only (1 or an even number 2-32,
- * 2048 MB RAM per vCPU; Enterprise max 32 vCPU / 64 GB) with a fixed 64 GB
- * disk (32 GB for deprecated `runtime` sandboxes).
+ * 2048 MB RAM per vCPU; Enterprise max 32 vCPU / 64 GB) with a fixed 64 GB disk.
  *
  * Ways the mapping could fail, each covered below:
  * - Wrong shape: a class maps to the wrong vCPU count (memory follows vCPUs,
@@ -11,7 +10,7 @@
  *   the class and the extra RAM is recorded in resolved.
  * - Dropped field: `resources.vcpus` is lost on the plain, snapshot, template
  *   or `source` create branches, or sizeClass leaks to the vendor call.
- * - Wrong disk: resolved.diskMiB not 64 GiB, or not 32 GiB for `runtime`.
+ * - Wrong disk: resolved.diskMiB not 64 GiB.
  * - Conflict accepted: native `resources` (or `vcpus`/`memory`) combined
  *   with sizeClass boots instead of throwing InstanceSizeError('conflict').
  */
@@ -59,10 +58,15 @@ describe('Vercel standard sizes (mock-only)', () => {
     expect(sandbox.sizing).toMatchObject({ requested: { sizeClass }, resolved: { vcpus, memoryMiB, diskMiB: 65536 } });
   });
 
-  it('reports the 32 GiB runtime disk when a deprecated runtime is selected', async () => {
+  it('maps runtime onto Vercel managed images with 64 GiB disk and rejects unknown runtimes', async () => {
     const sandbox = await vercel(config).instances.create({ sizeClass: 'md', runtime: 'node' } as any);
-    expect(create.mock.calls[0]![0]).toMatchObject({ resources: { vcpus: 2 }, runtime: 'node24' });
-    expect(sandbox.sizing?.resolved).toEqual({ vcpus: 2, memoryMiB: 4096, diskMiB: 32768 });
+    const params = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(params).toMatchObject({ resources: { vcpus: 2 }, image: 'vercel/sandbox/node:24' });
+    expect(params).not.toHaveProperty('runtime');
+    expect(sandbox.sizing?.resolved).toEqual({ vcpus: 2, memoryMiB: 4096, diskMiB: 65536 });
+
+    await expect(vercel(config).instances.create({ runtime: 'ruby' } as any))
+      .rejects.toThrow('Unsupported Vercel runtime "ruby"');
   });
 
   it.each([

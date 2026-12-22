@@ -41,6 +41,19 @@ console.log(result.stdout);
 await sandbox.destroy();
 ```
 
+Nested KVM is an explicit opt-in. Configure `bead({ nestedKvm: true })` or
+`bead({ nestedKvm: false })`, independently of `user`. Omit it to inherit the
+template or snapshot's capability.
+
+```typescript
+compute.setConfig({ provider: bead({ nestedKvm: true, user: 'root' }) });
+const nested = await compute.instances.create();
+```
+
+With explicit nested KVM, bead accepts template/snapshot, metadata, environment, CPU, timeout,
+internet, idempotency and request controls. IAM, MCP, network rules, volumes and
+lifecycle options are refused before allocation.
+
 ## Configuration
 
 ```typescript
@@ -53,6 +66,7 @@ interface BeadConfig {
   timeout?: number;
   /** Guest user for commands, processes and filesystem operations. Defaults to the sandbox user. */
   user?: 'root' | 'user';
+  nestedKvm?: boolean;
 }
 ```
 
@@ -63,7 +77,7 @@ interface BeadConfig {
 - **Processes**: `startProcess` returns a handle with stdin, status, wait and kill; a timeout or kill signals the whole process group
 - **Filesystem**: read, write, list, mkdir, exists, remove
 - **Pause/resume**: pause keeps memory and the filesystem; `resume()` reconnects
-- **Lifetime**: 300,000 ms by default (`timeout`); `instance.extendLifetime(ms)` sets the machine to expire `ms` from now. No maximum is declared
+- **Lifetime**: 300,000 ms by default (`timeout`); `instance.extendLifetime(ms)` moves the machine's current end (`getInfo().endAt`) `ms` later. No maximum is declared
 - **Snapshots**: capture a running machine (disk and memory; it keeps running), list and delete them, and start new machines from them (below)
 - **Preview URLs**: `getUrl({ port })` returns the port's preview URL (below); `protocol: 'wss'` gives the same URL with that scheme
 - **Standard sizes**: `sizeClass` picks a bead machine size

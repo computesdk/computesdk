@@ -334,6 +334,22 @@ const handleApiErrors = (response: any) => {
   }
 };
 
+/**
+ * The instance's deadline (DescribeInstance `metadata.deadline`), read fresh, as epoch ms. Every Namespace
+ * instance has one, so a missing or unreadable one is an error.
+ */
+async function deadlineOf(sandbox: NamespaceSandbox): Promise<number> {
+  const responseData = await fetchNamespace(sandbox.token, API_ENDPOINTS.DESCRIBE_INSTANCE, {
+    method: 'POST',
+    body: JSON.stringify({ instance_id: sandbox.instanceId }),
+  });
+  const deadline = Date.parse(responseData?.metadata?.deadline ?? '');
+  if (!Number.isFinite(deadline)) {
+    throw new Error(`Namespace did not report instance ${sandbox.instanceId}'s deadline (metadata.deadline).`);
+  }
+  return deadline;
+}
+
 /** Calls that are safe to repeat: reads, and destroys (a second destroy is a no-op). */
 const IDEMPOTENT_ENDPOINTS = new Set<string>([
   API_ENDPOINTS.DESCRIBE_INSTANCE,
@@ -937,15 +953,17 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options)), options);
       },
 
-      // ExtendInstance `new_deadline` sets the deadline to now + ms; Namespace
-      // ignores an earlier time, so a later deadline is kept
-      // (https://namespace.so/docs/platform/instances/lifecycle.md#deadline).
+      // "Every instance has a deadline, returned in `metadata.deadline`"; ExtendInstance `new_deadline` "Sets a
+      // later time" (https://namespace.so/docs/platform/instances/lifecycle.md#deadline; @namespacelabs/sdk 1.7.0
+      // compute_pb.d.ts `ExtendInstanceRequest`), so it gets that deadline (deadlineOf) plus `ms`.
+      getExpiresAt: async (sandbox: NamespaceSandbox): Promise<Date | null> => new Date(await deadlineOf(sandbox)),
       extendLifetime: async (sandbox: NamespaceSandbox, ms: number): Promise<void> => {
+        const deadline = await deadlineOf(sandbox);
         await fetchNamespace(sandbox.token, API_ENDPOINTS.EXTEND_INSTANCE, {
           method: 'POST',
           body: JSON.stringify({
             instance_id: sandbox.instanceId,
-            new_deadline: new Date(Date.now() + Math.ceil(ms)).toISOString(),
+            new_deadline: new Date(deadline + Math.ceil(ms)).toISOString(),
           }),
         });
       },
