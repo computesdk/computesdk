@@ -45,6 +45,10 @@ it('moves oversized official bootstrap into finite stdin and fixes the effective
   expect(request.cmd.join(' ')).not.toContain('SKIP_SHA256');
   expect(request.cmd.join(' ')).not.toContain('untrusted.invalid');
 });
+it('gives each daemon source its own root, so one left by an earlier release is not checked', () => {
+  const { cmd } = launch('bq_owned', '{}', 'a'.repeat(64));
+  expect(cmd).toContain('HOME=/tmp/briq-computesdk-bq_owned-aaaaaaaaaaaa/home');
+});
 it('pins the hash of the daemon source that daemond persists', () => {
   const script = daemonSeedScript({ name: 'hash-check', ssePort: 38989 });
   const source = /DAEMON_SOURCE=require\('node:zlib'\)\.gunzipSync\(Buffer\.from\('([^']+)'/.exec(script)?.[1];

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -15,7 +15,7 @@ vi.mock('@briq-cloud/sdk', async (importOriginal) => ({
 
 import { briq } from '../index';
 
-type Input = { cmd: string[]; stdin: string; onChunk(chunk: { stream: string; text: string }): void };
+type Input = { cmd: string[]; stdin: string; env: Record<string, string>; onChunk(chunk: { stream: string; text: string }): void };
 let root: string;
 
 beforeAll(async () => {
@@ -24,7 +24,8 @@ beforeAll(async () => {
   state.run.mockImplementation(
     (_id: string, input: Input) =>
       new Promise((resolve) => {
-        const child = execFile(input.cmd[0], input.cmd.slice(1), { cwd: root }, (error, stdout, stderr) => {
+        const env = { ...process.env, ...input.env };
+        const child = execFile(input.cmd[0], input.cmd.slice(1), { cwd: root, env }, (error, stdout, stderr) => {
           input.onChunk({ stream: 'stdout', text: stdout });
           input.onChunk({ stream: 'stderr', text: stderr });
           resolve({ exitCode: error ? (error.code ?? null) : 0, timedOut: false });
@@ -44,15 +45,13 @@ it('runs a command longer than one argument allows from stdin', async () => {
   const result = await instance.runCommand(`printf %s '${long}' | wc -c; cat; echo done; exit 3`);
   expect(result).toMatchObject({ stdout: '100000\ndone\n', exitCode: 3 });
   const [, input] = state.run.mock.calls[0];
-  expect(input.cmd).toEqual(['/bin/sh', '-c', 'eval "$(cat)"']);
+  expect(input.cmd).toEqual(['/bin/sh', '-c', 'eval "$(command -p cat || echo exit 126)"']);
 });
 
-it('starts a long command in the background', async () => {
+it('reads a long command whatever PATH the caller passes', async () => {
   const instance = await sandbox();
-  const out = join(root, 'out');
-  const result = await instance.runCommand(`printf %s '${long}' > '${out}'`, { background: true });
-  expect(result.exitCode).toBe(0);
-  await vi.waitFor(async () => expect(await readFile(out, 'utf8')).toHaveLength(100_000));
+  const result = await instance.runCommand(`printf ok # ${long}`, { env: { PATH: '/nonexistent' } });
+  expect(result).toMatchObject({ stdout: 'ok', exitCode: 0 });
 });
 
 it('keeps a short command as an argument', async () => {

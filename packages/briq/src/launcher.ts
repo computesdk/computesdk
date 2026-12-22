@@ -57,7 +57,8 @@ except Exception:
 `;
 export function launch(id: string, payload: string, daemonHash: string) {
   if (!/^bq_[a-zA-Z0-9]+$/.test(id)) throw fail('invalid_argument', 'Invalid instance identity');
-  const root = `/tmp/briq-computesdk-${id}-0.1.8`;
+  // One root per daemon source: the guard refuses a `daemon.cjs` left by another one.
+  const root = `/tmp/briq-computesdk-${id}-${daemonHash.slice(0, 12)}`;
   const script = daemonSeedScriptCommand(
     { name: `briq-0.1.8-${daemonHash.slice(0, 12)}`, ssePort: 38989 },
     payload,

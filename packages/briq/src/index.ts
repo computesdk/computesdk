@@ -16,7 +16,7 @@ export type { BriqConfig, BriqInstance } from './types';
 const META = 'briq/computesdk-metadata';
 const DIRECTORY = 'briq/computesdk-directory';
 const COMMAND_TIMEOUT = 30000;
-/** The SDK's cap on one argument: a longer command is read from stdin instead. */
+/** The SDK's cap on one argument: a longer foreground command is read from stdin instead. */
 const ARGUMENT_BYTES = 32768;
 const isSize = (value: unknown): value is SandboxSize =>
   typeof value === 'string' && Object.values(BRIQ_SIZES).includes(value as SandboxSize);
@@ -64,19 +64,16 @@ export function briq(config: BriqConfig = {}) {
     command: string,
     options: RunCommandOptions = {},
   ): Promise<CommandResult> => {
-    const long = Buffer.byteLength(command) > ARGUMENT_BYTES;
     if (options.background) {
       // Detached like the other providers: the launcher exits 0 once the command is started.
-      // The command is an argument or the stdin of the script, never part of it. Its output goes
-      // nowhere and its stdin is closed, so nothing keeps the exec stream open.
+      // The command is an argument of the script, never part of it. Its output goes nowhere and
+      // its stdin is closed, so nothing keeps the exec stream open.
       const started = performance.now();
       const launched = await backend().run(instance.id, {
-        cmd: long
-          ? ['/bin/sh', '-c', 'trap "" HUP; s=$(cat); (eval "$s") </dev/null >/dev/null 2>&1 &']
-          : ['/bin/sh', '-c', 'nohup sh -c "$1" </dev/null >/dev/null 2>&1 &', 'sh', command],
+        cmd: ['/bin/sh', '-c', 'nohup sh -c "$1" </dev/null >/dev/null 2>&1 &', 'sh', command],
         cwd: options.cwd ?? directory(instance.id),
         env: options.env ?? {},
-        stdin: long ? command : '',
+        stdin: '',
         timeoutMs: options.timeout ?? COMMAND_TIMEOUT,
         live: false,
         onChunk() {},
@@ -130,12 +127,14 @@ export function briq(config: BriqConfig = {}) {
       }
     }
     const control = payload === undefined ? undefined : launch(instance.id, payload, DAEMON_SHA256);
+    const long = Buffer.byteLength(command) > ARGUMENT_BYTES;
     const started = performance.now();
     let stdout = '';
     let stderr = '';
     const result = await backend().run(instance.id, {
       ...(control ?? {
-        cmd: ['/bin/sh', '-c', long ? 'eval "$(cat)"' : command],
+        // `command -p`: found whatever `PATH` the caller passes, and a failed read is not a success.
+        cmd: ['/bin/sh', '-c', long ? 'eval "$(command -p cat || echo exit 126)"' : command],
         cwd: options.cwd ?? directory(instance.id),
         env: options.env ?? {},
         stdin: long ? command : '',
