@@ -1,0 +1,5 @@
+---
+'@computesdk/runtime': minor
+---
+
+Runtime Cloud: `cpu: 'max'` asks for Runtime's fastest vCPUs, from the config or per create. `memoryMiB` and `diskMiB` now convert to Runtime's GB (10^9 bytes): 16384 MiB was sent as 16 GB, 7% less memory than asked. Volumes: `compute.volume` creates, finds, lists and deletes Runtime volumes, and `volumes: [{ volume, mountPath }]` mounts one at create. Per call, only `cpu`, `memoryGB`, `diskGB`, `idlePauseSeconds`, `autoWake`, `restoreHistoryDays`, `deleteProtection`, `maxCost`, `doors`, `copies`, `makePassword` and `getOrCreate` are forwarded as Runtime's; its generic fields (`user`, `network`, `env`, `secrets`, `run`, ...) go under `config.create`. `envs` within Runtime's create cap (32 vars, 32768 bytes of names and values) become the sandbox's own environment, kept by every handle to it; past it they are sent with every command, as before. A snapshot is one call, and the provider declares what a snapshot keeps. `withruntime` begins loading when the provider is imported, so the first create does not wait for it.

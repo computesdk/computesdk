@@ -1,5 +1,5 @@
 /**
- * @computesdk/runtime — Runtime provider for ComputeSDK.
+ * @computesdk/runtime — Runtime Cloud provider for ComputeSDK.
  *
  * Runtime runs each sandbox as a Firecracker microVM with its own kernel.
  * This provider drives it through Runtime's TypeScript SDK, `withruntime`.
@@ -7,17 +7,25 @@
  * @see https://withruntime.com
  */
 
-import { defineProvider, extendFromNowMs, lifetimeSeconds } from '@computesdk/provider'
+import {
+  defineProvider,
+  extendFromNowMs,
+  isUnifiedVolumeMounts,
+  lifetimeSeconds,
+  resolveVolumeRef,
+} from '@computesdk/provider'
 
 import type {
   CommandResult,
   DeclaredCommandLimit,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  CreateVolumeOptions,
   FileEntry,
   ListSnapshotsOptions,
   RunCommandOptions,
   SandboxInfo,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 import type {
   Runtime,
@@ -25,6 +33,7 @@ import type {
   SandboxCreate,
   SandboxInfo as RuntimeSandboxInfo,
   Stored as RuntimeSnapshotRecord,
+  VolumeCreate,
 } from 'withruntime'
 
 export type { RuntimeSandbox }
@@ -56,7 +65,9 @@ export interface RuntimeConfig {
   /**
    * Defaults for every sandbox this provider creates: `image`, `vcpu`,
    * `memoryGB`, `diskGB`, `network`, `deleteAfterSeconds` and any other field
-   * Runtime's create accepts. Per-call options override them.
+   * Runtime's create accepts. Per-call options override them; a call gives only `cpu`,
+   * `memoryGB`, `diskGB`, `idlePauseSeconds`, `autoWake`, `restoreHistoryDays`,
+   * `deleteProtection`, `maxCost`, `doors`, `copies`, `makePassword` and `getOrCreate` as Runtime's.
    */
   create?: RuntimeCreateFields
   /** `private` (default): the URL from getUrl carries a signed token. `public`: anyone with the address. */
@@ -79,6 +90,13 @@ export interface RuntimeSnapshot {
   }
 }
 
+/** A Runtime volume as ComputeSDK's volume manager returns it. */
+export interface RuntimeVolume {
+  id: string
+  name?: string
+  native: RuntimeSnapshotRecord
+}
+
 type RuntimeModule = typeof import('withruntime')
 
 /** Timed-out commands report this exit code, as `timeout(1)` does. */
@@ -96,7 +114,39 @@ const DEFAULT_LIFETIME_MS = 1_800_000
 const MAX_DELETE_AFTER_SECONDS = 315_360_000
 /** The longest a command may run through Runtime's exec: 24 hours. */
 const MAX_COMMAND_TIMEOUT_MS = 86_400_000
-const MIB_PER_GB = 1024
+const BYTES_PER_MIB = 1024 * 1024
+/** Runtime's GB: 10^9 bytes, as its API says memory and disk ("in GB (10^9 bytes)"). */
+const BYTES_PER_GB = 1e9
+/** A volume's size when a create names none, in MiB: 4 GiB. */
+const DEFAULT_VOLUME_MIB = 4096
+/** Runtime's volume IDs are UUIDs; anything else names a volume by its name. */
+const VOLUME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** What each vCPU is (`cpu`): `standard`, or `max`, Runtime's fastest (AMD Zen 5). */
+const CPU_CLASSES = new Set(['standard', 'max'])
+/**
+ * Runtime's create fields a call may give as they are: only names no other provider's options use,
+ * plus the sizes. Any other option is ComputeSDK's (mapped below) or may be another provider's
+ * (`network`, `run`, `user`, `secrets`, `env`, ...), since `compute` falls back across providers with
+ * the same options, so it is not sent: Runtime's generic fields go under `config.create`. `cpu` is
+ * sent only as Runtime's class, `standard` or `max`, since other providers give it as cores.
+ */
+const RUNTIME_CREATE_FIELDS = new Set([
+  'idlePauseSeconds', 'autoWake', 'restoreHistoryDays', 'deleteProtection', 'maxCost', 'doors',
+  'copies', 'makePassword', 'getOrCreate', 'memoryGB', 'diskGB',
+])
+/** The most a create's `env` holds: "at most 32 and 32768 bytes of names and values" (withruntime `SandboxCreate`). */
+const MAX_CREATE_ENV_VARS = 32
+const MAX_CREATE_ENV_BYTES = 32_768
+
+/** MiB, as ComputeSDK sizes memory and disk, in Runtime's GB (10^9 bytes): 16384 MiB is 17.18 GB. */
+function mibToGB(mib: number): number {
+  return (mib * BYTES_PER_MIB) / BYTES_PER_GB
+}
+
+/** Runtime's GB in whole MiB. */
+function gbToMiB(gb: number): number {
+  return Math.round((gb * BYTES_PER_GB) / BYTES_PER_MIB)
+}
 
 /**
  * The exit code a shell would report. Runtime's API gives a command killed by
@@ -126,6 +176,10 @@ function loadSdk(): Promise<RuntimeModule> {
   return sdk
 }
 
+// Begun as this module loads, as a static import would be (e2b, modal and
+// daytona import their SDKs at the top): the first create does not wait for it.
+loadSdk().catch(() => {})
+
 const clients = new WeakMap<RuntimeConfig, Promise<Runtime>>()
 
 function getClient(config: RuntimeConfig): Promise<Runtime> {
@@ -143,8 +197,11 @@ function getClient(config: RuntimeConfig): Promise<Runtime> {
 }
 
 interface SandboxState {
-  /** Environment variables given at create, applied to every command. */
-  env: Record<string, string>
+  /**
+   * Create-time `envs` too many or too large for Runtime's create `env`, sent with every command
+   * instead, as 0.1.x sent them all.
+   */
+  env?: Record<string, string>
   /** The lifetime set at create, in milliseconds. */
   timeoutMs?: number
   config: RuntimeConfig
@@ -170,7 +227,7 @@ function track(
   config: RuntimeConfig,
   extra: Partial<SandboxState> = {},
 ): RuntimeSandbox {
-  sandboxState.set(sandbox, { env: {}, ...sandboxState.get(sandbox), ...extra, config })
+  sandboxState.set(sandbox, { ...sandboxState.get(sandbox), ...extra, config })
   return sandbox
 }
 
@@ -227,19 +284,74 @@ function configuredCreate(create: RuntimeCreateFields = {}): SandboxCreate {
     funding: _funding,
     ...body
   } = create
-  if (memoryMiB !== undefined) body.memoryGB ??= memoryMiB / MIB_PER_GB
-  if (diskMiB !== undefined) body.diskGB ??= diskMiB / MIB_PER_GB
+  if (memoryMiB !== undefined) body.memoryGB ??= mibToGB(memoryMiB)
+  if (diskMiB !== undefined) body.diskGB ??= mibToGB(diskMiB)
   if (timeoutSeconds !== undefined) body.deleteAfterSeconds ??= timeoutSeconds
   return body
 }
 
-/** Maps ComputeSDK's create options onto Runtime's create body. */
-function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}): SandboxCreate {
+/** Runtime's own create fields given per call, and its cpu class. */
+function nativeCreate(options: CreateInstanceOptions): RuntimeCreateFields {
+  const native: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(options)) {
+    if (RUNTIME_CREATE_FIELDS.has(key) && value !== undefined) native[key] = value
+  }
+  const cpu = (options as { cpu?: unknown }).cpu
+  if (typeof cpu === 'string') {
+    if (!CPU_CLASSES.has(cpu)) throw new Error(`Runtime's cpu is 'standard' or 'max', not ${JSON.stringify(cpu)}`)
+    native.cpu = cpu
+  }
+  return native as RuntimeCreateFields
+}
+
+/** ComputeSDK's volume mounts as Runtime's: one volume, by ID or name, mounted read-write. */
+function volumeMounts(volumes: unknown): SandboxCreate['volumes'] {
+  if (volumes === undefined || (Array.isArray(volumes) && volumes.length === 0)) return undefined
+  if (!isUnifiedVolumeMounts(volumes)) throw new Error('Runtime volumes are a list of { volume, mountPath }')
+  if (volumes.length > 1) throw new Error('Runtime mounts one volume at most in a sandbox')
+  return volumes.map((mount) => {
+    if (mount.readOnly) throw new Error('Runtime mounts a volume read-write only')
+    const ref = resolveVolumeRef(mount.volume)
+    // Runtime's own shape, `path`, is read as well as ComputeSDK's `mountPath`.
+    return { volume: (ref.id ?? ref.name)!, path: mount.mountPath ?? (mount as { path?: string }).path! }
+  })
+}
+
+/** Whether an environment fits Runtime's create `env`: at most 32 vars and 32768 bytes of names and values. */
+function fitsCreateEnv(env: Record<string, string>): boolean {
+  const entries = Object.entries(env)
+  if (entries.length > MAX_CREATE_ENV_VARS) return false
+  const encoder = new TextEncoder()
+  let bytes = 0
+  for (const [name, value] of entries) bytes += encoder.encode(name).length + encoder.encode(value).length
+  return bytes <= MAX_CREATE_ENV_BYTES
+}
+
+/**
+ * Maps ComputeSDK's create options onto Runtime's create body, and the `envs` that did not fit it,
+ * to be sent with every command.
+ */
+function createBody(
+  config: RuntimeConfig,
+  options: CreateInstanceOptions = {},
+): { body: SandboxCreate; commandEnv?: Record<string, string> } {
   const image = options.templateId ?? options.image
   if (image && options.snapshotId) {
     throw new Error('Runtime starts a sandbox from an image or a snapshot, not both')
   }
-  const body = configuredCreate(config.create)
+  // `envs` within Runtime's create cap are the sandbox's own environment, held by Runtime:
+  // every command and process gets them, from any handle to it (getById, list) as from this
+  // one. Past the cap, all of them are sent with each command instead, as 0.1.x did.
+  const env = validateEnvironment(options.envs)
+  const body = configuredCreate({ ...config.create, ...nativeCreate(options) })
+  let commandEnv: Record<string, string> | undefined
+  if (Object.keys(env).length > 0) {
+    const merged = { ...body.env, ...env }
+    if (fitsCreateEnv(merged)) body.env = merged
+    else commandEnv = env
+  }
+  const volumes = volumeMounts(options.volumes)
+  if (volumes) body.volumes = volumes
   if (image) {
     body.image = image
     delete body.from
@@ -262,9 +374,9 @@ function createBody(config: RuntimeConfig, options: CreateInstanceOptions = {}):
   const vcpu = firstNumber(options.vcpus, options.vcpu)
   if (vcpu !== undefined) body.vcpu = vcpu
   const memoryMiB = firstNumber(options.memoryMiB, options.memMiB)
-  if (memoryMiB !== undefined) body.memoryGB = memoryMiB / MIB_PER_GB
-  if (options.diskMiB !== undefined) body.diskGB = options.diskMiB / MIB_PER_GB
-  return body
+  if (memoryMiB !== undefined) body.memoryGB = mibToGB(memoryMiB)
+  if (options.diskMiB !== undefined) body.diskGB = mibToGB(options.diskMiB)
+  return { body, ...(commandEnv ? { commandEnv } : {}) }
 }
 
 function status(state: RuntimeSandboxInfo['state']): SandboxInfo['status'] {
@@ -288,19 +400,28 @@ function toSnapshot(snapshot: RuntimeSnapshotRecord): RuntimeSnapshot {
   }
 }
 
+function toVolume(volume: RuntimeSnapshotRecord): RuntimeVolume {
+  return { id: volume.id, ...(volume.name ? { name: volume.name } : {}), native: volume }
+}
+
+/** The newest volume of this name in the project, or null. */
+async function volumeByName(client: Runtime, name: string): Promise<RuntimeVolume | null> {
+  for await (const volume of client.volumes.list({ name, limit: 1 })) return toVolume(volume)
+  return null
+}
+
 async function runCommand(
   sandbox: RuntimeSandbox,
   command: string,
   options: RunCommandOptions = {},
 ): Promise<CommandResult> {
   const startedAt = Date.now()
-  const state = sandboxState.get(sandbox)
   const timeoutMs =
     options.timeout === undefined ? undefined : positiveMs(options.timeout, 'command timeout')
   if (timeoutMs !== undefined && timeoutMs > MAX_COMMAND_TIMEOUT_MS) {
     throw new Error('Runtime command timeout cannot exceed 86400000 milliseconds (24 hours)')
   }
-  const env = { ...state?.env, ...validateEnvironment(options.env) }
+  const env = { ...sandboxState.get(sandbox)?.env, ...validateEnvironment(options.env) }
   const shared = {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(Object.keys(env).length > 0 ? { env } : {}),
@@ -355,20 +476,25 @@ async function runCommand(
  */
 const RUNTIME_COMMAND_LIMIT: DeclaredCommandLimit = { unbounded: true }
 
-export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, RuntimeSnapshot>({
+export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, RuntimeSnapshot, RuntimeVolume>({
   name: 'runtime',
   methods: {
     instances: {
       create: async (config: RuntimeConfig, options?: CreateInstanceOptions) => {
-        const env = validateEnvironment(options?.envs)
-        const body = createBody(config, options)
+        const { body, commandEnv } = createBody(config, options)
         const client = await getClient(config)
-        const sandbox = await client.sandboxes.create(
-          body,
-          options?.signal ? { signal: options.signal } : {},
-        )
+        const sandbox = await client.sandboxes
+          .create(body, options?.signal ? { signal: options.signal } : {})
+          .catch((error: unknown) => {
+            // A volume is attached to one sandbox at a time: a refused mount is not
+            // one that waiting fixes, so ComputeSDK's core does not retry it.
+            if (body.volumes && (error as { status?: unknown })?.status === 409) {
+              Object.assign(error as object, { volumeHeld: true })
+            }
+            throw error
+          })
         track(sandbox, config, {
-          env,
+          ...(commandEnv ? { env: commandEnv } : {}),
           // The lifetime Runtime was given: whole seconds, rounded up.
           ...(body.deleteAfterSeconds ? { timeoutMs: body.deleteAfterSeconds * 1000 } : {}),
         })
@@ -436,8 +562,9 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
             labels: info.labels,
             state: info.state,
             vcpu: info.vcpu,
-            memoryMiB: info.memoryGB === undefined ? undefined : info.memoryGB * MIB_PER_GB,
-            diskMiB: info.diskGB === undefined ? undefined : info.diskGB * MIB_PER_GB,
+            memoryMiB: info.memoryGB === undefined ? undefined : gbToMiB(info.memoryGB),
+            diskMiB: info.diskGB === undefined ? undefined : gbToMiB(info.diskGB),
+            cpu: info.cpu,
             expiresAt: info.deleteAt,
           },
         }
@@ -544,14 +671,25 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
     snapshot: {
       create: async (config: RuntimeConfig, sandboxId: string, options?: CreateSnapshotOptions) => {
         const client = await getClient(config)
-        const sandbox = await client.sandboxes.get(sandboxId)
         const labels = toLabels(options?.metadata)
-        const snapshot = await sandbox.snapshot({
+        // One call: the snapshot, with no read of the sandbox before it.
+        const snapshot = await client.sandboxes.snapshot(sandboxId, {
           ...(options?.name ? { name: options.name } : {}),
           ...(labels ? { labels } : {}),
         })
         return toSnapshot(snapshot)
       },
+
+      // A snapshot keeps the whole sandbox, its memory and processes too, and its
+      // source runs on. One still making starts copies at once, as many as asked.
+      capabilities: {
+        scope: 'rootfs',
+        memory: true,
+        destroysSource: false,
+        source: 'kept',
+        fork: true,
+        readiness: 'immediate',
+      } satisfies SnapshotCapabilities,
 
       list: async (config: RuntimeConfig, options?: ListSnapshotsOptions) => {
         const client = await getClient(config)
@@ -572,6 +710,54 @@ export const runtime = defineProvider<RuntimeSandbox, RuntimeConfig, never, Runt
         const client = await getClient(config)
         try {
           await client.snapshots.delete(snapshotId)
+        } catch (error) {
+          if (!isNotFound(error)) throw error
+        }
+      },
+    },
+
+    // A volume is a disk that outlives the sandboxes it is attached to: mounted at a
+    // sandbox's create (`volumes`), one sandbox at a time, given back when it is deleted.
+    volume: {
+      create: async (config: RuntimeConfig, options: CreateVolumeOptions) => {
+        // Runtime's own fields pass through; a mount path is chosen per sandbox, at its create.
+        const { sizeBytes, ...input } = options as CreateVolumeOptions & VolumeCreate
+        delete (input as { mountPath?: string }).mountPath
+        if (sizeBytes !== undefined) input.sizeMiB = Math.ceil(sizeBytes / BYTES_PER_MIB)
+        if (input.sizeMiB === undefined && input.from === undefined) input.sizeMiB = DEFAULT_VOLUME_MIB
+        const client = await getClient(config)
+        return toVolume((await client.volumes.create(input)).info)
+      },
+
+      get: async (config: RuntimeConfig, idOrName: string) => {
+        const client = await getClient(config)
+        if (!VOLUME_ID.test(idOrName)) return volumeByName(client, idOrName)
+        try {
+          return toVolume((await client.volumes.get(idOrName)).info)
+        } catch (error) {
+          if (isNotFound(error)) return null
+          throw error
+        }
+      },
+
+      list: async (config: RuntimeConfig, options?: { limit?: number }) => {
+        const client = await getClient(config)
+        const volumes: RuntimeVolume[] = []
+        for await (const volume of client.volumes.list(
+          options?.limit ? { limit: Math.min(options.limit, 200) } : {},
+        )) {
+          volumes.push(toVolume(volume))
+          if (options?.limit && volumes.length >= options.limit) break
+        }
+        return volumes
+      },
+
+      delete: async (config: RuntimeConfig, idOrName: string) => {
+        const client = await getClient(config)
+        const id = VOLUME_ID.test(idOrName) ? idOrName : (await volumeByName(client, idOrName))?.id
+        if (!id) return
+        try {
+          await client.volumes.delete(id)
         } catch (error) {
           if (!isNotFound(error)) throw error
         }
