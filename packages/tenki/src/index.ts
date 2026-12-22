@@ -25,6 +25,7 @@ import {
   LuxorSandbox,
   TemplateSpec,
   type Template,
+  type TemplateBuild,
   Session,
   type SessionState,
   type CreateOptions,
@@ -347,9 +348,12 @@ async function shellReadFile(session: Session, path: string): Promise<string> {
 }
 
 async function shellReaddir(session: Session, path: string): Promise<FileEntry[]> {
+  const list = `find ${shellQuote(path)} -mindepth 1 -maxdepth 1`;
+  // BusyBox find (Alpine) has no -printf; its stat prints the same fields, with whole-second times.
   const out = await shellOrThrow(
     session,
-    `find ${shellQuote(path)} -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\n'`,
+    `if find / -maxdepth 0 -printf '' 2>/dev/null; then ${list} -printf '%y\\t%s\\t%T@\\t%f\\n'; ` +
+      `else ${list} -exec stat -c '%F\t%s\t%Y\t%n' {} +; fi`,
   );
   return out
     .split("\n")
@@ -357,8 +361,8 @@ async function shellReaddir(session: Session, path: string): Promise<FileEntry[]
     .map((line) => {
       const [kind, size, mtime, ...name] = line.split("\t");
       return {
-        name: name.join("\t"),
-        type: kind === "d" ? ("directory" as const) : ("file" as const),
+        name: basename(name.join("\t")),
+        type: kind === "d" || kind === "directory" ? ("directory" as const) : ("file" as const),
         size: Number(size),
         modified: new Date(Number(mtime) * 1000),
       };
@@ -444,7 +448,7 @@ export interface LuxorTemplate {
   provider: "tenki";
   name: string;
   createdAt: Date;
-  /** Pass this ref to instances.create({ templateId }). */
+  /** Image the template builds; instances.create({ templateId }) takes this or `id`. */
   imageRef?: string;
   containerImageDigest?: string;
 }
@@ -458,6 +462,14 @@ function toTemplate(template: Template, build = template.latestBuild): LuxorTemp
     imageRef: build?.image?.ref,
     containerImageDigest: build?.provenance?.containerImageDigest,
   };
+}
+
+const TEMPLATE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Luxor boots image refs, not template ids. A bare template name is its ref in the caller's workspace. */
+async function templateImageRef(client: LuxorSandbox, templateId: string): Promise<string> {
+  const template = await client.getTemplate(templateId);
+  return template.latestBuild?.image?.ref || template.name;
 }
 
 // Template operations return plain data, so their transport can close as soon as the RPCs finish.
@@ -479,7 +491,11 @@ const luxorProvider = defineProvider<Session, LuxorConfig, LuxorTemplate>({
     instances: {
       create: async (config, options) => {
         const client = getClient(config);
-        const session = await client.createAndWait(toCreateOptions(config, options));
+        const createOptions = toCreateOptions(config, options);
+        if (options?.templateId && TEMPLATE_ID.test(options.templateId)) {
+          createOptions.image = await templateImageRef(client, options.templateId);
+        }
+        const session = await client.createAndWait(createOptions);
         if (options?.timeout !== undefined && options.timeout > LUXOR_MAX_INITIAL_LIFETIME_MS) {
           try {
             await extendSessionFromNow(session, options.timeout);
@@ -654,8 +670,10 @@ const luxorProvider = defineProvider<Session, LuxorConfig, LuxorTemplate>({
           const template = existing
             ? await client.updateTemplate(existing, { spec })
             : await client.createTemplate({ ...scope, name, spec });
+          let build: TemplateBuild | undefined;
           try {
-            const build = await client.buildTemplate(template, { waitForCompletion: true });
+            build = await client.buildTemplate(template);
+            build = await client.waitForTemplateBuild(build);
             if (build.state !== "READY" || !build.image?.ref) {
               throw new Error(`Luxor template build ${build.id} did not produce a bootable image: ${build.error || build.state}`);
             }
@@ -663,6 +681,8 @@ const luxorProvider = defineProvider<Session, LuxorConfig, LuxorTemplate>({
           } catch (error) {
             if (!existing) {
               try {
+                // Luxor refuses to delete a template while it builds, and to cancel a build that finished.
+                if (build) await client.cancelTemplateBuild(build.id).catch(() => {});
                 await client.deleteTemplate(template.id);
               } catch (cleanupError) {
                 throw Object.assign(
