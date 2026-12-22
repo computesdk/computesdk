@@ -59,6 +59,25 @@ describe('Heaven projects', () => {
     expect(await box.runCommand('node -v')).toMatchObject({ exitCode: 127, stdout: 'node: not found' });
   });
 
+  it.each([
+    { listening: ['onStderr'], heard: 'onStderr' },
+    { listening: ['onStdout'], heard: 'onStdout' },
+    { listening: ['onStdout', 'onStderr'], heard: 'onStdout' },
+  ])('streams the combined output once to $heard with $listening', async ({ listening, heard }) => {
+    const bytes = new TextEncoder().encode('one é two');
+    const part = (from: number, to: number) => ({
+      output: btoa(String.fromCharCode(...bytes.slice(from, to))), next: to, pending: to < bytes.length,
+    });
+    // The first read ends inside a character.
+    fixture(ready, { job: 'job3', output: '', pending: true }, part(0, 5), part(5, bytes.length),
+      { job: 'job3', output: btoa(String.fromCharCode(...bytes)), pending: false, exit_code: 3 });
+    const box = await heaven(project).instances.create();
+    const seen: string[] = [];
+    const callbacks = Object.fromEntries(listening.map(name => [name, (text: string) => seen.push(`${name}:${text}`)]));
+    expect(await box.runCommand('build', callbacks)).toMatchObject({ exitCode: 3, stdout: 'one é two', stderr: '' });
+    expect(seen).toEqual([`${heard}:one `, `${heard}:é two`]);
+  });
+
   it('reuses the create operation after a lost reply', async () => {
     const calls = fixture(new TypeError('lost reply'), ready);
     const box = await heaven(project).instances.create();

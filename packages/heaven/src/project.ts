@@ -39,16 +39,17 @@ async function release(box: Sandbox) {
 async function run(box: Sandbox, command: string, options: RunCommandOptions = {}) {
   const start = Date.now();
   const timeoutMs = options.timeout && options.timeout > 0 ? Math.ceil(options.timeout) + 5000 : 3_600_000;
-  const streaming = !!(options.onStdout || options.onStderr);
-  const job = await box.exec(commandText(command, options), { timeoutMs, wait: !streaming });
-  if (streaming) {
+  // Heaven returns one combined stream. Send it to a single callback.
+  const onOutput = options.onStdout ?? options.onStderr;
+  const job = await box.exec(commandText(command, options), { timeoutMs, wait: !onOutput });
+  if (onOutput) {
     const decoder = new TextDecoder();
     for await (const bytes of job.stream(0, { signal: AbortSignal.timeout(timeoutMs) })) {
       const text = decoder.decode(bytes, { stream: true });
-      if (text) options.onStdout?.(text);
+      if (text) onOutput(text);
     }
     const tail = decoder.decode();
-    if (tail) options.onStdout?.(tail);
+    if (tail) onOutput(tail);
   }
   const done = job.pending ? await job.wait({ timeoutMs }) : job;
   if (done.exitCode === undefined) throw new Error('Heaven returned no command exit code.');
