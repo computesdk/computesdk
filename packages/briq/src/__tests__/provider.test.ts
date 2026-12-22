@@ -64,6 +64,13 @@ vi.mock('@briq-cloud/sdk', async (importOriginal) => ({
   }),
 }));
 import { briq } from '../index';
+/** The status a reconnect reads before it connects: the row the native fixture made, as the API holds it. */
+const status: typeof fetch = async (url) => {
+  const row = state.rows.find((r) => String(url).endsWith(`/v1/briqs/${r.id}`));
+  if (!row) return Response.json({ error: { code: 'not_found', message: 'gone' } }, { status: 404 });
+  const labels = { ...row.labels, 'briq/computesdk-provider': '1' };
+  return Response.json({ briq: { ...row, labels, image: launcher.IMAGE }, costLine: '' });
+};
 let root: string;
 let payload: string | undefined;
 const daemonPids = new Set<number>();
@@ -137,7 +144,7 @@ afterAll(async () => {
 it('fails unsupported create policy before allocation', async () => {
   const provider = briq({ apiKey: 'fixture' });
   for (const options of [
-    { image: 'other' },
+    { image: 'not an image' },
     { resources: { vcpus: 2 } },
     { egress: {} },
     { volumes: [{ volume: 'x', mountPath: '/x' }] },
@@ -269,7 +276,7 @@ it('uses real official process handles for UTF-8 stdin, status, wait and acknowl
     'briq/computesdk-directory': root,
   });
   expect(state.files.mkdir).toHaveBeenCalledWith(instance.instanceId, root);
-  const reconnected = await briq({ apiKey: 'fixture' }).instances.getById(instance.instanceId);
+  const reconnected = await briq({ apiKey: 'fixture', fetch: status }).instances.getById(instance.instanceId);
   expect((await reconnected!.getInfo()).metadata).toEqual({ purpose: 'fixture' });
   await reconnected!.runCommand('pwd');
   expect(state.run.mock.calls.at(-1)?.[1].cwd).toBe(root);
@@ -371,7 +378,7 @@ it('inherits exact persisted guest env after reconnect and applies per-call over
     DAEMOND_NODE_SKIP_SHA256: '1',
   };
   const first = await initial.instances.create({ directory: root, envs });
-  const reconnect = briq({ apiKey: 'fixture' });
+  const reconnect = briq({ apiKey: 'fixture', fetch: status });
   const instance = await reconnect.instances.getById(first.instanceId);
   expect(instance).not.toBeNull();
   const reads = state.run.mock.calls.filter(

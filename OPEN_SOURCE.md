@@ -40,6 +40,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Cloudflare** | `CLOUDFLARE_SANDBOX_URL`, `CLOUDFLARE_SANDBOX_API_KEY` | Edge computing |
 | **Cocoon Stack** | `COCOONSTACK_API_URL`, `COCOONSTACK_API_KEY` | Self-hosted microVM sandboxes from warm pools |
 | **CodeSandbox** | `CSB_API_KEY` | Collaborative development |
+| **Corevelos** | `COREVELOS_API_KEY` (+ optional `COREVELOS_API_URL`) | Hardware-isolated MicroVM sandboxes with streaming commands, native files, preview URLs, memory-preserving pause/resume, snapshots, templates, and volumes |
 | **CreateOS** | `CREATEOS_SANDBOX_API_KEY`, `CREATEOS_SANDBOX_BASE_URL` | VM sandboxes with pause/resume/fork snapshots |
 | **Daytona** | `DAYTONA_API_KEY` | Development workspaces |
 | **DigitalOcean** | `DIGITALOCEAN_ACCESS_TOKEN` (+ optional `DIGITALOCEAN_API_URL`) | Hardware-isolated microVM sandboxes with native exec and `/workspace` files |
@@ -71,6 +72,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Offstage** | `OFFSTAGE_API_KEY` | Real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions |
 | **OpenComputer** | `OPENCOMPUTER_API_KEY` | Persistent cloud VMs with checkpoints and preview URLs |
 | **Orble** | `ORBLE_API_KEY` | Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs |
+| **PC Place** | `PCPLACE_API_KEY` | Always-on Linux VMs with their own kernel, pause/resume with memory, and public HTTPS port URLs |
 | **Pethost** | `PETHOST_TOKEN` | Firecracker microVM sandboxes with native commands and files, port URLs, pause with memory kept, and templates |
 | **Platinum** | `PLATINUM_API_KEY` | MicroVM sandboxes with per-create CPU and memory and preview URLs |
 | **Promigence** | `PROMIGENCE_API_KEY` | Production-grade sandboxes for AI agents, with filesystem and streaming output |
@@ -285,6 +287,7 @@ npm install @computesdk/gcp              # Google Cloud providers (Cloud Run: @c
 npm install @computesdk/cloudflare       # Cloudflare provider
 npm install @computesdk/cocoonstack      # Cocoon Stack provider
 npm install @computesdk/codesandbox      # CodeSandbox provider
+npm install @computesdk/corevelos        # Corevelos MicroVM sandbox provider
 npm install @computesdk/createos-sandbox # CreateOS VM sandbox provider
 npm install @computesdk/cubicle          # Cubicle provider
 npm install @computesdk/daytona          # Daytona provider
@@ -316,6 +319,7 @@ npm install @computesdk/novita           # Novita Sandbox provider
 npm install @computesdk/offbox           # Offbox sandboxes
 npm install @computesdk/offstage         # Offstage macOS sandboxes
 npm install @computesdk/orble            # Orble provider
+npm install @computesdk/pcplace          # PC Place Linux VMs
 npm install @computesdk/pethost          # Pethost Agent Sandboxes provider
 npm install @computesdk/platform         # ComputeSDK Platform hosted sandboxes (managed compute or own keys)
 npm install @computesdk/platinum         # Platinum provider
@@ -360,6 +364,7 @@ See individual provider READMEs for details:
 - **[@computesdk/cloudflare](./packages/cloudflare)** - Edge computing sandboxes
 - **[@computesdk/cocoonstack](./packages/cocoonstack)** - Self-hosted microVM sandboxes served from warm pools by sandboxd
 - **[@computesdk/codesandbox](./packages/codesandbox)** - Collaborative development
+- **[@computesdk/corevelos](./packages/corevelos)** - Hardware-isolated MicroVM sandboxes with streaming commands, native files, preview URLs, memory-preserving pause/resume, snapshots, templates, and volumes
 - **[@computesdk/createos-sandbox](./packages/createos-sandbox)** - NodeOps VM sandboxes, with pause/resume/fork snapshots and a native-handle escape hatch
 - **[@computesdk/cubicle](./packages/cubicle)** - QEMU/KVM microVM sandboxes with native command streaming, filesystem operations, memory-preserving pause/resume, and decoupled snapshots
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
@@ -389,6 +394,7 @@ See individual provider READMEs for details:
 - **[@computesdk/offbox](./packages/offbox)** - Sandboxes that sleep with their memory and wake on the next command, with streamed commands, files, share links and disk snapshots
 - **[@computesdk/offstage](./packages/offstage)** - Real macOS sandboxes on Apple silicon for AI agents and CI, with commands, files, Xcode, iOS simulators and GUI sessions
 - **[@computesdk/orble](./packages/orble)** - Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs
+- **[@computesdk/pcplace](./packages/pcplace)** - Always-on Linux VMs with their own kernel, pause/resume with memory, and public HTTPS port URLs
 - **[@computesdk/pethost](./packages/pethost)** - Pethost Agent Sandboxes: Firecracker microVMs with native commands and files, port URLs, pause with memory kept, and templates
 - **[@computesdk/platform](./packages/platform)** - ComputeSDK Platform hosted sandboxes: managed compute or your own provider keys, one API and sandbox ID space
 - **[@computesdk/platinum](./packages/platinum)** - MicroVM sandboxes with per-create CPU and memory and preview URLs

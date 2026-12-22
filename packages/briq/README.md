@@ -65,10 +65,53 @@ Without a key, the first call fails with the setup steps.
 | `metadata` | A JSON object, 1024 characters serialized. Returned by `getInfo`. |
 | `directory` | Absolute path used as the working directory. Default `/workspace`. |
 | `sizeClass` | `sm`, `md`, `lg` or `xl`. See [Sizes](#sizes). |
+| `image` | An OCI image reference (`ubuntu:24.04`) to boot instead of the sandbox image. Commands and the filesystem work; `startProcess` needs Node in the image and is refused otherwise. The image needs `sh`, `mkdir` and `sleep`, and `python3` for filesystem metadata calls. `getById`, `list` and `destroy` reach it from any process, through the image recorded on it. |
+| `snapshotVolume` | `true`, or `{ gb }` (1 to 100, default 4): mounts a volume at `/workspace` so the instance can be snapshotted. Not with `envs` or `image`. |
+| `snapshotId` | Creates the instance from a snapshot (see [Snapshots](#snapshots)). |
 | `signal` | Cancels creation. |
 
-Other options are refused before anything is created: `timeout`, `image`, templates, snapshots,
-`resources`, `volumes` and `egress`.
+`timeout` is accepted and ignored: Briq has no lifetime cap. Other options are refused before anything
+is created: templates, `resources`, `volumes` and `egress`.
+
+## Filesystem paths
+
+A relative path resolves against the instance's working directory (`directory`, `/workspace` by
+default), where its commands run too. Reading through a symbolic link follows it.
+
+## Snapshots
+
+`snapshotVolume: true` mounts a 4 GB volume at `/workspace`; set another size with
+`snapshotVolume: { gb: 20 }`. The volume counts against your plan's disk on every instance that
+holds it, snapshots and restores included, until that instance or snapshot is deleted.
+
+A snapshot is a stopped fork of an instance created with `snapshotVolume`: Briq copies the disk of
+the running source, the `/workspace` volume and the rest of the root disk, and leaves the source
+running. A restore is a new instance forked from the snapshot, which stays as it was. Memory,
+running processes and the memory-backed mounts (`/run`, `/dev`) are not kept, `/tmp` is emptied
+when the restored instance boots, and Briq writes `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` anew at every boot, so changes to them do not survive. The copy is taken while the source runs: write what must
+survive and let it settle before snapshotting; a filesystem sync is attempted, not guaranteed.
+
+```typescript
+const source = await compute.instances.create({ snapshotVolume: true });
+await source.filesystem.writeFile('notes.txt', 'kept');
+
+const snapshot = await compute.snapshot.create(source.instanceId);
+const restored = await compute.instances.create({ snapshotId: snapshot.id });
+console.log(await restored.filesystem.readFile('notes.txt'));
+
+await compute.snapshot.delete(snapshot.id);
+```
+
+A snapshot holds a copy of the disk until it is deleted and is a stopped Briq named `snap-…` in
+your account (the dashboard lists it; only a stopped fork of a `snapshotVolume` instance, named for the instance it was
+taken from, counts as a snapshot, and `snap-` names are refused for anything else; a fork made by
+hand outside this adapter under exactly such a name from that instance is taken for one). Delete it with `snapshot.delete`.
+
+A restored instance keeps its snapshot's size and image, and takes no `envs`. A snapshot taken with
+an earlier release of this adapter stays listed, restorable and deletable after the release changes
+the sandbox image; `startProcess` on an instance restored from it is refused if that image's Node
+differs from the current one.
 
 ## Sizes
 
@@ -92,7 +135,8 @@ Other options are refused before anything is created: `timeout`, `image`, templa
 | Filesystem | Yes | UTF-8 text. Listings refuse symbolic links. |
 | `getUrl` | Yes | A private HTTP preview. One port per instance: a new port replaces the old one. |
 | `list` | Yes | Instances this provider created, found by their label. |
-| Templates, snapshots, volumes | No | |
+| Snapshots | Yes | Disk copy of a `snapshotVolume` instance, see [Snapshots](#snapshots). A snapshot is not listed by `instances.list()` or returned by `instances.getById()`. |
+| Templates, volumes | No | |
 
 ## Behavior
 
