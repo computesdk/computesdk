@@ -27,6 +27,13 @@ export const DEFAULT_KEEP_WARM_SECONDS = 300;
 /** Per-request HTTP timeout for the Beam API (beam-js's own default). */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
+/**
+ * Memory for a sandbox created without `memory` or `sizeClass`: the same as the
+ * `xs` size. beam-js defaults to 128 MiB, where Node workloads are killed for
+ * memory.
+ */
+export const DEFAULT_MEMORY_MIB = 1024;
+
 /** Beam's Shared CPU tier caps a workload at 8 vCPU / 16 GiB (docs.beam.cloud pricing-and-billing). */
 const SHARED_TIER_MAX_VCPUS = 8;
 const SHARED_TIER_MAX_MEMORY_MIB = 16384;

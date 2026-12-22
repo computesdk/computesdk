@@ -8,7 +8,7 @@
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
 import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
 import type { BeamConfig } from './metadata';
 
 export { beamMetadata } from './metadata';
@@ -353,6 +353,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             name: sandboxName,
             ...providerOptions,
           };
+          sandboxConfig.memory ??= DEFAULT_MEMORY_MIB;
           // A create `timeout` wins; a native `keepWarmSeconds` (e.g. -1, never
           // time out) is used only when create sets no timeout.
           if (optTimeout !== undefined || typeof sandboxConfig.keepWarmSeconds !== 'number') {
