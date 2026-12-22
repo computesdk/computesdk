@@ -6,7 +6,7 @@ import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
-import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
+import { InvalidError, ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
 import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
@@ -474,8 +474,16 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
 
     volume: {
       create: async (config: ModalInternalConfig, options) => {
-        const volume = await config._client.volumes.fromName(options.name, { createIfMissing: true });
-        return { name: options.name, native: volume };
+        try {
+          const volume = await config._client.volumes.fromName(options.name, { createIfMissing: true, version: 2 });
+          return { name: options.name, native: volume };
+        } catch (error) {
+          if (error instanceof InvalidError && error.message.includes('has version v1')) {
+            const message = `Modal volume '${options.name}' already exists as a v1 volume. Use volume.get('${options.name}') or mount it by name instead.`;
+            throw Object.assign(new Error(message), { cause: error });
+          }
+          throw error;
+        }
       },
       get: async (config: ModalInternalConfig, name: string) => {
         try {
