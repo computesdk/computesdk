@@ -30,6 +30,7 @@ beforeAll(async () => {
           input.onChunk({ stream: 'stderr', text: stderr });
           resolve({ exitCode: error ? (error.code ?? null) : 0, timedOut: false });
         });
+        child.stdin?.on('error', () => {});
         child.stdin?.end(input.stdin);
       }),
   );
