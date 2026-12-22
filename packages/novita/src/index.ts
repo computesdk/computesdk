@@ -222,8 +222,8 @@ const createNovitaProvider = (config: NovitaConfig) => defineProvider<NovitaSand
           id: info.sandboxId,
           provider: 'novita',
           status: info.state === 'running' ? 'running' : 'stopped',
-          createdAt: info.startedAt,
-          timeout: Math.max(0, info.endAt.getTime() - info.startedAt.getTime()),
+          createdAt: info.startedAt ?? new Date(),
+          timeout: info.startedAt && info.endAt ? Math.max(0, info.endAt.getTime() - info.startedAt.getTime()) : 0,
           metadata: { ...info.metadata, templateId: info.templateId, state: info.state },
         };
       },
