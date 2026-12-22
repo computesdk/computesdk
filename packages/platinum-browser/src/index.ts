@@ -221,6 +221,14 @@ function bound<K, V>(map: Map<K, V>, max: number) {
 //   key for 10 minutes (1 for a token that is not a `pt_live_` key), and later region-less creates
 //   go straight to that region's host with that region named: the region api.platinum.dev itself
 //   placed them in (its organization's default browser region).
+// - Before the first region-less create of an API key (`pt_live_…`), with nothing learned for it yet,
+//   GET /v1/me is asked of every regional host at once, once per key however many creates wait on it.
+//   Its `browser_create_region` (the organization's default browser region, as the API places such a
+//   create) is remembered as a create's answer would be, and the creates go straight to that region's
+//   host. A fresh process's first creates no longer cross the Atlantic: from a US client every create
+//   of its first burst used to go through api.platinum.dev (eu-west), forwarded to us-east. The first
+//   answer that names a region releases the creates; none within ME_LOOKUP_MS (or no such field) and
+//   they go as before. Not for other tokens, which can change organization.
 // - A regional host that cannot be reached is skipped for 5 minutes, and the call goes to
 //   api.platinum.dev once when that is safe: the request never left, or it changes nothing. A browser
 //   the regional host does not know is forgotten and asked of api.platinum.dev. A learned create the
@@ -237,6 +245,8 @@ const MAX_REMEMBERED = 10_000;
 const MAX_LANDINGS = 1_000;
 const LANDED_TTL_MS = 10 * 60_000;
 const LANDED_SESSION_TTL_MS = 60_000;
+/** How long the first region-less creates of a key wait for GET /v1/me before going as before. */
+const ME_LOOKUP_MS = 2_000;
 
 // /v1/browsers, then an optional browser id and the rest of the path.
 const BROWSER_PATH = /^\/v1\/browsers(?:\/(brw_[A-Za-z0-9]+))?(\/[^?]*)?(?:\?.*)?$/;
@@ -340,6 +350,46 @@ class RegionalRoutes {
 
   forgetLanding(caller: string) {
     this.landings.delete(caller);
+  }
+
+  private readonly lookups = new Map<string, Promise<void>>();
+
+  /**
+   * Before a region-less create with nothing learned: where such creates of this key land, asked of
+   * every regional host at once (GET /v1/me `browser_create_region`). One round of reads per key at a
+   * time, however many creates wait on it. Never throws; resolves within ME_LOOKUP_MS.
+   */
+  lookup(caller: string, headers: Record<string, string>): Promise<void> {
+    if (this.landings.has(caller)) return Promise.resolve();
+    let p = this.lookups.get(caller);
+    if (!p) {
+      p = this.askMe(caller, headers).finally(() => this.lookups.delete(caller));
+      this.lookups.set(caller, p);
+    }
+    return p;
+  }
+
+  private askMe(caller: string, headers: Record<string, string>): Promise<void> {
+    const hosts = [...this.hosts].filter((h) => !this.isDown(h));
+    return new Promise<void>((resolve) => {
+      let left = hosts.length;
+      const timer = setTimeout(resolve, ME_LOOKUP_MS);
+      const finish = () => { clearTimeout(timer); resolve(); };
+      if (left === 0) return finish();
+      for (const host of hosts) {
+        fetch(`${host}/v1/me`, { method: 'GET', headers, signal: AbortSignal.timeout(ME_LOOKUP_MS) })
+          .then(async (res) => (res.ok ? ((await res.json()) as { browser_create_region?: unknown }) : null))
+          .then((me) => {
+            const region = me?.browser_create_region;
+            if (typeof region === 'string' && REGIONAL_HOSTS[region] && !this.landings.has(caller)) {
+              this.landed(caller, { region }, LANDED_TTL_MS);
+              finish();
+            }
+          })
+          .catch(() => {})
+          .finally(() => { if (--left === 0) finish(); });
+      }
+    });
   }
 }
 
@@ -498,6 +548,10 @@ async function request<T>(
     && options.body !== undefined && options.body.region === undefined;
   const caller = learning ? callerTag(apiKey) : '';
   let learned = learning ? routes!.learnedCreate(caller) : null;
+  if (learning && !learned && apiKey.startsWith('pt_live_')) {
+    await routes!.lookup(caller, { authorization: headers.authorization, 'user-agent': USER_AGENT, accept: 'application/json' });
+    learned = routes!.learnedCreate(caller);
+  }
   if (learned) origin = learned.host;
 
   let waited = 0;
