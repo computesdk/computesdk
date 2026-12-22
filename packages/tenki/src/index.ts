@@ -654,11 +654,25 @@ const luxorProvider = defineProvider<Session, LuxorConfig, LuxorTemplate>({
           const template = existing
             ? await client.updateTemplate(existing, { spec })
             : await client.createTemplate({ ...scope, name, spec });
-          const build = await client.buildTemplate(template, { waitForCompletion: true });
-          if (build.state !== "READY" || !build.image?.ref) {
-            throw new Error(`Luxor template build ${build.id} did not produce a bootable image: ${build.error || build.state}`);
+          try {
+            const build = await client.buildTemplate(template, { waitForCompletion: true });
+            if (build.state !== "READY" || !build.image?.ref) {
+              throw new Error(`Luxor template build ${build.id} did not produce a bootable image: ${build.error || build.state}`);
+            }
+            return toTemplate(template, build);
+          } catch (error) {
+            if (!existing) {
+              try {
+                await client.deleteTemplate(template.id);
+              } catch (cleanupError) {
+                throw Object.assign(
+                  new Error(`Failed to build and clean up Luxor template ${template.id}`),
+                  { cause: error, cleanupError },
+                );
+              }
+            }
+            throw error;
           }
-          return toTemplate(template, build);
         });
       },
       list: (config, options) => withTemplateClient(config, async (client) => {
