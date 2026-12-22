@@ -64,7 +64,7 @@ interface UnoConfig {
 
 `create()` reads the size from `vcpus` / `cpus` / `cpu`, `memoryMiB` / `memMiB` / `memoryMb` / `memory` and `diskMiB` / `diskMb`. Memory is rounded up to a multiple of 256 MiB. `templateId` selects the OS template.
 
-`create({ image: 'ubuntu:24.04' })` boots the machine from a public Docker image (Docker Hub or GHCR, linux/amd64, up to 4 GB compressed): the image's `ENV`, `WORKDIR`, `USER` and `ENTRYPOINT`/`CMD` are honoured. The first machine from a new image takes 10–30 s while the image is prepared; later ones start in about a second. A bare slug (`ubuntu-24.04`) is still a template.
+`create({ image: 'ubuntu:24.04' })` boots the machine from a public Docker image (Docker Hub or GHCR, linux/amd64, up to 4 GB compressed): the image's `ENV`, `WORKDIR`, `USER` and `ENTRYPOINT`/`CMD` are honoured. The first machine from a new image takes 10–30 s while the image is prepared; later ones start in about a second. A bare word without `:`, `/` or `@` (`ubuntu-24.04`, but also `alpine`) is still a template slug: add a tag (`alpine:latest`) to boot an untagged Docker Hub image.
 
 ## How commands run
 
