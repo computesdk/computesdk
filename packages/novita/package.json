@@ -36,7 +36,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "novita-sandbox": "^2.1.6"
+    "novita-sandbox": "^2.1.7"
   },
   "keywords": [
     "computesdk",
