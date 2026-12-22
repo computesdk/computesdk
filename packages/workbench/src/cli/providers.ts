@@ -29,6 +29,7 @@ const SHARED_PROVIDER_NAMES = [
   'northflank',
   'collimate',
   'lelantos',
+  'luxor',
   'tenki',
   'microsandbox',
   'novita',
@@ -73,6 +74,8 @@ const SHARED_PROVIDER_AUTH: Record<SharedProviderName, readonly (readonly string
   lelantos: [['LELANTOS_API_KEY'], ['E2B_API_KEY']],
   // Luxor (formerly Tenki Cloud): prefer LUXOR_* credentials, with
   // LUXORAI_* and TENKI_* kept as fallbacks for existing installations.
+  luxor: [['LUXOR_API_KEY'], ['LUXOR_AUTH_TOKEN'], ['LUXORAI_API_KEY'], ['LUXORAI_AUTH_TOKEN'], ['TENKI_API_KEY'], ['TENKI_AUTH_TOKEN']],
+  // Deprecated name for luxor
   tenki: [['LUXOR_API_KEY'], ['LUXOR_AUTH_TOKEN'], ['LUXORAI_API_KEY'], ['LUXORAI_AUTH_TOKEN'], ['TENKI_API_KEY'], ['TENKI_AUTH_TOKEN']],
   // Cloud is the default, and it can authenticate with either a direct key or
   // a named SDK profile.
@@ -117,6 +120,11 @@ const PROVIDER_ENV_MAP: Record<SharedProviderName, Record<string, string | reado
     apiKey: ['LELANTOS_API_KEY', 'E2B_API_KEY'],
     domain: ['LELANTOS_DOMAIN', 'E2B_DOMAIN'],
     apiUrl: ['LELANTOS_API_URL', 'E2B_API_URL'],
+  },
+  luxor: {
+    apiKey: ['LUXOR_API_KEY', 'LUXOR_AUTH_TOKEN', 'LUXORAI_API_KEY', 'LUXORAI_AUTH_TOKEN', 'TENKI_API_KEY', 'TENKI_AUTH_TOKEN'],
+    baseUrl: ['LUXOR_API_ENDPOINT', 'LUXOR_API_URL', 'LUXORAI_API_ENDPOINT', 'LUXORAI_API_URL', 'TENKI_API_ENDPOINT', 'TENKI_API_URL'],
+    workspaceId: ['LUXOR_WORKSPACE_ID', 'LUXORAI_WORKSPACE_ID', 'TENKI_WORKSPACE_ID'],
   },
   tenki: {
     apiKey: ['LUXOR_API_KEY', 'LUXOR_AUTH_TOKEN', 'LUXORAI_API_KEY', 'LUXORAI_AUTH_TOKEN', 'TENKI_API_KEY', 'TENKI_AUTH_TOKEN'],
@@ -429,6 +437,9 @@ export async function loadProvider(providerName: ProviderName): Promise<any> {
       case 'lelantos':
         // @ts-ignore - package type declarations may be unavailable in local workbench typecheck
         return await import('@computesdk/lelantos');
+      case 'luxor':
+        // @ts-ignore - package type declarations may be unavailable in local workbench typecheck
+        return await import('@computesdk/luxor');
       case 'tenki':
         // @ts-ignore - package type declarations may be unavailable in local workbench typecheck
         return await import('@computesdk/tenki');

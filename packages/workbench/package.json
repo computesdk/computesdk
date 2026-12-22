@@ -83,6 +83,7 @@
     "@computesdk/northflank": "workspace:*",
     "@computesdk/collimate": "workspace:*",
     "@computesdk/lelantos": "workspace:*",
+    "@computesdk/luxor": "workspace:*",
     "@computesdk/tenki": "workspace:*",
     "@computesdk/novita": "workspace:*",
     "@computesdk/boat": "workspace:*"
@@ -161,6 +162,9 @@
       "optional": true
     },
     "@computesdk/lelantos": {
+      "optional": true
+    },
+    "@computesdk/luxor": {
       "optional": true
     },
     "@computesdk/tenki": {

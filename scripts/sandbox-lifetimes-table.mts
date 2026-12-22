@@ -23,8 +23,8 @@ const DOC = join(ROOT, 'docs/reference/sandbox-lifetimes.md');
 const START = '<!-- lifetimes-table:start -->';
 const END = '<!-- lifetimes-table:end -->';
 const NEEDED_MS = 72 * 3_600_000;
-/** Packages that ship no sandbox adapter of their own. */
-const SKIP = new Set(['computesdk', 'provider', 'test-utils', 'cmd', 'daemond', 'events', 'workbench', 'create-compute', 'cli']);
+/** Packages that ship no sandbox adapter of their own; tenki is luxor under its old id. */
+const SKIP = new Set(['computesdk', 'provider', 'test-utils', 'cmd', 'daemond', 'events', 'workbench', 'create-compute', 'cli', 'tenki']);
 
 interface Lifetime { maxMs?: number; defaultMs?: number; unbounded?: true; routed?: true; unknown?: true; extendable?: boolean }
 interface CommandLimit { maxMs?: number; defaultMs?: number; unbounded?: true; routed?: true; unknown?: true }

@@ -24,14 +24,14 @@ layout:
 
 # Luxor
 
-Luxor provider for ComputeSDK - microVM sandboxes with native filesystem, preview URLs, snapshots, and SSH. Tenki Cloud is now Luxor; the `tenki` export remains as a compatibility alias.
+Luxor provider for ComputeSDK - microVM sandboxes with native filesystem, preview URLs, snapshots, and SSH. Tenki Cloud is now Luxor. The old `@computesdk/tenki` package is deprecated and re-exports this provider with its original `tenki` provider id.
 
 ## Start with the router
 
 The fastest way to try Luxor is the ComputeSDK starter. With Node.js 22 or later:
 
 ```bash
-npm create tenki
+npm create luxor
 ```
 
 The starter offers to install `@computesdk/cli`, guides setup and creates a sandbox pinned to Luxor. You do not need a local Luxor SDK. If you already have the CLI, run `compute new luxor` instead.
@@ -53,7 +53,7 @@ Lifetime: a session times out 30 minutes after creation unless you pass `timeout
 ## Installation & Setup
 
 ```bash
-npm install @computesdk/tenki
+npm install @computesdk/luxor
 ```
 
 Requires Node.js 20 or later (the Luxor Sandbox SDK's gRPC transport depends on it).
@@ -69,7 +69,7 @@ LUXOR_API_KEY=lx_your_api_key
 ## Usage
 
 ```typescript
-import { luxor } from '@computesdk/tenki';
+import { luxor } from '@computesdk/luxor';
 
 const compute = luxor({
   apiKey: process.env.LUXOR_API_KEY,

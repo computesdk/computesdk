@@ -96,7 +96,7 @@
   * [LithosBox](providers/lithosbox.md)
   * [Lizard](providers/lizard.md)
   * [LumiCage](providers/lumicage.md)
-  * [Luxor](providers/tenki.md)
+  * [Luxor](providers/luxor.md)
   * [Maritime](providers/maritime.md)
   * [Microsandbox](providers/microsandbox.md)
   * [MIOSA](providers/miosa.md)

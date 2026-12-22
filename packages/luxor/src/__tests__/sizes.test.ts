@@ -1,5 +1,5 @@
 /**
- * Mock-only tests for the Luxor (Tenki) standard size mapping.
+ * Mock-only tests for the Luxor standard size mapping.
  *
  * Ways the mapping could fail, each covered below:
  * 1. Wrong shape: a class maps to CPU/RAM other than its exact profile, or a

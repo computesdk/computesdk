@@ -1,7 +1,7 @@
 {
   "name": "@computesdk/tenki",
   "version": "0.1.48",
-  "description": "Luxor sandbox adapter for ComputeSDK. Run code in microVMs with snapshots, preview URLs, and SSH.",
+  "description": "Deprecated Luxor (formerly Tenki) adapter for ComputeSDK. Use @computesdk/luxor.",
   "author": "Luxor <support@luxor.ai>",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -36,9 +36,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@computesdk/provider": "workspace:*",
-    "@luxorai/sandbox": "^1.14.0",
-    "computesdk": "workspace:*"
+    "@computesdk/luxor": "workspace:*"
   },
   "keywords": [
     "computesdk",
@@ -48,19 +46,19 @@
     "code-execution",
     "compute",
     "provider",
-    "microvm"
+    "microvm",
+    "deprecated"
   ],
   "repository": {
     "type": "git",
     "url": "https://github.com/computesdk/computesdk.git",
     "directory": "packages/tenki"
   },
-  "homepage": "https://luxor.ai",
+  "homepage": "https://github.com/computesdk/computesdk/tree/main/packages/tenki#readme",
   "bugs": {
     "url": "https://github.com/computesdk/computesdk/issues"
   },
   "devDependencies": {
-    "@computesdk/test-utils": "workspace:*",
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^1.0.0",
     "eslint": "^8.37.0",
@@ -68,5 +66,6 @@
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
     "vitest": "^1.0.0"
-  }
+  },
+  "deprecated": "Use @computesdk/luxor instead."
 }
