@@ -129,6 +129,7 @@ class FakeSession {
 
 let shouldNotFind = false;
 const sharedSession = new FakeSession();
+const workspaceTemplate = { id: 'tpl_1', name: 'ubuntu', createdAt: new Date(0) };
 
 class FakeLuxorSandbox {
   constructor(public options: any) {
@@ -163,11 +164,33 @@ class FakeLuxorSandbox {
     lastSnapshotCall = { deleted: snapshotId };
     return { id: snapshotId };
   }
+  async createTemplate(_options: unknown) {
+    return workspaceTemplate;
+  }
+  async listTemplates(_options?: unknown) {
+    return [workspaceTemplate];
+  }
+  async updateTemplate(_template: unknown, _options: unknown) {
+    return workspaceTemplate;
+  }
+  async buildTemplate(_template: unknown, _options: unknown) {
+    return {
+      id: 'build_1',
+      state: 'READY',
+      image: { ref: 'workspace/ubuntu' } as { ref: string } | undefined,
+      provenance: { containerImageDigest: 'sha256:source' },
+    };
+  }
+  async deleteTemplate(_id: string) {
+    return workspaceTemplate;
+  }
+  close() {}
 }
 
 let lastSnapshotCall: any = null;
 
-vi.mock('@luxorai/sandbox', () => ({
+vi.mock('@luxorai/sandbox', async (importOriginal) => ({
+  TemplateSpec: (await importOriginal<typeof import('@luxorai/sandbox')>()).TemplateSpec,
   LuxorSandbox: FakeLuxorSandbox,
   TenkiSandbox: FakeLuxorSandbox,
   Session: FakeSession,
@@ -198,6 +221,39 @@ describe('luxor provider (mocked SDK)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it('builds an OCI template in the configured workspace and boots the resulting ref', async () => {
+    const create = vi.spyOn(FakeLuxorSandbox.prototype, 'createTemplate');
+    const build = vi.spyOn(FakeLuxorSandbox.prototype, 'buildTemplate');
+    const close = vi.spyOn(FakeLuxorSandbox.prototype, 'close');
+    const provider = luxor({ apiKey: 'oci-test', workspaceId: 'ws_1' });
+
+    const template = await provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04' });
+
+    expect(create).toHaveBeenCalledWith({ name: 'ubuntu', workspaceId: 'ws_1', spec: expect.anything() });
+    expect(build).toHaveBeenCalledWith(workspaceTemplate, { waitForCompletion: true });
+    expect(template).toMatchObject({ id: 'tpl_1', imageRef: 'workspace/ubuntu', containerImageDigest: 'sha256:source' });
+    expect(close).toHaveBeenCalledOnce();
+    await provider.instances.create({ templateId: template.imageRef });
+    expect(lastCreateOptions.image).toBe('workspace/ubuntu');
+  });
+
+  it('rebuilds an existing template on request and closes the client if no image was produced', async () => {
+    const list = vi.spyOn(FakeLuxorSandbox.prototype, 'listTemplates');
+    const update = vi.spyOn(FakeLuxorSandbox.prototype, 'updateTemplate');
+    const create = vi.spyOn(FakeLuxorSandbox.prototype, 'createTemplate');
+    const close = vi.spyOn(FakeLuxorSandbox.prototype, 'close');
+    vi.spyOn(FakeLuxorSandbox.prototype, 'buildTemplate').mockResolvedValueOnce({
+      id: 'build_1', state: 'FAILED', image: undefined, provenance: { containerImageDigest: 'sha256:source' },
+    });
+    const provider = luxor({ apiKey: 'oci-test', workspaceId: 'ws_1' });
+    await expect(provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04', replaceExisting: true }))
+      .rejects.toThrow('build_1 did not produce a bootable image');
+    expect(list).toHaveBeenCalledWith({ workspaceId: 'ws_1' });
+    expect(update).toHaveBeenCalledWith(workspaceTemplate, { spec: expect.anything() });
+    expect(create).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('snapshot.create waits for READY and returns the snapshot id', async () => {

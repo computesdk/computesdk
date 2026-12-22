@@ -40,6 +40,18 @@ console.log(result.stdout);
 await sandbox.destroy();
 ```
 
+### Boot from an OCI image
+
+Build a workspace template once, then use its image ref to boot sandboxes.
+
+```typescript
+const provider = luxor({ apiKey: process.env.LUXOR_API_KEY });
+const template = await provider.template.create({ name: 'ubuntu-2404', image: 'ubuntu:24.04' });
+const sandbox = await provider.instances.create({ templateId: template.imageRef });
+```
+
+Use `replaceExisting: true` to replace the recipe of a same-named workspace template and rebuild it. Use `template.id` with `provider.template.delete()`.
+
 ### Filesystem operations
 
 Luxor exposes native file primitives over its data plane, so filesystem operations do not go through shell commands (no escaping hazards, works with any path or content):
