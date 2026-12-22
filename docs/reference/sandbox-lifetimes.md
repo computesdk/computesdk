@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 87 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 26 declare a finite limit, 47 declare no cap, and 14 still have an unresolved limit.
+The SDK has 88 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 26 declare a finite limit, 48 declare no cap, and 14 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ The SDK has 87 direct sandbox adapter declarations and 1 hosted router declarati
 | [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
 | [pethost](../../packages/pethost/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [platform](../../packages/platform/src/index.ts) | Router decides | — | Yes | Yes | Router decides | Router decides |
-| [platinum](../../packages/platinum/src/index.ts#L697) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
+| [platinum](../../packages/platinum/src/index.ts#L715) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
 | [promigence](../../packages/promigence/src/metadata.ts#L158) | 1 h | — | Yes | Yes | Excluded | Unknown |
 | [quilt](../../packages/quilt/src/index.ts#L480) | Unknown | — | — | — | Excluded | 5 min |
 | [railway](../../packages/railway/src/metadata.ts#L58) | No cap | — | — | — | Eligible | Unknown |
