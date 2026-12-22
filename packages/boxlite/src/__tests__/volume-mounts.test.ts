@@ -91,3 +91,19 @@ describe('boxlite unified volume mounts', () => {
     expect(createBody.volumes).toBeUndefined();
   });
 });
+
+describe('boxlite volume path encoding', () => {
+  it('encodes volume id/name into the path so traversal and delimiters stay one segment', async () => {
+    const { calls } = mockApi();
+    const provider = boxlite({ apiKey: 'vol-encode-key', baseUrl: 'https://api.boxlite.test' });
+
+    await provider.volume!.get('vol/../secret');
+    await provider.volume!.delete('x?y=1#z');
+
+    // One literal segment each: no `../` can be normalized away, and `?`/`#`
+    // cannot split the path into query or fragment.
+    expect(calls.some((c) => c.url.endsWith('/v1/volumes/vol%2F..%2Fsecret') && c.method === 'GET')).toBe(true);
+    expect(calls.some((c) => c.url.endsWith('/v1/volumes/x%3Fy%3D1%23z') && c.method === 'DELETE')).toBe(true);
+    expect(calls.some((c) => c.url.includes('/v1/volumes/vol/'))).toBe(false);
+  });
+});

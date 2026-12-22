@@ -767,7 +767,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       },
       get: async (config: BoxLiteConfig, volumeIdOrName: string) => {
         const auth = resolveConfig(config);
-        const data = await request<{ id: string; name: string } | null>(auth, 'GET', `${await volumesRoot(auth)}/${volumeIdOrName}`);
+        const data = await request<{ id: string; name: string } | null>(auth, 'GET', `${await volumesRoot(auth)}/${encodeURIComponent(volumeIdOrName)}`);
         return data ? { id: data.id, name: data.name, native: data } : null;
       },
       list: async (config: BoxLiteConfig) => {
@@ -777,7 +777,7 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       },
       delete: async (config: BoxLiteConfig, volumeIdOrName: string) => {
         const auth = resolveConfig(config);
-        const path = `${await volumesRoot(auth)}/${volumeIdOrName}`;
+        const path = `${await volumesRoot(auth)}/${encodeURIComponent(volumeIdOrName)}`;
         // An already-deleting or missing volume counts as removed (REST contract).
         await withVolumeSettle(() => request<unknown>(auth, 'DELETE', path));
       },
