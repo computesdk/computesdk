@@ -42,6 +42,7 @@ The SDK has 88 direct sandbox adapter declarations and 1 hosted router declarati
 | [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L52) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
+| [floo](../../packages/floo/src/index.ts#L57) | 1 h | — | — | Yes | Excluded | Unknown |
 | [freestyle](../../packages/freestyle/src/metadata.ts#L103) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 5 min) |
 | [getrollouts](../../packages/getrollouts/src/index.ts#L295) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
 | [givemeanode](../../packages/givemeanode/src/metadata.ts#L110) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
