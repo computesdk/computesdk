@@ -207,7 +207,8 @@ async function pollBoxStatus(
   }
 }
 
-async function boxesRoot(auth: BoxLiteAuth): Promise<string> {  const prefix = await resolvePrefix(auth);
+async function boxesRoot(auth: BoxLiteAuth): Promise<string> {
+  const prefix = await resolvePrefix(auth);
   return `/v1${prefix ? `/${prefix}` : ''}/boxes`;
 }
 
@@ -250,7 +251,8 @@ function cloudTraceId(headers: Headers): string | undefined {
   return raw.split(';')[0].split('/')[0] || undefined;
 }
 
-function errorMessage(text: string, fallback: string): string {  const trimmed = text.trim();
+function errorMessage(text: string, fallback: string): string {
+  const trimmed = text.trim();
   if (!trimmed) return fallback;
   try {
     const parsed = JSON.parse(trimmed) as { message?: string; error?: string };
