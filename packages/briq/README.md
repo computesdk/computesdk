@@ -80,6 +80,10 @@ default), where its commands run too. Reading through a symbolic link follows it
 
 ## Snapshots
 
+`snapshotVolume: true` mounts a 4 GB volume at `/workspace`; set another size with
+`snapshotVolume: { gb: 20 }`. The volume counts against your plan's disk on every instance that
+holds it, snapshots and restores included, until that instance or snapshot is deleted.
+
 A snapshot is a stopped fork of an instance created with `snapshotVolume`: Briq copies the disk of
 the running source, the `/workspace` volume and the rest of the root disk, and leaves the source
 running. A restore is a new instance forked from the snapshot, which stays as it was. Memory,
