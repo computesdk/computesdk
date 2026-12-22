@@ -61,7 +61,7 @@ The SDK has 89 direct sandbox adapter declarations and 1 hosted router declarati
 | [leap0](../../packages/leap0/src/metadata.ts#L68) | 8 h | 5 min | — | Yes | Excluded | 5 min |
 | [lelantos](../../packages/lelantos/src/index.ts#L409) | Unknown | 5 min | Yes | — | Excluded | 1 min |
 | [lightning](../../packages/lightning/src/metadata.ts#L90) | No cap | — | Yes | Yes | Eligible | 30 s |
-| [lithosbox](../../packages/lithosbox/src/metadata.ts#L89) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
+| [lithosbox](../../packages/lithosbox/src/metadata.ts#L80) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
 | [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
@@ -87,7 +87,7 @@ The SDK has 89 direct sandbox adapter declarations and 1 hosted router declarati
 | [render](../../packages/render/src/index.ts#L222) | No cap | 1 d | — | — | Eligible | Unknown |
 | [run-cloud](../../packages/run-cloud/src/metadata.ts#L51) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [runloop](../../packages/runloop/src/metadata.ts#L77) | 2 d | 30 min | — | — | Excluded | Unknown |
-| [runtime](../../packages/runtime/src/index.ts#L450) | No cap | 30 min | Yes | Yes | Eligible | No cap |
+| [runtime](../../packages/runtime/src/index.ts#L577) | No cap | 30 min | Yes | Yes | Eligible | No cap |
 | [sail](../../packages/sail/src/metadata.ts#L85) | No cap | — | — | Yes | Eligible | Unknown |
 | [sandbox-cli](../../packages/sandbox-cli/src/index.ts#L306) | No cap | — | Yes | Yes | Eligible | 5 min |
 | [sandbox0](../../packages/sandbox0/src/metadata.ts#L66) | No cap | — | — | Yes | Eligible | Unknown |

@@ -6,8 +6,9 @@ import { tangleCommandLimit, tangleLifetime, tanglePauseCapabilities } from './m
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+import type { VolumeMount } from 'computesdk';
 
 const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
 const SNAPSHOT_NAME_TAG = 'computesdk-name.';
@@ -182,8 +183,19 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
     ...(options.ephemeral !== undefined ? { ephemeral: options.ephemeral } : {}),
     ...(options.envs ? { env: options.envs } : {}),
     ...(options.metadata ? { metadata: options.metadata } : {}),
+    ...(options.volumes?.length ? { volumes: options.volumes.map(volumeMount) } : {}),
     idempotencyKey,
   };
+}
+
+/** A ComputeSDK mount names a volume by handle, id or name; the API takes the id or name as volumeId. */
+function volumeMount(mount: VolumeMount): { volumeId: string; mountPath: string } {
+  const ref = resolveVolumeRef(mount.volume);
+  const volumeId = ref.id ?? ref.name;
+  if (!volumeId) throw new TypeError('A Tangle volume mount needs a volume id or name.');
+  // A Tangle volume has one writer and mounts read-write.
+  if (mount.readOnly) throw new TypeError('Tangle volumes mount read-write only.');
+  return { volumeId, mountPath: mount.mountPath };
 }
 
 /** A sandbox that is already gone counts as deleted. */
@@ -252,6 +264,11 @@ async function createInstance(config: TangleConfig, options: TangleCreateOptions
     // Only the SDK's allocation ID is eligible for cleanup, never a resource ID alone.
     if (error instanceof SandboxError && error.allocationId !== undefined && owned(error.createReceipt)) {
       await discard(sdk, error.allocationId, error);
+    }
+    // A final attach refusal needs the writer to release its volume. Do not retry this create.
+    if (request.volumes?.length && error instanceof SandboxError &&
+        error.status === 409 && error.code === 'VOLUME_ATTACHED' && !error.retryable) {
+      Object.assign(error, { volumeHeld: true });
     }
     throw error;
   }
@@ -385,6 +402,15 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
         if (receipt.outcome !== 'deleted' && receipt.outcome !== 'already_absent') {
           throw new Error(`Tangle did not confirm deletion of snapshot ${id}.`);
         }
+      },
+    },
+    volume: {
+      create: (config, options) => client(config).volumes.create(options),
+      get: (config, idOrName) => client(config).volumes.get(idOrName),
+      list: (config) => client(config).volumes.list(),
+      delete: (config, idOrName) => {
+        const volumes = client(config).volumes;
+        return withVolumeSettle(() => volumes.delete(idOrName), { deadlineMs: 60_000, intervalMs: 500 });
       },
     },
   },
