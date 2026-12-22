@@ -42,15 +42,15 @@ await sandbox.destroy();
 
 ### Boot from an OCI image
 
-Build a workspace template once, then use its image ref to boot sandboxes.
+Build a workspace template once, then use its id to boot sandboxes.
 
 ```typescript
 const provider = luxor({ apiKey: process.env.LUXOR_API_KEY });
 const template = await provider.template.create({ name: 'ubuntu-2404', image: 'ubuntu:24.04' });
-const sandbox = await provider.instances.create({ templateId: template.imageRef });
+const sandbox = await provider.instances.create({ templateId: template.id });
 ```
 
-Use `replaceExisting: true` to replace the recipe of a same-named workspace template and rebuild it. Use `template.id` with `provider.template.delete()`.
+Use `replaceExisting: true` to replace the recipe of a same-named workspace template and rebuild it. `templateId` also accepts `template.imageRef`, which saves the id lookup. Use `template.id` with `provider.template.delete()`.
 
 ### Filesystem operations
 
@@ -119,7 +119,7 @@ const provider = luxor({ apiKey: process.env.LUXOR_API_KEY, user: 'root' });
 | Public URLs (`getUrl`) | Yes - per-port preview URLs |
 | List / getById / destroy | Yes |
 | Background commands | Yes - `{ background: true }` detaches stdio automatically |
-| Custom images | Via Luxor templates (`templateId` maps to a Luxor image ref) |
+| Custom images | Via Luxor templates (`templateId` takes a template id or a Luxor image ref) |
 | Pause / resume | Yes - `sandbox.pause()` / `sandbox.resume()`; memory, processes and files (including `/tmp`) survive |
 | Snapshots | Yes - `compute.snapshot.create(id)`, restore with `create({ snapshotId })`; memory snapshots that keep the rootfs except `/tmp` (emptied on the source too), source keeps running |
 
