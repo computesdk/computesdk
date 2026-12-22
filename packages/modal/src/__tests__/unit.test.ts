@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { createSandbox, appFromName, deleteImage, fromRegistry, fromId, volumeFromName } = vi.hoisted(() => ({
+const { createSandbox, appFromName, deleteImage, fromRegistry, fromId } = vi.hoisted(() => ({
   createSandbox: vi.fn(), appFromName: vi.fn(), deleteImage: vi.fn(),
-  fromRegistry: vi.fn(), fromId: vi.fn(), volumeFromName: vi.fn(),
+  fromRegistry: vi.fn(), fromId: vi.fn(),
 }));
 
 const files = new Map<string, string>();
@@ -65,13 +65,11 @@ class FakeSandbox {
 const fsCalls: string[][] = [];
 
 vi.mock('modal', () => ({
-  InvalidError: class extends Error {},
   SandboxFilesystemNotFoundError: class extends Error {},
   TimeoutError: class extends Error {},
   NotFoundError: class extends Error {},
   ModalClient: class {
     apps = { fromName: appFromName.mockImplementation(async () => ({})) };
-    volumes = { fromName: volumeFromName };
     images = {
       fromRegistry: fromRegistry.mockImplementation(() => ({ build: async () => ({}) })),
       fromId: fromId.mockImplementation(async () => ({ build: async () => ({}) })),
@@ -92,41 +90,6 @@ let modal: typeof import('../index').modal;
 beforeEach(async () => {
   vi.resetModules();
   ({ modal } = await import('../index'));
-});
-
-describe('modal volumes', () => {
-  beforeEach(() => { volumeFromName.mockReset(); });
-
-  it('creates v2 volumes and reuses native handles when mounting', async () => {
-    const provider = modal();
-    const native = { volumeId: 'vo-new' };
-    volumeFromName.mockResolvedValue(native);
-    const volume = await provider.volume!.create({ name: 'new' });
-    await provider.sandbox.create({ volumes: [{ volume, mountPath: '/data' }] });
-    expect(volumeFromName).toHaveBeenCalledTimes(1);
-    expect(volumeFromName).toHaveBeenCalledWith('new', { createIfMissing: true, version: 2 });
-    expect(createSandbox).toHaveBeenLastCalledWith(expect.anything(), expect.anything(),
-      expect.objectContaining({ volumes: { '/data': native } }));
-  });
-
-  it('requests v2 for a named mount but reopens an existing v1 volume', async () => {
-    const { InvalidError } = await import('modal');
-    const native = { volumeId: 'vo-old' };
-    volumeFromName.mockRejectedValueOnce(new InvalidError("Volume 'old' exists but has version v1, not v2 as requested."))
-      .mockResolvedValueOnce(native);
-    await modal().sandbox.create({ volumes: [{ volume: 'old', mountPath: '/data' }] });
-    expect(volumeFromName.mock.calls).toEqual([['old', { createIfMissing: true, version: 2 }], ['old']]);
-    expect(createSandbox).toHaveBeenLastCalledWith(expect.anything(), expect.anything(),
-      expect.objectContaining({ volumes: { '/data': native } }));
-  });
-
-  it('propagates other validation errors without retrying', async () => {
-    const { InvalidError } = await import('modal');
-    const error = new InvalidError('Invalid volume name');
-    volumeFromName.mockRejectedValueOnce(error);
-    await expect(modal().volume!.create({ name: 'invalid' })).rejects.toBe(error);
-    expect(volumeFromName).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('modal snapshots', () => {

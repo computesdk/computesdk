@@ -2,4 +2,4 @@
 "@computesdk/modal": patch
 ---
 
-Use Modal Volumes v2 for new volumes created explicitly or by mounting a name. Existing v1 volumes keep their data and remain accessible.
+Request Modal Volumes v2 in `volume.create`. If the name belongs to a v1 volume, use `volume.get` to open it instead.

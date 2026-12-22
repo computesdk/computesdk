@@ -6,7 +6,7 @@ import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
-import { InvalidError, ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
+import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
 import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
@@ -21,17 +21,6 @@ type ModalNativeSandbox = Sandbox;
 const DEFAULT_IMAGE = 'node:22';
 const DEFAULT_APP_NAME = 'computesdk-modal';
 const DEFAULT_DAEMON_SSE_PORT = 38989;
-
-async function getOrCreateVolume(client: ModalClient, name: string) {
-  try {
-    return await client.volumes.fromName(name, { createIfMissing: true, version: 2 });
-  } catch (error) {
-    // Modal checks the requested version even when the name already exists.
-    // Reopen a legacy volume without creating a replacement if it disappeared.
-    if (!(error instanceof InvalidError) || !error.message.includes('has version v1, not v2')) throw error;
-    return client.volumes.fromName(name);
-  }
-}
 
 /**
  * Modal rejects a `timeoutMs` that isn't a whole number of seconds, on create
@@ -275,7 +264,9 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             const volumeMap: Record<string, any> = {};
             for (const m of unifiedVolumes as any[]) {
               const ref = resolveVolumeRef(m.volume);
-              volumeMap[m.mountPath] = ref.native ?? await getOrCreateVolume(client, ref.name ?? ref.id!);
+              volumeMap[m.mountPath] = ref.native ?? await client.volumes.fromName(
+                ref.name ?? ref.id!, { createIfMissing: true }
+              );
             }
             sandboxOptions.volumes = volumeMap;
           }
@@ -483,7 +474,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
 
     volume: {
       create: async (config: ModalInternalConfig, options) => {
-        const volume = await getOrCreateVolume(config._client, options.name);
+        const volume = await config._client.volumes.fromName(options.name, { createIfMissing: true, version: 2 });
         return { name: options.name, native: volume };
       },
       get: async (config: ModalInternalConfig, name: string) => {
