@@ -64,7 +64,9 @@ Your plan sets the largest profile you can start. Without a size, Everstack star
 Commands run through `sh -c` as `root`, from `/workspace` unless you pass `cwd`. A command can run for up to 59 minutes;
 without a `timeout` it is stopped after 5 minutes. A running command counts as activity, so the idle auto-stop doesn't
 interrupt it.
-`readFile` and `writeFile` transfer the whole file in one request (writes up to 64 MiB) and create parent directories.
+`readFile` and `writeFile` transfer the whole file in one request and create parent directories. Writes go up to
+64 MiB; reads up to `maxResponseBytes` (64 MiB by default), past which `readFile` throws instead of holding the file
+in memory.
 
 `getUrl({ port })` returns a signed preview URL for the port, valid for an hour. The URL carries its token, so whoever
 holds it can open it.
@@ -98,3 +100,4 @@ Memory, running processes and files outside `/workspace` don't survive a stop.
 | `baseUrl` | `EVERSTACK_BASE_URL` | |
 | `autoStopMinutes` | | plan default (15) |
 | `readyTimeoutMs` | | `120000` |
+| `maxResponseBytes` | | `67108864` (64 MiB) |

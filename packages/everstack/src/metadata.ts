@@ -23,7 +23,16 @@ export interface EverstackConfig {
   autoStopMinutes?: number;
   /** How long to wait for a new sandbox to report it has started, in ms (default 120000). */
   readyTimeoutMs?: number;
+  /**
+   * The most bytes the adapter reads from one command result or file download (default 64 MiB). A larger response is
+   * cut off with an error instead of being held in memory. Everstack keeps at most 1 MiB each of a command's stdout and
+   * stderr, so this mainly bounds `filesystem.readFile`.
+   */
+  maxResponseBytes?: number;
 }
+
+/** Default for `maxResponseBytes`: 64 MiB. */
+export const EVERSTACK_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 /**
  * Everstack's managed machine profiles (vCPU / MiB, each with a 20 GiB root disk).

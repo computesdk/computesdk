@@ -14,6 +14,7 @@ import {
   EVERSTACK_COMMAND_MAX_MS,
   EVERSTACK_DISK_MIB,
   EVERSTACK_MACHINES,
+  EVERSTACK_MAX_RESPONSE_BYTES,
   everstackCommandLimit,
   everstackLifetime,
   everstackPauseCapabilities,
@@ -21,7 +22,7 @@ import {
 } from './metadata';
 import type { EverstackConfig, EverstackMachineSize } from './metadata';
 
-export { EVERSTACK_MACHINES, EVERSTACK_SIZES, everstackMetadata } from './metadata';
+export { EVERSTACK_MACHINES, EVERSTACK_MAX_RESPONSE_BYTES, EVERSTACK_SIZES, everstackMetadata } from './metadata';
 export type { EverstackConfig, EverstackMachineSize } from './metadata';
 
 import type {
@@ -101,9 +102,11 @@ export interface EverstackSandbox {
   baseUrl: string;
   /** Environment applied to every command, from `create({ envs })`. Everstack has no create-time env field. */
   envs?: Record<string, string>;
+  /** The provider's `maxResponseBytes`; absent means the default. */
+  maxResponseBytes?: number;
 }
 
-type Auth = { apiKey: string; baseUrl: string };
+type Auth = { apiKey: string; baseUrl: string; maxResponseBytes?: number };
 type FsRunCommand = (sandbox: EverstackSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
 /** The working directory commands start in: Everstack's workspace disk, the part that survives stop and resume. */
@@ -140,7 +143,49 @@ function resolveConfig(config: EverstackConfig): Auth {
         `e.g. https://<instance>.eu-gra-1.everstack.ai`,
     );
   }
-  return { apiKey, baseUrl };
+  const maxResponseBytes = config.maxResponseBytes ?? EVERSTACK_MAX_RESPONSE_BYTES;
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new Error(`Everstack maxResponseBytes must be a positive whole number of bytes, got ${config.maxResponseBytes}`);
+  }
+  return { apiKey, baseUrl, maxResponseBytes };
+}
+
+function tooLarge(what: string, maxBytes: number): Error {
+  return new Error(`${what} is larger than ${maxBytes} bytes, the Everstack adapter's maxResponseBytes limit`);
+}
+
+/** Reads a response body, failing as soon as it passes `maxBytes` rather than holding a body of any size in memory. */
+async function readCapped(res: Response, maxBytes: number, what: string): Promise<Uint8Array> {
+  const declared = Number(res.headers.get('content-length') ?? NaN);
+  if (declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw tooLarge(what, maxBytes);
+  }
+  if (!res.body) {
+    const whole = new Uint8Array(await res.arrayBuffer());
+    if (whole.byteLength > maxBytes) throw tooLarge(what, maxBytes);
+    return whole;
+  }
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge(what, maxBytes);
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
 }
 
 function errorMessage(text: string, fallback: string): string {
@@ -283,8 +328,16 @@ export function parseCommandStream(text: string): { stdout: string; stderr: stri
  * POSTs JSON and returns the status and body text. In Node this uses node:https (or node:http), so a long command
  * isn't cut off by fetch's 300 s body timeout; elsewhere it falls back to fetch. The response only arrives once the
  * command ends, so `deadlineMs` bounds the whole wait and a stalled connection can't hang the caller forever.
+ * A body longer than `maxBytes` aborts the request rather than being buffered.
  */
-async function postLong(url: string, apiKey: string, body: unknown, deadlineMs: number): Promise<{ status: number; text: string }> {
+async function postLong(
+  url: string,
+  apiKey: string,
+  body: unknown,
+  deadlineMs: number,
+  maxBytes: number,
+): Promise<{ status: number; text: string }> {
+  const what = 'Everstack command output';
   const payload = JSON.stringify(body);
   const headers: Record<string, string> = {
     'x-evs-api-key': apiKey,
@@ -298,8 +351,23 @@ async function postLong(url: string, apiKey: string, body: unknown, deadlineMs: 
     return new Promise((resolve, reject) => {
       const req = lib.request(url, { method: 'POST', headers }, (res) => {
         const parts: Uint8Array[] = [];
-        res.on('data', (c: Uint8Array) => parts.push(c));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(parts).toString('utf8') }));
+        let total = 0;
+        let tooBig = false;
+        res.on('data', (c: Uint8Array) => {
+          if (tooBig) return;
+          total += c.byteLength;
+          if (total > maxBytes) {
+            tooBig = true;
+            const err = tooLarge(what, maxBytes);
+            reject(err);
+            req.destroy(err);
+            return;
+          }
+          parts.push(c);
+        });
+        res.on('end', () => {
+          if (!tooBig) resolve({ status: res.statusCode ?? 0, text: Buffer.concat(parts).toString('utf8') });
+        });
         res.on('error', reject);
       });
       req.setTimeout(deadlineMs, () => req.destroy(new Error(`Everstack sent no command result within ${Math.round(deadlineMs / 1000)} s`)));
@@ -308,7 +376,7 @@ async function postLong(url: string, apiKey: string, body: unknown, deadlineMs: 
     });
   }
   const res = await fetch(url, { method: 'POST', headers, body: payload, signal: AbortSignal.timeout(deadlineMs) });
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: new TextDecoder().decode(await readCapped(res, maxBytes, what)) };
 }
 
 async function exec(sandbox: EverstackSandbox, command: string, options?: RunCommandOptions): Promise<{ stdout: string; stderr: string; exitCode: number }> {
@@ -320,7 +388,8 @@ async function exec(sandbox: EverstackSandbox, command: string, options?: RunCom
     timeout,
   };
   const path = sandboxPath(sandbox.id, '/command');
-  const { status, text } = await postLong(`${sandbox.baseUrl}${path}`, sandbox.apiKey, body, timeout + COMMAND_RESPONSE_GRACE_MS);
+  const maxBytes = sandbox.maxResponseBytes ?? EVERSTACK_MAX_RESPONSE_BYTES;
+  const { status, text } = await postLong(`${sandbox.baseUrl}${path}`, sandbox.apiKey, body, timeout + COMMAND_RESPONSE_GRACE_MS, maxBytes);
   if (status < 200 || status >= 300) {
     if (status === 404) throw new Error(`Everstack sandbox ${sandbox.id} not found`);
     throw new EverstackApiError(status, `Everstack API error (${status}) on POST ${path}: ${errorMessage(text, String(status))}`);
@@ -360,7 +429,7 @@ async function readFileRaw(sandbox: EverstackSandbox, path: string): Promise<str
     const text = await res.text();
     throw new EverstackApiError(res.status, `Failed to read ${path}: ${errorMessage(text, res.statusText)}`);
   }
-  return new TextDecoder().decode(await res.arrayBuffer());
+  return new TextDecoder().decode(await readCapped(res, sandbox.maxResponseBytes ?? EVERSTACK_MAX_RESPONSE_BYTES, `File ${path}`));
 }
 
 async function writeFileRaw(sandbox: EverstackSandbox, path: string, content: string): Promise<void> {

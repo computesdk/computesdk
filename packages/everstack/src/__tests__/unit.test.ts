@@ -29,7 +29,7 @@ vi.mock('node:https', () => ({
 type Call = { url: string; method: string; headers: Record<string, string>; body?: unknown };
 
 /** Mocks fetch with one response per call, in order, and records each request. */
-function mockFetch(responses: Array<{ status?: number; body?: unknown; raw?: string }>) {
+function mockFetch(responses: Array<{ status?: number; body?: unknown; raw?: string; headers?: Record<string, string> }>) {
   const calls: Call[] = [];
   const queue = [...responses];
   vi.stubGlobal(
@@ -44,7 +44,7 @@ function mockFetch(responses: Array<{ status?: number; body?: unknown; raw?: str
       calls.push({ url, method: init.method ?? 'GET', headers: (init.headers ?? {}) as Record<string, string>, body });
       const next = queue.shift() ?? { status: 200, body: {} };
       const status = next.status ?? 200;
-      if (next.raw !== undefined) return new Response(next.raw, { status });
+      if (next.raw !== undefined) return new Response(next.raw, { status, headers: next.headers });
       return new Response(next.body === undefined ? '' : JSON.stringify(next.body), { status });
     }),
   );
@@ -73,6 +73,12 @@ describe('everstack config', () => {
     vi.stubEnv('EVERSTACK_API_KEY', '');
     await expect(everstack({ apiKey: 'k' }).instances.create()).rejects.toThrow(/EVERSTACK_BASE_URL/);
     await expect(everstack({ baseUrl: base }).instances.create()).rejects.toThrow(/EVERSTACK_API_KEY/);
+  });
+
+  it('refuses a maxResponseBytes that is not a positive whole number', async () => {
+    for (const maxResponseBytes of [0, -1, 1.5, Number.NaN]) {
+      await expect(everstack({ ...config, maxResponseBytes }).instances.getById('sbx_request_1')).rejects.toThrow(/maxResponseBytes/);
+    }
   });
 });
 
@@ -184,6 +190,12 @@ describe('commands', () => {
     expect(deadlines).toEqual([70_000]);
   });
 
+  it('stops reading a command result larger than maxResponseBytes', async () => {
+    mockFetch([{ body: { instance: started } }, { raw: sse([['stdout', 'x'.repeat(200)], ['exit', '0']]) }]);
+    const instance = await everstack({ ...config, maxResponseBytes: 100 }).instances.getById('sbx_request_1');
+    await expect(instance!.runCommand('yes')).rejects.toThrow(/command output is larger than 100 bytes/);
+  });
+
   it('caps a command at 59 minutes', async () => {
     const calls = mockFetch([{ body: { instance: started } }, { raw: sse([['exit', '0']]) }]);
     const instance = await connect();
@@ -275,6 +287,19 @@ describe('files and URLs', () => {
     expect(calls[1]).toMatchObject({ url: `${base}/v1/sandbox/sbx_request_1/files/upload?path=%2Ftmp%2Fa%20b.txt`, method: 'POST', body: 'hello\nworld' });
     expect(await instance.filesystem.readFile('/tmp/a b.txt')).toBe('hello\nworld');
     await expect(instance.filesystem.readFile('/nope')).rejects.toThrow(/file not found/);
+  });
+
+  it('reads a file up to maxResponseBytes and refuses a larger one', async () => {
+    mockFetch([{ body: { instance: started } }, { raw: 'a'.repeat(16) }, { raw: 'a'.repeat(17) }]);
+    const instance = await everstack({ ...config, maxResponseBytes: 16 }).instances.getById('sbx_request_1');
+    expect(await instance!.filesystem.readFile('/tmp/exact')).toBe('a'.repeat(16));
+    await expect(instance!.filesystem.readFile('/tmp/big')).rejects.toThrow(/File \/tmp\/big is larger than 16 bytes/);
+  });
+
+  it('refuses a file whose declared length is over maxResponseBytes before reading it', async () => {
+    mockFetch([{ body: { instance: started } }, { raw: 'tiny', headers: { 'content-length': '1000' } }]);
+    const instance = await everstack({ ...config, maxResponseBytes: 16 }).instances.getById('sbx_request_1');
+    await expect(instance!.filesystem.readFile('/tmp/huge')).rejects.toThrow(/File \/tmp\/huge is larger than 16 bytes/);
   });
 
   it('returns a signed preview URL, as wss when asked', async () => {
