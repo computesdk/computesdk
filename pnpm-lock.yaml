@@ -2125,6 +2125,9 @@ importers:
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
+      '@heavendotdev/sdk':
+        specifier: 0.11.0
+        version: 0.11.0
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -6022,6 +6025,10 @@ packages:
     resolution: {integrity: sha512-wtF6h+DY6M3YaDBPAmvuuA6jV8Sif9MjtOI5euKFWRgCDl5PeDpPsHR9u2l6St5ceY8AZgoNDww5+HvEsXFsGg==}
     engines: {node: '>=6'}
     hasBin: true
+
+  '@heavendotdev/sdk@0.11.0':
+    resolution: {integrity: sha512-GRR7DqhUxzllEM7VGk07yr6uAEhSmXrBi88hngPUJ4Y+GVCSt4DrK6PKZEurxn4VAk+pNtZpxwyF+YV1W0DBeg==}
+    engines: {node: '>=20.3'}
 
   '@hey-api/client-fetch@0.10.2':
     resolution: {integrity: sha512-AGiFYDx+y8VT1wlQ3EbzzZtfU8EfV+hLLRTtr8Y/tjYZaxIECwJagVZf24YzNbtEBXONFV50bwcU1wLVGXe1ow==}
@@ -13692,6 +13699,8 @@ snapshots:
       long: 5.3.2
       protobufjs: 7.6.4
       yargs: 17.7.2
+
+  '@heavendotdev/sdk@0.11.0': {}
 
   '@hey-api/client-fetch@0.10.2(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))':
     dependencies:

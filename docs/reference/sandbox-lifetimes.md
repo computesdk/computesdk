@@ -48,7 +48,7 @@ The SDK has 88 direct sandbox adapter declarations and 1 hosted router declarati
 | [givemeanode](../../packages/givemeanode/src/metadata.ts#L110) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
 | [gravixlayer](../../packages/gravixlayer/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown (untimed 1 min) |
 | [groundbox](../../packages/groundbox/src/metadata.ts#L85) | 1 h | 1 h | Yes | Yes | Excluded | 5 min (untimed 1 min) |
-| [heaven](../../packages/heaven/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 1 h |
+| [heaven](../../packages/heaven/src/metadata.ts#L80) | Unknown | — | — | Yes | Excluded | 1 h |
 | [hopx](../../packages/hopx/src/index.ts#L418) | No cap | — | Yes | — | Eligible | Unknown (untimed 30 s) |
 | [inis](../../packages/inis/src/index.ts#L492) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [instabox](../../packages/instabox/src/index.ts#L38) | 2 h | — | — | Yes | Excluded | 5 min (untimed 1 min) |

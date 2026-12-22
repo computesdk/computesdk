@@ -1,16 +1,41 @@
 # @computesdk/heaven
 
-[Heaven](https://heaven.dev) provider for ComputeSDK. A Heaven Computer is a persistent Linux VM with root access and its own kernel, running in about 2 seconds. The default image is Ubuntu 24.04 with Node.js, Python, Go, Docker, Git and coding agents, and commands run as the user `heaven`, who has sudo, in `/home/heaven`. A Computer can also start from any `linux/amd64` container image.
-
-## Installation
+[Heaven](https://heaven.dev) runs Linux sandboxes. Install the provider and set `HEAVEN_API_KEY` to a [project key](https://heaven.dev/docs/keys). Keys beginning with `hprj_` select the Sandboxes API automatically. Each key selects one project.
 
 ```bash
 npm install @computesdk/heaven
 ```
 
-## Setup
+## Project sandboxes
 
-Heaven sells capacity in blocks: vCPUs, memory and storage that the Computers in a pool share. A Computer has no price of its own, so a pool runs as many as fit in it. [Buy a block](https://heaven.dev/pricing), then create an API key in [Settings → SSH & API keys](https://heaven.dev/dashboard/settings/keys) and add it to a `.env` file:
+Give the key `create`, `status`, `exec`, `result`, `cancel` and `destroy` for this example. Use `logs` for streaming and `files` for file transfers.
+
+```typescript
+import { heaven } from '@computesdk/heaven';
+
+const compute = heaven({ apiKey: process.env.HEAVEN_API_KEY });
+const box = await compute.instances.create({ size: 'medium', timeout: 60_000 });
+try {
+  const result = await box.runCommand('uname -s');
+  console.log(result.stdout, result.exitCode);
+} finally {
+  await box.destroy();
+}
+```
+
+For local use after `hvn auth login` and `hvn project use`, pass `heaven({ api: 'sandboxes' })` with no key or domain. Set `api: 'sandboxes'` explicitly for a typed project handle. `getInstance()` returns the native Heaven SDK sandbox. Both `instances` and `sandbox` use the same provider.
+
+- `create()` waits until the sandbox is running. Set `createTimeoutMs` on the provider to change the five-minute readiness wait. If that wait expires, the provider tries to cancel the queued ticket or delete the accepted sandbox.
+- `timeout` on create sets the running lifetime in milliseconds, rounded up to whole seconds. Omit it for the project's default. Available credit must cover the requested lifetime.
+- Choose `small`, `medium` (default) or `large`, or use the corresponding `sizeClass` of `md`, `lg` or `xl`. A named `snapshotId` keeps the saved size. Use `templateId` to start from an existing project template.
+- Use the returned instance ID to reconnect or delete. `pause()` saves memory and `resume()` restores it. Preview URLs are private unless you explicitly request public access.
+- Heaven combines the two output streams. Read `stdout` or supply `onStdout`, and check `exitCode`. Check that the image contains your tools before timing a workload. For example, `node -v` requires Node.js on the guest.
+
+## Legacy Computers
+
+This section applies to pool credentials. Use a project key and the example above for new sandboxes.
+
+Legacy pools share a block of vCPUs, memory and storage among Computers. Use your existing pool credentials with the Computers API.
 
 ```bash
 HEAVEN_API_KEY=your_heaven_api_key
@@ -20,12 +45,13 @@ HEAVEN_POOL=your_pool_name
 
 A key limited to some commands needs `create`, `delete`, `view` and `exec`. Pause and resume also need `pause`, `resume` and `operation view`. Snapshots need `snapshot create`, `snapshot view`, `snapshot delete` and `operation view`. Templates need those and `template view`, `stop` and `tag`.
 
-## Usage
+### Create a Computer
 
 ```typescript
 import { heaven } from '@computesdk/heaven';
 
 const compute = heaven({
+  api: 'computers',
   apiKey: process.env.HEAVEN_API_KEY,
   pool: process.env.HEAVEN_POOL,
 });
@@ -45,10 +71,11 @@ console.log((await sandbox.runCommand('python3 hello.py')).stdout);
 await sandbox.destroy();
 ```
 
-## Configuration
+### Computer configuration
 
 ```typescript
 interface HeavenConfig {
+  api?: 'computers';
   /** API key - if not provided, will use the HEAVEN_API_KEY env var */
   apiKey?: string;
   /** Pool new Computers are created in (HEAVEN_POOL); needed when the key reaches several */
@@ -66,7 +93,7 @@ interface HeavenConfig {
 
 A Computer's ID is its name. Names are unique across Heaven and become the Computer's address, `https://<name>.heaven.dev`. Without `name`, the provider generates one.
 
-## Sizes
+### Computer sizes
 
 A Computer without a size shares all of its pool's vCPUs and memory with the pool's other Computers. `sizeClass` gives it a size of its own, which cannot exceed the pool's.
 
@@ -80,7 +107,7 @@ A Computer without a size shares all of its pool's vCPUs and memory with the poo
 | `2xl` | 16 vCPU / 32768 MiB |
 | `3xl` | 32 vCPU / 65536 MiB |
 
-## Features
+### Computer features
 
 - **Commands** - `runCommand` runs in the login shell, as `ssh <name>@heaven.dev <command>` does, and takes `cwd`, `env`, `timeout` and `background`. A command may run for an hour and its output has no limit. A command stopped by its timeout reports exit code 124, and everything it started is stopped with it.
 - **Live output** - with `onStdout`/`onStderr`, output arrives from Heaven's streamed exec as the command writes it.
@@ -103,7 +130,7 @@ const snapshot = await compute.snapshot.create(worker.instanceId);
 const copy = await compute.instances.create({ snapshotId: snapshot.id });
 ```
 
-## Limitations
+### Computer limits
 
 - **Creates at once** - a pool creates 10 Computers at once for each unit of its plan (10 on the smallest block, up to 160). For simultaneous creates with generated names in a selected pool, the provider sends up to ten matching requests together. Each Computer has its own result and is returned once it is running. The provider can return a Computer as soon as Heaven confirms it is running in the create stream. It also checks the list of Computers in case the stream ends early. If the group cannot fit, the provider tries the Computers individually and waits for room as needed.
 - **Commands at once** - Heaven runs 512 commands and file transfers at once for one account, across all its Computers. The provider queues the rest and starts each as one ends.
@@ -112,7 +139,7 @@ const copy = await compute.instances.create({ snapshotId: snapshot.id });
 - **Templates** - a template of yours is kept as a stopped Computer and a snapshot of it that never expires. Its ID is `<computer>/template`, and it counts in the pool's storage. It lasts as long as its pool: deleting the pool deletes it, and Computers already created from it keep their disks. Like a snapshot, it starts Computers with its image and everything on its disk, in pools on the same server, without `image`, `setupScript` or `tags`. `template.list()` lists it and `instances.list()` leaves it out.
 - **Region** - Computers run in one region, Montreal, Canada. `regionClass` names US areas, so with `regionMode: 'only'` a create fails before it starts.
 
-## Billing
+### Pool billing
 
 You pay for the block, by the hour or the month, not for each Computer. Destroying a Computer frees its memory and storage for the pool's other Computers. See [pricing](https://heaven.dev/pricing).
 
