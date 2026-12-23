@@ -650,6 +650,29 @@ describe('Platinum snapshots (mock-only)', () => {
     expect(sdk.held.has('snap_sbx_us_snap')).toBe(false);
   });
 
+  it("restores a snapshot with the region it is in, as a config that pins every create's region gives it", async () => {
+    sdk.held.set('snap_pinned', sdk.US_EAST);
+    const restored = await provider().instances.create({ snapshotId: 'snap_pinned', region: 'us-east' });
+    expect(restored.instanceId).toBe('sbx_from_snap_pinned');
+    expect(sdk.fromSnapshotPost.mock.calls[0][0]).toBe(sdk.US_EAST);
+    expect(sdk.update).not.toHaveBeenCalled(); // the region is not a field of the new sandbox
+    sdk.held.delete('snap_pinned');
+  });
+
+  it('refuses a region other than the snapshot\'s, before anything is made', async () => {
+    sdk.held.set('snap_pinned_eu', sdk.HOME);
+    await expect(provider().instances.create({ snapshotId: 'snap_pinned_eu', region: 'us-east' }))
+      .rejects.toThrow(/snapshot snap_pinned_eu is in eu-west, so region us-east cannot be combined/);
+    expect(sdk.fromSnapshotPost).not.toHaveBeenCalled();
+    sdk.held.delete('snap_pinned_eu');
+  });
+
+  it('answers a snapshot no region has with the restore\'s not-found, not a region it is not in', async () => {
+    await expect(provider().instances.create({ snapshotId: 'snap_missing', region: 'us-east' }))
+      .rejects.toThrow(/snapshot not found/);
+    expect(sdk.fromSnapshotPost).toHaveBeenCalledTimes(1);
+  });
+
   it('finds a snapshot this process never saw on the region that holds it', async () => {
     sdk.held.set('snap_elsewhere', sdk.US_EAST);
     await provider().instances.create({ snapshotId: 'snap_elsewhere' });

@@ -81,7 +81,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
 | [pethost](../../packages/pethost/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [platform](../../packages/platform/src/index.ts) | Router decides | — | Yes | Yes | Router decides | Router decides |
-| [platinum](../../packages/platinum/src/index.ts#L697) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
+| [platinum](../../packages/platinum/src/index.ts#L717) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
 | [promigence](../../packages/promigence/src/metadata.ts#L158) | 1 h | — | Yes | Yes | Excluded | Unknown |
 | [quilt](../../packages/quilt/src/index.ts#L480) | Unknown | — | — | — | Excluded | 5 min |
 | [railway](../../packages/railway/src/metadata.ts#L58) | No cap | — | — | — | Eligible | Unknown |
