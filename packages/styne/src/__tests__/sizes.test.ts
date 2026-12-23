@@ -3,7 +3,7 @@
  *
  * Ways the mapping could fail, each covered below:
  * - Wrong shape: a class maps to another Styne size, or declares numbers the size does not have.
- * - Missing size claimed: xs/sm (no 1-vCPU size) or 3xl (above 16 vCPU) claim support.
+ * - Missing size claimed: 3xl (above 16 vCPU) claims support, or xs/sm boot a size other than xsmall.
  * - Silent default boot: an unsupported class reaches POST /sandboxes and boots `default`.
  * - Dropped field: the create path forgets `size` on the way to the API.
  * - Fixed-size sources: sizeClass with snapshotId, image or templateId boots the source's own size.
@@ -22,6 +22,8 @@ import { createBody, sizeClassOf, sizeRequestOf, STYNE_SIZE_SHAPES, styne } from
 import type { StyneInstance } from '../provider';
 
 const expected = {
+  xs: { size: 'xsmall', vcpus: 1, memoryMiB: 2048, diskMiB: 52224 },
+  sm: { size: 'xsmall', vcpus: 1, memoryMiB: 2048, diskMiB: 52224 },
   md: { size: 'small', vcpus: 2, memoryMiB: 4096, diskMiB: 52224 },
   lg: { size: 'default', vcpus: 4, memoryMiB: 8192, diskMiB: 52224 },
   xl: { size: 'large', vcpus: 8, memoryMiB: 16384, diskMiB: 113664 },
@@ -71,10 +73,10 @@ describe('Styne standard size mapping', () => {
     return styne({ apiKey: 'test-key', apiUrl: `http://127.0.0.1:${port}` });
   };
 
-  it('supports exactly md, lg, xl and 2xl', () => {
+  it('supports exactly xs, sm, md, lg, xl and 2xl', () => {
     const list = provider().sizes.list();
-    expect(list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass)).toEqual(['md', 'lg', 'xl', '2xl']);
-    expect(Object.keys(STYNE_SIZE_SHAPES)).toEqual(['md', 'lg', 'xl', '2xl']);
+    expect(list.filter((r) => r.status === 'supported').map((r) => r.requested.sizeClass)).toEqual(['xs', 'sm', 'md', 'lg', 'xl', '2xl']);
+    expect(Object.keys(STYNE_SIZE_SHAPES)).toEqual(['xs', 'sm', 'md', 'lg', 'xl', '2xl']);
   });
 
   it.each(Object.entries(expected))('%s resolves to the Styne size %o', (sizeClass, shape) => {
@@ -87,11 +89,11 @@ describe('Styne standard size mapping', () => {
     expect(r.belowStandard).toBeUndefined();
   });
 
-  it.each(['xs', 'sm', '3xl'] as const)('%s is unsupported with a reason', (sizeClass) => {
-    const r = provider().sizes.resolve(sizeClass);
+  it('3xl is unsupported with a reason', () => {
+    const r = provider().sizes.resolve('3xl');
     expect(r.status).toBe('unsupported');
     if (r.status === 'supported') return;
-    expect(r.reason).toMatch(sizeClass === '3xl' ? /largest Styne size/ : /no 1-vCPU size/);
+    expect(r.reason).toMatch(/largest Styne size/);
   });
 
   it.each(Object.entries(expected))('create({ sizeClass: %s }) sends the size and records the sizing', async (sizeClass, shape) => {
@@ -101,8 +103,8 @@ describe('Styne standard size mapping', () => {
     expect(sandbox.sizing?.resolved).toEqual({ vcpus: shape.vcpus, memoryMiB: shape.memoryMiB, diskMiB: shape.diskMiB });
   });
 
-  it.each(['xs', 'sm', '3xl'] as const)('create({ sizeClass: %s }) rejects before any create', async (sizeClass) => {
-    await expect(provider().instances.create({ sizeClass })).rejects.toMatchObject({ name: 'InstanceSizeError', code: 'unsupported', fallback: false });
+  it('create({ sizeClass: 3xl }) rejects before any create', async () => {
+    await expect(provider().instances.create({ sizeClass: '3xl' })).rejects.toMatchObject({ name: 'InstanceSizeError', code: 'unsupported', fallback: false });
     expect(creates).toHaveLength(0);
   });
 
@@ -162,6 +164,11 @@ describe('Styne standard size mapping', () => {
     ])('%s entry boots large (8 vCPU / 16 GiB)', (_name, options) => expectSize(options, 'large'));
 
     it.each([
+      [{ vcpus: 1, memoryMiB: 2048 }, 'xsmall'],
+      [{ vcpus: 1 }, 'xsmall'],
+      [{ memoryMiB: 1024 }, 'small'],
+      [{ memoryMiB: 2048 }, 'small'],
+      [{ diskMiB: 40960 }, 'small'],
       [{ vcpus: 2, memoryMiB: 4096 }, 'small'],
       [{ vcpus: 4, memoryMiB: 8192 }, 'default'],
       [{ vcpus: 16, memoryMiB: 32768 }, 'xlarge'],
@@ -192,10 +199,9 @@ describe('Styne standard size mapping', () => {
     });
 
     it.each([
-      [{ vcpus: 1, memoryMiB: 2048 }, /2, 4, 8 or 16 vCPU/],
-      [{ vcpus: 1 }, /2, 4, 8 or 16 vCPU/],
-      [{ vcpus: 3 }, /2, 4, 8 or 16 vCPU/],
-      [{ vcpus: 32, memoryMiB: 65536 }, /2, 4, 8 or 16 vCPU/],
+      [{ vcpus: 3 }, /1, 2, 4, 8 or 16 vCPU/],
+      [{ vcpus: 32, memoryMiB: 65536 }, /1, 2, 4, 8 or 16 vCPU/],
+      [{ vcpus: 1, memoryMiB: 4096 }, /1-vCPU Styne size \(xsmall\) has 2 GiB memory/],
       [{ vcpus: 2, memoryMiB: 8192 }, /2-vCPU Styne size \(small\) has 4 GiB memory/],
       [{ cpus: 4, memoryMb: 16384 }, /4-vCPU Styne size \(default\) has 8 GiB memory/],
       [{ vcpus: 8, diskMiB: 200_000 }, /8-vCPU Styne size \(large\) has 16 GiB memory and 111 GiB disk/],
