@@ -418,3 +418,20 @@ describe('commands on one machine', () => {
     expect(calls).toHaveLength(2)
   })
 })
+
+describe('boot from a Docker image', () => {
+  it('sends an image reference as image, a bare slug as template', async () => {
+    const calls = mockFetch([() => [201, box()], () => [201, box()], () => [201, box()], () => [201, box()]])
+    const compute = uno({ apiKey: 'k', baseUrl: api })
+    await compute.instances.create({ image: 'ubuntu:24.04' } as any)
+    await compute.instances.create({ image: 'ghcr.io/owner/app@sha256:' + 'a'.repeat(64) } as any)
+    await compute.instances.create({ image: 'debian-12' } as any)
+    await compute.instances.create({ templateId: 'ubuntu-22.04', image: 'ubuntu:24.04' } as any)
+    expect(calls.map(c => [c.body.image, c.body.template])).toEqual([
+      ['ubuntu:24.04', undefined],
+      ['ghcr.io/owner/app@sha256:' + 'a'.repeat(64), undefined],
+      [undefined, 'debian-12'],
+      [undefined, 'ubuntu-22.04'],
+    ])
+  })
+})

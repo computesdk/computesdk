@@ -72,7 +72,10 @@ export interface UnoBox {
 }
 
 export interface UnoCreateBoxRequest {
-  template: string
+  /** OS template slug; optional when `image` is given. */
+  template?: string
+  /** A public Docker image (Docker Hub or GHCR, linux/amd64), e.g. `ubuntu:24.04`: the machine boots from it. */
+  image?: string
   vcpu: number
   ram_mb: number
   disk_gb: number

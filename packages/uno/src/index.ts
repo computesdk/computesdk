@@ -53,6 +53,23 @@ export interface UnoSandbox {
 }
 
 const DEFAULT_TEMPLATE = 'ubuntu-24.04'
+
+/**
+ * `create({ image })` with a Docker image reference (`ubuntu:24.04`,
+ * `user/app:1`, `ghcr.io/owner/app@sha256:…`) boots the machine from that
+ * image; a bare word (`ubuntu-24.04`) stays an Uno template slug, as before.
+ * Template slugs never contain `:`, `/` or `@`.
+ */
+export function isDockerImageRef(s: string | undefined): s is string {
+  return typeof s === 'string' && /[:/@]/.test(s)
+}
+
+/** Which of `template` / `image` the create body carries. */
+export function imageOrTemplate(options: { templateId?: string, image?: string } | undefined, configTemplate?: string): { template?: string, image?: string } {
+  if (options?.templateId) return { template: options.templateId }
+  if (isDockerImageRef(options?.image)) return { image: options.image }
+  return { template: options?.image ?? configTemplate ?? DEFAULT_TEMPLATE }
+}
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000
 /** The API accepts up to 64 KiB of command text. */
 const MAX_COMMAND_BYTES = 64 * 1024
@@ -165,7 +182,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         try {
           box = await client.createBox(
             {
-              template: options?.templateId ?? options?.image ?? config.template ?? DEFAULT_TEMPLATE,
+              ...imageOrTemplate(options, config.template),
               vcpu: pickVcpu(options, config.vcpu ?? 2),
               ram_mb: pickRamMb(options, config.ramMb ?? 2048),
               disk_gb: pickDiskGb(options, config.diskGb ?? 10),
