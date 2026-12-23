@@ -7,6 +7,7 @@
  * getById/getConnectUrl reuse the URL from a create in the same process.
  */
 
+import { createHash } from 'node:crypto';
 import { defineBrowserProvider } from '@computesdk/provider';
 
 import type { CreateBrowserSessionOptions, ProxyConfig } from '@computesdk/provider';
@@ -75,7 +76,8 @@ function warnOnce(field: string, reason: string) {
 
 /** CDP URLs from create, by API key and sessionId. Same-process only. */
 const connectUrls = new Map<string, string>();
-const cacheKey = (apiKey: string, sessionId: string) => `${apiKey}\u0000${sessionId}`;
+const cacheKey = (apiKey: string, sessionId: string) =>
+  `${createHash('sha256').update(apiKey).digest('hex')}:${sessionId}`;
 
 function redact(body: string, apiKey: string): string {
   return body.split(apiKey).join('***');
@@ -155,6 +157,7 @@ export function mapSessionOptions(options?: CreateBrowserSessionOptions): Record
   const params: Record<string, unknown> = {};
   const timeout =
     options?.timeout ?? (options?.keepAlive ? KEEP_ALIVE_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS);
+  if (!Number.isFinite(timeout)) throw new Error('timeout must be a finite number of seconds');
   const seconds = Math.min(86400, Math.max(5, Math.round(timeout)));
   if (seconds !== timeout) warnOnce('timeout', `TinyBrowser takes 5-86400 s; ${timeout} is sent as ${seconds}.`);
   params.timeout_seconds = seconds;
@@ -198,7 +201,6 @@ interface RunsPage {
 async function listRuns(
   baseUrl: string,
   apiKey: string,
-  stopAt?: (session: TinyFishBrowserSession) => boolean,
 ): Promise<TinyFishBrowserSession[]> {
   const now = Date.now();
   const sessions: TinyFishBrowserSession[] = [];
@@ -211,7 +213,6 @@ async function listRuns(
     if (cursor) url.searchParams.set('cursor', cursor);
     const result = await request<RunsPage>('GET', url.toString(), apiKey);
     sessions.push(...(result?.items ?? []));
-    if (stopAt && result?.items?.some(stopAt)) break;
     if (!result?.has_more || !result.next_cursor) break;
     cursor = result.next_cursor;
   }
@@ -261,10 +262,18 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
 
       getById: async (config: TinyFishConfig, sessionId: string) => {
         const { apiKey, baseUrl } = resolveConfig(config);
-        const match = (s: TinyFishBrowserSession) => s.session_id === sessionId;
-        const found = (await listRuns(baseUrl, apiKey, match)).find(match);
-        if (!found) return null;
+        const url = new URL(`${baseUrl}/usage`);
+        url.searchParams.set('session_id', sessionId);
+        url.searchParams.set('limit', '1');
+        const usage = await request<{ items?: TinyFishBrowserSession[] }>('GET', url.toString(), apiKey);
         const connectUrl = connectUrls.get(cacheKey(apiKey, sessionId));
+        const found = usage?.items?.find((s) => s.session_id === sessionId);
+        if (!found) {
+          // A session this process just created may not be recorded yet.
+          return connectUrl
+            ? { session: { session_id: sessionId, status: 'running' as const }, sessionId, connectUrl, status: 'running' as const }
+            : null;
+        }
         if (!connectUrl) {
           throw new Error(
             `tinyfish getById: ${sessionId} exists (${found.status ?? 'unknown status'}), but TinyBrowser returns its CDP URL only from the create call in that process`,
@@ -275,7 +284,9 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
 
       list: async (config: TinyFishConfig) => {
         const { apiKey, baseUrl } = resolveConfig(config);
-        return (await listRuns(baseUrl, apiKey))
+        const runs = await listRuns(baseUrl, apiKey);
+        for (const s of runs) if (s.status === 'ended') connectUrls.delete(cacheKey(apiKey, s.session_id));
+        return runs
           .filter((s) => s.status !== 'ended')
           .map((s) => ({
             session: s,

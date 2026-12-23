@@ -42,6 +42,10 @@ describe('tinyfish option mapping', () => {
     warn.mockRestore();
   });
 
+  it('rejects a non-finite timeout', () => {
+    expect(() => mapSessionOptions({ timeout: Number.NaN })).toThrow(/finite/);
+  });
+
   it('clamps the timeout to the documented 5-86400 range', () => {
     expect(mapSessionOptions({ timeout: 1 }).timeout_seconds).toBe(5);
     expect(mapSessionOptions({ timeout: 10 ** 6 }).timeout_seconds).toBe(86400);
@@ -93,14 +97,16 @@ describe('tinyfish session lifecycle against a mocked API', () => {
     const read = await tf.session.getById('br-test');
     expect(read?.connectUrl).toBe(SESSION.cdp_url);
     expect(read?.status).toBe('running');
-    const runs = calls[1]!.url;
-    expect(runs.pathname).toBe('/runs');
-    const days = (Date.parse(runs.searchParams.get('end_before')!) - Date.parse(runs.searchParams.get('start_after')!)) / 86400000;
-    expect(days).toBeLessThanOrEqual(31);
+    expect(calls[1]!.url.pathname).toBe('/usage');
+    expect(calls[1]!.url.searchParams.get('session_id')).toBe('br-test');
     expect(await tf.session.getById('br-missing')).toBeNull();
 
     const listed = await tf.session.list();
     expect(listed.map((s) => s.sessionId)).toEqual(['br-test']);
+    const runs = calls.at(-1)!.url;
+    expect(runs.pathname).toBe('/runs');
+    const days = (Date.parse(runs.searchParams.get('end_before')!) - Date.parse(runs.searchParams.get('start_after')!)) / 86400000;
+    expect(days).toBeLessThanOrEqual(31);
     expect(await tf.getConnectUrl('br-test')).toBe(SESSION.cdp_url);
 
     await tf.session.destroy('br-test');
@@ -168,12 +174,19 @@ describe('tinyfish session lifecycle against a mocked API', () => {
     await expect(tf.session.getById('br-elsewhere')).rejects.toThrow(/create call/);
   });
 
-  it('stops paging runs once getById finds the session, and refuses redirects', async () => {
-    const calls = mockFetch(() =>
-      json({ items: [{ session_id: 'br-x', status: 'running' }], owner: 'me', next_cursor: 'c2', has_more: true }),
-    );
-    await tinyfish({ apiKey: 'tf-key' }).session.getById('br-x').catch(() => {});
-    expect(calls).toHaveLength(1);
+  it('getById makes one call, and a just-created session not yet recorded still reads as running', async () => {
+    const calls = mockFetch((url, init) => {
+      if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-new' }, 201);
+      return json({ items: [], total: 0 });
+    });
+    const tf = tinyfish({ apiKey: 'tf-key' });
+    await tf.session.create();
+    const read = await tf.session.getById('br-new');
+    expect(read?.status).toBe('running');
+    expect(read?.connectUrl).toBe(SESSION.cdp_url);
+    expect(calls).toHaveLength(2);
+    expect(await tf.session.getById('br-never')).toBeNull();
+    expect(calls[1]!.init.redirect).toBe('error');
     expect(calls[0]!.init.redirect).toBe('error');
     expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
   });

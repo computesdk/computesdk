@@ -39,14 +39,15 @@ seconds.
 - `timeout` maps to TinyBrowser's inactivity timeout (`timeout_seconds`,
   5 to 86400). It defaults to 300 here, because an unset timeout keeps an
   idle session for the account's maximum. `keepAlive: true` without a
-  `timeout` sends 3600.
+  `timeout` sends 3600. Your plan's maximum caps both.
 - `proxies`: omitted or `true` uses the TinyFish residential proxy (US exit by
   default); `false` connects directly; a `residential` entry with
   `geolocation.country` picks the exit country; a `custom` entry routes through
   your own `http(s)` proxy. Other options warn once and are ignored.
-- `list()` and `getById()` read `GET /runs` (the last 30 days). TinyBrowser
-  returns the CDP URL only from the create call, so `getById()` and
-  `getConnectUrl()` work for sessions created by this process.
+- `list()` reads `GET /runs` (the last 30 days) and `getById()` reads
+  `GET /usage?session_id=`. TinyBrowser returns the CDP URL only from the
+  create call, so `getById()` and `getConnectUrl()` work for sessions created
+  by this process.
 
 Direct TinyBrowser sessions are isolated: each session starts with fresh
 cookies and storage.
