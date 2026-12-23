@@ -2,18 +2,16 @@
 /**
  * bead Provider - Factory-based Implementation
  *
- * bead (https://bead.run) serves E2B's API, so this provider is the `e2b` SDK pointed at bead: `api.bead.run` for
- * every control call, and each machine's own `domain` (from the create or connect answer) for commands and files.
- * The key comes only from `apiKey` or BEAD_API_KEY, and every connection setting is bead's own.
- * Commands and processes go over envd with `@computesdk/e2b`'s runner, and stream their output as it arrives. Snapshots use bead's own
- * `/snapshots` API, and `templateId` / `snapshotId` take a bead snapshot ID or name.
+ * The bead SDK opens sandboxes, runs commands, and streams their output.
+ * The key comes from `apiKey` or BEAD_API_KEY.
+ * `templateId` and `snapshotId` accept a bead snapshot ID or name.
  */
 
-import { Sandbox as E2BSandbox, type SandboxOpts } from 'e2b';
+import type { SandboxOpts } from '@beadrun/sdk/sandbox';
 import { defineProvider, extendFromNowMs, InstanceSizeError } from '@computesdk/provider';
 import { runE2BCommand, startE2BProcess } from './process';
 import { createNestedKvmSandbox } from './nested-kvm';
-import { BeadSandbox } from './sandbox';
+import { sandboxFor, type E2BSandbox } from './sandbox';
 
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, InstanceSizeClass, RunCommandOptions, StartProcessOptions,
@@ -113,7 +111,7 @@ async function sandboxEndAt(sandbox: E2BSandbox): Promise<Date> {
   return endAt;
 }
 
-export const bead = defineProvider<E2BSandbox, BeadConfig>({
+export const bead: ReturnType<typeof defineProvider<E2BSandbox, BeadConfig>> = defineProvider<E2BSandbox, BeadConfig>({
   name: 'bead',
   sizes: (_config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
@@ -151,9 +149,10 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
           if (config.nestedKvm !== undefined) {
             return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
           }
+          const Sandbox = sandboxFor(createOpts.domain);
           const sandbox = templateOrSnapshot
-            ? await BeadSandbox.create(templateOrSnapshot, createOpts)
-            : await BeadSandbox.create(createOpts);
+            ? await Sandbox.create(templateOrSnapshot, createOpts)
+            : await Sandbox.create(createOpts);
           if (!sandbox.sandboxId) throw new Error('bead create() returned a sandbox without an ID');
           return opened(sandbox, config);
         } catch (error) {
@@ -165,18 +164,20 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
         // Resolved first, so a missing key or a set E2B_SANDBOX_URL is thrown, not reported as not found.
         const connection = connectionOptions(config);
         try {
-          const info = await E2BSandbox.getInfo(sandboxId, connection);
+          const Sandbox = sandboxFor(connection.domain);
+          const info = await Sandbox.getInfo(sandboxId, connection);
           // Connect can extend a running lease. Use its minimum so lookups
           // preserve an active deadline, and give a paused sandbox a new lease.
           const timeoutMs = info.state === 'paused'
             ? config.timeout ?? DEFAULT_TIMEOUT_MS
             : MIN_CONNECT_TIMEOUT_MS;
-          return opened(await BeadSandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
+          return opened(await Sandbox.connect(sandboxId, { ...connection, timeoutMs }), config);
         } catch { return null; }
       },
 
       list: async (config: BeadConfig) => {
-        const paginator = E2BSandbox.list(connectionOptions(config));
+        const connection = connectionOptions(config);
+        const paginator = sandboxFor(connection.domain).list(connection);
         const items = [];
         while (paginator.hasNext) items.push(...await paginator.nextItems());
         return items.map((item) => ({ instance: item as unknown as E2BSandbox, instanceId: item.sandboxId }));
@@ -184,7 +185,8 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
 
       destroy: async (config: BeadConfig, sandboxId: string) => {
         // false = already gone, which is what destroy asked for.
-        await E2BSandbox.kill(sandboxId, connectionOptions(config));
+        const connection = connectionOptions(config);
+        await sandboxFor(connection.domain).kill(sandboxId, connection);
       },
 
       runCommand: (sandbox: E2BSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
@@ -316,4 +318,4 @@ export const bead = defineProvider<E2BSandbox, BeadConfig>({
   },
 });
 
-export type { Sandbox as E2BSandbox } from 'e2b';
+export type { E2BSandbox } from './sandbox';

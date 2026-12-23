@@ -46,6 +46,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **DigitalOcean** | `DIGITALOCEAN_ACCESS_TOKEN` (+ optional `DIGITALOCEAN_API_URL`) | Hardware-isolated microVM sandboxes with native exec and `/workspace` files |
 | **E2B** | `E2B_API_KEY` | Data science, Python/Node.js, interactive terminals |
 | **EC2 Firecrab** | `EC2_FIRECRAB_MICRO_NETWORK_ID` (+ `EC2_FIRECRAB_API_URL`, `EC2_FIRECRAB_TEMPLATE`, `EC2_FIRECRAB_SSH_PROXY_COMMAND`) | Self-hosted Firecracker microVMs on EC2 |
+| **floo** | `FLOO_API_KEY` | Firecracker micro-VM sandboxes with persistent processes, pause/resume, memory snapshots, volumes and tunnel URLs |
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |
 | **getrollouts.dev** | `GETROLLOUTS_API_KEY` | E2B-compatible Firecracker sandboxes in Switzerland with files, preview URLs and pause/resume, over one shared HTTP/2 connection |
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
@@ -294,6 +295,7 @@ npm install @computesdk/daytona          # Daytona provider
 npm install @computesdk/digitalocean     # DigitalOcean Sandboxes provider
 npm install @computesdk/e2b              # E2B provider
 npm install @computesdk/ec2-firecrab     # Firecracker microVMs on self-hosted EC2
+npm install @computesdk/floo             # floo provider
 npm install @computesdk/freestyle        # Freestyle provider
 npm install @computesdk/getrollouts      # getrollouts.dev provider
 npm install @computesdk/givemeanode      # givemeanode provider
@@ -370,6 +372,7 @@ See individual provider READMEs for details:
 - **[@computesdk/daytona](./packages/daytona)** - Development workspaces
 - **[@computesdk/digitalocean](./packages/digitalocean)** - DigitalOcean Sandboxes: hardware-isolated microVMs with native exec and `/workspace` files
 - **[@computesdk/e2b](./packages/e2b)** - Data science, Python/Node.js, terminals
+- **[@computesdk/floo](./packages/floo)** - Firecracker micro-VM sandboxes with persistent processes, pause/resume, memory snapshots, volumes and tunnel URLs
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/getrollouts](./packages/getrollouts)** - E2B-compatible Firecracker sandboxes in Switzerland with files, preview URLs and pause/resume
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image

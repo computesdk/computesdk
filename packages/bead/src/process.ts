@@ -7,8 +7,8 @@
  * deadlines and kills signal the whole group.
  */
 
-import { CommandExitError } from 'e2b';
-import type { Sandbox as E2BSandbox, CommandHandle } from 'e2b';
+import { CommandExitError, type CommandHandle } from '@beadrun/sdk/sandbox';
+import type { E2BSandbox } from './sandbox';
 import type {
   CommandResult,
   ProcessHandle,

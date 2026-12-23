@@ -1,10 +1,8 @@
 # @computesdk/bead
 
-bead provider for ComputeSDK: E2B-compatible Firecracker microVMs with standard sizes, streaming commands, filesystem access, pause/resume, snapshots and per-port preview URLs.
+bead provider for ComputeSDK: Linux sandboxes with standard sizes, streaming commands, filesystem access, pause/resume, snapshots and per-port preview URLs.
 
-[bead](https://bead.run) serves E2B's API. This provider wraps the `e2b` npm SDK and points every call at bead: control calls always go to `https://api.bead.run`, and commands and files to each machine's own domain from the create or connect answer.
-
-bead runs in the EU (Falkenstein, Germany). A US region is planned.
+The [bead SDK](https://www.npmjs.com/package/@beadrun/sdk) powers this provider. It reuses connections across sandboxes and keeps commands and files on the selected deployment.
 
 ## Installation
 
@@ -21,7 +19,7 @@ npm install @computesdk/bead
 export BEAD_API_KEY="$(cat ~/.config/bead/org.key)"
 ```
 
-The key comes only from `apiKey` or `BEAD_API_KEY`, so the same process can use `@computesdk/e2b` for E2B and this provider for bead. The provider refuses to run while `E2B_SANDBOX_URL` is set, because the `e2b` SDK would send bead's command and file traffic there.
+Pass your bead API key as `apiKey` or set `BEAD_API_KEY`.
 
 ## Quick Start
 
@@ -84,7 +82,7 @@ interface BeadConfig {
 
 ### Preview URLs
 
-bead has no unauthenticated public URLs. `getUrl({ port })` asks the API for the port's preview URL, `https://<port>-<instanceId>.<domain>/?bead_preview=<token>`. The URL carries the port's capability, so a client can call it without the `e2b-traffic-access-token` header; treat it as a secret. The server must listen on `127.0.0.1` or `0.0.0.0`.
+Use `getUrl({ port })` to get an authenticated preview URL. Treat the URL as a secret. The server must listen on `127.0.0.1` or `0.0.0.0`.
 
 ### Snapshots and templates
 
@@ -109,7 +107,7 @@ Without `sizeClass` a machine gets bead's default size, `small` (2 vCPU / 4 GiB)
 | `xl` | `large` | 8 | 16 GiB | 80 GiB |
 | `2xl` | `xlarge` | 16 | 32 GiB | 160 GiB |
 
-`3xl` is `unsupported`. The size is sent as E2B's `cpuCount`, so `sizeClass` cannot be combined with a native `cpuCount` or `memoryMB` (`conflict`), and a snapshot keeps the size it was taken at (`templateId`/`snapshotId` with `sizeClass` is `unsupported`).
+`3xl` is `unsupported`. `sizeClass` cannot be combined with `cpuCount` or `memoryMB` (`conflict`), and a snapshot keeps the size it was taken at (`templateId`/`snapshotId` with `sizeClass` is `unsupported`).
 
 ## Not yet wired in this adapter
 

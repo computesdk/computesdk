@@ -25,6 +25,8 @@ export type { BriqConfig, BriqInstance } from './types';
 const META = 'briq/computesdk-metadata';
 const DIRECTORY = 'briq/computesdk-directory';
 const COMMAND_TIMEOUT = 30000;
+/** The SDK's cap on one argument: a longer foreground command is read from stdin instead. */
+const ARGUMENT_BYTES = 32768;
 const MARKER = 'briq/computesdk-provider';
 /** Set on a sandbox made with a volume: its forks (the snapshots) inherit it, so it is what a snapshot's identity rests on. */
 const SOURCE = 'briq/computesdk-snapshot-source';
@@ -196,15 +198,17 @@ export function briq(config: BriqConfig = {}) {
       }
     }
     const control = payload === undefined ? undefined : launch(instance.id, payload, DAEMON_SHA256);
+    const long = Buffer.byteLength(command) > ARGUMENT_BYTES;
     const started = performance.now();
     let stdout = '';
     let stderr = '';
     const result = await backendOf(instance.id).run(instance.id, {
       ...(control ?? {
-        cmd: ['/bin/sh', '-c', command],
+        // `command -p`: found whatever `PATH` the caller passes, and a failed read is not a success.
+        cmd: ['/bin/sh', '-c', long ? 'eval "$(command -p cat || echo exit 126)"' : command],
         cwd: options.cwd ?? directory(instance.id),
         env: options.env ?? {},
-        stdin: '',
+        stdin: long ? command : '',
       }),
       timeoutMs: options.timeout ?? COMMAND_TIMEOUT,
       // The plain HTTP route when nobody reads the output as it comes. A daemon launch stays on
