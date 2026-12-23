@@ -51,6 +51,8 @@ interface UnoConfig {
   region?: string
   /** OS template: 'ubuntu-24.04' (default), 'ubuntu-22.04', 'debian-12'. */
   template?: string
+  /** User that commands and files use: 'uno' (default) or 'root'. */
+  user?: 'uno' | 'root'
   /** Defaults when create() does not say: 2 vCPU, 2048 MiB, 10 GB disk. */
   vcpu?: number
   ramMb?: number
@@ -68,8 +70,8 @@ interface UnoConfig {
 
 ## How commands run
 
-- Commands run as user `uno` in a login `bash` shell, in the home directory. Use `sudo` for root.
-- A command can run for up to 1 hour (`timeout`, default 5 minutes). Long commands are long-polled, so no single HTTP response hangs on proxy time limits. Retries use an idempotency key, so a dropped connection never starts a command twice.
+- Commands run as user `uno` in a login `bash` shell, in the home directory. Use `sudo` for root, or `uno({ user: 'root' })` to run every command and file operation as root (`HOME` and the working directory stay `/home/uno`; files then move through commands, not the file API, so large ones are slower).
+- A command can run for up to 1 hour (59 min 50 s as root; `timeout`, default 5 minutes). Long commands are long-polled, so no single HTTP response hangs on proxy time limits. Retries use an idempotency key, so a dropped connection never starts a command twice.
 - Up to 256 KiB of stdout and 64 KiB of stderr are returned per command; if either was cut, `stderr` ends with an `[uno] … truncated` line. Command text is limited to 64 KiB: write bigger inputs with `filesystem.writeFile` first.
 - `filesystem.readFile` and `writeFile` use Uno's file API (one request per file; files over 64 MiB go as parts) where the API offers it, and shell commands otherwise: then a small file is one command, a large one moves in chunks. Either way there is no size limit, and `writeFile` replaces the file atomically: a failed write never leaves a partial file.
 - One command runs on a machine at a time. Concurrent `runCommand` calls on the same machine from one provider instance are queued and start the moment the previous one ends; a command from elsewhere waits while the machine reports `BOX_BUSY`. For truly parallel jobs use one machine per job, or `background: true`.

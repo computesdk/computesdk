@@ -50,6 +50,8 @@ export interface UnoSandbox {
   client: UnoClient
   /** Environment from `create({ envs })`, applied to every command. */
   envs?: Record<string, string>
+  /** Commands run as root (`uno({ user: 'root' })`). */
+  asRoot?: boolean
 }
 
 const DEFAULT_TEMPLATE = 'ubuntu-24.04'
@@ -77,6 +79,9 @@ const MAX_COMMAND_BYTES = 64 * 1024
 type ConfigWithClient = UnoConfig & { __client?: UnoClient }
 
 function getClient(config: ConfigWithClient): UnoClient {
+  if (config.user !== undefined && config.user !== 'uno' && config.user !== 'root') {
+    throw new Error(`Uno provider option "user" must be 'uno' or 'root', got ${JSON.stringify(config.user)}`)
+  }
   if (!config.__client) config.__client = new UnoClient(config)
   return config.__client
 }
@@ -100,8 +105,8 @@ function safeName(name: string | undefined): string | undefined {
   return cleaned || undefined
 }
 
-function toSandbox(client: UnoClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
-  return { id: String(box.id), box, client, envs }
+function toSandbox(config: ConfigWithClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
+  return { id: String(box.id), box, client: getClient(config), envs, asRoot: config.user === 'root' }
 }
 
 function buildCommand(command: string, options?: RunCommandOptions): string {
@@ -109,6 +114,26 @@ function buildCommand(command: string, options?: RunCommandOptions): string {
   if (options?.cwd) full = `cd "${escapeShellArg(options.cwd)}" && ${full}`
   if (options?.background) full = `nohup bash -c "${escapeShellArg(full)}" >/dev/null 2>&1 &`
   return full
+}
+
+/** The API's longest command, in seconds. */
+const MAX_RUN_S = 3600
+/** How much later than root's own timeout the API's fires. */
+const ROOT_TIMEOUT_MARGIN_S = 10
+
+/** Variables sudo removes even with `-E` (or for some values). */
+const SUDO_DROPS =
+  /^(PATH|TMPDIR|LANG.*|LC_.*|IFS|CDPATH|LOCALDOMAIN|RES_OPTIONS|HOSTALIASES|NLSPATH|PATH_LOCALE|_?LD_.*|_RLD.*|SHLIB_PATH|LIBPATH|KRB5_.*|TERMINFO.*|TERMPATH|TERMCAP|ENV|BASH_ENV|PS4|GLOBIGNORE|BASHOPTS|SHELLOPTS|JAVA_TOOL_OPTIONS|PERL.*|FPATH|NULLCMD|READNULLCMD|ZDOTDIR|TMPPREFIX|PYTHON.*|RUBYLIB|RUBYOPT)$/
+
+/**
+ * Run `command` as root. `-E` keeps the environment except the variables above;
+ * those the command needs go on sudo's command line. Only those: arguments show
+ * in `ps` and in sudo's log, and an ordinary variable may hold a secret. The API's timeout runs as `uno` and cannot kill root's processes, so
+ * root gets a timeout of its own.
+ */
+function sudoCommand(command: string, envNames: string[], timeoutS: number): string {
+  const vars = [...new Set(['PATH', ...envNames.filter(name => SUDO_DROPS.test(name))])].map(name => `"${name}=$${name}"`).join(' ')
+  return `sudo -n -E env ${vars} timeout -k 5 ${timeoutS} bash -c "${escapeShellArg(command)}"`
 }
 
 function validateEnv(env: Record<string, string>): Record<string, string> {
@@ -217,7 +242,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
           const ready = isReadyOrThrow(box)
             ? box
             : await client.waitReady(box.id, readyTimeoutMs, options?.signal, box.wait?.waited_ms ?? 0)
-          return { instance: toSandbox(client, ready, options?.envs), instanceId: String(ready.id) }
+          return { instance: toSandbox(config, ready, options?.envs), instanceId: String(ready.id) }
         } catch (err) {
           // Never leave a half-started machine behind on the caller's bill.
           await client.deleteBox(box.id).catch(() => {})
@@ -228,14 +253,14 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       getById: async (config: ConfigWithClient, instanceId: string) => {
         const client = getClient(config)
         const box = await client.getBox(instanceId)
-        return box ? { instance: toSandbox(client, box), instanceId: String(box.id) } : null
+        return box ? { instance: toSandbox(config, box), instanceId: String(box.id) } : null
       },
 
       list: async (config: ConfigWithClient) => {
         const client = getClient(config)
         // Snapshots are sleeping machines too (see `snapshot` below); they are not instances.
         const boxes = (await client.listBoxes()).filter(box => !isSnapshotBox(box))
-        return boxes.map(box => ({ instance: toSandbox(client, box), instanceId: String(box.id) }))
+        return boxes.map(box => ({ instance: toSandbox(config, box), instanceId: String(box.id) }))
       },
 
       destroy: async (config: ConfigWithClient, instanceId: string) => {
@@ -244,16 +269,18 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
 
       runCommand: async (sandbox: UnoSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         const started = Date.now()
-        const cmd = buildCommand(command, options)
+        const built = buildCommand(command, options)
+        const env = validateEnv({ ...(sandbox.envs ?? {}), ...(options?.env ?? {}) })
+        const requestedS = Math.min(MAX_RUN_S, Math.max(1, Math.ceil((options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS) / 1000)))
+        const rootS = Math.min(requestedS, MAX_RUN_S - ROOT_TIMEOUT_MARGIN_S)
+        const cmd = sandbox.asRoot ? sudoCommand(built, Object.keys(env), rootS) : built
         if (Buffer.byteLength(cmd, 'utf8') > MAX_COMMAND_BYTES) {
           throw new Error(`Uno accepts commands up to 64 KiB; write larger inputs with filesystem.writeFile first.`)
         }
-        const env = validateEnv({ ...(sandbox.envs ?? {}), ...(options?.env ?? {}) })
-        const timeoutMs = options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS
         const run = await sandbox.client.run(sandbox.id, {
           cmd,
           env: Object.keys(env).length ? env : undefined,
-          timeout_s: Math.min(3600, Math.max(1, Math.ceil(timeoutMs / 1000))),
+          timeout_s: sandbox.asRoot ? rootS + ROOT_TIMEOUT_MARGIN_S : requestedS,
         })
         const stdout = run.stdout ?? ''
         let stderr = run.stderr ?? ''
@@ -321,7 +348,8 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       filesystem: {
         readFile: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<string> => {
           const what = `Cannot read ${path}`
-          const native = await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
+          // The file API acts as the `uno` user, so root's files go through commands.
+          const native = sandbox.asRoot ? null : await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
           if (native) return native.toString('utf8')
           return (await readFileShell(run, sandbox, path, what)).toString('utf8')
         },
@@ -329,7 +357,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         writeFile: async (sandbox: UnoSandbox, path: string, content: string, run: FsRunCommand): Promise<void> => {
           const what = `Cannot write ${path}`
           const data = Buffer.from(content, 'utf8')
-          if (await writeFileNative(run, sandbox, path, data, what)) return
+          if (!sandbox.asRoot && (await writeFileNative(run, sandbox, path, data, what))) return
           await writeFileShell(run, sandbox, path, data, what)
         },
 
@@ -632,7 +660,7 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
   }
   try {
     const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
-    return { instance: toSandbox(client, ready, options.envs), instanceId: String(ready.id) }
+    return { instance: toSandbox(config, ready, options.envs), instanceId: String(ready.id) }
   } catch (err) {
     await client.deleteBox(box.id).catch(() => {})
     throw err
@@ -714,7 +742,9 @@ async function writeFileShell(run: FsRunCommand, sandbox: UnoSandbox, path: stri
   const q = escapeShellArg(path)
   const tmp = escapeShellArg(`${path}.computesdk-${crypto.randomUUID().slice(0, 8)}.tmp`)
   // Raw bytes per command: what fits in the 64 KiB command limit next to the paths, as whole base64 groups.
-  const room = MAX_COMMAND_BYTES - 512 - 3 * Buffer.byteLength(q) - 3 * Buffer.byteLength(tmp)
+  // Root's wrapper repeats the names of the sandbox's variables.
+  const wrapper = sandbox.asRoot ? 512 + 2 * Buffer.byteLength(Object.keys(sandbox.envs ?? {}).join('=$"" ')) : 0
+  const room = MAX_COMMAND_BYTES - 512 - wrapper - 3 * Buffer.byteLength(q) - 3 * Buffer.byteLength(tmp)
   const chunk = Math.max(3, Math.floor((room * 3) / 4 / 3) * 3)
   const parts = Math.max(1, Math.ceil(data.length / chunk))
   try {
