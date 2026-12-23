@@ -30,6 +30,18 @@ const BUSY_RETRY_MS = 150
 const BUSY_WAIT_MS = 60_000
 /** Upper bound for one file transfer through the native file API. */
 const FILE_TIMEOUT_MAX_MS = 15 * 60_000
+/** How long a file read waits for the server to start answering (it may wake the machine first). */
+const FILE_HEAD_TIMEOUT_MS = 120_000
+
+/** ~1 s per MiB on top of a minute, capped: a slow link must not abort a large file half-way, a small one must not hang for 15 min. */
+function fileTransferTimeoutMs(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes < 0) return FILE_TIMEOUT_MAX_MS
+  return Math.min(FILE_TIMEOUT_MAX_MS, 60_000 + Math.ceil(bytes / (1024 * 1024)) * 1_000)
+}
+
+function fileTimeout(what: string): Error {
+  return new DOMException(`Uno file read timed out (${what})`, 'TimeoutError')
+}
 /** Default for {@link UnoClientOptions.pauseInMemoryS}. */
 const DEFAULT_PAUSE_IN_MEMORY_S = 300
 /** How long one readiness poll asks the API to hold the answer (`GET /boxes/{id}?wait_ready_s`). */
@@ -421,11 +433,19 @@ export class UnoClient {
     const url = filesUrl(id, path)
     const busyDeadline = Date.now() + BUSY_WAIT_MS
     for (let attempt = 0; ; ) {
+      // Two deadlines instead of a flat 15 min: one until the server answers,
+      // then one sized by the file it announced.
+      const ctl = new AbortController()
+      let timer = setTimeout(() => ctl.abort(fileTimeout('no answer')), FILE_HEAD_TIMEOUT_MS)
       try {
-        const res = await this.send('GET', url, undefined, { contentType: 'application/octet-stream', timeoutMs: FILE_TIMEOUT_MAX_MS })
+        const res = await this.send('GET', url, undefined, { contentType: 'application/octet-stream', timeoutMs: FILE_TIMEOUT_MAX_MS, signal: ctl.signal })
+        clearTimeout(timer)
         if (res.status === 200 && (res.headers.get('content-type') ?? '').startsWith('application/octet-stream')) {
+          const size = Number(res.headers.get('x-uno-file-size') ?? res.headers.get('content-length') ?? NaN)
+          timer = setTimeout(() => ctl.abort(fileTimeout('transfer')), fileTransferTimeoutMs(size))
+          const bytes = Buffer.from(await res.arrayBuffer())
           this.nativeFiles = true
-          return Buffer.from(await res.arrayBuffer())
+          return bytes
         }
         const text = await res.text()
         // A 200 that is not file bytes is the console's web app answering an unknown path.
@@ -443,6 +463,8 @@ export class UnoClient {
         }
         if (attempt >= 4 || !isRetryableFileError(err)) throw err
         await sleep(retryDelayMs(err, attempt++))
+      } finally {
+        clearTimeout(timer)
       }
     }
   }
@@ -456,8 +478,7 @@ export class UnoClient {
   async writeFileNative(id: string | number, path: string, data: Uint8Array, opts: { append?: boolean } = {}): Promise<boolean> {
     if (this.nativeFiles === false || this.noFilesOn.has(String(id))) return false
     const url = filesUrl(id, path) + (opts.append ? '&append=1' : '')
-    // ~1 s per MiB on top of a minute: a slow link must not abort a large file half-way.
-    const timeoutMs = Math.min(FILE_TIMEOUT_MAX_MS, 60_000 + Math.ceil(data.length / (1024 * 1024)) * 1_000)
+    const timeoutMs = fileTransferTimeoutMs(data.length)
     const busyDeadline = Date.now() + BUSY_WAIT_MS
     for (let attempt = 0; ; ) {
       try {
