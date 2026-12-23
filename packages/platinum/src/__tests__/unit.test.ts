@@ -667,6 +667,12 @@ describe('Platinum snapshots (mock-only)', () => {
     sdk.held.delete('snap_pinned_eu');
   });
 
+  it('answers a snapshot no region has with the restore\'s not-found, not a region it is not in', async () => {
+    await expect(provider().instances.create({ snapshotId: 'snap_missing', region: 'us-east' }))
+      .rejects.toThrow(/snapshot not found/);
+    expect(sdk.fromSnapshotPost).toHaveBeenCalledTimes(1);
+  });
+
   it('finds a snapshot this process never saw on the region that holds it', async () => {
     sdk.held.set('snap_elsewhere', sdk.US_EAST);
     await provider().instances.create({ snapshotId: 'snap_elsewhere' });

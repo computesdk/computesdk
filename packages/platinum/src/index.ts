@@ -281,13 +281,13 @@ async function ownerHandle(client: Platinum, sandboxId: string): Promise<Platinu
   return origin ? new PlatinumSandbox(at(client, origin), sandboxId) : handleOf(client, await client.sandboxes.get(sandboxId));
 }
 
-/** The client for the control plane that holds a snapshot (see the note on snapshotOrigins). */
 /** The hosted region an API origin serves, or undefined for any other host (a self-hosted API: not checked). */
 function regionOfOrigin(origin: string): string | undefined {
   for (const [name, host] of Object.entries(KNOWN_REGIONAL_HOSTS)) if (host === origin) return name;
   return origin === DEFAULT_API_URL ? 'eu-west' : undefined;
 }
 
+/** The client for the control plane that holds a snapshot (see the note on snapshotOrigins). */
 async function snapshotClient(client: Platinum, snapshotId: string): Promise<Platinum> {
   const known = snapshotOrigins.get(snapshotId);
   if (known) return at(client, known);
@@ -379,7 +379,9 @@ async function createFromSnapshot(config: PlatinumConfig, client: Platinum, opti
   const snapshotId = options.snapshotId as string;
   const from = await snapshotClient(client, snapshotId);
   if (region !== undefined) {
-    const held = regionOfOrigin(from.apiUrl);
+    // Only a snapshot whose control plane was found has a region to compare. One no region has (a typo, a deleted
+    // id) falls back to the default client, which says nothing about where it is: the restore's 404 answers it.
+    const held = snapshotOrigins.has(snapshotId) ? regionOfOrigin(from.apiUrl) : undefined;
     if (typeof region !== 'string' || (held !== undefined && held !== region)) {
       throw new Error(
         `Platinum restores a snapshot where it is: snapshot ${snapshotId} is in ${held ?? 'another region'}, ` +
