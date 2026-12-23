@@ -55,7 +55,7 @@ interface OffstageConfig {
   baseUrl?: string;
   /** 'headless' (default) runs commands with no desktop; 'gui' gives the sandbox a logged-in desktop */
   session?: 'headless' | 'gui';
-  /** Defer each create to the sandbox's first use (see Lazy create) - falls back to OFFSTAGE_LAZY_CREATE, then off */
+  /** Defer each fresh create to the sandbox's first use (see Lazy create) - falls back to OFFSTAGE_LAZY_CREATE, then off */
   lazyCreate?: boolean;
 }
 ```
@@ -67,14 +67,15 @@ interface OffstageConfig {
 | `timeout` | `timeoutMs` | How long the sandbox may live, in milliseconds. 1 hour by default (15 minutes on a low prepaid balance), 24 hours at most. |
 | `name` | `name` | 1 to 48 lowercase letters, digits and inner hyphens, like `ios-build`. |
 | `session` | `session` | `'headless'` or `'gui'`; overrides the provider's `session` for this sandbox. |
+| `snapshotId` | `snapshotId` | Restore a snapshot by ID or committed name. |
 
-`create` is one request and returns at once. The sandbox starts out waiting for a free Mac slot, and its first command or file call waits for that slot on Offstage's side, so there is nothing to poll.
+A fresh `create` is one request and returns at once. The sandbox starts out waiting for a free Mac slot, and its first command or file call waits for that slot on Offstage's side, so there is nothing to poll.
 
 Offstage ends every sandbox within 24 hours of its create, so the provider declares `maxMs` 24 hours, and `extendLifetime` is not available. A longer `timeout` is sent as is, for Offstage to judge. A sandbox also closes after 30 minutes with no API call (Offstage's `idleTimeoutMs`), whatever runs in it.
 
 ### Lazy create
 
-With `lazyCreate: true` (or `OFFSTAGE_LAZY_CREATE=1`), `create()` makes no request at all. The first command sends one request that creates the sandbox and runs the command, using the `run` field of `POST /v1/sandboxes`, which saves a round trip:
+With `lazyCreate: true` (or `OFFSTAGE_LAZY_CREATE=1`), a fresh `create()` makes no request at all. The first command sends one request that creates the sandbox and runs the command, using the `run` field of `POST /v1/sandboxes`, which saves a round trip:
 
 ```typescript
 const compute = offstage({ apiKey: process.env.OFFSTAGE_API_KEY, lazyCreate: true });
@@ -90,6 +91,38 @@ const result = await sandbox.runCommand('node -v');     // creates the sandbox a
 - Calls that are wrong in themselves (an absolute path to `readFile` or `writeFile`) are refused without creating the sandbox.
 
 **The id is a placeholder.** `sandbox.sandboxId` (and `instanceId`) is a client-side id such as `lazy_6b4c…` for the whole life of the handle, before and after the sandbox exists, because ComputeSDK fixes it when `create()` returns. `destroy(id)` and `getById(id)` accept it, but only in the process that created the handle and only with the same API key. To store the sandbox or pass it to another process, read the real id from `(await sandbox.getInfo()).id` (or `sandbox.getInstance().id` once the sandbox exists). Until the first call, `getInstance()` holds placeholder values and `list()` does not show the sandbox.
+
+## Snapshots
+
+Save supported home files from a running sandbox and restore them into one or more independent sandboxes. The source keeps running. Flush writes before capture. The working directory moves to a new absolute path on restore, so use relative paths under `.`. Processes and memory are excluded, even with a `scope: 'full'` hint.
+
+```typescript
+const compute = offstage({});
+const source = await compute.instances.create();
+try {
+  await source.filesystem.writeFile('marker.txt', 'original');
+  const snapshots = compute.snapshot!;
+  const saved = await snapshots.create(source.instanceId);
+  try {
+    await snapshots.waitUntilReady!(saved.id);
+    const clone = await compute.instances.create({ snapshotId: saved.id });
+    try {
+      console.log(await clone.filesystem.readFile('marker.txt')); // original
+    } finally {
+      await clone.destroy();
+    }
+  } finally {
+    await snapshots.delete(saved.id);
+  }
+} finally {
+  await source.destroy();
+}
+```
+
+- `snapshot.create(instanceId, { name })` accepts an optional name. `snapshot.list({ instanceId, limit })` lists team captures with optional source and count filters. The capture state is in `metadata.state`.
+- `waitUntilReady(id, { timeoutMs })` waits for a local or durable copy, up to five minutes by default. A local copy can restore on the source Mac but may be lost before upload. For fanout across compatible Macs, look for `metadata.durableAt` in the listing. A replacement takes over its name after upload verification.
+- Each restore waits for a ready sandbox, including with `lazyCreate`. Omit the session on both provider and create to inherit the captured session. Set `session` explicitly to restore across headless and GUI modes.
+- Offstage-managed secrets are excluded. Credentials written to ordinary files can be captured. See [Offstage's API guide](https://api.offstage.cloud/llms.txt) for exclusions, retention and size limits.
 
 ## Sessions
 
@@ -175,7 +208,8 @@ The provider talks to Offstage over HTTP/2, through a pool of 16 connections per
 
 | Method | Supported | Notes |
 | --- | --- | --- |
-| `create` | ✅ | One request, or none with `lazyCreate`. `timeout`, `name`, `session`. |
+| `create` | ✅ | Supports `timeout`, `name`, `session`, `snapshotId`. |
+| `snapshot` | ✅ | `create`, `waitUntilReady`, `list`, `delete`. |
 | `getById` | ✅ | |
 | `list` | ✅ | Sandboxes that are waiting for a slot or running. |
 | `destroy` | ✅ | Kills everything the sandbox runs and wipes its macOS account. |
@@ -192,7 +226,7 @@ The provider talks to Offstage over HTTP/2, through a pool of 16 connections per
 - **No live output or `startProcess`.** Offstage's API answers a command when it ends, and ComputeSDK's shell process tier, which would serve `startProcess`, `onStdout` and `onStderr`, needs `setsid`, which macOS does not have. `runCommand(..., { background: true })` works: the command is detached with `nohup`, its output is discarded, and the call returns at once with exit code 0.
 - **`readFile` returns text.** File bytes are decoded as UTF-8.
 - **Rate limit.** A team may send 120 requests a minute; past that calls wait out the `Retry-After` and continue.
-- **No templates or snapshots** through ComputeSDK.
+- **No templates** through ComputeSDK.
 - **Node.js only.** The provider uses `node:http2`, so it does not run in edge runtimes that only offer `fetch`.
 
 ## Support

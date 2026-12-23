@@ -2,7 +2,7 @@
  * Offstage provider for ComputeSDK: real macOS sandboxes on Apple silicon,
  * over Offstage's REST API (https://api.offstage.cloud/llms.txt).
  *
- * A create is one request and answers at once with a `pending` sandbox; a Mac
+ * A fresh create is one request and answers at once with a `pending` sandbox; a Mac
  * slot takes it in the background. The first command waits for that slot on
  * the server, so nothing here polls for readiness. A command is one request
  * too: it answers 200 with the result when it ends within about 50 s, and 202
@@ -15,6 +15,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import type { Snapshot } from 'computesdk';
 
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
@@ -36,7 +39,7 @@ export interface OffstageConfig {
   /** `headless` (default) runs commands with no desktop; `gui` gives the sandbox a logged-in desktop session */
   session?: OffstageSession;
   /**
-   * Defer each sandbox's create to its first use. `create()` then returns at
+   * Defer fresh sandbox creation to first use. Restores always wait for readiness. `create()` then returns at
    * once without a request, and the first `runCommand()` creates the sandbox
    * and runs the command in one request; any other first call creates the
    * sandbox before doing its own work. Errors from the create surface on that
@@ -275,6 +278,104 @@ async function runWithCreate(sandbox: OffstageSandbox, body: Record<string, unkn
   return first;
 }
 
+async function resolveSandboxId(conn: Connection, id: string): Promise<string> {
+  const lazy = lazyHandles.get(conn.apiKey, id);
+  if (!lazy) return id;
+  if ('id' in lazy) return lazy.id;
+  await ensureCreated(lazy.handle);
+  return lazy.handle.id;
+}
+
+/* ------------------------------- snapshots ------------------------------- */
+
+interface SnapshotRecord {
+  id: string;
+  name?: string;
+  sourceSandboxId: string;
+  createdAt: number;
+  session: OffstageSession;
+  bytes: number;
+  expiresAt: number;
+  durableAt?: number;
+  state: 'capturing' | 'local' | 'durable' | 'failed' | 'unavailable';
+  error?: string;
+  errorCode?: string;
+  fix?: string;
+}
+
+function snapshotInfo({ id, createdAt, ...metadata }: SnapshotRecord): Snapshot {
+  return { id, provider: 'offstage', createdAt: new Date(createdAt), metadata };
+}
+
+const snapshotPath = (id: string) => `/v1/snapshots/${encodeURIComponent(id)}`;
+
+async function capture(conn: Connection, id: string, name?: string): Promise<Snapshot> {
+  const path = `/v1/sandboxes/${encodeURIComponent(id)}/snapshots`;
+  const init = { json: { name }, headers: { 'idempotency-key': randomUUID() }, idempotent: true };
+  // Unlike command/file operations, capture refuses a pending source immediately.
+  const deadline = Date.now() + SLOT_WAIT_MS;
+  let answer: HttpAnswer;
+  for (;;) {
+    try {
+      answer = await request(conn, 'POST', path, init);
+      break;
+    } catch (error) {
+      if (!(error instanceof OffstageError && error.code === 'sandbox-not-ready') || Date.now() >= deadline) throw error;
+      await delay(1000);
+    }
+  }
+  if (answer.status === 202) {
+    const { snapshotId } = jsonOf<{ snapshotId: string }>(answer);
+    answer = await request(conn, 'GET', snapshotPath(snapshotId));
+  }
+  const row = jsonOf<SnapshotRecord>(answer);
+  if (row.state === 'failed' || row.state === 'unavailable') throw snapshotError(row);
+  return snapshotInfo(row);
+}
+
+function snapshotError(row: SnapshotRecord): OffstageError {
+  return new OffstageError(409, row.errorCode ?? `snapshot-${row.state}`, row.error ?? `snapshot ${row.id} is ${row.state}`, row.fix);
+}
+
+async function destroySandbox(conn: Connection, id: string): Promise<void> {
+  try {
+    await request(conn, 'DELETE', `/v1/sandboxes/${encodeURIComponent(id)}`);
+  } catch (error) {
+    if (!(error instanceof OffstageError && error.status === 404)) throw error;
+  }
+}
+
+// A pending restore has no usable filesystem. Only hand it to the caller
+// once the Mac has accepted and unpacked the snapshot.
+async function waitForRestore(conn: Connection, sandbox: OffstageSandbox, signal?: AbortSignal): Promise<OffstageSandbox> {
+  const deadline = Date.now() + 15 * 60_000;
+  const id = sandbox.id;
+  const path = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}`;
+  try {
+    while (sandbox.state === 'pending') {
+      signal?.throwIfAborted();
+      if (Date.now() >= deadline) throw new Error(`Offstage: timed out restoring sandbox ${sandbox.id}`);
+      await delay(500, undefined, { signal });
+      sandbox = jsonOf<OffstageSandbox>(await request(conn, 'GET', path));
+    }
+    signal?.throwIfAborted();
+    if (sandbox.state !== 'ready') {
+      throw new OffstageError(409, 'restore-failed', `sandbox ${sandbox.id} did not become ready (${sandbox.closeReason ?? sandbox.state})`);
+    }
+    return withConnection(sandbox, conn);
+  } catch (error) {
+    if (sandbox.state !== 'closed') {
+      try {
+        await destroySandbox(conn, id);
+      } catch (cleanupError) {
+        // Keep the primary error (including its Offstage code) available to callers.
+        if (error instanceof Error) Object.assign(error, { cleanupError });
+      }
+    }
+    throw error;
+  }
+}
+
 /* ------------------------------- sandboxes ------------------------------- */
 
 /**
@@ -358,23 +459,68 @@ function withConnection(record: Omit<OffstageSandbox, '_apiKey' | '_baseUrl'>, c
   return { ...record, _apiKey: conn.apiKey, _baseUrl: conn.baseUrl } as OffstageSandbox;
 }
 
-export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
+export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, Snapshot>({
   name: 'offstage',
   sizes: () => ({ status: 'unsupported', reason: FIXED_SHAPE_REASON }),
   methods: {
+    snapshot: {
+      capabilities: {
+        scope: 'volume', path: '.', memory: false, destroysSource: false,
+        source: 'kept', fork: true, readiness: 'eventual',
+      },
+      create: async (config, instanceId, options) => {
+        if (options?.metadata && Object.keys(options.metadata).length) {
+          throw new Error('Offstage snapshots do not accept custom metadata.');
+        }
+        const conn = connect(config);
+        return capture(conn, await resolveSandboxId(conn, instanceId), options?.name);
+      },
+      waitUntilReady: async (config, id, { timeoutMs = 300_000 } = {}) => {
+        if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Expected a positive snapshot timeoutMs');
+        const conn = connect(config);
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const row = jsonOf<SnapshotRecord>(await request(conn, 'GET', snapshotPath(id)));
+          if (Date.now() >= deadline) break;
+          if (row.state === 'local' || row.state === 'durable') return;
+          if (row.state !== 'capturing') throw snapshotError(row);
+          if (Date.now() < deadline) await delay(Math.min(1000, deadline - Date.now()));
+        }
+        throw new Error(`Offstage: snapshot ${id} was not ready within ${timeoutMs} ms`);
+      },
+      list: async (config, options) => {
+        const conn = connect(config);
+        const source = options?.instanceId ?? options?.sandboxId;
+        const lazy = source === undefined ? undefined : lazyHandles.get(conn.apiKey, source);
+        if (lazy && 'handle' in lazy) return [];
+        const query = source === undefined ? '' : `?sourceSandboxId=${encodeURIComponent(lazy?.id ?? source)}`;
+        const result = await request(conn, 'GET', `/v1/snapshots${query}`);
+        const { snapshots } = jsonOf<{ snapshots: SnapshotRecord[] }>(result);
+        return snapshots.slice(0, options?.limit).map(snapshotInfo);
+      },
+      delete: async (config, id) => {
+        await request(connect(config), 'DELETE', snapshotPath(id));
+      },
+    },
     instances: {
       // `timeoutMs` is "How long it may live ... 24 h at most" (https://api.offstage.cloud/llms.txt,
       // "Create a sandbox"); the API has no call to lengthen a sandbox's life. `timeout` is sent as is.
       lifetime: { maxMs: SANDBOX_LIFETIME_MS },
       commandLimit: OFFSTAGE_COMMAND_LIMIT,
-      // One request. The sandbox comes back `pending`; its first op waits for the slot.
-      // With lazyCreate, none: the first op creates it.
+      // Only fresh creates can return pending or defer to the first operation.
+      // Restore must complete before returning access to the saved workspace.
       create: async (config: OffstageConfig, options?: CreateInstanceOptions) => {
         const conn = connect(config);
-        const body: Record<string, unknown> = { session: options?.session ?? config.session ?? 'headless' };
+        const restoring = options?.snapshotId !== undefined;
+        options?.signal?.throwIfAborted();
+        // Omit an unspecified session on restore so Offstage inherits it from the capture.
+        const session = options?.session ?? config.session;
+        const body: Record<string, unknown> = restoring
+          ? { snapshotId: options.snapshotId, session }
+          : { session: session ?? 'headless' };
         if (options?.timeout) body.timeoutMs = options.timeout;
         if (options?.name) body.name = options.name;
-        if (lazyCreateEnabled(config)) {
+        if (!restoring && lazyCreateEnabled(config)) {
           const sandbox = lazySandbox(conn, body);
           return { instance: sandbox, instanceId: sandbox.id };
         }
@@ -383,20 +529,14 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
           headers: { 'idempotency-key': randomUUID() },
           idempotent: true,
         });
-        const sandbox = withConnection(jsonOf<OffstageSandbox>(res), conn);
+        const record = jsonOf<OffstageSandbox>(res);
+        const sandbox = restoring ? await waitForRestore(conn, record, options.signal) : withConnection(record, conn);
         return { instance: sandbox, instanceId: sandbox.id };
       },
 
       getById: async (config: OffstageConfig, sandboxId: string) => {
         const conn = connect(config);
-        const lazy = lazyHandles.get(conn.apiKey, sandboxId);
-        if (lazy !== undefined && 'handle' in lazy) {
-          // A placeholder that names no sandbox yet: looking it up creates it, so the caller gets a real one.
-          await ensureCreated(lazy.handle);
-          sandboxId = lazy.handle.id;
-        } else if (lazy !== undefined) {
-          sandboxId = lazy.id;
-        }
+        sandboxId = await resolveSandboxId(conn, sandboxId);
         try {
           const res = await request(conn, 'GET', `/v1/sandboxes/${encodeURIComponent(sandboxId)}`);
           const sandbox = withConnection(jsonOf<OffstageSandbox>(res), conn);
@@ -441,12 +581,7 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig>({
         } else if (lazy !== undefined) {
           id = lazy.id;
         }
-        try {
-          await request(conn, 'DELETE', `/v1/sandboxes/${encodeURIComponent(id)}`);
-        } catch (error) {
-          // Already gone.
-          if (!(error instanceof OffstageError && error.status === 404)) throw error;
-        }
+        await destroySandbox(conn, id);
         // Through the placeholder or the real id: either way the placeholder names nothing now.
         lazyHandles.forget(conn.apiKey, sandboxId);
       },
