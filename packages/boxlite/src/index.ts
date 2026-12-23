@@ -196,13 +196,16 @@ async function pollBoxStatus(
   const deadline = Date.now() + capMs;
   for (;;) {
     let box: BoxLiteBox | null = null;
+    let probeFailed = false;
     try {
       box = await request<BoxLiteBox>(auth, 'GET', boxPath(root, id));
     } catch {
-      // Transient probe error — keep polling until the deadline.
+      // Transient probe error — keep polling until the deadline. Only a real
+      // 404 (null without an error) means the box is gone and the wait ends.
+      probeFailed = true;
     }
     const st = (box as { status?: string } | null)?.status;
-    if (matched(st, box) || !box || Date.now() >= deadline) return { st, box };
+    if (matched(st, box) || (!box && !probeFailed) || Date.now() >= deadline) return { st, box };
     await new Promise((r) => setTimeout(r, 300));
   }
 }
@@ -235,7 +238,7 @@ function randomHex(len: number): string {
 }
 
 function emitTraceLog(entry: Record<string, unknown>): void {
-  if (process.env.BOXLITE_TRACE_LOG !== '1') return;
+  if (typeof process === 'undefined' || process.env?.BOXLITE_TRACE_LOG !== '1') return;
   try {
     process.stderr?.write(
       `${JSON.stringify({ ts: new Date().toISOString(), level: 'trace', ...entry })}\n`,
@@ -405,11 +408,18 @@ export function createBody(config: ResolvedConfig, options: CreateInstanceOption
   // wire; legacy `volumes` bodies are never emitted alongside typed mounts.
   const unifiedMounts = options.volumes !== undefined && isUnifiedVolumeMounts(options.volumes) ? options.volumes : undefined;
   if (unifiedMounts) {
-    body.mounts = unifiedMounts.map((m: any) => ({
-      type: 'volume',
-      source: resolveVolumeRef(m.volume).name ?? resolveVolumeRef(m.volume).id,
-      target: m.mountPath,
-    }));
+    body.mounts = unifiedMounts.map((m: any) => {
+      const mount: Record<string, unknown> = {
+        type: 'volume',
+        source: resolveVolumeRef(m.volume).name ?? resolveVolumeRef(m.volume).id,
+        target: m.mountPath,
+      };
+      // BoxLite MountSpec.read_only, gated server-side by
+      // volume_read_only_enabled; sending it only when requested keeps
+      // servers without the capability untouched.
+      if (m.readOnly === true) mount.read_only = true;
+      return mount;
+    });
   }
   if (options.envs && Object.keys(options.envs).length > 0) body.env = options.envs;
   if (options.name) body.name = options.name;
@@ -624,8 +634,16 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
         const root = await boxesRoot(sandbox);
         // A freshly created box is still provisioning and /stop answers 409
         // ("Box is not started") until first boot lands; wait for running.
-        // A box that is already stopped is already paused — nothing to do.
-        const ready = await pollBoxStatus(sandbox, root, sandbox.id, (st) => st === 'running' || st === 'started', 60_000);
+        // Already-settled states end the wait at the first probe: a stopped
+        // or idle box is already paused, and failed/unknown surfaces through
+        // the /stop call's own API error instead of spinning.
+        const ready = await pollBoxStatus(
+          sandbox,
+          root,
+          sandbox.id,
+          (st) => st === 'running' || st === 'started' || st === 'stopped' || st === 'idle' || ERROR_STATUSES.has(st ?? ''),
+          60_000,
+        );
         if (!ready.box) throw new Error(`BoxLite box ${sandbox.id} not found`);
         if (ready.st === 'stopped' || ready.st === 'idle') return;
         const data = await request<BoxLiteBox>(sandbox, 'POST', boxPath(root, sandbox.id, '/stop'));
@@ -653,24 +671,39 @@ export const boxlite = defineProvider<BoxLiteSandbox, BoxLiteConfig>({
       // commands through sync exec.
       filesystem: {
         readFile: async (sandbox: BoxLiteSandbox, path: string): Promise<string> => {
-          // BoxLite exec caps captured output at 10 MiB per stream (base64
-          // inflates 4/3, so one read covers ~7.5 MiB raw). Larger files are
-          // read in 6 MiB slices — a multiple of 3, so the base64 pieces
-          // concatenate into the exact full encoding.
-          const sizeProbe = await mustSucceed(sandbox, `wc -c < ${shellPath(path)}`, `size ${path}`, {});
-          const total = Number.parseInt(sizeProbe.stdout.trim(), 10);
-          const SLICE = 6 * 1024 * 1024;
-          if (!Number.isFinite(total) || total <= 7 * 1024 * 1024) {
-            const result = await mustSucceed(sandbox, `base64 ${shellPath(path)}`, `read ${path}`, { failOnTruncate: true, failOnFallback: true });
-            return Buffer.from(result.stdout, 'base64').toString('utf8');
+          // One captured exec holds ~7.5 MiB of raw file (10 MiB per-stream
+          // cap, base64 inflates 4/3), so the size check rides inside the
+          // same command: a file that fits is base64'd in that single round
+          // trip, anything larger answers with a `__BIG__<bytes>` marker
+          // ('_' is outside the base64 alphabet, so the marker cannot
+          // collide with file content) and the read continues in 6 MiB
+          // slices — a multiple of 3, so the base64 pieces concatenate into
+          // the exact full encoding. Slices enforce the same capture guards
+          // as the single read.
+          const answer = await mustSucceed(
+            sandbox,
+            `p=${shellPath(path)}; s=$(wc -c < "$p" | tr -d " \\t"); ` +
+              'if [ -n "$s" ] && [ "$s" -le 7340032 ]; then base64 "$p"; ' +
+              'elif [ -n "$s" ]; then printf \'__BIG__%s\' "$s"; else exit 111; fi',
+            `read ${path}`,
+            { failOnTruncate: true, failOnFallback: true },
+          );
+          const trimmed = answer.stdout.trim();
+          if (!trimmed.startsWith('__BIG__')) {
+            return Buffer.from(answer.stdout, 'base64').toString('utf8');
           }
+          const total = Number.parseInt(trimmed.slice('__BIG__'.length), 10);
+          if (!Number.isFinite(total)) {
+            throw new Error(`Failed to read ${path}: size marker did not parse (${trimmed})`);
+          }
+          const SLICE = 6 * 1024 * 1024;
           let encoded = '';
           for (let offset = 1; offset <= total; offset += SLICE) {
             const piece = await mustSucceed(
               sandbox,
               `tail -c +${offset} ${shellPath(path)} | head -c ${SLICE} | base64`,
               `read ${path} @${offset}`,
-              { failOnTruncate: true },
+              { failOnTruncate: true, failOnFallback: true },
             );
             encoded += piece.stdout.trim();
           }

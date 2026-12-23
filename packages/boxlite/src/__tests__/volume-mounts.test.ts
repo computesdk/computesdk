@@ -107,3 +107,20 @@ describe('boxlite volume path encoding', () => {
     expect(calls.some((c) => c.url.includes('/v1/volumes/vol/'))).toBe(false);
   });
 });
+
+describe('boxlite unified volume mounts readOnly', () => {
+  it('passes read_only through when requested and omits it otherwise', async () => {
+    const { calls } = mockApi();
+    const provider = boxlite({ apiKey: 'mounts-ro-key', baseUrl: 'https://api.boxlite.test' });
+    await provider.sandbox.create({ volumes: [{ volume: 'vol-1', mountPath: '/data', readOnly: true }] });
+    const ro = posts(calls, '/v1/boxes')[0]?.body;
+    expect(ro.mounts).toEqual([{ type: 'volume', source: 'vol-1', target: '/data', read_only: true }]);
+    expect(ro.volumes).toBeUndefined();
+
+    const { calls: rwCalls } = mockApi();
+    const rwProvider = boxlite({ apiKey: 'mounts-rw-key', baseUrl: 'https://api.boxlite.test' });
+    await rwProvider.sandbox.create({ volumes: [{ volume: 'vol-1', mountPath: '/data' }] });
+    const rw = posts(rwCalls, '/v1/boxes')[0]?.body;
+    expect(rw.mounts[0]).not.toHaveProperty('read_only');
+  });
+});
