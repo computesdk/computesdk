@@ -149,6 +149,22 @@ describe('CLI compose flags on create / new', () => {
       prompt: 'Fix the bug',
       setupScript: 'npm ci',
     }));
+
+    const out = (logSpy as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join('\n');
+    expect(out).toContain(`compute logs ${sampleSandbox.id} proc-123 -f`);
+  });
+
+  it('sanitizes control characters in promptProcessId output', async () => {
+    post.mockResolvedValueOnce({
+      sandbox: sampleSandbox,
+      promptProcessId: 'proc-\x1b]52;c;evil\x07\x1b[31m99',
+    });
+
+    await buildProgram().parseAsync(['new', '--no-use', '--prompt', 'hello'], { from: 'user' });
+    const out = (logSpy as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join('\n');
+    expect(out).not.toContain('\x1b');
+    expect(out).not.toContain('\x07');
+    expect(out).toContain('proc-\ufffd]52;c;evil\ufffd\ufffd[31m99');
   });
 });
 
@@ -227,5 +243,107 @@ describe('CLI templates and connections commands (nested and top-level)', () => 
 
     expect(get).toHaveBeenNthCalledWith(1, '/api/v1/sandboxes/connections');
     expect(get).toHaveBeenNthCalledWith(2, '/api/v1/sandboxes/connections');
+  });
+
+  it('supports clearing list and map fields on templates update', async () => {
+    patch.mockResolvedValueOnce({ template: { ...sampleTemplate, modules: [], connections: [], secretNames: [], ports: [], env: {} } });
+    await buildProgram().parseAsync(
+      [
+        'templates', 'update', 'my-pi',
+        '--clear-modules',
+        '--clear-connections',
+        '--clear-secrets',
+        '--clear-ports',
+        '--clear-env',
+      ],
+      { from: 'user' },
+    );
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandbox-templates/my-pi', {
+      modules: [],
+      connections: [],
+      secretNames: [],
+      ports: [],
+      env: {},
+    });
+  });
+
+  it('times out cleanly when templates build --wait exceeds --wait-timeout', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      post.mockResolvedValueOnce({ template: { ...sampleTemplate, cacheStatus: 'building' } });
+      get.mockResolvedValue({ template: { ...sampleTemplate, cacheStatus: 'building' } });
+
+      await buildProgram().parseAsync(
+        ['templates', 'build', 'my-pi', '--wait', '--wait-timeout', '20ms'],
+        { from: 'user' },
+      );
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      const errOut = errSpy.mock.calls.flat().join('\n');
+      expect(errOut).toContain('still building after 20ms');
+    } finally {
+      errSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('strips ANSI and OSC control sequences from server strings across templates and connections renderers', async () => {
+    const osc = '\x1b]52;c;cHduZWQ=\x07';
+    const csi = '\x1b[31m';
+    const taintedTemplate = {
+      ...sampleTemplate,
+      id: `tpl-${osc}1`,
+      slug: `slug-${osc}pi`,
+      size: `large${csi}`,
+      cacheStatus: `ready${osc}` as unknown as 'ready',
+    };
+
+    get.mockResolvedValueOnce({ starters: [], templates: [taintedTemplate] });
+    await buildProgram().parseAsync(['templates', 'list'], { from: 'user' });
+
+    get.mockResolvedValueOnce({ starters: [], templates: [taintedTemplate] });
+    await buildProgram().parseAsync(['templates', 'list', '-q'], { from: 'user' });
+
+    post.mockResolvedValueOnce({ template: taintedTemplate });
+    await buildProgram().parseAsync(['templates', 'create', 'my-pi', '-q'], { from: 'user' });
+
+    get.mockResolvedValueOnce({
+      gateways: [{
+        id: `openrouter${osc}`,
+        name: 'OpenRouter',
+        connected: true,
+        plan: false,
+        wires: ['chat'],
+        defaultModels: [`anthropic/claude${osc}${csi}`],
+      }],
+      subscriptions: [],
+      github: { connected: false, repoCount: 0, repos: [] },
+    });
+    await buildProgram().parseAsync(['connections'], { from: 'user' });
+
+    get.mockResolvedValueOnce({
+      gateways: [{
+        id: `openrouter${osc}`,
+        name: 'OpenRouter',
+        connected: true,
+        plan: false,
+        wires: ['chat'],
+        defaultModels: [],
+      }],
+      subscriptions: [],
+      github: { connected: false, repoCount: 0, repos: [] },
+    });
+    await buildProgram().parseAsync(['connections', '-q'], { from: 'user' });
+
+    const out = (logSpy as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join('\n');
+    expect(out).not.toContain('\x1b');
+    expect(out).not.toContain('\x07');
+    expect(out).toContain('slug-\ufffd]52;c;cHduZWQ=\ufffdpi');
+    expect(out).toContain('large\ufffd[31m');
+    expect(out).toContain('cache:ready\ufffd]52;c;cHduZWQ=\ufffd');
+    expect(out).toContain('tpl-\ufffd]52;c;cHduZWQ=\ufffd1');
+    expect(out).toContain('openrouter\ufffd]52;c;cHduZWQ=\ufffd');
+    expect(out).toContain('anthropic/claude\ufffd]52;c;cHduZWQ=\ufffd\ufffd[31m');
   });
 });

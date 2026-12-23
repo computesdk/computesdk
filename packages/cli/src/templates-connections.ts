@@ -16,7 +16,7 @@ import type {
   SandboxTemplate,
 } from '@computesdk/platform';
 import { client, fail, output, safeTerm, usageErrorOutput, type CommonOpts } from './actions.js';
-import { parseTimeoutMs } from './lifetime.js';
+import { formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
 
 /** Parse `--connection <id[:model]>` into a connection entry. */
 export function parseConnectionFlag(raw: string): SandboxConnectionEntry {
@@ -81,9 +81,9 @@ function addAuthFlags(c: Command): Command {
 
 function printTemplateRow(t: SandboxTemplate): void {
   const kind = t.builtIn ? pc.dim('starter') : pc.cyan('org');
-  const size = t.size ?? 'medium';
+  const size = safeTerm(t.size ?? 'medium');
   const mods = t.modules.length > 0 ? t.modules.join(',') : '—';
-  const cache = t.cacheStatus !== 'none' ? `  cache:${t.cacheStatus}` : '';
+  const cache = t.cacheStatus !== 'none' ? `  cache:${safeTerm(t.cacheStatus)}` : '';
   const pool = t.warmPoolTarget > 0 ? `  pool:${t.warmPoolBanked}/${t.warmPoolTarget}` : '';
   console.log(`${pc.cyan(safeTerm(t.slug))}  ${kind}  ${size}  modules:${safeTerm(mods)}${cache}${pool}`);
   if (t.description) console.log(`  ${pc.dim(safeTerm(t.description))}`);
@@ -126,7 +126,7 @@ function printConnectionsCatalog(catalog: SandboxConnectionCatalog): void {
   } else {
     for (const g of catalog.gateways) {
       const status = g.connected ? pc.green('connected') : pc.dim('not connected');
-      const models = g.defaultModels.length > 0 ? pc.dim(`  models: ${g.defaultModels.slice(0, 3).join(', ')}`) : '';
+      const models = g.defaultModels.length > 0 ? pc.dim(`  models: ${g.defaultModels.slice(0, 3).map(safeTerm).join(', ')}`) : '';
       console.log(`  ${pc.cyan(safeTerm(g.id))}  ${safeTerm(g.name)}  ${status}${models}`);
     }
   }
@@ -160,10 +160,15 @@ interface TemplateWriteOpts extends CommonOpts {
   size?: string;
   timeoutMs?: string;
   module?: string[];
+  clearModules?: boolean;
   connection?: string[];
+  clearConnections?: boolean;
   secret?: string[];
+  clearSecrets?: boolean;
   port?: string[];
+  clearPorts?: boolean;
   env?: string[];
+  clearEnv?: boolean;
   setupScript?: string;
   clearSetupScript?: boolean;
   warmPool?: string;
@@ -193,7 +198,7 @@ export function registerTemplatesCommand(parent: Command): void {
       const c = await client(opts);
       const data = await c.get<{ starters: SandboxTemplate[]; templates: SandboxTemplate[] }>('/api/v1/sandbox-templates');
       if (opts.quiet) {
-        const slugs = [...data.templates, ...data.starters].map((t) => t.slug);
+        const slugs = [...data.templates, ...data.starters].map((t) => safeTerm(t.slug));
         if (slugs.length > 0) console.log(slugs.join('\n'));
         return;
       }
@@ -258,7 +263,7 @@ export function registerTemplatesCommand(parent: Command): void {
       const c = await client(opts);
       const data = await c.post<{ template: SandboxTemplate }>('/api/v1/sandbox-templates', body);
       if (opts.quiet) {
-        console.log(data.template.id);
+        console.log(safeTerm(data.template.id));
         return;
       }
       output(opts, data, (d) => printTemplateDetail(d.template));
@@ -280,10 +285,15 @@ export function registerTemplatesCommand(parent: Command): void {
       .option('--size <size>', 'new default platform size')
       .option('--timeout-ms <ms>', 'new default sandbox timeout (ms or duration like 2h)')
       .option('--module <id>', 'replace modules list (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+      .option('--clear-modules', 'clear modules list')
       .option('--connection <id[:model]>', 'replace connections list (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+      .option('--clear-connections', 'clear connections list')
       .option('--secret <name>', 'replace vault secret names list (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+      .option('--clear-secrets', 'clear vault secret names list')
       .option('--port <n>', 'replace exposed ports list (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+      .option('--clear-ports', 'clear exposed ports list')
       .option('-e, --env <key=value>', 'replace default env map (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+      .option('--clear-env', 'clear default env map')
       .option('--setup-script <script>', 'replace setup script (prefix with @ to read a file)')
       .option('--clear-setup-script', 'clear setup script')
       .option('--warm-pool <n>', 'set warm pool target (0 disables)'),
@@ -298,11 +308,36 @@ export function registerTemplatesCommand(parent: Command): void {
       else if (opts.image !== undefined) body.baseImage = opts.image;
       if (opts.size !== undefined) body.size = opts.size;
       if (opts.timeoutMs !== undefined) body.timeoutMs = parseTimeoutMs(opts.timeoutMs);
-      if (opts.module && opts.module.length > 0) body.modules = opts.module;
-      if (opts.connection && opts.connection.length > 0) body.connections = opts.connection.map(parseConnectionFlag);
-      if (opts.secret && opts.secret.length > 0) body.secretNames = opts.secret;
-      if (opts.port && opts.port.length > 0) body.ports = parsePortList(opts.port);
-      if (opts.env && opts.env.length > 0) body.env = parseEnvEntries(opts.env);
+      if (opts.clearModules) {
+        if (opts.module && opts.module.length > 0) throw new Error('--clear-modules cannot be combined with --module.');
+        body.modules = [];
+      } else if (opts.module && opts.module.length > 0) {
+        body.modules = opts.module;
+      }
+      if (opts.clearConnections) {
+        if (opts.connection && opts.connection.length > 0) throw new Error('--clear-connections cannot be combined with --connection.');
+        body.connections = [];
+      } else if (opts.connection && opts.connection.length > 0) {
+        body.connections = opts.connection.map(parseConnectionFlag);
+      }
+      if (opts.clearSecrets) {
+        if (opts.secret && opts.secret.length > 0) throw new Error('--clear-secrets cannot be combined with --secret.');
+        body.secretNames = [];
+      } else if (opts.secret && opts.secret.length > 0) {
+        body.secretNames = opts.secret;
+      }
+      if (opts.clearPorts) {
+        if (opts.port && opts.port.length > 0) throw new Error('--clear-ports cannot be combined with --port.');
+        body.ports = [];
+      } else if (opts.port && opts.port.length > 0) {
+        body.ports = parsePortList(opts.port);
+      }
+      if (opts.clearEnv) {
+        if (opts.env && opts.env.length > 0) throw new Error('--clear-env cannot be combined with --env.');
+        body.env = {};
+      } else if (opts.env && opts.env.length > 0) {
+        body.env = parseEnvEntries(opts.env);
+      }
       if (opts.clearSetupScript) body.setupScript = null;
       else if (opts.setupScript !== undefined) body.setupScript = resolveScriptInput(opts.setupScript);
       if (opts.warmPool !== undefined) body.warmPoolTarget = parseNonNegativeInt(opts.warmPool, '--warm-pool');
@@ -337,15 +372,24 @@ export function registerTemplatesCommand(parent: Command): void {
     tpl
       .command('build <id>')
       .description('Trigger an asynchronous Stage-2 OCI cache build for an organization template')
-      .option('--wait', 'poll until the cache build reaches ready or failed'),
-  ).action(async (id: string, opts: CommonOpts & { wait?: boolean }) => {
+      .option('--wait', 'poll until the cache build reaches ready or failed')
+      .option('--wait-timeout <duration>', 'maximum time to wait with --wait (default 30m)', '30m'),
+  ).action(async (id: string, opts: CommonOpts & { wait?: boolean; waitTimeout?: string }) => {
     try {
+      const waitTimeoutMs = opts.wait ? parseDuration(opts.waitTimeout ?? '30m', '--wait-timeout') : undefined;
       const c = await client(opts);
       const encoded = encodeURIComponent(id);
       let data = await c.post<{ template: SandboxTemplate }>(`/api/v1/sandbox-templates/${encoded}/build`, {});
-      if (opts.wait) {
+      if (opts.wait && waitTimeoutMs !== undefined) {
+        const deadline = Date.now() + waitTimeoutMs;
         while (data.template.cacheStatus === 'building') {
-          await sleep(2_000);
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            throw new Error(
+              `Template ${safeTerm(id)} is still building after ${formatDuration(waitTimeoutMs)}; check later with \`compute templates get ${safeTerm(id)}\`.`,
+            );
+          }
+          await sleep(Math.min(2_000, remaining));
           data = await c.get<{ template: SandboxTemplate }>(`/api/v1/sandbox-templates/${encoded}`);
         }
       }
@@ -374,7 +418,7 @@ export function registerConnectionsCommand(parent: Command): void {
       const c = await client(opts);
       const catalog = await c.get<SandboxConnectionCatalog>('/api/v1/sandboxes/connections');
       if (opts.quiet) {
-        const ids = catalog.gateways.filter((g) => g.connected).map((g) => g.id);
+        const ids = catalog.gateways.filter((g) => g.connected).map((g) => safeTerm(g.id));
         if (ids.length > 0) console.log(ids.join('\n'));
         return;
       }

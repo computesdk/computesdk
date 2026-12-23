@@ -998,7 +998,11 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
         };
         emitResult(opts, detail, (s) => s.id, (s) => {
           printSandbox(s, opts.verbose);
-          if (s.promptProcessId) console.log(`  promptProcessId: ${pc.cyan(s.promptProcessId)}  ${pc.dim(`(follow: compute logs ${s.promptProcessId})`)}`);
+          if (s.promptProcessId) {
+            const safeId = safeTerm(s.id);
+            const safePromptId = safeTerm(s.promptProcessId);
+            console.log(`  promptProcessId: ${pc.cyan(safePromptId)}  ${pc.dim(`(follow: compute logs ${safeId} ${safePromptId} -f)`)}`);
+          }
           if (s.syncSnapshot) console.log(`Snapshot ${s.syncSnapshot.id} retained until ${s.syncSnapshot.expiresAt}.`);
         });
         if (!opts.json && !opts.quiet) printNextSteps(res.sandbox.id, opts, project ? '/app' : undefined);
