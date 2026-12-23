@@ -115,6 +115,23 @@ describe('tinyfish session lifecycle against a mocked API', () => {
     await expect(tf.getConnectUrl('br-test')).rejects.toThrow(/create call/);
   });
 
+  it('hides a destroyed session that /runs still reports as running', async () => {
+    let runStatus = 'running';
+    mockFetch((url, init) => {
+      if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-gone' }, 201);
+      if (init.method === 'DELETE') return new Response(null, { status: 204 });
+      return json({ items: [{ session_id: 'br-gone', status: runStatus }], has_more: false, next_cursor: null });
+    });
+    const tf = tinyfish({ apiKey: 'tf-destroy-key' });
+    await tf.session.create();
+    expect((await tf.session.list()).map((s) => s.sessionId)).toEqual(['br-gone']);
+    await tf.session.destroy('br-gone');
+    expect(await tf.session.list()).toEqual([]);
+    expect(await tf.session.getById('br-gone')).toBeNull();
+    runStatus = 'ended';
+    expect(await tf.session.list()).toEqual([]);
+  });
+
   it('follows the runs cursor', async () => {
     let page = 0;
     const calls = mockFetch(() => {

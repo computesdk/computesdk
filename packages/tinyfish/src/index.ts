@@ -76,6 +76,8 @@ function warnOnce(field: string, reason: string) {
 
 /** CDP URLs from create, by API key and sessionId. Same-process only. */
 const connectUrls = new Map<string, string>();
+/** Destroyed sessions; /runs can report them running for a short while. */
+const destroyed = new Set<string>();
 const cacheKey = (apiKey: string, sessionId: string) =>
   `${createHash('sha256').update(apiKey).digest('hex')}:${sessionId}`;
 
@@ -262,6 +264,7 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
 
       getById: async (config: TinyFishConfig, sessionId: string) => {
         const { apiKey, baseUrl } = resolveConfig(config);
+        if (destroyed.has(cacheKey(apiKey, sessionId))) return null;
         const url = new URL(`${baseUrl}/usage`);
         url.searchParams.set('session_id', sessionId);
         url.searchParams.set('limit', '1');
@@ -285,9 +288,13 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
       list: async (config: TinyFishConfig) => {
         const { apiKey, baseUrl } = resolveConfig(config);
         const runs = await listRuns(baseUrl, apiKey);
-        for (const s of runs) if (s.status === 'ended') connectUrls.delete(cacheKey(apiKey, s.session_id));
+        for (const s of runs) {
+          if (s.status !== 'ended') continue;
+          connectUrls.delete(cacheKey(apiKey, s.session_id));
+          destroyed.delete(cacheKey(apiKey, s.session_id));
+        }
         return runs
-          .filter((s) => s.status !== 'ended')
+          .filter((s) => s.status !== 'ended' && !destroyed.has(cacheKey(apiKey, s.session_id)))
           .map((s) => ({
             session: s,
             sessionId: s.session_id,
@@ -310,6 +317,7 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
           if (!gone) throw error;
         }
         connectUrls.delete(key);
+        destroyed.add(key);
       },
 
       getConnectUrl: async (config: TinyFishConfig, sessionId: string) => {
