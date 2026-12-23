@@ -142,6 +142,20 @@ describe('instances', () => {
     expect(api.calls[0].body).toEqual({ snapshot_id: 'snap-1', timeout: 300 });
   });
 
+  it('keeps polling through a rate limit while the sandbox starts', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi({
+      [C('POST', '/sandboxes')]: () => [201, detail('provisioning')],
+      [C('GET', `/sandboxes/${ID}`)]: (_c, n) => (n === 1 ? [429, { code: 'Request.Throttled', message: 'Too many requests.' }] : [200, detail('running')]),
+      [C('POST', `/sandboxes/${ID}/connect`)]: ok(connected),
+    });
+    const made = gmi({ apiKey: 'k', fetch: api.fetch }).instances.create({ templateId: 'tpl-1' });
+    await vi.runAllTimersAsync();
+    const sandbox = await made;
+    expect(sandbox.instanceId).toBe(ID);
+    expect(api.paths()).not.toContain(C('DELETE', `/sandboxes/${ID}`));
+  });
+
   it('deletes a sandbox that failed to start and names the reason', async () => {
     const api = fakeApi({
       [C('POST', '/sandboxes')]: () => [201, detail('provisioning')],

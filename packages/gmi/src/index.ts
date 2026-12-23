@@ -236,8 +236,8 @@ async function waitFor(instance: GmiInstance, target: string, fatal: readonly st
     try {
       view = await refresh(instance);
     } catch (error) {
-      // A passing network or server error is retried until the deadline; anything the API refused is not.
-      if (error instanceof GmiApiError && error.status < 500) throw error;
+      // A passing network error, rate limit or server error is retried until the deadline; anything else the API refused is not.
+      if (error instanceof GmiApiError && error.status < 500 && error.status !== 429) throw error;
       if (Date.now() + delay > deadline) throw error;
     }
     if (view?.state === target) return view;
