@@ -68,6 +68,7 @@ interface OffstageConfig {
 | `name` | `name` | 1 to 48 lowercase letters, digits and inner hyphens, like `ios-build`. |
 | `session` | `session` | `'headless'` or `'gui'`; overrides the provider's `session` for this sandbox. |
 | `snapshotId` | `snapshotId` | Restore a snapshot by ID or committed name. |
+| `restoreTimeoutMs` | Adapter | Positive integer millisecond budget for restoring a snapshot. If it expires, the adapter waits for an in-flight create response and attempts cleanup before rejecting. The sandbox lifetime is unchanged. |
 
 A fresh `create` is one request and returns at once. The sandbox starts out waiting for a free Mac slot, and its first command or file call waits for that slot on Offstage's side, so there is nothing to poll.
 
@@ -208,7 +209,7 @@ The provider talks to Offstage over HTTP/2, through a pool of 16 connections per
 
 | Method | Supported | Notes |
 | --- | --- | --- |
-| `create` | ✅ | Supports `timeout`, `name`, `session`, `snapshotId`. |
+| `create` | ✅ | Supports `timeout`, `name`, `session`, `snapshotId` and `restoreTimeoutMs`. |
 | `snapshot` | ✅ | `create`, `waitUntilReady`, `list`, `delete`. |
 | `getById` | ✅ | |
 | `list` | ✅ | Sandboxes that are waiting for a slot or running. |
@@ -225,7 +226,7 @@ The provider talks to Offstage over HTTP/2, through a pool of 16 connections per
 - **No port URLs.** `getUrl` throws: a sandbox exposes no ports to the internet.
 - **No live output or `startProcess`.** Offstage's API answers a command when it ends, and ComputeSDK's shell process tier, which would serve `startProcess`, `onStdout` and `onStderr`, needs `setsid`, which macOS does not have. `runCommand(..., { background: true })` works: the command is detached with `nohup`, its output is discarded, and the call returns at once with exit code 0.
 - **`readFile` returns text.** File bytes are decoded as UTF-8.
-- **Rate limit.** A team may send 120 requests a minute; past that calls wait out the `Retry-After` and continue.
+- **Rate limit.** The default limit is 1,800 requests per team per minute. The adapter respects `Retry-After` on rate-limited calls.
 - **No templates** through ComputeSDK.
 - **Node.js only.** The provider uses `node:http2`, so it does not run in edge runtimes that only offer `fetch`.
 

@@ -71,6 +71,8 @@ export interface OffstageSandbox {
 export class OffstageError extends Error {
   /** Accepted capture whose metadata could not be returned. */
   readonly snapshotId?: string;
+  /** Accepted restore whose cleanup failed. */
+  readonly sandboxId?: string;
   /** Secondary failure while reclaiming an accepted capture or restore. */
   readonly cleanupError?: unknown;
 
@@ -98,6 +100,8 @@ const KEY_PREFIX = 'sk_offstage_';
 const SLOT_WAIT_MS = 120_000;
 /** How long one call keeps waiting out 429s before giving up. */
 const RATE_LIMIT_WAIT_MS = 120_000;
+// Give the gateway and the Macs time to report local copies again after an API restart.
+const RESTART_WAIT_MS = 30_000;
 /** 429 codes that mean "not performed, send it again after Retry-After". */
 const RETRY_AFTER_CODES = new Set(['rate-limit', 'uploads-busy']);
 /** Methods the server treats a second copy of as the same request. A POST is one only when the caller says so. */
@@ -142,6 +146,9 @@ const header = (res: HttpAnswer, name: string): string | undefined => {
 
 interface ErrorEnvelope { code?: string; message?: string; fix?: string; requestId?: string }
 
+// Distinguish a response without an API envelope even if a server code is 'http-error'.
+class UncodedHttpError extends OffstageError {}
+
 function toError(res: HttpAnswer): OffstageError {
   const text = textOf(res);
   let envelope: ErrorEnvelope | undefined;
@@ -151,7 +158,7 @@ function toError(res: HttpAnswer): OffstageError {
   if (envelope?.code) {
     return new OffstageError(res.status, envelope.code, envelope.message ?? '', envelope.fix, envelope.requestId);
   }
-  return new OffstageError(res.status, 'http-error', text.slice(0, 200) || `HTTP ${res.status}`, undefined, header(res, 'x-request-id'));
+  return new UncodedHttpError(res.status, 'http-error', text.slice(0, 200) || `HTTP ${res.status}`, undefined, header(res, 'x-request-id'));
 }
 
 /** Abort retry and polling waits without leaving a timer behind. */
@@ -172,14 +179,14 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * One API call. A 429 `rate-limit` (or `uploads-busy`) was not performed, so
- * it is sent again after the seconds its `Retry-After` header gives. Every
- * other failure throws an {@link OffstageError}.
+ * it is sent again after the seconds its `Retry-After` header gives. Only
+ * idempotent calls can retry ambiguous gateway failures during restarts.
  */
 async function request(
   conn: Connection,
   method: string,
   path: string,
-  init: { json?: unknown; body?: string; headers?: Record<string, string>; idempotent?: boolean; signal?: AbortSignal } = {},
+  init: { json?: unknown; body?: string; headers?: Record<string, string>; idempotent?: boolean; restoring?: boolean; signal?: AbortSignal } = {},
 ): Promise<HttpAnswer> {
   const url = new URL(`${conn.baseUrl}${path}`);
   const headers: Record<string, string> = { authorization: `Bearer ${conn.apiKey}`, 'user-agent': 'computesdk-offstage' };
@@ -189,10 +196,17 @@ async function request(
   const body = init.json !== undefined ? JSON.stringify(init.json) : init.body;
   const idempotent = init.idempotent ?? IDEMPOTENT_METHODS.has(method);
   const deadline = Date.now() + RATE_LIMIT_WAIT_MS;
+  const restartDeadline = Date.now() + RESTART_WAIT_MS;
   for (;;) {
     const res = await send({ method, url, headers, body, idempotent, signal: init.signal });
     if (res.status >= 200 && res.status < 300) return res;
     const error = toError(res);
+    const gateway = error instanceof UncodedHttpError && res.status >= 502 && res.status <= 504;
+    const waitingForCopy = init.restoring && res.status === 409 && error.code === 'snapshot-not-ready';
+    if (idempotent && (gateway || waitingForCopy) && Date.now() + 500 <= restartDeadline) {
+      await delay(500, init.signal);
+      continue;
+    }
     if (res.status === 429 && RETRY_AFTER_CODES.has(error.code)) {
       const retryAfter = header(res, 'retry-after');
       const waitMs = retryAfter !== undefined && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) * 1000 : undefined;
@@ -327,7 +341,7 @@ function snapshotInfo({ id, createdAt, ...metadata }: SnapshotRecord): Snapshot 
   return { id, provider: 'offstage', createdAt: new Date(createdAt), metadata };
 }
 
-const CLEANUP_TIMEOUT_MS = 15_000;
+const CLEANUP_TIMEOUT_MS = RESTART_WAIT_MS;
 const snapshotPath = (id: string) => `/v1/snapshots/${encodeURIComponent(id)}`;
 
 async function capture(conn: Connection, id: string, name?: string): Promise<Snapshot> {
@@ -336,17 +350,24 @@ async function capture(conn: Connection, id: string, name?: string): Promise<Sna
   // Both pending and closed sources report sandbox-not-ready.
   const slotWait = AbortSignal.timeout(SLOT_WAIT_MS);
   let answer: HttpAnswer;
-  for (;;) {
-    try {
-      answer = await request(conn, 'POST', path, { ...init, signal: slotWait });
-      break;
-    } catch (error) {
-      if (!(error instanceof OffstageError && error.code === 'sandbox-not-ready')) throw error;
-      const status = await request(conn, 'GET', `/v1/sandboxes/${encodeURIComponent(id)}`, { signal: slotWait });
-      const source = jsonOf<OffstageSandbox>(status);
-      if (source.state === 'closed') throw error;
-      if (source.state === 'pending') await delay(1000, slotWait);
+  let pending: OffstageError | undefined;
+  try {
+    for (;;) {
+      try {
+        answer = await request(conn, 'POST', path, { ...init, signal: slotWait });
+        break;
+      } catch (error) {
+        if (!(error instanceof OffstageError && error.code === 'sandbox-not-ready')) throw error;
+        pending = error;
+        const status = await request(conn, 'GET', `/v1/sandboxes/${encodeURIComponent(id)}`, { signal: slotWait });
+        const source = jsonOf<OffstageSandbox>(status);
+        if (source.state === 'closed') throw error;
+        if (source.state === 'pending') await delay(1000, slotWait);
+      }
     }
+  } catch (error) {
+    if (pending && slotWait.aborted && error === slotWait.reason) throw pending;
+    throw error;
   }
   if (answer.status !== 202) return capturedSnapshot(jsonOf<SnapshotRecord>(answer));
 
@@ -403,9 +424,11 @@ async function waitForRestore(conn: Connection, sandbox: OffstageSandbox, signal
   const polling = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const id = sandbox.id;
   const path = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}`;
+  let wait = 50;
   try {
     while (sandbox.state === 'pending') {
-      await delay(500, polling);
+      await delay(wait, polling);
+      wait = Math.min(wait * 1.5, 500);
       sandbox = jsonOf<OffstageSandbox>(await request(conn, 'GET', path, { signal: polling }));
     }
     polling.throwIfAborted();
@@ -422,7 +445,7 @@ async function waitForRestore(conn: Connection, sandbox: OffstageSandbox, signal
         await destroySandbox(conn, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS));
       } catch (cleanupError) {
         // Keep the primary error (including its Offstage code) available to callers.
-        if (error instanceof Error) Object.assign(error, { cleanupError });
+        if (error instanceof Error) Object.assign(error, { sandboxId: id, cleanupError });
       }
     }
     throw error;
@@ -456,7 +479,7 @@ async function sandboxRequest(
 
 function commandBody(command: string, options?: RunCommandOptions): Record<string, unknown> {
   const body: Record<string, unknown> = { cmd: command };
-  if (options?.cwd) {
+  if (options?.cwd && !/^\.\/*$/.test(options.cwd)) {
     // Offstage's `cwd` field is relative to the sandbox root, so an absolute directory is entered by the shell.
     if (!options.cwd.startsWith('/')) body.cwd = options.cwd;
     else body.cmd = `cd "${escapeShellArg(options.cwd)}" || exit 1\n${command}`;
@@ -585,18 +608,30 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, S
           : { session: session ?? 'headless' };
         if (options?.timeout) body.timeoutMs = options.timeout;
         if (options?.name) body.name = options.name;
+        // The SDK races caller cancellation against create(). Keep a restore deadline
+        // inside the adapter so the returned promise includes cleanup of a late POST.
+        let signal = options?.signal;
+        const budget = options?.restoreTimeoutMs;
+        if (budget !== undefined) {
+          if (!restoring || !Number.isInteger(budget) || budget < 1 || budget > 2_147_483_647) {
+            throw new Error('Offstage: restoreTimeoutMs requires snapshotId and an integer from 1 to 2147483647');
+          }
+          const deadline = AbortSignal.timeout(budget);
+          signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        }
         if (!restoring && lazyCreateEnabled(config)) {
           const sandbox = lazySandbox(conn, body);
           return { instance: sandbox, instanceId: sandbox.id };
         }
         const res = await request(conn, 'POST', '/v1/sandboxes', {
           json: body,
-          signal: options?.signal,
+          signal,
           headers: { 'idempotency-key': randomUUID() },
           idempotent: true,
+          restoring,
         });
         const record = jsonOf<OffstageSandbox>(res);
-        const sandbox = restoring ? await waitForRestore(conn, record, options.signal) : withConnection(record, conn);
+        const sandbox = restoring ? await waitForRestore(conn, record, signal) : withConnection(record, conn);
         return { instance: sandbox, instanceId: sandbox.id };
       },
 
