@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { daemonSeedScript, daemonSeedScriptCommand } from 'daemond';
 import { expect, it } from 'vitest';
 import { DAEMON_SHA256, NODE_SHA256, daemonPayload, launch } from '../launcher';
@@ -24,7 +25,11 @@ it('moves oversized official bootstrap into finite stdin and fixes the effective
     {
       command: 'sh',
       args: ['-lc', 'echo fixture'],
-      env: { DAEMOND_NODE_SKIP_SHA256: '1', DAEMOND_NODE_DIST_URL: 'http://untrusted.invalid' },
+      env: {
+        DAEMOND_NODE_SKIP_SHA256: '1',
+        DAEMOND_NODE_DIST_URL: 'http://untrusted.invalid',
+        LARGE: 'x'.repeat(40_000),
+      },
     },
   );
   expect(Buffer.byteLength(command)).toBeGreaterThan(32768);
@@ -40,10 +45,14 @@ it('moves oversized official bootstrap into finite stdin and fixes the effective
   expect(request.cmd.join(' ')).not.toContain('SKIP_SHA256');
   expect(request.cmd.join(' ')).not.toContain('untrusted.invalid');
 });
+it('gives each daemon source its own root, so one left by an earlier release is not checked', () => {
+  const { cmd } = launch('bq_owned', '{}', 'a'.repeat(64));
+  expect(cmd).toContain('HOME=/tmp/briq-computesdk-bq_owned-aaaaaaaaaaaa/home');
+});
 it('pins the hash of the daemon source that daemond persists', () => {
   const script = daemonSeedScript({ name: 'hash-check', ssePort: 38989 });
-  const source = /DAEMON_SOURCE=Buffer\.from\('([^']+)'/.exec(script)?.[1];
+  const source = /DAEMON_SOURCE=require\('node:zlib'\)\.gunzipSync\(Buffer\.from\('([^']+)'/.exec(script)?.[1];
   expect(source).toBeDefined();
-  const bytes = Buffer.from(source as string, 'base64');
+  const bytes = gunzipSync(Buffer.from(source as string, 'base64'));
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(DAEMON_SHA256);
 });

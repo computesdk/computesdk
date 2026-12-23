@@ -33,6 +33,11 @@ interface Call {
   body: any;
 }
 
+/** GET /v1/me, the create-region lookup: answered by `meAnswer` (by default an organization with no default
+ *  browser region) and recorded in `meCalls`, apart from the line of responses the other requests take. */
+let meAnswer: (origin: string) => Promise<Response> = async () => json({});
+const meCalls: string[] = [];
+
 /** Answers each request with the next response in line (an Error is thrown), then with a created browser. */
 function mockFetch(...responses: Array<Response | Error>) {
   const calls: Call[] = [];
@@ -40,6 +45,10 @@ function mockFetch(...responses: Array<Response | Error>) {
     'fetch',
     vi.fn(async (input: string, init: RequestInit) => {
       const url = new URL(input);
+      if (url.pathname === '/v1/me') {
+        meCalls.push(url.origin);
+        return meAnswer(url.origin);
+      }
       const raw = init.body;
       calls.push({
         method: init.method!,
@@ -67,6 +76,8 @@ async function fresh(config: { apiKey?: string; apiUrl?: string } = { apiKey: KE
 }
 
 afterEach(() => {
+  meAnswer = async () => json({});
+  meCalls.length = 0;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -843,3 +854,74 @@ describe('platinum-browser configuration', () => {
     expect(calls[0].headers.authorization).toBe('Bearer env_key');
   });
 });
+
+describe('platinum-browser create region lookup', () => {
+  const region = (r: string | undefined) => async () => json(r ? { orgId: 'org_x', browser_create_region: r } : { orgId: 'org_x' });
+
+  it("asks GET /v1/me of every host before a fresh key's first region-less create, and creates straight in the region it names", async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1' });
+    meAnswer = region('us-east');
+    const calls = mockFetch(json(created('brw_US1', { region: 'us-east' }), 201));
+    await provider.session.create();
+    expect([...meCalls].sort()).toEqual([API, US_EAST].sort());
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ origin: US_EAST, body: { ...DEFAULT_BODY, region: 'us-east' } });
+  });
+
+  it('asks once for a burst, however many creates wait on it', async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1' });
+    meAnswer = region('us-east');
+    const calls = mockFetch(...['brw_1', 'brw_2', 'brw_3'].map((id) => json(created(id, { region: 'us-east' }), 201)));
+    await Promise.all([provider.session.create(), provider.session.create(), provider.session.create()]);
+    expect(meCalls).toHaveLength(2);
+    expect(calls.map((c) => [c.origin, c.body.region])).toEqual([[US_EAST, 'us-east'], [US_EAST, 'us-east'], [US_EAST, 'us-east']]);
+  });
+
+  it('goes on at the first answer that names a region, without waiting for a slow host', async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1' });
+    meAnswer = async (origin) => {
+      if (origin === API) await sleepMs(1_500);
+      return json({ browser_create_region: 'us-east' });
+    };
+    const calls = mockFetch(json(created('brw_US1', { region: 'us-east' }), 201));
+    const t0 = Date.now();
+    await provider.session.create();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(calls[0].origin).toBe(US_EAST);
+  });
+
+  it('creates as before when no answer names a region, or the read fails', async () => {
+    for (const answer of [region(undefined), async () => json({ error: 'boom' }, 500)]) {
+      const provider = await fresh({ apiKey: 'pt_live_k1' });
+      meAnswer = answer;
+      const calls = mockFetch(json(created('brw_EU1'), 201));
+      await provider.session.create();
+      expect(calls[0]).toMatchObject({ origin: API, body: DEFAULT_BODY });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves a create in the home region to api.platinum.dev, unchanged', async () => {
+    const provider = await fresh({ apiKey: 'pt_live_k1' });
+    meAnswer = region('eu-west');
+    const calls = mockFetch(json(created('brw_EU1'), 201));
+    await provider.session.create();
+    expect(calls[0]).toMatchObject({ origin: API, body: DEFAULT_BODY });
+  });
+
+  it('never asks for a token that is not an API key, nor for a create that names a region', async () => {
+    const session = await fresh({ apiKey: KEY });
+    meAnswer = region('us-east');
+    let calls = mockFetch(json(created('brw_S1'), 201));
+    await session.session.create();
+    expect(meCalls).toEqual([]);
+    expect(calls[0].origin).toBe(API);
+    const keyed = await fresh({ apiKey: 'pt_live_k1' });
+    calls = mockFetch(json(created('brw_US2', { region: 'us-east' }), 201));
+    await keyed.session.create({ region: 'us-east' });
+    expect(meCalls).toEqual([]);
+    expect(calls[0].origin).toBe(US_EAST);
+  });
+});
+
+const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

@@ -3,7 +3,7 @@ import { daemonSeedScriptCommand } from 'daemond';
 export const IMAGE =
   'ghcr.io/briq-cloud/sandbox@sha256:b3de0c6a50bdceea0c95d346c6b3cbc996c74741748bd9d28ec5bd13e8eecdd9';
 /** SHA-256 of the `daemon.cjs` that `daemond` persists in the guest. */
-export const DAEMON_SHA256 = 'e53117b91ed8db2252aa2207f506489ab46b8bcc9b8385e01e04cec7455ed367';
+export const DAEMON_SHA256 = 'a0042d08a9030dd1f18aa3439d50bbb9d59d2002ae5ac0ebce6d44d2133cb2c1';
 export const NODE_SHA256 = 'e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb';
 const quote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
 const SENTINEL = '__BRIQ_DAEMON_PAYLOAD__';
@@ -57,7 +57,8 @@ except Exception:
 `;
 export function launch(id: string, payload: string, daemonHash: string) {
   if (!/^bq_[a-zA-Z0-9]+$/.test(id)) throw fail('invalid_argument', 'Invalid instance identity');
-  const root = `/tmp/briq-computesdk-${id}-0.1.8`;
+  // One root per daemon source: the guard refuses a `daemon.cjs` left by another one.
+  const root = `/tmp/briq-computesdk-${id}-${daemonHash.slice(0, 12)}`;
   const script = daemonSeedScriptCommand(
     { name: `briq-0.1.8-${daemonHash.slice(0, 12)}`, ssePort: 38989 },
     payload,

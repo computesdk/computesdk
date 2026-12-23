@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 89 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 27 declare a finite limit, 48 declare no cap, and 14 still have an unresolved limit.
+The SDK has 90 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 27 declare a finite limit, 49 declare no cap, and 14 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -42,6 +42,7 @@ The SDK has 89 direct sandbox adapter declarations and 1 hosted router declarati
 | [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L52) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
+| [everstack](../../packages/everstack/src/metadata.ts#L79) | No cap | — | — | Yes | Eligible | 59 min (untimed 5 min) |
 | [floo](../../packages/floo/src/index.ts#L57) | 1 h | — | — | Yes | Excluded | Unknown |
 | [freestyle](../../packages/freestyle/src/metadata.ts#L103) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 5 min) |
 | [getrollouts](../../packages/getrollouts/src/index.ts#L295) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
@@ -94,7 +95,7 @@ The SDK has 89 direct sandbox adapter declarations and 1 hosted router declarati
 | [sandbox0](../../packages/sandbox0/src/metadata.ts#L66) | No cap | — | — | Yes | Eligible | Unknown |
 | [secure-exec](../../packages/secure-exec/src/index.ts#L125) | No cap | — | — | — | Eligible | Unknown |
 | [sprites](../../packages/sprites/src/metadata.ts#L62) | No cap | — | — | Yes | Eligible | 10 min |
-| [styne](../../packages/styne/src/metadata.ts#L110) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [styne](../../packages/styne/src/metadata.ts#L112) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
@@ -114,7 +115,7 @@ The declaration is the hard deadline only. Idle pause, sleep or hibernation is n
 ## Provider-specific notes
 
 - **Run Cloud** has a 24-hour timed window; `timeoutSeconds: 0` disables it, so a longer timeout runs with no timer.
-- **Luxor** caps the initial create at 24 hours and extends during create to reach longer timeouts. Total lifetime across extensions is not capped.
+- **Luxor (Tenki)** caps the initial create at 24 hours and extends during create to reach longer timeouts. Total lifetime across extensions is not capped.
 - **MIOSA** runs a timeout over 24 hours as `always_on`, which MIOSA documents as running until an explicit lifecycle action.
 - **Tensorlake** sessions are unlimited on Pro and Enterprise, 2 hours on Free and 24 hours on Usage Credits.
 - **Heaven** Computers close on 2026-12-24 and **Orble** shuts down on 2027-01-14.

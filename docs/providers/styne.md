@@ -114,9 +114,9 @@ interface StyneConfig {
 | Option | Maps to | Notes |
 |---|---|---|
 | `templateId` | `templateID` | A built-in template from `template.list()` (for example `default`, or `small`/`large`/`xlarge`), or a template saved with `template.create()`. |
-| `size` | `size` | `small` (2 vCPU / 4 GiB), `default` (4 / 8 GiB, what a create without a template or size gets), `large` (8 / 16 GiB) or `xlarge` (16 / 32 GiB). Not with `snapshotId` or `image`, which keep their own size; with `templateId`, only the template of that name. |
+| `size` | `size` | `xsmall` (1 vCPU / 2 GiB), `small` (2 vCPU / 4 GiB), `default` (4 / 8 GiB, what a create without a template or size gets), `large` (8 / 16 GiB) or `xlarge` (16 / 32 GiB). Not with `snapshotId` or `image`, which keep their own size; with `templateId`, only the template of that name. |
 | `snapshotId` | `snapshot` | Start from a saved snapshot. Takes precedence over `image` and `templateId`. |
-| `image` | `image` | Start from a container image the account has prepared. Takes precedence over `templateId`. |
+| `image` | `image` | Start from a public OCI image (`linux/amd64`) on `docker.io`, `ghcr.io` or `quay.io`, prepared on the first create. Takes precedence over `templateId`. |
 | `timeout` (ms) | `timeout` | Lifetime, rounded up to whole seconds and capped at 24 hours. The API default is 5 minutes. |
 | `envs` | `envVars` | Environment variables for every command in the sandbox. |
 | `metadata` | `metadata` | String keys and values. |
@@ -125,7 +125,7 @@ interface StyneConfig {
 
 ## Standard sizes
 
-`sizeClass` requests a standard CPU/RAM size ([Sandbox sizes](../reference/sizes.md)). Styne sells four sizes ([limits](https://docs.styne.ai/limits#sandbox-sizes)), so each supported size sends the Styne `size` it equals:
+`sizeClass` requests a standard CPU/RAM size ([Sandbox sizes](../reference/sizes.md)). Styne sells five sizes ([limits](https://docs.styne.ai/limits#sandbox-sizes)), so each supported size sends the Styne `size` it equals:
 
 ```typescript
 const sandbox = await compute.instances.create({ sizeClass: 'md' });
@@ -133,20 +133,21 @@ const sandbox = await compute.instances.create({ sizeClass: 'md' });
 
 | `sizeClass` | `size` | vCPU / Memory (MiB) | Disk (MiB) |
 | --- | --- | --- | ---: |
+| `xs`, `sm` | `xsmall` | 1 / 2048 | 52224 |
 | `md` | `small` | 2 / 4096 | 52224 |
 | `lg` | `default` | 4 / 8192 | 52224 |
 | `xl` | `large` | 8 / 16384 | 113664 |
 | `2xl` | `xlarge` | 16 / 32768 | 257024 |
 
-`xs` and `sm` (the smallest Styne size has 2 vCPU) and `3xl` (the largest has 16 vCPU) are `unsupported` and never boot. A sandbox is a clone of what it starts from and keeps its size, so `sizeClass` with `snapshotId`, `image` or `templateId` is `unsupported`. Combining `sizeClass` with the native `size` is a `conflict`. Sizes above the account's plan fail at create with `402 plan_required` instead of booting smaller.
+`xs` and `sm` both boot `xsmall` (1 vCPU / 2 GiB, also available as `size: 'xsmall'`); `3xl` (the largest Styne size has 16 vCPU) is `unsupported` and never boots. A sandbox is a clone of what it starts from and keeps its size, so `sizeClass` with `snapshotId`, `image` or `templateId` is `unsupported`. Combining `sizeClass` with the native `size` is a `conflict`. Sizes above the account's plan fail at create with `402 plan_required` instead of booting smaller.
 
-The universal resource fields `vcpus` (or `cpus`), `memoryMiB` (or `memMiB`, `memoryMb`) and `diskMiB` (or `diskMb`), read in vCPUs and MiB, ask for the size in the table with exactly that many vCPUs and at least that memory and disk; with no vCPU count, the smallest size that has the memory and disk:
+The universal resource fields `vcpus` (or `cpus`), `memoryMiB` (or `memMiB`, `memoryMb`) and `diskMiB` (or `diskMb`), read in vCPUs and MiB, ask for the size in the table with exactly that many vCPUs and at least that memory and disk; with no vCPU count, the smallest size of 2 vCPU or more that has the memory and disk (only `vcpus: 1` boots `xsmall`):
 
 ```typescript
 const sandbox = await compute.instances.create({ vcpus: 8, memoryMiB: 16384 }); // Styne `large`
 ```
 
-A request no Styne size gives exactly (1, 3 or 32 vCPU; 2 vCPU with 8 GiB; more than 16 vCPU / 32 GiB / 251 GiB disk) rejects with `InstanceSizeError` (`unsupported`, or `invalid` for an unreadable value such as `memoryMiB: 8`) before any sandbox starts. Fields that disagree, or these fields next to `sizeClass` or `size`, are a `conflict`; with `snapshotId`, `image` or `templateId` they are `unsupported`. Other providers' own fields (`cpu`, `memory`, `resources`, `vmTier`, ...) are left to them. Only a `sizeClass` create records `sandbox.sizing`.
+A request no size in the table gives exactly (3 or 32 vCPU; 1 vCPU with 4 GiB; 2 vCPU with 8 GiB; more than 16 vCPU / 32 GiB / 251 GiB disk) rejects with `InstanceSizeError` (`unsupported`, or `invalid` for an unreadable value such as `memoryMiB: 8`) before any sandbox starts. Fields that disagree, or these fields next to `sizeClass` or `size`, are a `conflict`; with `snapshotId`, `image` or `templateId` they are `unsupported`. Other providers' own fields (`cpu`, `memory`, `resources`, `vmTier`, ...) are left to them. Only a `sizeClass` create records `sandbox.sizing`.
 
 ## Features
 
@@ -166,7 +167,7 @@ A request no Styne size gives exactly (1, 3 or 32 vCPU; 2 vCPU with 8 GiB; more 
 - Paused sandboxes are reported by `getInfo()` as `stopped`.
 - A sandbox with a mounted volume cannot be paused or snapshotted (`409`, "the sandbox has a volume mounted").
 - Built-in templates cannot be deleted; `template.delete()` only removes templates saved by the account.
-- `image` needs an image the account has prepared (see https://docs.styne.ai/images); a create of an image that is still being prepared is repeated for up to a minute.
+- `image` takes a public OCI image reference (`linux/amd64`, at most 10 GiB unpacked) on `docker.io`, `ghcr.io` or `quay.io` (see https://docs.styne.ai/images). A new image is prepared first; the API answers `202 image_building` meanwhile and the adapter repeats the create for up to a minute.
 - `readdir` entries have no modification time, and symbolic links are listed as files.
 - If `template.create()` saves the template but cannot destroy its source sandbox, it still returns the template; the sandbox ends when its lifetime runs out.
 - Requests are sent again only when that is safe: when they never reached the API, when repeating them is harmless (`GET`, `PUT`, `DELETE`), or when the API asks for a retry (`429`, `503`, after its `Retry-After`). Every `create` carries an `Idempotency-Key`, so a repeated create gets the sandbox the first attempt started, never a second one.
