@@ -69,26 +69,80 @@ function toBlaxelLifetime(timeoutMs: number | undefined): { ttl?: string; expire
 	return { expires: new Date(Date.now() + timeoutMs) };
 }
 
-/**
- * The sandbox a create's volume is still mounted on, when Blaxel refused the
- * create with VOLUME_ALREADY_ATTACHED and that sandbox is not going away.
- * Blaxel frees the volume of a deleted sandbox once it is TERMINATED (or
- * gone), so only a holder that is DELETING releases it within the settle
- * window; a holder in any other state keeps it until it is deleted, and
- * retrying the create cannot help.
- */
-const VOLUME_HOLDER_RE = /VOLUME_ALREADY_ATTACHED[\s\S]*?attached to sandbox:([A-Za-z0-9._-]+)/;
-const VOLUME_RELEASING_STATUSES = new Set(['DELETING', 'TERMINATED']);
+/** Text of a create error: the message of an Error, else the JSON of an API error body. */
+function blaxelErrorDetail(error: unknown): string {
+	if (error instanceof Error) return error.message;
+	if (typeof error === 'object' && error !== null) return JSON.stringify(error);
+	return String(error);
+}
 
-async function liveVolumeHolder(errorDetail: string): Promise<string | undefined> {
-	const holder = VOLUME_HOLDER_RE.exec(errorDetail)?.[1];
-	if (!holder) return undefined;
+/**
+ * The sandbox a create's volume is mounted on, when Blaxel refused the create
+ * with VOLUME_ALREADY_ATTACHED. @blaxel/core puts the code on `error.code` and
+ * after the message (`Volume already attached to sandbox:<name> (HTTP 400
+ * VOLUME_ALREADY_ATTACHED)`); older error bodies serialize the code first. Any
+ * order counts.
+ */
+const VOLUME_ATTACHED_CODE = 'VOLUME_ALREADY_ATTACHED';
+const VOLUME_HOLDER_RE = /attached to sandbox:([A-Za-z0-9._-]+)/;
+
+function volumeHolderOf(error: unknown): string | undefined {
+	const detail = blaxelErrorDetail(error);
+	const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+	if (code !== VOLUME_ATTACHED_CODE && !detail.includes(VOLUME_ATTACHED_CODE)) return undefined;
+	return VOLUME_HOLDER_RE.exec(detail)?.[1];
+}
+
+/**
+ * Blaxel frees the volume of a deleted sandbox once it is TERMINATED or gone,
+ * about 2 s after the delete. The factory retries an "attached" create every
+ * 3 s, so a create waiting on a DELETING holder polls it on a shorter interval
+ * and retries the create once as soon as it is released.
+ */
+const VOLUME_HOLDER_POLL_MS = 250;
+const VOLUME_HOLDER_WAIT_MS = 10_000;
+
+type VolumeHolderState = 'live' | 'releasing' | 'released';
+
+async function volumeHolderState(holder: string, waitMs: number): Promise<VolumeHolderState> {
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		let status: string;
+		try {
+			status = String((await SandboxInstance.get(holder))?.status ?? '').toUpperCase();
+		} catch {
+			// Gone or unreadable: the next attempt may find the volume free.
+			return 'released';
+		}
+		if (!status || status === 'TERMINATED') return 'released';
+		if (status !== 'DELETING') return 'live';
+		if (Date.now() >= deadline) return 'releasing';
+		await new Promise((resolve) => setTimeout(resolve, VOLUME_HOLDER_POLL_MS));
+	}
+}
+
+/**
+ * Run a sandbox create. A volume mounted on a sandbox that keeps
+ * running stays attached: fail at once with `volumeHeld: true` so the factory
+ * does not retry for its whole settle window. A volume whose holder is being
+ * deleted is retried once, as soon as the holder is gone. Any other error, or
+ * a holder still DELETING after the wait, is rethrown for the factory's retry.
+ */
+async function createWithVolumeRelease<T>(create: () => Promise<T>, canWait = true): Promise<T> {
 	try {
-		const status = String((await SandboxInstance.get(holder))?.status ?? '').toUpperCase();
-		return status && !VOLUME_RELEASING_STATUSES.has(status) ? holder : undefined;
-	} catch {
-		// Gone or unreadable: the next attempt may find the volume free.
-		return undefined;
+		return await create();
+	} catch (error) {
+		const holder = volumeHolderOf(error);
+		if (!holder) throw error;
+		const state = await volumeHolderState(holder, canWait ? VOLUME_HOLDER_WAIT_MS : 0);
+		if (state === 'live') {
+			throw Object.assign(
+				new Error(`Failed to create Blaxel sandbox: ${blaxelErrorDetail(error)} (sandbox ${holder} still holds the volume; a Blaxel volume mounts on one sandbox at a time)`),
+				{ volumeHeld: true },
+			);
+		}
+		if (canWait && state === 'released') return createWithVolumeRelease(create, false);
+		throw error;
 	}
 }
 
@@ -280,7 +334,7 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 						? lifetime
 						: { ttl: toBlaxelTtl(parseBlaxelTtl(optionTtl), 'sandbox') ?? (optionTtl as string) };
 					// Create new Blaxel sandbox
-					sandbox = await SandboxInstance.createIfNotExists({
+					const createSandbox = () => SandboxInstance.createIfNotExists({
 						image,
 						memory,
 						envs: Object.entries(envs || {}).map(([name, value]) => ({ name, value: value as string })),
@@ -297,16 +351,15 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 						}),
 						...restProviderOptions, // Spread provider-specific options
 					});
+					sandbox = await createWithVolumeRelease(createSandbox);
 				}
 
 				return { instance: blaxelStamp.stamp(sandbox, config), instanceId: sandbox.metadata?.name || 'blaxel-unknown',
 				};
 			} catch (error) {
-					const errorDetail = error instanceof Error
-						? error.message
-						: typeof error === 'object' && error !== null
-							? JSON.stringify(error)
-							: String(error);
+					// Already worded by createWithVolumeRelease.
+					if ((error as { volumeHeld?: unknown } | null)?.volumeHeld === true) throw error;
+					const errorDetail = blaxelErrorDetail(error);
 
 					if (
 						errorDetail.includes('unauthorized') ||
@@ -321,16 +374,6 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 					if (errorDetail.includes('quota') || errorDetail.includes('limit')) {
 						throw new Error(
 							`Blaxel quota exceeded: ${errorDetail}`
-						);
-					}
-					// A volume mounted on a sandbox that keeps running stays
-					// attached: fail now instead of retrying for the whole
-					// volume settle window.
-					const holder = await liveVolumeHolder(errorDetail);
-					if (holder) {
-						throw Object.assign(
-							new Error(`Failed to create Blaxel sandbox: ${errorDetail} (sandbox ${holder} still holds the volume; a Blaxel volume mounts on one sandbox at a time)`),
-							{ volumeHeld: true },
 						);
 					}
 					throw new Error(
