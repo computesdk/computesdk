@@ -25,6 +25,7 @@ export const DEFAULT_MEM_MIB = 2048
 export const SNAPSHOT_ID_SEPARATOR = '::'
 export const EDGE_INLINE_WRITE_MAX_BYTES = 256 * 1024
 export const EDGE_ARCHIVE_MAX_BYTES = 250 * 1024 * 1024
+export const DEFAULT_MAX_JSON_RESPONSE_BYTES = 64 * 1024 * 1024
 export const EDGE_READ_PAGE_BYTES = 512 * 1024
 export const SHELL_CHUNK_RAW_BYTES = 48 * 1024
 
@@ -112,6 +113,8 @@ export interface ResolvedMaboxConfig {
   caFile?: string
   clientCertFile?: string
   clientKeyFile?: string
+  maxJsonResponseBytes: number
+  maxFileDownloadBytes: number
 }
 
 export function encodeSnapshotId(sourceSandbox: string, checkpointId: string): string {
@@ -389,6 +392,14 @@ export function resolveConfig(config: MaboxConfig = {}): ResolvedMaboxConfig {
     caFile: config.caFile ?? env.MABOX_TLS_CA_FILE,
     clientCertFile: config.clientCertFile ?? env.MABOX_TLS_CLIENT_CERT_FILE,
     clientKeyFile: config.clientKeyFile ?? env.MABOX_TLS_CLIENT_KEY_FILE,
+    maxJsonResponseBytes:
+      config.maxResponseBytes !== undefined && Number.isFinite(config.maxResponseBytes) && config.maxResponseBytes > 0
+        ? Math.floor(config.maxResponseBytes)
+        : DEFAULT_MAX_JSON_RESPONSE_BYTES,
+    maxFileDownloadBytes:
+      config.maxResponseBytes !== undefined && Number.isFinite(config.maxResponseBytes) && config.maxResponseBytes > 0
+        ? Math.floor(config.maxResponseBytes)
+        : EDGE_ARCHIVE_MAX_BYTES,
   }
 }
 
@@ -622,8 +633,23 @@ export class MaboxHttpClient {
         },
         (res) => {
           const respChunks: Buffer[] = []
-          res.on('data', (c: Buffer) => respChunks.push(c))
+          let receivedBytes = 0
+          let overflowed = false
+          const limit = this.config.maxJsonResponseBytes
+          res.on('data', (c: Buffer) => {
+            if (overflowed) return
+            receivedBytes += c.length
+            if (receivedBytes > limit) {
+              overflowed = true
+              request.destroy(
+                new MaboxError(`Response body exceeded limit of ${limit} bytes on ${method} ${reqPath}`),
+              )
+              return
+            }
+            respChunks.push(c)
+          })
           res.on('end', () => {
+            if (overflowed) return
             const raw = Buffer.concat(respChunks).toString('utf8')
             const code = res.statusCode ?? 0
             if (code >= 200 && code < 300) {
@@ -786,10 +812,21 @@ export class MaboxHttpClient {
               const firstEnd = Number(m[1])
               const totalSize = Number(m[2])
               const firstLen = firstEnd + 1
+              const fileLimit = this.config.maxFileDownloadBytes
+              if (Number.isSafeInteger(totalSize) && totalSize > fileLimit) {
+                res.resume()
+                request.destroy()
+                reject(
+                  new MaboxError(
+                    `File download exceeded limit of ${fileLimit} bytes (server reported ${totalSize} bytes) on GET ${reqPath}`,
+                  ),
+                )
+                return
+              }
               if (
                 Number.isSafeInteger(totalSize) &&
                 totalSize > 0 &&
-                totalSize <= EDGE_ARCHIVE_MAX_BYTES &&
+                totalSize <= fileLimit &&
                 firstLen > 0 &&
                 firstLen <= totalSize
               ) {
@@ -848,18 +885,40 @@ export class MaboxHttpClient {
             }
           }
 
+          const fileLimit = this.config.maxFileDownloadBytes
           const clHeader = res.headers['content-length']
           const expectedLen =
             code >= 200 && code < 300 && typeof clHeader === 'string' && /^\d+$/.test(clHeader)
               ? Number(clHeader)
               : -1
+          if (expectedLen > fileLimit) {
+            res.resume()
+            request.destroy()
+            reject(
+              new MaboxError(
+                `File download exceeded limit of ${fileLimit} bytes (Content-Length ${expectedLen}) on GET ${reqPath}`,
+              ),
+            )
+            return
+          }
           let prealloc: Buffer | undefined =
-            expectedLen > 0 && expectedLen <= EDGE_ARCHIVE_MAX_BYTES
+            expectedLen > 0 && expectedLen <= fileLimit
               ? Buffer.allocUnsafe(expectedLen)
               : undefined
           let preallocOffset = 0
+          let receivedBytes = 0
+          let overflowed = false
           const respChunks: Buffer[] = []
           res.on('data', (c: Buffer) => {
+            if (overflowed) return
+            receivedBytes += c.length
+            if (receivedBytes > fileLimit) {
+              overflowed = true
+              request.destroy(
+                new MaboxError(`File download exceeded limit of ${fileLimit} bytes on GET ${reqPath}`),
+              )
+              return
+            }
             if (prealloc) {
               if (preallocOffset + c.length <= prealloc.length) {
                 c.copy(prealloc, preallocOffset)
@@ -874,6 +933,7 @@ export class MaboxHttpClient {
             respChunks.push(c)
           })
           res.on('end', () => {
+            if (overflowed) return
             const buf =
               prealloc && preallocOffset === prealloc.length
                 ? prealloc
@@ -923,9 +983,35 @@ export class MaboxHttpClient {
         },
         (res) => {
           const code = res.statusCode ?? 0
+          const fileLimit = this.config.maxFileDownloadBytes
+          const clHeader = res.headers['content-length']
+          if (typeof clHeader === 'string' && /^\d+$/.test(clHeader) && Number(clHeader) > fileLimit) {
+            res.resume()
+            request.destroy()
+            reject(
+              new MaboxError(
+                `Download exceeded limit of ${fileLimit} bytes (Content-Length ${clHeader}) on GET ${reqPath}`,
+              ),
+            )
+            return
+          }
           const respChunks: Buffer[] = []
-          res.on('data', (c: Buffer) => respChunks.push(c))
+          let receivedBytes = 0
+          let overflowed = false
+          res.on('data', (c: Buffer) => {
+            if (overflowed) return
+            receivedBytes += c.length
+            if (receivedBytes > fileLimit) {
+              overflowed = true
+              request.destroy(
+                new MaboxError(`Download exceeded limit of ${fileLimit} bytes on GET ${reqPath}`),
+              )
+              return
+            }
+            respChunks.push(c)
+          })
           res.on('end', () => {
+            if (overflowed) return
             const buf = Buffer.concat(respChunks)
             if (code >= 200 && code < 300) {
               resolve(buf)
@@ -979,9 +1065,37 @@ export class MaboxHttpClient {
           timeout: timeoutMs,
         },
         (res) => {
+          const limit = this.config.maxJsonResponseBytes
+          const clHeader = res.headers['content-length']
+          if (typeof clHeader === 'string' && /^\d+$/.test(clHeader) && Number(clHeader) > limit) {
+            cleanupAbort()
+            res.resume()
+            request.destroy()
+            reject(
+              new MaboxError(
+                `Response body exceeded limit of ${limit} bytes (Content-Length ${clHeader}) on ${method} ${reqPath}`,
+              ),
+            )
+            return
+          }
           const chunks: Buffer[] = []
-          res.on('data', (c: Buffer) => chunks.push(c))
+          let receivedBytes = 0
+          let overflowed = false
+          res.on('data', (c: Buffer) => {
+            if (overflowed) return
+            receivedBytes += c.length
+            if (receivedBytes > limit) {
+              overflowed = true
+              cleanupAbort()
+              request.destroy(
+                new MaboxError(`Response body exceeded limit of ${limit} bytes on ${method} ${reqPath}`),
+              )
+              return
+            }
+            chunks.push(c)
+          })
           res.on('end', () => {
+            if (overflowed) return
             cleanupAbort()
             const raw = Buffer.concat(chunks).toString('utf8')
             const code = res.statusCode ?? 0

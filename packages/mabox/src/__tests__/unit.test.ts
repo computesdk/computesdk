@@ -187,6 +187,14 @@ describe('@computesdk/mabox unit tests', () => {
             })
             return
           }
+          if (shellCmd === 'huge-output') {
+            json(200, {
+              exit_code: 0,
+              stdout_text: 'X'.repeat(4096),
+              stderr_text: '',
+            })
+            return
+          }
           json(200, {
             exit_code: 0,
             stdout_text: `ran:${shellCmd}`,
@@ -508,5 +516,22 @@ describe('@computesdk/mabox unit tests', () => {
     // recorded request path preserves the /mabox-gw prefix.
     await expect(prefixedProvider.instances.list()).rejects.toThrow(/\/v1\/sandboxes/)
     expect(requests[0]?.path).toBe('/mabox-gw/v1/sandboxes?tenant=unit-tenant')
+  })
+
+  it('aborts oversized JSON and raw file responses when maxResponseBytes is exceeded', async () => {
+    const cappedProvider = mabox({
+      apiKey: 'test-token',
+      apiUrl: baseUrl,
+      tenant: 'unit-tenant',
+      maxResponseBytes: 1024,
+    })
+
+    const sb = await cappedProvider.instances.create()
+    await expect(sb.runCommand('huge-output')).rejects.toThrow(/exceeded limit of 1024 bytes/)
+
+    files.set('/tmp/too-big.bin', Buffer.alloc(4096, 0x42))
+    await expect(sb.filesystem.readFile('/tmp/too-big.bin')).rejects.toThrow(
+      /exceeded limit of 1024 bytes/,
+    )
   })
 })

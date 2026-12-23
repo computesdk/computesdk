@@ -55,6 +55,11 @@ export interface MaboxConfig {
   clientCertFile?: string
   /** Optional mTLS client private key PEM path (falls back to `MABOX_TLS_CLIENT_KEY_FILE`). */
   clientKeyFile?: string
+  /**
+   * Optional maximum response size in bytes accepted from Control Plane / Edge endpoints
+   * before aborting the stream (defaults to 64 MiB for JSON RPCs and 250 MiB for raw file downloads).
+   */
+  maxResponseBytes?: number
 }
 
 /** Maximum configurable Firecracker microVM vCPUs per sandbox. */

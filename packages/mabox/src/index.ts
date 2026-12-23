@@ -493,6 +493,7 @@ async function readFileBuffer(sandbox: MaboxSandbox, absPath: string): Promise<B
 
     const chunks: Buffer[] = []
     let offset = 0
+    const fileLimit = client.config.maxFileDownloadBytes
     for (;;) {
       const page = await withTransientEdgeRetry(() =>
         client.edgeReq<{
@@ -513,6 +514,11 @@ async function readFileBuffer(sandbox: MaboxSandbox, absPath: string): Promise<B
             ? Buffer.from(page.data)
             : Buffer.from(String(page?.text ?? ''), 'utf8')
       if (pageBuf.length > 0) {
+        if (offset + pageBuf.length > fileLimit) {
+          throw new MaboxError(
+            `File read exceeded limit of ${fileLimit} bytes for ${absPath}`,
+          )
+        }
         chunks.push(pageBuf)
         offset += pageBuf.length
       }
