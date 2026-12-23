@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => {
   class InstaboxError extends Error {
-    constructor(public code: string, message = code) {
+    readonly code: string;
+    constructor(message: string, options: { code: string }) {
       super(message);
+      this.code = options.code;
     }
   }
   class CommandExitError extends Error {
@@ -37,6 +39,7 @@ const sdk = vi.hoisted(() => {
 vi.mock('@insforge/instabox-sdk', () => ({ Sandbox: sdk.Sandbox, InstaboxError: sdk.InstaboxError, CommandExitError: sdk.CommandExitError }));
 
 import { createOptions, infoStatus, instabox, INSTABOX_SIZES } from '../index';
+import { instaboxMetadata } from '../metadata';
 
 const conn = { apiKey: 'ibk_test' };
 const provider = instabox(conn);
@@ -79,15 +82,15 @@ describe('sizes', () => {
 
 describe('instances', () => {
   it('maps create options and starts from a snapshot or template', async () => {
-    expect(createOptions({ name: 'n', metadata: { a: 1 }, envs: { X: '1' }, keepAwake: true })).toEqual({
-      name: 'n', metadata: { a: '1' }, envs: { X: '1' }, autoSuspendMs: 0,
+    expect(createOptions({ name: 'n', metadata: { a: 1 }, envs: { X: '1' }, keepAwake: true, diskGiB: 20 })).toEqual({
+      name: 'n', metadata: { a: '1' }, envs: { X: '1' }, autoSuspendMs: 0, diskGiB: 20,
     });
     await provider.instances.create({ snapshotId: 'sn_1', templateId: 'universal' });
     expect(Sandbox.create).toHaveBeenCalledWith('sn_1', expect.objectContaining(conn));
   });
 
   it('returns null for a missing machine without waking others', async () => {
-    Sandbox.connect.mockRejectedValueOnce(new sdk.InstaboxError('not_found'));
+    Sandbox.connect.mockRejectedValueOnce(new sdk.InstaboxError('missing machine', { code: 'not_found' }));
     expect(await provider.instances.getById('m_gone')).toBeNull();
     await provider.instances.getById('m_abc');
     expect(Sandbox.connect).toHaveBeenLastCalledWith('m_abc', expect.objectContaining({ resume: false }));
@@ -101,9 +104,9 @@ describe('instances', () => {
 
   it('lists machines, skipping ones deleted meanwhile and throwing other errors', async () => {
     Sandbox.list.mockResolvedValue([{ sandboxId: 'm_abc', state: 'running' }, { sandboxId: 'm_gone', state: 'running' }]);
-    Sandbox.connect.mockResolvedValueOnce(sandbox).mockRejectedValueOnce(new sdk.InstaboxError('not_found'));
+    Sandbox.connect.mockResolvedValueOnce(sandbox).mockRejectedValueOnce(new sdk.InstaboxError('missing machine', { code: 'not_found' }));
     expect((await provider.instances.list()).map((s) => s.instanceId)).toEqual(['m_abc']);
-    Sandbox.connect.mockRejectedValueOnce(new sdk.InstaboxError('rate_limited')).mockResolvedValueOnce(sandbox);
+    Sandbox.connect.mockRejectedValueOnce(new sdk.InstaboxError('rate_limited', { code: 'rate_limited' })).mockResolvedValueOnce(sandbox);
     await expect(provider.instances.list()).rejects.toThrow('rate_limited');
   });
 
@@ -115,11 +118,20 @@ describe('instances', () => {
 
 describe('commands', () => {
   it('runs with cwd, env and a timeout capped at 10 minutes', async () => {
-    sandbox.commands.exec.mockResolvedValue({ stdout: 'hi\n', stderr: '', exitCode: 3 });
+    sandbox.commands.run.mockRejectedValueOnce(new sdk.CommandExitError('hi\n', '', 3));
     const instance = (await provider.instances.create())!;
     const result = await instance.runCommand('echo hi', { cwd: '/tmp', env: { A: 'b' }, timeout: 3_600_000 });
     expect(result).toMatchObject({ stdout: 'hi\n', exitCode: 3 });
-    expect(sandbox.commands.exec).toHaveBeenCalledWith('echo hi', { cwd: '/tmp', envs: { A: 'b' }, timeoutMs: 600_000 });
+    expect(sandbox.commands.run).toHaveBeenCalledWith('echo hi', expect.objectContaining({
+      cwd: '/tmp', envs: { A: 'b' }, timeoutMs: 600_000, onStdout: expect.any(Function),
+    }));
+    expect(sandbox.commands.exec).not.toHaveBeenCalled();
+  });
+
+  it("reports truncated output when the vendor falls back to a buffered response", async () => {
+    sandbox.commands.run.mockResolvedValueOnce({ stdout: "partial", stderr: "", exitCode: 0, truncated: true });
+    const instance = (await provider.instances.create())!;
+    await expect(instance.runCommand("echo audit")).rejects.toThrow(/truncated/);
   });
 
   it('starts background commands as jobs', async () => {
@@ -136,8 +148,8 @@ describe('ports', () => {
     const instance = (await provider.instances.create())!;
     expect(await instance.getUrl({ port: 3000, protocol: 'wss' })).toBe('wss://3000-m_abc.instabox.app');
     expect(sandbox.ports.publish).toHaveBeenLastCalledWith(3000, {});
-    await instance.getUrl({ port: 3000, public: true });
-    expect(sandbox.ports.publish).toHaveBeenLastCalledWith(3000, { access: 'public' });
+    await instance.getUrl({ port: 3000, public: true, label: 'app' });
+    expect(sandbox.ports.publish).toHaveBeenLastCalledWith(3000, { access: 'public', name: 'app' });
   });
 
   it('does not make an existing private port public', async () => {
@@ -191,7 +203,12 @@ describe('lifetime', () => {
     expect(instabox({ apiKey: 'ibk_test', lifetimePlan: 'free' }).instances.lifetime).toEqual({ maxMs: 7_200_000, extendable: false });
   });
 
-  it('declares the command limit: 60 s untimed, 300 s at most through one fetch', () => {
-    expect(provider.instances.commandLimit).toEqual({ maxMs: 300_000, defaultMs: 60_000 });
+  it('publishes the same capabilities and shapes through its metadata entry', () => {
+    const meta = instaboxMetadata();
+    expect(meta.sizes.list()).toEqual(provider.sizes.list());
+    expect(meta.sandbox.pause).toEqual(provider.instances.pause);
+    expect(meta.sandbox.lifetime).toEqual(provider.instances.lifetime);
+    expect(meta.sandbox.commandLimit).toEqual({ maxMs: 600_000, defaultMs: 60_000 });
+    expect(meta.sandbox.commandLimit).toEqual(provider.instances.commandLimit);
   });
 });

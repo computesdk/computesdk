@@ -52,7 +52,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [heaven](../../packages/heaven/src/metadata.ts#L80) | Unknown | — | — | Yes | Excluded | 1 h |
 | [hopx](../../packages/hopx/src/index.ts#L418) | No cap | — | Yes | — | Eligible | Unknown (untimed 30 s) |
 | [inis](../../packages/inis/src/index.ts#L492) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
-| [instabox](../../packages/instabox/src/index.ts#L38) | 2 h | — | — | Yes | Excluded | 5 min (untimed 1 min) |
+| [instabox](../../packages/instabox/src/index.ts) | 2 h | — | — | Yes | Excluded | 10 min (untimed 1 min) |
 | [isorun](../../packages/isorun/src/metadata.ts#L89) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
 | [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
