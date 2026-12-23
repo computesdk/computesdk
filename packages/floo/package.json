@@ -31,7 +31,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "floo-sandbox": "^0.7.0",
+    "floo-sandbox": "^0.7.15",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },
