@@ -2,6 +2,7 @@
   "name": "@computesdk/tinyfish",
   "version": "0.1.0",
   "description": "TinyFish TinyBrowser provider for ComputeSDK - remote Chrome sessions over CDP",
+  "author": "TinyFish",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.cjs",

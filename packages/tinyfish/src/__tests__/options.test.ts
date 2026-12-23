@@ -30,6 +30,18 @@ describe('tinyfish option mapping', () => {
     expect(mapSessionOptions({ proxies: true })).toEqual({ timeout_seconds: 300 });
   });
 
+  it('maps keepAlive without a timeout to an hour', () => {
+    expect(mapSessionOptions({ keepAlive: true }).timeout_seconds).toBe(3600);
+    expect(mapSessionOptions({ keepAlive: true, timeout: 120 }).timeout_seconds).toBe(120);
+  });
+
+  it('does not warn for options left at their defaults', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mapSessionOptions({ stealth: false, recording: false, logging: false, proxies: false });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('clamps the timeout to the documented 5-86400 range', () => {
     expect(mapSessionOptions({ timeout: 1 }).timeout_seconds).toBe(5);
     expect(mapSessionOptions({ timeout: 10 ** 6 }).timeout_seconds).toBe(86400);
@@ -112,17 +124,58 @@ describe('tinyfish session lifecycle against a mocked API', () => {
     expect(calls[1]!.url.searchParams.get('cursor')).toBe('c2');
   });
 
-  it('surfaces API errors with the key redacted, and treats a 404 destroy as done', async () => {
-    mockFetch((url, init) => {
-      if (init.method === 'DELETE') return json({ error: { code: 'NOT_FOUND' } }, 404);
-      return json({ error: { code: 'INVALID_API_KEY', message: 'bad key tf-secret' } }, 401);
-    });
+  it('surfaces API errors with the key redacted', async () => {
+    mockFetch(() => json({ error: { code: 'INVALID_API_KEY', message: 'bad key tf-secret' } }, 401));
     const tf = tinyfish({ apiKey: 'tf-secret' });
     const error = await tf.session.create().catch((e: Error) => e);
     expect(String(error)).toMatch(/401/);
     expect(String(error)).not.toMatch(/tf-secret/);
     await expect(tf.session.list()).rejects.toThrow(/401/);
-    await expect(tf.session.destroy('br-gone')).resolves.toBeUndefined();
+  });
+
+  it('treats a 404 destroy as done only for a session this key created', async () => {
+    mockFetch((url, init) => {
+      if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-mine' }, 201);
+      return json({ error: { code: 'NOT_FOUND' } }, 404);
+    });
+    const tf = tinyfish({ apiKey: 'tf-key' });
+    await tf.session.create();
+    await expect(tf.session.destroy('br-mine')).resolves.toBeUndefined();
+    await expect(tf.session.destroy('br-unknown')).rejects.toThrow(/404/);
+    await expect(tinyfish({ apiKey: 'tf-other' }).getConnectUrl('br-mine')).rejects.toThrow(/create call/);
+  });
+
+  it('rethrows destroy errors that leave the session running', async () => {
+    for (const status of [409, 500, 503]) {
+      mockFetch(() => json({ error: { code: 'RETRY_REQUIRED' } }, status));
+      await expect(tinyfish({ apiKey: 'tf-key' }).session.destroy('br-x')).rejects.toThrow(String(status));
+    }
+  });
+
+  it('getById throws for a session it has no CDP URL for, and maps ended to completed', async () => {
+    mockFetch((url, init) => {
+      if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-done' }, 201);
+      return json({
+        items: [{ session_id: 'br-done', status: 'ended' }, { session_id: 'br-elsewhere', status: 'running' }],
+        owner: 'me',
+        next_cursor: null,
+        has_more: false,
+      });
+    });
+    const tf = tinyfish({ apiKey: 'tf-key' });
+    await tf.session.create();
+    expect((await tf.session.getById('br-done'))?.status).toBe('completed');
+    await expect(tf.session.getById('br-elsewhere')).rejects.toThrow(/create call/);
+  });
+
+  it('stops paging runs once getById finds the session, and refuses redirects', async () => {
+    const calls = mockFetch(() =>
+      json({ items: [{ session_id: 'br-x', status: 'running' }], owner: 'me', next_cursor: 'c2', has_more: true }),
+    );
+    await tinyfish({ apiKey: 'tf-key' }).session.getById('br-x').catch(() => {});
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.init.redirect).toBe('error');
+    expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
   });
 
   it('rejects a malformed key before any request, without echoing it', async () => {

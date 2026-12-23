@@ -17,6 +17,11 @@ const DEFAULT_TIMEOUT_SECONDS = 300;
 /** `GET /runs` takes a window of at most 31 days. */
 const LIST_WINDOW_DAYS = 30;
 const LIST_MAX_PAGES = 10;
+/** Used for keepAlive without a timeout, as Steel and Kernel do. */
+const KEEP_ALIVE_TIMEOUT_SECONDS = 3600;
+/** Creation typically takes 10-30 s. */
+const CREATE_TIMEOUT_MS = 90_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 
 /** A session as returned by `POST /`, or a record from `GET /runs`. */
 export interface TinyFishBrowserSession {
@@ -68,8 +73,9 @@ function warnOnce(field: string, reason: string) {
   console.warn(`[@computesdk/tinyfish] '${field}' is ignored: ${reason}`);
 }
 
-/** CDP URLs from create, by sessionId. Same-process only; dropped on destroy. */
+/** CDP URLs from create, by API key and sessionId. Same-process only. */
 const connectUrls = new Map<string, string>();
+const cacheKey = (apiKey: string, sessionId: string) => `${apiKey}\u0000${sessionId}`;
 
 function redact(body: string, apiKey: string): string {
   return body.split(apiKey).join('***');
@@ -86,8 +92,10 @@ async function request<T>(
   url: string,
   apiKey: string,
   body?: unknown,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<T | undefined> {
   const r = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
     method,
     headers: {
       'X-API-Key': apiKey,
@@ -115,6 +123,9 @@ function mapProxies(proxies: CreateBrowserSessionOptions['proxies']): Record<str
   const proxy: ProxyConfig = proxies[0]!;
   if (proxy.type === 'custom') {
     if (!proxy.server) throw new Error("A custom proxy needs 'server'");
+    if (proxy.geolocation || proxy.domainPattern) {
+      warnOnce('proxies.custom', 'A custom proxy is used as given; geolocation and domainPattern are ignored.');
+    }
     return {
       type: 'custom',
       url: proxy.server,
@@ -142,20 +153,20 @@ function mapProxies(proxies: CreateBrowserSessionOptions['proxies']): Record<str
  */
 export function mapSessionOptions(options?: CreateBrowserSessionOptions): Record<string, unknown> {
   const params: Record<string, unknown> = {};
-  const timeout = options?.timeout ?? DEFAULT_TIMEOUT_SECONDS;
-  params.timeout_seconds = Math.min(86400, Math.max(5, Math.round(timeout)));
+  const timeout =
+    options?.timeout ?? (options?.keepAlive ? KEEP_ALIVE_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS);
+  const seconds = Math.min(86400, Math.max(5, Math.round(timeout)));
+  if (seconds !== timeout) warnOnce('timeout', `TinyBrowser takes 5-86400 s; ${timeout} is sent as ${seconds}.`);
+  params.timeout_seconds = seconds;
 
   const proxy = mapProxies(options?.proxies);
   if (proxy) params.proxy_config = proxy;
   if (!options) return params;
 
   if (options.viewport) warnOnce('viewport', 'Set the viewport from the CDP client (e.g. page.setViewportSize).');
-  if (options.keepAlive !== undefined) {
-    warnOnce('keepAlive', 'Sessions stay up until destroy() or the inactivity timeout.');
-  }
-  if (options.recording !== undefined) warnOnce('recording', 'TinyBrowser has no recording toggle.');
-  if (options.logging !== undefined) warnOnce('logging', 'TinyBrowser has no logging toggle.');
-  if (options.stealth !== undefined) warnOnce('stealth', 'TinyBrowser has no stealth toggle.');
+  if (options.recording === true) warnOnce('recording', 'TinyBrowser has no recording toggle.');
+  if (options.logging === true) warnOnce('logging', 'TinyBrowser has no logging toggle.');
+  if (options.stealth === true) warnOnce('stealth', 'TinyBrowser has no stealth toggle.');
   if (options.profileId !== undefined) {
     warnOnce('profileId', 'Direct TinyBrowser sessions are isolated; TinyProfiles are a TinyAgent feature.');
   }
@@ -184,7 +195,11 @@ interface RunsPage {
   has_more: boolean;
 }
 
-async function listRuns(baseUrl: string, apiKey: string): Promise<TinyFishBrowserSession[]> {
+async function listRuns(
+  baseUrl: string,
+  apiKey: string,
+  stopAt?: (session: TinyFishBrowserSession) => boolean,
+): Promise<TinyFishBrowserSession[]> {
   const now = Date.now();
   const sessions: TinyFishBrowserSession[] = [];
   let cursor: string | null = null;
@@ -196,6 +211,7 @@ async function listRuns(baseUrl: string, apiKey: string): Promise<TinyFishBrowse
     if (cursor) url.searchParams.set('cursor', cursor);
     const result = await request<RunsPage>('GET', url.toString(), apiKey);
     sessions.push(...(result?.items ?? []));
+    if (stopAt && result?.items?.some(stopAt)) break;
     if (!result?.has_more || !result.next_cursor) break;
     cursor = result.next_cursor;
   }
@@ -224,11 +240,17 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
     session: {
       create: async (config: TinyFishConfig, options?: CreateBrowserSessionOptions) => {
         const { apiKey, baseUrl } = resolveConfig(config);
-        const session = await request<TinyFishBrowserSession>('POST', `${baseUrl}/`, apiKey, mapSessionOptions(options));
+        const session = await request<TinyFishBrowserSession>(
+          'POST',
+          `${baseUrl}/`,
+          apiKey,
+          mapSessionOptions(options),
+          CREATE_TIMEOUT_MS,
+        );
         if (!session?.session_id || !session.cdp_url) {
           throw new Error('tinyfish create: response is missing session_id or cdp_url');
         }
-        connectUrls.set(session.session_id, session.cdp_url);
+        connectUrls.set(cacheKey(apiKey, session.session_id), session.cdp_url);
         return {
           session: { ...session, status: 'running' as const },
           sessionId: session.session_id,
@@ -239,12 +261,13 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
 
       getById: async (config: TinyFishConfig, sessionId: string) => {
         const { apiKey, baseUrl } = resolveConfig(config);
-        const found = (await listRuns(baseUrl, apiKey)).find((s) => s.session_id === sessionId);
+        const match = (s: TinyFishBrowserSession) => s.session_id === sessionId;
+        const found = (await listRuns(baseUrl, apiKey, match)).find(match);
         if (!found) return null;
-        const connectUrl = connectUrls.get(sessionId);
+        const connectUrl = connectUrls.get(cacheKey(apiKey, sessionId));
         if (!connectUrl) {
           throw new Error(
-            `tinyfish getById: ${sessionId} exists, but TinyBrowser returns its CDP URL only from the create call in that process`,
+            `tinyfish getById: ${sessionId} exists (${found.status ?? 'unknown status'}), but TinyBrowser returns its CDP URL only from the create call in that process`,
           );
         }
         return { session: found, sessionId, connectUrl, status: mapStatus(found.status) };
@@ -257,25 +280,30 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
           .map((s) => ({
             session: s,
             sessionId: s.session_id,
-            ...(connectUrls.has(s.session_id) ? { connectUrl: connectUrls.get(s.session_id)! } : {}),
+            ...(connectUrls.has(cacheKey(apiKey, s.session_id))
+              ? { connectUrl: connectUrls.get(cacheKey(apiKey, s.session_id))! }
+              : {}),
             status: mapStatus(s.status),
           }));
       },
 
       destroy: async (config: TinyFishConfig, sessionId: string) => {
         const { apiKey, baseUrl } = resolveConfig(config);
-        // DELETE is idempotent: an ended session still returns 204.
+        // An ended session returns 204; 404 means unknown or another key's.
+        // A 404 for a session this key created means it is already gone.
+        const key = cacheKey(apiKey, sessionId);
         try {
           await request('DELETE', `${baseUrl}/${encodeURIComponent(sessionId)}`, apiKey);
         } catch (error) {
-          if (!(error instanceof TinyFishHttpError && error.status === 404)) throw error;
+          const gone = error instanceof TinyFishHttpError && error.status === 404 && connectUrls.has(key);
+          if (!gone) throw error;
         }
-        connectUrls.delete(sessionId);
+        connectUrls.delete(key);
       },
 
       getConnectUrl: async (config: TinyFishConfig, sessionId: string) => {
-        resolveConfig(config);
-        const connectUrl = connectUrls.get(sessionId);
+        const { apiKey } = resolveConfig(config);
+        const connectUrl = connectUrls.get(cacheKey(apiKey, sessionId));
         if (!connectUrl) {
           throw new Error(
             `tinyfish getConnectUrl: no CDP URL for ${sessionId}; TinyBrowser returns it only from the create call in this process`,

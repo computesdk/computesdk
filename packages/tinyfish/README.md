@@ -38,7 +38,8 @@ seconds.
 
 - `timeout` maps to TinyBrowser's inactivity timeout (`timeout_seconds`,
   5 to 86400). It defaults to 300 here, because an unset timeout keeps an
-  idle session for the account's maximum.
+  idle session for the account's maximum. `keepAlive: true` without a
+  `timeout` sends 3600.
 - `proxies`: omitted or `true` uses the TinyFish residential proxy (US exit by
   default); `false` connects directly; a `residential` entry with
   `geolocation.country` picks the exit country; a `custom` entry routes through
