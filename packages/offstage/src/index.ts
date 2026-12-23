@@ -4,7 +4,7 @@
  *
  * A fresh create is one request and answers at once with a `pending` sandbox; a Mac
  * slot takes it in the background. The first command waits for that slot on
- * the server, so nothing here polls for readiness. A command is one request
+ * the server. Restores poll until the saved files are ready. A command is one request
  * too: it answers 200 with the result when it ends within about 50 s, and 202
  * otherwise, which is then followed with `?wait=50`.
  *
@@ -15,7 +15,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Snapshot } from 'computesdk';
 
@@ -70,6 +69,11 @@ export interface OffstageSandbox {
 
 /** A failed Offstage API call: its `{error: {code, message, fix, requestId}}` envelope. */
 export class OffstageError extends Error {
+  /** Accepted capture whose metadata could not be returned. */
+  readonly snapshotId?: string;
+  /** Secondary failure while reclaiming an accepted capture or restore. */
+  readonly cleanupError?: unknown;
+
   constructor(
     /** The HTTP status. Undefined for a lazily created sandbox's first command that could not run: it is reported inside the create's answer, which has no status of its own. */
     readonly status: number | undefined,
@@ -150,6 +154,22 @@ function toError(res: HttpAnswer): OffstageError {
   return new OffstageError(res.status, 'http-error', text.slice(0, 200) || `HTTP ${res.status}`, undefined, header(res, 'x-request-id'));
 }
 
+/** Abort retry and polling waits without leaving a timer behind. */
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 /**
  * One API call. A 429 `rate-limit` (or `uploads-busy`) was not performed, so
  * it is sent again after the seconds its `Retry-After` header gives. Every
@@ -159,7 +179,7 @@ async function request(
   conn: Connection,
   method: string,
   path: string,
-  init: { json?: unknown; body?: string; headers?: Record<string, string>; idempotent?: boolean } = {},
+  init: { json?: unknown; body?: string; headers?: Record<string, string>; idempotent?: boolean; signal?: AbortSignal } = {},
 ): Promise<HttpAnswer> {
   const url = new URL(`${conn.baseUrl}${path}`);
   const headers: Record<string, string> = { authorization: `Bearer ${conn.apiKey}`, 'user-agent': 'computesdk-offstage' };
@@ -170,14 +190,14 @@ async function request(
   const idempotent = init.idempotent ?? IDEMPOTENT_METHODS.has(method);
   const deadline = Date.now() + RATE_LIMIT_WAIT_MS;
   for (;;) {
-    const res = await send({ method, url, headers, body, idempotent });
+    const res = await send({ method, url, headers, body, idempotent, signal: init.signal });
     if (res.status >= 200 && res.status < 300) return res;
     const error = toError(res);
     if (res.status === 429 && RETRY_AFTER_CODES.has(error.code)) {
       const retryAfter = header(res, 'retry-after');
       const waitMs = retryAfter !== undefined && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) * 1000 : undefined;
       if (waitMs !== undefined && Date.now() + waitMs <= deadline) {
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        await delay(waitMs, init.signal);
         continue;
       }
     }
@@ -307,39 +327,69 @@ function snapshotInfo({ id, createdAt, ...metadata }: SnapshotRecord): Snapshot 
   return { id, provider: 'offstage', createdAt: new Date(createdAt), metadata };
 }
 
+const CLEANUP_TIMEOUT_MS = 15_000;
 const snapshotPath = (id: string) => `/v1/snapshots/${encodeURIComponent(id)}`;
 
 async function capture(conn: Connection, id: string, name?: string): Promise<Snapshot> {
   const path = `/v1/sandboxes/${encodeURIComponent(id)}/snapshots`;
   const init = { json: { name }, headers: { 'idempotency-key': randomUUID() }, idempotent: true };
-  // Unlike command/file operations, capture refuses a pending source immediately.
-  const deadline = Date.now() + SLOT_WAIT_MS;
+  // Both pending and closed sources report sandbox-not-ready.
+  const slotWait = AbortSignal.timeout(SLOT_WAIT_MS);
   let answer: HttpAnswer;
   for (;;) {
     try {
-      answer = await request(conn, 'POST', path, init);
+      answer = await request(conn, 'POST', path, { ...init, signal: slotWait });
       break;
     } catch (error) {
-      if (!(error instanceof OffstageError && error.code === 'sandbox-not-ready') || Date.now() >= deadline) throw error;
-      await delay(1000);
+      if (!(error instanceof OffstageError && error.code === 'sandbox-not-ready')) throw error;
+      const status = await request(conn, 'GET', `/v1/sandboxes/${encodeURIComponent(id)}`, { signal: slotWait });
+      const source = jsonOf<OffstageSandbox>(status);
+      if (source.state === 'closed') throw error;
+      if (source.state === 'pending') await delay(1000, slotWait);
     }
   }
-  if (answer.status === 202) {
-    const { snapshotId } = jsonOf<{ snapshotId: string }>(answer);
-    answer = await request(conn, 'GET', snapshotPath(snapshotId));
+  if (answer.status !== 202) return capturedSnapshot(jsonOf<SnapshotRecord>(answer));
+
+  // The caller cannot clean up an accepted capture until we return its ID.
+  const { snapshotId } = jsonOf<{ snapshotId: string }>(answer);
+  try {
+    const metadata = await request(conn, 'GET', snapshotPath(snapshotId));
+    const row = jsonOf<SnapshotRecord>(metadata);
+    if (row.id !== snapshotId || !Number.isFinite(row.createdAt)) {
+      throw new Error('Offstage: capture returned invalid snapshot metadata');
+    }
+    return capturedSnapshot(row);
+  } catch (error) {
+    if (error instanceof Error) Object.assign(error, { snapshotId });
+    try {
+      await request(conn, 'DELETE', snapshotPath(snapshotId), { signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS) });
+    } catch (cleanupError) {
+      if (error instanceof Error) Object.assign(error, { cleanupError });
+    }
+    throw error;
   }
-  const row = jsonOf<SnapshotRecord>(answer);
-  if (row.state === 'failed' || row.state === 'unavailable') throw snapshotError(row);
+}
+
+function capturedSnapshot(row: SnapshotRecord): Snapshot {
+  if (row.state === 'failed') throw snapshotError(row);
   return snapshotInfo(row);
 }
 
 function snapshotError(row: SnapshotRecord): OffstageError {
-  return new OffstageError(409, row.errorCode ?? `snapshot-${row.state}`, row.error ?? `snapshot ${row.id} is ${row.state}`, row.fix);
+  // Match the API's synchronous errors when capture finishes after a 202.
+  const code = row.errorCode ?? 'snapshot-capture-failed';
+  const status = {
+    'snapshot-too-large': 413,
+    'snapshot-bytes-limit': 429,
+    'snapshot-disk-space': 503,
+    'snapshot-capture-failed': 409,
+  }[code];
+  return new OffstageError(status, code, row.error ?? `snapshot ${row.id} failed`, row.fix);
 }
 
-async function destroySandbox(conn: Connection, id: string): Promise<void> {
+async function destroySandbox(conn: Connection, id: string, signal?: AbortSignal): Promise<void> {
   try {
-    await request(conn, 'DELETE', `/v1/sandboxes/${encodeURIComponent(id)}`);
+    await request(conn, 'DELETE', `/v1/sandboxes/${encodeURIComponent(id)}`, { signal });
   } catch (error) {
     if (!(error instanceof OffstageError && error.status === 404)) throw error;
   }
@@ -348,25 +398,28 @@ async function destroySandbox(conn: Connection, id: string): Promise<void> {
 // A pending restore has no usable filesystem. Only hand it to the caller
 // once the Mac has accepted and unpacked the snapshot.
 async function waitForRestore(conn: Connection, sandbox: OffstageSandbox, signal?: AbortSignal): Promise<OffstageSandbox> {
-  const deadline = Date.now() + 15 * 60_000;
+  // Offstage allows 15 minutes in the queue, then 5 for restore plus 3 for GUI login.
+  const deadline = AbortSignal.timeout((sandbox.session === 'gui' ? 23 : 20) * 60_000);
+  const polling = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const id = sandbox.id;
   const path = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}`;
   try {
     while (sandbox.state === 'pending') {
-      signal?.throwIfAborted();
-      if (Date.now() >= deadline) throw new Error(`Offstage: timed out restoring sandbox ${sandbox.id}`);
-      await delay(500, undefined, { signal });
-      sandbox = jsonOf<OffstageSandbox>(await request(conn, 'GET', path));
+      await delay(500, polling);
+      sandbox = jsonOf<OffstageSandbox>(await request(conn, 'GET', path, { signal: polling }));
     }
-    signal?.throwIfAborted();
+    polling.throwIfAborted();
     if (sandbox.state !== 'ready') {
       throw new OffstageError(409, 'restore-failed', `sandbox ${sandbox.id} did not become ready (${sandbox.closeReason ?? sandbox.state})`);
     }
     return withConnection(sandbox, conn);
-  } catch (error) {
+  } catch (cause) {
+    const error = deadline.aborted && cause === deadline.reason
+      ? new Error(`Offstage: timed out restoring sandbox ${id}`)
+      : cause;
     if (sandbox.state !== 'closed') {
       try {
-        await destroySandbox(conn, id);
+        await destroySandbox(conn, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS));
       } catch (cleanupError) {
         // Keep the primary error (including its Offstage code) available to callers.
         if (error instanceof Error) Object.assign(error, { cleanupError });
@@ -476,17 +529,29 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, S
         return capture(conn, await resolveSandboxId(conn, instanceId), options?.name);
       },
       waitUntilReady: async (config, id, { timeoutMs = 300_000 } = {}) => {
-        if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Expected a positive snapshot timeoutMs');
-        const conn = connect(config);
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-          const row = jsonOf<SnapshotRecord>(await request(conn, 'GET', snapshotPath(id)));
-          if (Date.now() >= deadline) break;
-          if (row.state === 'local' || row.state === 'durable') return;
-          if (row.state !== 'capturing') throw snapshotError(row);
-          if (Date.now() < deadline) await delay(Math.min(1000, deadline - Date.now()));
+        if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
+          throw new Error('Expected snapshot timeoutMs between 1 and 2147483647');
         }
-        throw new Error(`Offstage: snapshot ${id} was not ready within ${timeoutMs} ms`);
+        const conn = connect(config);
+        const signal = AbortSignal.timeout(timeoutMs);
+        try {
+          for (;;) {
+            const row = jsonOf<SnapshotRecord>(await request(conn, 'GET', snapshotPath(id), { signal }));
+            signal.throwIfAborted();
+            if (row.state === 'local' || row.state === 'durable') return;
+            if (row.state === 'failed') throw snapshotError(row);
+            if (row.state !== 'capturing' && row.state !== 'unavailable') {
+              throw new Error(`Offstage: unexpected state for snapshot ${id}: ${row.state}`);
+            }
+            // A cache sync can make an unavailable copy usable again.
+            await delay(1000, signal);
+          }
+        } catch (error) {
+          if (signal.aborted && error === signal.reason) {
+            throw new Error(`Offstage: snapshot ${id} was not ready within ${timeoutMs} ms`);
+          }
+          throw error;
+        }
       },
       list: async (config, options) => {
         const conn = connect(config);
@@ -526,6 +591,7 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, S
         }
         const res = await request(conn, 'POST', '/v1/sandboxes', {
           json: body,
+          signal: options?.signal,
           headers: { 'idempotency-key': randomUUID() },
           idempotent: true,
         });

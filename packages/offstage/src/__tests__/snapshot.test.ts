@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { offstage } from '../index';
 import { failure, json, startApi, until, type FakeApi } from './fake-api';
@@ -45,15 +46,17 @@ describe('Offstage snapshots (local API)', () => {
     const source = await compute.instances.create();
     expect(await compute.snapshot!.list({ instanceId: source.instanceId })).toEqual([]);
     expect(api.requests).toHaveLength(0);
-    api.reply(json(201, { id: SOURCE }), failure(409, 'sandbox-not-ready', 'pending'), json(201, SNAP),
+    api.reply(json(201, { id: SOURCE }), failure(409, 'sandbox-not-ready', 'pending'),
+      json(200, { state: 'pending' }), json(201, SNAP),
       json(200, { snapshots: [SNAP] }));
     await compute.snapshot!.create(source.instanceId);
     await compute.snapshot!.list({ instanceId: source.instanceId });
     expect(routes()).toEqual([
-      'POST /v1/sandboxes', 'POST /v1/sandboxes/sbx_source/snapshots', 'POST /v1/sandboxes/sbx_source/snapshots',
+      'POST /v1/sandboxes', 'POST /v1/sandboxes/sbx_source/snapshots',
+      'GET /v1/sandboxes/sbx_source', 'POST /v1/sandboxes/sbx_source/snapshots',
       'GET /v1/snapshots?sourceSandboxId=sbx_source',
     ]);
-    expect(api.requests[1].headers['idempotency-key']).toBe(api.requests[2].headers['idempotency-key']);
+    expect(api.requests[1].headers['idempotency-key']).toBe(api.requests[3].headers['idempotency-key']);
   });
 
   it('follows asynchronous capture until a usable copy exists', async () => {
@@ -69,13 +72,93 @@ describe('Offstage snapshots (local API)', () => {
   it('reports capture errors, terminal states and timeouts without restoring', async () => {
     const snapshots = provider().snapshot!;
     api.reply(failure(409, 'snapshot-name-busy', 'busy'), json(200, { ...SNAP, state: 'failed', error: 'bad capture' }),
-      json(200, { ...SNAP, state: 'unavailable' }), json(200, { ...SNAP, state: 'capturing' }));
+      json(200, { ...SNAP, state: 'capturing' }));
     await expect(snapshots.create(SOURCE)).rejects.toMatchObject({ code: 'snapshot-name-busy' });
     await expect(snapshots.waitUntilReady!(SNAP.id)).rejects.toThrow(/bad capture/);
-    await expect(snapshots.waitUntilReady!(SNAP.id)).rejects.toMatchObject({ code: 'snapshot-unavailable' });
     await expect(snapshots.waitUntilReady!(SNAP.id, { timeoutMs: 50 })).rejects.toThrow(/not ready/);
     await expect(snapshots.create(SOURCE, { metadata: { x: 'unsupported' } })).rejects.toThrow(/metadata/);
+    expect(api.requests).toHaveLength(3);
+  });
+
+  it('stops capture when the pending source has closed', async () => {
+    api.reply(failure(409, 'sandbox-not-ready', 'closed'), json(200, { state: 'closed' }));
+    await expect(provider().snapshot!.create(SOURCE)).rejects.toMatchObject({ code: 'sandbox-not-ready' });
+    expect(routes()).toEqual(['POST /v1/sandboxes/sbx_source/snapshots', 'GET /v1/sandboxes/sbx_source']);
+  });
+
+  it('deletes only the accepted capture on metadata failure and preserves both errors if cleanup fails', async () => {
+    const snapshots = provider().snapshot!;
+    for (const cleanupFails of [false, true]) {
+      api.reply(json(202, { snapshotId: SNAP.id }), failure(503, 'metadata-failed', 'busy'),
+        cleanupFails ? failure(500, 'cleanup-failed', 'busy') : { status: 204 });
+      await expect(snapshots.create(SOURCE, { name: 'build' })).rejects.toMatchObject({
+        snapshotId: SNAP.id, status: 503, code: 'metadata-failed',
+        ...(cleanupFails ? { cleanupError: { code: 'cleanup-failed' } } : {}),
+      });
+      expect(routes().slice(-3)).toEqual([
+        'POST /v1/sandboxes/sbx_source/snapshots', 'GET /v1/snapshots/snp_one', 'DELETE /v1/snapshots/snp_one',
+      ]);
+    }
+  });
+
+  it('never deletes a different ID returned by an invalid metadata response', async () => {
+    api.reply(json(202, { snapshotId: SNAP.id }), json(200, { ...SNAP, id: 'snp_unrelated' }), { status: 204 });
+    await expect(provider().snapshot!.create(SOURCE)).rejects.toThrow(/invalid snapshot metadata/);
+    expect(routes().slice(-1)).toEqual(['DELETE /v1/snapshots/snp_one']);
+  });
+
+  it('waits through a temporary loss of the source cache', async () => {
+    const snapshots = provider().snapshot!;
+    const unavailable = json(200, { ...SNAP, state: 'unavailable' });
+    api.reply(json(202, { snapshotId: SNAP.id }), unavailable, unavailable, json(200, SNAP));
+    const accepted = await snapshots.create(SOURCE);
+    await snapshots.waitUntilReady!(accepted.id);
     expect(api.requests).toHaveLength(4);
+  });
+
+  it.each([
+    ['snapshot-too-large', 413], ['snapshot-disk-space', 503], ['snapshot-bytes-limit', 429],
+  ] as const)('preserves %s status for asynchronous captures', async (code, status) => {
+    const snapshots = provider().snapshot!;
+    const failed = json(200, { ...SNAP, state: 'failed', errorCode: code, error: 'failed' });
+    api.reply(json(202, { snapshotId: SNAP.id }), failed, { status: 204 }, failed);
+    await expect(snapshots.create(SOURCE)).rejects.toMatchObject({ code, status, snapshotId: SNAP.id });
+    await expect(snapshots.waitUntilReady!(SNAP.id)).rejects.toMatchObject({ code, status });
+  });
+
+  it('enforces the readiness deadline during a retry delay and a stalled GET', async () => {
+    api.reply(failure(429, 'rate-limit', 'busy', {}, { 'retry-after': '1' }), () => {});
+    for (let i = 1; i <= 2; i++) {
+      const start = Date.now();
+      await expect(provider().snapshot!.waitUntilReady!(SNAP.id, { timeoutMs: 100 })).rejects.toThrow(/not ready/);
+      expect(Date.now() - start).toBeLessThan(900);
+      expect(api.requests).toHaveLength(i);
+    }
+  });
+
+  it('does not allocate a clone after cancellation during a rate-limit wait', async () => {
+    api.reply(failure(429, 'rate-limit', 'busy', {}, { 'retry-after': '1' }), json(201, RESTORED));
+    const controller = new AbortController();
+    const create = provider().instances.create({ snapshotId: SNAP.id, signal: controller.signal });
+    await until(() => api.requests.length === 1);
+    await sleep(50);
+    controller.abort();
+    await expect(create).rejects.toMatchObject({ name: 'AbortError' });
+    await sleep(1100);
+    expect(routes()).toEqual(['POST /v1/sandboxes']);
+  });
+
+  it('reclaims an accepted restore when cancellation races its POST response', async () => {
+    const controller = new AbortController();
+    api.reply((_seen, stream) => {
+      controller.abort();
+      stream.respond({ ':status': 201 });
+      stream.end(JSON.stringify(RESTORED));
+    }, { status: 204 });
+    await expect(provider().instances.create({ snapshotId: SNAP.id, signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    await until(() => api.requests.length === 2);
+    expect(routes()).toEqual(['POST /v1/sandboxes', 'DELETE /v1/sandboxes/sbx_restored']);
   });
 
   it('waits for restore readiness, inherits the saved session and reads from the relocated workspace', async () => {

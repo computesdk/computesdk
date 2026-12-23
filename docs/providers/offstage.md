@@ -116,7 +116,7 @@ const result = await sandbox.runCommand('node -v');     // creates the sandbox a
 
 ## Snapshots
 
-Save supported home files from a running sandbox and restore them into one or more independent sandboxes. The source keeps running. Flush writes before capture. The working directory moves to a new absolute path on restore, so use relative paths under `.`. Processes and memory are excluded, even with a `scope: 'full'` hint.
+Use the direct provider returned by `offstage(...)` for readiness, capabilities and filtered listing. Save supported home files from a running sandbox and restore them into one or more independent sandboxes. The source keeps running. Flush writes before capture. The working directory moves to a new absolute path on restore, so use relative paths under `.`. Processes and memory are excluded, even with a `scope: 'full'` hint.
 
 ```typescript
 const compute = offstage({});
@@ -144,7 +144,7 @@ try {
 - `snapshot.create(instanceId, { name })` accepts an optional name. `snapshot.list({ instanceId, limit })` lists team captures with optional source and count filters. The capture state is in `metadata.state`.
 - `waitUntilReady(id, { timeoutMs })` waits for a local or durable copy, up to five minutes by default. A local copy can restore on the source Mac but may be lost before upload. For fanout across compatible Macs, look for `metadata.durableAt` in the listing. A replacement takes over its name after upload verification.
 - Each restore waits for a ready sandbox, including with `lazyCreate`. Omit the session on both provider and create to inherit the captured session. Set `session` explicitly to restore across headless and GUI modes.
-- Offstage-managed secrets are excluded. Credentials written to ordinary files can be captured. See [Offstage's API guide](https://api.offstage.cloud/llms.txt) for exclusions, retention and size limits.
+- GUI-to-GUI restores carry the sandbox’s standalone default keychain, including supported Chrome secrets. Headless snapshots and headless restores exclude keychains. Offstage-managed secrets are excluded. Credentials written to ordinary files can be captured. See [Offstage's API guide](https://api.offstage.cloud/llms.txt) for exclusions, retention and size limits.
 
 ## Sessions
 
