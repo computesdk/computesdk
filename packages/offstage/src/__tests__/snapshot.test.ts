@@ -16,7 +16,7 @@ describe('Offstage snapshots (local API)', () => {
   const routes = () => api.requests.map(({ method, path }) => `${method} ${path}`);
 
   beforeEach(async () => { api = await startApi(); });
-  afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await api.close(); });
+  afterEach(async () => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); await api.close(); });
 
   it('captures a live source by id, reads its metadata, lists and deletes it', async () => {
     const snapshots = provider().snapshot!;
@@ -57,6 +57,21 @@ describe('Offstage snapshots (local API)', () => {
       'GET /v1/snapshots?sourceSandboxId=sbx_source',
     ]);
     expect(api.requests[1].headers['idempotency-key']).toBe(api.requests[3].headers['idempotency-key']);
+  });
+
+  it('waits 250 ms before retrying capture when the source already reports ready', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const timers = vi.fn(globalThis.setTimeout);
+    vi.stubGlobal('setTimeout', timers);
+    api.reply(failure(409, 'sandbox-not-ready', 'pending'), json(200, { state: 'ready' }), json(201, SNAP));
+    const capture = provider().snapshot!.create(SOURCE);
+    await until(() => api.requests.length > 2 || timers.mock.calls.some(([, ms]) => ms === 250));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(api.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await capture).id).toBe(SNAP.id);
+    expect(api.requests).toHaveLength(3);
+    expect(api.requests[2].headers['idempotency-key']).toBe(api.requests[0].headers['idempotency-key']);
   });
 
   it('follows asynchronous capture until a usable copy exists', async () => {

@@ -362,7 +362,7 @@ async function capture(conn: Connection, id: string, name?: string): Promise<Sna
         const status = await request(conn, 'GET', `/v1/sandboxes/${encodeURIComponent(id)}`, { signal: slotWait });
         const source = jsonOf<OffstageSandbox>(status);
         if (source.state === 'closed') throw error;
-        if (source.state === 'pending') await delay(1000, slotWait);
+        await delay(source.state === 'pending' ? 1000 : 250, slotWait);
       }
     }
   } catch (error) {
