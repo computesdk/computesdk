@@ -48,6 +48,7 @@ import { addGroupFlags, createGroup, groupFields, printGroup, printGroupNextStep
 import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
 import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
+import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -591,6 +592,12 @@ function addCreateFlags(c: Command): Command {
     .option('--timeout-ms <ms>', 'sandbox timeout: ms, or a duration like 2h (provider minimums apply, e.g. blaxel ≥5m)')
     .option('--min-lifetime <duration>', MIN_LIFETIME_HELP)
     .option('--pause <files|memory>', PAUSE_HELP)
+    .option('--template <id-or-slug>', 'sandbox template id or slug (e.g. claude-code, pi, or an org template)')
+    .option('--module <id>', 'software module to compose into the sandbox (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+    .option('--connection <id[:model]>', 'org model gateway connection to wire (repeatable, e.g. openrouter or anthropic:claude-sonnet-4-6)', (v, a: string[]) => a.concat(v), [] as string[])
+    .option('--repo <owner/repo>', 'connected GitHub repository to clone and authorize (repeatable)', (v, a: string[]) => a.concat(v), [] as string[])
+    .option('--prompt <text>', 'initial prompt to launch automatically with the installed coding agent module')
+    .option('--setup-script <script>', 'shell script run once during setup (prefix with @ to read from a file)')
     .option('--secret <name>', 'vault secret name to inject (repeatable)', (v, a: string[]) => a.concat(v), [] as string[]);
 }
 
@@ -599,6 +606,7 @@ interface CreateFlagOpts {
   size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
   region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
+  template?: string; module?: string[]; connection?: string[]; repo?: string[]; prompt?: string; setupScript?: string;
   secret?: string[];
 }
 
@@ -761,6 +769,12 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   if (opts.minLifetime !== undefined) body.minLifetimeMs = parseDuration(opts.minLifetime, '--min-lifetime');
   checkTimeoutCoversMinimum(body.timeoutMs as number | undefined, body.minLifetimeMs as number | undefined);
   if (opts.pause !== undefined) body.requirePause = parsePauseMode(opts.pause, '--pause');
+  if (opts.template !== undefined) body.template = opts.template;
+  if (opts.module && opts.module.length > 0) body.modules = opts.module;
+  if (opts.connection && opts.connection.length > 0) body.connections = opts.connection.map(parseConnectionFlag);
+  if (opts.repo && opts.repo.length > 0) body.repos = opts.repo;
+  if (opts.prompt !== undefined) body.prompt = opts.prompt;
+  if (opts.setupScript !== undefined) body.setupScript = resolveScriptInput(opts.setupScript);
   if (opts.secret && opts.secret.length > 0) body.secrets = opts.secret;
   if (Object.keys(resources).length > 0) body.resources = resources;
   const maxPrice = parseMaxPrice(opts.maxPrice, opts.maxPricePer);
@@ -955,7 +969,7 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
         }
         const c = await creationClient(opts);
         if (!opts.json && !opts.quiet) await previewPlacement(c, opts);
-        const res = await c.post<{ sandbox: SandboxDetail }>('/api/v1/sandboxes', body);
+        const res = await c.post<{ sandbox: SandboxDetail; promptProcessId?: string }>('/api/v1/sandboxes', body);
         let projectSync: SyncPlan | undefined;
         if (project) {
           try {
@@ -977,9 +991,14 @@ function registerCreate(command: Command, { providerShorthand = false }: { provi
             console.error(pc.dim(`instance ${shortId(res.sandbox.id)} (current for ${dirKey()})`));
           }
         }
-        const detail = { ...res.sandbox, ...(projectSync?.snapshot ? { syncSnapshot: projectSync.snapshot } : {}) };
+        const detail = {
+          ...res.sandbox,
+          ...(res.promptProcessId ? { promptProcessId: res.promptProcessId } : {}),
+          ...(projectSync?.snapshot ? { syncSnapshot: projectSync.snapshot } : {}),
+        };
         emitResult(opts, detail, (s) => s.id, (s) => {
           printSandbox(s, opts.verbose);
+          if (s.promptProcessId) console.log(`  promptProcessId: ${pc.cyan(s.promptProcessId)}  ${pc.dim(`(follow: compute logs ${s.promptProcessId})`)}`);
           if (s.syncSnapshot) console.log(`Snapshot ${s.syncSnapshot.id} retained until ${s.syncSnapshot.expiresAt}.`);
         });
         if (!opts.json && !opts.quiet) printNextSteps(res.sandbox.id, opts, project ? '/app' : undefined);
@@ -1101,7 +1120,7 @@ export function registerSandboxesCommands(program: Command): void {
   // its parent on the object); both sets use the registrations below.
   const shortcuts = new Command().enablePositionalOptions();
   registerSandboxOperations(shortcuts);
-  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url']);
+  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'templates', 'connections']);
   for (const sub of shortcuts.commands) {
     if (rootCommands.has(sub.name())) {
       sub.configureOutput({ outputError: usageErrorOutput });
@@ -1111,6 +1130,9 @@ export function registerSandboxesCommands(program: Command): void {
 }
 
 function registerSandboxOperations(cmd: Command): void {
+  registerTemplatesCommand(cmd);
+  registerConnectionsCommand(cmd);
+
   // `options`: everything a create can land on, with prices, in router order.
   cmd
     .command('options')

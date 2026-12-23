@@ -190,3 +190,22 @@ describe('platform egress flag', () => {
     }
   });
 });
+
+describe('platform compose options', () => {
+  it('forwards template, modules, connections, repos, prompt, and setupScript on create and plan', async () => {
+    const { provider, sent } = setup();
+    const compose = {
+      template: 'pi',
+      modules: ['pi', 'node'],
+      connections: ['openrouter', { id: 'anthropic', model: 'claude-sonnet-4-6' }],
+      repos: ['computesdk/computesdk'],
+      prompt: 'Run tests and fix failures',
+      setupScript: 'npm ci',
+    };
+    await provider.instances!.create(compose);
+    expect(sent()).toEqual(compose);
+
+    await provider.instances!.plan!(compose);
+    expect(sent()).toEqual({ ...compose, dryRun: true });
+  });
+});
