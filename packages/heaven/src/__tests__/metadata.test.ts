@@ -7,6 +7,8 @@ import { heavenMetadata } from '../metadata';
 const SIZE_CLASSES = ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'] as const;
 const CONFIGS: Record<string, unknown>[] = [
   {},
+  { apiKey: 'hprj_example' },
+  { api: 'sandboxes' },
   { apiKey: 'k', domain: 'heaven.dev', pool: 'default' },
 ];
 

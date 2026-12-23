@@ -586,15 +586,15 @@ importers:
 
   packages/bead:
     dependencies:
+      '@beadrun/sdk':
+        specifier: ^0.2.1
+        version: 0.2.1
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
-      e2b:
-        specifier: ^2.68.0
-        version: 2.68.0
       undici:
         specifier: ^8.14.1
         version: 8.14.1
@@ -809,8 +809,8 @@ importers:
   packages/briq:
     dependencies:
       '@briq-cloud/sdk':
-        specifier: ^0.1.2
-        version: 0.1.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^0.5.0
+        version: 0.5.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -1904,6 +1904,43 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/floo:
+    dependencies:
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+      floo-sandbox:
+        specifier: ^0.7.0
+        version: 0.7.0
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
   packages/freestyle:
     dependencies:
       '@computesdk/provider':
@@ -2122,6 +2159,9 @@ importers:
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
+      '@heavendotdev/sdk':
+        specifier: 0.11.0
+        version: 0.11.0
       computesdk:
         specifier: workspace:*
         version: link:../computesdk
@@ -5015,6 +5055,10 @@ packages:
   '@bcoe/v8-coverage@0.2.3':
     resolution: {integrity: sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==}
 
+  '@beadrun/sdk@0.2.1':
+    resolution: {integrity: sha512-cfUJJQZ8dQkfYmKLe3XmV6qt2NQ/Bn9iXqSd1DRrWPgWJdTtnnIGF9Cf1Yg3LMaOyjoroRdG+Uhn+mlXQwDA/w==}
+    engines: {node: '>=22.19.0'}
+
   '@beamcloud/beam-js@1.1.6':
     resolution: {integrity: sha512-Cy+0hd9hztfH647yDYD/5f0rA3TdVe0DHRZhniMYn3K+THZkzhESz8HCY6CW2HsMuZH3DMce/JGVv7uhs5yOmQ==}
     peerDependencies:
@@ -5050,8 +5094,8 @@ packages:
   '@borewit/text-codec@0.2.1':
     resolution: {integrity: sha512-k7vvKPbf7J2fZ5klGRD9AeKfUvojuZIQ3BT5u7Jfv+puwXkUBUT5PVyMDfJZpy30CBDXGMgw7fguK/lpOMBvgw==}
 
-  '@briq-cloud/sdk@0.1.2':
-    resolution: {integrity: sha512-t9opzVTALWVKADZzMWB9Mep3yhB1efedpfbXwzvVex2WFeBHY00e2hSfn1N7fhC9OzuuizBYBy3CG3jCftXcfA==}
+  '@briq-cloud/sdk@0.5.0':
+    resolution: {integrity: sha512-EkLX2GWDdUiRQ1CyFVVek+V7+yioTRagjxEpwFyT67ivkYbvoADg/p+dY1/6+cVkFDEW7OEwgukPmSnCiJUXhw==}
     engines: {node: '>=22.6'}
 
   '@browserbasehq/sdk@2.31.0':
@@ -6019,6 +6063,10 @@ packages:
     resolution: {integrity: sha512-wtF6h+DY6M3YaDBPAmvuuA6jV8Sif9MjtOI5euKFWRgCDl5PeDpPsHR9u2l6St5ceY8AZgoNDww5+HvEsXFsGg==}
     engines: {node: '>=6'}
     hasBin: true
+
+  '@heavendotdev/sdk@0.11.0':
+    resolution: {integrity: sha512-GRR7DqhUxzllEM7VGk07yr6uAEhSmXrBi88hngPUJ4Y+GVCSt4DrK6PKZEurxn4VAk+pNtZpxwyF+YV1W0DBeg==}
+    engines: {node: '>=20.3'}
 
   '@hey-api/client-fetch@0.10.2':
     resolution: {integrity: sha512-AGiFYDx+y8VT1wlQ3EbzzZtfU8EfV+hLLRTtr8Y/tjYZaxIECwJagVZf24YzNbtEBXONFV50bwcU1wLVGXe1ow==}
@@ -9116,6 +9164,10 @@ packages:
   flatted@3.3.3:
     resolution: {integrity: sha512-GX+ysw4PBCz0PzosHDepZGANEuFCMLrnRTiEy9McGjmkCQYwRq4A/X786G/fjM/+OjsWSU1ZrY5qyARZmO/uwg==}
 
+  floo-sandbox@0.7.0:
+    resolution: {integrity: sha512-iid6TAcTLoY8NTxDKxTWrebvR9006xorp+B8LYG63U0wjjYXUd/VmFpuw5HD6mI7X+PiAJbGIC04GSjewubinw==}
+    engines: {node: '>=22.19.0'}
+
   follow-redirects@1.15.11:
     resolution: {integrity: sha512-deG2P0JfjrTxl50XGCDyfI97ZGVCxIpfKYmfyrQ54n5FO/0gfIES8C/Psl6kWVDolizcaaxZJnTS0QSMxvnsBQ==}
     engines: {node: '>=4.0'}
@@ -12091,18 +12143,6 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.22.0:
-    resolution: {integrity: sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==}
-    engines: {node: '>=10.0.0'}
-    peerDependencies:
-      bufferutil: ^4.0.1
-      utf-8-validate: '>=5.0.2'
-    peerDependenciesMeta:
-      bufferutil:
-        optional: true
-      utf-8-validate:
-        optional: true
-
   ws@8.23.0:
     resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
     engines: {node: '>=10.0.0'}
@@ -12782,6 +12822,10 @@ snapshots:
 
   '@bcoe/v8-coverage@0.2.3': {}
 
+  '@beadrun/sdk@0.2.1':
+    dependencies:
+      e2b: 2.68.0
+
   '@beamcloud/beam-js@1.1.6(bufferutil@4.1.0)(typescript@5.8.3)(utf-8-validate@6.0.6)':
     dependencies:
       axios: 1.21.1
@@ -12847,9 +12891,9 @@ snapshots:
 
   '@borewit/text-codec@0.2.1': {}
 
-  '@briq-cloud/sdk@0.1.2(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
+  '@briq-cloud/sdk@0.5.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)':
     dependencies:
-      ws: 8.22.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -13685,6 +13729,8 @@ snapshots:
       long: 5.3.2
       protobufjs: 7.6.4
       yargs: 17.7.2
+
+  '@heavendotdev/sdk@0.11.0': {}
 
   '@hey-api/client-fetch@0.10.2(@hey-api/openapi-ts@0.83.1(magicast@0.3.5)(typescript@5.8.3))':
     dependencies:
@@ -17485,6 +17531,8 @@ snapshots:
 
   flatted@3.3.3: {}
 
+  floo-sandbox@0.7.0: {}
+
   follow-redirects@1.15.11: {}
 
   follow-redirects@1.16.3: {}
@@ -21046,11 +21094,6 @@ snapshots:
       utf-8-validate: 6.0.6
 
   ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@6.0.6):
-    optionalDependencies:
-      bufferutil: 4.1.0
-      utf-8-validate: 6.0.6
-
-  ws@8.22.0(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     optionalDependencies:
       bufferutil: 4.1.0
       utf-8-validate: 6.0.6

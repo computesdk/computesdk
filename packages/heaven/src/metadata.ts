@@ -18,6 +18,8 @@ import type {
 } from '@computesdk/provider';
 
 export interface HeavenConfig {
+  /** Project keys select sandboxes automatically. Set explicitly to use a saved hvn login. */
+  api?: 'sandboxes' | 'computers';
   /** Heaven API key; falls back to the HEAVEN_API_KEY environment variable. */
   apiKey?: string;
   /** Heaven's domain; falls back to HEAVEN_DOMAIN, then `heaven.dev`. */
@@ -26,11 +28,33 @@ export interface HeavenConfig {
   pool?: string;
   /** Organization, for a credential that belongs to several; falls back to HEAVEN_ORGANIZATION. An API key has one and needs none. */
   organization?: string;
-  /** How long `create` waits for a Computer to be running, in ms (default 300000). */
+  /** How long `create` waits for readiness, in ms (default 300000). */
   createTimeoutMs?: number;
 }
 
-// https://heaven.dev/docs/performance#latency: one region, Montreal, Canada.
+// Resolve this once per provider. Never retry a change on another API.
+export function usesSandboxes(config: HeavenConfig): boolean {
+  const key = config.apiKey || (typeof process !== 'undefined' && process.env?.HEAVEN_API_KEY);
+  return config.api ? config.api === 'sandboxes' : !!key && key.startsWith('hprj_');
+}
+
+export const projectRegions: RegionResolver<HeavenConfig> = {
+  support: () => ({ placement: 'unknown', regions: {}, reason: 'Heaven schedules sandboxes on available nodes.' }),
+};
+
+export const projectSizes: InstanceSizeResolver<HeavenConfig> = (_config, profile, options) => {
+  if (options?.size !== undefined || options?.cpu !== undefined || options?.memoryMiB !== undefined || options?.diskGiB !== undefined) {
+    throw new InstanceSizeError('conflict', 'Choose either sizeClass or a native Heaven size.');
+  }
+  if (options?.snapshotId !== undefined) {
+    return { status: 'unsupported', reason: 'A snapshot keeps its original size.' };
+  }
+  const size = ({ md: 'small', lg: 'medium', xl: 'large' } as Record<string, string>)[profile.sizeClass];
+  if (!size) return { status: 'unsupported', reason: 'Heaven offers md, lg and xl sandboxes.' };
+  return { status: 'supported', nativeOptions: { size } };
+};
+
+// The pool API has its own placement and sizes.
 export const heavenRegions: RegionResolver<HeavenConfig> = {
   support: () => ({ placement: 'fixed', regions: { 'ca-central': ['montreal'] } }),
 };
@@ -51,9 +75,7 @@ export const heavenSizes: InstanceSizeResolver<HeavenConfig> = (_config, profile
  *
  * Unknown anyway: Heaven Computers and pools "are scheduled to close at 00:00 UTC on December 24,
  * 2026" (https://heaven.dev/docs/pools), which ends every Computer on that date.
- * Heaven Runtime's sandbox API (`POST /v1/sandboxes`,
- * a `seconds` time limit up to a per-project limit) is a different API this adapter does
- * not speak.
+ * The sandbox API has a separate project-specific maximum.
  */
 export const heavenLifetime = { unknown: true } as const;
 
@@ -78,10 +100,11 @@ export function heavenMetadata(config: HeavenConfig = {}): {
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
+  const project = usesSandboxes(config);
   return {
     name: 'heaven',
-    sizes: createInstanceSizeManager(config, heavenSizes),
-    regions: createRegionManager(config, heavenRegions),
-    sandbox: { lifetime: { ...heavenLifetime, extendable: false }, pause: heavenPauseCapabilities, commandLimit: heavenCommandLimit },
+    sizes: createInstanceSizeManager(config, project ? projectSizes : heavenSizes),
+    regions: createRegionManager(config, project ? projectRegions : heavenRegions),
+    sandbox: { lifetime: { ...heavenLifetime, extendable: false }, pause: heavenPauseCapabilities, commandLimit: project ? { unknown: true } : heavenCommandLimit },
   };
 }
