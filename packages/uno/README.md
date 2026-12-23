@@ -84,7 +84,7 @@ interface UnoConfig {
 | runCommand (cwd, env, timeout, background) | ✅ |
 | filesystem (read, write, mkdir, readdir, exists, remove) | ✅ (file API where available, else shell) |
 | pause / resume | ✅ paused in memory, resumed in milliseconds: memory and running processes survive |
-| snapshots: create, list, delete, `create({ snapshotId })`, fork | ✅ disk only (see below) |
+| snapshots: create, list, delete, `create({ snapshotId })`, fork | ✅ disk; memory too with `scope: 'full'` where the account has it (see below) |
 | getUrl | port 80 only, at `https://<name>.uno4.dev` |
 | volumes: create, get, list, delete, `create({ volumes })` | ✅ one machine at a time (see below) |
 | live output streaming, templates API | not yet |
@@ -94,7 +94,13 @@ interface UnoConfig {
 - `instance.pause()` stops the machine where it runs and keeps its memory on the server; `resume()` picks up in milliseconds, so running processes carry on. A paused machine counts as running. After `pauseInMemoryS` seconds (default 300, set it in `uno({ pauseInMemoryS })`; `0` skips this step) it goes to sleep on disk on its own: it then uses no CPU or RAM, and `resume()` still brings back memory and processes. A command sent to a paused machine wakes it too.
 - `snapshot.create(instanceId)` flushes the machine's writes to disk, copies the disk copy-on-write (the source is paused for milliseconds and keeps running) and leaves the copy stopped, without booting it. The snapshot is that stopped machine: it is named `computesdk-snapshot-…`, its id is the machine id, and it uses no CPU or RAM. `instances.list()` does not show it; `snapshot.list()` does.
 - `instances.create({ snapshotId })` boots a new machine from a copy of the snapshot's disk, with the snapshot's shape; many instances can come from one snapshot. A live machine's id works as `snapshotId` too: that forks its current disk.
-- Snapshots keep the disk, not memory: processes do not survive, and `/tmp` is emptied when an instance boots from the snapshot. Delete snapshots you no longer need with `snapshot.delete(id)`; each counts as a machine on your account while it exists.
+- These snapshots keep the disk, not memory: processes do not survive, and `/tmp` is emptied when an instance boots from the snapshot. Delete snapshots you no longer need with `snapshot.delete(id)`; each counts as a machine on your account while it exists.
+
+- **With memory: `snapshot.create(id, { scope: 'full' })`.** Where the account has memory snapshots, this keeps the machine's memory together with its disk and returns an id like `mem-123`; `metadata.memory` is `true`. Instances created from it carry on from that instant instead of booting, each with its own address, host keys and machine id. The source is paused while its memory is written: under a second as a rule, several seconds if it has slept or been restarted since it was created, or if its latest memory snapshot was deleted. A `name` given to such an instance gets a unique suffix (`copy-1a2b3c4d5e6f`).
+  - **It expires**: the API deletes it at `metadata.expiresAt`, 24 hours after it was taken unless the server is set otherwise. Leave `scope` out for a snapshot that must last.
+  - An account keeps a limited number of them (10 by default). Past that, and wherever the API refuses one, you get a disk snapshot as above, without `metadata.memory`.
+  - Should the memory not load, the machine boots from the snapshot's disk instead: files are there, processes and `/tmp` are not. That is why `snapshot.capabilities` says `memory: false`.
+  - Every copy starts with what was in the source's memory, secrets and already seeded random generators included.
 
 ## Volumes
 

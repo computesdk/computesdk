@@ -36,11 +36,12 @@ import {
   isTransient,
   type UnoBox,
   type UnoClientOptions,
+  type UnoMemorySnapshot,
   type UnoVolume,
 } from './client.js'
 
 export { UnoClient, UnoError, DEFAULT_BASE_URL } from './client.js'
-export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest, UnoVolume } from './client.js'
+export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest, UnoMemorySnapshot, UnoVolume } from './client.js'
 
 
 
@@ -415,6 +416,12 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
     // again, so one snapshot serves any number of instances. Memory is not
     // kept: processes do not survive, and /tmp is emptied by the instance's
     // boot. The snapshot id is the machine id.
+    //
+    // `create` with `scope: 'full'` takes a memory snapshot instead where the
+    // account has them: memory and disk at one instant, id `mem-…`, from which
+    // instances continue rather than boot. The API deletes it after a day, so
+    // it is never taken unasked. Any refusal goes back to the disk copy, so
+    // the capabilities below state what holds for every account.
     snapshot: {
       capabilities: {
         scope: 'rootfs',
@@ -429,7 +436,13 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       create: async (config: ConfigWithClient, instanceId: string, options?: CreateSnapshotOptions) => {
         const client = getClient(config)
         const name = snapshotName(String(parseBoxId(instanceId, 'instance')), options?.name)
+        // Also before a memory snapshot: should its memory not load, the machine boots from the disk alone.
         await flushDisk(client, instanceId)
+        if (options?.scope === 'full') {
+          // Refused or failed (the limit, an older server node, …): copy the disk, which also reports what is really wrong.
+          const mem = await client.createMemorySnapshot(instanceId, memorySnapshotName(options?.name)).catch(() => null)
+          if (mem) return toMemorySnapshot(mem)
+        }
         const since = Date.now() - 60_000
         let snap: UnoBox
         try {
@@ -454,15 +467,24 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
 
       list: async (config: ConfigWithClient, options?: ListSnapshotsOptions) => {
         const source = options?.instanceId ?? options?.sandboxId
-        const snaps = (await getClient(config).listBoxes())
-          .filter(isSnapshotBox)
-          .filter(box => source === undefined || snapshotSource(box) === String(source))
-          .map(toSnapshot)
+        const client = getClient(config)
+        const [boxes, memory] = await Promise.all([client.listBoxes(), client.listMemorySnapshots()])
+        const snaps = [
+          ...memory.filter(s => s.state === 'ready' && (source === undefined || String(s.source_box_id) === String(source))).map(toMemorySnapshot),
+          ...boxes
+            .filter(isSnapshotBox)
+            .filter(box => source === undefined || snapshotSource(box) === String(source))
+            .map(toSnapshot),
+        ]
+        // Two lists, one order: `limit` must not hide a newer snapshot of the other kind.
+        if (memory.length) snaps.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
         return options?.limit ? snaps.slice(0, options.limit) : snaps
       },
 
       delete: async (config: ConfigWithClient, snapshotId: string) => {
         const client = getClient(config)
+        const memoryId = memorySnapshotId(snapshotId)
+        if (memoryId) return client.deleteMemorySnapshot(memoryId)
         const id = parseBoxId(snapshotId, 'snapshot')
         const box = await client.getBox(id)
         if (!box) return
@@ -572,6 +594,34 @@ function toSnapshot(box: UnoBox) {
   }
 }
 
+/** Memory snapshots have ids of their own, `mem-<number>`: a bare number is a machine. */
+const MEMORY_SNAPSHOT_ID = /^mem-(\d+)$/
+
+function memorySnapshotId(id: string): string | undefined {
+  return String(id).trim().match(MEMORY_SNAPSHOT_ID)?.[1]
+}
+
+/** Unique, and within what the API takes here: 40 characters, letters, digits, `-` and `_`. */
+function memorySnapshotName(name: string | undefined): string {
+  const base = `computesdk-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const extra = name?.replace(/[^A-Za-z0-9_-]/g, '-')
+  return extra ? `${base}-${extra}`.slice(0, 40) : base
+}
+
+function toMemorySnapshot(snap: UnoMemorySnapshot) {
+  return {
+    id: `mem-${snap.id}`,
+    provider: 'uno',
+    createdAt: new Date(snap.created_at),
+    metadata: {
+      name: snap.name,
+      sourceInstanceId: String(snap.source_box_id),
+      memory: true,
+      ...(snap.expires_at ? { expiresAt: new Date(snap.expires_at) } : {}),
+    },
+  }
+}
+
 function parseBoxId(id: string, what: string): number {
   if (!/^\d+$/.test(String(id).trim())) throw new Error(`Invalid Uno ${what} id ${JSON.stringify(id)}: expected a machine id`)
   return Number(id)
@@ -619,12 +669,15 @@ async function flushDisk(client: UnoClient, id: string | number): Promise<void> 
 /**
  * `instances.create({ snapshotId })`: a new machine from a snapshot's disk.
  * A snapshot id may also be a live machine's id (a fork of its current disk).
- * The new machine has the snapshot's shape (vCPU, memory, disk).
+ * The new machine has the snapshot's shape (vCPU, memory, disk). A memory
+ * snapshot (`mem-…`) has no other copy to fall back on: its source may have
+ * changed since, so a refusal is the caller's to see.
  */
 async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, options: CreateInstanceOptions) {
   const client = getClient(config)
-  const source = parseBoxId(snapshotId, 'snapshot')
-  if (!knownSnapshots(client).has(String(source))) {
+  const memoryId = memorySnapshotId(snapshotId)
+  const source = memoryId ?? parseBoxId(snapshotId, 'snapshot')
+  if (!memoryId && !knownSnapshots(client).has(String(source))) {
     const src = await client.getBox(source)
     if (!src) throw new Error(`Uno snapshot ${snapshotId} not found`)
     // A live machine's disk is copied as it is now: flush first, as snapshot.create does.
@@ -640,17 +693,24 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
       if (src.status === 'sleeping') await client.sleepBox(source)
     }
   }
-  const name = safeName(options.name) ?? `computesdk-${crypto.randomUUID().slice(0, 12)}`
+  const unique = crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+  const wanted = safeName(options.name)
+  // A lost answer is made up for by name, and names may repeat. The API holds this request while the machine
+  // starts, long enough for a namesake to appear, so here the name is made unique.
+  const name = !wanted ? `computesdk-${unique}` : memoryId ? `${wanted.slice(0, 50)}-${unique}` : wanted
   const since = Date.now() - 60_000
   const readyTimeoutMs = config.readyTimeoutMs ?? 120_000
   let box: UnoBox
   try {
-    box = await client.cloneBox(source, { name, signal: options.signal })
+    box = memoryId
+      ? await client.createFromMemorySnapshot(memoryId, { name, signal: options.signal, waitReadyS: Math.min(MAX_WAIT_READY_S, Math.floor(readyTimeoutMs / 1000)) })
+      : await client.cloneBox(source, { name, signal: options.signal })
   } catch (err) {
     // Same rule as create: a copy the API made before the connection died is adopted, or deleted if the caller gave up.
     const aborted = options.signal?.aborted === true
     if (!aborted && !isTransient(err)) throw err
-    const found = await client.findBoxByName(name, since).catch(() => null)
+    // After an abort the machine may appear a moment later: look a few times.
+    const found = await client.findBoxByName(name, since, aborted && memoryId ? 3 : 1).catch(() => null)
     if (!found) throw err
     if (aborted) {
       await client.deleteBox(found.id).catch(() => {})
@@ -659,7 +719,7 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
     box = found
   }
   try {
-    const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
+    const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal, box.wait?.waited_ms)
     return { instance: toSandbox(config, ready, options.envs), instanceId: String(ready.id) }
   } catch (err) {
     await client.deleteBox(box.id).catch(() => {})
