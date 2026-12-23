@@ -77,7 +77,24 @@ function warnOnce(field: string, reason: string) {
 /** CDP URLs from create, by API key and sessionId. Same-process only. */
 const connectUrls = new Map<string, string>();
 /** Destroyed sessions; /runs can report them running for a short while. */
-const destroyed = new Set<string>();
+const destroyed = new Map<string, number>();
+const DESTROYED_TTL_MS = 10 * 60 * 1000;
+const DESTROYED_MAX = 1000;
+
+function wasDestroyed(key: string): boolean {
+  const at = destroyed.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at < DESTROYED_TTL_MS) return true;
+  destroyed.delete(key);
+  return false;
+}
+
+function markDestroyed(key: string): void {
+  destroyed.delete(key);
+  destroyed.set(key, Date.now());
+  // Maps iterate in insertion order, so the first key is the oldest.
+  while (destroyed.size > DESTROYED_MAX) destroyed.delete(destroyed.keys().next().value!);
+}
 const cacheKey = (apiKey: string, sessionId: string) =>
   `${createHash('sha256').update(apiKey).digest('hex')}:${sessionId}`;
 
@@ -264,7 +281,7 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
 
       getById: async (config: TinyFishConfig, sessionId: string) => {
         const { apiKey, baseUrl } = resolveConfig(config);
-        if (destroyed.has(cacheKey(apiKey, sessionId))) return null;
+        if (wasDestroyed(cacheKey(apiKey, sessionId))) return null;
         const url = new URL(`${baseUrl}/usage`);
         url.searchParams.set('session_id', sessionId);
         url.searchParams.set('limit', '1');
@@ -278,6 +295,7 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
             : null;
         }
         if (!connectUrl) {
+          if (found.status === 'ended') return null;
           throw new Error(
             `tinyfish getById: ${sessionId} exists (${found.status ?? 'unknown status'}), but TinyBrowser returns its CDP URL only from the create call in that process`,
           );
@@ -294,7 +312,7 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
           destroyed.delete(cacheKey(apiKey, s.session_id));
         }
         return runs
-          .filter((s) => s.status !== 'ended' && !destroyed.has(cacheKey(apiKey, s.session_id)))
+          .filter((s) => s.status !== 'ended' && !wasDestroyed(cacheKey(apiKey, s.session_id)))
           .map((s) => ({
             session: s,
             sessionId: s.session_id,
@@ -317,7 +335,7 @@ export const tinyfish = defineBrowserProvider<TinyFishBrowserSession, TinyFishCo
           if (!gone) throw error;
         }
         connectUrls.delete(key);
-        destroyed.add(key);
+        markDestroyed(key);
       },
 
       getConnectUrl: async (config: TinyFishConfig, sessionId: string) => {

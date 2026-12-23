@@ -47,7 +47,9 @@ seconds.
 - `list()` reads `GET /runs` (the last 30 days) and `getById()` reads
   `GET /usage?session_id=`. TinyBrowser returns the CDP URL only from the
   create call, so `getById()` and `getConnectUrl()` work for sessions created
-  by this process.
+  by this process. `/runs` can report a session as running for a short while
+  after `destroy()`, so this process hides sessions it destroyed for up to
+  ten minutes, or until `/runs` reports them ended.
 
 Direct TinyBrowser sessions are isolated: each session starts with fresh
 cookies and storage.

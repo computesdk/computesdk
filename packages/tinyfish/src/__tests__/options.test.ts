@@ -20,8 +20,13 @@ function mockFetch(handler: (url: URL, init: RequestInit) => Response | Promise<
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+// The provider caches per key, so each test uses its own key.
+let keySeq = 0;
+const testKey = () => `tf-key-${++keySeq}`;
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('tinyfish option mapping', () => {
@@ -86,12 +91,13 @@ describe('tinyfish session lifecycle against a mocked API', () => {
         has_more: false,
       });
     });
-    const tf = tinyfish({ apiKey: 'tf-key' });
+    const key = testKey();
+    const tf = tinyfish({ apiKey: key });
     const session = await tf.session.create({ timeout: 60 });
     expect(session.sessionId).toBe('br-test');
     expect(session.connectUrl).toBe(SESSION.cdp_url);
     expect(calls[0]!.url.toString()).toBe('https://api.browser.tinyfish.ai/');
-    expect((calls[0]!.init.headers as Record<string, string>)['X-API-Key']).toBe('tf-key');
+    expect((calls[0]!.init.headers as Record<string, string>)['X-API-Key']).toBe(key);
     expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ timeout_seconds: 60 });
 
     const read = await tf.session.getById('br-test');
@@ -122,7 +128,7 @@ describe('tinyfish session lifecycle against a mocked API', () => {
       if (init.method === 'DELETE') return new Response(null, { status: 204 });
       return json({ items: [{ session_id: 'br-gone', status: runStatus }], has_more: false, next_cursor: null });
     });
-    const tf = tinyfish({ apiKey: 'tf-destroy-key' });
+    const tf = tinyfish({ apiKey: testKey() });
     await tf.session.create();
     expect((await tf.session.list()).map((s) => s.sessionId)).toEqual(['br-gone']);
     await tf.session.destroy('br-gone');
@@ -130,6 +136,24 @@ describe('tinyfish session lifecycle against a mocked API', () => {
     expect(await tf.session.getById('br-gone')).toBeNull();
     runStatus = 'ended';
     expect(await tf.session.list()).toEqual([]);
+    // Seeing it ended evicts the entry, so a later running report shows again.
+    runStatus = 'running';
+    expect((await tf.session.list()).map((s) => s.sessionId)).toEqual(['br-gone']);
+  });
+
+  it('forgets a destroyed session after ten minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    mockFetch((url, init) => {
+      if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-stale' }, 201);
+      if (init.method === 'DELETE') return new Response(null, { status: 204 });
+      return json({ items: [{ session_id: 'br-stale', status: 'running' }], has_more: false, next_cursor: null });
+    });
+    const tf = tinyfish({ apiKey: testKey() });
+    await tf.session.create();
+    await tf.session.destroy('br-stale');
+    expect(await tf.session.list()).toEqual([]);
+    vi.setSystemTime(Date.now() + 11 * 60 * 1000);
+    expect((await tf.session.list()).map((s) => s.sessionId)).toEqual(['br-stale']);
   });
 
   it('follows the runs cursor', async () => {
@@ -142,7 +166,7 @@ describe('tinyfish session lifecycle against a mocked API', () => {
           : { items: [{ session_id: 'b', status: 'created' }], owner: 'me', next_cursor: null, has_more: false },
       );
     });
-    const listed = await tinyfish({ apiKey: 'tf-key' }).session.list();
+    const listed = await tinyfish({ apiKey: testKey() }).session.list();
     expect(listed.map((s) => s.sessionId)).toEqual(['a', 'b']);
     expect(calls[1]!.url.searchParams.get('cursor')).toBe('c2');
   });
@@ -161,7 +185,7 @@ describe('tinyfish session lifecycle against a mocked API', () => {
       if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-mine' }, 201);
       return json({ error: { code: 'NOT_FOUND' } }, 404);
     });
-    const tf = tinyfish({ apiKey: 'tf-key' });
+    const tf = tinyfish({ apiKey: testKey() });
     await tf.session.create();
     await expect(tf.session.destroy('br-mine')).resolves.toBeUndefined();
     await expect(tf.session.destroy('br-unknown')).rejects.toThrow(/404/);
@@ -171,11 +195,11 @@ describe('tinyfish session lifecycle against a mocked API', () => {
   it('rethrows destroy errors that leave the session running', async () => {
     for (const status of [409, 500, 503]) {
       mockFetch(() => json({ error: { code: 'RETRY_REQUIRED' } }, status));
-      await expect(tinyfish({ apiKey: 'tf-key' }).session.destroy('br-x')).rejects.toThrow(String(status));
+      await expect(tinyfish({ apiKey: testKey() }).session.destroy('br-x')).rejects.toThrow(String(status));
     }
   });
 
-  it('getById throws for a session it has no CDP URL for, and maps ended to completed', async () => {
+  it('getById throws for a running session it has no CDP URL for; ended maps to completed, or null without one', async () => {
     mockFetch((url, init) => {
       if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-done' }, 201);
       return json({
@@ -185,9 +209,10 @@ describe('tinyfish session lifecycle against a mocked API', () => {
         has_more: false,
       });
     });
-    const tf = tinyfish({ apiKey: 'tf-key' });
+    const tf = tinyfish({ apiKey: testKey() });
     await tf.session.create();
     expect((await tf.session.getById('br-done'))?.status).toBe('completed');
+    expect(await tinyfish({ apiKey: testKey() }).session.getById('br-done')).toBeNull();
     await expect(tf.session.getById('br-elsewhere')).rejects.toThrow(/create call/);
   });
 
@@ -196,7 +221,7 @@ describe('tinyfish session lifecycle against a mocked API', () => {
       if (init.method === 'POST') return json({ ...SESSION, session_id: 'br-new' }, 201);
       return json({ items: [], total: 0 });
     });
-    const tf = tinyfish({ apiKey: 'tf-key' });
+    const tf = tinyfish({ apiKey: testKey() });
     await tf.session.create();
     const read = await tf.session.getById('br-new');
     expect(read?.status).toBe('running');
