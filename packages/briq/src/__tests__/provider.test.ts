@@ -64,6 +64,8 @@ vi.mock('@briq-cloud/sdk', async (importOriginal) => ({
   }),
 }));
 import { briq } from '../index';
+// The daemon serves `startProcess` only when the provider is configured for it.
+const DAEMON = { apiKey: 'fixture', processRuntime: 'daemond' } as const;
 /** The status a reconnect reads before it connects: the row the native fixture made, as the API holds it. */
 const status: typeof fetch = async (url) => {
   const row = state.rows.find((r) => String(url).endsWith(`/v1/briqs/${r.id}`));
@@ -86,7 +88,7 @@ beforeAll(async () => {
   });
   state.run.mockImplementation(async (id, input) => {
     if (input.cmd[0] === '/usr/local/bin/python3') {
-      const result = await invoke('/usr/bin/python3', input.cmd.slice(1), {
+      const result = await invoke('python3', input.cmd.slice(1), {
         cwd: root,
         env: state.guest[id],
         timeout: 5000,
@@ -221,7 +223,7 @@ it('keeps the stream for a command with output callbacks', async () => {
   await instance.destroy();
 });
 it('verifies the launcher in the first daemon job, once, before the daemon starts', async () => {
-  const provider = briq({ apiKey: 'fixture' });
+  const provider = briq(DAEMON);
   const instance = await provider.instances.create({ directory: root });
   state.run.mockClear();
   const handle = await instance.startProcess('true');
@@ -241,7 +243,7 @@ it('verifies the launcher in the first daemon job, once, before the daemon start
   await instance.destroy();
 }, 20000);
 it('rejects a bad launcher state on first daemon use and does not touch plain commands', async () => {
-  const provider = briq({ apiKey: 'fixture' });
+  const provider = briq(DAEMON);
   const instance = await provider.instances.create({ directory: root });
   const run = state.run.getMockImplementation()!;
   state.run.mockImplementationOnce(run); // the job's guest environment read
@@ -256,7 +258,7 @@ it('rejects a bad launcher state on first daemon use and does not touch plain co
   await instance.destroy();
 });
 it('uses real official process handles for UTF-8 stdin, status, wait and acknowledged exit', async () => {
-  const provider = briq({ apiKey: 'fixture' });
+  const provider = briq(DAEMON);
   const instance = await provider.instances.create({
     metadata: { purpose: 'fixture' },
     directory: root,
@@ -276,7 +278,7 @@ it('uses real official process handles for UTF-8 stdin, status, wait and acknowl
     'briq/computesdk-directory': root,
   });
   expect(state.files.mkdir).toHaveBeenCalledWith(instance.instanceId, root);
-  const reconnected = await briq({ apiKey: 'fixture', fetch: status }).instances.getById(instance.instanceId);
+  const reconnected = await briq({ ...DAEMON, fetch: status }).instances.getById(instance.instanceId);
   expect((await reconnected!.getInfo()).metadata).toEqual({ purpose: 'fixture' });
   await reconnected!.runCommand('pwd');
   expect(state.run.mock.calls.at(-1)?.[1].cwd).toBe(root);
@@ -304,7 +306,7 @@ it('uses real official process handles for UTF-8 stdin, status, wait and acknowl
   expect(state.destroys).toHaveBeenCalledWith('bq_owned');
 }, 20000);
 it('polls official process callbacks without exposing any internal daemon port and keeps kill separate from wait', async () => {
-  const provider = briq({ apiKey: 'fixture' });
+  const provider = briq(DAEMON);
   const instance = await provider.instances.create({ directory: root });
   state.previews.mockClear();
   let output = '';
@@ -348,7 +350,7 @@ it('keeps UTF-8 file bytes on the native API and refuses unrepresentable symlink
 });
 
 it('preserves native loss and distinguishes launcher timeout from detached child cleanup', async () => {
-  const provider = briq({ apiKey: 'fixture' });
+  const provider = briq(DAEMON);
   const instance = await provider.instances.create({ directory: root });
   state.run.mockImplementationOnce(async () => {
     throw new BriqOperationError('outcome_unknown', 'Native acknowledgement missing');
@@ -369,7 +371,7 @@ it('preserves native loss and distinguishes launcher timeout from detached child
 });
 
 it('inherits exact persisted guest env after reconnect and applies per-call overrides only inside jobs', async () => {
-  const initial = briq({ apiKey: 'fixture' });
+  const initial = briq(DAEMON);
   const envs = {
     TOKEN: 'creation-canary',
     EMPTY: '',
@@ -378,7 +380,7 @@ it('inherits exact persisted guest env after reconnect and applies per-call over
     DAEMOND_NODE_SKIP_SHA256: '1',
   };
   const first = await initial.instances.create({ directory: root, envs });
-  const reconnect = briq({ apiKey: 'fixture', fetch: status });
+  const reconnect = briq({ ...DAEMON, fetch: status });
   const instance = await reconnect.instances.getById(first.instanceId);
   expect(instance).not.toBeNull();
   const reads = state.run.mock.calls.filter(
@@ -398,7 +400,7 @@ it('inherits exact persisted guest env after reconnect and applies per-call over
 }, 20000);
 
 it('sanitizes malformed factory output and every rejected process-handle operation', async () => {
-  const provider = briq({ apiKey: 'fixture' });
+  const provider = briq(DAEMON);
   const instance = await provider.instances.create({ directory: root });
   const run = state.run.getMockImplementation()!;
   const sentinel = 'PRIVATE_FACTORY_TOKEN_SENTINEL';

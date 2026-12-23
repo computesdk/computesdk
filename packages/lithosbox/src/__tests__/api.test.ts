@@ -92,14 +92,16 @@ describe('create', () => {
     expect(calls[0].body).toMatchObject({ cpus: 4, memory_mb: 8192 })
   })
 
-  it('refuses a standard size class above the 4 vCPU / 8192 MiB cap', async () => {
+  it('sends a size class above 4 vCPU / 8192 MiB to the API', async () => {
     responder = () => ({ status: 201, body: vm() })
-    await expect(provider().sandbox.create({ sizeClass: 'xl' })).rejects.toMatchObject({
-      code: 'unsupported',
-      fallback: false,
-      resolution: { status: 'unsupported', reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB' },
-    })
-    expect(calls).toHaveLength(0)
+    await provider().sandbox.create({ sizeClass: 'xl' })
+    expect(calls[0].body).toMatchObject({ cpus: 8, memory_mb: 16384 })
+  })
+
+  it('surfaces the API refusal of a shape above the account limit', async () => {
+    responder = () => ({ status: 400, body: { error: 'cpus 16 is above the maximum of 8 for this account' } })
+    await expect(provider().sandbox.create({ sizeClass: '2xl' })).rejects.toThrow()
+    expect(calls[0].body).toMatchObject({ cpus: 16 })
   })
 
   it('waits for a first-time image build, then retries with the same id', async () => {

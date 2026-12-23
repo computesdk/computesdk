@@ -129,6 +129,7 @@ class FakeSession {
 
 let shouldNotFind = false;
 const sharedSession = new FakeSession();
+const workspaceTemplate = { id: 'tpl_1', name: 'ubuntu', createdAt: new Date(0) };
 
 class FakeLuxorSandbox {
   constructor(public options: any) {
@@ -163,11 +164,40 @@ class FakeLuxorSandbox {
     lastSnapshotCall = { deleted: snapshotId };
     return { id: snapshotId };
   }
+  async createTemplate(_options: unknown) {
+    return workspaceTemplate;
+  }
+  async listTemplates(_options?: unknown) {
+    return [workspaceTemplate];
+  }
+  async updateTemplate(_template: unknown, _options: unknown) {
+    return workspaceTemplate;
+  }
+  async getTemplate(_id: string): Promise<unknown> {
+    return { ...workspaceTemplate, latestBuild: { image: { ref: 'workspace/ubuntu' } } };
+  }
+  async buildTemplate(_template: unknown) {
+    return { id: 'build_1', state: 'PENDING' };
+  }
+  async cancelTemplateBuild(_id: string) {}
+  async waitForTemplateBuild(_build: unknown) {
+    return {
+      id: 'build_1',
+      state: 'READY',
+      image: { ref: 'workspace/ubuntu' } as { ref: string } | undefined,
+      provenance: { containerImageDigest: 'sha256:source' },
+    };
+  }
+  async deleteTemplate(_id: string) {
+    return workspaceTemplate;
+  }
+  close() {}
 }
 
 let lastSnapshotCall: any = null;
 
-vi.mock('@luxorai/sandbox', () => ({
+vi.mock('@luxorai/sandbox', async (importOriginal) => ({
+  TemplateSpec: (await importOriginal<typeof import('@luxorai/sandbox')>()).TemplateSpec,
   LuxorSandbox: FakeLuxorSandbox,
   TenkiSandbox: FakeLuxorSandbox,
   Session: FakeSession,
@@ -198,6 +228,115 @@ describe('luxor provider (mocked SDK)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it('builds an OCI template in the configured workspace and boots the resulting ref', async () => {
+    const create = vi.spyOn(FakeLuxorSandbox.prototype, 'createTemplate');
+    const build = vi.spyOn(FakeLuxorSandbox.prototype, 'buildTemplate');
+    const close = vi.spyOn(FakeLuxorSandbox.prototype, 'close');
+    const provider = luxor({ apiKey: 'oci-test', workspaceId: 'ws_1' });
+
+    const template = await provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04' });
+
+    expect(create).toHaveBeenCalledWith({ name: 'ubuntu', workspaceId: 'ws_1', spec: expect.anything() });
+    expect(build).toHaveBeenCalledWith(workspaceTemplate);
+    expect(template).toMatchObject({ id: 'tpl_1', imageRef: 'workspace/ubuntu', containerImageDigest: 'sha256:source' });
+    expect(close).toHaveBeenCalledOnce();
+    await provider.instances.create({ templateId: template.imageRef });
+    expect(lastCreateOptions.image).toBe('workspace/ubuntu');
+  });
+
+  it('deletes a new template when the build rejects so the caller can retry', async () => {
+    const buildError = new Error('OCI image pull failed');
+    vi.spyOn(FakeLuxorSandbox.prototype, 'buildTemplate').mockRejectedValueOnce(buildError);
+    const remove = vi.spyOn(FakeLuxorSandbox.prototype, 'deleteTemplate');
+    const close = vi.spyOn(FakeLuxorSandbox.prototype, 'close');
+    const provider = luxor({ apiKey: 'oci-test' });
+    const options = { name: 'ubuntu', image: 'ubuntu:24.04' };
+
+    await expect(provider.template.create(options)).rejects.toBe(buildError);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith(workspaceTemplate.id);
+    expect(close).toHaveBeenCalledOnce();
+    await expect(provider.template.create(options)).resolves.toMatchObject({ imageRef: 'workspace/ubuntu' });
+  });
+
+  it('cancels a build it stopped following before deleting its template', async () => {
+    const waitError = new Error('connection reset');
+    vi.spyOn(FakeLuxorSandbox.prototype, 'waitForTemplateBuild').mockRejectedValueOnce(waitError);
+    const cancel = vi.spyOn(FakeLuxorSandbox.prototype, 'cancelTemplateBuild');
+    const remove = vi.spyOn(FakeLuxorSandbox.prototype, 'deleteTemplate');
+    const provider = luxor({ apiKey: 'oci-test' });
+
+    await expect(provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04' })).rejects.toBe(waitError);
+    expect(cancel).toHaveBeenCalledWith('build_1');
+    expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0]);
+  });
+
+  it('still deletes the new template when its build had already finished', async () => {
+    const waitError = new Error('connection reset');
+    vi.spyOn(FakeLuxorSandbox.prototype, 'waitForTemplateBuild').mockRejectedValueOnce(waitError);
+    vi.spyOn(FakeLuxorSandbox.prototype, 'cancelTemplateBuild').mockRejectedValueOnce(new Error('template build already completed'));
+    const remove = vi.spyOn(FakeLuxorSandbox.prototype, 'deleteTemplate');
+    const provider = luxor({ apiKey: 'oci-test' });
+
+    await expect(provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04' })).rejects.toBe(waitError);
+    expect(remove).toHaveBeenCalledWith(workspaceTemplate.id);
+  });
+
+  it('boots a template by id, and by name while a rebuild has no image yet', async () => {
+    const id = '01a29f97-71b9-7350-a4f0-e6964e5f23e5';
+    const get = vi.spyOn(FakeLuxorSandbox.prototype, 'getTemplate');
+    const provider = luxor({ apiKey: 'oci-test' });
+
+    await provider.instances.create({ templateId: id });
+    expect(get).toHaveBeenCalledWith(id);
+    expect(lastCreateOptions.image).toBe('workspace/ubuntu');
+
+    get.mockResolvedValueOnce({ ...workspaceTemplate, latestBuild: { image: undefined } });
+    await provider.instances.create({ templateId: id });
+    expect(lastCreateOptions.image).toBe('ubuntu');
+
+    get.mockClear();
+    await provider.instances.create({ templateId: 'workspace/ubuntu' });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reports both failures if the new template cannot be cleaned up', async () => {
+    const buildError = new Error('OCI image pull failed');
+    const cleanupError = new Error('Template deletion failed');
+    vi.spyOn(FakeLuxorSandbox.prototype, 'buildTemplate').mockRejectedValueOnce(buildError);
+    vi.spyOn(FakeLuxorSandbox.prototype, 'deleteTemplate').mockRejectedValueOnce(cleanupError);
+    const close = vi.spyOn(FakeLuxorSandbox.prototype, 'close');
+    const provider = luxor({ apiKey: 'oci-test' });
+
+    await expect(provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04' })).rejects.toMatchObject({
+      message: 'Failed to build and clean up Luxor template tpl_1',
+      cause: buildError,
+      cleanupError,
+    });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an existing template when its replacement build produces no image', async () => {
+    const list = vi.spyOn(FakeLuxorSandbox.prototype, 'listTemplates');
+    const update = vi.spyOn(FakeLuxorSandbox.prototype, 'updateTemplate');
+    const create = vi.spyOn(FakeLuxorSandbox.prototype, 'createTemplate');
+    const remove = vi.spyOn(FakeLuxorSandbox.prototype, 'deleteTemplate');
+    const close = vi.spyOn(FakeLuxorSandbox.prototype, 'close');
+    const cancel = vi.spyOn(FakeLuxorSandbox.prototype, 'cancelTemplateBuild');
+    vi.spyOn(FakeLuxorSandbox.prototype, 'waitForTemplateBuild').mockResolvedValueOnce({
+      id: 'build_1', state: 'READY', image: undefined, provenance: { containerImageDigest: 'sha256:source' },
+    });
+    const provider = luxor({ apiKey: 'oci-test', workspaceId: 'ws_1' });
+    await expect(provider.template.create({ name: 'ubuntu', image: 'ubuntu:24.04', replaceExisting: true }))
+      .rejects.toThrow('build_1 did not produce a bootable image');
+    expect(list).toHaveBeenCalledWith({ workspaceId: 'ws_1' });
+    expect(update).toHaveBeenCalledWith(workspaceTemplate, { spec: expect.anything() });
+    expect(create).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('snapshot.create waits for READY and returns the snapshot id', async () => {
@@ -369,6 +508,23 @@ describe('luxor provider (mocked SDK)', () => {
       ['list', '/tmp', { user: 'root', includeHidden: true }],
       ['remove', '/tmp/probe.sh', { user: 'root' }],
     ]);
+  });
+
+  it.each([
+    ['GNU find', 'd\t4096\t1700000000.5\tsub\nf\t5\t1700000000.5\ta b.txt\n', 1_700_000_000_500],
+    ['BusyBox stat', 'directory\t4096\t1700000000\t/opt/x/sub\nregular file\t5\t1700000000\t/opt/x/a b.txt\n', 1_700_000_000_000],
+  ])('lists a directory outside the workdir with %s', async (_tool, output, modifiedMs) => {
+    vi.spyOn(sharedSession, 'list').mockRejectedValueOnce(new Error('path outside workdir: /opt/x'));
+    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    execOutputChunks = [{ data: enc.encode(output), isStderr: false }];
+    try {
+      expect(await sandbox.filesystem.readdir('/opt/x')).toEqual([
+        { name: 'sub', type: 'directory', size: 4096, modified: new Date(modifiedMs) },
+        { name: 'a b.txt', type: 'file', size: 5, modified: new Date(modifiedMs) },
+      ]);
+    } finally {
+      execOutputChunks = null;
+    }
   });
 
   it('explains a command that could not start as the configured user', async () => {

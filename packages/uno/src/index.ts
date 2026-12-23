@@ -585,7 +585,13 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
     // A live machine's disk is copied as it is now: flush first, as snapshot.create does.
     // A sleeping one has its last writes in saved memory, so it is woken for the flush and put back.
     if (!isSnapshotBox(src) && (src.status === 'running' || src.status === 'sleeping')) {
-      await flushDisk(client, source)
+      try {
+        await flushDisk(client, source)
+      } catch (err) {
+        // Put a woken machine back to sleep even when the flush failed: left awake, it runs and is billed.
+        if (src.status === 'sleeping') await client.sleepBox(source).catch(() => {})
+        throw err
+      }
       if (src.status === 'sleeping') await client.sleepBox(source)
     }
   }
@@ -668,7 +674,10 @@ async function writeFileNative(run: FsRunCommand, sandbox: UnoSandbox, path: str
   if (!first) return false
   try {
     for (let off = NATIVE_PART_BYTES; off < data.length; off += NATIVE_PART_BYTES) {
-      await client.writeFileNative(id, tmp, data.subarray(off, off + NATIVE_PART_BYTES), { append: true })
+      // `false` means the file API went away mid-file: the part was not written, so never rename a short file into place.
+      if (!(await client.writeFileNative(id, tmp, data.subarray(off, off + NATIVE_PART_BYTES), { append: true }))) {
+        throw new UnoError(`Uno file API stopped answering while writing ${path}; nothing was replaced`, 503, 'FILES_UNAVAILABLE')
+      }
     }
     await runOrThrow(run, sandbox, `mv -f "${escapeShellArg(tmp)}" "${escapeShellArg(path)}"`, what)
   } catch (err) {

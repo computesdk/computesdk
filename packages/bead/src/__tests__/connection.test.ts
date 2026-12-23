@@ -5,9 +5,10 @@ const { create } = vi.hoisted(() => ({
   create: vi.fn(async (..._args: unknown[]) => ({ sandboxId: 'sbx-1' })),
 }));
 
-vi.mock('e2b', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('e2b')>();
+vi.mock('@beadrun/sdk/sandbox', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@beadrun/sdk/sandbox')>();
   class Sandbox extends actual.Sandbox {
+    static forBeadDomain() { return this; }
     static create = create;
   }
   return { ...actual, Sandbox };

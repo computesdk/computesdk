@@ -194,7 +194,8 @@ function describeRequest(request: StyneSizeRequest): string {
 
 /**
  * The standard size whose Styne size gives exactly the vCPUs a raw request asks for and at least its memory and disk;
- * with no vCPU count, the smallest Styne size that has the memory and disk. Throws `InstanceSizeError` when no Styne
+ * with no vCPU count, the smallest Styne size of 2 vCPU or more that has the memory and disk (only an explicit 1 vCPU
+ * asks for `xsmall`). Throws `InstanceSizeError` when no Styne
  * size gives that, rather than booting a different shape.
  */
 export function sizeClassOf(request: StyneSizeRequest): InstanceSizeClass {
@@ -204,7 +205,7 @@ export function sizeClassOf(request: StyneSizeRequest): InstanceSizeClass {
   if (request.vcpus !== undefined) {
     const same = shapes.find(([, shape]) => shape.vcpus === request.vcpus);
     if (!same) {
-      throw new InstanceSizeError('unsupported', `Styne sizes have 2, 4, 8 or 16 vCPU (small, default, large, xlarge); none has the ${describeRequest(request)} asked for.`);
+      throw new InstanceSizeError('unsupported', `Styne sizes have 1, 2, 4, 8 or 16 vCPU (xsmall, small, default, large, xlarge); none has the ${describeRequest(request)} asked for.`);
     }
     if (!holds(same)) {
       const shape = same[1];
@@ -212,7 +213,7 @@ export function sizeClassOf(request: StyneSizeRequest): InstanceSizeClass {
     }
     return same[0];
   }
-  const smallest = shapes.find(holds);
+  const smallest = shapes.find((entry) => entry[1].vcpus > 1 && holds(entry));
   if (!smallest) {
     throw new InstanceSizeError('unsupported', `The largest Styne size is xlarge, 16 vCPU / 32 GiB memory / 251 GiB disk, less than the ${describeRequest(request)} asked for.`);
   }

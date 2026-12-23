@@ -40,10 +40,6 @@ export interface LithosBoxConfig {
   capacityRetryMs?: number
 }
 
-/** Per-sandbox limits for every plan: 1-4 vCPU, 128-8192 MiB - https://docs.sandbox.lithosai.cloud/reference/limits */
-const LITHOSBOX_MAX_VCPUS = 4
-const LITHOSBOX_MAX_MEMORY_MIB = 8192
-
 export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, profile, options) => {
   const native = options as Record<string, unknown> | undefined
   if (native?.cpus !== undefined || native?.memoryMb !== undefined || native?.memory_mb !== undefined) {
@@ -52,12 +48,7 @@ export const lithosboxSizes: InstanceSizeResolver<LithosBoxConfig> = (_config, p
   if (options?.snapshotId !== undefined || options?.templateId !== undefined) {
     return { status: 'unsupported', reason: 'A LithosBox snapshot or template restore keeps its own shape; drop snapshotId/templateId to boot a standard size.' }
   }
-  // LithosBox takes any vCPU count and memory size, but the account's plan caps
-  // standard shapes at 4 vCPU / 8192 MiB; the API refuses a larger shape with a
-  // message naming the maximum, so xl / 2xl / 3xl cannot be requested.
-  if (profile.vcpus > LITHOSBOX_MAX_VCPUS || profile.memoryMiB > LITHOSBOX_MAX_MEMORY_MIB) {
-    return { status: 'unsupported', reason: 'LithosBox sandboxes are at most 4 vCPUs / 8192 MiB' }
-  }
+  // The API checks each account's size limit, so every size class is sent as is.
   return {
     status: 'supported',
     nativeOptions: { cpus: profile.vcpus, memoryMb: profile.memoryMiB },

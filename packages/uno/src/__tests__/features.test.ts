@@ -209,6 +209,20 @@ describe('snapshots', () => {
     ])
   })
 
+  it('puts a sleeping machine back to sleep when the flush before a fork fails', async () => {
+    const calls = mockFetch([
+      () => [200, box({ id: 42, status: 'sleeping' })],
+      () => ok('', 1),
+      () => [200, { status: 'sleeping' }],
+    ])
+    await expect(uno({ apiKey: 'k', baseUrl: api }).instances.create({ snapshotId: '42' })).rejects.toThrow(/sync exited 1/)
+    expect(calls.map(c => `${c.method} ${c.url.replace(api, '')}`)).toEqual([
+      'GET /api/v1/boxes/42',
+      'POST /api/v1/boxes/42/run',
+      'POST /api/v1/boxes/42/sleep',
+    ])
+  })
+
   it('lists snapshots apart from instances and refuses to delete a working machine as a snapshot', async () => {
     const boxes = [box({ id: 1, name: 'worker' }), box({ id: 2, name: 'computesdk-snapshot-1-0123456789ab', status: 'sleeping' })]
     mockFetch([
@@ -314,6 +328,34 @@ describe('native file API', () => {
     ])
     const sandbox = await uno({ apiKey: 'k', baseUrl: api }).instances.create()
     expect(await sandbox.filesystem.readFile('/y')).toBe('hi')
+  })
+
+  it('never renames a short file into place when the file API goes away mid-file', async () => {
+    const calls = mockFetch([
+      () => [201, box()],
+      c => [200, { size: c.raw!.length }],
+      () => [200, '<!doctype html><title>Uno</title>', { 'content-type': 'text/html' }],
+      () => ok(),
+    ])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: api }).instances.create()
+    await expect(sandbox.filesystem.writeFile('/data/big.bin', 'x'.repeat(64 * 1024 * 1024 + 10))).rejects.toThrow(/stopped answering/)
+    expect(calls[3].body.cmd).toMatch(/^rm -f ".*\.part"$/)
+    expect(calls).toHaveLength(4)
+  })
+
+  it('gives up on a file read that gets no answer in minutes, not after 15 min per try', async () => {
+    vi.useFakeTimers()
+    let tries = 0
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+      tries++
+      return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+    }))
+    const c = new UnoClient({ apiKey: 'k', baseUrl: api })
+    const read = c.readFileNative(42, '/big').catch(e => e)
+    await vi.advanceTimersByTimeAsync(12 * 60_000)
+    const err = await read
+    expect(err).toMatchObject({ name: 'TimeoutError' })
+    expect(tries).toBe(5)
   })
 
   it('sends a file over the edge body limit as parts and renames it into place', async () => {
