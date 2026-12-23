@@ -107,13 +107,11 @@ export const unoSizes: InstanceSizeResolver<UnoConfig> = (config, profile, optio
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const unoPauseCapabilities: PauseCapabilities = { memory: true };
 
-// Unbounded: a box from `POST /api/v1/boxes` is `lifecycle: user_managed`,
-// "only an explicit sleep/stop puts it down"; hard expiry (PATCH
-// /boxes/{id}/expiry, "the platform deletes the machine") applies only to
-// run-managed boxes, which this adapter never creates. `max_lifetime_s`
-// (default 86400, "0 = no ceiling") only sleeps the box, memory kept (OpenAPI
-// https://console.uno4.dev/api/v1/openapi.json, Box).
-export const unoLifetime = { unbounded: true } as const;
+// `create({ timeout })` is sent as `expires_in_s`, which the API takes from 10 s
+// to 30 days (OpenAPI https://console.uno4.dev/api/v1/openapi.json, POST
+// /boxes); the platform deletes the machine then. Without a timeout there is no
+// deadline: the machine lives until it is destroyed.
+export const unoLifetime = { maxMs: 30 * 24 * 3_600_000 } as const;
 
 // `timeout_s` is clamped to 3600 (index.ts `runCommand`; the API's per-run max),
 // and untimed commands get `DEFAULT_COMMAND_TIMEOUT_MS` (300 s). The run is

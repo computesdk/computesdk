@@ -134,6 +134,7 @@ interface UnoConfig {
 | create / getById / list / destroy | ✅ |
 | runCommand (cwd, env, timeout, background) | ✅ |
 | filesystem (read, write, mkdir, readdir, exists, remove) | ✅ (file API where available, else shell) |
+| `create({ timeout })` | ✅ 10 seconds to 30 days: the platform deletes the machine then. Files on such a machine move through commands, not the file API. Set a `region`: without one, it may run on partner capacity when Uno's servers are full, which is Debian 12 and refuses pause and snapshots |
 | pause / resume | ✅ sleep and wake: memory and running processes survive |
 | snapshots: create, list, delete, `create({ snapshotId })`, fork | ✅ disk only (see below) |
 | getUrl | port 80 only, at `https://<name>.uno4.dev` |
