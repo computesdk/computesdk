@@ -105,6 +105,11 @@ function safeName(name: string | undefined): string | undefined {
   return cleaned || undefined
 }
 
+/** A `timeout` in ms as the API's lifetime in seconds. The API refuses less than 10 s, so a shorter one becomes 10 s. */
+function lifetimeS(timeoutMs: number): number {
+  return Math.max(10, Math.ceil(timeoutMs / 1000))
+}
+
 function toSandbox(config: ConfigWithClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
   return { id: String(box.id), box, client: getClient(config), envs, asRoot: config.user === 'root' }
 }
@@ -215,7 +220,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
               region: (options?.region as string | undefined) ?? config.region ?? process.env.UNO_REGION,
               comment: marker,
               // The API enforces a lifetime only on instant machines (see UnoCreateBoxRequest).
-              ...(options?.timeout !== undefined ? { mode: 'instant' as const, expires_in_s: Math.ceil(options.timeout / 1000) } : {}),
+              ...(options?.timeout !== undefined ? { mode: 'instant' as const, expires_in_s: lifetimeS(options.timeout) } : {}),
               ...(isUnifiedVolumeMounts(options?.volumes)
                 ? { volumes: options.volumes.map(m => ({ volume: volumeKey(m.volume), mount_path: m.mountPath })) }
                 : {}),
@@ -664,7 +669,7 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
   try {
     let ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
     // The clone call takes no lifetime. If setting it fails, so does the create: never a machine that outlives its timeout unseen.
-    if (options.timeout !== undefined) ready = { ...ready, ...(await client.expireBox(ready.id, Math.ceil(options.timeout / 1000))) }
+    if (options.timeout !== undefined) ready = { ...ready, ...(await client.expireBox(ready.id, lifetimeS(options.timeout))) }
     return { instance: toSandbox(config, ready, options.envs), instanceId: String(ready.id) }
   } catch (err) {
     await client.deleteBox(box.id).catch(() => {})

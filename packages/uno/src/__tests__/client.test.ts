@@ -340,8 +340,14 @@ describe('uno provider', () => {
     ])
 
     const failing = mockFetch([snap, () => [201, { boxes: [box()] }], () => [200, box()], () => [400, { error: 'INVALID_EXPIRY' }], () => [200, {}]])
-    await expect(uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ snapshotId: '7', timeout: 5_000 })).rejects.toThrow(/INVALID_EXPIRY/)
+    await expect(uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ snapshotId: '7', timeout: 31 * 86_400_000 })).rejects.toThrow(/INVALID_EXPIRY/)
     expect(failing.at(-1)!.method).toBe('DELETE')
+  })
+
+  it('raises a timeout under the API minimum to 10 s instead of failing the create', async () => {
+    const calls = mockFetch([() => [201, box()]])
+    await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ timeout: 1_500 })
+    expect(calls[0].body.expires_in_s).toBe(10)
   })
 
   it('sends no lifetime or mode without a timeout', async () => {
