@@ -49,6 +49,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **floo** | `FLOO_API_KEY` | Firecracker micro-VM sandboxes with persistent processes, pause/resume, memory snapshots, volumes and tunnel URLs |
 | **Freestyle** | `FREESTYLE_API_KEY` | Full Linux VMs for long-running agent tasks, with snapshots and persistence |
 | **getrollouts.dev** | `GETROLLOUTS_API_KEY` | E2B-compatible Firecracker sandboxes in Switzerland with files, preview URLs and pause/resume, over one shared HTTP/2 connection |
+| **GMI Cloud** | `GMI_SANDBOX_API_KEY`, `GMI_SANDBOX_TEMPLATE_ID` (optional `GMI_SANDBOX_IDC_NAME`) | Sandboxes from your GMI templates or snapshots, with native commands and files, port URLs, pause/resume with memory kept and snapshots |
 | **GravixLayer** | `GRAVIXLAYER_API_KEY` | Cloud runtimes with filesystem, port publishing, and snapshots |
 | **Groundbox** | `GROUNDBOX_API_KEY` | Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes |
 | **Heaven** | `HEAVEN_API_KEY`, `HEAVEN_POOL` | Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports, snapshots and pause with memory kept |
@@ -299,6 +300,7 @@ npm install @computesdk/floo             # floo provider
 npm install @computesdk/freestyle        # Freestyle provider
 npm install @computesdk/getrollouts      # getrollouts.dev provider
 npm install @computesdk/givemeanode      # givemeanode provider
+npm install @computesdk/gmi              # GMI Cloud sandboxes
 npm install @computesdk/gravixlayer      # GravixLayer provider
 npm install @computesdk/groundbox        # Groundbox provider
 npm install @computesdk/heaven           # Heaven provider
@@ -376,6 +378,7 @@ See individual provider READMEs for details:
 - **[@computesdk/freestyle](./packages/freestyle)** - Full Linux VMs for long-running agent tasks, with snapshots and persistence
 - **[@computesdk/getrollouts](./packages/getrollouts)** - E2B-compatible Firecracker sandboxes in Switzerland with files, preview URLs and pause/resume
 - **[@computesdk/givemeanode](./packages/givemeanode)** - Very fast microVM sandboxes, from any container image
+- **[@computesdk/gmi](./packages/gmi)** - GMI Cloud sandboxes from your templates or snapshots, with native commands and files, port URLs, pause/resume with memory kept and snapshots
 - **[@computesdk/groundbox](./packages/groundbox)** - Firecracker VM sandboxes with command streaming, files, preview URLs, pause and resume, snapshots, templates and volumes
 - **[@computesdk/heaven](./packages/heaven)** - Persistent Linux VMs with root access, command streaming, file transfer, HTTPS ports and pause with memory kept
 - **[@computesdk/hopx](./packages/hopx)** - Fast ephemeral sandboxes
