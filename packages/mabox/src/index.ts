@@ -274,8 +274,10 @@ async function runCommandImpl(
 
   // Fast path: zero-DB Edge Data Plane (`/_mabox/agent/{sandbox}/exec`)
   if (client.hasEdgeDataPlane) {
+    // Reuse the same request_id across transient transport retries so the
+    // guest agent can deduplicate if the command already started executing.
+    const reqId = state.execSeq++
     while (Date.now() < deadline) {
-      const reqId = state.execSeq++
       try {
         const payload: Record<string, unknown> = {
           program: '/bin/sh',
@@ -607,9 +609,7 @@ export const mabox = defineProvider<MaboxSandbox, ConfigWithClient, never, Snaps
           }
           if (checkpointId) {
             forkBody.checkpoint_id = checkpointId
-            if (client.config.snapshotMode !== 'pause') {
-              forkBody.restore_mode = 'disk'
-            }
+            forkBody.restore_mode = 'disk'
           }
           const fk = await client.req<MaboxOperationResponse>('POST', '/v1/command', forkBody, 180_000, signal)
           const assignNodeId = explicitNodeId ?? (checkpointId ? 'auto' : nodeId)
@@ -838,7 +838,7 @@ export const mabox = defineProvider<MaboxSandbox, ConfigWithClient, never, Snaps
           const scheme = options.protocol ?? 'https'
           return `${scheme}://${port}-${sandbox.id}.${client.config.previewDomain}`
         }
-        const url = new URL(`/_mabox/proxy/${encodeURIComponent(sandbox.id)}/${port}`, client.edgeOrigin)
+        const url = new URL(`${client.edgeBaseUrlString}/_mabox/proxy/${encodeURIComponent(sandbox.id)}/${port}`)
         if (options.protocol) {
           url.protocol = `${options.protocol}:`
         }
@@ -1037,14 +1037,6 @@ export const mabox = defineProvider<MaboxSandbox, ConfigWithClient, never, Snaps
         options?: CreateSnapshotOptions,
       ): Promise<Snapshot> => {
         const client = getClient(config)
-        if (client.config.snapshotMode === 'pause') {
-          const ckptId = await pauseAndReturnCheckpoint(client, instanceId)
-          if (client.config.waitSnapshotDurable) {
-            await client.waitCheckpointDurable(instanceId, ckptId, 180_000)
-          }
-          return toSnapshot(instanceId, { checkpoint_id: ckptId, created_at_unix_ms: Date.now() })
-        }
-
         const handle = makeHandle(client, instanceId)
         const syncRes = await runCommandImpl(handle, 'sync', { timeout: 30_000 })
         if (syncRes.exitCode !== 0) {

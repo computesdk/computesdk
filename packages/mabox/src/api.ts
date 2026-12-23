@@ -104,7 +104,6 @@ export interface ResolvedMaboxConfig {
   profileMap?: Record<string, string>
   profileMapRaw?: string
   ociMode: 'template' | 'direct'
-  snapshotMode: 'live_disk' | 'pause'
   nodeIds: string[]
   defaultVcpu: number
   defaultMemMib: number
@@ -367,7 +366,6 @@ export function resolveConfig(config: MaboxConfig = {}): ResolvedMaboxConfig {
   const cpuBurstVcpus = Number.isFinite(rawBurst) && rawBurst >= 1 ? Math.round(rawBurst) : undefined
 
   const rawOciMode = (config.ociMode ?? env.MABOX_OCI_MODE ?? 'template').trim().toLowerCase()
-  const rawSnapMode = (config.snapshotMode ?? env.MABOX_SNAPSHOT_MODE ?? 'live_disk').trim().toLowerCase()
 
   return {
     apiUrl: rawApiUrl,
@@ -382,7 +380,6 @@ export function resolveConfig(config: MaboxConfig = {}): ResolvedMaboxConfig {
     profileMap: config.profileMap,
     profileMapRaw: env.MABOX_PROFILE_MAP,
     ociMode: rawOciMode === 'direct' ? 'direct' : 'template',
-    snapshotMode: rawSnapMode === 'pause' ? 'pause' : 'live_disk',
     nodeIds: config.nodeIds ?? envNodes,
     defaultVcpu,
     defaultMemMib,
@@ -450,8 +447,14 @@ export class MaboxHttpClient {
     return this.edgeBaseUrl !== undefined
   }
 
-  get edgeOrigin(): string {
-    return (this.edgeBaseUrl ?? this.baseUrl).origin
+  get edgeBaseUrlString(): string {
+    const target = this.edgeBaseUrl ?? this.baseUrl
+    return `${target.origin}${target.pathname.replace(/\/+$/, '')}`
+  }
+
+  private joinBasePath(targetBase: URL, reqPath: string): string {
+    const prefix = targetBase.pathname.replace(/\/+$/, '')
+    return `${prefix}${reqPath}`
   }
 
   pickNodeId(): string | undefined {
@@ -611,7 +614,7 @@ export class MaboxHttpClient {
         {
           hostname: targetBase.hostname,
           port: targetBase.port || (isHttps ? 443 : 80),
-          path: reqPath,
+          path: this.joinBasePath(targetBase, reqPath),
           method,
           headers,
           agent: targetAgent,
@@ -673,7 +676,7 @@ export class MaboxHttpClient {
         {
           hostname: targetBase.hostname,
           port: targetBase.port || (isHttps ? 443 : 80),
-          path: reqPath,
+          path: this.joinBasePath(targetBase, reqPath),
           method: 'GET',
           headers,
           agent: targetAgent,
@@ -759,7 +762,7 @@ export class MaboxHttpClient {
         {
           hostname: targetBase.hostname,
           port: targetBase.port || (isHttps ? 443 : 80),
-          path: reqPath,
+          path: this.joinBasePath(targetBase, reqPath),
           method: 'GET',
           headers,
           agent: targetAgent,
@@ -912,7 +915,7 @@ export class MaboxHttpClient {
         {
           hostname: targetBase.hostname,
           port: targetBase.port || (isHttps ? 443 : 80),
-          path: reqPath,
+          path: this.joinBasePath(targetBase, reqPath),
           method: 'GET',
           headers,
           agent: targetAgent,
@@ -969,7 +972,7 @@ export class MaboxHttpClient {
         {
           hostname: targetBase.hostname,
           port: targetBase.port || (isHttps ? 443 : 80),
-          path: reqPath,
+          path: this.joinBasePath(targetBase, reqPath),
           method,
           headers,
           agent: targetAgent,
@@ -1075,7 +1078,8 @@ export class MaboxHttpClient {
   }
 
   async waitObserved(sbId: string, expected: string, timeoutMs = 180_000, signal?: AbortSignal): Promise<MaboxSandboxRecord> {
-    const deadline = Date.now() + timeoutMs
+    const started = Date.now()
+    const deadline = started + timeoutMs
     while (Date.now() < deadline) {
       signal?.throwIfAborted()
       const rec = await this.getSandbox(sbId, signal)
@@ -1085,7 +1089,9 @@ export class MaboxHttpClient {
           throw new MaboxError(`Sandbox ${sbId} entered Failed while waiting for ${expected}: ${JSON.stringify(rec)}`)
         }
       }
-      await new Promise((r) => setTimeout(r, 15))
+      const elapsed = Date.now() - started
+      const delayMs = elapsed < 1_000 ? 50 : elapsed < 5_000 ? 150 : 250
+      await new Promise((r) => setTimeout(r, delayMs))
     }
     throw new MaboxError(`Timed out waiting for ${sbId} -> ${expected}`)
   }

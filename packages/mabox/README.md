@@ -53,8 +53,6 @@ interface MaboxConfig {
   imageRef?: string;
   /** Default Golden Snapshot profile name (default: "default"). */
   profile?: string;
-  /** Snapshot mode: "live_disk" (zero-freeze, default) or "pause" (memory + disk checkpoint). */
-  snapshotMode?: 'live_disk' | 'pause';
   /** OCI boot mode: "template" (direct cold boot + background Golden Snapshot bake, default) or "direct". */
   ociMode?: 'template' | 'direct';
 }

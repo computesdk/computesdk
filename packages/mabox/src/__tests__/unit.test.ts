@@ -355,6 +355,9 @@ describe('@computesdk/mabox unit tests', () => {
       expect(xl.resolved).toEqual({ vcpus: 8, memoryMiB: 16_384 })
     }
 
+    const withSnap = meta.sizes.resolve('md', { snapshotId: 'sb-1::snap-1' })
+    expect(withSnap.status).toBe('unsupported')
+
     expect(() => meta.sizes.resolve('md', { cpus: 4 } as never)).toThrow(InstanceSizeError)
   })
 
@@ -492,5 +495,18 @@ describe('@computesdk/mabox unit tests', () => {
 
     await snapshotApi.delete(snap.id)
     await volumeApi.delete(vol.id!)
+  })
+
+  it('preserves base URL path prefixes on API requests and proxy URLs', async () => {
+    const prefixedProvider = mabox({
+      apiKey: 'test-token',
+      apiUrl: `${baseUrl}/mabox-gw`,
+      tenant: 'unit-tenant',
+    })
+
+    // The mock server does not mount /mabox-gw/*, so we expect a 404 whose
+    // recorded request path preserves the /mabox-gw prefix.
+    await expect(prefixedProvider.instances.list()).rejects.toThrow(/\/v1\/sandboxes/)
+    expect(requests[0]?.path).toBe('/mabox-gw/v1/sandboxes?tenant=unit-tenant')
   })
 })

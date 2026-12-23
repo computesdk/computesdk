@@ -39,8 +39,6 @@ export interface MaboxConfig {
   profileMap?: Record<string, string>
   /** OCI boot strategy: `'template'` (direct cold boot + async Golden Snapshot bake, default) or `'direct'`. */
   ociMode?: 'template' | 'direct'
-  /** Snapshot mode: `'live_disk'` (zero-freeze live disk snapshot, default) or `'pause'` (memory + disk checkpoint). */
-  snapshotMode?: 'live_disk' | 'pause'
   /** Optional explicit worker node IDs for round-robin placement (falls back to `MABOX_NODE_IDS`). */
   nodeIds?: string[]
   /** Default vCPU count when no size or resource override is given (default: `2`). */
@@ -85,6 +83,13 @@ export const maboxSizes: InstanceSizeResolver<MaboxConfig> = (_config, profile, 
     raw?.memoryMiB !== undefined
   ) {
     throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Mabox cpus/memoryMb')
+  }
+  if (raw?.snapshotId !== undefined) {
+    return {
+      status: 'unsupported',
+      reason:
+        'Mabox forks inherit the source snapshot shape; sizeClass cannot be applied with snapshotId.',
+    }
   }
   if (profile.vcpus > MABOX_MAX_VCPUS || profile.memoryMiB > MABOX_MAX_MEMORY_MIB) {
     return {
