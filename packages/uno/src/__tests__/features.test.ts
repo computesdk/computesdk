@@ -326,12 +326,29 @@ describe('memory snapshots', () => {
   it.each([
     ['an unknown route', [404, '404 page not found\n']],
     ['the web app', [200, '<!doctype html><title>Uno</title>']],
-  ] as Array<[string, Reply]>)('stops asking an API that answers with %s', async (_what, reply) => {
-    const calls = mockFetch([() => ok(), () => reply, stopped, () => ok(), stopped], on)
+  ] as Array<[string, Reply]>)('stops asking for a machine whose snapshot route answers with %s, and only for it', async (_what, reply) => {
+    const snapshots = [memsnap()]
+    const calls = mockFetch(
+      [
+        () => ok(),
+        () => reply,
+        stopped,
+        () => ok(),
+        stopped,
+        c => [200, c.url.endsWith('/boxes') ? { boxes: [] } : { snapshots }],
+        c => [200, c.url.endsWith('/boxes') ? { boxes: [] } : { snapshots }],
+        () => ok(),
+        () => [201, memsnap({ id: 8, source_box_id: 43 })],
+      ],
+      on,
+    )
     const compute = uno({ apiKey: 'k', baseUrl: api })
-    await compute.snapshot!.create('42', full)
-    await compute.snapshot!.create('42', full)
-    expect(calls.filter(c => c.url.includes('memory-snapshots'))).toHaveLength(1)
+    expect((await compute.snapshot!.create('42', full)).id).toBe('77')
+    expect((await compute.snapshot!.create('42', full)).id).toBe('77')
+    expect(calls.filter(c => c.url.includes('/boxes/42/memory-snapshots'))).toHaveLength(1)
+    // One machine's older node says nothing about the account: its memory snapshots still list, other machines still get one.
+    expect((await compute.snapshot!.list()).map(s => s.id)).toEqual(['mem-7'])
+    expect((await compute.snapshot!.create('43', full)).id).toBe('mem-8')
   })
 
   it.each([undefined, { scope: 'disk' as const }])('never asks for memory unless the caller wants it (%o)', async options => {
@@ -362,25 +379,104 @@ describe('memory snapshots', () => {
   })
 
   it.each([
-    ['never appears', undefined, 5],
-    ['failed', 'failed', 1],
-  ] as Array<[string, string | undefined, number]>)('copies the disk when a snapshot whose answer was lost %s', async (_what, state, lookups) => {
+    ['never appears', undefined, 5, undefined],
+    ['turns up only on the last look', undefined, 5, 'creating'],
+    ['failed', 'failed', 1, 'failed'],
+  ] as Array<[string, string | undefined, number, string | undefined]>)(
+    'copies the disk when a snapshot whose answer was lost %s, deleting any it left',
+    async (_what, state, lookups, last) => {
+      vi.useFakeTimers()
+      const look = (s: string | undefined) => (): Reply => [200, { snapshots: s ? [memsnap({ name: calls[1].body.name, state: s })] : [] }]
+      const calls: Call[] = mockFetch(
+        [
+          () => ok(),
+          () => [502, 'bad gateway'],
+          ...Array.from({ length: lookups }, () => look(state)),
+          look(last),
+          ...(last ? [(): Reply => [204, undefined]] : []),
+          stopped,
+        ],
+        on,
+      )
+      const snap = uno({ apiKey: 'k', baseUrl: api }).snapshot!.create('42', full)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await snap).id).toBe('77')
+      expect(paths(calls.slice(2 + lookups))).toEqual([
+        'GET /api/v1/memory-snapshots',
+        ...(last ? ['DELETE /api/v1/memory-snapshots/7'] : []),
+        'POST /api/v1/boxes/42/clone',
+      ])
+    },
+  )
+
+  it('uses a snapshot that is ready by the last look', async () => {
     vi.useFakeTimers()
-    const look = (): Reply => [200, { snapshots: state ? [memsnap({ name: calls[1].body.name, state })] : [] }]
-    const calls: Call[] = mockFetch([() => ok(), () => [524, 'timeout'], ...Array.from({ length: lookups }, () => look), stopped], on)
+    const look = (state?: string) => (): Reply => [200, { snapshots: state ? [memsnap({ name: calls[1].body.name, state })] : [] }]
+    const calls: Call[] = mockFetch([() => ok(), () => [502, 'bad gateway'], ...Array.from({ length: 5 }, () => look()), look('ready')], on)
     const snap = uno({ apiKey: 'k', baseUrl: api }).snapshot!.create('42', full)
     await vi.advanceTimersByTimeAsync(10_000)
-    expect((await snap).id).toBe('77')
-    expect(calls).toHaveLength(lookups + 3)
+    expect((await snap).id).toBe('mem-7')
+    expect(calls).toHaveLength(8)
   })
 
   it('copies the disk within seconds when every look for a lost snapshot fails', async () => {
     vi.useFakeTimers()
-    const calls = mockFetch([() => ok(), ...Array.from({ length: 6 }, () => (): Reply => [503, 'upstream']), stopped], on)
+    const calls = mockFetch([() => ok(), ...Array.from({ length: 7 }, () => (): Reply => [503, 'upstream']), stopped], on)
     const snap = uno({ apiKey: 'k', baseUrl: api }).snapshot!.create('42', full)
     await vi.advanceTimersByTimeAsync(10_000)
     expect((await snap).id).toBe('77')
-    expect(calls).toHaveLength(8)
+    expect(calls).toHaveLength(9)
+  })
+
+  it.each([
+    ['the edge', (): Reply => [524, 'timeout']],
+    ['this client', (): Reply => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    }],
+  ] as Array<[string, () => Reply]>)('after a timeout from %s, keeps looking past a few misses while the API may still be at it', async (_what, timeout) => {
+    vi.useFakeTimers()
+    const calls: Call[] = mockFetch(
+      [
+        () => ok(),
+        timeout,
+        ...Array.from({ length: 30 }, () => (): Reply => [200, { snapshots: [] }]),
+        () => [200, { snapshots: [memsnap({ name: calls[1].body.name, state: 'creating' })] }],
+        () => [200, { snapshots: [memsnap({ name: calls[1].body.name })] }],
+      ],
+      on,
+    )
+    const snap = uno({ apiKey: 'k', baseUrl: api }).snapshot!.create('42', full)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect((await snap).id).toBe('mem-7')
+    expect(calls).toHaveLength(34)
+  })
+
+  it('after a timeout, deletes a snapshot that turns up only after the deadline instead of leaving it', async () => {
+    vi.useFakeTimers()
+    const seen: string[] = []
+    let name = ''
+    let deadline = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const path = `${init.method} ${url.replace(api, '')}`
+      seen.push(path)
+      const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
+      if (path.endsWith('/run')) return json(200, { status: 'finished', exit_code: 0, stdout: '', stderr: '' })
+      if (path === 'POST /api/v1/boxes/42/memory-snapshots') {
+        name = JSON.parse(String(init.body)).name
+        deadline = Date.now() + 200_000
+        return json(524, {})
+      }
+      if (path === 'GET /api/v1/memory-snapshots') {
+        return json(200, { snapshots: Date.now() > deadline ? [memsnap({ name, state: 'creating' })] : [] })
+      }
+      if (init.method === 'DELETE') return new Response(null, { status: 204 })
+      return json(...(stopped() as [number, unknown]))
+    }))
+    const snap = uno({ apiKey: 'k', baseUrl: api }).snapshot!.create('42', full)
+    await vi.advanceTimersByTimeAsync(210_000)
+    expect((await snap).id).toBe('77')
+    expect(seen.filter(p => p === 'GET /api/v1/memory-snapshots').length).toBeGreaterThan(100)
+    expect(seen.slice(-3)).toEqual(['GET /api/v1/memory-snapshots', 'DELETE /api/v1/memory-snapshots/7', 'POST /api/v1/boxes/42/clone'])
   })
 
   it('gives up on a snapshot that is never done, and deletes it', async () => {

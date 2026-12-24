@@ -336,20 +336,28 @@ export class UnoClient {
     return created
   }
 
-  /** Whether the API has memory snapshots for this account; `undefined` until a call finds out, `false` stops asking. */
+  /**
+   * Whether the account has memory snapshots: `undefined` until a call finds
+   * out, `false` stops asking. Only the account's list route
+   * (`GET /memory-snapshots`) says "none": a refusal to snapshot one machine
+   * is about that machine (see {@link noMemorySnapshotsOn}).
+   */
   memorySnapshots: boolean | undefined
+
+  /** Boxes whose snapshot route was unknown (an older server node, say): they get disk copies, other boxes still ask. */
+  private readonly noMemorySnapshotsOn = new Set<string>()
 
   /**
    * Snapshot a running box's memory and disk
    * (`POST /boxes/{id}/memory-snapshots`). The source is paused while its
    * memory is written and carries on. Returns `null` when the API has no
-   * memory snapshots, and stops asking.
+   * memory snapshots for this box, and stops asking for it.
    *
    * The API finishes a snapshot whose request was cut off, so after a lost
    * answer it is looked up by `name`, which must be unique, and waited for.
    */
   async createMemorySnapshot(id: string | number, name: string): Promise<UnoMemorySnapshot | null> {
-    if (this.memorySnapshots === false) return null
+    if (this.memorySnapshots === false || this.noMemorySnapshotsOn.has(String(id))) return null
     const deadline = Date.now() + MEMORY_SNAPSHOT_TIMEOUT_MS
     try {
       const { body } = await this.request<Partial<UnoMemorySnapshot>>(
@@ -359,38 +367,51 @@ export class UnoClient {
         { timeoutMs: CREATE_TIMEOUT_MS },
       )
       // A 200 without a snapshot is the console's web app answering an unknown path.
-      this.memorySnapshots = typeof body.id === 'number'
-      return this.memorySnapshots ? (body as UnoMemorySnapshot) : null
+      if (typeof body.id !== 'number') {
+        this.noMemorySnapshotsOn.add(String(id))
+        return null
+      }
+      this.memorySnapshots = true
+      return body as UnoMemorySnapshot
     } catch (err) {
       if (isUnknownRoute(err)) {
-        this.memorySnapshots = false
+        this.noMemorySnapshotsOn.add(String(id))
         return null
       }
       if (!isTransient(err)) throw err
-      const found = await this.settleMemorySnapshot(name, deadline)
+      const found = await this.settleMemorySnapshot(name, deadline, isTimeout(err))
       if (!found) throw err
       this.memorySnapshots = true
       return found
     }
   }
 
-  /** The snapshot called `name` once it is taken, or `null` if it failed, was never seen, or was not done by `deadline`. */
-  private async settleMemorySnapshot(name: string, deadline: number): Promise<UnoMemorySnapshot | null> {
-    let seen: UnoMemorySnapshot | undefined
+  /**
+   * The snapshot called `name` once it is taken, or `null` if it failed, was
+   * not done by `deadline`, or was never seen: after a few looks, or, when the
+   * request timed out and the API may still be at it, by `deadline`. Before
+   * `null` it looks once more and deletes any snapshot of that name, so none
+   * is finished later unseen, holding a place in the account's limit.
+   */
+  private async settleMemorySnapshot(name: string, deadline: number, timedOut: boolean): Promise<UnoMemorySnapshot | null> {
+    let seen = false
     for (let misses = 0; Date.now() <= deadline; ) {
       try {
         const found = (await this.fetchMemorySnapshots()).find(s => s.name === name)
         if (found?.state === 'ready') return found
-        if (found && found.state !== 'creating') return null
-        seen = found ?? seen
+        if (found && found.state !== 'creating') break
+        seen ||= found !== undefined
       } catch (err) {
-        if (!isTransient(err)) return null
+        if (!isTransient(err)) break
       }
       // The request may still be on its way, or this look failed: a few tries before calling it lost.
-      if (!seen && ++misses >= MEMORY_SNAPSHOT_LOOKUPS) return null
+      if (!seen && !timedOut && ++misses >= MEMORY_SNAPSHOT_LOOKUPS) break
       await sleep(READY_POLL_SLOW_MS)
     }
-    if (seen) await this.deleteMemorySnapshot(seen.id).catch(() => {})
+    const last = await this.fetchMemorySnapshots().catch(() => [])
+    const done = last.find(s => s.name === name && s.state === 'ready')
+    if (done) return done
+    await Promise.all(last.filter(s => s.name === name).map(s => this.deleteMemorySnapshot(s.id).catch(() => {})))
     return null
   }
 
@@ -826,6 +847,12 @@ function refusesOption(err: UnoError, code: string): boolean {
 /** The API does not know this path: a 404 without a JSON error code, or 405. (A missing box is a 404 `NOT_FOUND`.) */
 function isUnknownRoute(err: unknown): boolean {
   return err instanceof UnoError && (err.status === 405 || (err.status === 404 && err.code === undefined))
+}
+
+/** No answer in time, from this client or the edge: the request may have arrived and still be running. */
+function isTimeout(err: unknown): boolean {
+  if (err instanceof UnoError) return err.status === 504 || err.status === 524
+  return err instanceof Error && err.name === 'TimeoutError'
 }
 
 /** Network failures and 5xx/524 from the edge, where trying again is harmless for reads. */
