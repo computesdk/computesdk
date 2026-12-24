@@ -1134,9 +1134,6 @@ export function registerSandboxesCommands(program: Command): void {
 }
 
 function registerSandboxOperations(cmd: Command): void {
-  registerTemplatesCommand(cmd);
-  registerConnectionsCommand(cmd);
-
   // `options`: everything a create can land on, with prices, in router order.
   cmd
     .command('options')
@@ -2003,6 +2000,8 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--json', 'print the raw response');
   registerSettingsCommands(cmd, 'sandboxes', nestedCommon, { client, fail, output, usageErrorOutput });
   registerBillingCommands(cmd, nestedCommon, { client, fail, output });
+  registerTemplatesCommand(cmd);
+  registerConnectionsCommand(cmd);
 }
 
 /** Streams a process's daemon-buffered output to the console until `exit`. */
