@@ -401,7 +401,10 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         },
 
         remove: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<void> => {
-          await runOrThrow(run, sandbox, `rm -rf "${escapeShellArg(path)}"`, `Cannot remove ${path}`)
+          const command = `rm -rf "${escapeShellArg(path)}"`
+          // Checked without waiting: commands started together must keep their order.
+          if (sandbox.client.direct.isOpen(sandbox.id) && (await sandbox.client.removeDirect(sandbox.id, path, command))) return
+          await runOrThrow(run, sandbox, command, `Cannot remove ${path}`)
         },
       },
     },
@@ -713,6 +716,7 @@ async function readFileShell(run: FsRunCommand, sandbox: UnoSandbox, path: strin
  */
 async function writeFileNative(run: FsRunCommand, sandbox: UnoSandbox, path: string, data: Buffer, what: string): Promise<boolean> {
   const { client, id } = sandbox
+  if (client.nativeFiles !== false && (await nativeOrNull(() => client.direct.write(id, path, data), what))) return true
   if (data.length <= NATIVE_PART_BYTES) return (await nativeOrNull(async () => ((await client.writeFileNative(id, path, data)) ? true : null), what)) ?? false
   const tmp = `${path}.computesdk-${crypto.randomUUID().slice(0, 8)}.part`
   const first = await nativeOrNull(async () => ((await client.writeFileNative(id, tmp, data.subarray(0, NATIVE_PART_BYTES))) ? true : null), what)

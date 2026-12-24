@@ -1,0 +1,529 @@
+/**
+ * Files straight to the server a machine runs on, past the API.
+ *
+ * The API hands out a short-lived token for one machine
+ * (`POST /api/v1/boxes/{id}/direct`) and the address of the machine's server.
+ * With it a small file is one request to that server, and a large one goes in
+ * parallel parts, compressed when that pays.
+ *
+ * This is an optional shortcut. Every method answers `null` when it did not do
+ * the job — no direct channel for this machine, the channel broke, the machine
+ * sleeps — and the caller then goes through the API as before. Nothing is ever
+ * half-done: a written file appears under its name only when all of it arrived.
+ */
+type Gzip = (data: Uint8Array) => Promise<Uint8Array>
+
+/** Node's gzip, loaded on first use; `null` where there is none — parts then go uncompressed. */
+let gzipLoading: Promise<Gzip | null> | undefined
+const loadGzip = () =>
+  (gzipLoading ??= import('node:zlib').then(
+    zlib => {
+      // Huffman only: base64 and text shrink by a quarter or more at almost no CPU cost.
+      const options = { level: 1, strategy: zlib.constants.Z_HUFFMAN_ONLY }
+      return data => new Promise<Uint8Array>((resolve, reject) => zlib.gzip(data, options, (err, out) => (err ? reject(err) : resolve(out))))
+    },
+    () => null,
+  ))
+
+/** Smallest transfer that makes the client ask for a channel (in the background). */
+const ASK_FROM_BYTES = 1024 * 1024
+/** Smallest transfer that waits for the channel instead of starting without it. */
+export const DIRECT_WAIT_FROM_BYTES = 8 * 1024 * 1024
+/** Files larger than this go in parallel parts; up to it one request is faster. */
+const WHOLE_MAX_BYTES = 1024 * 1024
+/** A part is never smaller than this: more requests would cost more than they save. */
+const PART_MIN_BYTES = 512 * 1024
+/** Block of a compressed part: each is a gzip member of its own, so blocks compress in parallel. */
+const GZIP_BLOCK_BYTES = 1024 * 1024
+/** Compressed blocks prepared ahead of the network. */
+const GZIP_AHEAD = 2
+/** Ask for a new token when the current one has less than this left. */
+const RENEW_BEFORE_MS = 3 * 60_000
+/** Not more often than this, or a client with a wrong clock would ask before every file. */
+const RENEW_EVERY_MS = 60_000
+/** How long to wait for a token. */
+const GRANT_TIMEOUT_MS = 10_000
+/** How long the machine's server may take to answer a first hello; without one, files go through the API. */
+const HELLO_TIMEOUT_MS = 2_000
+/** A request is given up after this long without a single byte moving, however large it is. */
+const STALL_TIMEOUT_MS = 30_000
+/** Publishing a written file: longer than the server itself allows, so its answer is final. */
+const COMMIT_TIMEOUT_MS = 90_000
+/** Tidying up nobody waits for: must not keep a finished process alive for long. */
+const TIDY_TIMEOUT_MS = 3_000
+/** Bodies go out in pieces of this size, so that a slow but moving link is told from a dead one. */
+const SEND_CHUNK_BYTES = 256 * 1024
+/** After the channel failed on a machine, go through the API for this long. */
+const PAUSE_AFTER_FAILURE_MS = 60_000
+const PART_ATTEMPTS = 3
+
+interface Grant {
+  /** `https://<server>/direct/v1` */
+  base: string
+  token: string
+  expiresAt: number
+}
+
+interface Channel {
+  grant?: Grant
+  pending?: Promise<Grant | null>
+  /** When a token was last asked for. */
+  askedAt?: number
+  /** Do not try the channel before this time. */
+  offUntil: number
+  /** The channel failed here and has not answered since: ask again, but nobody waits for it. */
+  shaky?: boolean
+  /** Sizes of files written or read here: a hint for which way to read them. */
+  sizes: Map<string, number>
+}
+
+interface Transfer {
+  id: string
+  size: number
+  part_max: number
+  parallel: number
+}
+
+/** The server's answer about the file itself: the API would say the same, so do not ask it again. */
+const FILE_ERRORS = new Set(['FILE_NOT_FOUND', 'IS_A_DIRECTORY', 'NOT_A_REGULAR_FILE', 'PERMISSION_DENIED', 'DISK_FULL'])
+
+/** Codes for "not now": the channel itself is fine. */
+const BUSY = new Set(['NOT_RUNNING', 'BOX_BUSY', 'FILES_BUSY', 'RATE_LIMITED', 'FILE_CHANGED'])
+
+/** No byte moved for too long: trying again would wait as long once more. */
+class Stalled extends Error {}
+
+/** A request the server refused; `code` is its error code. */
+class Refused extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly body: Record<string, unknown>,
+  ) {
+    super(`direct channel: ${status} ${code}`)
+  }
+}
+
+export class DirectChannel {
+  private readonly channels = new Map<string, Channel>()
+
+  constructor(
+    /** Asks the API for a token; `null` means this machine has no direct channel. */
+    private readonly requestGrant: (id: string, timeoutMs: number) => Promise<{ url: string; token: string; expires_at: string } | null>,
+    /** Builds the error the API would have thrown for a {@link FILE_ERRORS} code. */
+    private readonly fileError: (method: string, path: string, status: number, body: Record<string, unknown>) => Error,
+  ) {}
+
+  /** Write a whole file. `true` — written; `null` — not done, use the API. */
+  async write(id: string, path: string, data: Uint8Array): Promise<true | null> {
+    const grant = await this.grantFor(id, data.length)
+    if (!grant) return null
+    const done = await this.attempt(id, 'PUT', path, async () => {
+      if (data.length <= WHOLE_MAX_BYTES) {
+        await this.send(grant, 'PUT', `/files?path=${encodeURIComponent(path)}`, { body: data }, discard)
+        return true as const
+      }
+      const t = await this.open(grant, { op: 'write', path, size: data.length })
+      try {
+        const gzip = await gzipIfWorth(data)
+        await eachPart(t, (offset, length, stop) => {
+          const part = data.subarray(offset, offset + length)
+          return this.repeat(id, grant, stop, g =>
+            this.send(
+              g,
+              'PUT',
+              `/files/t/${t.id}/${offset}`,
+              {
+                stop,
+                stream: gzip ? gzipBlocks(part, gzip) : [part],
+                headers: { 'X-Uno-Part-Size': String(length), ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) },
+              },
+              discard,
+            ),
+          )
+        })
+        await this.repeat(id, grant, undefined, g => this.send(g, 'POST', `/files/t/${t.id}/commit`, { timeoutMs: COMMIT_TIMEOUT_MS }, discard))
+      } catch (err) {
+        this.tidy(id, grant, 'DELETE', `/files/t/${t.id}`)
+        throw err
+      }
+      return true as const
+    })
+    if (done) this.remember(id, path, data.length)
+    return done
+  }
+
+  /**
+   * Read a whole file; `null` — not done, use the API. `size` is the file's
+   * size if the caller already knows it.
+   */
+  async read(id: string, path: string, size?: number): Promise<Buffer | null> {
+    const known = size ?? this.channels.get(id)?.sizes.get(path)
+    const grant = await this.grantFor(id, known ?? 0)
+    if (!grant) return null
+    const bytes = await this.attempt(id, 'GET', path, async () => {
+      if (known === undefined || known <= WHOLE_MAX_BYTES) {
+        try {
+          return await this.send(grant, 'GET', `/files?path=${encodeURIComponent(path)}&max_bytes=${WHOLE_MAX_BYTES}`, {}, async res => Buffer.from(await res.arrayBuffer()))
+        } catch (err) {
+          if (!(err instanceof Refused) || err.code !== 'FILE_TOO_LARGE') throw err
+        }
+      }
+      const t = await this.open(grant, { op: 'read', path })
+      const out = Buffer.allocUnsafe(t.size)
+      try {
+        await eachPart(t, (offset, length, stop) =>
+          this.repeat(id, grant, stop, g =>
+            this.send(g, 'GET', `/files/t/${t.id}/${offset}/${length}`, { stop, headers: { 'X-Uno-Compress': '1' } }, (res, moved) =>
+              readInto(res, out.subarray(offset, offset + length), moved),
+            ),
+          ),
+        )
+      } catch (err) {
+        this.tidy(id, grant, 'DELETE', `/files/t/${t.id}`)
+        throw err
+      }
+      this.tidy(id, grant, 'POST', `/files/t/${t.id}/commit`)
+      return out
+    })
+    if (bytes) this.remember(id, path, bytes.length)
+    return bytes
+  }
+
+  /** Delete a file or directory. `true` — deleted; `null` — not done, use the API. */
+  async remove(id: string, path: string, command: string): Promise<true | null> {
+    const grant = await this.grantFor(id, 0)
+    if (!grant) return null
+    try {
+      const run = await this.send(grant, 'POST', '/run', { json: { cmd: command, timeout_s: 60 }, timeoutMs: 90_000 }, async res => (await res.json()) as { exit_code?: number })
+      // Any other exit code: let the API's run repeat it and report why (deleting twice is harmless).
+      if (run.exit_code !== 0) return null
+      this.channels.get(id)?.sizes.delete(path)
+      return true
+    } catch (err) {
+      this.failed(id, err)
+      return null
+    }
+  }
+
+  /** Whether there is a channel for a transfer of this size right now; asks for one if it is worth it. */
+  async ready(id: string, bytes: number): Promise<boolean> {
+    return (await this.grantFor(id, bytes)) !== null
+  }
+
+  /** Whether a channel is open already. Answers at once and asks for nothing. */
+  isOpen(id: string): boolean {
+    const ch = this.channels.get(id)
+    const now = Date.now()
+    return ch?.grant !== undefined && ch.grant.expiresAt - now > 60_000 && now >= ch.offUntil
+  }
+
+  /** The machine is gone: forget it. */
+  forget(id: string): void {
+    this.channels.delete(id)
+  }
+
+  /** The channel's token, or `null` to go through the API this time. */
+  private async grantFor(id: string, bytes: number): Promise<Grant | null> {
+    let ch = this.channels.get(id)
+    if (!ch) {
+      if (bytes < ASK_FROM_BYTES) return null
+      ch = { offUntil: 0, sizes: new Map() }
+      this.channels.set(id, ch)
+    }
+    const now = Date.now()
+    if (now < ch.offUntil) return null
+    const left = ch.grant ? ch.grant.expiresAt - now : 0
+    if (left < RENEW_BEFORE_MS && (ch.grant || ch.pending || ch.shaky || bytes >= ASK_FROM_BYTES)) this.askAgain(id, ch)
+    // A longer transfer takes the next token on the way, see `current`.
+    if (ch.grant && left > 60_000) return ch.grant
+    return ch.pending && !ch.shaky && bytes >= DIRECT_WAIT_FROM_BYTES ? ch.pending : null
+  }
+
+  /** The newest token for a transfer that started with `grant`; asks for the next one in time. */
+  private current(id: string, grant: Grant): Grant {
+    const ch = this.channels.get(id)
+    if (!ch) return grant
+    const newest = ch.grant ?? grant
+    if (newest.expiresAt - Date.now() < RENEW_BEFORE_MS && Date.now() >= ch.offUntil) this.askAgain(id, ch)
+    return newest
+  }
+
+  private askAgain(id: string, ch: Channel): void {
+    if (ch.grant && Date.now() - (ch.askedAt ?? 0) < RENEW_EVERY_MS) return
+    ch.pending ??= this.renew(id, ch)
+  }
+
+  /** Tell the server a transfer is over now, not in two minutes. Nobody waits for the answer. */
+  private tidy(id: string, grant: Grant, method: string, path: string): void {
+    void this.send(this.current(id, grant), method, path, { timeoutMs: TIDY_TIMEOUT_MS }, discard).catch(() => {})
+  }
+
+  /**
+   * Send one part, again if it broke: parts go by offset, so repeating one is
+   * harmless. A token that ran out on the way is replaced once.
+   */
+  private async repeat<T>(id: string, grant: Grant, stop: AbortSignal | undefined, fn: (grant: Grant) => Promise<T>): Promise<T> {
+    let renewed = false
+    for (let attempt = 1; ; attempt++) {
+      const g = this.current(id, grant)
+      try {
+        return await fn(g)
+      } catch (err) {
+        const ch = this.channels.get(id)
+        if (err instanceof Refused && err.status === 401 && ch && !renewed && !stop?.aborted) {
+          renewed = true
+          // Another part may have brought the new token already.
+          if (ch.grant === g) ch.grant = undefined
+          if (ch.grant || (await (ch.pending ??= this.renew(id, ch)))) continue
+        }
+        const again = err instanceof Refused ? [429, 502, 503].includes(err.status) : !(err instanceof Stalled)
+        if (!again || attempt >= PART_ATTEMPTS || stop?.aborted) throw err
+        await new Promise(resolve => setTimeout(resolve, 200 * attempt))
+      }
+    }
+  }
+
+  private async renew(id: string, ch: Channel): Promise<Grant | null> {
+    ch.askedAt = Date.now()
+    try {
+      const g = await this.requestGrant(id, GRANT_TIMEOUT_MS)
+      const m = g && /^(https:\/\/[^/?#]+\/direct\/v1)\/run$/.exec(g.url)
+      if (!g || !m) {
+        ch.offUntil = Infinity
+        return null
+      }
+      const grant = { base: m[1], token: g.token, expiresAt: Date.parse(g.expires_at) || 0 }
+      if (!ch.grant || ch.grant.expiresAt <= Date.now()) {
+        try {
+          await this.hello(grant)
+        } catch (err) {
+          ch.shaky = true
+          throw err
+        }
+      }
+      ch.shaky = false
+      ch.grant = grant
+      return ch.grant
+    } catch {
+      ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
+      return null
+    } finally {
+      ch.pending = undefined
+    }
+  }
+
+  /**
+   * Make sure the machine's server can be reached from here before a file
+   * depends on it: a firewall that swallows packets would cost the file many
+   * seconds. The connection it opens is then used for the file.
+   */
+  private async hello(grant: Grant): Promise<void> {
+    try {
+      await this.send(grant, 'GET', '/health', { timeoutMs: HELLO_TIMEOUT_MS }, discard)
+    } catch (err) {
+      if (!(err instanceof Refused) || err.status >= 500) throw err
+    }
+  }
+
+  private remember(id: string, path: string, size: number): void {
+    const sizes = this.channels.get(id)?.sizes
+    if (!sizes) return
+    if (sizes.size >= 1000) sizes.clear()
+    sizes.set(path, size)
+  }
+
+  private async attempt<T>(id: string, method: string, path: string, fn: () => Promise<T>): Promise<T | null> {
+    try {
+      return await fn()
+    } catch (err) {
+      if (err instanceof Refused && FILE_ERRORS.has(err.code)) throw this.fileError(method, path, err.status, err.body)
+      this.failed(id, err)
+      return null
+    }
+  }
+
+  /** Decide how long to leave the channel alone after a failure. */
+  private failed(id: string, err: unknown): void {
+    const ch = this.channels.get(id)
+    if (!ch) return
+    if (err instanceof Refused) {
+      // Asleep or busy: the API wakes it or queues; the channel itself is fine.
+      if (BUSY.has(err.code)) return
+      // Token refused: the next transfer gets a new one.
+      if (err.status === 401 || err.status === 403) {
+        ch.grant = undefined
+        return
+      }
+      // A server without the file routes answers like any unknown address.
+      if (err.status === 404 && !err.code) {
+        ch.offUntil = Infinity
+        return
+      }
+    }
+    // Start over with a hello after the pause.
+    ch.grant = undefined
+    ch.shaky = true
+    ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
+  }
+
+  private async open(grant: Grant, req: { op: 'read' | 'write'; path: string; size?: number }): Promise<Transfer> {
+    const t = await this.send(grant, 'POST', '/files/open', { json: req }, async res => (await res.json()) as Transfer)
+    if (typeof t.id !== 'string' || !(t.size >= 0) || !(t.part_max > 0) || !(t.parallel > 0)) throw new Error('direct channel: bad answer')
+    return t
+  }
+
+  /** One request; `use` reads the answer and calls `moved` whenever a piece of it arrives. */
+  private async send<T>(
+    grant: Grant,
+    method: string,
+    path: string,
+    opts: {
+      body?: Uint8Array
+      /** A body sent piece by piece, without announcing its length. */
+      stream?: Iterable<Uint8Array> | AsyncIterable<Uint8Array>
+      json?: unknown
+      headers?: Record<string, string>
+      timeoutMs?: number
+      /** Aborts the request from outside. */
+      stop?: AbortSignal
+    },
+    use: (res: Response, moved: () => void) => Promise<T>,
+  ): Promise<T> {
+    const ctl = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let over = false // the body may still ask for a piece after the answer
+    const moved = () => {
+      clearTimeout(timer)
+      if (!over && !ctl.signal.aborted) timer = setTimeout(() => ctl.abort(new Stalled(`direct channel: ${method} stalled`)), opts.timeoutMs ?? STALL_TIMEOUT_MS)
+    }
+    const body = opts.json !== undefined ? JSON.stringify(opts.json) : opts.stream ? pieces(opts.stream, moved) : opts.body
+    const stopped = () => ctl.abort(opts.stop?.reason)
+    if (opts.stop?.aborted) stopped()
+    opts.stop?.addEventListener('abort', stopped)
+    moved()
+    try {
+      const res = await fetch(grant.base + path, {
+        method,
+        headers: {
+          Authorization: `Bearer ${grant.token}`,
+          ...(body !== undefined ? { 'Content-Type': opts.json !== undefined ? 'application/json' : 'application/octet-stream' } : {}),
+          ...opts.headers,
+        },
+        body: body as BodyInit | undefined,
+        signal: ctl.signal,
+        redirect: 'manual',
+        ...(opts.stream ? { duplex: 'half' } : {}),
+      } as RequestInit)
+      moved()
+      if (res.status === 200) return await use(res, moved)
+      let parsed: Record<string, unknown> = {}
+      try {
+        parsed = JSON.parse(await res.text()) as Record<string, unknown>
+      } catch {
+        // Not our server's answer: no code.
+      }
+      throw new Refused(res.status, typeof parsed.error === 'string' ? parsed.error : '', parsed)
+    } catch (err) {
+      // `fetch` may wrap the reason of the abort.
+      throw ctl.signal.aborted ? ctl.signal.reason : err
+    } finally {
+      over = true
+      clearTimeout(timer)
+      opts.stop?.removeEventListener('abort', stopped)
+    }
+  }
+}
+
+/** Read an answer nobody needs, so that its connection can be used again. */
+async function discard(res: Response): Promise<void> {
+  await res.arrayBuffer()
+}
+
+/**
+ * Run `fn` over the file's parts, `parallel` at a time — normally one part per
+ * connection. The first part to fail stops the rest: the API takes over at once.
+ */
+async function eachPart(t: Transfer, fn: (offset: number, length: number, stop: AbortSignal) => Promise<void>): Promise<void> {
+  const step = Math.min(t.part_max, Math.max(PART_MIN_BYTES, Math.ceil(t.size / t.parallel)))
+  const stop = new AbortController()
+  let next = 0
+  let failure: { err: unknown } | undefined
+  const worker = async () => {
+    while (!failure && next < t.size) {
+      const offset = next
+      next += step
+      try {
+        await fn(offset, Math.min(step, t.size - offset), stop.signal)
+      } catch (err) {
+        failure ??= { err }
+        stop.abort(err)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: t.parallel }, worker))
+  if (failure) throw (failure as { err: unknown }).err
+}
+
+/** Copy a response into `out`, which it must fill exactly. */
+async function readInto(res: Response, out: Buffer, moved: () => void): Promise<void> {
+  let at = 0
+  if (res.body) {
+    const reader = res.body.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      moved()
+      if (at + value.length > out.length) {
+        await reader.cancel().catch(() => {})
+        throw new Error('direct channel: part is longer than asked')
+      }
+      out.set(value, at)
+      at += value.length
+    }
+  }
+  if (at !== out.length) throw new Error(`direct channel: got ${at} of ${out.length} bytes`)
+}
+
+/** `source` as a stream of small pieces; `moved` is called each time the network takes one. */
+function pieces(source: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, moved: () => void): ReadableStream<Uint8Array> {
+  const cut = (async function* () {
+    for await (const block of source) {
+      for (let at = 0; at < block.length; at += SEND_CHUNK_BYTES) yield block.subarray(at, at + SEND_CHUNK_BYTES)
+    }
+  })()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await cut.next()
+      if (done) return controller.close()
+      moved()
+      controller.enqueue(value)
+    },
+    async cancel() {
+      await cut.return(undefined)
+    },
+  })
+}
+
+/** The compressor, if there is one and it pays for `data`, judged by a sample from the middle. */
+async function gzipIfWorth(data: Uint8Array): Promise<Gzip | null> {
+  const gzip = await loadGzip()
+  if (!gzip) return null
+  const from = Math.floor(data.length / 2)
+  const sample = data.subarray(from, from + 64 * 1024)
+  return (await gzip(sample)).length < sample.length * 0.9 ? gzip : null
+}
+
+/** `data` as gzip members, one per block, the next ones compressing while one is being sent. */
+async function* gzipBlocks(data: Uint8Array, gzip: Gzip): AsyncGenerator<Uint8Array> {
+  const queue: Promise<Uint8Array>[] = []
+  for (let at = 0; at < data.length || queue.length > 0; ) {
+    while (at < data.length && queue.length < GZIP_AHEAD) {
+      const block = gzip(data.subarray(at, at + GZIP_BLOCK_BYTES))
+      block.catch(() => {}) // reported when its turn comes
+      queue.push(block)
+      at += GZIP_BLOCK_BYTES
+    }
+    yield await queue.shift()!
+  }
+}

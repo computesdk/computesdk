@@ -8,6 +8,8 @@
  * @see https://uno.place/docs/api
  */
 
+import { DirectChannel, DIRECT_WAIT_FROM_BYTES } from './direct'
+
 export const DEFAULT_BASE_URL = 'https://console.uno4.dev'
 /**
  * How long POST /boxes may take: a busy console can hold it well past the 30 s
@@ -284,6 +286,7 @@ export class UnoClient {
    */
   async deleteBox(id: string | number): Promise<void> {
     const path = `/api/v1/boxes/${encodeURIComponent(String(id))}?purge=now`
+    this.direct.forget(String(id))
     for (let attempt = 0; ; attempt++) {
       try {
         await this.request('DELETE', path, undefined, { accept: [200, 202, 204, 404], timeoutMs: DELETE_TIMEOUT_MS })
@@ -425,6 +428,18 @@ export class UnoClient {
    */
   private readonly noFilesOn = new Set<string>()
 
+  /** Files straight to the machine's server, where the account has that channel; see `direct.ts`. */
+  readonly direct = new DirectChannel(
+    async (id, timeoutMs) => {
+      const res = await this.request<{ url: string; token: string; expires_at: string }>('POST', `/api/v1/boxes/${encodeURIComponent(id)}/direct`, undefined, {
+        accept: [200, 404],
+        timeoutMs,
+      })
+      return res.status === 200 ? res.body : null
+    },
+    (method, path, status, body) => apiError(method, path, status, body),
+  )
+
   /**
    * Read a whole file through the native file API. Returns `null` when the
    * API has no file endpoint (an older server, or not enabled for this
@@ -433,6 +448,9 @@ export class UnoClient {
    */
   async readFileNative(id: string | number, path: string): Promise<Buffer | null> {
     if (this.nativeFiles === false || this.noFilesOn.has(String(id))) return null
+    const direct = await this.direct.read(String(id), path)
+    if (direct) return direct
+    let mayGoDirect = true
     const url = filesUrl(id, path)
     const busyDeadline = Date.now() + BUSY_WAIT_MS
     for (let attempt = 0; ; ) {
@@ -445,6 +463,16 @@ export class UnoClient {
         clearTimeout(timer)
         if (res.status === 200 && (res.headers.get('content-type') ?? '').startsWith('application/octet-stream')) {
           const size = Number(res.headers.get('x-uno-file-size') ?? res.headers.get('content-length') ?? NaN)
+          this.nativeFiles = true
+          if (mayGoDirect && size >= DIRECT_WAIT_FROM_BYTES && (await this.direct.ready(String(id), size))) {
+            // Large and first met here: fetch it straight from the machine's server. This answer is
+            // dropped first, or its bytes would keep coming and share the link.
+            mayGoDirect = false
+            ctl.abort()
+            const faster = await this.direct.read(String(id), path, size)
+            if (faster) return faster
+            continue
+          }
           timer = setTimeout(() => ctl.abort(fileTimeout('transfer')), fileTransferTimeoutMs(size))
           const bytes = Buffer.from(await res.arrayBuffer())
           this.nativeFiles = true
@@ -513,6 +541,11 @@ export class UnoClient {
         await sleep(retryDelayMs(err, attempt++))
       }
     }
+  }
+
+  /** {@link DirectChannel.remove}, in its turn among the commands of this box. */
+  removeDirect(id: string, path: string, command: string): Promise<true | null> {
+    return this.withBoxTurn(id, () => this.direct.remove(id, path, command))
   }
 
   /** Commands in flight per box, see {@link withBoxTurn}. */
