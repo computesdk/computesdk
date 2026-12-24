@@ -111,6 +111,7 @@
   * [Offstage](providers/offstage.md)
   * [OpenComputer](providers/opencomputer.md)
   * [Orble](providers/orble.md)
+  * [PandaStack](providers/pandastack.md)
   * [PC Place](providers/pcplace.md)
   * [Pethost](providers/pethost.md)
   * [Platinum](providers/platinum.md)
