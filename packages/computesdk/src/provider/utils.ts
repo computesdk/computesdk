@@ -139,17 +139,31 @@ function isVolumeHeld(err: unknown): boolean {
  */
 export async function withVolumeSettle<T>(
   fn: () => Promise<T>,
-  options?: { deadlineMs?: number; intervalMs?: number },
+  options?: { deadlineMs?: number; intervalMs?: number; signal?: AbortSignal },
 ): Promise<T> {
   const deadline = Date.now() + (options?.deadlineMs ?? 120_000);
   const intervalMs = options?.intervalMs ?? 3_000;
+  const signal = options?.signal;
   for (;;) {
+    signal?.throwIfAborted();
     try {
       return await fn();
     } catch (err) {
       const text = errorText(err);
       if (isVolumeHeld(err) || !VOLUME_ATTACHED_RE.test(text) || Date.now() >= deadline) throw err;
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      // Release the pending timer as soon as a cancelled create stops waiting.
+      signal?.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', abort);
+          resolve();
+        }, intervalMs);
+        function abort() {
+          clearTimeout(timer);
+          reject(signal?.reason);
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+      });
     }
   }
 }
