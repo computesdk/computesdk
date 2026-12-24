@@ -39,7 +39,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [daytona-v0](../../packages/daytona/src/metadata.ts#L127) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
 | [daytona](../../packages/daytona/src/metadata.ts#L127) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |
-| [docker](../../packages/docker/src/index.ts#L179) | No cap | — | — | — | Eligible | No cap |
+| [docker](../../packages/docker/src/index.ts#L148) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L52) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
 | [everstack](../../packages/everstack/src/metadata.ts#L79) | No cap | — | — | Yes | Eligible | 59 min (untimed 5 min) |
