@@ -52,7 +52,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [heaven](../../packages/heaven/src/metadata.ts#L80) | Unknown | — | — | Yes | Excluded | 1 h |
 | [hopx](../../packages/hopx/src/index.ts#L418) | No cap | — | Yes | — | Eligible | Unknown (untimed 30 s) |
 | [inis](../../packages/inis/src/index.ts#L492) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
-| [instabox](../../packages/instabox/src/index.ts#L38) | 2 h | — | — | Yes | Excluded | 5 min (untimed 1 min) |
+| [instabox](../../packages/instabox/src/index.ts) | 2 h | — | — | Yes | Excluded | 10 min (untimed 1 min) |
 | [isorun](../../packages/isorun/src/metadata.ts#L89) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
 | [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
@@ -76,13 +76,13 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
 | [novita](../../packages/novita/src/metadata.ts#L100) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
 | [offbox](../../packages/offbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
-| [offstage](../../packages/offstage/src/index.ts#L368) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
+| [offstage](../../packages/offstage/src/index.ts#L596) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
 | [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
 | [pethost](../../packages/pethost/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [platform](../../packages/platform/src/index.ts) | Router decides | — | Yes | Yes | Router decides | Router decides |
-| [platinum](../../packages/platinum/src/index.ts#L697) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
+| [platinum](../../packages/platinum/src/index.ts#L717) | 1 d | — | Yes | Yes | Excluded | 85 s (untimed 30 s) |
 | [promigence](../../packages/promigence/src/metadata.ts#L158) | 1 h | — | Yes | Yes | Excluded | Unknown |
 | [quilt](../../packages/quilt/src/index.ts#L480) | Unknown | — | — | — | Excluded | 5 min |
 | [railway](../../packages/railway/src/metadata.ts#L58) | No cap | — | — | — | Eligible | Unknown |

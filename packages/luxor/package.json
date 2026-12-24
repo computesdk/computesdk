@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@luxorai/sandbox": "^1.14.0",
+    "@luxorai/sandbox": "^1.14.1",
     "computesdk": "workspace:*"
   },
   "keywords": [

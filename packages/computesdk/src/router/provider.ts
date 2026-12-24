@@ -26,6 +26,7 @@ import {
 import type {
   CommandResult as PlatformCommandResult,
   PathView,
+  SandboxConnectionInput,
   SandboxDetail,
   SandboxGroupOptions,
   SandboxGroupView,
@@ -112,6 +113,18 @@ export interface PlatformCreateOptions extends CreateInstanceOptions, PlatformRo
    * fails there. Providers that open ports on demand ignore it.
    */
   ports?: number[];
+  /** Organization template UUID/slug or built-in starter slug (e.g. 'claude-code', 'pi'). */
+  template?: string;
+  /** Software modules to compose into the sandbox (e.g. ['pi', 'node', 'github-cli']). */
+  modules?: string[];
+  /** Org model gateway connections to wire into the sandbox. */
+  connections?: SandboxConnectionInput[];
+  /** Connected GitHub repositories ('owner/repo') to clone and authorize. */
+  repos?: string[];
+  /** Initial prompt launched automatically with the installed coding agent module. */
+  prompt?: string;
+  /** Shell script run once during sandbox setup after modules are installed. */
+  setupScript?: string;
 }
 
 /** What the SDK's instance handle carries through to every method call. */
@@ -265,6 +278,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
   'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause',
+  'template', 'modules', 'connections', 'repos', 'prompt', 'setupScript',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -387,6 +401,12 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   if (label !== undefined) body.label = label;
   if (opts.secrets !== undefined) body.secrets = opts.secrets;
   if (opts.disk !== undefined) body.disk = opts.disk;
+  if (opts.template !== undefined) body.template = opts.template;
+  if (opts.modules !== undefined) body.modules = opts.modules;
+  if (opts.connections !== undefined) body.connections = opts.connections;
+  if (opts.repos !== undefined) body.repos = opts.repos;
+  if (opts.prompt !== undefined) body.prompt = opts.prompt;
+  if (opts.setupScript !== undefined) body.setupScript = opts.setupScript;
 
   // The factory starts the egress router itself after create; the platform
   // only records that one was asked for, so getById knows to look for it.
