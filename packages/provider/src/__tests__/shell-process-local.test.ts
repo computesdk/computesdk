@@ -73,6 +73,31 @@ describe('shell process tier (host sh)', () => {
     expect(fs.existsSync(marker)).toBe(false)
   }, 30_000)
 
+  it('streams runCommand with one read at a time', async () => {
+    let active = 0
+    let overlapped = false
+    let received = 0
+    const counting: CommandRunner = async (command, options) => {
+      active += 1
+      overlapped ||= active > 1
+      try {
+        const result = await run(command, options)
+        received += result.stdout.length
+        return result
+      } finally {
+        active -= 1
+      }
+    }
+    const bytes = 256 * 1024
+    const chunks: string[] = []
+    const result = await runCommandViaShell(counting, `head -c ${bytes} /dev/zero | tr '\\0' x`, { onStdout: (c) => chunks.push(c) })
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'x'.repeat(bytes) })
+    expect(chunks.join('')).toBe(result.stdout)
+    expect(overlapped).toBe(false)
+    // Base64 and records cut off at the end of a read cost under 2x; a second reader doubles that.
+    expect(received).toBeLessThan(bytes * 2.5)
+  }, 30_000)
+
   it('starts 8 jobs in parallel on a fresh root', async () => {
     const results = await Promise.all(
       Array.from({ length: 8 }, (_, i) => startShellProcess(run, `echo job-${i}`).then((p) => p.wait({ timeout: 20_000 })))

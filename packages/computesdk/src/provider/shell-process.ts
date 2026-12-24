@@ -369,12 +369,8 @@ class ShellJob implements ShellProcessHandle {
   }
 }
 
-/** Starts `command` detached in the box and returns its handle. */
-export async function startShellProcess(
-  run: CommandRunner,
-  command: string,
-  options: ShellProcessOptions = {}
-): Promise<ShellProcessHandle> {
+/** Starts `command` detached in the box. Nothing reads its output until the caller does. */
+async function startShellJob(run: CommandRunner, command: string, options: ShellProcessOptions): Promise<ShellJob> {
   const jobId = createJobId();
   const pid = await launchShellJob(run, jobId, command, options);
   if (options.confirmStart) {
@@ -383,7 +379,16 @@ export async function startShellProcess(
     if (verdict === 'missing') throw new ShellStateNotPersistentError();
     if (verdict !== 'ok') throw new Error(`shell-process: process did not start (${verdict})`);
   }
-  const job = new ShellJob(run, jobId, options, pid);
+  return new ShellJob(run, jobId, options, pid);
+}
+
+/** Starts `command` detached in the box and returns its handle. */
+export async function startShellProcess(
+  run: CommandRunner,
+  command: string,
+  options: ShellProcessOptions = {}
+): Promise<ShellProcessHandle> {
+  const job = await startShellJob(run, command, options);
   if (options.onStdout || options.onStderr || options.onExit) job.watch();
   return job;
 }
@@ -416,7 +421,8 @@ export async function runCommandViaShell(
   shellOptions: Pick<ShellProcessOptions, 'confirmStart' | 'maxReadBytes'> = {}
 ): Promise<CommandResult> {
   const startedAt = Date.now();
-  const job = (await startShellProcess(run, command, {
+  // No watcher: the loop below reads until exit and fires the callbacks itself.
+  const job = await startShellJob(run, command, {
     ...shellOptions,
     // A command's result carries all of its output, as plain runCommand does.
     maxBufferedChars: Number.POSITIVE_INFINITY,
@@ -425,7 +431,7 @@ export async function runCommandViaShell(
     timeoutMs: options.timeout,
     onStdout: options.onStdout,
     onStderr: options.onStderr,
-  })) as ShellJob;
+  });
   const clientDeadline = options.timeout !== undefined ? startedAt + options.timeout + CLIENT_DEADLINE_GRACE_MS : undefined;
   let failures = 0;
   for (;;) {
