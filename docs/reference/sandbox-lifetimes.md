@@ -65,6 +65,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [lithosbox](../../packages/lithosbox/src/metadata.ts#L80) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
 | [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [luxor](../../packages/luxor/src/metadata.ts#L101) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | Yes | Eligible | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
@@ -97,7 +98,6 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [styne](../../packages/styne/src/metadata.ts#L112) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
-| [tenki](../../packages/tenki/src/metadata.ts#L105) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
 | [uno](../../packages/uno/src/metadata.ts#L110) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | No cap | — | — | Yes | Eligible | 5 min |

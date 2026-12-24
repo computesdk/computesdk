@@ -48,8 +48,10 @@ redirects:
   getting-started/providers/agentuity: providers/agentuity.md
   providers/promigence: providers/promigence.md
   getting-started/providers/promigence: providers/promigence.md
-  providers/tenki: providers/tenki.md
-  getting-started/providers/tenki: providers/tenki.md
+  providers/luxor: providers/luxor.md
+  getting-started/providers/luxor: providers/luxor.md
+  providers/tenki: providers/luxor.md
+  getting-started/providers/tenki: providers/luxor.md
   providers/secure-exec: providers/secure-exec.md
   getting-started/providers/secure-exec: providers/secure-exec.md
   providers/sail: providers/sail.md
@@ -163,7 +165,7 @@ redirects:
   direct-providers/briq: providers/briq.md
   direct-providers/agentuity: providers/agentuity.md
   direct-providers/promigence: providers/promigence.md
-  direct-providers/tenki: providers/tenki.md
+  direct-providers/tenki: providers/luxor.md
   direct-providers/secure-exec: providers/secure-exec.md
   direct-providers/sail: providers/sail.md
   direct-providers/sprites: providers/sprites.md

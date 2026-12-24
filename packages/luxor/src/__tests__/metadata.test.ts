@@ -1,11 +1,11 @@
-// `luxorMetadata` / `tenkiMetadata` (the package's ./metadata entry) must answer
+// `luxorMetadata` (the package's ./metadata entry) must answer
 // exactly as the full adapter does, and must not import `@luxorai/sandbox` or
 // cycle back to ./index.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { luxor, tenki } from '../index';
-import { luxorMetadata, tenkiMetadata } from '../metadata';
+import { luxor } from '../index';
+import { luxorMetadata } from '../metadata';
 
 const SIZE_CLASSES = ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'] as const;
 const CONFIGS: Record<string, unknown>[] = [{}, { apiKey: 'k', diskSizeGb: 25 }];
@@ -40,13 +40,9 @@ function declarations(
   };
 }
 
-describe('luxorMetadata / tenkiMetadata', () => {
+describe('luxorMetadata', () => {
   it.each(CONFIGS)('luxorMetadata answers like luxor for %j', (config) => {
     expect(declarations(luxorMetadata as never, config)).toEqual(declarations(luxor as never, config));
-  });
-
-  it.each(CONFIGS)('tenkiMetadata answers like tenki for %j', (config) => {
-    expect(declarations(tenkiMetadata as never, config)).toEqual(declarations(tenki as never, config));
   });
 
   it('imports no provider SDK and does not cycle back to ./index', () => {
@@ -58,8 +54,6 @@ describe('luxorMetadata / tenkiMetadata', () => {
   it('declares its command limit', () => {
     const expected = { unknown: true };
     expect(luxorMetadata().sandbox.commandLimit).toEqual(expected);
-    expect(tenkiMetadata().sandbox.commandLimit).toEqual(expected);
     expect(luxor({} as never).sandbox.commandLimit).toEqual(expected);
-    expect(tenki({} as never).sandbox.commandLimit).toEqual(expected);
   });
 });

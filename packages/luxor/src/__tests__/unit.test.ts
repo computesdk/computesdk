@@ -1,5 +1,5 @@
 /**
- * Mock-based unit tests for the Luxor provider (package/provider id remain Tenki). These run without credentials
+ * Mock-based unit tests for the Luxor provider. These run without credentials
  * and exercise option mapping, shell wrapping, status mapping, the native
  * filesystem path, and not-found handling. Integration coverage lives in
  * index.test.ts via the standard provider test suite.
@@ -208,11 +208,10 @@ vi.mock('@luxorai/sandbox', async (importOriginal) => ({
 
 // Import lazily so the hoisted vi.mock factory's classes are initialized first.
 let luxor: typeof import('../index').luxor;
-let tenki: typeof import('../index').tenki;
 
 describe('luxor provider (mocked SDK)', () => {
   beforeAll(async () => {
-    ({ luxor, tenki } = await import('../index'));
+    ({ luxor } = await import('../index'));
   });
 
   beforeEach(() => {
@@ -340,14 +339,15 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('snapshot.create waits for READY and returns the snapshot id', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const snap: any = await provider.snapshot!.create('sbx_123', { name: 'pre' });
     expect(snap.id).toBe('snap_1');
+    expect(snap.provider).toBe('luxor');
     expect(lastSnapshotCall).toEqual({ sessionId: 'sbx_123', opts: { name: 'pre' } });
   });
 
   it('snapshot.list scopes by instance, and delete forwards the id', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     expect((await provider.snapshot!.list({ instanceId: 'sbx_9' })).map((s: any) => s.id)).toEqual(['snap_of_sbx_9']);
     expect((await provider.snapshot!.list({ limit: 1 })).map((s: any) => s.id)).toEqual(['snap_a']);
     await provider.snapshot!.delete('snap_1');
@@ -355,7 +355,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('pauses and resumes through the native session, waiting for each state', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     expect(provider.sandbox.pause).toEqual({ memory: true });
     expect(provider.snapshot!.capabilities).toMatchObject({ scope: 'rootfs', memory: true, destroysSource: false });
     const sandbox = await provider.sandbox.create();
@@ -375,7 +375,7 @@ describe('luxor provider (mocked SDK)', () => {
       return session;
     });
     try {
-      await tenki({ apiKey: 'tk_test' }).sandbox.create({ minLifetimeMs: 72 * 3_600_000 });
+      await luxor({ apiKey: 'tk_test' }).sandbox.create({ minLifetimeMs: 72 * 3_600_000 });
       expect(session.extends).toEqual([24 * 3_600_000, 24 * 3_600_000]);
       expect(session.timeoutAt.getTime()).toBe(now + 72 * 3_600_000);
     } finally {
@@ -385,7 +385,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('declares its lifetime and moves the refreshed deadline ms later', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     expect(provider.sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true });
     const sandbox = await provider.sandbox.create();
     sharedSession.extends = [];
@@ -403,7 +403,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('reports timeoutAt as getExpiresAt, and extend adds ms to it', async () => {
-    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    const sandbox = await luxor({ apiKey: 'tk_test' }).sandbox.create();
     sharedSession.extends = [];
     sharedSession.timeoutAt = new Date(Date.now() + 3_600_000);
     const expires = await sandbox.getExpiresAt!();
@@ -413,7 +413,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('reports null for a sticky session', async () => {
-    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    const sandbox = await luxor({ apiKey: 'tk_test' }).sandbox.create();
     sharedSession.sticky = true;
     try {
       expect(await sandbox.getExpiresAt!()).toBeNull();
@@ -423,7 +423,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('leaves a sticky session, which has no deadline, as it is', async () => {
-    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    const sandbox = await luxor({ apiKey: 'tk_test' }).sandbox.create();
     sharedSession.extends = [];
     sharedSession.sticky = true;
     try {
@@ -435,13 +435,13 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('restores from a snapshot via create({ snapshotId })', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     await provider.sandbox.create({ snapshotId: 'snap_1' });
     expect(lastCreateOptions).toMatchObject({ snapshotId: 'snap_1' });
   });
 
   it('writeFile outside the workdir falls back to the shell', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     const lines: string[] = [];
     const exec = vi.spyOn(sharedSession, 'exec').mockImplementation(async (_cmd: any, options: any) => {
@@ -455,7 +455,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('without a user, exec and file calls do not pass one', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await sandbox.runCommand('id -u');
     expect(lastExec?.options).not.toHaveProperty('user');
@@ -470,7 +470,7 @@ describe('luxor provider (mocked SDK)', () => {
 
   it('an empty or blank user keeps the default user', async () => {
     for (const user of ['', '   ']) {
-      const provider = tenki({ apiKey: 'tk_test', user });
+      const provider = luxor({ apiKey: 'tk_test', user });
       const sandbox = await provider.sandbox.create();
       await sandbox.runCommand('id -u');
       expect(lastExec?.options).not.toHaveProperty('user');
@@ -480,7 +480,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('runs commands as the configured user, in the foreground and background', async () => {
-    const provider = tenki({ apiKey: 'tk_test', user: ' root ' });
+    const provider = luxor({ apiKey: 'tk_test', user: ' root ' });
     const sandbox = await provider.sandbox.create();
     await sandbox.runCommand('id -u', { env: { A: '1' } });
     expect(lastExec).toMatchObject({ command: 'sh', args: ['-lc', 'id -u'], env: { A: '1' } });
@@ -492,7 +492,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('file calls act as the configured user and reach paths outside the workdir natively', async () => {
-    const provider = tenki({ apiKey: 'tk_test', user: 'root' });
+    const provider = luxor({ apiKey: 'tk_test', user: 'root' });
     const sandbox = await provider.sandbox.create();
     const exec = vi.spyOn(sharedSession, 'exec');
     await sandbox.filesystem.writeFile('/tmp/probe.sh', 'echo hi');
@@ -515,7 +515,7 @@ describe('luxor provider (mocked SDK)', () => {
     ['BusyBox stat', 'directory\t4096\t1700000000\t/opt/x/sub\nregular file\t5\t1700000000\t/opt/x/a b.txt\n', 1_700_000_000_000],
   ])('lists a directory outside the workdir with %s', async (_tool, output, modifiedMs) => {
     vi.spyOn(sharedSession, 'list').mockRejectedValueOnce(new Error('path outside workdir: /opt/x'));
-    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    const sandbox = await luxor({ apiKey: 'tk_test' }).sandbox.create();
     execOutputChunks = [{ data: enc.encode(output), isStderr: false }];
     try {
       expect(await sandbox.filesystem.readdir('/opt/x')).toEqual([
@@ -528,7 +528,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('explains a command that could not start as the configured user', async () => {
-    const provider = tenki({ apiKey: 'tk_test', user: 'nobody' });
+    const provider = luxor({ apiKey: 'tk_test', user: 'nobody' });
     const sandbox = await provider.sandbox.create();
     vi.spyOn(sharedSession, 'exec').mockResolvedValue(
       { stdout: new Uint8Array(), stderr: new Uint8Array(), exitCode: -1, durationMs: 3, status: 'FAILED' } as any,
@@ -542,7 +542,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('starts exec in cwd as the configured user, and only then', async () => {
-    const userSandbox = await tenki({ apiKey: 'tk_test', user: 'nobody' }).sandbox.create();
+    const userSandbox = await luxor({ apiKey: 'tk_test', user: 'nobody' }).sandbox.create();
     await userSandbox.runCommand('ls', { cwd: '/srv' });
     expect(lastExec?.options).toMatchObject({ user: 'nobody', cwd: '/srv' });
     expect(lastExec?.args).toEqual(['-lc', `cd '/srv' && ls`]);
@@ -551,13 +551,13 @@ describe('luxor provider (mocked SDK)', () => {
     await userSandbox.runCommand('ls');
     expect(lastExec?.options).not.toHaveProperty('cwd');
 
-    const defaultSandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    const defaultSandbox = await luxor({ apiKey: 'tk_test' }).sandbox.create();
     await defaultSandbox.runCommand('ls', { cwd: '/srv' });
     expect(lastExec?.options).not.toHaveProperty('cwd');
   });
 
   it('keeps stderr and the background result unchanged without a user', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     vi.spyOn(sharedSession, 'exec').mockResolvedValue(
       { stdout: new Uint8Array(), stderr: new Uint8Array(), exitCode: -1, durationMs: 3, status: 'FAILED' } as any,
@@ -567,13 +567,13 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('rejects a non-string user with a clear error', async () => {
-    const provider = tenki({ apiKey: 'tk_test', user: 0 as any });
+    const provider = luxor({ apiKey: 'tk_test', user: 0 as any });
     const sandbox = await provider.sandbox.create();
     await expect(sandbox.runCommand('ls')).rejects.toThrow('"user" must be a string');
   });
 
   it('a rejected user surfaces the error instead of falling back', async () => {
-    const provider = tenki({ apiKey: 'tk_test', user: 'nobody-here' });
+    const provider = luxor({ apiKey: 'tk_test', user: 'nobody-here' });
     const sandbox = await provider.sandbox.create();
     vi.spyOn(sharedSession, 'writeFile').mockRejectedValue(new Error('[invalid_argument] unknown user "nobody-here"'));
     const exec = vi.spyOn(sharedSession, 'exec');
@@ -582,12 +582,12 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('has the right name', () => {
-    expect(tenki({ apiKey: 'tk_test' }).name).toBe('tenki');
+    expect(luxor({ apiKey: 'tk_test' }).name).toBe('luxor');
   });
 
   it('creates with server-inferred scope and maps options', async () => {
     vi.stubEnv('TENKI_WORKSPACE_ID', '');
-    const provider = tenki({ apiKey: 'tk_test', memoryMb: 8192 });
+    const provider = luxor({ apiKey: 'tk_test', memoryMb: 8192 });
     const sandbox = await provider.sandbox.create({
       envs: { NODE_ENV: 'production' },
       timeout: 60_000,
@@ -602,14 +602,14 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('passes an explicit workspace and ignores legacy project scope', async () => {
-    const provider = tenki({ apiKey: 'tk_test', workspaceId: 'ws_x', projectId: 'proj_x' });
+    const provider = luxor({ apiKey: 'tk_test', workspaceId: 'ws_x', projectId: 'proj_x' });
     await provider.sandbox.create();
     expect(lastCreateOptions).toMatchObject({ workspaceId: 'ws_x' });
     expect(lastCreateOptions).not.toHaveProperty('projectId');
   });
 
   it('runCommand wraps the command in sh -lc', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     const result = await sandbox.runCommand('echo "hello"');
     expect(lastExec?.command).toBe('sh');
@@ -619,14 +619,14 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('runCommand honors cwd by prefixing a quoted cd', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await sandbox.runCommand('ls', { cwd: '/work' });
     expect(lastExec?.args?.[1]).toBe("cd '/work' && ls");
   });
 
   it.each([0, 137])('reports a timed-out command as failure when its exit code is %i', async (exitCode) => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     const exec = vi.spyOn(sharedSession, 'exec').mockResolvedValueOnce({
       status: 'TIMED_OUT',
@@ -647,7 +647,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('keeps normal nonzero exits and output unchanged', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     vi.spyOn(sharedSession, 'exec').mockResolvedValueOnce({
       stdout: enc.encode('stdout'),
@@ -661,7 +661,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('explains a timeout even when the guest produced no stderr', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     vi.spyOn(sharedSession, 'exec').mockResolvedValueOnce({
       status: 'TIMED_OUT',
@@ -676,7 +676,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('passes the provider timeout through and lets a command override it', async () => {
-    const provider = tenki({ apiKey: 'tk_test', timeout: 300 });
+    const provider = luxor({ apiKey: 'tk_test', timeout: 300 });
     const sandbox = await provider.sandbox.create();
     const exec = vi.spyOn(sharedSession, 'exec');
     await sandbox.runCommand('true');
@@ -686,7 +686,7 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('runCommand passes per-command env vars through to exec', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await sandbox.runCommand('printenv FOO', { env: { FOO: 'bar baz', QUOTED: `it's "quoted"` } });
     // Env goes through Luxor's native exec env (execve), not shell prefixing,
@@ -696,14 +696,14 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('background commands also receive per-command env vars', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await sandbox.runCommand('server --start', { background: true, env: { PORT: '3000' } });
     expect(lastExec?.env).toEqual({ PORT: '3000' });
   });
 
   it('reassembles multi-byte UTF-8 characters split across output chunks', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
 
     // "héllo🌍" with the é (2 bytes) and 🌍 (4 bytes) split across chunks.
@@ -727,18 +727,18 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('background commands are detached from the output stream', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     const result = await sandbox.runCommand('python3 -m http.server 3000', { background: true });
     expect(lastExec?.args?.[1]).toContain('>/dev/null 2>&1 </dev/null &');
     expect(result.exitCode).toBe(0);
   });
 
-  it('getInfo reports tenki provider and running status', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+  it('getInfo reports luxor provider and running status', async () => {
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     const info = await sandbox.getInfo();
-    expect(info.provider).toBe('tenki');
+    expect(info.provider).toBe('luxor');
     expect(info.status).toBe('running');
     expect(info.id).toBe('sbx_123');
     expect(info.metadata?.workspaceId).toBe('ws_1');
@@ -746,13 +746,13 @@ describe('luxor provider (mocked SDK)', () => {
   });
 
   it('getUrl exposes the port and returns the preview URL', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     expect(await sandbox.getUrl({ port: 3000 })).toBe('https://sbx-123-3000.sb.tenki.sh');
   });
 
   it('filesystem round-trips through native Luxor fs', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
 
     await sandbox.filesystem.writeFile('/work/a.txt', 'data');
@@ -772,17 +772,17 @@ describe('luxor provider (mocked SDK)', () => {
 
   it('getById returns null when the session is not found', async () => {
     shouldNotFind = true;
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     expect(await provider.sandbox.getById('nope')).toBeNull();
   });
 
   it('getById returns null for malformed (non-UUID) ids', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     expect(await provider.sandbox.getById('malformed')).toBeNull();
   });
 
   it('destroy closes the session and tolerates already-gone sandboxes', async () => {
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await sandbox.destroy();
     expect(sharedSession.closed).toBe(true);
@@ -795,7 +795,7 @@ describe('luxor provider (mocked SDK)', () => {
     const held = Object.assign(new FakeSession(), { id: 'sbx_held' });
     vi.spyOn(FakeLuxorSandbox.prototype, 'createAndWait').mockResolvedValueOnce(held);
     const get = vi.spyOn(FakeLuxorSandbox.prototype, 'get');
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await sandbox.destroy();
     expect(held.closed).toBe(true);
@@ -809,7 +809,7 @@ describe('luxor provider (mocked SDK)', () => {
   it('destroy reuses the session getById fetched', async () => {
     const fetched = Object.assign(new FakeSession(), { id: 'sbx_fetched' });
     const get = vi.spyOn(FakeLuxorSandbox.prototype, 'get').mockResolvedValueOnce(fetched);
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     await provider.sandbox.getById('sbx_fetched');
     await provider.sandbox.destroy('sbx_fetched');
     expect(get).toHaveBeenCalledTimes(1);
@@ -820,8 +820,8 @@ describe('luxor provider (mocked SDK)', () => {
     const held = Object.assign(new FakeSession(), { id: 'sbx_other_key' });
     vi.spyOn(FakeLuxorSandbox.prototype, 'createAndWait').mockResolvedValueOnce(held);
     const get = vi.spyOn(FakeLuxorSandbox.prototype, 'get');
-    await tenki({ apiKey: 'tk_a' }).sandbox.create();
-    await tenki({ apiKey: 'tk_b' }).sandbox.destroy('sbx_other_key');
+    await luxor({ apiKey: 'tk_a' }).sandbox.create();
+    await luxor({ apiKey: 'tk_b' }).sandbox.destroy('sbx_other_key');
     expect(get).toHaveBeenCalledWith('sbx_other_key');
     expect(held.closed).toBe(false);
   });
@@ -831,7 +831,7 @@ describe('luxor provider (mocked SDK)', () => {
     vi.spyOn(FakeLuxorSandbox.prototype, 'createAndWait').mockResolvedValueOnce(held);
     vi.spyOn(held, 'close').mockRejectedValueOnce(new Error('[unavailable] connection reset'));
     const get = vi.spyOn(FakeLuxorSandbox.prototype, 'get');
-    const sandbox = await tenki({ apiKey: 'tk_test' }).sandbox.create();
+    const sandbox = await luxor({ apiKey: 'tk_test' }).sandbox.create();
     await expect(sandbox.destroy()).rejects.toThrow('connection reset');
     await sandbox.destroy();
     expect(held.closed).toBe(true);
@@ -843,7 +843,7 @@ describe('luxor provider (mocked SDK)', () => {
     vi.spyOn(FakeLuxorSandbox.prototype, 'createAndWait').mockResolvedValueOnce(held);
     vi.spyOn(held, 'close').mockRejectedValueOnce(new SessionNotFoundError('gone'));
     const get = vi.spyOn(FakeLuxorSandbox.prototype, 'get');
-    const provider = tenki({ apiKey: 'tk_test' });
+    const provider = luxor({ apiKey: 'tk_test' });
     const sandbox = await provider.sandbox.create();
     await expect(sandbox.destroy()).resolves.toBeUndefined();
     await provider.sandbox.destroy('sbx_expired');
@@ -865,7 +865,7 @@ describe('luxor provider (mocked SDK)', () => {
       }
     };
     try {
-      await expect(tenki({}).sandbox.create()).rejects.toThrow(/Missing API key for Luxor/);
+      await expect(luxor({}).sandbox.create()).rejects.toThrow(/Missing API key for Luxor/);
 
       process.env.LUXOR_API_KEY = 'lx_new';
       process.env.LUXOR_API_URL = 'https://luxor.example';
@@ -873,26 +873,21 @@ describe('luxor provider (mocked SDK)', () => {
       process.env.LUXORAI_API_URL = 'https://luxorai.example';
       process.env.TENKI_API_KEY = 'tk_legacy';
       process.env.TENKI_API_URL = 'https://tenki.example';
-      await tenki({}).sandbox.create();
+      await luxor({}).sandbox.create();
       expect(lastClientOptions).toEqual({ authToken: 'lx_new', baseUrl: 'https://luxor.example' });
 
       delete process.env.LUXOR_API_KEY;
       delete process.env.LUXOR_API_URL;
-      await tenki({}).sandbox.create();
+      await luxor({}).sandbox.create();
       expect(lastClientOptions).toEqual({ authToken: 'lx_ai', baseUrl: 'https://luxorai.example' });
 
       delete process.env.LUXORAI_API_KEY;
       delete process.env.LUXORAI_API_URL;
-      await tenki({}).sandbox.create();
+      await luxor({}).sandbox.create();
       expect(lastClientOptions).toEqual({ authToken: 'tk_legacy', baseUrl: 'https://tenki.example' });
     } finally {
       restore();
     }
-  });
-
-  it('exports tenki as a deprecated alias of luxor', () => {
-    expect(tenki).toBe(luxor);
-    expect(tenki({ apiKey: 'lx_test' }).name).toBe('tenki');
   });
 
   it('throws a helpful error when no API key is configured', async () => {
@@ -904,7 +899,7 @@ describe('luxor provider (mocked SDK)', () => {
     const saved = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
     for (const name of envNames) delete process.env[name];
     try {
-      const provider = tenki({});
+      const provider = luxor({});
       await expect(provider.sandbox.create()).rejects.toThrow(/Missing API key for Luxor/);
     } finally {
       for (const name of envNames) {

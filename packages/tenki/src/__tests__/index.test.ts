@@ -1,19 +1,35 @@
-import { runProviderTestSuite } from '@computesdk/test-utils';
-import { luxor } from '../index';
+import { describe, expect, it } from 'vitest';
+import * as current from '@computesdk/luxor';
+import * as currentMetadata from '@computesdk/luxor/metadata';
+import * as legacy from '../index';
+import * as legacyMetadata from '../metadata';
+import type { TenkiConfig } from '../index';
 
-runProviderTestSuite({
-  name: 'tenki',
-  provider: luxor({
-    apiKey: process.env.LUXOR_API_KEY ?? process.env.LUXOR_AUTH_TOKEN ?? process.env.LUXORAI_API_KEY ?? process.env.LUXORAI_AUTH_TOKEN ?? process.env.TENKI_API_KEY ?? process.env.TENKI_AUTH_TOKEN,
-    workspaceId: process.env.LUXOR_WORKSPACE_ID ?? process.env.LUXORAI_WORKSPACE_ID ?? process.env.TENKI_WORKSPACE_ID,
-  }),
-  supportsFilesystem: true,
-  supportsGetUrl: true,
-  // Luxor serves onStdout/onStderr by tailing the command's output itself.
-  supportsStreaming: true,
-  supportsPauseResume: true,
-  supportsSnapshots: true,
-  skipIntegration: !['LUXOR_API_KEY','LUXOR_AUTH_TOKEN','LUXORAI_API_KEY','LUXORAI_AUTH_TOKEN','TENKI_API_KEY','TENKI_AUTH_TOKEN'].some((name) => process.env[name]),
-  // Luxor's data-plane filesystem API operates under the sandbox user's home.
-  filesystemBasePath: '/home/tenki',
+const config: TenkiConfig = { apiKey: 'lx_test' };
+
+describe('@computesdk/tenki (deprecated)', () => {
+  it('keeps the "tenki" provider id while @computesdk/luxor uses "luxor"', () => {
+    expect(legacy.luxor(config).name).toBe('tenki');
+    expect(legacy.luxorMetadata(config).name).toBe('tenki');
+    expect(current.luxor(config).name).toBe('luxor');
+    expect(current.luxorMetadata(config).name).toBe('luxor');
+  });
+
+  it('keeps the tenki aliases', () => {
+    expect(legacy.tenki).toBe(legacy.luxor);
+    expect(legacy.tenkiMetadata).toBe(legacy.luxorMetadata);
+    expect(legacyMetadata.tenkiMetadata).toBe(legacy.tenkiMetadata);
+  });
+
+  it('exports everything @computesdk/luxor does', () => {
+    expect(Object.keys(legacy)).toEqual(expect.arrayContaining(Object.keys(current)));
+    expect(Object.keys(legacyMetadata)).toEqual(expect.arrayContaining(Object.keys(currentMetadata)));
+  });
+
+  it('declares the same sizes and lifetime', () => {
+    const [old, now] = [legacy.tenki(config), current.luxor(config)];
+    expect(old.sizes.resolve('md')).toEqual(now.sizes.resolve('md'));
+    expect(old.sandbox.lifetime).toEqual(now.sandbox.lifetime);
+    expect(old.sandbox.pause).toEqual(now.sandbox.pause);
+  });
 });
