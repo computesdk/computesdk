@@ -120,6 +120,7 @@ export interface HttpRequest {
    * again after its connection failed once it may have reached the server.
    */
   idempotent: boolean;
+  signal?: AbortSignal;
 }
 
 export interface HttpAnswer {
@@ -153,7 +154,11 @@ function attempt(entry: Pooled, request: HttpRequest): Promise<HttpAnswer> {
     };
     let stream: ClientHttp2Stream;
     try {
-      stream = entry.session.request(headers, { endStream: request.body === undefined });
+      stream = entry.session.request(headers, {
+        endStream: request.body === undefined,
+        // Finish a submitted create so we can learn the resource ID and clean it up.
+        signal: request.method === 'POST' ? undefined : request.signal,
+      });
     } catch (error) {
       // The session closed or was sent GOAWAY since it was picked: nothing was sent.
       reject(new Unanswered(error, false, false, false));
@@ -251,11 +256,13 @@ function noAnswer(request: HttpRequest, failure: unknown, note: string): Error {
  * once more, on another session, when {@link mayResend} allows it.
  */
 export async function send(request: HttpRequest): Promise<HttpAnswer> {
+  request.signal?.throwIfAborted();
   const origin = request.url.origin;
   const first = pick(origin);
   try {
     return await attempt(first, request);
   } catch (error) {
+    request.signal?.throwIfAborted();
     if (!(error instanceof Unanswered)) throw error;
     if (!mayResend(request, error)) {
       throw noAnswer(request, error, error.answered ? '' : '. It was not sent again, as the server may have acted on it');
@@ -264,6 +271,7 @@ export async function send(request: HttpRequest): Promise<HttpAnswer> {
   try {
     return await attempt(pick(origin, first), request);
   } catch (error) {
+    request.signal?.throwIfAborted();
     throw noAnswer(request, error, ' (tried twice)');
   }
 }

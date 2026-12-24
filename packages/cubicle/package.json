@@ -55,7 +55,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@cubicle-hq/sdk": "^0.5.1",
+    "@cubicle-hq/sdk": "^0.5.2",
     "computesdk": "workspace:*"
   },
   "devDependencies": {
