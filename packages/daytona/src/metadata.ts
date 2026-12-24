@@ -1,14 +1,18 @@
 /**
- * What Daytona (v2 and v0) declares — sizes, regions, lifetime — without
+ * What Daytona (v2 and v0) declares — sizes, regions, GPUs (v0), lifetime — without
  * `@daytona/sdk`. `index.ts` and `v0.ts` pass these to `defineProvider`;
  * `daytonaMetadata` and `daytonaV0Metadata` are published as
  * `@computesdk/daytona/metadata` for callers that only need to price, size or
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
+import { createInstanceGpuManager, createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
+  GpuModel,
+  InstanceGpuManager,
+  InstanceGpuOffering,
+  InstanceGpuResolver,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
@@ -167,10 +171,65 @@ export function daytonaMetadata(config: DaytonaConfig = {}): {
   };
 }
 
+/** Whether a v0 create asks for a GPU, as the standard request or the native `resources.gpu`. */
+function requestsV0Gpu(options: unknown): boolean {
+  const native = options as { gpuClass?: unknown; resources?: { gpu?: unknown } } | undefined;
+  return native?.gpuClass !== undefined || (native?.resources?.gpu !== undefined && native.resources.gpu !== 0);
+}
+
 // https://www.daytona.io/docs/en/regions: shared regions are `us` and `eu`.
+// GPU sandboxes on shared regions run in Daytona's `earth` region: "Daytona selects
+// the shared region, ignores the requested target, and reports earth as the
+// sandbox target" (https://www.daytona.io/docs/en/sandboxes, GPU sandboxes).
 export const daytonaV0Regions: RegionResolver<DaytonaV0Config> = {
-  support: () => ({ placement: 'selectable', regions: { us: ['us'], eu: ['eu'] } }),
+  support: (_config, options) => requestsV0Gpu(options)
+    ? { placement: 'provider-placed', regions: {}, reason: 'Daytona runs GPU sandboxes in its shared earth region and ignores the requested target.' }
+    : { placement: 'selectable', regions: { us: ['us'], eu: ['eu'] } },
   nativeOptions: region => ({ target: region }),
+};
+
+/** v0 GPU type names (`GpuType` in @daytona/api-client 2.18). */
+const DAYTONA_V0_GPU_TYPES: Readonly<Partial<Record<GpuModel, string>>> = {
+  h100: 'H100',
+  h200: 'H200',
+  b200: 'B200',
+  b300: 'B300',
+  'rtx-pro-6000': 'RTX-PRO-6000',
+  'rtx-4090': 'RTX-4090',
+  'rtx-5090': 'RTX-5090',
+  l40s: 'L40S',
+  mi355x: 'MI355X',
+};
+
+/**
+ * v0 GPU sandboxes (https://www.daytona.io/docs/en/sandboxes, GPU sandboxes): up
+ * to 8 GPUs; "each GPU adds up to 16 vCPUs, 192GB RAM, and 512GB disk"; CPU and
+ * memory are set apart from the GPU. On-demand boxes wait for capacity and are
+ * not taken back. Spot boxes "can be terminated at any time without notice when
+ * an on-demand GPU sandbox needs the capacity", fail at once when no spot GPU is
+ * free, and need Tier 2 or higher (an account limit, left to Daytona's error).
+ * `resources` applies only to image-based creates, so a snapshot or template
+ * can't take a GPU request, and a create with no image boots `sizeImage`.
+ */
+export const daytonaV0Gpus: InstanceGpuResolver<DaytonaV0Config> = {
+  support: (_config, options) => {
+    const native = options as Record<string, unknown> | undefined;
+    if (options?.templateId !== undefined || options?.snapshotId !== undefined || native?.snapshot !== undefined) {
+      return { offerings: [], reason: 'A Daytona snapshot fixes its resources; drop templateId/snapshotId/snapshot to boot a GPU from an image.' };
+    }
+    const host = { kind: 'independent', maxVcpusPerGpu: 16, maxMemoryMiBPerGpu: 192 * 1024 } as const;
+    return {
+      offerings: (Object.keys(DAYTONA_V0_GPU_TYPES) as GpuModel[]).flatMap((model): InstanceGpuOffering[] => [
+        { model, counts: [1, 2, 4, 8], preemptible: false, host },
+        { model, counts: [1, 2, 4, 8], preemptible: true, host },
+      ]),
+    };
+  },
+  nativeOptions: (offering, count, config, options) => ({
+    ...((options as Record<string, unknown> | undefined)?.image === undefined && { image: config.sizeImage ?? 'node:22' }),
+    resources: { gpu: count, gpuType: DAYTONA_V0_GPU_TYPES[offering.model]! },
+    ...(offering.preemptible === true && { spot: true }),
+  }),
 };
 
 export const daytonaV0Sizes: InstanceSizeResolver<DaytonaV0Config> = (config, profile, options) => {
@@ -229,12 +288,14 @@ export function daytonaV0Metadata(config: DaytonaV0Config = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
+  readonly gpus: InstanceGpuManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'daytona-v0',
     sizes: createInstanceSizeManager(config, daytonaV0Sizes),
     regions: createRegionManager(config, daytonaV0Regions),
+    gpus: createInstanceGpuManager(config, daytonaV0Gpus),
     sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities, commandLimit: daytonaV0CommandLimit },
   };
 }

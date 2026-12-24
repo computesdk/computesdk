@@ -9,7 +9,7 @@ import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, Run
 import { InvalidError, ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
-import { modalCommandLimit, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
+import { modalCommandLimit, modalGpus, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
 import type { ModalConfig } from './metadata';
 
 export { modalMetadata };
@@ -188,6 +188,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   name: 'modal',
   regions: modalRegions,
   sizes: modalSizes,
+  gpus: modalGpus,
   methods: {
     instances: {
       lifetime: modalLifetime,

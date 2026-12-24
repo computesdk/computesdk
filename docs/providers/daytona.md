@@ -107,6 +107,35 @@ in the provider config to change it. `sizeClass` cannot be combined with
 `templateId`, `snapshotId` or `snapshot` (a snapshot fixes the resources), or
 with native `cpu`, `memory`, `resources`, `disk` or `gpu`.
 
+### GPUs
+
+On `daytona-v0`, `gpuClass` ([Sandbox GPUs](../reference/gpus.md)) sends
+`resources.gpu` and `resources.gpuType`, merged with the CPU/RAM of a
+`sizeClass`. Types: `H100`, `H200`, `B200`, `B300`, `RTX-PRO-6000`,
+`RTX-4090`, `RTX-5090`, `L40S` and `MI355X`, 1, 2, 4 or 8 per box. Each GPU
+allows up to 16 vCPU and 192 GiB RAM, so a `sizeClass` above that needs more
+GPUs.
+
+```typescript
+import { daytonaV0 } from '@computesdk/daytona'
+
+const provider = daytonaV0({ apiKey: process.env.DAYTONA_API_KEY })
+const sandbox = await provider.instances.create({ sizeClass: 'xl', gpuClass: { size: 'gpu-48' } })
+```
+
+A GPU request boots on-demand unless it sets `spot: true`, which sends
+`spot: true`: a spot box "can be terminated at any time without notice when
+an on-demand GPU sandbox needs the capacity", fails at once when no spot GPU
+is free, and needs Tier 2 or higher. On-demand GPU sandboxes wait for capacity
+and count against the organization's GPU quota
+(https://www.daytona.io/docs/en/sandboxes, GPU sandboxes).
+
+Like sizes, a GPU needs an image create (`node:22` unless `image` or
+`sizeImage` is set). Daytona runs GPU sandboxes on shared regions in its
+`earth` region and ignores the target, so a GPU create declares no region:
+`regionClass` is dropped as a preference and fails with `regionMode: 'only'`.
+v2 (`daytona`) declares no GPUs yet.
+
 ### Configuration Options
 
 ```typescript

@@ -1,13 +1,17 @@
 /**
- * What Modal declares — sizes, regions, lifetime — without the `modal` SDK.
+ * What Modal declares — sizes, regions, GPUs, lifetime — without the `modal` SDK.
  * `index.ts` passes these to `defineProvider`; `modalMetadata` is published as
  * `@computesdk/modal/metadata` for callers that only need to price, size or
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import { createInstanceGpuManager, createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
+  GpuModel,
+  InstanceGpuManager,
+  InstanceGpuOffering,
+  InstanceGpuResolver,
   InstanceSizeManager,
   InstanceSizeResolver,
   LifetimeCapabilities,
@@ -58,10 +62,53 @@ const GVISOR_VCPUS_PER_CORE = 2;
 const MODAL_SANDBOX_DISK_MIB = 512 * 1024;
 
 export function resolveSandboxRuntime<T extends string = 'vm' | 'gvisor'>(
-  options: { runtime?: T; gpu?: unknown },
+  options: { runtime?: T; gpu?: unknown; gpuClass?: unknown },
 ): T | 'vm' | 'gvisor' {
-  return options.runtime ?? (options.gpu ? 'gvisor' : 'vm');
+  return options.runtime ?? (options.gpu || options.gpuClass ? 'gvisor' : 'vm');
 }
+
+/**
+ * Modal's GPU names (https://modal.com/docs/guide/gpu), pinned: a plain `H100`
+ * "may be automatically upgraded to an H200" and a plain `A100` may run on an
+ * 80 GB card, so those use `H100!` and `A100-40GB`. The JS SDK sends the name
+ * upper-cased as the GPU type, with `:n` as the count (modal 0.12 `parseGpuConfig`).
+ */
+const MODAL_GPU_NAMES: Readonly<Partial<Record<GpuModel, string>>> = {
+  t4: 'T4',
+  l4: 'L4',
+  a10: 'A10',
+  l40s: 'L40S',
+  'a100-40': 'A100-40GB',
+  'a100-80': 'A100-80GB',
+  'rtx-pro-6000': 'RTX-PRO-6000',
+  h100: 'H100!',
+  h200: 'H200',
+  b200: 'B200',
+  b300: 'B300',
+};
+
+/**
+ * Every Modal GPU Sandbox can be preempted: "Modal Sandboxes are not subject to
+ * preemption, except in the case where a gpu requirement is specified", and
+ * `nonpreemptible` "is not supported for GPU Functions"
+ * (https://modal.com/docs/guide/preemption). So every offering is spot-only.
+ * Up to 8 GPUs per Sandbox, 4 for A10 (https://modal.com/docs/guide/gpu). CPU and
+ * memory are requested apart from the GPU.
+ */
+export const modalGpus: InstanceGpuResolver<ModalConfig> = {
+  support: () => ({
+    offerings: (Object.keys(MODAL_GPU_NAMES) as GpuModel[]).map((model): InstanceGpuOffering => ({
+      model,
+      counts: model === 'a10' ? [1, 2, 4] : [1, 2, 4, 8],
+      preemptible: true,
+      host: { kind: 'independent' },
+    })),
+  }),
+  nativeOptions: (offering, count) => {
+    const name = MODAL_GPU_NAMES[offering.model]!;
+    return { gpu: count === 1 ? name : `${name}:${count}` };
+  },
+};
 
 // https://modal.com/docs/guide/region-selection: Modal's own names are the standard areas.
 export const modalRegions: RegionResolver<ModalConfig> = {
@@ -121,19 +168,21 @@ export const modalSizes: InstanceSizeResolver<ModalConfig> = (_config, profile, 
 
 /**
  * The provider's declarations for a config, matching `modal(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `gpus` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the SDK.
  */
 export function modalMetadata(config: ModalConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
+  readonly gpus: InstanceGpuManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'modal',
     sizes: createInstanceSizeManager(config, modalSizes),
     regions: createRegionManager(config, modalRegions),
+    gpus: createInstanceGpuManager(config, modalGpus),
     sandbox: { lifetime: { ...modalLifetime, extendable: false }, commandLimit: modalCommandLimit },
   };
 }

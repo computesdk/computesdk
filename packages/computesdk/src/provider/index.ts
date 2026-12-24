@@ -96,6 +96,10 @@ export type { InstanceSizeClass, InstanceSizeProfile, InstanceSizeResources, Ins
 export { applyInstanceSizePatch } from './sizes';
 export { createRegionManager, applyRegionPatch } from './regions';
 export type { RegionResolver } from './regions';
+export { createInstanceGpuManager, applyGpuPatch } from './gpus';
+export type { InstanceGpuResolver, InstanceGpuSupport } from './gpus';
+export { GPU_MODELS, GPU_MODEL_NAMES, GPU_SIZE_CLASSES, GPU_COUNTS, InstanceGpuError, isGpuModel, isGpuSizeClass, gpuSizeMemoryGB, gpuModelCovers, largestGpuSizeCovered, normalizeGpuRequest, getGpuRequest, matchGpuOfferings, isInstanceGpuManager, assertGpuSupported } from '../gpus';
+export type { GpuVendor, GpuModelInfo, GpuModel, GpuSizeClass, GpuCount, GpuRequest, NormalizedGpuRequest, InstanceGpuHost, InstanceGpuOffering, InstanceGpuStatus, InstanceGpuErrorCode, InstanceGpuResolution, InstanceGpuMetadata, InstanceGpuManager } from '../gpus';
 export { RegionError, REGION_CLASSES, US_REGION_CLASSES, REGION_UMBRELLAS, REGION_MODES, isRegionClass, isRegionManager, regionIdsFor } from '../regions';
 export type { RegionClass, RegionMode, RegionPlacementKind, RegionSupport, RegionPlacement, RegionResolution, RegionManager, RegionErrorCode } from '../regions';
 export * from './shell-scripts';
