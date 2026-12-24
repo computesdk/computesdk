@@ -36,8 +36,8 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [corevelos](../../packages/corevelos/src/metadata.ts#L157) | 1 d | 10 min | Yes | Yes | Excluded | 10 min (untimed 2 min) |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L143) | No cap | — | — | Yes | Eligible | Unknown (untimed 1 min) |
 | [cubicle](../../packages/cubicle/src/metadata.ts#L98) | No cap | — | — | Yes | Eligible | 7 d (untimed 1 min) |
-| [daytona-v0](../../packages/daytona/src/metadata.ts#L127) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
-| [daytona](../../packages/daytona/src/metadata.ts#L127) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
+| [daytona-v0](../../packages/daytona/src/metadata.ts#L131) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
+| [daytona](../../packages/daytona/src/metadata.ts#L131) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |
 | [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
@@ -69,7 +69,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | Yes | Eligible | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
-| [modal](../../packages/modal/src/metadata.ts#L43) | 1 d | 5 min | — | — | Excluded | Unknown |
+| [modal](../../packages/modal/src/metadata.ts#L47) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L163) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
 | [namespace](../../packages/namespace/src/metadata.ts#L136) | Unknown | 1 h | Yes | — | Excluded | 5 min |
 | [neevcloud](../../packages/neevcloud/src/index.ts#L48) | No cap | — | Yes | Yes | Eligible | Unknown |

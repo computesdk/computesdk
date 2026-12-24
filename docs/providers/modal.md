@@ -110,6 +110,28 @@ with `cpu`, `cpuLimit`, `memory`, `memoryMiB`, or `memoryLimitMiB`, and a
 `experimentalOptions.vm_sidecar_memory_reserve_mib` reserve is `unsupported`
 because it boots the main VM below the size.
 
+### GPUs
+
+`gpuClass` ([Sandbox GPUs](../reference/gpus.md)) sends Modal's `gpu` option.
+Modal can preempt every GPU Sandbox ("Modal Sandboxes are not subject to
+preemption, except in the case where a gpu requirement is specified",
+https://modal.com/docs/guide/preemption), so a GPU request needs `spot: true`:
+
+```typescript
+const sandbox = await compute.instances.create({ sizeClass: 'md', gpuClass: { model: 'h100', spot: true } });
+```
+
+| `gpuClass` model | Modal `gpu` |
+| --- | --- |
+| `t4`, `l4`, `a10`, `l40s` | `T4`, `L4`, `A10`, `L40S` |
+| `a100-40`, `a100-80` | `A100-40GB`, `A100-80GB` |
+| `rtx-pro-6000` | `RTX-PRO-6000` |
+| `h100` | `H100!` (pinned: a plain `H100` may run on an H200) |
+| `h200`, `b200`, `b300` | `H200`, `B200`, `B300` |
+
+Counts are 1, 2, 4 or 8 (A10: up to 4), sent as `H100!:2`. GPU Sandboxes run
+under gVisor, and `sizeClass` sets their CPU and memory as above.
+
 ### Configuration Options
 
 ```typescript

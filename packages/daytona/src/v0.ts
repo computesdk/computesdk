@@ -16,6 +16,7 @@ import type {
 } from '@computesdk/provider';
 import {
   daytonaV0CommandLimit,
+  daytonaV0Gpus,
   daytonaV0Lifetime,
   daytonaV0Metadata,
   daytonaV0PauseCapabilities,
@@ -116,6 +117,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
   name: 'daytona-v0',
   regions: daytonaV0Regions,
   sizes: daytonaV0Sizes,
+  gpus: daytonaV0Gpus,
   methods: {
     instances: {
       create: async (config: DaytonaV0Config, options?: CreateInstanceOptions) => {

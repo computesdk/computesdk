@@ -94,5 +94,7 @@ export { InstanceSizeError, INSTANCE_SIZE_PROFILES, isInstanceSizeManager, isVal
 export { InstanceLifetimeError, isLifetimeMs, extendFromNowMs, lifetimeFits, lifetimeForPlan, lifetimeSeconds, lifetimeMinutes } from 'computesdk';
 export type { InstanceLifetimeErrorCode } from 'computesdk';
 export { createRegionManager, applyRegionPatch, RegionError, REGION_CLASSES, US_REGION_CLASSES, REGION_UMBRELLAS, REGION_MODES, isRegionClass, isRegionManager, regionIdsFor } from 'computesdk';
+export { createInstanceGpuManager, applyGpuPatch, GPU_MODELS, GPU_MODEL_NAMES, GPU_SIZE_CLASSES, GPU_COUNTS, InstanceGpuError, isGpuModel, isGpuSizeClass, gpuSizeMemoryGB, gpuModelCovers, largestGpuSizeCovered, normalizeGpuRequest, getGpuRequest, matchGpuOfferings, isInstanceGpuManager, assertGpuSupported } from 'computesdk';
+export type { InstanceGpuResolver, InstanceGpuSupport, GpuVendor, GpuModelInfo, GpuModel, GpuSizeClass, GpuCount, GpuRequest, NormalizedGpuRequest, InstanceGpuHost, InstanceGpuOffering, InstanceGpuStatus, InstanceGpuErrorCode, InstanceGpuResolution, InstanceGpuMetadata, InstanceGpuManager } from 'computesdk';
 export type { RegionResolver, RegionClass, RegionMode, RegionPlacementKind, RegionSupport, RegionPlacement, RegionResolution, RegionManager, RegionErrorCode } from 'computesdk';
 export type { InstanceSizeClass, InstanceSizeProfile, InstanceSizeResources, InstanceSizeManager, InstanceSizeResolution, InstanceSizeMetadata, InstanceSizeStatus, InstanceSizeErrorCode, InstanceSizeNativeOptions, InstanceSizeNativeValue } from 'computesdk';

@@ -17,6 +17,7 @@ These references describe the common interfaces used by direct adapters. For hos
 * [compute.instances](reference/compute.instances.md)
 * [Sandbox sizes](reference/sizes.md)
 * [Sandbox regions](reference/regions.md)
+* [Sandbox GPUs](reference/gpus.md)
 
 ## Contributing
 

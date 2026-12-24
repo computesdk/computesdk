@@ -524,6 +524,14 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    */
   regionMode?: import('../regions').RegionMode;
   /**
+   * Standard GPU request: a GPU size (least GPU memory per GPU) or exact models, a count,
+   * and whether a box the provider can take back is acceptable (`spot`, default false).
+   * Never aliases a provider-native `gpu`. Pins the normally selected provider like `sizeClass`;
+   * a provider that declares no matching GPU fails before create. Combines with `sizeClass`,
+   * which sets the host CPU/RAM where the provider lets them be set apart from the GPU.
+   */
+  gpuClass?: import('../gpus').GpuRequest;
+  /**
    * Select the provider's ephemeral compute surface when it offers both
    * ephemeral and persistent instances.
    *
@@ -679,6 +687,8 @@ export interface Instance {
   readonly sizing?: import('../sizes').InstanceSizeMetadata;
   /** Set at create when `regionClass` was resolved locally; `matched: null` means no preference could be met. */
   readonly regionPlacement?: import('../regions').RegionPlacement;
+  /** Set at create when `gpuClass` was resolved: the GPU the adapter declares it booted. */
+  readonly gpuPlacement?: import('../gpus').InstanceGpuMetadata;
 
   /**
    * Attach a volume to this running instance — present only on providers

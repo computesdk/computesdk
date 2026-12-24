@@ -9,6 +9,7 @@ import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from './route
 
 import { assertInstanceSizeSupported, hasInstanceSizeRequest, validateInstanceSizeOptions } from './sizes';
 import { assertRegionSupported, getRegionRequest, isRegionManager } from './regions';
+import { assertGpuSupported, getGpuRequest } from './gpus';
 import { InstanceLifetimeError, resolveLifetimeOptions } from './lifetime';
 
 import type {
@@ -124,7 +125,7 @@ export interface ExplicitComputeConfig {
   providerStrategy?: 'priority' | 'round-robin';
   /**
    * Retry the next provider when create fails (legacy creates only).
-   * A defined sizeClass, or regionClass with regionMode 'only', pins one normally selected provider: unknown capability,
+   * A defined sizeClass or gpuClass, or regionClass with regionMode 'only', pins one normally selected provider: unknown capability,
    * invalid/conflicting requests, and native auth/capacity/create errors never
    * reroute, even when true. Native errors retain their original identity.
    */
@@ -307,6 +308,7 @@ class ComputeManager {
   private async createWithFallback(options?: CreateInstanceOptions): Promise<InstanceInterface> {
     if (hasInstanceSizeRequest(options)) validateInstanceSizeOptions(options!);
     const regionRequest = getRegionRequest(options);
+    const gpuRequest = getGpuRequest(options);
     const preferredProviderName = options?.provider;
     // `provider` is routing metadata consumed by ComputeManager. `kind` is
     // reserved vocabulary (not yet in the type): strip it too so callers
@@ -315,7 +317,7 @@ class ComputeManager {
     const { provider: _providerName, kind: _kind, ...providerOptions } = options || {};
     const candidates = this.getCreateCandidates(preferredProviderName);
     const canSelectAnotherProvider = this.fallbackOnError && !preferredProviderName;
-    const canFallback = canSelectAnotherProvider && providerOptions.sizeClass === undefined && regionRequest?.mode !== 'only';
+    const canFallback = canSelectAnotherProvider && providerOptions.sizeClass === undefined && !gpuRequest && regionRequest?.mode !== 'only';
     const errors: string[] = [];
     const providerErrors: unknown[] = [];
 
@@ -324,6 +326,7 @@ class ComputeManager {
         const manager = getInstanceManager(provider)!;
         const lifetimeOptions = resolveLifetimeOptions(getProviderLabel(provider, index), manager.lifetime, providerOptions)!;
         assertInstanceSizeSupported(provider, lifetimeOptions);
+        assertGpuSupported(provider, lifetimeOptions);
         assertRegionSupported(provider, providerOptions);
         // A preference is dropped for providers with no region contract rather than leaked as a native option.
         const createOptions = regionRequest && !isRegionManager(provider.regions)
@@ -410,6 +413,7 @@ class ComputeManager {
         throw new Error(`${subject} plan(); dry-run creates go through the ComputeSDK platform router.`);
       }
       assertInstanceSizeSupported(provider, providerOptions);
+      assertGpuSupported(provider, providerOptions);
       assertRegionSupported(provider, providerOptions);
       return manager.plan(providerOptions);
     },
@@ -435,6 +439,7 @@ class ComputeManager {
         throw new Error(`${subject} createMany(); sandbox groups go through the ComputeSDK platform router.`);
       }
       assertInstanceSizeSupported(provider, providerOptions);
+      assertGpuSupported(provider, providerOptions);
       assertRegionSupported(provider, providerOptions);
       const { group, instances } = await manager.createGroup(providerOptions as CreateInstanceGroupOptions);
       if (group.state === 'failed') throw new InstanceGroupError(group);
