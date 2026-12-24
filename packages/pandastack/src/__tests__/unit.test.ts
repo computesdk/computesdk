@@ -153,6 +153,7 @@ describe('getById, list and destroy', () => {
         info({ id: 'app-vm-2', template: 'base', metadata: { 'app.id': 'x' } }),
         info({ id: 'app-vm-3', template: 'app-abc-seed' }),
         info({ id: 'db', template: 'postgres-16-4g' }),
+        info({ id: 'db-2', template: 'postgres-17' }),
         info({ id: 'gone', status: 'deleted' }),
       ],
     })

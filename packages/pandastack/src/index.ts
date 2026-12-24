@@ -92,7 +92,7 @@ function textMetadata(options: CreateInstanceOptions | undefined): Record<string
 /** Hosted apps and managed databases run in sandboxes of the same workspace. They are not ours to list, or destroy. */
 function isManaged(info: SandboxInfo): boolean {
   const meta = info.metadata ?? {}
-  return meta.kind === 'app' || !!meta['app.id'] || /^(app-|postgres-16)/.test(info.template ?? '')
+  return meta.kind === 'app' || !!meta['app.id'] || /^(app-|postgres-)/.test(info.template ?? '')
 }
 
 async function runCommand(sandbox: Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
