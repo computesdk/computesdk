@@ -75,6 +75,7 @@ function addAuthFlags(c: Command): Command {
   return c
     .option('--api-key <key>', 'platform API key (or COMPUTE_API_KEY)')
     .option('--base-url <url>', 'platform base URL')
+    .option('--org <slug>', 'organization slug for this command (or $COMPUTE_ORG)')
     .option('--allow-untrusted-host', 'allow non-computesdk.com base URLs')
     .option('--json', 'print the raw response');
 }
@@ -181,9 +182,11 @@ function sleep(ms: number): Promise<void> {
 }
 
 export function registerTemplatesCommand(parent: Command): void {
-  const tpl = parent
-    .command('templates')
-    .description('Manage reusable sandbox templates and built-in platform starters')
+  const tpl = addAuthFlags(
+    parent
+      .command('templates')
+      .description('Manage reusable sandbox templates and built-in platform starters'),
+  )
     .enablePositionalOptions()
     .configureOutput({ outputError: usageErrorOutput });
 

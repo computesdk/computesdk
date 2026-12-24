@@ -9,21 +9,23 @@ const post = vi.fn();
 const patch = vi.fn();
 const del = vi.fn();
 const fakeClient = { get, post, patch, del };
+const clientMock = vi.fn(async () => fakeClient);
 
 vi.mock('../actions.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../actions.js')>();
-  return { ...actual, client: vi.fn(async () => fakeClient) };
+  return { ...actual, client: clientMock };
 });
 
 vi.mock('../onboarding.js', () => ({
   creationClient: vi.fn(async () => fakeClient),
 }));
 
+const { inheritParentOptions } = await import('../option-inheritance.js');
 const { registerSandboxesCommands } = await import('../sandboxes.js');
 const { parseConnectionFlag, resolveScriptInput } = await import('../templates-connections.js');
 
 function buildProgram(): Command {
-  const program = new Command().enablePositionalOptions().passThroughOptions().exitOverride();
+  const program = inheritParentOptions(new Command().enablePositionalOptions().passThroughOptions().exitOverride());
   registerSandboxesCommands(program);
   return program;
 }
@@ -345,5 +347,55 @@ describe('CLI templates and connections commands (nested and top-level)', () => 
     expect(out).toContain('tpl-\ufffd]52;c;cHduZWQ=\ufffd1');
     expect(out).toContain('openrouter\ufffd]52;c;cHduZWQ=\ufffd');
     expect(out).toContain('anthropic/claude\ufffd]52;c;cHduZWQ=\ufffd\ufffd[31m');
+  });
+
+  it('forwards --org <slug> before and after subcommands on templates and connections (top-level and instances)', async () => {
+    del.mockResolvedValue({ deleted: true, id: 'tpl-1' });
+    get.mockResolvedValue({
+      gateways: [{ id: 'openrouter', name: 'OpenRouter', connected: true, defaultModels: [], accountName: null }],
+      github: { connected: false, repos: [] },
+      subscriptions: [],
+    });
+
+    const cases: Array<{ argv: string[]; expectedOrg: string }> = [
+      { argv: ['templates', '--org', 'staging', 'delete', 'foo'], expectedOrg: 'staging' },
+      { argv: ['templates', 'delete', 'foo', '--org', 'staging'], expectedOrg: 'staging' },
+      { argv: ['instances', 'templates', '--org', 'staging', 'delete', 'foo'], expectedOrg: 'staging' },
+      { argv: ['instances', 'templates', 'delete', 'foo', '--org', 'staging'], expectedOrg: 'staging' },
+      { argv: ['templates', '--org', 'parent-org', 'delete', 'foo', '--org', 'leaf-org'], expectedOrg: 'leaf-org' },
+      { argv: ['connections', '--org', 'staging'], expectedOrg: 'staging' },
+      { argv: ['connections', '--org', 'staging', 'list'], expectedOrg: 'staging' },
+      { argv: ['connections', 'list', '--org', 'staging'], expectedOrg: 'staging' },
+      { argv: ['instances', 'connections', '--org', 'staging'], expectedOrg: 'staging' },
+      { argv: ['instances', 'connections', '--org', 'staging', 'list'], expectedOrg: 'staging' },
+      { argv: ['instances', 'connections', 'list', '--org', 'staging'], expectedOrg: 'staging' },
+    ];
+
+    for (const { argv, expectedOrg } of cases) {
+      clientMock.mockClear();
+      await buildProgram().parseAsync(argv, { from: 'user' });
+      expect(clientMock, `argv=${argv.join(' ')}`).toHaveBeenCalledWith(
+        expect.objectContaining({ org: expectedOrg }),
+      );
+    }
+  });
+
+  it('declares --org exactly once on templates, connections, and every subcommand', () => {
+    const program = buildProgram();
+    const check = (cmd: Command) => {
+      const orgOpts = cmd.options.filter((o) => o.long === '--org');
+      expect(orgOpts.length, `expected 1 --org option on ${cmd.name()}`).toBe(1);
+      for (const sub of cmd.commands) check(sub);
+    };
+    const topTemplates = program.commands.find((c) => c.name() === 'templates')!;
+    const topConnections = program.commands.find((c) => c.name() === 'connections')!;
+    const instances = program.commands.find((c) => c.name() === 'instances')!;
+    const nestedTemplates = instances.commands.find((c) => c.name() === 'templates')!;
+    const nestedConnections = instances.commands.find((c) => c.name() === 'connections')!;
+
+    for (const root of [topTemplates, topConnections, nestedTemplates, nestedConnections]) {
+      expect(root).toBeDefined();
+      check(root);
+    }
   });
 });

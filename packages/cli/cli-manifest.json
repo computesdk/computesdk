@@ -1905,360 +1905,6 @@
     {
       "path": [
         "instances",
-        "templates"
-      ],
-      "aliases": [
-        [
-          "sandboxes",
-          "templates"
-        ],
-        [
-          "sbx",
-          "templates"
-        ]
-      ],
-      "args": [],
-      "flags": [
-        "--org",
-        "--help"
-      ],
-      "summary": "Manage reusable sandbox templates and built-in platform starters"
-    },
-    {
-      "path": [
-        "instances",
-        "templates",
-        "list"
-      ],
-      "aliases": [
-        [
-          "instances",
-          "templates",
-          "ls"
-        ],
-        [
-          "sandboxes",
-          "templates",
-          "list"
-        ],
-        [
-          "sandboxes",
-          "templates",
-          "ls"
-        ],
-        [
-          "sbx",
-          "templates",
-          "list"
-        ],
-        [
-          "sbx",
-          "templates",
-          "ls"
-        ]
-      ],
-      "args": [],
-      "flags": [
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "List organization sandbox templates and built-in platform starters"
-    },
-    {
-      "path": [
-        "instances",
-        "templates",
-        "get"
-      ],
-      "aliases": [
-        [
-          "instances",
-          "templates",
-          "show"
-        ],
-        [
-          "sandboxes",
-          "templates",
-          "get"
-        ],
-        [
-          "sandboxes",
-          "templates",
-          "show"
-        ],
-        [
-          "sbx",
-          "templates",
-          "get"
-        ],
-        [
-          "sbx",
-          "templates",
-          "show"
-        ]
-      ],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Show one sandbox template (org template or platform starter) by UUID or slug"
-    },
-    {
-      "path": [
-        "instances",
-        "templates",
-        "create"
-      ],
-      "aliases": [
-        [
-          "sandboxes",
-          "templates",
-          "create"
-        ],
-        [
-          "sbx",
-          "templates",
-          "create"
-        ]
-      ],
-      "args": [
-        "<slug>"
-      ],
-      "flags": [
-        "--name",
-        "--description",
-        "--image",
-        "--size",
-        "--timeout-ms",
-        "--module",
-        "--connection",
-        "--secret",
-        "--port",
-        "--env",
-        "--setup-script",
-        "--warm-pool",
-        "--source-snapshot-id",
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Create an organization sandbox template"
-    },
-    {
-      "path": [
-        "instances",
-        "templates",
-        "update"
-      ],
-      "aliases": [
-        [
-          "sandboxes",
-          "templates",
-          "update"
-        ],
-        [
-          "sbx",
-          "templates",
-          "update"
-        ]
-      ],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--slug",
-        "--name",
-        "--description",
-        "--clear-description",
-        "--image",
-        "--clear-image",
-        "--size",
-        "--timeout-ms",
-        "--module",
-        "--clear-modules",
-        "--connection",
-        "--clear-connections",
-        "--secret",
-        "--clear-secrets",
-        "--port",
-        "--clear-ports",
-        "--env",
-        "--clear-env",
-        "--setup-script",
-        "--clear-setup-script",
-        "--warm-pool",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Update an organization sandbox template by UUID or slug"
-    },
-    {
-      "path": [
-        "instances",
-        "templates",
-        "delete"
-      ],
-      "aliases": [
-        [
-          "instances",
-          "templates",
-          "rm"
-        ],
-        [
-          "sandboxes",
-          "templates",
-          "delete"
-        ],
-        [
-          "sandboxes",
-          "templates",
-          "rm"
-        ],
-        [
-          "sbx",
-          "templates",
-          "delete"
-        ],
-        [
-          "sbx",
-          "templates",
-          "rm"
-        ]
-      ],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Delete an organization sandbox template by UUID or slug"
-    },
-    {
-      "path": [
-        "instances",
-        "templates",
-        "build"
-      ],
-      "aliases": [
-        [
-          "sandboxes",
-          "templates",
-          "build"
-        ],
-        [
-          "sbx",
-          "templates",
-          "build"
-        ]
-      ],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--wait",
-        "--wait-timeout",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Trigger an asynchronous Stage-2 OCI cache build for an organization template"
-    },
-    {
-      "path": [
-        "instances",
-        "connections"
-      ],
-      "aliases": [
-        [
-          "sandboxes",
-          "connections"
-        ],
-        [
-          "sbx",
-          "connections"
-        ]
-      ],
-      "args": [],
-      "flags": [
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--org",
-        "--help"
-      ],
-      "summary": "List org model gateway connections and connected GitHub repositories available to attach to sandboxes"
-    },
-    {
-      "path": [
-        "instances",
-        "connections",
-        "list"
-      ],
-      "aliases": [
-        [
-          "instances",
-          "connections",
-          "ls"
-        ],
-        [
-          "sandboxes",
-          "connections",
-          "list"
-        ],
-        [
-          "sandboxes",
-          "connections",
-          "ls"
-        ],
-        [
-          "sbx",
-          "connections",
-          "list"
-        ],
-        [
-          "sbx",
-          "connections",
-          "ls"
-        ]
-      ],
-      "args": [],
-      "flags": [
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "List available model gateway connections and GitHub repositories"
-    },
-    {
-      "path": [
-        "instances",
         "options"
       ],
       "aliases": [
@@ -3257,6 +2903,371 @@
     {
       "path": [
         "instances",
+        "templates"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates"
+        ],
+        [
+          "sbx",
+          "templates"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Manage reusable sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "list"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "templates",
+          "ls"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "list"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "ls"
+        ],
+        [
+          "sbx",
+          "templates",
+          "list"
+        ],
+        [
+          "sbx",
+          "templates",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List organization sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "get"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "templates",
+          "show"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "get"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "show"
+        ],
+        [
+          "sbx",
+          "templates",
+          "get"
+        ],
+        [
+          "sbx",
+          "templates",
+          "show"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show one sandbox template (org template or platform starter) by UUID or slug"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "create"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates",
+          "create"
+        ],
+        [
+          "sbx",
+          "templates",
+          "create"
+        ]
+      ],
+      "args": [
+        "<slug>"
+      ],
+      "flags": [
+        "--name",
+        "--description",
+        "--image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--connection",
+        "--secret",
+        "--port",
+        "--env",
+        "--setup-script",
+        "--warm-pool",
+        "--source-snapshot-id",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Create an organization sandbox template"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "update"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates",
+          "update"
+        ],
+        [
+          "sbx",
+          "templates",
+          "update"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--slug",
+        "--name",
+        "--description",
+        "--clear-description",
+        "--image",
+        "--clear-image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--clear-modules",
+        "--connection",
+        "--clear-connections",
+        "--secret",
+        "--clear-secrets",
+        "--port",
+        "--clear-ports",
+        "--env",
+        "--clear-env",
+        "--setup-script",
+        "--clear-setup-script",
+        "--warm-pool",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Update an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "delete"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "templates",
+          "rm"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "delete"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "rm"
+        ],
+        [
+          "sbx",
+          "templates",
+          "delete"
+        ],
+        [
+          "sbx",
+          "templates",
+          "rm"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Delete an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "build"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates",
+          "build"
+        ],
+        [
+          "sbx",
+          "templates",
+          "build"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an asynchronous Stage-2 OCI cache build for an organization template"
+    },
+    {
+      "path": [
+        "instances",
+        "connections"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "connections"
+        ],
+        [
+          "sbx",
+          "connections"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List org model gateway connections and connected GitHub repositories available to attach to sandboxes"
+    },
+    {
+      "path": [
+        "instances",
+        "connections",
+        "list"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "connections",
+          "ls"
+        ],
+        [
+          "sandboxes",
+          "connections",
+          "list"
+        ],
+        [
+          "sandboxes",
+          "connections",
+          "ls"
+        ],
+        [
+          "sbx",
+          "connections",
+          "list"
+        ],
+        [
+          "sbx",
+          "connections",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List available model gateway connections and GitHub repositories"
+    },
+    {
+      "path": [
+        "instances",
         "group"
       ],
       "aliases": [
@@ -3336,216 +3347,6 @@
         "--help"
       ],
       "summary": "Create a sandbox; compute new e2b . creates on e2b and syncs a local project to /app"
-    },
-    {
-      "path": [
-        "templates"
-      ],
-      "aliases": [],
-      "args": [],
-      "flags": [
-        "--org",
-        "--help"
-      ],
-      "summary": "Manage reusable sandbox templates and built-in platform starters"
-    },
-    {
-      "path": [
-        "templates",
-        "list"
-      ],
-      "aliases": [
-        [
-          "templates",
-          "ls"
-        ]
-      ],
-      "args": [],
-      "flags": [
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "List organization sandbox templates and built-in platform starters"
-    },
-    {
-      "path": [
-        "templates",
-        "get"
-      ],
-      "aliases": [
-        [
-          "templates",
-          "show"
-        ]
-      ],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Show one sandbox template (org template or platform starter) by UUID or slug"
-    },
-    {
-      "path": [
-        "templates",
-        "create"
-      ],
-      "aliases": [],
-      "args": [
-        "<slug>"
-      ],
-      "flags": [
-        "--name",
-        "--description",
-        "--image",
-        "--size",
-        "--timeout-ms",
-        "--module",
-        "--connection",
-        "--secret",
-        "--port",
-        "--env",
-        "--setup-script",
-        "--warm-pool",
-        "--source-snapshot-id",
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Create an organization sandbox template"
-    },
-    {
-      "path": [
-        "templates",
-        "update"
-      ],
-      "aliases": [],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--slug",
-        "--name",
-        "--description",
-        "--clear-description",
-        "--image",
-        "--clear-image",
-        "--size",
-        "--timeout-ms",
-        "--module",
-        "--clear-modules",
-        "--connection",
-        "--clear-connections",
-        "--secret",
-        "--clear-secrets",
-        "--port",
-        "--clear-ports",
-        "--env",
-        "--clear-env",
-        "--setup-script",
-        "--clear-setup-script",
-        "--warm-pool",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Update an organization sandbox template by UUID or slug"
-    },
-    {
-      "path": [
-        "templates",
-        "delete"
-      ],
-      "aliases": [
-        [
-          "templates",
-          "rm"
-        ]
-      ],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Delete an organization sandbox template by UUID or slug"
-    },
-    {
-      "path": [
-        "templates",
-        "build"
-      ],
-      "aliases": [],
-      "args": [
-        "<id>"
-      ],
-      "flags": [
-        "--wait",
-        "--wait-timeout",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "Trigger an asynchronous Stage-2 OCI cache build for an organization template"
-    },
-    {
-      "path": [
-        "connections"
-      ],
-      "aliases": [],
-      "args": [],
-      "flags": [
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--org",
-        "--help"
-      ],
-      "summary": "List org model gateway connections and connected GitHub repositories available to attach to sandboxes"
-    },
-    {
-      "path": [
-        "connections",
-        "list"
-      ],
-      "aliases": [
-        [
-          "connections",
-          "ls"
-        ]
-      ],
-      "args": [],
-      "flags": [
-        "--quiet",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--json",
-        "--help"
-      ],
-      "summary": "List available model gateway connections and GitHub repositories"
     },
     {
       "path": [
@@ -3865,6 +3666,227 @@
         "--help"
       ],
       "summary": "Resolve the provider's public URL for a port"
+    },
+    {
+      "path": [
+        "templates"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Manage reusable sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "templates",
+        "list"
+      ],
+      "aliases": [
+        [
+          "templates",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List organization sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "templates",
+        "get"
+      ],
+      "aliases": [
+        [
+          "templates",
+          "show"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show one sandbox template (org template or platform starter) by UUID or slug"
+    },
+    {
+      "path": [
+        "templates",
+        "create"
+      ],
+      "aliases": [],
+      "args": [
+        "<slug>"
+      ],
+      "flags": [
+        "--name",
+        "--description",
+        "--image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--connection",
+        "--secret",
+        "--port",
+        "--env",
+        "--setup-script",
+        "--warm-pool",
+        "--source-snapshot-id",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Create an organization sandbox template"
+    },
+    {
+      "path": [
+        "templates",
+        "update"
+      ],
+      "aliases": [],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--slug",
+        "--name",
+        "--description",
+        "--clear-description",
+        "--image",
+        "--clear-image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--clear-modules",
+        "--connection",
+        "--clear-connections",
+        "--secret",
+        "--clear-secrets",
+        "--port",
+        "--clear-ports",
+        "--env",
+        "--clear-env",
+        "--setup-script",
+        "--clear-setup-script",
+        "--warm-pool",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Update an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "templates",
+        "delete"
+      ],
+      "aliases": [
+        [
+          "templates",
+          "rm"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Delete an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "templates",
+        "build"
+      ],
+      "aliases": [],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an asynchronous Stage-2 OCI cache build for an organization template"
+    },
+    {
+      "path": [
+        "connections"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List org model gateway connections and connected GitHub repositories available to attach to sandboxes"
+    },
+    {
+      "path": [
+        "connections",
+        "list"
+      ],
+      "aliases": [
+        [
+          "connections",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List available model gateway connections and GitHub repositories"
     },
     {
       "path": [
