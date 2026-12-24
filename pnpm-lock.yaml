@@ -3153,8 +3153,8 @@ importers:
         specifier: ^16.0.0
         version: 16.6.1
       notte-sdk:
-        specifier: ^0.0.3
-        version: 0.0.3(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: ^1.10.47
+        version: 1.10.47(playwright-core@1.58.2)
       playwright-core:
         specifier: ^1.40.0
         version: 1.58.2
@@ -10402,8 +10402,14 @@ packages:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
     engines: {node: '>=0.10.0'}
 
-  notte-sdk@0.0.3:
-    resolution: {integrity: sha512-zDibN+s5/6DyXpZ304RQmMScZ91bjpVke67N29P5AjKOk4d3l2vJMM+tN5rL2BxtELiA/tmoh8JW5NhwmOna+w==}
+  notte-sdk@1.10.47:
+    resolution: {integrity: sha512-kBkME5MkGNZOLGOlOCXZDQgRFLCntXHIEXkTDDLafl9KFiqptKuLcLHhywgh8p76BNh32shbud7/Bgtbg/la+g==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      playwright-core: '>=1.40.0'
+    peerDependenciesMeta:
+      playwright-core:
+        optional: true
 
   novita-sandbox@2.1.7:
     resolution: {integrity: sha512-h2ChGR2d3oDO0dBYrDdViAD05NeHs10wi9ZfGw0x+3odcv+HUvvBgtf8V98od09XiHa861QUladzL2lTb9lu4w==}
@@ -11593,6 +11599,13 @@ packages:
   tinyspy@2.2.1:
     resolution: {integrity: sha512-KYad6Vy5VDWV4GH3fjpseMQ/XU2BhIYP7Vzd0LG44qRWm/Yt2WCOTicFdvmgo6gWaqooMQCawTtILVQJupKu7A==}
     engines: {node: '>=14.0.0'}
+
+  tldts-core@7.6.10:
+    resolution: {integrity: sha512-vzgx1/xfJPXPeq9CsQn1iWvAAlwRiMuy62EXUNo8Sxgb5T2BHKhSt0uFLmx0OCTIECZS5qwaRz1IdolM4UneRA==}
+
+  tldts@7.6.9:
+    resolution: {integrity: sha512-+fZ1JHVP1v8QVngQV2sh6E3gajCG6xB3rw8gteAud/JzE7zQn8THIA44Dtgz5maH7sjXpc6MHa5d7Q3QWBlCiQ==}
+    hasBin: true
 
   tmp@0.0.33:
     resolution: {integrity: sha512-jRCJlojKnZ3addtTOjdIqoRuPEKBvNXcGYqzO6zWZX8KfKEpnGY5jfggJQ3EjKuu8D4bJRr0y+cYJFmYbImXGw==}
@@ -19003,13 +19016,12 @@ snapshots:
 
   normalize-path@3.0.0: {}
 
-  notte-sdk@0.0.3(bufferutil@4.1.0)(utf-8-validate@6.0.6):
+  notte-sdk@1.10.47(playwright-core@1.58.2):
     dependencies:
-      ws: 8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      tldts: 7.6.9
       zod: 4.6.7
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
+    optionalDependencies:
+      playwright-core: 1.58.2
 
   novita-sandbox@2.1.7:
     dependencies:
@@ -20375,6 +20387,12 @@ snapshots:
   tinypool@0.8.4: {}
 
   tinyspy@2.2.1: {}
+
+  tldts-core@7.6.10: {}
+
+  tldts@7.6.9:
+    dependencies:
+      tldts-core: 7.6.10
 
   tmp@0.0.33:
     dependencies:
