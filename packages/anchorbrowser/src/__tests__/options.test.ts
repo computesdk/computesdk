@@ -115,6 +115,36 @@ describe('anchorbrowser option mapping', () => {
     });
   });
 
+  it('turns off the idle timeout for keepAlive', async () => {
+    const provider = anchorbrowser({ apiKey: 'test' });
+
+    await provider.session.create({ keepAlive: true });
+
+    expect(lastCall<{ body: unknown }>(sdk.createSession).body).toEqual({
+      session: { timeout: { idle_timeout: -1 } },
+    });
+  });
+
+  it('keeps the max duration from timeout when keepAlive is set', async () => {
+    const provider = anchorbrowser({ apiKey: 'test' });
+
+    await provider.session.create({ keepAlive: true, timeout: 1800 });
+
+    expect(lastCall<{ body: unknown }>(sdk.createSession).body).toEqual({
+      session: { timeout: { max_duration: 30, idle_timeout: -1 } },
+    });
+  });
+
+  it('leaves the idle timeout at the Anchor default without keepAlive', async () => {
+    const provider = anchorbrowser({ apiKey: 'test' });
+
+    await provider.session.create({ keepAlive: false, timeout: 600 });
+
+    expect(lastCall<{ body: unknown }>(sdk.createSession).body).toEqual({
+      session: { timeout: { max_duration: 10 } },
+    });
+  });
+
   it('sends Mac hardware from config even without session options', async () => {
     const provider = anchorbrowser({ apiKey: 'test', hardware: 'mac' });
 
