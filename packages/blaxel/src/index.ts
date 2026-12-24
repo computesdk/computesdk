@@ -623,10 +623,10 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 			// A Blaxel sandbox in standby keeps its memory, processes and files,
 			// and the next request wakes it. pause() asks for a standby through
 			// the sandbox's documented POST /standby and returns once the sandbox
-			// accepts it: the sandbox stops serving at once, and the control
-			// plane's STANDBY state only catches up seconds later, so waiting for
-			// it measured that lag, not the pause. resume() sends a request and
-			// waits for the answer.
+			// accepts it. The control plane's STANDBY state only catches up
+			// seconds later, so waiting for it measured that lag, not the pause.
+			// Acceptance is not a confirmation: see requestStandby. resume() sends
+			// a request and waits for the answer.
 			pause: async (sandbox: SandboxInstance): Promise<void> => requestStandby(sandbox),
 			resume: async (sandbox: SandboxInstance): Promise<void> =>
 				withBlaxelInstance(sandbox, async () => {
@@ -760,7 +760,10 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 /**
  * Puts the sandbox in standby through its documented POST /standby
  * (https://docs.blaxel.ai/api-reference/system/put-the-sandbox-in-standby).
- * A failed or refused call is an error: the sandbox was not paused.
+ * A failed or refused call is an error: the sandbox was not paused. A 2xx
+ * (usually 202) means the sandbox accepted the request; the platform can still
+ * ignore it in the cases that page lists (for example right after start), and
+ * this does not wait for the control plane to confirm.
  */
 async function requestStandby(sandbox: SandboxInstance): Promise<void> {
 	const name = sandbox.metadata?.name;
