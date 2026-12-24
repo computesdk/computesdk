@@ -311,6 +311,7 @@ npm install @computesdk/kosa8            # kosa8 microVM sandboxes
 npm install @computesdk/lightning        # Lightning AI provider
 npm install @computesdk/lizard           # Lizard Sandboxes provider
 npm install @computesdk/lumicage         # LumiCage provider
+npm install @computesdk/mabox            # Mabox Firecracker microVM sandboxes
 npm install @computesdk/maritime         # Maritime provider
 npm install @computesdk/modal            # Modal provider
 npm install @computesdk/microsandbox     # Local and cloud microsandbox provider
@@ -387,6 +388,7 @@ See individual provider READMEs for details:
 - **[@computesdk/lightning](./packages/lightning)** - Lightning AI cloud sandboxes for command execution and filesystem access
 - **[@computesdk/lizard](./packages/lizard)** - Lizard Sandboxes with command streaming, files and authenticated port URLs
 - **[@computesdk/lumicage](./packages/lumicage)** - E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots
+- **[@computesdk/mabox](./packages/mabox)** - Firecracker microVM sandboxes with Golden Snapshots, pause/resume, live disk snapshots, Edge raw file transfers, and persistent volumes
 - **[@computesdk/maritime](./packages/maritime)** - Firecracker microVM sandboxes with streaming output, files, port URLs, snapshots and templates
 - **[@computesdk/modal](./packages/modal)** - GPU computing, ML inference
 - **[@computesdk/miosa](./packages/miosa)** - Snapshot-backed Firecracker microVMs with native filesystem, preview URLs, and checkpoints

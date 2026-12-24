@@ -98,6 +98,7 @@
   * [Lizard](providers/lizard.md)
   * [LumiCage](providers/lumicage.md)
   * [Luxor](providers/tenki.md)
+  * [Mabox](providers/mabox.md)
   * [Maritime](providers/maritime.md)
   * [Microsandbox](providers/microsandbox.md)
   * [MIOSA](providers/miosa.md)
