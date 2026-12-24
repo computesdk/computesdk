@@ -1,5 +1,15 @@
 # @computesdk/cli
 
+## 2.8.1
+
+### Patch Changes
+
+- 042a9e6: Fix `--org <slug>` flag handling on `compute templates` and `compute connections` (and their `compute instances` aliases) so `--org` works both before and after subcommands without being silently dropped.
+- 24f2d0e: Add sandbox compose options (`template`, `modules`, `connections`, `repos`, `prompt`, `setupScript`) to the platform SDK and `compute new` / `compute instances create`, and add `templates` (CRUD + `build`) and `connections` commands under both `compute instances` and top-level `compute`.
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+  - @computesdk/platform@0.2.30
+
 ## 2.8.0
 
 ### Minor Changes
