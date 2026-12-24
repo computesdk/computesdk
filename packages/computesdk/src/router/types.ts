@@ -232,3 +232,67 @@ export interface SandboxGroupOptions {
   /** Most creates the group may start, replacements included. */
   maxAttempts?: number;
 }
+
+/** A model gateway connection reference attached to a sandbox or template. */
+export interface SandboxConnectionEntry {
+  id: string;
+  model?: string;
+}
+
+/** Accepted input shape for a connection reference ("openrouter" or { id, model }). */
+export type SandboxConnectionInput = string | SandboxConnectionEntry;
+
+/** GET /api/v1/sandboxes/connections response shape. */
+export interface SandboxConnectionCatalog {
+  gateways: Array<{
+    id: string;
+    name: string;
+    connected: boolean;
+    plan: boolean;
+    wires: Array<'chat' | 'responses' | 'anthropic'>;
+    defaultModels: string[];
+  }>;
+  subscriptions: Array<{
+    id: 'claude' | 'chatgpt';
+    name: string;
+    connected: boolean;
+    account: string | null;
+  }>;
+  github: {
+    connected: boolean;
+    repoCount: number;
+    repos: string[];
+  };
+}
+
+/** A built-in starter or organization sandbox template (/api/v1/sandbox-templates). */
+export interface SandboxTemplate {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  builtIn: boolean;
+  baseImage: string | null;
+  size: string | null;
+  timeoutMs: number | null;
+  modules: string[];
+  setupScript: string | null;
+  ports: number[];
+  secretNames: string[];
+  connections: SandboxConnectionEntry[];
+  env: Record<string, string>;
+  requiredCapabilities: string[];
+  persistent: boolean;
+  specHash: string;
+  cachedSnapshotId: string | null;
+  cachedSnapshotOwned: boolean;
+  cacheReady: boolean;
+  cacheStatus: 'none' | 'building' | 'ready' | 'failed';
+  cacheError: string | null;
+  warmPoolTarget: number;
+  warmPoolMaxIdleMs: number;
+  warmPoolMinBalanceMicroUsd: number | null;
+  warmPoolBanked: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
