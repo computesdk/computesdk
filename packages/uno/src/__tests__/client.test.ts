@@ -317,6 +317,52 @@ describe('uno provider', () => {
   })
 })
 
+describe('user option', () => {
+  const finished = (stdout = '') => () => [200, { run_id: 'r', status: 'finished', exit_code: 0, stdout, stderr: '' }] as [number, unknown]
+
+  it('runs commands as root through sudo, keeping cwd, env and PATH', async () => {
+    const calls = mockFetch([() => [201, box()], finished(), c => (c.method === 'GET' ? [200, box()] : finished()()), c => (c.method === 'GET' ? [200, box()] : finished()()), finished()])
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'root' })
+    const sandbox = await compute.sandbox.create()
+    await sandbox.runCommand('echo "$A"', { cwd: '/tmp', env: { A: '1', ENV: 'prod' } })
+    // A travels in the environment only: on sudo's command line its value would show in `ps`.
+    expect(calls[1].body).toMatchObject({
+      cmd: String.raw`sudo -n -E env "PATH=$PATH" "ENV=$ENV" timeout -k 5 300 bash -c "cd \"/tmp\" && echo \"\$A\""`,
+      env: { A: '1', ENV: 'prod' },
+      // The API's own timeout cannot kill root's processes; it only backs up the inner one.
+      timeout_s: 310,
+    })
+    const again = await compute.sandbox.getById('42')
+    await again!.runCommand('id -u', { timeout: 3_600_000 })
+    expect(calls.at(-1)!.body.cmd).toBe('sudo -n -E env "PATH=$PATH" timeout -k 5 3590 bash -c "id -u"')
+    expect(calls.at(-1)!.body.timeout_s).toBe(3600)
+  })
+
+  it('writes files as root with commands, not the file API, within the command limit', async () => {
+    const calls = mockFetch([() => [201, box()], ...Array.from({ length: 3 }, () => finished())])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'root' }).sandbox.create({
+      envs: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`SOME_LONG_VARIABLE_NAME_${i}`, '1'])),
+    })
+    await sandbox.filesystem.writeFile('/root/a "b" $c', 'x'.repeat(120_000))
+    const writes = calls.slice(1)
+    expect(writes).toHaveLength(3)
+    for (const c of writes) {
+      expect(c.url).toMatch(/\/run$/)
+      expect(c.body.cmd).toMatch(/^sudo -n -E /)
+      expect(Buffer.byteLength(c.body.cmd)).toBeLessThanOrEqual(64 * 1024)
+    }
+  })
+
+  it('leaves commands alone by default and refuses an unknown user', async () => {
+    const calls = mockFetch([() => [201, box()], finished()])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'uno' }).sandbox.create()
+    await sandbox.runCommand('id')
+    expect(calls[1].body.cmd).toBe('id')
+    await expect(uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'admin' as any }).sandbox.create()).rejects.toThrow(/"user" must be/)
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('create waits on the server', () => {
   const ready = (waited_ms = 380) => box({ wait: { outcome: 'ready', ready: true, waited_ms } })
 

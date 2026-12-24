@@ -42,6 +42,12 @@ export interface UnoConfig extends UnoClientOptions {
   region?: string
   /** OS template slug (see `GET /api/v1/box-templates`). Default `'ubuntu-24.04'`. */
   template?: string
+  /**
+   * User that commands and file operations run as: `'uno'` (default) or
+   * `'root'`. Root runs through the machine's passwordless `sudo` and keeps the
+   * environment: `HOME` and the working directory stay `/home/uno`.
+   */
+  user?: 'uno' | 'root'
   /** Default vCPUs when `create` does not say. Default 2. */
   vcpu?: number
   /** Default memory in MiB when `create` does not say. Default 2048. */
