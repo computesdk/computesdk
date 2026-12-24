@@ -23,6 +23,8 @@ export interface CommandResult {
   stderr: string;
   exitCode: number;
   durationMs: number;
+  /** True when the provider reports that it dropped part of `stdout` or `stderr`. */
+  truncated?: boolean;
 }
 
 /**

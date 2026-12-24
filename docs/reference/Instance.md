@@ -33,6 +33,7 @@ Execute shell commands in the sandbox with full control over execution environme
 - `stderr` (string): Standard error output from the command
 - `exitCode` (number): Exit code (0 for success, non-zero for errors)
 - `durationMs` (number): Command execution duration in milliseconds
+- `truncated` (boolean, optional): `true` when the provider reports that it dropped part of the output. On Sandbox Router, `runCommand` returns the last 1 MiB of each stream, or the last 4 MiB for commands with a `timeout` over 790 seconds. To get all of a larger output, pass `onStdout` / `onStderr` with a `timeout` of 790 seconds or less, or write it to a file
 
 **Examples:**
 

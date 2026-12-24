@@ -394,6 +394,28 @@ describe('runCommand', () => {
     expect(call.body).toEqual({ command: 'echo hi' });
   });
 
+  it('says when the platform returned only the end of the output', async () => {
+    const { sbx } = await makeSandbox(() =>
+      json({ commandId: 'c', exitCode: 0, durationMs: 1, stdout: 'end', stderr: '', truncated: true, stdoutBytes: 1_638_895, stderrBytes: 0 }),
+    );
+    expect(await sbx.runCommand('seq 250000')).toEqual({ stdout: 'end', stderr: '', exitCode: 0, durationMs: 1, truncated: true });
+  });
+
+  it('leaves truncated out when the platform returned all of the output', async () => {
+    const { sbx } = await makeSandbox(() =>
+      json({ commandId: 'c', exitCode: 0, durationMs: 1, stdout: 'all', stderr: '', truncated: false, stdoutBytes: 3, stderrBytes: 0 }),
+    );
+    expect(await sbx.runCommand('echo all')).not.toHaveProperty('truncated');
+  });
+
+  it('says when a long command returned only the end of the output', async () => {
+    const process = { jobId: 'job-1', status: 'exited', exitCode: 0, signal: null, startedAt: '2026-12-01T00:00:00Z', exitedAt: '2026-12-01T00:00:01Z' };
+    const { sbx } = await makeSandbox((call) =>
+      json({ process: call.url.endsWith('/wait') ? { ...process, stdout: 'end', stderr: '', truncated: true, stdoutBytes: 6_188_895, stderrBytes: 0 } : process }),
+    );
+    expect(await sbx.runCommand('seq 900000', { timeout: 800_000 })).toEqual({ stdout: 'end', stderr: '', exitCode: 0, durationMs: 1000, truncated: true });
+  });
+
   it('sends cwd and merges create envs under command env', async () => {
     const { sbx, calls } = await makeSandbox(
       () => json({ commandId: 'c', exitCode: 0, durationMs: 1, stdout: '', stderr: '' }),

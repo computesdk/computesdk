@@ -87,6 +87,8 @@ export interface SandboxProcessStatus extends SandboxProcess {
   stderr: string;
   stdoutBytes?: number | null;
   stderrBytes?: number | null;
+  /** True when a stream outgrew the buffer and only its end was kept. */
+  truncated?: boolean;
 }
 
 /** The commands route's JSON (non-SSE) result. */
@@ -96,6 +98,8 @@ export interface CommandResult {
   durationMs: number;
   stdout: string;
   stderr: string;
+  /** True when a stream passed the route's 1 MiB cap and only its end was kept. */
+  truncated?: boolean;
 }
 
 export interface FileEntry {

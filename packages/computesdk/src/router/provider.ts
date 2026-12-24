@@ -520,6 +520,7 @@ async function runTrackedCommand(
           stderr: status.stderr,
           exitCode: status.exitCode ?? 128,
           durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0,
+          ...(status.truncated && { truncated: true }),
         };
       }
     }
@@ -819,7 +820,13 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           }),
           false,
         );
-        return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, durationMs: res.durationMs };
+        return {
+          stdout: res.stdout,
+          stderr: res.stderr,
+          exitCode: res.exitCode,
+          durationMs: res.durationMs,
+          ...(res.truncated && { truncated: true }),
+        };
       },
 
       streamCommand: async (inst: PlatformInstance, command: string, options: RunCommandOptions): Promise<CommandResult> => {
