@@ -1,5 +1,11 @@
 # computesdk
 
+## 4.2.1
+
+### Patch Changes
+
+- 24f2d0e: Add sandbox compose options (`template`, `modules`, `connections`, `repos`, `prompt`, `setupScript`) to the platform SDK and `compute new` / `compute instances create`, and add `templates` (CRUD + `build`) and `connections` commands under both `compute instances` and top-level `compute`.
+
 ## 4.2.0
 
 ### Minor Changes
