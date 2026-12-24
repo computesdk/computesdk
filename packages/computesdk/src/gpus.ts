@@ -92,12 +92,15 @@ export interface GpuRequest {
   /** Exact models, in order of preference. */
   readonly model?: GpuModel | readonly GpuModel[];
   /** GPUs per box: 1, 2, 4 or 8. Default 1. */
-  readonly count?: number;
+  readonly count?: GpuCount;
   /**
-   * Also accept boxes the provider can stop to reclaim the GPU (spot,
-   * preemptible). Default false: only boxes the provider declares it won't
-   * take back. With true, a spot box is preferred over an on-demand one of
-   * the same model.
+   * Ask for a spot box: one the provider can stop to reclaim the GPU.
+   * Default false: only boxes the provider declares it won't take back. With
+   * true, the spot box of a model is used where the provider offers one, and
+   * a model with only on-demand boxes boots on-demand. A create picks one
+   * offering and never retries another, so where a provider offers both, a
+   * spot request gets the spot box and its terms (on Daytona, it fails at
+   * once when no spot GPU is free).
    */
   readonly spot?: boolean;
   /** With `size`: the GPU vendor. Default `nvidia`, since most GPU code is CUDA. */

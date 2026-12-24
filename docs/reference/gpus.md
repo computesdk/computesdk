@@ -9,7 +9,7 @@ create({ gpuClass: { size: 'gpu-24' } });                         // the smalles
 create({ gpuClass: { model: 'h100', count: 2 } });                // two H100s
 create({ gpuClass: { model: ['h100', 'h200'] } });                // an H100, else an H200
 create({ sizeClass: 'xl', gpuClass: { size: 'gpu-48' } });       // 8 vCPU / 16 GiB host with a 48 GB GPU
-create({ gpuClass: { model: 'h100', spot: true } });              // also accept a box the provider can take back
+create({ gpuClass: { model: 'h100', spot: true } });              // a spot H100 where the provider offers one
 ```
 
 | Field | Values | Default |
@@ -17,7 +17,7 @@ create({ gpuClass: { model: 'h100', spot: true } });              // also accept
 | `size` | `gpu-16`, `gpu-24`, `gpu-48`, `gpu-80`, `gpu-141`, `gpu-180` (least GPU memory per GPU, GB) | one of `size` or `model` |
 | `model` | a model or an ordered list (below) | one of `size` or `model` |
 | `count` | `1`, `2`, `4`, `8` | `1` |
-| `spot` | `true` also accepts boxes the provider can stop to reclaim the GPU | `false` |
+| `spot` | `true` asks for a spot box (one the provider can stop to reclaim the GPU) where the provider offers one | `false` |
 | `vendor` | with `size`: `nvidia` or `amd` | `nvidia` |
 
 A model covers a size when its GPU memory is at least the size's floor, and a size request gets the smallest covering model the provider declares. Sizes default to NVIDIA cards, since most GPU code is CUDA.
@@ -35,7 +35,9 @@ A model covers a size when its GPU memory is at least the size's floor, and a si
 
 ## Spot
 
-Without `spot: true`, a request only boots on GPUs the provider declares it won't take back. A provider that doesn't say either way counts as one that might. With `spot: true`, a spot box is preferred over an on-demand box of the same model.
+Without `spot: true`, a request only boots on GPUs the provider declares it won't take back. A provider that doesn't say either way counts as one that might.
+
+With `spot: true`, a model's spot box is used where the provider offers one, and a model with only on-demand boxes boots on-demand. A create picks one offering and doesn't retry another, so where a provider offers both, a spot request gets the spot box and that box's terms: on Daytona it fails at once when no spot GPU is free, and needs Tier 2 or higher. Leave `spot` off to wait for on-demand capacity instead.
 
 ## Host CPU and memory
 
