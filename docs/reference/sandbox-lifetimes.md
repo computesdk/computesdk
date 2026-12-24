@@ -75,7 +75,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
 | [novita](../../packages/novita/src/metadata.ts#L100) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
 | [offbox](../../packages/offbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
-| [offstage](../../packages/offstage/src/index.ts#L368) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
+| [offstage](../../packages/offstage/src/index.ts#L596) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
 | [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
