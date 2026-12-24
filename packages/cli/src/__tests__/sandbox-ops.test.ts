@@ -105,6 +105,8 @@ describe('sandbox-ops parsers', () => {
     expect(() => parseBackupCadence('monthly')).toThrow('--cadence must be one of');
 
     expect(parseIntInRange('14', '--retention', 1, 30)).toBe(14);
+    expect(() => parseIntInRange('', '--utc-hour', 0, 23)).toThrow('--utc-hour must be an integer between 0 and 23');
+    expect(() => parseIntInRange('0x10', '--utc-hour', 0, 23)).toThrow('--utc-hour must be an integer between 0 and 23');
     expect(() => parseIntInRange('0', '--retention', 1, 30)).toThrow('--retention must be an integer between 1 and 30');
     expect(() => parseIntInRange('24', '--utc-hour', 0, 23)).toThrow('--utc-hour must be an integer between 0 and 23');
 

@@ -102,8 +102,12 @@ export function parseBackupCadence(raw: string): BackupCadence {
 }
 
 export function parseIntInRange(raw: string, flag: string, min: number, max: number): number {
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${flag} must be an integer between ${min} and ${max} (got "${raw}").`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
     throw new Error(`${flag} must be an integer between ${min} and ${max} (got "${raw}").`);
   }
   return n;
@@ -142,8 +146,10 @@ export function printBackupSchedule(schedule: SandboxBackupSchedule | null, form
     return;
   }
   const status = schedule.enabled ? pc.green('enabled') : pc.dim('disabled');
-  const hour = schedule.cadence === 'hourly' ? '' : ` at ${String(schedule.utcHour).padStart(2, '0')}:00 UTC`;
-  console.log(`Schedule: ${status}  ${safeTerm(schedule.cadence)}${hour}  keep ${schedule.retentionCount}`);
+  const utcHour = safeTerm(String(schedule.utcHour)).padStart(2, '0');
+  const retention = safeTerm(String(schedule.retentionCount));
+  const hour = schedule.cadence === 'hourly' ? '' : ` at ${utcHour}:00 UTC`;
+  console.log(`Schedule: ${status}  ${safeTerm(schedule.cadence)}${hour}  keep ${retention}`);
   if (schedule.paths && schedule.paths.length > 0) {
     console.log(`  paths: ${schedule.paths.map(safeTerm).join(', ')}`);
   }
