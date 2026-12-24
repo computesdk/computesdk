@@ -13,9 +13,8 @@ import type { CommandResult, RunCommandOptions } from '../types/index.js'
 const IMAGES = (process.env.COMPUTESDK_SHELL_DOCKER_IMAGES ?? 'alpine:3.21,busybox:latest,debian:bookworm-slim,node:22-slim').split(',')
 const enabled = process.env.COMPUTESDK_SHELL_DOCKER_TESTS === '1'
 
-type Box = { id: string }
-
-const execStats: Record<string, number[]> = {}
+/** `replies` records the stdout length of every exec made through this handle. */
+type Box = { id: string; replies: number[] }
 
 function dockerExec(box: Box, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
@@ -29,13 +28,13 @@ function dockerExec(box: Box, command: string, options?: RunCommandOptions): Pro
     const timer = options?.timeout ? setTimeout(() => child.kill('SIGKILL'), options.timeout) : undefined
     child.on('close', (code) => {
       if (timer) clearTimeout(timer)
-      ;(execStats[box.id] ??= []).push(stdout.length)
+      box.replies.push(stdout.length)
       resolve({ stdout, stderr, exitCode: code ?? -1, durationMs: Date.now() - started })
     })
   })
 }
 
-const dockerBox = defineProvider<Box, { image: string }>({
+const dockerBoxReading = (shellReadBytes?: number) => defineProvider<Box, { image: string }>({
   name: 'docker-shell-test',
   methods: {
     instances: {
@@ -43,17 +42,19 @@ const dockerBox = defineProvider<Box, { image: string }>({
         const run = spawnSync('docker', ['run', '-d', '--rm', config.image, 'tail', '-f', '/dev/null'], { encoding: 'utf8' })
         if (run.status !== 0) throw new Error(run.stderr)
         const id = run.stdout.trim()
-        return { instance: { id }, instanceId: id }
+        return { instance: { id, replies: [] }, instanceId: id }
       },
-      getById: async (_config, id) => ({ instance: { id }, instanceId: id }),
+      getById: async (_config, id) => ({ instance: { id, replies: [] }, instanceId: id }),
       list: async () => [],
       destroy: async (_config, id) => { spawnSync('docker', ['rm', '-f', id]) },
       runCommand: (box, command, options) => dockerExec(box, command, options),
       getInfo: async (box) => ({ id: box.id, provider: 'docker-shell-test', status: 'running', createdAt: new Date(), timeout: 0 }),
       getUrl: async () => { throw new Error('no ports') },
+      shellReadBytes,
     },
   },
 })
+const dockerBox = dockerBoxReading()
 
 const exists = async (instance: { runCommand: (c: string) => Promise<CommandResult> }, file: string) =>
   (await instance.runCommand(`[ -e ${file} ] && echo yes || echo no`)).stdout.trim() === 'yes'
@@ -146,18 +147,21 @@ describe.runIf(enabled).concurrent.each(IMAGES)('shell process tier on %s', (ima
     expect((firstAt as number) - startedAt).toBeLessThan(15_000)
   }, 150_000)
 
-  it('returns large output in bounded chunks', async () => {
-    const before = execStats[instance.instanceId]?.length ?? 0
+  it.each([
+    // Under most providers' output caps.
+    ['by default', undefined, 200_000],
+    // Under SSM's 24,000-char inline stdout cap.
+    ['at the fixed size AWS sets', 16 * 1024, 24_000],
+  ])('returns large output in bounded chunks %s', async (_, shellReadBytes, limit) => {
+    const box = (await dockerBoxReading(shellReadBytes)({ image }).instances.getById(instance.instanceId))!
     // ~1.9 MB of stdout
-    const proc = await instance.startProcess('i=0; while [ $i -lt 100000 ]; do echo "line number $i"; i=$((i+1)); done')
+    const proc = await box.startProcess('i=0; while [ $i -lt 100000 ]; do echo "line number $i"; i=$((i+1)); done')
     const result = await proc.wait({ timeout: 120_000 })
     expect(result.exitCode).toBe(0)
     const lines = result.stdout.split('\n')
     expect(lines.length).toBe(100_001)
     expect(lines[99_999]).toBe('line number 99999')
-    const sizes = execStats[instance.instanceId].slice(before)
-    // Every exec reply stays under SSM's 24,000-char inline stdout cap.
-    expect(Math.max(...sizes)).toBeLessThan(24_000)
+    expect(Math.max(...(box.getInstance() as Box).replies)).toBeLessThan(limit)
   }, 180_000)
 
   it('reattaches from the job id in a new client', async () => {

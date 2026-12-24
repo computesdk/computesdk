@@ -121,6 +121,59 @@ describe('shell process tier (host sh)', () => {
     expect(replay.stdout).toBe(result.stdout)
   }, 90_000)
 
+  // `seq` output: any lost, repeated or reordered read changes it.
+  const numbers = Array.from({ length: 70_000 }, (_, i) => `${i + 1}\n`).join('')
+
+  it('grows reads while the provider returns them whole', async () => {
+    const reads: number[] = []
+    const counting: CommandRunner = async (command, options) => {
+      const result = await run(command, options)
+      reads.push(result.stdout.length)
+      return result
+    }
+    const result = await runCommandViaShell(counting, 'seq 70000', { onStdout: () => {} })
+    expect(result.stdout).toBe(numbers)
+    // About 400 KB: 35 reads at a fixed 16 KiB.
+    expect(reads.length).toBeLessThan(20)
+    expect(Math.max(...reads)).toBeGreaterThan(100_000)
+    expect(Math.max(...reads)).toBeLessThan(200_000)
+  }, 30_000)
+
+  const CAP = 64 * 1024
+  it.each<[string, (stdout: string) => string]>([
+    ['keeps the start of', (out) => out.slice(0, CAP)],
+    ['keeps the end of', (out) => out.slice(-CAP)],
+    ['cuts the middle out of', (out) => `${out.slice(0, CAP / 2)}\n[output truncated]\n${out.slice(-CAP / 2)}`],
+    ['cuts the middle out, without a note, of', (out) => out.slice(0, CAP / 2) + out.slice(-CAP / 2)],
+    ['rejects', () => { throw new Error('output too large') }],
+  ])('recovers all output when the provider %s a long reply', async (_, cut) => {
+    let capped = 0
+    const capping: CommandRunner = async (command, options) => {
+      const result = await run(command, options)
+      if (result.stdout.length <= CAP) return result
+      capped += 1
+      return { ...result, stdout: cut(result.stdout) }
+    }
+    const chunks: string[] = []
+    const result = await runCommandViaShell(capping, 'seq 70000', { onStdout: (c) => chunks.push(c) })
+    expect(result).toMatchObject({ exitCode: 0, stdout: numbers })
+    expect(chunks.join('')).toBe(numbers)
+    // The size that failed is not tried again.
+    expect(capped).toBe(1)
+  }, 30_000)
+
+  it('still fails when even the smallest read fails', async () => {
+    let reads = 0
+    const broken: CommandRunner = async (command, options) => {
+      const result = await run(command, options)
+      if (result.stdout.length < 10_000) return result
+      reads += 1
+      throw new Error('output too large')
+    }
+    await expect(runCommandViaShell(broken, 'seq 70000', { onStdout: () => {} })).rejects.toThrow(/output too large/)
+    expect(reads).toBe(3)
+  }, 30_000)
+
   it('survives an exec API that flattens newlines', async () => {
     const flattening: CommandRunner = (command, options) => run(command.replace(/\n/g, ' '), options)
     const chunks: string[] = []

@@ -15,6 +15,7 @@ import type {
 import {
   DEFAULT_READ_BYTES,
   MAX_LONG_POLL_MS,
+  MAX_READ_BYTES,
   REPLY_END,
   REPLY_MARKER,
   assertJobId,
@@ -65,7 +66,10 @@ export interface ShellProcessOptions extends StartProcessOptions {
   timeoutMs?: number;
   /** Remove the job directory this long after exit. Default 10 minutes. */
   retentionMs?: number;
-  /** Raw log bytes per read exec. Default 16 KiB. */
+  /**
+   * Raw log bytes per read exec. Unset, reads start at 16 KiB and double up to
+   * 128 KiB while the provider returns them whole.
+   */
   maxReadBytes?: number;
   /** Output kept per stream on the handle; older output is dropped and `truncated` set. Default 4 Mi chars. */
   maxBufferedChars?: number;
@@ -101,6 +105,8 @@ export interface ShellJobRead {
   /** Size of out.log when the job was read. */
   size: number;
   pid: number | null;
+  /** Raw log bytes returned, including a record cut off at the end. */
+  bytes: number;
   /** Complete records in the returned window, in log order. */
   records: ShellLogRecord[];
 }
@@ -167,7 +173,13 @@ export async function readShellJob(
   const [, state, code, sig, to, size, pid] = lines[0].trim().split(/\s+/);
   const endIndex = lines.findIndex((line) => line.trim() === REPLY_END);
   if (endIndex === -1) throw new Error('shell-process: read reply was cut off (provider output cap?)');
-  const window = Buffer.from(lines.slice(1, endIndex).join('').replace(/\s+/g, ''), 'base64');
+  const encoded = lines.slice(1, endIndex).join('').replace(/\s+/g, '');
+  const window = Buffer.from(encoded, 'base64');
+  // A provider can also drop the middle of a long reply and leave both markers.
+  const expected = Math.min(Math.max(0, Number(size) - options.cursor), options.maxBytes ?? DEFAULT_READ_BYTES);
+  if (window.length < expected || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+    throw new Error('shell-process: read reply is missing output (provider output cap?)');
+  }
   const exitCode = code === undefined || code === '-' ? null : Number(code);
   const timedOut = to === '1';
   const recorded = sig && sig !== '-' ? sig : null;
@@ -178,6 +190,7 @@ export async function readShellJob(
     timedOut,
     size: Number(size) || 0,
     pid: pid && pid !== '-' ? Number(pid) : null,
+    bytes: window.length,
     records: parseFramedLog(window, options.cursor),
   };
 }
@@ -214,6 +227,10 @@ class ShellJob implements ShellProcessHandle {
   private last?: ShellJobRead;
   private exitFired = false;
   private watching = false;
+  /** Size of the next read, the largest size returned whole so far, and the size reads may grow to. */
+  private readBytes: number;
+  private provenBytes: number;
+  private readLimit: number;
 
   constructor(
     private readonly run: CommandRunner,
@@ -222,16 +239,34 @@ class ShellJob implements ShellProcessHandle {
     pid: number | null
   ) {
     this.pid = pid;
+    this.readBytes = this.provenBytes = Math.max(MIN_READ_BYTES, options.maxReadBytes ?? DEFAULT_READ_BYTES);
+    this.readLimit = options.maxReadBytes === undefined ? MAX_READ_BYTES : this.readBytes;
+  }
+
+  /**
+   * One read, sized to what the provider can return. Output caps differ and
+   * mostly go undeclared, so the size doubles after each full read; the first
+   * failure above a proven size goes back to that size for the rest of the job.
+   */
+  private async read(waitMs: number, untilOutput: boolean): Promise<ShellJobRead> {
+    const maxBytes = this.readBytes;
+    try {
+      const read = await readShellJob(this.run, this.jobId, { cursor: this.cursor, maxBytes, waitMs, untilOutput });
+      if (read.bytes >= maxBytes) {
+        this.provenBytes = Math.max(this.provenBytes, maxBytes);
+        this.readBytes = Math.max(this.readBytes, Math.min(maxBytes * 2, this.readLimit));
+      }
+      return read;
+    } catch (error) {
+      if (maxBytes <= this.provenBytes) throw error;
+      this.readBytes = this.readLimit = this.provenBytes;
+      return await this.read(waitMs, untilOutput);
+    }
   }
 
   /** One read at the current cursor; applies only records that continue it, so concurrent reads never duplicate output. */
   async pull(waitMs = 0, untilOutput = false): Promise<ShellJobRead> {
-    const read = await readShellJob(this.run, this.jobId, {
-      cursor: this.cursor,
-      maxBytes: Math.max(MIN_READ_BYTES, this.options.maxReadBytes ?? DEFAULT_READ_BYTES),
-      waitMs,
-      untilOutput,
-    });
+    const read = await this.read(waitMs, untilOutput);
     if (read.state === 'missing') throw new Error(`shell-process: job ${this.jobId} not found (expired or never started)`);
     for (const record of read.records) {
       if (record.offset !== this.cursor) continue;
@@ -437,7 +472,7 @@ export async function runCommandViaShell(
   for (;;) {
     if (clientDeadline !== undefined && Date.now() > clientDeadline) {
       await job.kill('SIGKILL').catch(() => {});
-      const status = job.snapshot({ state: 'exited', exitCode: TIMEOUT_EXIT_CODE, signal: 'SIGKILL', timedOut: true, size: 0, pid: job.pid, records: [] });
+      const status = job.snapshot({ state: 'exited', exitCode: TIMEOUT_EXIT_CODE, signal: 'SIGKILL', timedOut: true, size: 0, pid: job.pid, bytes: 0, records: [] });
       return { stdout: status.stdout, stderr: status.stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startedAt };
     }
     try {
@@ -470,12 +505,15 @@ export async function runCommandViaShell(
 export class ShellProcessRuntime {
   private state: 'unknown' | 'persistent' | 'ephemeral' = 'unknown';
 
-  constructor(private readonly run: CommandRunner) {}
+  constructor(
+    private readonly run: CommandRunner,
+    private readonly defaults: Pick<ShellProcessOptions, 'maxReadBytes'> = {}
+  ) {}
 
   async startProcess(command: string, options: ShellProcessOptions = {}): Promise<ShellProcessHandle> {
     if (this.state === 'ephemeral') throw new ShellStateNotPersistentError();
     try {
-      const handle = await startShellProcess(this.run, command, { ...options, confirmStart: this.state !== 'persistent' });
+      const handle = await startShellProcess(this.run, command, { ...this.defaults, ...options, confirmStart: this.state !== 'persistent' });
       this.state = 'persistent';
       return handle;
     } catch (error) {
@@ -487,7 +525,7 @@ export class ShellProcessRuntime {
   async runCommand(command: string, options: RunCommandOptions): Promise<CommandResult> {
     if (this.state !== 'ephemeral') {
       try {
-        const result = await runCommandViaShell(this.run, command, options, { confirmStart: this.state !== 'persistent' });
+        const result = await runCommandViaShell(this.run, command, options, { ...this.defaults, confirmStart: this.state !== 'persistent' });
         this.state = 'persistent';
         return result;
       } catch (error) {
@@ -503,6 +541,6 @@ export class ShellProcessRuntime {
   }
 
   attachProcess(jobId: string, options: ShellProcessOptions = {}): ShellProcessHandle {
-    return attachShellProcess(this.run, jobId, options);
+    return attachShellProcess(this.run, jobId, { ...this.defaults, ...options });
   }
 }

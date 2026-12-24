@@ -387,6 +387,13 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   /** How long one foreground command can run (`maxMs`, `unbounded`, `unknown`); a declaration only. */
   commandLimit?: DeclaredCommandLimit;
   /**
+   * Fixed size, in raw bytes, for the shell process tier's log reads. Unset,
+   * reads start at 16 KiB and grow while the provider returns them whole. Set
+   * it when a larger `runCommand` output works but costs more than several
+   * small ones.
+   */
+  shellReadBytes?: number;
+  /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
    * Moves the instance's current deadline `ms` later (passed to the provider as
    * is); never shortens it, and leaves an instance without a deadline as it is.
@@ -564,7 +571,10 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
       streaming: methods.streamCommand ? 'native' : fallback,
       processes: methods.startProcess ? 'native' : fallback,
     };
-    this.shell = new ShellProcessRuntime((command, options) => this.methods.runCommand(this.instance, command, options));
+    this.shell = new ShellProcessRuntime(
+      (command, options) => this.methods.runCommand(this.instance, command, options),
+      methods.shellReadBytes === undefined ? {} : { maxReadBytes: methods.shellReadBytes }
+    );
     this.sandboxId = instanceId;
     this.provider = providerName;
 

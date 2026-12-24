@@ -855,6 +855,8 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
       // EC2 sets no deadline on an instance: it runs until it is terminated.
       lifetime: ec2Lifetime,
       commandLimit: ec2CommandLimit,
+      // One read stays inside SSM's inline output; a larger one is spilled and read back over many SSM commands.
+      shellReadBytes: 16 * 1024,
       create: createSandbox,
 
       getById: async (config, instanceId) => {

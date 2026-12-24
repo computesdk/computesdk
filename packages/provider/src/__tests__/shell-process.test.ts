@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { defineProvider } from '../factory.js'
 import type { CommandResult, ProcessHandle } from '../types/index.js'
-import { parseFramedLog } from '../shell-process.js'
+import { parseFramedLog, readShellJob } from '../shell-process.js'
 import {
   REPLY_END,
   REPLY_MARKER,
@@ -97,6 +97,19 @@ describe('shell scripts', () => {
       ['stderr', 1006, 1011, 'xy'],
     ])
   })
+
+  it('rejects a reply that lost whole records from its middle', async () => {
+    const record = 'O4\nabc\n'
+    const reply = (records: number) => async (): Promise<CommandResult> => ({
+      stdout: `${REPLY_MARKER} exited 0 - 0 ${record.length * 9} 1\n${Buffer.from(record.repeat(records)).toString('base64')}\n${REPLY_END}\n`,
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    })
+    expect((await readShellJob(reply(9), 'j1', { cursor: 0 })).records).toHaveLength(9)
+    // The remaining records still parse, so only the size shows the gap.
+    await expect(readShellJob(reply(6), 'j1', { cursor: 0 })).rejects.toThrow(/missing output/)
+  })
 })
 
 function methods(extra: Record<string, unknown> = {}) {
@@ -136,6 +149,19 @@ describe('process runtime dispatch', () => {
     const handle = await instance.startProcess('x')
     expect(handle.runtime).toBe('native')
     expect(m.runCommand).not.toHaveBeenCalled()
+  })
+
+  it("reads at the provider's fixed size when it sets one", async () => {
+    const m = methods({ shellReadBytes: 9000 })
+    const instance = await defineProvider({ name: 'p', methods: { instances: m } })({}).instances.create()
+    await instance.runCommand('echo shell', { onStdout: () => {} })
+    const programs = m.runCommand.mock.calls.map(([, wire]) => {
+      const encoded = /printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d\)"$/.exec(wire)
+      return encoded ? Buffer.from(encoded[1], 'base64').toString('utf8') : wire
+    })
+    const reads = programs.filter((program) => program.includes('tail -c +'))
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every((program) => program.includes('head -c 9000'))).toBe(true)
   })
 
   it('falls back to the shell tier by default', async () => {

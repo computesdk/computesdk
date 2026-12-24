@@ -226,7 +226,8 @@ const result = await proc.wait();      // { exitCode: -1, signal: 'SIGTERM', ...
   to a job originally started with stdin enabled. Native/daemon reattachment is not
   implemented by this method.
 - Shell callbacks come from incremental log reads, not necessarily the command's
-  write boundaries. Each handle keeps up to 4 Mi characters per stream, retaining
+  write boundaries. Reads start at 16 KiB and grow to 128 KiB while the provider
+  returns them whole; past a provider's output cap they go back to the last size that worked. Each handle keeps up to 4 Mi characters per stream, retaining
   the tail with `truncated: true` when exceeded; the on-instance log remains available
   until cleanup. Job directories are removed 10 minutes after exit (60 seconds after kill).
 - Shell `kill()` signals the whole process group. A streaming `runCommand` timeout

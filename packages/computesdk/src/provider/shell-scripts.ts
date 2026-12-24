@@ -31,6 +31,8 @@ export const REPLY_END = '@@computesdk-job-end';
 
 /** Raw log bytes returned per read: about 22 KB once base64'd, under SSM's 24,000-char stdout cap. */
 export const DEFAULT_READ_BYTES = 16 * 1024;
+/** Largest read a job grows to: about 173 KB once base64'd, under most providers' output caps. */
+export const MAX_READ_BYTES = 128 * 1024;
 /** Upper bound for one long-poll exec, kept below typical per-exec provider timeouts. */
 export const MAX_LONG_POLL_MS = 25_000;
 /** Job directories are removed this long after the command exits. */
