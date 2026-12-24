@@ -576,6 +576,7 @@ function addCreateFlags(c: Command): Command {
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
     .option('--size <size>', 'platform size: small (1 vCPU/2 GiB), medium, large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB); default medium')
+    .option('--os <os>', OS_HELP)
     .option('--region <regions>', REGION_HELP)
     .addOption(new Option('--region-class <areas>').hideHelp())
     .option('--region-prefer', REGION_PREFER_HELP)
@@ -605,10 +606,20 @@ function addCreateFlags(c: Command): Command {
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; label?: string; image?: string; snapshotId?: string;
   size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
-  region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
+  os?: string; region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   template?: string; module?: string[]; connection?: string[]; repo?: string[]; prompt?: string; setupScript?: string;
   secret?: string[];
+}
+
+const OS_HELP = 'operating system: linux (default) or macos (Apple silicon: places only on providers that boot macOS, at each one\'s own Mac shape, so no --size or raw resources)';
+
+/** `--os macos` as the API's `os`; anything else is refused before a request. */
+function parseOs(value: string | undefined): 'linux' | 'macos' | undefined {
+  if (value === undefined) return undefined;
+  const os = value.trim().toLowerCase();
+  if (os === 'linux' || os === 'macos') return os;
+  throw new Error(`--os must be linux or macos, not ${JSON.stringify(value)}.`);
 }
 
 const MIN_LIFETIME_HELP = 'place only on providers that keep a sandbox running at least this long, e.g. 72h (also the timeout when --timeout-ms is omitted)';
@@ -762,6 +773,8 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   Object.assign(body, routerOverrides(opts));
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
   if (opts.size) body.size = opts.size;
+  const os = parseOs(opts.os);
+  if (os !== undefined) body.os = os;
   Object.assign(body, region);
   if (opts.label) body.label = opts.label;
   if (opts.image) body.image = opts.image;
@@ -1025,6 +1038,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
   if (opts.order || opts.market || opts.orderType || opts.maxPrice) return;
   const params: Record<string, string | undefined> = {
     size: opts.size,
+    os: parseOs(opts.os),
     cpus: opts.cpus,
     memoryMb: opts.memoryMb,
     ephemeralDiskMb: opts.diskMb,
@@ -1168,6 +1182,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--cpus <n>', 'CPU cores (raw resources instead of --size)')
       .option('--memory-mb <n>', 'memory in MB')
       .option('--disk-mb <n>', 'ephemeral disk in MB')
+      .option('--os <os>', OS_HELP)
       .option('--region <regions>', REGION_HELP)
       .addOption(new Option('--region-class <areas>').hideHelp())
       .option('--region-prefer', REGION_PREFER_HELP)
@@ -1184,12 +1199,13 @@ function registerSandboxOperations(cmd: Command): void {
     command.action(async (opts: CommonOpts & {
       size?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
       region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
-      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string;
+      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string; os?: string;
     }) => {
       try {
         const c = await client(opts);
         const params: Record<string, string | undefined> = {
           size: opts.size,
+          os: parseOs(opts.os),
           ...overrideParams(opts),
           cpus: opts.cpus,
           memoryMb: opts.memoryMb,

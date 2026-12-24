@@ -102,4 +102,8 @@ export { GPU_MODELS, GPU_MODEL_NAMES, GPU_SIZE_CLASSES, GPU_COUNTS, InstanceGpuE
 export type { GpuVendor, GpuModelInfo, GpuModel, GpuSizeClass, GpuCount, GpuRequest, NormalizedGpuRequest, InstanceGpuHost, InstanceGpuOffering, InstanceGpuStatus, InstanceGpuErrorCode, InstanceGpuResolution, InstanceGpuMetadata, InstanceGpuManager } from '../gpus';
 export { RegionError, REGION_CLASSES, US_REGION_CLASSES, REGION_UMBRELLAS, REGION_MODES, isRegionClass, isRegionManager, regionIdsFor } from '../regions';
 export type { RegionClass, RegionMode, RegionPlacementKind, RegionSupport, RegionPlacement, RegionResolution, RegionManager, RegionErrorCode } from '../regions';
+export { createOsManager, applyOsPatch } from './os';
+export type { InstanceOsResolver } from './os';
+export { INSTANCE_OS, InstanceOsError, isInstanceOs, isInstanceOsManager } from '../os';
+export type { InstanceOs, InstanceOsErrorCode, InstanceOsManager, InstanceOsResolution } from '../os';
 export * from './shell-scripts';

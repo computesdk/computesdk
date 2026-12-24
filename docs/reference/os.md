@@ -1,0 +1,34 @@
+# Sandbox operating systems
+
+`os` asks for an operating system: `linux` or `macos`. It is a requirement, not a preference: a provider that does not boot the OS refuses the create before making anything. It is not an alias for a provider's own selector, such as Tuist's `platform`.
+
+```typescript
+create({ os: 'macos' });                    // a Mac, at the provider's macOS shape
+create({ os: 'macos', sizeClass: 'xl' });   // a Mac with at least the xl shape (8 vCPU / 16 GiB)
+create({ os: 'linux' });                    // Linux; the same as omitting os on every Linux provider
+```
+
+Every adapter boots Linux unless it declares otherwise. An adapter that boots macOS declares it, with the native options that select it.
+
+| Provider | Declares | macOS is |
+| --- | --- | --- |
+| [Tuist](../providers/tuist.md) | `linux`, `macos` | A whole macOS VM on Apple silicon with Xcode. One shape: 8 vCPU, so only `xl` |
+| [Offstage](../providers/offstage.md) | `macos` | A macOS user account on an Apple silicon Mac. No sudo; one fixed shape, so no `sizeClass` |
+| Every other adapter | `linux` | — |
+
+```typescript
+import { tuist } from '@computesdk/tuist';
+
+const provider = tuist({ token: process.env.TUIST_TOKEN, accountHandle: process.env.TUIST_ACCOUNT_HANDLE });
+console.log(provider.os.list());              // ['linux', 'macos']
+console.log(provider.os.resolve('macos'));    // { status: 'supported', nativeOptions: { platform: 'darwin' }, ... }
+const mac = await provider.instances.create({ os: 'macos' });
+```
+
+The OS is resolved before the size, so a size class resolves to the provider's macOS shape: on Tuist, `{ os: 'macos', sizeClass: 'lg' }` fails because macOS comes only as 8 vCPU.
+
+`os` together with a native selector that names another OS (`{ os: 'macos', platform: 'linux' }`) fails with `InstanceOsError` code `conflict`. An OS the provider does not declare fails with code `unsupported`, and a value other than `linux` or `macos` with code `invalid`.
+
+With several providers, `compute` skips a provider that does not declare the OS and tries the next one, since nothing was created. A provider passed without an OS contract is treated as Linux.
+
+`provider.os.list()` and `resolve(os)` are synchronous, local declarations: they do not check credentials, capacity or account enablement. Each adapter's `./metadata` entry point (`@computesdk/tuist/metadata`, `@computesdk/offstage/metadata`) carries the same declarations without the API client, for routers that only need to read them.
