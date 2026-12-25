@@ -8,7 +8,7 @@
  * @see https://uno.place/docs/api
  */
 
-import { DirectChannel, DIRECT_WAIT_FROM_BYTES } from './direct'
+import { DirectChannel, DirectRunLost, DIRECT_WAIT_FROM_BYTES, type DirectGrantAnswer } from './direct'
 
 export const DEFAULT_BASE_URL = 'https://console.uno4.dev'
 /**
@@ -233,8 +233,17 @@ export class UnoClient {
    */
   async createBox(req: UnoCreateBoxRequest, signal?: AbortSignal, opts: { waitReadyS?: number } = {}): Promise<UnoBox> {
     const waitS = Math.min(MAX_WAIT_READY_S, Math.max(0, Math.floor(opts.waitReadyS ?? 0)))
-    const path = waitS > 0 ? `/api/v1/boxes?wait_ready_s=${waitS}` : '/api/v1/boxes'
-    return (await this.request<UnoBox>('POST', path, req, { accept: [201, 200], signal, timeoutMs: CREATE_TIMEOUT_MS })).body
+    // `direct`: send a token for the machine's server along, where the account has that channel; others ignore it.
+    const path = `/api/v1/boxes?${waitS > 0 ? `wait_ready_s=${waitS}&` : ''}direct=true`
+    const over = this.direct.creating()
+    try {
+      const { direct, ...box } = (await this.request<UnoBox & { direct?: DirectGrantAnswer }>('POST', path, req, { accept: [201, 200], signal, timeoutMs: CREATE_TIMEOUT_MS })).body
+      // A token, not a property of the machine: it goes to the channel and nowhere else.
+      if (direct) this.direct.adopt(String(box.id), direct)
+      return box as UnoBox
+    } finally {
+      over()
+    }
   }
 
   /**
@@ -438,6 +447,10 @@ export class UnoClient {
       return res.status === 200 ? res.body : null
     },
     (method, path, status, body) => apiError(method, path, status, body),
+    async timeoutMs => {
+      const res = await this.request<{ urls?: string[] }>('GET', '/api/v1/direct', undefined, { accept: [200, 404], timeoutMs })
+      return res.status === 200 ? (res.body.urls ?? []) : []
+    },
   )
 
   /**
@@ -630,6 +643,16 @@ export class UnoClient {
     payload: { cmd: string; env?: Record<string, string>; timeout_s: number },
     opts: { waitS?: number; idempotencyKey?: string },
   ): Promise<UnoRun> {
+    // A caller with a key of its own may repeat the command through the API.
+    if (!opts.idempotencyKey) {
+      try {
+        const direct = await this.direct.run(String(id), payload)
+        if (direct) return direct
+      } catch (err) {
+        if (!(err instanceof DirectRunLost)) throw err
+        throw new UnoError(`Uno run failed: ${err.code}${err.body.command_started === false ? '' : ' (the command may have started)'}`, 503, err.code, err.body)
+      }
+    }
     const waitS = opts.waitS ?? 50
     const idempotencyKey = opts.idempotencyKey ?? crypto.randomUUID()
     const path = `/api/v1/boxes/${encodeURIComponent(String(id))}/run`

@@ -6,6 +6,10 @@
  * With it a small file is one request to that server, and a large one goes in
  * parallel parts, compressed when that pays.
  *
+ * A command goes the same way when the connection to that server is already
+ * open: it is then one short round trip. Each carries a key, so asking again
+ * after a broken connection returns the same run instead of starting it twice.
+ *
  * This is an optional shortcut. Every method answers `null` when it did not do
  * the job — no direct channel for this machine, the channel broke, the machine
  * sleeps — and the caller then goes through the API as before. Nothing is ever
@@ -51,6 +55,12 @@ const STALL_TIMEOUT_MS = 30_000
 const COMMIT_TIMEOUT_MS = 90_000
 /** Tidying up nobody waits for: must not keep a finished process alive for long. */
 const TIDY_TIMEOUT_MS = 3_000
+/** The server answers a longer command with "still running" after this long, and is asked again. */
+const RUN_WAIT_S = 50
+/** After a broken connection, keep asking for the command's result for this long. */
+const RUN_REJOIN_MS = 60_000
+/** A server that answered this recently is taken to be reachable for a new machine too. */
+const SERVER_FRESH_MS = 5 * 60_000
 /** Bodies go out in pieces of this size, so that a slow but moving link is told from a dead one. */
 const SEND_CHUNK_BYTES = 256 * 1024
 /** After the channel failed on a machine, go through the API for this long. */
@@ -77,6 +87,33 @@ interface Channel {
   sizes: Map<string, number>
 }
 
+/** What the API answers to `POST /boxes/{id}/direct`, and puts in `direct` of a created machine. */
+export interface DirectGrantAnswer {
+  url: string
+  token: string
+  expires_at: string
+}
+
+/** A finished command, in the shape of the API's own answer. */
+export interface DirectRun {
+  status: 'finished'
+  run_id?: string
+  exit_code?: number
+  stdout?: string
+  stderr?: string
+  stdout_truncated?: boolean
+  stderr_truncated?: boolean
+  duration_ms?: number
+}
+
+/** A machine's server, shared by all machines on it. */
+interface Server {
+  /** When it last answered a hello. */
+  okAt: number
+  /** Names this start of the server; without it the server does not take keyed commands. */
+  epoch?: string
+}
+
 interface Transfer {
   id: string
   size: number
@@ -93,6 +130,16 @@ const BUSY = new Set(['NOT_RUNNING', 'BOX_BUSY', 'FILES_BUSY', 'RATE_LIMITED', '
 /** No byte moved for too long: trying again would wait as long once more. */
 class Stalled extends Error {}
 
+/** The command may have started and its result cannot be had: the caller must not run it again. */
+export class DirectRunLost extends Error {
+  constructor(
+    readonly code: string,
+    readonly body: Record<string, unknown> = {},
+  ) {
+    super(`direct channel: ${code}`)
+  }
+}
+
 /** A request the server refused; `code` is its error code. */
 class Refused extends Error {
   constructor(
@@ -106,13 +153,140 @@ class Refused extends Error {
 
 export class DirectChannel {
   private readonly channels = new Map<string, Channel>()
+  private readonly servers = new Map<string, Server>()
+  /** Servers new machines of this account run on, as far as this client knows. */
+  private readonly bases = new Set<string>()
+  private basesAsked = false
+  /** Machines being created right now. */
+  private creates = 0
 
   constructor(
     /** Asks the API for a token; `null` means this machine has no direct channel. */
-    private readonly requestGrant: (id: string, timeoutMs: number) => Promise<{ url: string; token: string; expires_at: string } | null>,
+    private readonly requestGrant: (id: string, timeoutMs: number) => Promise<DirectGrantAnswer | null>,
     /** Builds the error the API would have thrown for a {@link FILE_ERRORS} code. */
     private readonly fileError: (method: string, path: string, status: number, body: Record<string, unknown>) => Error,
+    /** Asks the API for the servers this account's machines run on; `[]` when it has no direct channel. */
+    private readonly requestServers: (timeoutMs: number) => Promise<string[]> = async () => [],
   ) {}
+
+  /**
+   * A machine is being created: open a connection to its likely server
+   * meanwhile, so that the first command finds it ready. Several machines at
+   * once are worth asking the API which servers those are; a single one is not.
+   * Nobody waits for any of this. Returns what to call when the create is over.
+   */
+  creating(): () => void {
+    this.creates++
+    if (this.bases.size > 0) this.warm(1)
+    else if (this.creates > 1 && !this.basesAsked) {
+      this.basesAsked = true
+      this.requestServers(GRANT_TIMEOUT_MS).then(
+        urls => {
+          for (const url of urls.slice(0, 2)) if (/^https:\/\/[^/?#]+$/.test(url)) this.bases.add(`${url}/direct/v1`)
+          this.warm(this.creates)
+        },
+        () => {},
+      )
+    }
+    return () => void this.creates--
+  }
+
+  /** Open `n` connections to each likely server. */
+  private warm(n: number): void {
+    for (const base of this.bases) for (let i = 0; i < n; i++) this.hello({ base, token: '', expiresAt: 0 }).catch(() => {})
+  }
+
+  /** The API sent a token along with the created machine. */
+  adopt(id: string, answer: DirectGrantAnswer): void {
+    const grant = toGrant(answer)
+    if (!grant) return
+    const ch: Channel = { offUntil: 0, sizes: new Map(), askedAt: Date.now() }
+    this.channels.set(id, ch)
+    if (this.bases.size < 2) this.bases.add(grant.base)
+    if (Date.now() - (this.servers.get(grant.base)?.okAt ?? -Infinity) < SERVER_FRESH_MS) {
+      ch.grant = grant
+      return
+    }
+    ch.pending = this.hello(grant)
+      .then(
+        () => (ch.grant = grant),
+        () => {
+          ch.shaky = true
+          ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
+          return null
+        },
+      )
+      .finally(() => (ch.pending = undefined))
+  }
+
+  /**
+   * Run a command. `null` — it did not start, use the API. Throws
+   * {@link DirectRunLost} when it may have started but its result is lost.
+   */
+  async run(id: string, payload: { cmd: string; env?: Record<string, string>; timeout_s: number }): Promise<DirectRun | null> {
+    if (!this.isOpen(id)) return null
+    let grant = await this.grantFor(id, 0)
+    const epoch = grant && this.servers.get(grant.base)?.epoch
+    if (!grant || !epoch) return null
+    const json = { ...payload, run_key: crypto.randomUUID(), epoch, wait_s: RUN_WAIT_S }
+    const deadline = Date.now() + (payload.timeout_s + 60) * 1000
+    let sent = false // an earlier request may have started the command
+    let brokenAt: number | undefined
+    let renewed = false
+    for (let pause = 100; ; ) {
+      try {
+        const body = await this.send(grant, 'POST', '/run', { json, timeoutMs: (RUN_WAIT_S + 15) * 1000 }, async res => (await res.json()) as DirectRun | { status: 'running' })
+        if (body.status === 'finished') return body
+        if (body.status !== 'running') throw new Error('direct channel: bad answer')
+        sent = true
+        brokenAt = undefined
+        if (Date.now() > deadline) throw new DirectRunLost('EXEC_TIMEOUT', { command_started: true })
+        continue
+      } catch (err) {
+        if (err instanceof DirectRunLost) throw err
+        if (err instanceof Refused) {
+          if (err.status === 401 && !renewed) {
+            // The token ran out while the command was running.
+            renewed = true
+            const ch = this.channels.get(id)
+            if (ch && ch.grant === grant) ch.grant = undefined
+            const next = ch && (ch.grant ?? (await (ch.pending ??= this.renew(id, ch))))
+            if (next) {
+              grant = next
+              continue
+            }
+          }
+          if (err.code) {
+            // The agent's own answer, so it is final.
+            if (err.code === 'AGENT_RESTARTED') this.servers.delete(grant.base)
+            const never = err.body.retry_safe === true || err.code === 'AGENT_RESTARTED' || String(err.body.detail ?? '').includes('[uno:guest=not-started]')
+            if (never && !sent) {
+              if (err.code !== 'AGENT_RESTARTED') this.failed(id, err)
+              return null
+            }
+            throw new DirectRunLost(err.code, err.body)
+          }
+          // The web server in front of the agent. It turns requests away with 429 and 503 before passing them on.
+          if (!sent && err.status !== 502 && err.status !== 504) {
+            this.failed(id, err)
+            return null
+          }
+        }
+        if (!sent && neverConnected(err)) {
+          this.failed(id, err)
+          return null
+        }
+        sent = true
+        brokenAt ??= Date.now()
+        if (Date.now() - brokenAt > RUN_REJOIN_MS) {
+          this.failed(id, err)
+          throw new DirectRunLost('EXEC_CONNECTION_LOST')
+        }
+        await new Promise(resolve => setTimeout(resolve, pause))
+        pause = Math.min(pause * 2, 3_000)
+      }
+    }
+  }
 
   /** Write a whole file. `true` — written; `null` — not done, use the API. */
   async write(id: string, path: string, data: Uint8Array): Promise<true | null> {
@@ -288,12 +462,11 @@ export class DirectChannel {
     ch.askedAt = Date.now()
     try {
       const g = await this.requestGrant(id, GRANT_TIMEOUT_MS)
-      const m = g && /^(https:\/\/[^/?#]+\/direct\/v1)\/run$/.exec(g.url)
-      if (!g || !m) {
+      const grant = g && toGrant(g)
+      if (!grant) {
         ch.offUntil = Infinity
         return null
       }
-      const grant = { base: m[1], token: g.token, expiresAt: Date.parse(g.expires_at) || 0 }
       if (!ch.grant || ch.grant.expiresAt <= Date.now()) {
         try {
           await this.hello(grant)
@@ -320,7 +493,8 @@ export class DirectChannel {
    */
   private async hello(grant: Grant): Promise<void> {
     try {
-      await this.send(grant, 'GET', '/health', { timeoutMs: HELLO_TIMEOUT_MS }, discard)
+      const epoch = await this.send(grant, 'GET', '/health', { timeoutMs: HELLO_TIMEOUT_MS }, async res => (JSON.parse(await res.text()) as { epoch?: string }).epoch)
+      this.servers.set(grant.base, { okAt: Date.now(), epoch })
     } catch (err) {
       if (!(err instanceof Refused) || err.status >= 500) throw err
     }
@@ -406,7 +580,7 @@ export class DirectChannel {
       const res = await fetch(grant.base + path, {
         method,
         headers: {
-          Authorization: `Bearer ${grant.token}`,
+          ...(grant.token ? { Authorization: `Bearer ${grant.token}` } : {}),
           ...(body !== undefined ? { 'Content-Type': opts.json !== undefined ? 'application/json' : 'application/octet-stream' } : {}),
           ...opts.headers,
         },
@@ -416,7 +590,7 @@ export class DirectChannel {
         ...(opts.stream ? { duplex: 'half' } : {}),
       } as RequestInit)
       moved()
-      if (res.status === 200) return await use(res, moved)
+      if (res.status === 200 || res.status === 202) return await use(res, moved)
       let parsed: Record<string, unknown> = {}
       try {
         parsed = JSON.parse(await res.text()) as Record<string, unknown>
@@ -433,6 +607,17 @@ export class DirectChannel {
       opts.stop?.removeEventListener('abort', stopped)
     }
   }
+}
+
+function toGrant(answer: DirectGrantAnswer): Grant | null {
+  const m = /^(https:\/\/[^/?#]+\/direct\/v1)\/run$/.exec(answer.url)
+  return m && answer.token ? { base: m[1], token: answer.token, expiresAt: Date.parse(answer.expires_at) || 0 } : null
+}
+
+/** The connection was never made, so nothing was sent. */
+function neverConnected(err: unknown): boolean {
+  const code = ((err as { cause?: { code?: unknown } })?.cause ?? {}).code
+  return typeof code === 'string' && ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)
 }
 
 /** Read an answer nobody needs, so that its connection can be used again. */
