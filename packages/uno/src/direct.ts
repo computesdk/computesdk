@@ -59,6 +59,12 @@ const TIDY_TIMEOUT_MS = 3_000
 const RUN_WAIT_S = 50
 /** After a broken connection, keep asking for the command's result for this long: the server keeps it for five minutes. */
 const RUN_REJOIN_MS = 4 * 60_000
+/**
+ * Never ask for a command again after this long without word of it, as when the
+ * computer slept: the server forgets the key after half an hour, and asking
+ * then would start the command once more.
+ */
+const RUN_FORGET_MS = 10 * 60_000
 /** Another client's command has the machine: how often to try again, and for how long at least. */
 const RUN_BUSY_EVERY_MS = 500
 const RUN_BUSY_WAIT_MS = 60_000
@@ -221,8 +227,7 @@ export class DirectChannel {
       .then(
         () => (ch.grant = grant),
         () => {
-          ch.shaky = true
-          ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
+          this.pause(ch)
           return null
         },
       )
@@ -234,7 +239,6 @@ export class DirectChannel {
    * {@link DirectRunLost} when it may have started but its result is lost.
    */
   async run(id: string, payload: { cmd: string; env?: Record<string, string>; timeout_s: number }): Promise<DirectRun | null> {
-    if (!this.isOpen(id)) return null
     const first = await this.grantFor(id, 0)
     if (!first) return null
     const epoch = this.servers.get(first.base)?.epoch
@@ -248,14 +252,19 @@ export class DirectChannel {
     let deadline = Date.now() + longestMs
     let sent = false // an earlier request may have started the command
     let running = false // the server said so
+    let heardAt = 0 // last word of the command, or when it was first sent
     let brokenAt: number | undefined
     let refusedToken = false
     let pause = 100
     const wait = async (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
     // Once a request may have started the command, no later answer makes it safe to run again.
-    const lost = (code: string, body: Record<string, unknown> = {}) =>
-      new DirectRunLost(code, { ...body, ...(sent ? { command_started: running || undefined } : {}), retry_safe: false })
+    const lost = (code: string, body: Record<string, unknown> = {}) => {
+      const started = running || body.command_started === true
+      return new DirectRunLost(code, { ...body, ...(sent || started ? { command_started: started || undefined } : {}), retry_safe: false })
+    }
     for (;;) {
+      if (!sent) heardAt = Date.now()
+      else if (Date.now() - heardAt > RUN_FORGET_MS) throw lost('EXEC_CONNECTION_LOST')
       const grant = this.current(id, first)
       let err: unknown
       try {
@@ -265,6 +274,7 @@ export class DirectChannel {
         // The command's own time counts from here, not from when it queued for the machine.
         if (!running) deadline = Date.now() + longestMs
         sent = running = true
+        heardAt = Date.now()
         brokenAt = undefined
         refusedToken = false
         pause = 100
@@ -283,7 +293,8 @@ export class DirectChannel {
           continue
         }
         if (!sent) {
-          this.failed(id, err)
+          const ch = this.channels.get(id)
+          if (ch) this.pause(ch)
           return null
         }
       } else if (err instanceof Refused && (err.code === 'BOX_BUSY' || (sent && err.status === 429))) {
@@ -301,9 +312,10 @@ export class DirectChannel {
           this.servers.delete(grant.base)
           this.greet(grant.base)
         }
-        const never = err.body.retry_safe === true || err.code === 'AGENT_RESTARTED' || String(err.body.detail ?? '').includes('[uno:guest=not-started]')
+        // Its text is no evidence: it quotes what the command itself printed.
+        const never = err.code === 'AGENT_RESTARTED' || err.status === 403 || (err.body.retry_safe === true && err.body.command_started === false)
         if (sent || !never) throw lost(err.code, err.body)
-        if (err.code !== 'AGENT_RESTARTED' && err.status !== 413) this.failed(id, err)
+        if (err.code !== 'AGENT_RESTARTED' && ![400, 413].includes(err.status)) this.failed(id, err)
         return null
       } else if (err instanceof Refused && [404, 405, 413].includes(err.status)) {
         // No such address: a server that does not take keyed commands (any more). Files may still work.
@@ -500,7 +512,17 @@ export class DirectChannel {
     const ch = this.channels.get(id)
     if (!ch) return null
     if (ch.grant === refused) ch.grant = undefined
-    return ch.grant ?? (ch.pending ??= this.renew(id, ch))
+    if (ch.grant) return ch.grant
+    // The API has just failed to give one: do not press it.
+    if (!ch.pending && Date.now() < ch.offUntil) return null
+    return (ch.pending ??= this.renew(id, ch))
+  }
+
+  /** Leave the channel alone for a while, then start over with a hello. */
+  private pause(ch: Channel): void {
+    ch.grant = undefined
+    ch.shaky = true
+    ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
   }
 
   private async renew(id: string, ch: Channel): Promise<Grant | null> {
@@ -512,18 +534,12 @@ export class DirectChannel {
         ch.offUntil = Infinity
         return null
       }
-      if (!ch.grant || ch.grant.expiresAt <= Date.now()) {
-        try {
-          await this.hello(grant)
-        } catch (err) {
-          ch.shaky = true
-          throw err
-        }
-      }
+      if (!ch.grant || ch.grant.expiresAt <= Date.now()) await this.hello(grant)
       ch.shaky = false
       ch.grant = grant
       return ch.grant
     } catch {
+      if (!ch.grant || ch.grant.expiresAt <= Date.now()) ch.shaky = true
       ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
       return null
     } finally {
@@ -541,7 +557,10 @@ export class DirectChannel {
       const epoch = await this.send(grant, 'GET', '/health', { timeoutMs: HELLO_TIMEOUT_MS }, async res => (JSON.parse(await res.text()) as { epoch?: string }).epoch)
       this.servers.set(grant.base, { okAt: Date.now(), epoch })
     } catch (err) {
-      if (!(err instanceof Refused) || err.status >= 500) throw err
+      if (!(err instanceof Refused) || err.status >= 500) {
+        this.servers.delete(grant.base)
+        throw err
+      }
       this.servers.set(grant.base, { okAt: Date.now() })
     }
   }
@@ -581,10 +600,9 @@ export class DirectChannel {
         return
       }
     }
-    // Start over with a hello after the pause.
-    ch.grant = undefined
-    ch.shaky = true
-    ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
+    // Its other machines must not count on that server either before it answers again.
+    if (ch.grant) this.servers.delete(ch.grant.base)
+    this.pause(ch)
   }
 
   private async open(grant: Grant, req: { op: 'read' | 'write'; path: string; size?: number }): Promise<Transfer> {

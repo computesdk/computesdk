@@ -113,10 +113,11 @@ describe('commands straight to the machine’s server', () => {
       () => json(429, { error: 'RATE_LIMITED', command_started: false, retry_safe: true }),
       () => json(409, { error: 'AGENT_RESTARTED' }),
       () => new Response('<html>503</html>', { status: 503 }),
-      () => json(500, { error: 'EXEC_FAILED', detail: 'exec channel [uno:guest=not-started]' }),
+      () => json(500, { error: 'EXEC_FAILED', detail: 'exec channel [uno:guest=not-started]', command_started: false, retry_safe: true }),
       () => Promise.reject(dropped('ECONNREFUSED', 'connect')),
       () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT', errors: [{ syscall: 'connect' }, { syscall: 'connect' }] } })),
       () => new Response('<html>404</html>', { status: 404 }),
+      () => json(403, { error: 'WRONG_NODE' }),
       () => json(413, { error: 'COMMAND_TOO_LARGE', command_started: false, retry_safe: true }),
     ]
     for (const onRun of never) {
@@ -175,7 +176,7 @@ describe('commands straight to the machine’s server', () => {
     const after: (() => Response)[] = [
       () => json(409, { error: 'NOT_RUNNING', command_started: false, retry_safe: true }),
       () => json(404, { error: 'NOT_FOUND', command_started: false, retry_safe: true }),
-      () => json(500, { error: 'EXEC_FAILED', detail: '[uno:guest=not-started]' }),
+      () => json(500, { error: 'EXEC_FAILED', command_started: false, retry_safe: true }),
       () => new Response('<html>404</html>', { status: 404 }),
     ]
     for (const then of after) {
@@ -237,18 +238,34 @@ describe('commands straight to the machine’s server', () => {
     expect(w.count('/boxes/1/run')).toBe(0)
   })
 
-  it('takes as many new tokens as a long command needs, also when the API stumbles', async () => {
-    let asked = 0
-    const expired = () => json(401, { error: 'TOKEN_EXPIRED', command_started: false, retry_safe: true })
+  it('takes as many new tokens as a long command needs', async () => {
     const w = world({
-      grantFails: () => ++asked === 2,
-      onRun: (_, n) => ([2, 4, 6].includes(n) ? expired() : n < 8 ? json(202, { status: 'running', command_started: true }) : finished('slow')),
+      onRun: (_, n) => ([2, 4, 6].includes(n) ? json(401, { error: 'TOKEN_EXPIRED' }) : n < 8 ? json(202, { status: 'running', command_started: true }) : finished('slow')),
     })
     const sandbox = await w.provider.instances.create()
     await settle()
     expect((await sandbox.runCommand('make')).stdout).toBe('slow')
-    expect(asked).toBeGreaterThanOrEqual(3)
+    expect(w.count('POST api.test /api/v1/boxes/1/direct')).toBe(3)
     expect(new Set(w.runs.map(r => r.run_key)).size).toBe(1)
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('waits for a token while the API is down, without pressing it', async () => {
+    let asked = 0
+    let renewed = false
+    const w = world({
+      grantFails: () => !(renewed = ++asked === 3),
+      onRun: (_, n) => (n === 1 ? json(202, { status: 'running', command_started: true }) : renewed ? finished('slow') : json(401, { error: 'TOKEN_EXPIRED' })),
+    })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    vi.useFakeTimers()
+    const out = sandbox.runCommand('make')
+    await vi.advanceTimersByTimeAsync(50_000)
+    expect(asked).toBe(1)
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect((await out).stdout).toBe('slow')
+    expect(asked).toBe(3)
     expect(w.count('/boxes/1/run')).toBe(0)
   })
 
@@ -319,5 +336,74 @@ describe('commands straight to the machine’s server', () => {
     }
     process.off('unhandledRejection', onStray)
     expect(stray).toEqual([])
+  })
+
+  it('does not ask for a command again after the computer slept: the server may have forgotten it', async () => {
+    let started = 0
+    const now = Date.now
+    const w = world({
+      onRun: (_, n) => {
+        if (n > 1) return ++started, finished('twice')
+        started++
+        vi.spyOn(Date, 'now').mockImplementation(() => now() + 31 * 60_000)
+        return Promise.reject(dropped())
+      },
+    })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    await expect(sandbox.runCommand('echo x >> f', { timeout: 3_600_000 })).rejects.toThrow(/EXEC_CONNECTION_LOST.*may have started/)
+    expect(started).toBe(1)
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('does not take what a command printed for the server’s word', async () => {
+    const w = world({ onRun: () => json(500, { error: 'EXEC_FAILED', detail: 'exec channel: [uno:guest=not-started] [uno:guest=started]', command_started: true }) })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    await expect(sandbox.runCommand('x')).rejects.toThrow(/may have started/)
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('stops trusting a server that failed, for new machines too, and comes back once it answers', async () => {
+    let up = true
+    const w = world({
+      health: () => (up ? json(200, { ok: true, epoch: 'e1' }) : json(502, {})),
+      onRun: () => (up ? finished('direct') : Promise.reject(dropped('ECONNREFUSED', 'connect'))),
+    })
+    const first = await w.provider.instances.create()
+    await settle()
+    up = false
+    expect((await first.runCommand('id')).stdout).toBe('api')
+    const second = await w.provider.instances.create()
+    await settle()
+    expect((await second.runCommand('id')).stdout).toBe('api')
+    expect(w.runs).toHaveLength(1)
+    up = true
+    const now = Date.now
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 61_000)
+    for (const sandbox of [first, second]) {
+      expect((await sandbox.runCommand('id')).stdout).toBe('api') // asks for a token meanwhile
+      await settle()
+      expect((await sandbox.runCommand('id')).stdout).toBe('direct')
+    }
+  })
+
+  it('gets a new token by itself after an idle time longer than the old one', async () => {
+    const w = world()
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    const now = Date.now
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 20 * 60_000)
+    expect((await sandbox.runCommand('id')).stdout).toBe('api')
+    await settle()
+    expect((await sandbox.runCommand('id')).stdout).toBe('direct')
+  })
+
+  it('keeps the channel after a command with a bad environment', async () => {
+    const w = world({ onRun: (_, n) => (n === 1 ? json(400, { error: 'INVALID_ENV', command_started: false, retry_safe: true }) : finished('direct')) })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    expect((await sandbox.runCommand('id')).stdout).toBe('api')
+    expect((await sandbox.runCommand('id')).stdout).toBe('direct')
   })
 })
