@@ -105,6 +105,11 @@ function safeName(name: string | undefined): string | undefined {
   return cleaned || undefined
 }
 
+/** A `timeout` in ms as the API's lifetime in seconds. The API refuses less than 10 s, so a shorter one becomes 10 s. */
+function lifetimeS(timeoutMs: number): number {
+  return Math.max(10, Math.ceil(timeoutMs / 1000))
+}
+
 function toSandbox(config: ConfigWithClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
   return { id: String(box.id), box, client: getClient(config), envs, asRoot: config.user === 'root' }
 }
@@ -214,6 +219,8 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
               name,
               region: (options?.region as string | undefined) ?? config.region ?? process.env.UNO_REGION,
               comment: marker,
+              // The API enforces a lifetime only on instant machines (see UnoCreateBoxRequest).
+              ...(options?.timeout !== undefined ? { mode: 'instant' as const, expires_in_s: lifetimeS(options.timeout) } : {}),
               ...(isUnifiedVolumeMounts(options?.volumes)
                 ? { volumes: options.volumes.map(m => ({ volume: volumeKey(m.volume), mount_path: m.mountPath })) }
                 : {}),
@@ -281,6 +288,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
           cmd,
           env: Object.keys(env).length ? env : undefined,
           timeout_s: sandbox.asRoot ? rootS + ROOT_TIMEOUT_MARGIN_S : requestedS,
+          ...(hasLifetime(sandbox) ? { shutdown: 'keep' as const } : {}),
         })
         const stdout = run.stdout ?? ''
         let stderr = run.stderr ?? ''
@@ -306,7 +314,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
           provider: 'uno',
           status: !current ? 'stopped' : box.status === 'running' ? 'running' : box.status === 'error' ? 'error' : 'stopped',
           createdAt: new Date(box.created_at),
-          timeout: (box.max_lifetime_s ?? 0) * 1000,
+          timeout: box.expires_at ? Date.parse(box.expires_at) - Date.parse(box.created_at) : (box.max_lifetime_s ?? 0) * 1000,
           metadata: {
             name: box.name,
             vcpu: box.vcpu,
@@ -348,8 +356,8 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       filesystem: {
         readFile: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<string> => {
           const what = `Cannot read ${path}`
-          // The file API acts as the `uno` user, so root's files go through commands.
-          const native = sandbox.asRoot ? null : await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
+          // The file API acts as the `uno` user, so root's files go through commands; so do files on a machine with a lifetime (see hasLifetime).
+          const native = sandbox.asRoot || hasLifetime(sandbox) ? null : await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
           if (native) return native.toString('utf8')
           return (await readFileShell(run, sandbox, path, what)).toString('utf8')
         },
@@ -357,7 +365,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         writeFile: async (sandbox: UnoSandbox, path: string, content: string, run: FsRunCommand): Promise<void> => {
           const what = `Cannot write ${path}`
           const data = Buffer.from(content, 'utf8')
-          if (!sandbox.asRoot && (await writeFileNative(run, sandbox, path, data, what))) return
+          if (!sandbox.asRoot && !hasLifetime(sandbox) && (await writeFileNative(run, sandbox, path, data, what))) return
           await writeFileShell(run, sandbox, path, data, what)
         },
 
@@ -612,7 +620,7 @@ async function settleSnapshot(client: UnoClient, snap: UnoBox, timeoutMs: number
  * a pause stops the vCPUs but leaves dirty pages in guest memory.
  */
 async function flushDisk(client: UnoClient, id: string | number): Promise<void> {
-  const r = await client.run(id, { cmd: 'sync', timeout_s: 120 })
+  const r = await client.run(id, { cmd: 'sync', timeout_s: 120, shutdown: 'keep' })
   if (r.exit_code !== 0) throw new Error(`Cannot snapshot Uno machine ${id}: sync exited ${r.exit_code}${r.stderr ? `: ${r.stderr.trim()}` : ''}`)
 }
 
@@ -659,7 +667,9 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
     box = found
   }
   try {
-    const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
+    let ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
+    // The clone call takes no lifetime. If setting it fails, so does the create: never a machine that outlives its timeout unseen.
+    if (options.timeout !== undefined) ready = { ...ready, ...(await client.expireBox(ready.id, lifetimeS(options.timeout))) }
     return { instance: toSandbox(config, ready, options.envs), instanceId: String(ready.id) }
   } catch (err) {
     await client.deleteBox(box.id).catch(() => {})
@@ -683,6 +693,15 @@ async function nativeOrNull<T>(fn: () => Promise<T | null>, what: string): Promi
     if (err instanceof UnoError && err.code === 'IS_A_DIRECTORY') throw new Error(`${what}: is a directory`)
     throw err
   }
+}
+
+/**
+ * The API pauses a machine with a lifetime after every call, background
+ * processes included. A command can ask to `keep` it running; a file API call
+ * cannot, so files on such a machine go through commands.
+ */
+function hasLifetime(sandbox: UnoSandbox): boolean {
+  return Boolean(sandbox.box.expires_at)
 }
 
 /** Read a file through commands: one for a small file, chunks for a large one. */

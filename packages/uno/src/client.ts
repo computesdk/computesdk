@@ -63,6 +63,8 @@ export interface UnoBox {
   ssh_command?: string
   network_region?: string
   max_lifetime_s?: number
+  /** When the platform deletes the machine (created with `expires_in_s`). */
+  expires_at?: string | null
   comment?: string
   /** The box this one was cloned from (`POST /boxes/{id}/clone`), if any. */
   clone_of?: number | null
@@ -83,6 +85,13 @@ export interface UnoCreateBoxRequest {
   region?: string
   ssh_key?: string
   comment?: string
+  /**
+   * Hard lifetime in seconds (10 s … 30 days): the API deletes the machine
+   * then, whatever its state. It does so only for `mode: 'instant'`; on a
+   * persistent machine it clears the deadline and keeps the machine.
+   */
+  expires_in_s?: number
+  mode?: 'persistent' | 'instant'
   /** Volumes to attach: the machine is created where the volumes are. */
   volumes?: { volume: string; mount_path: string }[]
 }
@@ -98,6 +107,14 @@ export interface UnoVolume {
   box_id: number | null
   mount_path: string | null
   created_at: string
+}
+
+export interface UnoRunRequest {
+  cmd: string
+  env?: Record<string, string>
+  timeout_s: number
+  /** `keep`: leave the box as the command found it, instead of the box's default. */
+  shutdown?: 'keep'
 }
 
 /** A run as returned by `POST /boxes/{id}/run` (200) or `GET /boxes/{id}/runs/{rid}`. */
@@ -353,6 +370,17 @@ export class UnoClient {
   }
 
   /**
+   * Have the platform delete a box `expiresInS` seconds from now. The API takes
+   * a lifetime only for `run_managed` boxes, so the box becomes one first.
+   */
+  async expireBox(id: string | number, expiresInS: number): Promise<{ expires_at?: string | null }> {
+    const path = `/api/v1/boxes/${encodeURIComponent(String(id))}`
+    await this.request('PATCH', `${path}/sleep-policy`, { lifecycle: 'run_managed' })
+    const { body } = await this.request<{ expires_at?: string | null }>('PATCH', `${path}/expiry`, { expires_in_s: expiresInS })
+    return { expires_at: body.expires_at }
+  }
+
+  /**
    * Put a box to sleep: its memory and disk are saved on the node and the
    * machine stops using CPU and RAM. Sleeping an already sleeping box is a
    * no-op. Retries briefly while the box is busy (a command or a start is
@@ -584,7 +612,7 @@ export class UnoClient {
    */
   async run(
     id: string | number,
-    payload: { cmd: string; env?: Record<string, string>; timeout_s: number },
+    payload: UnoRunRequest,
     opts: { waitS?: number; idempotencyKey?: string } = {},
   ): Promise<UnoRun> {
     // One command per box at a time on the API side: queue this client's commands
@@ -594,7 +622,7 @@ export class UnoClient {
 
   private async runNow(
     id: string | number,
-    payload: { cmd: string; env?: Record<string, string>; timeout_s: number },
+    payload: UnoRunRequest,
     opts: { waitS?: number; idempotencyKey?: string },
   ): Promise<UnoRun> {
     const waitS = opts.waitS ?? 50

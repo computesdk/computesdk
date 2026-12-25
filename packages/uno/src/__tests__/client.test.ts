@@ -291,10 +291,70 @@ describe('uno provider', () => {
     expect(calls[4]).toMatchObject({ method: 'DELETE', url: 'https://api.test/api/v1/boxes/42?purge=now' })
   })
 
-  it('declares an unbounded lifetime with in-memory pause', () => {
+  it('declares a 30-day maximum lifetime with in-memory pause', () => {
     const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
-    expect(compute.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    expect(compute.sandbox.lifetime).toEqual({ maxMs: 30 * 24 * 3_600_000, extendable: false })
     expect(compute.sandbox.pause).toEqual({ memory: true })
+  })
+
+  it('sends the timeout as a lifetime the API enforces and reports it back', async () => {
+    const expiring = box({ lifecycle: 'run_managed', expires_at: '2026-10-16T00:04:00Z', max_lifetime_s: 86_400 })
+    const calls = mockFetch([
+      () => [201, expiring],
+      () => [200, { run_id: 'r', status: 'finished', exit_code: 0 }],
+      () => [200, expiring],
+    ])
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
+    const sandbox = await compute.sandbox.create({ timeout: 239_500 })
+    // Without mode the API would clear a persistent machine's deadline or pick a mode on its own.
+    expect(calls[0].body).toMatchObject({ mode: 'instant', expires_in_s: 240 })
+    // Without `keep` an instant machine is paused after each command.
+    await sandbox.runCommand('true')
+    expect(calls[1].body).toMatchObject({ cmd: 'true', shutdown: 'keep' })
+    expect((await sandbox.getInfo()).timeout).toBe(240_000)
+  })
+
+  it('uses commands for files on a machine with a lifetime: the file API would pause it', async () => {
+    const calls = mockFetch([
+      () => [201, box({ lifecycle: 'run_managed', expires_at: '2026-10-16T00:04:00Z' })],
+      () => [200, { run_id: 'r', status: 'finished', exit_code: 0 }],
+      () => [200, { run_id: 'r', status: 'finished', exit_code: 0, stdout: '2\naGk=' }],
+    ])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ timeout: 240_000 })
+    await sandbox.filesystem.writeFile('/tmp/f', 'hi')
+    expect(await sandbox.filesystem.readFile('/tmp/f')).toBe('hi')
+    for (const c of calls.slice(1)) {
+      expect(c.url).toMatch(/\/run$/)
+      expect(c.body.shutdown).toBe('keep')
+    }
+  })
+
+  it('sets the lifetime on a machine made from a snapshot, and deletes it if that fails', async () => {
+    const snap = () => [200, box({ id: 7, name: 'computesdk-snapshot-1-0123456789ab', status: 'stopped' })] as [number, unknown]
+    const calls = mockFetch([snap, () => [201, { boxes: [box()] }], () => [200, box()], () => [200, box({ expires_at: '2026-10-16T00:04:00Z' })]])
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
+    expect((await compute.sandbox.create({ snapshotId: '7', timeout: 240_000 })).sandboxId).toBe('42')
+    expect(calls.slice(2).map(c => [c.method, c.url.split('/boxes/')[1], c.body])).toEqual([
+      ['PATCH', '42/sleep-policy', { lifecycle: 'run_managed' }],
+      ['PATCH', '42/expiry', { expires_in_s: 240 }],
+    ])
+
+    const failing = mockFetch([snap, () => [201, { boxes: [box()] }], () => [200, box()], () => [400, { error: 'INVALID_EXPIRY' }], () => [200, {}]])
+    await expect(uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ snapshotId: '7', timeout: 31 * 86_400_000 })).rejects.toThrow(/INVALID_EXPIRY/)
+    expect(failing.at(-1)!.method).toBe('DELETE')
+  })
+
+  it('raises a timeout under the API minimum to 10 s instead of failing the create', async () => {
+    const calls = mockFetch([() => [201, box()]])
+    await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create({ timeout: 1_500 })
+    expect(calls[0].body.expires_in_s).toBe(10)
+  })
+
+  it('sends no lifetime or mode without a timeout', async () => {
+    const calls = mockFetch([() => [201, box()]])
+    await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
+    expect(calls[0].body).not.toHaveProperty('expires_in_s')
+    expect(calls[0].body).not.toHaveProperty('mode')
   })
 
   it('deletes the machine when it fails to start', async () => {
