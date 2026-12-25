@@ -57,8 +57,13 @@ const COMMIT_TIMEOUT_MS = 90_000
 const TIDY_TIMEOUT_MS = 3_000
 /** The server answers a longer command with "still running" after this long, and is asked again. */
 const RUN_WAIT_S = 50
-/** After a broken connection, keep asking for the command's result for this long. */
-const RUN_REJOIN_MS = 60_000
+/** After a broken connection, keep asking for the command's result for this long: the server keeps it for five minutes. */
+const RUN_REJOIN_MS = 4 * 60_000
+/** Another client's command has the machine: how often to try again, and for how long at least. */
+const RUN_BUSY_EVERY_MS = 500
+const RUN_BUSY_WAIT_MS = 60_000
+/** Longest pause between two attempts to get a command's result. */
+const RUN_PAUSE_MAX_MS = 3_000
 /** A server that answered this recently is taken to be reachable for a new machine too. */
 const SERVER_FRESH_MS = 5 * 60_000
 /** Bodies go out in pieces of this size, so that a slow but moving link is told from a dead one. */
@@ -180,20 +185,25 @@ export class DirectChannel {
     if (this.bases.size > 0) this.warm(1)
     else if (this.creates > 1 && !this.basesAsked) {
       this.basesAsked = true
-      this.requestServers(GRANT_TIMEOUT_MS).then(
-        urls => {
-          for (const url of urls.slice(0, 2)) if (/^https:\/\/[^/?#]+$/.test(url)) this.bases.add(`${url}/direct/v1`)
+      this.requestServers(GRANT_TIMEOUT_MS)
+        .then(urls => {
+          if (!Array.isArray(urls)) return
+          for (const url of urls.slice(0, 2)) if (typeof url === 'string' && /^https:\/\/[^/?#]+$/.test(url)) this.bases.add(`${url}/direct/v1`)
           this.warm(this.creates)
-        },
-        () => {},
-      )
+        })
+        .catch(() => {})
     }
     return () => void this.creates--
   }
 
   /** Open `n` connections to each likely server. */
   private warm(n: number): void {
-    for (const base of this.bases) for (let i = 0; i < n; i++) this.hello({ base, token: '', expiresAt: 0 }).catch(() => {})
+    for (const base of this.bases) for (let i = 0; i < n; i++) this.greet(base)
+  }
+
+  /** Say hello to a server; nobody waits for the answer. */
+  private greet(base: string): void {
+    this.hello({ base, token: '', expiresAt: 0 }).catch(() => {})
   }
 
   /** The API sent a token along with the created machine. */
@@ -225,66 +235,96 @@ export class DirectChannel {
    */
   async run(id: string, payload: { cmd: string; env?: Record<string, string>; timeout_s: number }): Promise<DirectRun | null> {
     if (!this.isOpen(id)) return null
-    let grant = await this.grantFor(id, 0)
-    const epoch = grant && this.servers.get(grant.base)?.epoch
-    if (!grant || !epoch) return null
+    const first = await this.grantFor(id, 0)
+    if (!first) return null
+    const epoch = this.servers.get(first.base)?.epoch
+    if (!epoch) {
+      if (!this.servers.has(first.base)) this.greet(first.base)
+      return null
+    }
     const json = { ...payload, run_key: crypto.randomUUID(), epoch, wait_s: RUN_WAIT_S }
-    const deadline = Date.now() + (payload.timeout_s + 60) * 1000
+    const longestMs = (payload.timeout_s + 60) * 1000
+    const busyUntil = Date.now() + Math.max(RUN_BUSY_WAIT_MS, payload.timeout_s * 1000)
+    let deadline = Date.now() + longestMs
     let sent = false // an earlier request may have started the command
+    let running = false // the server said so
     let brokenAt: number | undefined
-    let renewed = false
-    for (let pause = 100; ; ) {
+    let refusedToken = false
+    let pause = 100
+    const wait = async (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    // Once a request may have started the command, no later answer makes it safe to run again.
+    const lost = (code: string, body: Record<string, unknown> = {}) =>
+      new DirectRunLost(code, { ...body, ...(sent ? { command_started: running || undefined } : {}), retry_safe: false })
+    for (;;) {
+      const grant = this.current(id, first)
+      let err: unknown
       try {
-        const body = await this.send(grant, 'POST', '/run', { json, timeoutMs: (RUN_WAIT_S + 15) * 1000 }, async res => (await res.json()) as DirectRun | { status: 'running' })
+        const body = await this.send(grant, 'POST', '/runs', { json, timeoutMs: (RUN_WAIT_S + 15) * 1000 }, async res => (await res.json()) as DirectRun | { status: 'running' })
         if (body.status === 'finished') return body
         if (body.status !== 'running') throw new Error('direct channel: bad answer')
-        sent = true
+        // The command's own time counts from here, not from when it queued for the machine.
+        if (!running) deadline = Date.now() + longestMs
+        sent = running = true
         brokenAt = undefined
-        if (Date.now() > deadline) throw new DirectRunLost('EXEC_TIMEOUT', { command_started: true })
+        refusedToken = false
+        pause = 100
+        if (Date.now() > deadline) throw lost('EXEC_TIMEOUT')
         continue
-      } catch (err) {
-        if (err instanceof DirectRunLost) throw err
-        if (err instanceof Refused) {
-          if (err.status === 401 && !renewed) {
-            // The token ran out while the command was running.
-            renewed = true
-            const ch = this.channels.get(id)
-            if (ch && ch.grant === grant) ch.grant = undefined
-            const next = ch && (ch.grant ?? (await (ch.pending ??= this.renew(id, ch))))
-            if (next) {
-              grant = next
-              continue
-            }
-          }
-          if (err.code) {
-            // The agent's own answer, so it is final.
-            if (err.code === 'AGENT_RESTARTED') this.servers.delete(grant.base)
-            const never = err.body.retry_safe === true || err.code === 'AGENT_RESTARTED' || String(err.body.detail ?? '').includes('[uno:guest=not-started]')
-            if (never && !sent) {
-              if (err.code !== 'AGENT_RESTARTED') this.failed(id, err)
-              return null
-            }
-            throw new DirectRunLost(err.code, err.body)
-          }
-          // The web server in front of the agent. It turns requests away with 429 and 503 before passing them on.
-          if (!sent && err.status !== 502 && err.status !== 504) {
-            this.failed(id, err)
-            return null
-          }
+      } catch (e) {
+        if (e instanceof DirectRunLost) throw e
+        err = e
+      }
+
+      if (err instanceof Refused && err.status === 401) {
+        // The token ran out: get the next one, as often as a long command needs it.
+        const next = await this.replace(id, grant)
+        if (next && !refusedToken) {
+          refusedToken = true
+          continue
         }
-        if (!sent && neverConnected(err)) {
+        if (!sent) {
           this.failed(id, err)
           return null
         }
-        sent = true
-        brokenAt ??= Date.now()
-        if (Date.now() - brokenAt > RUN_REJOIN_MS) {
-          this.failed(id, err)
-          throw new DirectRunLost('EXEC_CONNECTION_LOST')
+      } else if (err instanceof Refused && (err.code === 'BOX_BUSY' || (sent && err.status === 429))) {
+        // Another command has the machine and this one has not started: queue for it here.
+        if (Date.now() > busyUntil) {
+          if (sent) throw lost(err.code || 'RATE_LIMITED', err.body)
+          throw new DirectRunLost(err.code, err.body)
         }
-        await new Promise(resolve => setTimeout(resolve, pause))
-        pause = Math.min(pause * 2, 3_000)
+        await wait(RUN_BUSY_EVERY_MS)
+        continue
+      } else if (err instanceof Refused && err.code) {
+        // The agent's own answer, so it is final.
+        if (err.code === 'AGENT_RESTARTED' && this.servers.get(grant.base)?.epoch === epoch) {
+          // Learn the name of its new start for the next command.
+          this.servers.delete(grant.base)
+          this.greet(grant.base)
+        }
+        const never = err.body.retry_safe === true || err.code === 'AGENT_RESTARTED' || String(err.body.detail ?? '').includes('[uno:guest=not-started]')
+        if (sent || !never) throw lost(err.code, err.body)
+        if (err.code !== 'AGENT_RESTARTED' && err.status !== 413) this.failed(id, err)
+        return null
+      } else if (err instanceof Refused && [404, 405, 413].includes(err.status)) {
+        // No such address: a server that does not take keyed commands (any more). Files may still work.
+        if (err.status !== 413) this.servers.set(grant.base, { okAt: Date.now() })
+        if (sent) throw lost('EXEC_CONNECTION_LOST')
+        return null
+      } else if (!sent && ((err instanceof Refused && [429, 503].includes(err.status)) || neverConnected(err))) {
+        // Turned away by the web server in front of the agent, or never got there.
+        this.failed(id, err)
+        return null
       }
+
+      // It may have started: ask for the same run again.
+      sent = true
+      brokenAt ??= Date.now()
+      if (Date.now() - brokenAt > RUN_REJOIN_MS || Date.now() > deadline) {
+        this.failed(id, err)
+        throw lost('EXEC_CONNECTION_LOST')
+      }
+      await wait(pause)
+      pause = Math.min(pause * 2, RUN_PAUSE_MAX_MS)
     }
   }
 
@@ -444,18 +484,23 @@ export class DirectChannel {
       try {
         return await fn(g)
       } catch (err) {
-        const ch = this.channels.get(id)
-        if (err instanceof Refused && err.status === 401 && ch && !renewed && !stop?.aborted) {
+        if (err instanceof Refused && err.status === 401 && !renewed && !stop?.aborted) {
           renewed = true
-          // Another part may have brought the new token already.
-          if (ch.grant === g) ch.grant = undefined
-          if (ch.grant || (await (ch.pending ??= this.renew(id, ch)))) continue
+          if (await this.replace(id, g)) continue
         }
         const again = err instanceof Refused ? [429, 502, 503].includes(err.status) : !(err instanceof Stalled)
         if (!again || attempt >= PART_ATTEMPTS || stop?.aborted) throw err
         await new Promise(resolve => setTimeout(resolve, 200 * attempt))
       }
     }
+  }
+
+  /** The server refused this token: the next one, which another request may have brought already. */
+  private async replace(id: string, refused: Grant): Promise<Grant | null> {
+    const ch = this.channels.get(id)
+    if (!ch) return null
+    if (ch.grant === refused) ch.grant = undefined
+    return ch.grant ?? (ch.pending ??= this.renew(id, ch))
   }
 
   private async renew(id: string, ch: Channel): Promise<Grant | null> {
@@ -497,6 +542,7 @@ export class DirectChannel {
       this.servers.set(grant.base, { okAt: Date.now(), epoch })
     } catch (err) {
       if (!(err instanceof Refused) || err.status >= 500) throw err
+      this.servers.set(grant.base, { okAt: Date.now() })
     }
   }
 
@@ -591,9 +637,10 @@ export class DirectChannel {
       } as RequestInit)
       moved()
       if (res.status === 200 || res.status === 202) return await use(res, moved)
+      const text = await res.text() // cut short: a broken connection, not a refusal
       let parsed: Record<string, unknown> = {}
       try {
-        parsed = JSON.parse(await res.text()) as Record<string, unknown>
+        parsed = (JSON.parse(text) ?? {}) as Record<string, unknown>
       } catch {
         // Not our server's answer: no code.
       }
@@ -614,10 +661,14 @@ function toGrant(answer: DirectGrantAnswer): Grant | null {
   return m && answer.token ? { base: m[1], token: answer.token, expiresAt: Date.parse(answer.expires_at) || 0 } : null
 }
 
-/** The connection was never made, so nothing was sent. */
+/** The connection was never made, so nothing was sent. The same codes may also end an open one: only the failed call tells. */
 function neverConnected(err: unknown): boolean {
-  const code = ((err as { cause?: { code?: unknown } })?.cause ?? {}).code
-  return typeof code === 'string' && ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)
+  const cause = (err as { cause?: { code?: unknown; syscall?: unknown; errors?: unknown } } | undefined)?.cause
+  if (!cause) return false
+  if (cause.code === 'UND_ERR_CONNECT_TIMEOUT') return true
+  // One error per address tried, when the name has several.
+  const all: unknown[] = Array.isArray(cause.errors) && cause.errors.length > 0 ? cause.errors : [cause]
+  return all.every(e => ['connect', 'getaddrinfo'].includes(String((e as { syscall?: unknown } | undefined)?.syscall)))
 }
 
 /** Read an answer nobody needs, so that its connection can be used again. */

@@ -5,7 +5,8 @@ const api = 'https://api.test'
 const node = 'https://node.test'
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
 const finished = (stdout: string) => json(200, { status: 'finished', exit_code: 0, stdout, stderr: '', command_started: true, via: 'direct' })
-const dropped = (code = 'ECONNRESET') => Object.assign(new TypeError('fetch failed'), { cause: { code } })
+const dropped = (code = 'ECONNRESET', syscall = 'read') => Object.assign(new TypeError('fetch failed'), { cause: { code, syscall } })
+const cut = (status: number) => new Response(new ReadableStream({ start: c => c.error(new TypeError('terminated')) }), { status })
 
 interface Run {
   cmd: string
@@ -14,7 +15,7 @@ interface Run {
 }
 
 /** An API that sends the channel along with a created machine, and that machine's server. */
-function world(o: { direct?: boolean; epoch?: string; health?: () => Response | Promise<Response>; onRun?: (r: Run, n: number) => Response | Promise<Response>; create?: () => Promise<void> } = {}) {
+function world(o: { direct?: boolean; epoch?: string; health?: () => Response | Promise<Response>; onRun?: (r: Run, n: number) => Response | Promise<Response>; create?: () => Promise<void>; urls?: unknown; grantFails?: () => boolean } = {}) {
   const log: string[] = []
   const runs: Run[] = []
   let id = 0
@@ -25,7 +26,7 @@ function world(o: { direct?: boolean; epoch?: string; health?: () => Response | 
     log.push(`${init.method} ${u.host} ${u.pathname}`)
     const auth = new Headers(init.headers).get('authorization')
     if (u.origin === node) expect(auth ?? '').not.toContain('secret')
-    if (u.pathname === '/api/v1/direct') return o.direct === false ? json(404, { error: 'DIRECT_NOT_AVAILABLE' }) : json(200, { urls: [node] })
+    if (u.pathname === '/api/v1/direct') return o.direct === false ? json(404, { error: 'DIRECT_NOT_AVAILABLE' }) : json(200, { urls: 'urls' in o ? o.urls : [node] })
     if (u.pathname === '/api/v1/boxes') {
       expect(u.searchParams.get('direct')).toBe('true')
       // Only a person can say that a person agreed.
@@ -34,11 +35,11 @@ function world(o: { direct?: boolean; epoch?: string; health?: () => Response | 
       const box = { id: ++id, name: 'b', status: 'running', provision_state: 'ready', vcpu: 2, ram_mb: 2048, disk_gb: 10, created_at: '2026-12-25T00:00:00Z' }
       return json(201, o.direct === false ? box : { ...box, direct: grant() })
     }
-    if (/^\/api\/v1\/boxes\/\d+\/direct$/.test(u.pathname)) return json(200, grant())
+    if (/^\/api\/v1\/boxes\/\d+\/direct$/.test(u.pathname)) return o.grantFails?.() ? json(500, {}) : json(200, grant())
     if (/^\/api\/v1\/boxes\/\d+\/run$/.test(u.pathname)) return json(200, { status: 'finished', exit_code: 0, stdout: 'api', stderr: '' })
     if (init.method === 'DELETE') return json(200, {})
     if (u.pathname === '/direct/v1/health') return o.health ? o.health() : json(200, { ok: true, node_id: 5, epoch: o.epoch ?? 'e1' })
-    if (u.pathname === '/direct/v1/run') {
+    if (u.pathname === '/direct/v1/runs') {
       const r = JSON.parse(init.body as string) as Run
       runs.push(r)
       return o.onRun ? o.onRun(r, runs.length) : finished('direct')
@@ -96,7 +97,7 @@ describe('commands straight to the machine’s server', () => {
   })
 
   it('goes through the API when the server cannot be reached or does not take keyed commands', async () => {
-    for (const health of [() => Promise.reject(dropped('ECONNREFUSED')), () => json(502, {}), () => json(200, { ok: true })]) {
+    for (const health of [() => Promise.reject(dropped('ECONNREFUSED', 'connect')), () => json(502, {}), () => json(200, { ok: true })]) {
       const w = world({ health })
       const sandbox = await w.provider.instances.create()
       await settle()
@@ -113,7 +114,10 @@ describe('commands straight to the machine’s server', () => {
       () => json(409, { error: 'AGENT_RESTARTED' }),
       () => new Response('<html>503</html>', { status: 503 }),
       () => json(500, { error: 'EXEC_FAILED', detail: 'exec channel [uno:guest=not-started]' }),
-      () => Promise.reject(dropped('ECONNREFUSED')),
+      () => Promise.reject(dropped('ECONNREFUSED', 'connect')),
+      () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT', errors: [{ syscall: 'connect' }, { syscall: 'connect' }] } })),
+      () => new Response('<html>404</html>', { status: 404 }),
+      () => json(413, { error: 'COMMAND_TOO_LARGE', command_started: false, retry_safe: true }),
     ]
     for (const onRun of never) {
       const w = world({ onRun })
@@ -165,5 +169,155 @@ describe('commands straight to the machine’s server', () => {
     await settle()
     await expect(sandbox.runCommand('sleep 999')).rejects.toThrow('EXEC_FAILED')
     expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('never calls a command safe to repeat once a request may have started it', async () => {
+    const after: (() => Response)[] = [
+      () => json(409, { error: 'NOT_RUNNING', command_started: false, retry_safe: true }),
+      () => json(404, { error: 'NOT_FOUND', command_started: false, retry_safe: true }),
+      () => json(500, { error: 'EXEC_FAILED', detail: '[uno:guest=not-started]' }),
+      () => new Response('<html>404</html>', { status: 404 }),
+    ]
+    for (const then of after) {
+      const w = world({ onRun: (_, n) => (n === 1 ? Promise.reject(dropped()) : then()) })
+      const sandbox = await w.provider.instances.create()
+      await settle()
+      const err = await sandbox.runCommand('echo x >> f').then(() => undefined, (e: unknown) => e as Error & { body?: Record<string, unknown> })
+      expect(err?.message).toContain('may have started')
+      expect(JSON.stringify(err)).not.toContain('"retry_safe":true')
+      expect(JSON.stringify(err)).not.toContain('"command_started":false')
+      expect(w.count('/boxes/1/run')).toBe(0)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('asks again after any answer that does not say whether the command started', async () => {
+    const unclear: (() => Response | Promise<Response>)[] = [
+      () => new Response('<html>502</html>', { status: 502 }),
+      () => new Response('<html>500</html>', { status: 500 }),
+      () => cut(200),
+      () => cut(500),
+      () => cut(503),
+      // The same code as a refused connect, but on a connection that was open.
+      () => Promise.reject(dropped('EHOSTUNREACH', 'read')),
+      () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_SOCKET' } })),
+    ]
+    for (const first of unclear) {
+      const w = world({ onRun: (_, n) => (n === 1 ? first() : finished('once')) })
+      const sandbox = await w.provider.instances.create()
+      await settle()
+      expect((await sandbox.runCommand('echo x >> f')).stdout).toBe('once')
+      expect(new Set(w.runs.map(r => r.run_key)).size).toBe(1)
+      expect(w.count('/boxes/1/run')).toBe(0)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('queues for a machine another client keeps busy, before and after a broken connection', async () => {
+    const busy = () => json(409, { error: 'BOX_BUSY', command_started: false, retry_safe: true })
+    for (const steps of [[busy, busy], [() => Promise.reject(dropped()), busy, () => new Response('', { status: 429 })]]) {
+      const w = world({ onRun: (_, n) => (steps[n - 1] ? steps[n - 1]() : finished('mine')) })
+      const sandbox = await w.provider.instances.create()
+      await settle()
+      expect((await sandbox.runCommand('id')).stdout).toBe('mine')
+      expect(w.runs).toHaveLength(steps.length + 1)
+      expect(w.count('/boxes/1/run')).toBe(0)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('gives up on a busy machine without claiming that the command started', async () => {
+    const w = world({ onRun: () => json(409, { error: 'BOX_BUSY', command_started: false, retry_safe: true }) })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    vi.useFakeTimers()
+    const failed = expect(sandbox.runCommand('id', { timeout: 5_000 })).rejects.toThrow(/BOX_BUSY$/)
+    await vi.advanceTimersByTimeAsync(70_000)
+    await failed
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('takes as many new tokens as a long command needs, also when the API stumbles', async () => {
+    let asked = 0
+    const expired = () => json(401, { error: 'TOKEN_EXPIRED', command_started: false, retry_safe: true })
+    const w = world({
+      grantFails: () => ++asked === 2,
+      onRun: (_, n) => ([2, 4, 6].includes(n) ? expired() : n < 8 ? json(202, { status: 'running', command_started: true }) : finished('slow')),
+    })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    expect((await sandbox.runCommand('make')).stdout).toBe('slow')
+    expect(asked).toBeGreaterThanOrEqual(3)
+    expect(new Set(w.runs.map(r => r.run_key)).size).toBe(1)
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('renews the token before it runs out while a command is running', async () => {
+    const now = Date.now
+    const w = world({
+      onRun: async (_, n) => {
+        await settle()
+        // Eight of the token's ten minutes pass during the second wait.
+        if (n === 2) vi.spyOn(Date, 'now').mockImplementation(() => now() + 8 * 60_000)
+        return n < 5 ? json(202, { status: 'running', command_started: true }) : finished('slow')
+      },
+    })
+    w.ttl.ms = 10 * 60_000
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    expect((await sandbox.runCommand('make', { timeout: 3_600_000 })).stdout).toBe('slow')
+    expect(w.count('POST api.test /api/v1/boxes/1/direct')).toBe(1)
+  })
+
+  it('keeps asking for minutes, then reports the command as lost', async () => {
+    const w = world({ onRun: () => Promise.reject(dropped()) })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    vi.useFakeTimers()
+    let over = false
+    const failed = expect(sandbox.runCommand('id').finally(() => (over = true))).rejects.toThrow(/EXEC_CONNECTION_LOST.*may have started/)
+    await vi.advanceTimersByTimeAsync(3.5 * 60_000)
+    expect(over).toBe(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    await failed
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
+  it('goes back to the server after its restart, under its new name', async () => {
+    let epoch = 'e1'
+    const w = world({
+      health: () => json(200, { ok: true, epoch }),
+      onRun: r => (r.epoch === epoch ? finished('direct') : json(409, { error: 'AGENT_RESTARTED' })),
+    })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    epoch = 'e2'
+    expect((await sandbox.runCommand('id')).stdout).toBe('api')
+    await settle()
+    expect((await sandbox.runCommand('id')).stdout).toBe('direct')
+    expect(w.runs[1].epoch).toBe('e2')
+  })
+
+  it('stops offering commands to a server that no longer takes them', async () => {
+    const w = world({ onRun: () => new Response('404 page not found', { status: 404 }) })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    for (let i = 0; i < 3; i++) expect((await sandbox.runCommand('id')).stdout).toBe('api')
+    expect(w.runs).toHaveLength(1)
+  })
+
+  it('survives a strange answer about the servers', async () => {
+    const stray: unknown[] = []
+    const onStray = (e: unknown) => stray.push(e)
+    process.on('unhandledRejection', onStray)
+    for (const urls of [undefined, null, 'https://node.test', { a: 1 }, [1, null, 'http://plain.test']]) {
+      const w = world({ urls })
+      const all = await Promise.all([1, 2].map(() => w.provider.instances.create()))
+      await settle()
+      expect((await all[0].runCommand('id')).stdout).toBe('direct')
+      vi.unstubAllGlobals()
+    }
+    process.off('unhandledRejection', onStray)
+    expect(stray).toEqual([])
   })
 })
