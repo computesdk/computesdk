@@ -110,6 +110,10 @@ describe('embody-browser connect URL', () => {
     await expect(embodyBrowser({ username: 'u', accessKey: 'k', os: 'windows' as never }).session.create()).rejects.toThrow('os');
   });
 
+  it.each(['constructor', 'toString'])('rejects the inherited key %s as an os', async (os) => {
+    await expect(embodyBrowser({ username: 'u', accessKey: 'k', os: os as never }).session.create()).rejects.toThrow('os');
+  });
+
   it('honors the endpoint config and EMBODY_BROWSER_URL env', async () => {
     const custom = embodyBrowser({ username: 'u', accessKey: 'k', endpoint: 'wss://example.test/agent/browser' });
     expect(new URL((await custom.session.create()).connectUrl!).host).toBe('example.test');
@@ -165,6 +169,31 @@ describe('embody-browser session records', () => {
 
     await embody.session.destroy(session.sessionId);
     expect(await embody.session.getById(session.sessionId)).toBeNull();
+  });
+
+  it('leaves the credential-bearing connect URL out of list entries', async () => {
+    const session = await embody.session.create();
+    const entry = (await embody.session.list()).find((s) => s.sessionId === session.sessionId);
+    expect(entry).toBeDefined();
+    expect(entry?.connectUrl).toBeUndefined();
+    expect(new URL(await embody.getConnectUrl(session.sessionId)).password).toBe('test-key');
+    await embody.session.destroy(session.sessionId);
+  });
+
+  it.each([
+    ['account', { username: 'other-user', accessKey: 'other-key' }],
+    ['endpoint', { username: 'test-user', accessKey: 'test-key', endpoint: 'wss://example.test/agent/browser' }],
+  ])('hides sessions from an instance with a different %s', async (_what, config) => {
+    const other = embodyBrowser(config);
+    const session = await embody.session.create();
+
+    expect((await other.session.list()).some((s) => s.sessionId === session.sessionId)).toBe(false);
+    expect(await other.session.getById(session.sessionId)).toBeNull();
+    await expect(other.getConnectUrl(session.sessionId)).rejects.toThrow('Unknown');
+    await other.session.destroy(session.sessionId);
+    expect(await embody.session.getById(session.sessionId)).not.toBeNull();
+
+    await embody.session.destroy(session.sessionId);
   });
 
   it('returns null for an unknown session', async () => {

@@ -50,8 +50,11 @@ session ID and returns its connect URL, and the browser starts when `connectOver
 
 - `browser.close()` ends the session and its billing. `destroy()` drops the local record; there
   is no remote call to make. A session with no traffic for `idleTimeout` also ends.
-- `getById()`, `list()` and `getConnectUrl()` read sessions created in the same process. Embody
-  has no session lookup API.
+- `getById()`, `list()` and `getConnectUrl()` read sessions created in the same process for the
+  same account and endpoint. Embody has no session lookup API.
+- `list()` returns sessions that have not been `destroy()`ed, not live browsers: the adapter cannot
+  see `browser.close()` or an idle timeout. Call `destroy()` after `browser.close()` to drop the
+  record. Entries carry no connect URL; use `getConnectUrl(sessionId)`.
 - Each connection to a connect URL starts a new billed browser, so open it once per session.
 - When every warm browser is taken, the connection waits in a queue (up to `queueTimeout`).
   Pass a connect timeout of about 120 s.

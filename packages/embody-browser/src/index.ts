@@ -98,7 +98,7 @@ function resolveConfig(config: EmbodyBrowserConfig) {
   }
 
   const os = (config.os || env('EMBODY_BROWSER_OS') || 'ubuntu') as EmbodyBrowserOS;
-  if (!(os in PLATFORMS)) {
+  if (!Object.keys(PLATFORMS).includes(os)) {
     throw new Error(
       `Unknown TestMu Embody browser os '${os}'. Use one of: ${Object.keys(PLATFORMS).join(', ')}.`,
     );
@@ -238,21 +238,31 @@ export function buildConnectUrl(
   return url.toString();
 }
 
+/** A session plus the account and endpoint it was created for. Never holds the access key. */
+interface SessionRecord {
+  session: EmbodyBrowserSession;
+  username: string;
+  endpoint: string;
+}
+
 /**
  * Sessions created in this process, by sessionId. Embody has no session list
- * or lookup API, so getById/list/getConnectUrl read this map. Entries are
- * dropped on destroy.
+ * or lookup API, so getById/list/getConnectUrl read this map. The map is shared
+ * by every provider instance, so reads only return records whose account and
+ * endpoint match the caller's. Entries are dropped on destroy; the adapter
+ * cannot see a browser close, so an entry is not proof of a live browser.
  */
-const sessions = new Map<string, EmbodyBrowserSession>();
+const sessions = new Map<string, SessionRecord>();
 
-function toEntry(config: EmbodyBrowserConfig, session: EmbodyBrowserSession) {
-  const { username, accessKey, endpoint } = resolveConfig(config);
-  return {
-    session,
-    sessionId: session.sessionId,
-    connectUrl: buildConnectUrl(endpoint, username, accessKey, session.capabilities),
-    status: 'created' as const,
-  };
+type ResolvedConfig = ReturnType<typeof resolveConfig>;
+
+function isOwnedBy(record: SessionRecord, { username, endpoint }: ResolvedConfig): boolean {
+  return record.username === username && record.endpoint === endpoint;
+}
+
+function findSession(resolved: ResolvedConfig, sessionId: string): EmbodyBrowserSession | undefined {
+  const record = sessions.get(sessionId);
+  return record && isOwnedBy(record, resolved) ? record.session : undefined;
 }
 
 /**
@@ -291,7 +301,7 @@ export const embodyBrowser = defineBrowserProvider<EmbodyBrowserSession, EmbodyB
           capabilities: buildCapabilities(config, os, options),
           createdAt: Date.now(),
         };
-        sessions.set(session.sessionId, session);
+        sessions.set(session.sessionId, { session, username, endpoint });
         return {
           session,
           sessionId: session.sessionId,
@@ -301,27 +311,45 @@ export const embodyBrowser = defineBrowserProvider<EmbodyBrowserSession, EmbodyB
       },
 
       getById: async (config: EmbodyBrowserConfig, sessionId: string) => {
-        const session = sessions.get(sessionId);
-        return session ? toEntry(config, session) : null;
+        const resolved = resolveConfig(config);
+        const session = findSession(resolved, sessionId);
+        if (!session) return null;
+        return {
+          session,
+          sessionId: session.sessionId,
+          connectUrl: buildConnectUrl(resolved.endpoint, resolved.username, resolved.accessKey, session.capabilities),
+          status: 'created',
+        };
       },
 
       list: async (config: EmbodyBrowserConfig) => {
-        return [...sessions.values()].map((session) => toEntry(config, session));
+        const resolved = resolveConfig(config);
+        // connectUrl is deliberately omitted: it embeds the account-wide access
+        // key, and one copy per entry widens the leak surface (logs, traces).
+        // Callers that need a connectable URL use getConnectUrl(sessionId).
+        return [...sessions.values()]
+          .filter((record) => isOwnedBy(record, resolved))
+          .map(({ session }) => ({
+            session,
+            sessionId: session.sessionId,
+            status: 'created' as const,
+          }));
       },
 
-      destroy: async (_config: EmbodyBrowserConfig, sessionId: string) => {
+      destroy: async (config: EmbodyBrowserConfig, sessionId: string) => {
         // Embody has no call to end a session: closing the CDP connection
         // (browser.close()) ends it and deletes the browser, and an idle
         // session ends after idleTimeout. destroy drops the local record.
-        sessions.delete(sessionId);
+        if (findSession(resolveConfig(config), sessionId)) sessions.delete(sessionId);
       },
 
       getConnectUrl: async (config: EmbodyBrowserConfig, sessionId: string) => {
-        const session = sessions.get(sessionId);
+        const resolved = resolveConfig(config);
+        const session = findSession(resolved, sessionId);
         if (!session) {
-          throw new Error(`Unknown TestMu Embody browser session '${sessionId}'. Sessions are known only to the process that created them.`);
+          throw new Error(`Unknown TestMu Embody browser session '${sessionId}'. Sessions are known only to the process, account and endpoint that created them.`);
         }
-        return toEntry(config, session).connectUrl;
+        return buildConnectUrl(resolved.endpoint, resolved.username, resolved.accessKey, session.capabilities);
       },
     },
   },
