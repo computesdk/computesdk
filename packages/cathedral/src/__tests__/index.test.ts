@@ -78,8 +78,28 @@ describe('cathedral unit tests', () => {
       env_vars: { FOO: 'bar' },
       labels: { job: 'bench-1' },
       lifetime_seconds: 900,
-      max_spend_usd: '0.02',
+      max_spend_usd: '1.20',
     });
+  });
+
+  it('sizes default max_spend_usd to cover at least 24h for extendLifetime headroom and respects explicit overrides', () => {
+    // Short 5-minute timeout on sealed-12x24 ($0.06/hr) still gets a 24h+ spend cap ($1.80)
+    // so subsequent extendLifetime() calls do not hit an initial-window cap.
+    const shortBody = buildCreateBody({}, { templateId: 'sealed-12x24', timeout: 300_000 }).body;
+    expect(shortBody.lifetime_seconds).toBe(300);
+    expect(shortBody.max_spend_usd).toBe('1.80');
+
+    // Timeouts longer than 24h scale proportionally above the 24h floor.
+    const longBody = buildCreateBody({}, { templateId: 'sealed-2x4', timeout: 48 * 3_600_000 }).body;
+    expect(longBody.lifetime_seconds).toBe(172_800);
+    expect(longBody.max_spend_usd).toBe('0.60');
+
+    // Explicit maxSpendUsd always overrides the default calculation.
+    const explicitBody = buildCreateBody(
+      { maxSpendUsd: '5.00' },
+      { templateId: 'sealed-12x24', timeout: 300_000 },
+    ).body;
+    expect(explicitBody.max_spend_usd).toBe('5.00');
   });
 
   it('omits lifetime_seconds and max_spend_usd when timeout is omitted', () => {
@@ -145,9 +165,11 @@ describe('cathedral unit tests', () => {
         );
       }
       if (method === 'PUT' && url.includes('/v1/sandboxes/sbx-test-1/files?path=%2Fwork%2Fhello.txt')) {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
         return new Response(null, { status: 204 });
       }
       if (method === 'GET' && url.includes('/v1/sandboxes/sbx-test-1/files?path=%2Fwork%2Fhello.txt')) {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
         return new Response('hello sealed world', { status: 200 });
       }
       if (method === 'POST' && url.endsWith('/v1/sandboxes/sbx-test-1/pause')) {
@@ -242,5 +264,139 @@ describe('cathedral unit tests', () => {
         expect(c.headers?.['Idempotency-Key']).toBeTruthy();
       }
     }
+  });
+
+  it('refreshes cached port grants on expiry, unparseable expires_at, or changed public/ttlSeconds options', async () => {
+    let portCallCount = 0;
+    const portBodies: Array<Record<string, unknown>> = [];
+    const responses = [
+      // 1. Fresh grant (expires in 1 hour)
+      {
+        port: 3000,
+        url_hint: 'https://p1.cathedral.computer',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        public: false,
+      },
+      // 2. Expiring-soon grant (within 30s margin -> next call must refresh)
+      {
+        port: 3000,
+        url_hint: 'https://p2-public.cathedral.computer',
+        expires_at: new Date(Date.now() + 10_000).toISOString(),
+        public: true,
+      },
+      // 3. Unparseable expires_at -> next call must refresh
+      {
+        port: 3000,
+        url_hint: 'https://p3-refreshed.cathedral.computer',
+        expires_at: 'not-a-timestamp',
+        public: true,
+      },
+      // 4. Valid grant after unparseable refresh
+      {
+        port: 3000,
+        url_hint: 'https://p4-valid.cathedral.computer',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        public: false,
+      },
+      // 5. Refreshed with new ttlSeconds
+      {
+        port: 3000,
+        url_hint: 'https://p5-ttl.cathedral.computer',
+        expires_at: new Date(Date.now() + 7_200_000).toISOString(),
+        public: false,
+      },
+    ];
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.endsWith('/v1/sandboxes')) {
+        return new Response(
+          JSON.stringify({ id: 'sbx-port-1', state: 'running', created_at: '2026-12-25T00:00:00Z' }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method === 'POST' && url.endsWith('/v1/sandboxes/sbx-port-1/ports')) {
+        portBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        const next = responses[portCallCount++];
+        return new Response(JSON.stringify(next), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const provider = cathedral({ apiKey: 'cat_sk_test_mock_key', baseUrl: 'https://cathedral.computer' });
+    const sb = await provider.sandbox.create();
+    const getUrl = (opts: { port: number; protocol?: string; public?: boolean; ttlSeconds?: number }) =>
+      (sb.getUrl as (o: typeof opts) => Promise<string>)(opts);
+
+    // Initial request caches grant #1
+    expect(await getUrl({ port: 3000 })).toBe('https://p1.cathedral.computer');
+    // Same port & default options hits cache (no second POST)
+    expect(await getUrl({ port: 3000 })).toBe('https://p1.cathedral.computer');
+    expect(await getUrl({ port: 3000, protocol: 'wss' })).toBe('wss://p1.cathedral.computer');
+    expect(portCallCount).toBe(1);
+
+    // Changing public: true forces refresh -> grant #2 (expires in 10s, < 30s margin)
+    expect(await getUrl({ port: 3000, public: true })).toBe('https://p2-public.cathedral.computer');
+    expect(portCallCount).toBe(2);
+    expect(portBodies[1]).toEqual({ port: 3000, public: true });
+
+    // Grant #2 is within 30s of expiry -> forces refresh -> grant #3 (unparseable expires_at)
+    expect(await getUrl({ port: 3000, public: true })).toBe('https://p3-refreshed.cathedral.computer');
+    expect(portCallCount).toBe(3);
+
+    // Grant #3 has unparseable expires_at -> forces refresh -> grant #4
+    expect(await getUrl({ port: 3000 })).toBe('https://p4-valid.cathedral.computer');
+    expect(portCallCount).toBe(4);
+
+    // Grant #4 is valid -> cache hit
+    expect(await getUrl({ port: 3000 })).toBe('https://p4-valid.cathedral.computer');
+    expect(portCallCount).toBe(4);
+
+    // Passing ttlSeconds forces refresh -> grant #5
+    expect(await getUrl({ port: 3000, ttlSeconds: 7200 })).toBe('https://p5-ttl.cathedral.computer');
+    expect(portCallCount).toBe(5);
+    expect(portBodies[4]).toEqual({ port: 3000, ttl_seconds: 7200 });
+
+    // Repeating with the same ttlSeconds hits cache
+    expect(await getUrl({ port: 3000, ttlSeconds: 7200 })).toBe('https://p5-ttl.cathedral.computer');
+    expect(portCallCount).toBe(5);
+  });
+
+  it('passes AbortSignal timeout to readFile and writeFile fetch calls', async () => {
+    const fileSignals: Array<{ method: string; signal: AbortSignal | null | undefined }> = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.endsWith('/v1/sandboxes')) {
+        return new Response(
+          JSON.stringify({ id: 'sbx-file-1', state: 'running', created_at: '2026-12-25T00:00:00Z' }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/sandboxes/sbx-file-1/files')) {
+        fileSignals.push({ method, signal: init?.signal });
+        return method === 'PUT'
+          ? new Response(null, { status: 204 })
+          : new Response('ok-body', { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const provider = cathedral({ apiKey: 'cat_sk_test_mock_key', baseUrl: 'https://cathedral.computer' });
+    const sb = await provider.sandbox.create();
+    await sb.filesystem.writeFile('/work/timeout-check.txt', 'hello');
+    expect(await sb.filesystem.readFile('/work/timeout-check.txt')).toBe('ok-body');
+
+    expect(fileSignals).toHaveLength(2);
+    expect(fileSignals[0]?.method).toBe('PUT');
+    expect(fileSignals[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(fileSignals[1]?.method).toBe('GET');
+    expect(fileSignals[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 });

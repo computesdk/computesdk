@@ -59,6 +59,10 @@ const ASYNC_EXEC_WAIT_SECONDS = 25;
 const LIFETIME_EXTEND_MIN_SECONDS = 60;
 const LIFETIME_EXTEND_MAX_SECONDS = 86_400;
 const CREATE_POLL_TIMEOUT_MS = 120_000;
+const DEFAULT_API_TIMEOUT_MS = 60_000;
+const FILE_IO_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_SPEND_FLOOR_SECONDS = 86_400;
+const PORT_GRANT_REFRESH_MARGIN_MS = 30_000;
 const LABEL_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$/;
 const MAX_LABELS = 16;
 
@@ -100,6 +104,12 @@ export interface CathedralPortGrant {
   public?: boolean;
 }
 
+export interface CathedralCachedPortGrant {
+  grant: CathedralPortGrant;
+  isPublic: boolean;
+  ttlSeconds?: number;
+}
+
 export interface CathedralSandbox {
   id: string;
   data: CathedralSandboxData;
@@ -107,7 +117,7 @@ export interface CathedralSandbox {
   baseUrl: string;
   teamId?: string;
   timeoutMs: number;
-  ports: Map<number, CathedralPortGrant>;
+  ports: Map<number, CathedralCachedPortGrant>;
 }
 
 interface ResolvedAuth {
@@ -192,7 +202,7 @@ async function apiJson<T>(
     method,
     headers,
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-    signal: options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
+    signal: AbortSignal.timeout(options?.timeoutMs ?? DEFAULT_API_TIMEOUT_MS),
   });
   if (options?.allowNotFound && res.status === 404) {
     return { status: 404, data: null };
@@ -226,9 +236,20 @@ function sanitizeLabels(
 }
 
 function computeMaxSpendUsd(hourlyRateUsd: number, lifetimeSec: number): string {
-  const raw = hourlyRateUsd * (lifetimeSec / 3600) * 1.25;
-  const cents = Math.max(2, Math.ceil(raw * 100));
+  // Cathedral's POST /v1/sandboxes/{id}/lifetime endpoint cannot raise max_spend_usd after
+  // creation, so size the auto-computed spend cap to cover at least 24 hours (with 25% headroom)
+  // when timeout is set without an explicit maxSpendUsd.
+  const effectiveSec = Math.max(lifetimeSec, DEFAULT_MAX_SPEND_FLOOR_SECONDS);
+  const raw = hourlyRateUsd * (effectiveSec / 3600) * 1.25;
+  const cents = Math.min(100_000, Math.max(2, Math.ceil(raw * 100)));
   return (cents / 100).toFixed(2);
+}
+
+function isPortGrantExpired(grant: CathedralPortGrant): boolean {
+  if (grant.expires_at === undefined || grant.expires_at === null) return false;
+  const expiresMs = Date.parse(grant.expires_at);
+  if (Number.isNaN(expiresMs)) return true;
+  return expiresMs - Date.now() < PORT_GRANT_REFRESH_MARGIN_MS;
 }
 
 /** Maps ComputeSDK create options + provider config onto POST /v1/sandboxes body. */
@@ -667,8 +688,17 @@ export const cathedral = defineProvider<CathedralSandbox, CathedralConfig>({
         sandbox: CathedralSandbox,
         options: { port: number; protocol?: string; public?: boolean; ttlSeconds?: number },
       ): Promise<string> => {
-        let grant = sandbox.ports.get(options.port);
-        if (!grant) {
+        let cached = sandbox.ports.get(options.port);
+        if (
+          cached &&
+          (isPortGrantExpired(cached.grant) ||
+            (options.public !== undefined && options.public !== cached.isPublic) ||
+            (options.ttlSeconds !== undefined && options.ttlSeconds !== cached.ttlSeconds))
+        ) {
+          sandbox.ports.delete(options.port);
+          cached = undefined;
+        }
+        if (!cached) {
           const { data } = await apiJson<CathedralPortGrant>(
             sandbox,
             'POST',
@@ -684,10 +714,14 @@ export const cathedral = defineProvider<CathedralSandbox, CathedralConfig>({
           if (!data?.url_hint) {
             throw new Error(`Cathedral did not return a URL for port ${options.port} on sandbox ${sandbox.id}`);
           }
-          grant = data;
-          sandbox.ports.set(options.port, grant);
+          cached = {
+            grant: data,
+            isPublic: options.public ?? data.public ?? false,
+            ttlSeconds: options.ttlSeconds,
+          };
+          sandbox.ports.set(options.port, cached);
         }
-        const url = grant.url_hint.replace(/\/+$/, '');
+        const url = cached.grant.url_hint.replace(/\/+$/, '');
         if (options.protocol === 'ws' || options.protocol === 'wss') {
           return url.replace(/^https:/, 'wss:');
         }
@@ -702,7 +736,10 @@ export const cathedral = defineProvider<CathedralSandbox, CathedralConfig>({
             const target = normalizeWorkPath(path);
             const res = await fetch(
               `${sandbox.baseUrl}/v1/sandboxes/${encodeURIComponent(sandbox.id)}/files?path=${encodeURIComponent(target)}`,
-              { headers: buildHeaders(sandbox) },
+              {
+                headers: buildHeaders(sandbox),
+                signal: AbortSignal.timeout(FILE_IO_TIMEOUT_MS),
+              },
             );
             if (res.ok) return await res.text();
             if (res.status === 404) {
@@ -723,6 +760,7 @@ export const cathedral = defineProvider<CathedralSandbox, CathedralConfig>({
                 method: 'PUT',
                 headers: buildHeaders(sandbox, { 'Content-Type': 'application/octet-stream' }),
                 body: content,
+                signal: AbortSignal.timeout(FILE_IO_TIMEOUT_MS),
               },
             );
             if (res.ok) return;

@@ -88,12 +88,17 @@ interface CathedralConfig {
   egressAllowlist?: string[];
   /** Default sandbox lifetime in ms */
   timeout?: number;
-  /** Explicit per-sandbox spend cap in USD */
+  /** Explicit per-sandbox spend cap in USD (defaults to >=24h coverage when timeout is set) */
   maxSpendUsd?: string | number;
   /** Restrict placement to Cathedral-operated sealed hosts */
   ownHostsOnly?: boolean;
 }
 ```
+
+## Lifetimes & Spend Caps
+
+- When `timeout` is omitted, Cathedral creates the sandbox with no stop timer (`keep_alive`) and no per-sandbox `max_spend_usd` limit (unless `maxSpendUsd` is explicitly configured).
+- When `timeout` is set, Cathedral requires `max_spend_usd` at creation time and `POST /v1/sandboxes/{id}/lifetime` does not modify `max_spend_usd`. If `maxSpendUsd` is omitted, the provider sizes `max_spend_usd` to cover at least 24 hours (or `timeout`, if longer) at the template's hourly rate with 25% headroom so `extendLifetime()` can extend short-timeout sandboxes without hitting an initial-window spend cap. Pass `maxSpendUsd` explicitly for a tighter cap or extensions beyond 24 hours.
 
 ## Links
 

@@ -48,7 +48,12 @@ export interface CathedralConfig {
   egressAllowlist?: string[];
   /** Default sandbox lifetime in ms. Omit for no stop timer (runs until destroyed). */
   timeout?: number;
-  /** Explicit per-sandbox spend cap in USD (auto-calculated from rate and timeout when omitted). */
+  /**
+   * Explicit per-sandbox spend cap in USD. When `timeout` is set without `maxSpendUsd`,
+   * defaults to covering at least 24 hours at the template rate (with 25% headroom) so
+   * `extendLifetime()` can extend short-timeout sandboxes (Cathedral's `/lifetime` API
+   * cannot raise `max_spend_usd` after creation). Omitted when `timeout` is omitted.
+   */
   maxSpendUsd?: string | number;
   /** Restrict placement to Cathedral-operated sealed hosts. */
   ownHostsOnly?: boolean;
