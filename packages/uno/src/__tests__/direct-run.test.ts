@@ -356,6 +356,42 @@ describe('commands straight to the machine’s server', () => {
     expect(w.count('/boxes/1/run')).toBe(0)
   })
 
+  it('counts that silence from the request, not from an answer read after the sleep', async () => {
+    const now = Date.now
+    const w = world({
+      onRun: (_, n) => {
+        if (n > 1) return finished('twice')
+        vi.spyOn(Date, 'now').mockImplementation(() => now() + 45 * 60_000)
+        return json(202, { status: 'running', command_started: true })
+      },
+    })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    await expect(sandbox.runCommand('echo x >> f', { timeout: 3_600_000 })).rejects.toThrow(/EXEC_CONNECTION_LOST.*may have started/)
+    expect(w.runs).toHaveLength(1)
+  })
+
+  it('keeps the server for all when one hello of many fails', async () => {
+    let n = 0
+    let fail = () => {}
+    const w = world({
+      create: () => new Promise(resolve => setTimeout(resolve, 40)),
+      health: () => (++n === 3 ? new Promise((_, reject) => (fail = () => reject(dropped()))) : json(200, { ok: true, epoch: 'e1' })),
+    })
+    const all = await Promise.all(Array.from({ length: 6 }, () => w.provider.instances.create()))
+    fail()
+    await settle()
+    expect((await all[0].runCommand('id')).stdout).toBe('direct')
+  })
+
+  it('does not blame the server for one machine', async () => {
+    const w = world({ onRun: (_, n) => (n === 1 ? json(409, { error: 'GUEST_UNVERIFIED', command_started: false, retry_safe: true }) : finished('direct')) })
+    const [bad, good] = await Promise.all([1, 2].map(() => w.provider.instances.create()))
+    await settle()
+    expect((await bad.runCommand('id')).stdout).toBe('api')
+    expect((await good.runCommand('id')).stdout).toBe('direct')
+  })
+
   it('does not take what a command printed for the server’s word', async () => {
     const w = world({ onRun: () => json(500, { error: 'EXEC_FAILED', detail: 'exec channel: [uno:guest=not-started] [uno:guest=started]', command_started: true }) })
     const sandbox = await w.provider.instances.create()

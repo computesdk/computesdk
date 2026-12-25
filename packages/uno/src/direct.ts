@@ -252,7 +252,7 @@ export class DirectChannel {
     let deadline = Date.now() + longestMs
     let sent = false // an earlier request may have started the command
     let running = false // the server said so
-    let heardAt = 0 // last word of the command, or when it was first sent
+    let heardAt = 0 // when the last request that got word of the command was sent, or the first one
     let brokenAt: number | undefined
     let refusedToken = false
     let pause = 100
@@ -263,8 +263,10 @@ export class DirectChannel {
       return new DirectRunLost(code, { ...body, ...(sent || started ? { command_started: started || undefined } : {}), retry_safe: false })
     }
     for (;;) {
-      if (!sent) heardAt = Date.now()
-      else if (Date.now() - heardAt > RUN_FORGET_MS) throw lost('EXEC_CONNECTION_LOST')
+      // The time of asking, not of the answer: the computer may sleep before it reads one.
+      const askedAt = Date.now()
+      if (!sent) heardAt = askedAt
+      else if (askedAt - heardAt > RUN_FORGET_MS) throw lost('EXEC_CONNECTION_LOST')
       const grant = this.current(id, first)
       let err: unknown
       try {
@@ -274,7 +276,7 @@ export class DirectChannel {
         // The command's own time counts from here, not from when it queued for the machine.
         if (!running) deadline = Date.now() + longestMs
         sent = running = true
-        heardAt = Date.now()
+        heardAt = askedAt
         brokenAt = undefined
         refusedToken = false
         pause = 100
@@ -315,7 +317,9 @@ export class DirectChannel {
         // Its text is no evidence: it quotes what the command itself printed.
         const never = err.code === 'AGENT_RESTARTED' || err.status === 403 || (err.body.retry_safe === true && err.body.command_started === false)
         if (sent || !never) throw lost(err.code, err.body)
-        if (err.code !== 'AGENT_RESTARTED' && ![400, 413].includes(err.status)) this.failed(id, err)
+        const ch = this.channels.get(id)
+        if (err.status === 403 && ch) this.pause(ch)
+        else if (err.code !== 'AGENT_RESTARTED' && ![400, 413].includes(err.status)) this.failed(id, err)
         return null
       } else if (err instanceof Refused && [404, 405, 413].includes(err.status)) {
         // No such address: a server that does not take keyed commands (any more). Files may still work.
@@ -330,7 +334,10 @@ export class DirectChannel {
 
       // It may have started: ask for the same run again.
       sent = true
-      brokenAt ??= Date.now()
+      if (brokenAt === undefined) {
+        brokenAt = Date.now()
+        this.greet(grant.base) // no answer: other machines stop counting on that server
+      }
       if (Date.now() - brokenAt > RUN_REJOIN_MS || Date.now() > deadline) {
         this.failed(id, err)
         throw lost('EXEC_CONNECTION_LOST')
@@ -553,12 +560,14 @@ export class DirectChannel {
    * seconds. The connection it opens is then used for the file.
    */
   private async hello(grant: Grant): Promise<void> {
+    const began = Date.now()
     try {
       const epoch = await this.send(grant, 'GET', '/health', { timeoutMs: HELLO_TIMEOUT_MS }, async res => (JSON.parse(await res.text()) as { epoch?: string }).epoch)
       this.servers.set(grant.base, { okAt: Date.now(), epoch })
     } catch (err) {
       if (!(err instanceof Refused) || err.status >= 500) {
-        this.servers.delete(grant.base)
+        // One of many at once may fail; an answer since then counts for more.
+        if ((this.servers.get(grant.base)?.okAt ?? 0) < began) this.servers.delete(grant.base)
         throw err
       }
       this.servers.set(grant.base, { okAt: Date.now() })
@@ -600,8 +609,8 @@ export class DirectChannel {
         return
       }
     }
-    // Its other machines must not count on that server either before it answers again.
-    if (ch.grant) this.servers.delete(ch.grant.base)
+    // The server itself failed, not this machine: the others must not count on it either before it answers again.
+    if (ch.grant && !(err instanceof Refused && err.code)) this.servers.delete(ch.grant.base)
     this.pause(ch)
   }
 
