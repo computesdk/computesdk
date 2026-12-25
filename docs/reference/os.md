@@ -32,3 +32,5 @@ The OS is resolved before the size, so a size class resolves to the provider's m
 With several providers, `compute` skips a provider that does not declare the OS and tries the next one, since nothing was created. A provider passed without an OS contract is treated as Linux.
 
 `provider.os.list()` and `resolve(os)` are synchronous, local declarations: they do not check credentials, capacity or account enablement. Each adapter's `./metadata` entry point (`@computesdk/tuist/metadata`, `@computesdk/offstage/metadata`) carries the same declarations without the API client, for routers that only need to read them.
+
+The hosted platform provider (`platform()`) forwards `os` and routes it: only providers that boot that OS are walked. When a create leaves `os` out, the org's Sandboxes OS rule decides (Linux unless the org set macOS; `compute sandboxes settings set --os macos`), and a create that rule makes a Mac refuses a size, raw resources or an image, as an explicit `os: 'macos'` does. Pass `os: 'linux'` to boot Linux on such an org, unless its routing is locked. On the CLI, `--os` takes the same values on `sandboxes create`, `run` and `route`.

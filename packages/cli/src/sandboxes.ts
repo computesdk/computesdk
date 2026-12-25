@@ -50,6 +50,7 @@ import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration
 import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
 import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
+import { OS_HELP, parseOs } from './os.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -610,16 +611,6 @@ interface CreateFlagOpts {
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   template?: string; module?: string[]; connection?: string[]; repo?: string[]; prompt?: string; setupScript?: string;
   secret?: string[];
-}
-
-const OS_HELP = 'operating system: linux (default) or macos (Apple silicon: places only on providers that boot macOS, at each one\'s own Mac shape, so no --size or raw resources)';
-
-/** `--os macos` as the API's `os`; anything else is refused before a request. */
-function parseOs(value: string | undefined): 'linux' | 'macos' | undefined {
-  if (value === undefined) return undefined;
-  const os = value.trim().toLowerCase();
-  if (os === 'linux' || os === 'macos') return os;
-  throw new Error(`--os must be linux or macos, not ${JSON.stringify(value)}.`);
 }
 
 const MIN_LIFETIME_HELP = 'place only on providers that keep a sandbox running at least this long, e.g. 72h (also the timeout when --timeout-ms is omitted)';

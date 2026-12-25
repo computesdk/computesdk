@@ -20,6 +20,7 @@ import { ActionsApiError, ActionsCliError, type ActionsClient } from './actions-
 
 import { formatDuration, parseDuration } from './lifetime.js';
 import { parsePauseMode, type PauseMode } from './pause.js';
+import { parseOs } from './os.js';
 import { safeTerm } from './term.js';
 import type { CommonOpts } from './actions.js';
 
@@ -218,7 +219,7 @@ export interface LaneRouting {
     inherits?: boolean;
   };
   /** The routing rules; only the fields the CLI reads. Absent from older servers. */
-  rules?: { minLifetimeMs?: number | null; requirePause?: PauseMode | null };
+  rules?: { minLifetimeMs?: number | null; requirePause?: PauseMode | null; defaultOs?: 'linux' | 'macos' | null };
 }
 
 const PROVIDER_MODE_HELP: Record<ProviderByokMode, string> = {
@@ -235,6 +236,17 @@ export function printLaneRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'):
   else printModeRouting(r, lane);
   printMinLifetime(r);
   printPauseRule(r);
+  if (lane === 'sandboxes') printOsRule(r);
+}
+
+/** The Sandboxes OS rule, when the server reports it: what a create that names no OS boots. */
+function printOsRule(r: LaneRouting): void {
+  const os = r.rules?.defaultOs;
+  if (os === undefined) return;
+  const what = os === 'macos'
+    ? `macos  ${pc.dim('(sandboxes that name no OS run on a Mac; --os linux on a create still boots Linux)')}`
+    : `linux  ${pc.dim('(sandboxes that name no OS run on Linux)')}`;
+  console.log(`${'OS'.padEnd(12)} ${what}`);
 }
 
 /** The minimum lifetime rule, when the server reports its rules. */
@@ -495,6 +507,12 @@ export function registerSettingsCommands(
       (v, a: string[]) => a.concat(v),
       [] as string[],
     );
+  if (lane === 'sandboxes') {
+    set.option(
+      '--os <linux|macos>',
+      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (your own Tuist or Offstage key), at each one\'s own Mac shape; a create can still pass --os linux unless routing is locked',
+    );
+  }
   if (lane === 'actions') {
     set.option(
       '--snapshot-pool <provider[:region]=n>',
@@ -521,6 +539,7 @@ export function registerSettingsCommands(
     order?: string;
     minLifetime?: string;
     pause?: string;
+    os?: string;
     cap: string[];
     generalCap?: string;
     orderType?: string;
@@ -572,6 +591,7 @@ export function registerSettingsCommands(
       if (opts.pause !== undefined) {
         rules.requirePause = opts.pause.trim() === 'none' ? null : parsePauseMode(opts.pause, '--pause');
       }
+      if (opts.os !== undefined) rules.defaultOs = parseOs(opts.os);
       if (Object.keys(rules).length > 0) routing.rules = rules;
 
       const settingsBody: Record<string, unknown> = {};
@@ -605,13 +625,13 @@ export function registerSettingsCommands(
       // half-applies, so it changes one or the other.
       if (Object.keys(routing).length > 0 && Object.keys(settingsBody).length > 0) {
         throw new Error(
-          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order, --min-lifetime, --pause) and pools in separate commands.',
+          `Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order, --min-lifetime, --pause${lane === 'sandboxes' ? ', --os' : ''}) and pools in separate commands.`,
         );
       }
       if (Object.keys(routing).length === 0 && Object.keys(settingsBody).length === 0) {
         throw new Error(
           lane === 'sandboxes'
-            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, or --warm-pool.'
+            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, --os, or --warm-pool.'
             : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, --warm-pool, or --snapshot-pool.',
         );
       }
