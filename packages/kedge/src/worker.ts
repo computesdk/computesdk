@@ -2,7 +2,7 @@ import type { MessagePort, Worker } from 'node:worker_threads'
 import { preconnect, requestHttp2, type RawHttpResponse } from './http2'
 
 type Reply = RawHttpResponse | null
-type Send = (path: string, method: string, auth: string, body?: string | Uint8Array) => Promise<Reply>
+type Send = (path: string, method: string, auth: string, body?: string | Uint8Array, direct?: string) => Promise<Reply>
 type WireRequest = [id: number, ...request: Parameters<Send>]
 type WireReply = [id: number, reply: Reply, error?: Error]
 
@@ -136,7 +136,7 @@ function runWorker(port: MessagePort, { origin, healthPath, ready, index }: Work
     }
   })
 
-  for (const session of preconnect(h2, origin)) {
+  for (const session of preconnect(h2, origin, healthPath)) {
     session.once('connect', () => {
       if (session.alpnProtocol !== 'h2' || Atomics.exchange(ready, index, 1)) return
       // A new thread runs slowly at first, so warm it up before the first real burst.

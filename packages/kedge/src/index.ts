@@ -13,6 +13,7 @@ import type {
 } from '@computesdk/provider'
 
 import { ApiError, request, resolveConfig, warmProvider, type KedgeConfig, type ResolvedConfig } from './client'
+import { sandboxPath, setDirectUrl } from './direct'
 import { fileRequest, writeWithShell } from './files'
 
 export type { KedgeConfig } from './client'
@@ -85,6 +86,8 @@ interface KedgeSandboxResponse {
   status: string
   created_at: string
   expires_at?: string
+  /** Reaches this sandbox at its own host. Grants control of it, so never expose it. */
+  direct_url?: string
 }
 
 interface KedgeExecResponse {
@@ -131,14 +134,17 @@ function toResult(record: KedgeSandboxResponse, config: ResolvedConfig) {
     expiresAt: record.expires_at ? new Date(record.expires_at) : undefined,
   }
   contexts.set(sandbox, config)
+  if (record.direct_url) setDirectUrl(config, record.id, record.direct_url)
   return { instance: sandbox, instanceId: record.id }
 }
 
 async function refreshSandbox(sandbox: KedgeSandbox, action?: 'pause' | 'resume') {
-  const path = `/sandboxes/${encodeURIComponent(sandbox.id)}`
+  const config = configFor(sandbox)
+  const path = sandboxPath(sandbox.id)
   const record = await request<KedgeSandboxResponse>(
-    configFor(sandbox), action ? 'POST' : 'GET', action ? `${path}/${action}` : path
+    config, action ? 'POST' : 'GET', action ? `${path}/${action}` : path, undefined, sandbox.id
   )
+  if (record?.direct_url) setDirectUrl(config, sandbox.id, record.direct_url)
   if (!record && !action) throw new Error('Kedge returned an empty sandbox record')
   sandbox.status = record?.status ?? (action === 'pause' ? 'paused' : 'running')
   if (record?.expires_at) sandbox.expiresAt = new Date(record.expires_at)
@@ -197,8 +203,8 @@ async function execOrThrow(
 
 async function saveSnapshot(config: KedgeConfig, instanceId: string, name?: string) {
   const record = await request<KedgeSnapshotResponse>(
-    resolveConfig(config), 'POST', `/sandboxes/${encodeURIComponent(instanceId)}/snapshots`,
-    name ? { name } : undefined
+    resolveConfig(config), 'POST', `${sandboxPath(instanceId)}/snapshots`,
+    name ? { name } : undefined, instanceId
   )
   if (!record?.id) throw new Error('Kedge snapshot create returned no ID')
   return toSnapshot(record)
@@ -316,7 +322,7 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
       getById: async (config: KedgeConfig, sandboxId: string) => {
         const resolved = resolveConfig(config)
         try {
-          const record = await request<KedgeSandboxResponse>(resolved, 'GET', `/sandboxes/${encodeURIComponent(sandboxId)}`)
+          const record = await request<KedgeSandboxResponse>(resolved, 'GET', sandboxPath(sandboxId), undefined, sandboxId)
           return record?.id ? toResult(record, resolved) : null
         } catch (error) {
           if (error instanceof ApiError && error.status === 404) return null
@@ -333,10 +339,11 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
       destroy: async (config: KedgeConfig, sandboxId: string) => {
         const resolved = resolveConfig(config)
         try {
-          await request<void>(resolved, 'DELETE', `/sandboxes/${encodeURIComponent(sandboxId)}`)
+          await request<void>(resolved, 'DELETE', sandboxPath(sandboxId), undefined, sandboxId)
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 404)) throw error
         }
+        setDirectUrl(resolved, sandboxId)
       },
 
       pause: sandbox => refreshSandbox(sandbox, 'pause'),
@@ -354,8 +361,9 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
         const result = await request<KedgeExecResponse>(
           configFor(sandbox),
           'POST',
-          `/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
-          body
+          `${sandboxPath(sandbox.id)}/exec`,
+          body,
+          sandbox.id
         )
         const durationMs = Date.now() - startTime
         if (typeof result?.exit_code !== 'number') {
@@ -388,8 +396,8 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
         if (!['http', 'https', 'ws', 'wss'].includes(protocol)) throw new Error('Use HTTP or WebSocket previews.')
         if (isPublic && newToken) throw new Error('Only private previews have tokens.')
         const result = await request<{ url: string }>(
-          configFor(sandbox), 'POST', `/sandboxes/${encodeURIComponent(sandbox.id)}/preview`,
-          { port, public: isPublic, new_token: newToken }
+          configFor(sandbox), 'POST', `${sandboxPath(sandbox.id)}/preview`,
+          { port, public: isPublic, new_token: newToken }, sandbox.id
         )
         if (!result?.url?.startsWith('https://')) throw new Error('Kedge returned no HTTPS preview URL.')
         return protocol.startsWith('ws') ? result.url.replace(/^https:/, 'wss:') : result.url

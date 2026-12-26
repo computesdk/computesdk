@@ -44,7 +44,7 @@ Pass provider defaults to `kedge()`. Explicit credentials and API URLs override 
 | `baseUrl` | `KEDGE_API_URL`, then `https://api.kedge.dev/api` | API endpoint |
 | `runtime` | `node20` (Node.js 22) | Default [runtime](https://kedge.dev/docs/sandboxes#runtimes) |
 | `network` | Server policy | Set `false` to disable outbound traffic |
-| `http2` | On for direct HTTPS connections | Set `false` to use `fetch` with a custom Undici dispatcher |
+| `http2` | On for HTTPS without a proxy | Set `false` to use `fetch` with a custom Undici dispatcher |
 | `preconnect` | `KEDGE_PRECONNECT`, otherwise on | Connect before the first request. Set `false` to connect on first use |
 | `ioThreads` | `KEDGE_IO_THREADS`, otherwise 2 on machines with 4 or more CPUs | Node.js worker threads that send concurrent HTTP/2 requests: up to 8, or `0` for none |
 
@@ -52,7 +52,9 @@ If `KEDGE_API_KEY` or `KEDGE_TOKEN` is set, the provider starts connecting as so
 
 Options passed to `kedge()` come too late to stop this. Set `KEDGE_PRECONNECT=0` to wait for the first request, or `KEDGE_IO_THREADS=0` to never start threads.
 
-When `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set (uppercase or lowercase), the provider uses `fetch`. Your runtime handles proxy support and `NO_PROXY`. Set `KEDGE_DISABLE_H2=1` before import to disable all direct HTTP/2 connections.
+When `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set (uppercase or lowercase), the provider uses `fetch`. Your runtime handles proxy support and `NO_PROXY`. Set `KEDGE_DISABLE_H2=1` before import to turn off HTTP/2.
+
+Commands, file transfers and other sandbox operations go straight to the machine running the sandbox when possible, and through the API otherwise. The provider never repeats a command that may have run. If your network has an allowlist, add `*.kedge.cloud` to use the faster direct route.
 
 Downloads always use `fetch`, as do writes of 1 MiB or more. Smaller writes and deletes can reuse HTTP/2 connections. The provider handles compression automatically.
 

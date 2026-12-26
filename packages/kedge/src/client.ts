@@ -1,3 +1,4 @@
+import { directUrl, setDirectUrl } from './direct'
 import { preconnect, requestHttp2, type RawHttpResponse } from './http2'
 import { getPool } from './worker'
 
@@ -37,7 +38,7 @@ export interface KedgeConfig {
   runtime?: string
   /** Allow network egress from the sandbox. Defaults to the server's policy. */
   network?: boolean
-  /** Use HTTP/2 for direct HTTPS connections. Set false for custom fetch dispatchers. */
+  /** Use HTTP/2 for HTTPS without a proxy. Set false for custom fetch dispatchers. */
   http2?: boolean
   /** Connect before the first request. Defaults to true. To skip connecting on import too, set KEDGE_PRECONNECT=0. */
   preconnect?: boolean
@@ -91,7 +92,7 @@ export function warmProvider(config: KedgeConfig) {
     const { origin, basePath, http2, ioThreads } = resolveConfig(config)
     if (!origin || !http2) return
     // This thread sends requests until the workers have connected.
-    preconnect(h2, origin)
+    preconnect(h2, origin, `${basePath}/health`)
     if (ioThreads) getPool(origin, ioThreads, `${basePath}/health`)
   } catch {
     // A missing token or bad URL belongs to the first real request.
@@ -105,14 +106,51 @@ export function canUseHttp2(config: ResolvedConfig) {
   return config.http2 && globalThis.fetch === NATIVE_FETCH
 }
 
-/** Sends over HTTP/2, or returns null where fetch must be used. */
-export async function pooledRequest(config: ResolvedConfig, method: string, path: string, body?: string | Uint8Array) {
+/** Sends over HTTP/2, or returns null where fetch must be used. An id sends to that sandbox's own host if possible. */
+export async function pooledRequest(
+  config: ResolvedConfig, method: string, path: string, body?: string | Uint8Array, id?: string
+) {
   if (h2 && config.origin && canUseHttp2(config)) {
-    const args = [config.basePath + path, method, config.authHeader, body] as const
+    const args = [config.basePath + path, method, config.authHeader, body, directUrl(config, id, path)] as const
     const send = config.ioThreads && getPool(config.origin, config.ioThreads, `${config.basePath}/health`)?.()
-    return send ? await send(...args) : await requestHttp2(h2, config.origin, ...args)
+    const res = send ? await send(...args) : await requestHttp2(h2, config.origin, ...args)
+    if (res?.stale) setDirectUrl(config, id!)
+    return res
   }
   return null
+}
+
+/** Whether a fetch failed before its request could be sent. */
+export function failedToConnect(cause: unknown): boolean {
+  const error = cause as (NodeJS.ErrnoException & { errors?: unknown[] }) | undefined
+  if (Array.isArray(error?.errors)) return error.errors.length > 0 && error.errors.every(failedToConnect)
+  return error?.syscall === 'connect' || error?.syscall === 'getaddrinfo' || error?.code === 'EAI_AGAIN' ||
+    error?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    /CERT|LEAF_SIGNATURE|before secure TLS|HTTP Tunneling/.test(`${error?.code} ${error?.message}`)
+}
+
+/**
+ * Sends with fetch to the sandbox's own host, or to the API if that host can't be reached
+ * or refuses the URL. A read also goes to the API if the connection is lost.
+ */
+export async function fetchRequest(
+  config: ResolvedConfig, path: string, id: string | undefined, method: string,
+  send: (url: string, headers: Record<string, string>) => Promise<Response>
+): Promise<Response> {
+  const direct = directUrl(config, id, path)
+  if (direct) {
+    let failure: Error | undefined
+    const res = await send(direct, {}).catch(error => {
+      if (method === 'GET' || failedToConnect(error?.cause)) return
+      // Some runtimes put the URL in the message.
+      failure = new Error(`Lost the connection to the sandbox host (${error?.cause?.code ?? error?.name})`)
+    })
+    if (res && res.status !== 401) return res
+    await res?.body?.cancel()
+    setDirectUrl(config, id!)
+    if (failure) throw failure
+  }
+  return send(config.baseUrl + path, { Authorization: config.authHeader })
 }
 
 export function checkAccess(status: number, text: string) {
@@ -129,22 +167,20 @@ export async function request<T>(
   config: ResolvedConfig,
   method: string,
   path: string,
-  body?: unknown
+  body?: unknown,
+  id?: string
 ): Promise<T> {
   const jsonBody = body === undefined ? undefined : JSON.stringify(body)
 
   let response: RawHttpResponse | null = null
   try {
-    response = await pooledRequest(config, method, path, jsonBody)
+    response = await pooledRequest(config, method, path, jsonBody, id)
     if (response === null) {
-      const res = await fetch(config.baseUrl + path, {
+      const res = await fetchRequest(config, path, id, method, (url, headers) => fetch(url, {
         method,
-        headers: {
-          Authorization: config.authHeader,
-          ...(jsonBody === undefined ? {} : { 'Content-Type': 'application/json' }),
-        },
+        headers: { ...headers, ...(jsonBody === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: jsonBody,
-      })
+      }))
       response = {
         status: res.status,
         statusText: res.statusText,
@@ -153,9 +189,8 @@ export async function request<T>(
       }
     }
   } catch (error) {
-    throw new Error(
-      `Failed to reach the Kedge API at ${config.baseUrl}: ${error instanceof Error ? error.message : String(error)}`
-    )
+    const target = id === undefined ? config.baseUrl : `sandbox ${id}`
+    throw new Error(`Kedge request to ${target} failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   if (response.status === 204) return undefined as T

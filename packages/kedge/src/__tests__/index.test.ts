@@ -93,6 +93,86 @@ describe('kedge wire mapping', () => {
     }
   })
 
+  const DIRECT = 'https://host1.example/secret'
+
+  it('sends everything after create to the direct URL, without the API token', async () => {
+    const calls = mockKedgeApi(call => {
+      if (call.url.endsWith('/preview')) return { body: { url: 'https://preview.example' } }
+      if (call.url.endsWith('/snapshots')) return { body: { ...SANDBOX_RECORD, id: 'snp_1' } }
+      if (call.url.endsWith('/exec')) return { body: { exit_code: 0 } }
+      if (call.url.includes('/files?')) return { rawText: 'text' }
+      return { body: { ...SANDBOX_RECORD, direct_url: DIRECT } }
+    })
+    const provider = kedge(CONFIG)
+    const sandbox = await provider.instances.create()
+    expect(JSON.stringify(sandbox.getInstance())).not.toContain('secret')
+    await sandbox.runCommand('true')
+    await sandbox.filesystem.writeFile('/a', 'x')
+    await sandbox.filesystem.writeFile('/b', 'x'.repeat(1024 * 1024))
+    expect(await sandbox.filesystem.readFile('/a')).toBe('text')
+    await sandbox.filesystem.remove('/a')
+    await sandbox.getInfo()
+    await sandbox.pause?.()
+    await sandbox.resume?.()
+    await sandbox.getUrl({ port: 3000 })
+    await provider.snapshot!.create(sandbox.instanceId)
+    await provider.instances.getById(sandbox.instanceId)
+    await provider.instances.destroy(sandbox.instanceId)
+    const [create, ...rest] = calls
+    expect(create.url).toBe('https://kedge.example/api/sandboxes')
+    expect(rest.map(c => `${c.method} ${c.url.replace(DIRECT, '')}`)).toEqual([
+      'POST /exec', 'PUT /files?path=%2Fa', 'POST /files?path=%2Fb&size=1048576', 'GET /files?path=%2Fa',
+      'DELETE /files?path=%2Fa', 'GET ', 'POST /pause', 'POST /resume', 'POST /preview', 'POST /snapshots', 'GET ',
+      // getById also restores the saved egress policy.
+      'GET /files?path=%2Ftmp%2Fcomputesdk-egress%2Fcurrent.json', 'DELETE ',
+    ])
+    for (const call of rest) expect(call.headers).not.toHaveProperty('Authorization')
+    await provider.instances.getById(sandbox.instanceId)
+    expect(calls[14].url).toBe('https://kedge.example/api/sandboxes/sbx_test')
+  })
+
+  it.each([
+    ['expired', undefined],
+    ['refused', { syscall: 'connect', code: 'ECONNREFUSED' }],
+    ['unresolved', { syscall: 'getaddrinfo', code: 'ENOTFOUND' }],
+    ['blocked by a proxy', { code: 'UND_ERR_ABORTED', message: 'Proxy response (403) !== 200 when HTTP Tunneling' }],
+    ['untrusted', { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }],
+    ['for another host', { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }],
+  ])('sends a command to the API when the direct URL is %s', async (_name, cause) => {
+    const calls = mockKedgeApi(call => {
+      if (!call.url.startsWith(DIRECT)) return { body: { ...SANDBOX_RECORD, direct_url: DIRECT, exit_code: 0 } }
+      if (cause) throw Object.assign(new TypeError('fetch failed'), { cause })
+      return { status: 401 }
+    })
+    const sandbox = await kedge(CONFIG).instances.create()
+    await sandbox.runCommand('true')
+    await sandbox.runCommand('true')
+    const api = 'https://kedge.example/api/sandboxes/sbx_test/exec'
+    expect(calls.slice(1).map(c => c.url)).toEqual([`${DIRECT}/exec`, api, api])
+    for (const call of calls.slice(2)) expect(call.headers).toMatchObject({ Authorization: 'Bearer test-token' })
+  })
+
+  it('after a lost connection, repeats a read but nothing that changes the sandbox', async () => {
+    const calls = mockKedgeApi(call => {
+      if (call.url.startsWith(DIRECT)) throw Object.assign(new TypeError(`error sending request for url (${call.url})`), { cause: { code: 'ECONNRESET', syscall: 'read' } })
+      return { body: { ...SANDBOX_RECORD, direct_url: DIRECT, exit_code: 0 } }
+    })
+    const sandbox = await kedge(CONFIG).instances.create()
+    const error = await sandbox.runCommand('true').catch(e => e)
+    expect(error.message).toBe('Kedge request to sandbox sbx_test failed: Lost the connection to the sandbox host (ECONNRESET)')
+    expect(String(error.stack)).not.toContain('secret')
+    expect(calls).toHaveLength(2)
+
+    const api = 'https://kedge.example/api/sandboxes/sbx_test'
+    await sandbox.runCommand('true')
+    expect(calls[2].url).toBe(`${api}/exec`)
+    await sandbox.getInfo()
+    await sandbox.getInfo()
+    expect(calls.slice(3).map(c => c.url)).toEqual([api, DIRECT, api])
+    await expect(sandbox.filesystem.writeFile('/a', 'x')).rejects.toThrow('ECONNRESET')
+    expect(calls).toHaveLength(7)
+  })
+
   it('preserves literal text and the previous file if a shell upload fails midway', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'kedge-write-'))
     try {
