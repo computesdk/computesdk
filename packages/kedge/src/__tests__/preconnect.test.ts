@@ -26,16 +26,30 @@ class Session extends EventEmitter {
 
 async function load(
   env: Record<string, string | undefined> = {},
-  config: Record<string, unknown> = { preconnect: true }
+  config: Record<string, unknown> = { preconnect: true },
+  cpus = 4
 ) {
   vi.resetModules()
   const connect = vi.fn((_origin: string, _options: Record<string, unknown>) => new Session())
   const mockH2 = { connect, constants: { NGHTTP2_REFUSED_STREAM: 7 } }
   const workers: Worker[] = []
   class Worker extends EventEmitter {
-    constructor() { super(); workers.push(this) }
-    ref = vi.fn()
-    unref = vi.fn()
+    constructor(_file: URL, private options: { workerData: { ready: Int32Array; index: number } }) {
+      super()
+      workers.push(this)
+    }
+    connected() { this.options.workerData.ready[this.options.workerData.index] = 1 }
+    reply(id: number, body: unknown) {
+      return [id, { status: 200, ok: true, text: JSON.stringify(body) }]
+    }
+    keepsProcessAlive = true
+    ref() { this.keepsProcessAlive = true }
+    unref() { this.keepsProcessAlive = false }
+    // As in Node, listening for messages undoes an earlier unref.
+    on(event: string, listener: (...args: unknown[]) => void) {
+      if (event === 'message') this.ref()
+      return super.on(event, listener)
+    }
     postMessage = vi.fn()
     terminate = vi.fn()
   }
@@ -45,14 +59,16 @@ async function load(
       ? mockH2
       : id === 'node:worker_threads'
         ? { isMainThread: true, Worker }
-        : origBuiltin?.(id)
+        : id === 'node:os'
+          ? { availableParallelism: () => cpus }
+          : origBuiltin?.(id)
   vi.stubGlobal('process', Object.create(process, { getBuiltinModule: { value: getBuiltinModule } }))
   for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']) {
     vi.stubEnv(key, '')
     vi.stubEnv(key.toLowerCase(), '')
   }
   const defaults = {
-    KEDGE_IO_THREADS: '',
+    KEDGE_IO_THREADS: '0',
     KEDGE_API_URL: 'https://example.invalid/api',
     KEDGE_API_KEY: 'key',
     KEDGE_TOKEN: '',
@@ -71,14 +87,19 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-it('does not open any network connections on bare import or default construction', async () => {
-  const { connect, workers } = await load({}, {})
+it.each([
+  [{ KEDGE_PRECONNECT: '0' }, {}],
+  [{ KEDGE_PRECONNECT: 'false' }, {}],
+  [{ KEDGE_API_KEY: '' }, {}],
+  [{ KEDGE_API_KEY: '' }, { apiKey: 'key', preconnect: false }],
+])('connects to nothing ahead of time with %j and %j', async (env, config) => {
+  const { connect, workers } = await load({ KEDGE_IO_THREADS: '', ...env }, config)
   expect(connect).not.toHaveBeenCalled()
   expect(workers).toHaveLength(0)
 })
 
-it('opens idle sessions when preconnect is enabled and skips pending handshakes', async () => {
-  const { connect, provider } = await load({}, { preconnect: true })
+it('connects on import even if the client opts out, and skips pending handshakes', async () => {
+  const { connect, provider } = await load({}, { preconnect: false })
   expect(connect).toHaveBeenCalledTimes(2)
   expect(connect).toHaveBeenCalledWith('https://example.invalid', expect.any(Object))
   const sessions = connect.mock.results.map(r => r.value as Session)
@@ -120,45 +141,64 @@ it.each([undefined, 1])('only retries a cancelled create before stream assignmen
   expect(first.request).toHaveBeenCalledOnce()
 })
 
-it('supports opt-in import-time preconnect via KEDGE_PRECONNECT=1', async () => {
-  const { connect } = await load({ KEDGE_PRECONNECT: '1' }, {})
-  expect(connect).toHaveBeenCalledTimes(2)
-})
-
 it('shares workers only with opted-in clients and releases them when idle', async () => {
   vi.useFakeTimers()
-  const { connect, workers, kedge, provider } = await load(
-    { KEDGE_API_URL: 'https://127.0.0.1/api' }, { ioThreads: 2 }
-  )
+  const { connect, workers, kedge, provider } = await load({ KEDGE_API_URL: 'https://127.0.0.1/api' }, { ioThreads: 2 })
+  const { request } = connect.mock.results[0].value as Session
   kedge({ ioThreads: 2 })
   expect(workers).toHaveLength(2)
   const worker = workers[0]
-  worker.emit('message', null)
+  worker.connected()
   const create = provider.instances.create()
+  expect(request).not.toHaveBeenCalled()
   await kedge({}).instances.create()
-  expect(connect).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledOnce()
 
   vi.advanceTimersByTime(30_000)
   expect(worker.terminate).not.toHaveBeenCalled()
-  worker.emit('message', [1, 201, '{"id":"worker-vm"}'])
+  worker.emit('message', [worker.reply(1, { id: 'worker-vm' })])
   expect((await create).instanceId).toBe('worker-vm')
   vi.advanceTimersByTime(30_000)
   for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
 })
 
 it('rejects pending creates on worker failure without replaying them', async () => {
-  const { connect, workers, provider } = await load(
-    { KEDGE_API_URL: 'https://127.0.0.1/api' }, { ioThreads: 2 }
-  )
-  workers[0].emit('message', null)
+  const { connect, workers, provider } = await load({ KEDGE_API_URL: 'https://127.0.0.1/api' }, { ioThreads: 2 })
+  workers[0].connected()
   const create = provider.instances.create()
   workers[0].emit('error', new Error('worker disconnected'))
   await expect(create).rejects.toThrow('worker disconnected')
-  expect(connect).not.toHaveBeenCalled()
+  for (const { value } of connect.mock.results) expect(value.request).not.toHaveBeenCalled()
+})
+
+it('starts two workers by default where there are CPUs for them, and sends itself until one connects', async () => {
+  vi.useFakeTimers()
+  const url = { KEDGE_API_URL: 'https://127.0.0.1/api', KEDGE_IO_THREADS: '' }
+  expect((await load(url, {}, 3)).workers).toHaveLength(0)
+
+  const { connect, workers, provider } = await load(url, {})
+  expect(workers.map(w => w.keepsProcessAlive)).toEqual([false, false])
+  expect((await provider.instances.create()).instanceId).toBe('created')
+  const sent = () => connect.mock.results.reduce((n, { value }) => n + value.request.mock.calls.length, 0)
+  expect(sent()).toBe(1)
+
+  workers[1].connected()
+  const create = provider.instances.create()
+  expect(workers[1].keepsProcessAlive).toBe(true)
+  workers[1].emit('message', [workers[1].reply(1, { id: 'worker-vm' })])
+  expect((await create).instanceId).toBe('worker-vm')
+  expect(workers[1].keepsProcessAlive).toBe(false)
+
+  // A bundled app may not ship the worker file.
+  for (const worker of workers) { worker.emit('error', new Error('Cannot find module')); worker.emit('exit') }
+  vi.advanceTimersByTime(30_000)
+  await provider.instances.create()
+  expect(sent()).toBe(2)
+  expect(workers).toHaveLength(2)
 })
 
 it.each([
-  { env: {}, config: { http2: false, preconnect: true } },
+  { env: { KEDGE_API_KEY: '' }, config: { apiKey: 'key', http2: false, preconnect: true } },
   { env: { HTTPS_PROXY: 'http://proxy.invalid', KEDGE_PRECONNECT: '1' }, config: { ioThreads: 2 } },
 ])('uses fetch without direct connections for %j', async ({ env, config }) => {
   const fetchSpy = vi.fn(async () => ({
@@ -174,11 +214,6 @@ it.each([
   expect(fetchSpy).toHaveBeenCalledOnce()
   expect(connect).not.toHaveBeenCalled()
   expect(workers).toHaveLength(0)
-})
-
-it('skips import-time preconnect without credentials', async () => {
-  const { connect } = await load({ KEDGE_PRECONNECT: '1', KEDGE_API_KEY: '' }, {})
-  expect(connect).not.toHaveBeenCalled()
 })
 
 it('replaces failed preconnections and only expires idle sessions', async () => {

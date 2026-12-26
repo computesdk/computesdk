@@ -18,41 +18,14 @@ function shouldUseHttp2(url: string): boolean {
     !(env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY)
 }
 
-function parseIoThreads(value: unknown): number | undefined {
+// Each worker takes about 15 MB, so small machines go without unless asked. More than two add little.
+const DEFAULT_IO_THREADS = h2 && process.getBuiltinModule('node:os').availableParallelism?.() >= 4 ? 2 : undefined
+
+function ioThreadsFor(option?: number): number | undefined {
+  const value = option ?? (typeof process === 'undefined' ? undefined : process.env.KEDGE_IO_THREADS)
+  if (value === undefined || value === '') return DEFAULT_IO_THREADS
   const n = Number(value)
-  return Number.isInteger(n) && n >= 2 && n <= 8 ? n : undefined
-}
-
-function warmOrigin(url: string, preconnectOpt?: boolean, ioThreads?: number, http2Opt?: boolean) {
-  if (!h2 || http2Opt === false || !shouldUseHttp2(url)) return
-  try {
-    const { origin, username, password, search, hash } = new URL(url)
-    if (username || password || search || hash) return
-    if (ioThreads && getPool(origin, ioThreads)) return
-    if (preconnectOpt) preconnect(h2, origin)
-  } catch {
-    // Configuration and connection errors belong to the first real request.
-  }
-}
-
-export function warmProvider(config: KedgeConfig) {
-  const env = typeof process !== 'undefined' ? process.env : undefined
-  const ioThreads = parseIoThreads(config.ioThreads ?? env?.KEDGE_IO_THREADS)
-  if (ioThreads !== undefined || config.preconnect) {
-    const url = config.baseUrl || env?.KEDGE_API_URL || DEFAULT_BASE_URL
-    warmOrigin(url, config.preconnect, ioThreads, config.http2)
-  }
-}
-
-// Opt-in warmup at import time only when explicitly requested via env.
-if (h2) {
-  const env = process.env
-  const envThreads = parseIoThreads(env.KEDGE_IO_THREADS)
-  const envPreconnect = /^(1|true)$/i.test(env.KEDGE_PRECONNECT ?? '')
-  if (envThreads !== undefined || envPreconnect) {
-    const token = env.KEDGE_API_KEY || env.KEDGE_TOKEN || ''
-    if (token) warmOrigin(env.KEDGE_API_URL || DEFAULT_BASE_URL, envPreconnect, envThreads)
-  }
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 8) : undefined
 }
 
 export interface KedgeConfig {
@@ -66,9 +39,9 @@ export interface KedgeConfig {
   network?: boolean
   /** Use HTTP/2 for direct HTTPS connections. Set false for custom fetch dispatchers. */
   http2?: boolean
-  /** Open HTTP/2 sessions when kedge() is constructed instead of on first use (default false). */
+  /** Connect before the first request. Defaults to true. To skip connecting on import too, set KEDGE_PRECONNECT=0. */
   preconnect?: boolean
-  /** Use 2–8 Node.js worker threads for concurrent HTTP/2 requests. */
+  /** Node.js worker threads for concurrent HTTP/2 requests: up to 8, or 0 for none. Falls back to KEDGE_IO_THREADS, then 2 on machines with 4 or more CPUs. */
   ioThreads?: number
 }
 
@@ -100,27 +73,43 @@ export function resolveConfig(config: KedgeConfig): ResolvedConfig {
     throw new Error('Kedge API URL must not contain credentials, query parameters or a fragment')
   }
   return {
-    ioThreads: parseIoThreads(config.ioThreads ?? env?.KEDGE_IO_THREADS),
+    ioThreads: ioThreadsFor(config.ioThreads),
     authHeader: `Bearer ${apiKey}`,
     baseUrl,
     origin: parsed.protocol === 'https:' ? parsed.origin : null,
     basePath: parsed.pathname === '/' ? '' : parsed.pathname,
     runtime: config.runtime || DEFAULT_RUNTIME,
     network: config.network,
-    http2: config.http2 ?? true,
+    http2: (config.http2 ?? true) && shouldUseHttp2(baseUrl),
   }
 }
 
-export function canUseHttp2(config: ResolvedConfig) {
-  return config.http2 && shouldUseHttp2(config.baseUrl)
+/** Connects ahead of the first request, if there is a token to use. */
+export function warmProvider(config: KedgeConfig) {
+  if (!h2 || !(config.preconnect ?? !/^(0|false)$/i.test(process.env.KEDGE_PRECONNECT ?? ''))) return
+  try {
+    const { origin, basePath, http2, ioThreads } = resolveConfig(config)
+    if (!origin || !http2) return
+    // This thread sends requests until the workers have connected.
+    preconnect(h2, origin)
+    if (ioThreads) getPool(origin, ioThreads, `${basePath}/health`)
+  } catch {
+    // A missing token or bad URL belongs to the first real request.
+  }
 }
 
+// Apps often create the client right before they need it, so use the environment's token to connect sooner.
+warmProvider({})
+
+export function canUseHttp2(config: ResolvedConfig) {
+  return config.http2 && globalThis.fetch === NATIVE_FETCH
+}
+
+/** Sends over HTTP/2, or returns null where fetch must be used. */
 export async function pooledRequest(config: ResolvedConfig, method: string, path: string, body?: string | Uint8Array) {
   if (h2 && config.origin && canUseHttp2(config)) {
     const args = [config.basePath + path, method, config.authHeader, body] as const
-    const pool = config.ioThreads ? getPool(config.origin, config.ioThreads) : undefined
-    const selected = pool?.select()
-    const send = selected instanceof Promise ? await selected : selected
+    const send = config.ioThreads && getPool(config.origin, config.ioThreads, `${config.basePath}/health`)?.()
     return send ? await send(...args) : await requestHttp2(h2, config.origin, ...args)
   }
   return null
@@ -148,7 +137,7 @@ export async function request<T>(
   try {
     response = await pooledRequest(config, method, path, jsonBody)
     if (response === null) {
-      const res = await fetch(`${config.baseUrl}${path}`, {
+      const res = await fetch(config.baseUrl + path, {
         method,
         headers: {
           Authorization: config.authHeader,

@@ -624,7 +624,7 @@ describe('kedge wire mapping', () => {
         }
         vi.stubEnv('KEDGE_DISABLE_H2', '')
         vi.stubEnv('KEDGE_IO_THREADS', '')
-        vi.stubEnv('KEDGE_PRECONNECT', '')
+        vi.stubEnv('KEDGE_PRECONNECT', '0')
         const { kedge } = await import('../index')
         const context = tls.createSecureContext({ ca: readFileSync(cert) })
         vi.spyOn(tls, 'createSecureContext').mockReturnValueOnce(context)

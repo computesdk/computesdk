@@ -530,7 +530,7 @@ type KedgeProvider = Omit<ReturnType<typeof kedgeProvider>, 'template'> & {
   readonly template: ProviderTemplateManager<KedgeTemplate, KedgeCreateTemplateOptions>
 }
 
-/** Create a Kedge provider. The first request opens a connection unless warmup is enabled. */
+/** Create a Kedge provider and connect to the API in the background. */
 export function kedge(config: Parameters<typeof kedgeProvider>[0]): KedgeProvider {
   warmProvider(config)
   return kedgeProvider(config) as KedgeProvider

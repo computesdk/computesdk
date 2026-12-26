@@ -1,10 +1,8 @@
 import type { ClientHttp2Session, ClientHttp2Stream } from 'node:http2'
-import type { LookupFunction } from 'node:net'
 import type { SecureContext } from 'node:tls'
 
 type Http2 = typeof import('node:http2')
 const H2_IDLE_MS = 30_000
-const FAMILY_TIMEOUT_MS = 25
 
 export interface RawHttpResponse {
   status: number
@@ -50,22 +48,16 @@ function removeEntry(origin: string, entry: H2Entry) {
   if (!list.length) pools.delete(origin)
 }
 
-export function preconnect(h2: Http2, origin: string) {
-  if (pools.has(origin) || h2Unsupported.has(origin)) return
-  openH2Session(h2, origin)
-  openH2Session(h2, origin)
+/** Opens two sessions, unless there are some already. */
+export function preconnect(h2: Http2, origin: string): ClientHttp2Session[] {
+  if (pools.has(origin) || h2Unsupported.has(origin)) return []
+  return [openH2Session(h2, origin).session, openH2Session(h2, origin).session]
 }
 
-export function openH2Session(
-  h2: Http2,
-  origin: string,
-  probe?: { family: number; lookup?: LookupFunction }
-): H2Entry {
+function openH2Session(h2: Http2, origin: string): H2Entry {
   const secureContext = getSecureContext()
   const session = h2.connect(origin, {
     ...(secureContext ? { secureContext } : {}),
-    ...probe,
-    ...(probe ? {} : { autoSelectFamilyAttemptTimeout: FAMILY_TIMEOUT_MS }),
     settings: { enablePush: false, initialWindowSize: 1024 * 1024 },
   })
   // Never keep a CLI/script alive solely because of an idle HTTP/2 session.
@@ -129,7 +121,8 @@ export async function requestHttp2(
   let stream: ClientHttp2Stream | undefined
   try {
     const buf = typeof body === 'string' ? Buffer.from(body) : body
-    const headers: Record<string, string | number> = { ':method': method, ':path': path, authorization: auth }
+    const headers: Record<string, string | number> = { ':method': method, ':path': path }
+    if (auth) headers.authorization = auth
     if (buf !== undefined) {
       headers['content-type'] = typeof body === 'string' ? 'application/json' : 'application/octet-stream'
       if (method === 'POST' && typeof body !== 'string') headers['content-encoding'] = 'zstd'

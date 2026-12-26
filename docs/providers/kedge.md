@@ -68,10 +68,12 @@ Pass provider defaults to `kedge()`. Explicit credentials and API URLs override 
 | `runtime` | `node20` (Node.js 22) | Default [runtime](https://kedge.dev/docs/sandboxes#runtimes) |
 | `network` | Server policy | Set `false` to disable outbound traffic |
 | `http2` | On for direct HTTPS connections | Set `false` to use `fetch` with a custom Undici dispatcher |
-| `preconnect` | Off | Open HTTP/2 connections when creating the provider |
-| `ioThreads` | `KEDGE_IO_THREADS`, otherwise off | Use 2–8 Node.js workers for concurrent HTTP/2 requests |
+| `preconnect` | `KEDGE_PRECONNECT`, otherwise on | Connect before the first request. Set `false` to connect on first use |
+| `ioThreads` | `KEDGE_IO_THREADS`, otherwise 2 on machines with 4 or more CPUs | Node.js worker threads that send concurrent HTTP/2 requests: up to 8, or `0` for none |
 
-The provider connects on first use by default. For import-time connections, set the token and either `KEDGE_PRECONNECT=1` or `KEDGE_IO_THREADS=4` in the environment.
+If `KEDGE_API_KEY` or `KEDGE_TOKEN` is set, the provider starts connecting as soon as it's imported, so your first request spends less time on DNS and TLS. Its worker threads start then too. Each one uses about 15 MB of memory and sends about 50 small health requests to warm up. They stop after 30 seconds without a request and start again when needed. None of this keeps your script running.
+
+Options passed to `kedge()` come too late to stop this. Set `KEDGE_PRECONNECT=0` to wait for the first request, or `KEDGE_IO_THREADS=0` to never start threads.
 
 When `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set (uppercase or lowercase), the provider uses `fetch`. Your runtime handles proxy support and `NO_PROXY`. Set `KEDGE_DISABLE_H2=1` before import to disable all direct HTTP/2 connections.
 
