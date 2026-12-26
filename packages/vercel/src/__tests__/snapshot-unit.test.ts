@@ -21,19 +21,36 @@ vi.mock('@vercel/sandbox', () => {
     ]),
   };
 
+  const snapshotRows = [
+    { id: 'snap-1', sourceSessionId: 'sess-1', region: 'iad1', status: 'created', sizeBytes: 10, createdAt: 1, updatedAt: 1 },
+    { id: 'snap-2', sourceSessionId: 'sess-2', region: 'iad1', status: 'deleted', sizeBytes: 0, createdAt: 2, updatedAt: 2 },
+  ];
+  const snapshotPage = {
+    snapshots: [],
+    toArray: vi.fn(async () => snapshotRows),
+  };
+
+  const sandboxRows = [
+    { name: 'live-1', status: 'running', persistent: false },
+    { name: 'live-2', status: 'running', persistent: false },
+  ];
+  const sandboxPage = {
+    sandboxes: sandboxRows.slice(0, 1),
+    toArray: vi.fn(async () => sandboxRows),
+  };
+
   return {
     Sandbox: {
       create: vi.fn().mockResolvedValue(mockSandboxInstance),
-      get: vi.fn().mockResolvedValue({ ...mockSandboxInstance, name: 'resumed' }),
+      get: vi.fn().mockImplementation(async (params: any) => ({
+        ...mockSandboxInstance,
+        name: params?.resume ? 'resumed' : (params?.name ?? 'resumed'),
+      })),
+      list: vi.fn().mockResolvedValue(sandboxPage),
     },
     Snapshot: {
       get: vi.fn().mockResolvedValue(mockSnapshotInstance),
-      list: vi.fn().mockResolvedValue({
-        snapshots: [
-          { id: 'snap-1', sourceSessionId: 'sess-1', region: 'iad1', status: 'created', sizeBytes: 10, createdAt: 1, updatedAt: 1 },
-          { id: 'snap-2', sourceSessionId: 'sess-2', region: 'iad1', status: 'deleted', sizeBytes: 0, createdAt: 2, updatedAt: 2 },
-        ],
-      }),
+      list: vi.fn().mockResolvedValue(snapshotPage),
     }
   };
 });
@@ -133,6 +150,97 @@ describe('Vercel Snapshot Support', () => {
     const snapshots = await provider.snapshot.list();
     expect(VercelSnapshot.list).toHaveBeenCalledWith(expect.objectContaining({ token: 'mock-token', projectId: 'mock-project' }));
     expect(snapshots.map((s: any) => s.id)).toEqual(['snap-1']);
+  });
+
+  it('drains every page of sandboxes and snapshots instead of only the first', async () => {
+    const sandboxes = await provider.sandbox.list();
+    expect(sandboxes.map((s: any) => s.sandboxId)).toEqual(['live-1', 'live-2']);
+
+    const snapshots = await provider.snapshot!.list();
+    expect(snapshots.map((s: any) => s.id)).toEqual(['snap-1']);
+  });
+
+  it('bounds concurrent sandbox lookups when listing every page', async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      name: `bulk-${i}`,
+      status: 'running',
+      persistent: false,
+    }));
+    (VercelSandbox.list as any).mockResolvedValueOnce({
+      sandboxes: rows.slice(0, 1),
+      toArray: async () => rows,
+    });
+    const getMock = VercelSandbox.get as any;
+    const defaultGet = getMock.getMockImplementation();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    getMock.mockImplementation(async (params: any) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return { name: params.name, status: 'running' };
+    });
+
+    try {
+      const sandboxes = await provider.sandbox.list();
+      expect(sandboxes).toHaveLength(20);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(8);
+    } finally {
+      getMock.mockImplementation(defaultGet);
+    }
+  });
+
+  it('skips sandboxes that vanished after listing', async () => {
+    const rows = [
+      { name: 'live-1', status: 'running', persistent: false },
+      { name: 'gone', status: 'running', persistent: false },
+    ];
+    (VercelSandbox.list as any).mockResolvedValueOnce({
+      sandboxes: rows,
+      toArray: async () => rows,
+    });
+    const getMock = VercelSandbox.get as any;
+    const defaultGet = getMock.getMockImplementation();
+    getMock.mockImplementation(async (params: any) => {
+      if (params.name === 'gone') {
+        throw Object.assign(new Error('not found'), { response: { status: 404 } });
+      }
+      return { name: params.name, status: 'running' };
+    });
+
+    try {
+      const sandboxes = await provider.sandbox.list();
+      expect(sandboxes.map((s: any) => s.sandboxId)).toEqual(['live-1']);
+    } finally {
+      getMock.mockImplementation(defaultGet);
+    }
+  });
+
+  it('surfaces rate-limit failures instead of dropping sandboxes', async () => {
+    const rows = [
+      { name: 'live-1', status: 'running', persistent: false },
+      { name: 'throttled', status: 'running', persistent: false },
+    ];
+    (VercelSandbox.list as any).mockResolvedValueOnce({
+      sandboxes: rows,
+      toArray: async () => rows,
+    });
+    const getMock = VercelSandbox.get as any;
+    const defaultGet = getMock.getMockImplementation();
+    getMock.mockImplementation(async (params: any) => {
+      if (params.name === 'throttled') {
+        throw Object.assign(new Error('rate limited'), { response: { status: 429 } });
+      }
+      return { name: params.name, status: 'running' };
+    });
+
+    try {
+      await expect(provider.sandbox.list()).rejects.toThrow('rate limited');
+    } finally {
+      getMock.mockImplementation(defaultGet);
+    }
   });
 
   it('declares rootfs snapshots that stop the source', () => {

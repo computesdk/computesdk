@@ -79,6 +79,30 @@ function credentialParams(creds: ResolvedCredentials) {
   return creds.useOidc ? {} : { token: creds.token, teamId: creds.teamId, projectId: creds.projectId };
 }
 
+const LIST_GET_CONCURRENCY = 8;
+
+async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await fn(items[index]);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  }));
+  return results;
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return (error as { response?: { status?: unknown } } | null | undefined)?.response?.status === 404;
+}
+
 // The credentials each handle was fetched with, so `resume` can fetch the
 // fresh session handle the same way.
 const handleCredentials = new WeakMap<VercelSandbox, ResolvedCredentials>();
@@ -262,12 +286,23 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
       list: async (config: VercelConfig) => {
         const creds = resolveCredentials(config);
         validateCredentials(creds);
-        const page = await VercelSandbox.list({ ...credentialParams(creds), sortBy: 'createdAt', sortOrder: 'desc' } as any);
+        const paginator = await VercelSandbox.list({ ...credentialParams(creds), sortBy: 'createdAt', sortOrder: 'desc' } as any);
+        // `list()` resolves to a paginator; `.sandboxes` only holds the first page.
+        const all = await paginator.toArray();
         // Paused (stopped) persistent sandboxes stay listed so callers can resume them.
-        const live = (page.sandboxes ?? []).filter((s: any) => s.status === 'running' || s.status === 'pending'
+        const live = all.filter((s: any) => s.status === 'running' || s.status === 'pending'
           || (s.persistent && (s.status === 'stopping' || s.status === 'stopped' || s.status === 'snapshotting')));
-        const sandboxes = await Promise.all(live.map((s: any) =>
-          VercelSandbox.get({ name: s.name, ...credentialParams(creds) } as any).catch(() => null)));
+        const sandboxes = await mapLimited(live, LIST_GET_CONCURRENCY, async (s: any) => {
+          try {
+            return await VercelSandbox.get({ name: s.name, ...credentialParams(creds) } as any);
+          } catch (error) {
+            // A sandbox deleted between list and get is expected; anything else
+            // (rate limit, auth, network) must reach the caller instead of
+            // silently shrinking the result.
+            if (isNotFoundError(error)) return null;
+            throw error;
+          }
+        });
         return sandboxes
           .filter((s): s is VercelSandbox => s !== null)
           .map((sandbox) => ({ instance: track(sandbox, creds), instanceId: sandbox.name }));
@@ -415,8 +450,10 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
       list: async (config: VercelConfig) => {
         const creds = resolveCredentials(config);
         validateCredentials(creds);
-        const page = await VercelSnapshot.list(credentialParams(creds) as any);
-        return (page.snapshots ?? [])
+        const paginator = await VercelSnapshot.list(credentialParams(creds) as any);
+        // `list()` resolves to a paginator; `.snapshots` only holds the first page.
+        const all = await paginator.toArray();
+        return all
           .filter((snap: any) => snap.status === 'created')
           .map((snap: any) => ({
             id: snap.id,
