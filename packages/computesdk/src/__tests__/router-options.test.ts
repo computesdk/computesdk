@@ -144,6 +144,50 @@ describe('platform router options', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it('accepts universal create options instead of rejecting them as resource keys', async () => {
+    const { provider, sent } = setup();
+    await provider.instances!.create({
+      metadata: { team: 'a' },
+      namespace: 'ns',
+      directory: '/work',
+      runtime: 'node',
+      ephemeral: true,
+    });
+    // None of these have a platform field, so nothing is forwarded — but the
+    // create must not fail with the size/resources error.
+    expect(sent()).toEqual({});
+  });
+
+  it('maps cpu and nested resources.vcpus onto resources.cpus', async () => {
+    const { provider, sent } = setup();
+    await provider.instances!.create({ cpu: 2 });
+    expect(sent()).toEqual({ resources: { cpus: 2 } });
+    await provider.instances!.create({ resources: { vcpus: 4 } });
+    expect(sent()).toEqual({ resources: { cpus: 4 } });
+  });
+
+  it('rejects provider-native resource selectors and bad nested resources locally', async () => {
+    const native: Record<string, unknown>[] = [
+      { vmTier: 'Large' },
+      { cpuLimit: 2 },
+      { deploymentPlan: 'nf-compute-100-1' },
+      { launch_parameters: { resource_size_request: 'X_LARGE' } },
+      { resources: { memory: 4096 } },
+      { resources: { vcpus: '4' } },
+    ];
+    for (const options of native) {
+      const { provider, fetcher } = setup();
+      await expect(provider.instances!.create(options as never)).rejects.toThrow(/supports size|resources/);
+      expect(fetcher).not.toHaveBeenCalled();
+    }
+  });
+
+  it('still rejects truly unknown create keys before networking', async () => {
+    const { provider, fetcher } = setup();
+    await expect(provider.instances!.create({ bogusOption: 1 } as never)).rejects.toThrow('supports size');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('validates values before networking', async () => {
     const { provider, fetcher } = setup();
     await expect(provider.instances!.create({ strategy: 'fastest' })).rejects.toThrow('strategy must be');

@@ -232,4 +232,60 @@ describe('EventsClient', () => {
       );
     });
   });
+
+  describe('body-read timeout', () => {
+    const abortError = () => {
+      const error = new Error('The operation was aborted');
+      error.name = 'AbortError';
+      return error;
+    };
+
+    it('times out when headers arrive but the JSON body stalls', async () => {
+      const client = new EventsClient({
+        gatewayUrl: 'https://events.computesdk.com',
+        apiKey: 'test-api-key',
+        timeout: 50,
+      });
+
+      mockFetch.mockImplementationOnce(
+        async (_url: string, init: RequestInit) => ({
+          ok: true,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              init.signal?.addEventListener('abort', () => reject(abortError()));
+            }),
+        })
+      );
+
+      const started = Date.now();
+      const promise = client.getEvents('sb_456');
+      await expect(promise).rejects.toThrow(EventsNetworkError);
+      await expect(promise).rejects.toThrow('timed out after 50ms');
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it('times out when an error response body stalls', async () => {
+      const client = new EventsClient({
+        gatewayUrl: 'https://events.computesdk.com',
+        accessToken: 'test-token',
+        timeout: 50,
+      });
+
+      mockFetch.mockImplementationOnce(
+        async (_url: string, init: RequestInit) => ({
+          ok: false,
+          status: 500,
+          statusText: 'Internal Server Error',
+          text: () =>
+            new Promise((_resolve, reject) => {
+              init.signal?.addEventListener('abort', () => reject(abortError()));
+            }),
+        })
+      );
+
+      const promise = client.storeEvent({ type: 'test' });
+      await expect(promise).rejects.toThrow(EventsNetworkError);
+      await expect(promise).rejects.toThrow('timed out after 50ms');
+    });
+  });
 });

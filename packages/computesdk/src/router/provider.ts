@@ -262,6 +262,7 @@ async function request<T>(call: () => Promise<T>, retryOnNetworkError: boolean):
 // ─── Create-body mapping ────────────────────────────────────────────────────
 
 const RESOURCE_ALIASES: Record<string, 'cpus' | 'memoryMb' | 'ephemeralDiskMb'> = {
+  cpu: 'cpus',
   cpus: 'cpus',
   vcpus: 'cpus',
   memoryMb: 'memoryMb',
@@ -272,13 +273,22 @@ const RESOURCE_ALIASES: Record<string, 'cpus' | 'memoryMb' | 'ephemeralDiskMb'> 
   diskMiB: 'ephemeralDiskMb',
 };
 
-/** Keys consumed by this mapping or handled elsewhere — never resource keys. */
+/**
+ * Keys consumed by this mapping or handled elsewhere — never resource keys.
+ * Includes the universal `CreateInstanceOptions` lifecycle keys every
+ * provider receives (metadata, namespace, runtime, …): the platform API has
+ * no field for most of them, so they are accepted and not forwarded rather
+ * than rejected as if they were malformed resource requests. Truly unknown
+ * keys still throw, so typos don't silently vanish.
+ */
 const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
   'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause',
   'template', 'modules', 'connections', 'repos', 'prompt', 'setupScript',
+  'metadata', 'namespace', 'directory', 'runtime', 'ephemeral',
+  'volumes', 'sizeClass', 'resources',
 ]);
 
 const STRATEGIES: ReadonlySet<string> = new Set(['auto', 'cheapest', 'custom']);
@@ -358,6 +368,22 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
       resources[mapped] = value;
     } else if (!mapped) {
       throw invalidArgument('The platform provider supports size, or cpus/memoryMb/diskMb');
+    }
+  }
+  // The Vercel-style nested form carries its vCPU count under `resources`.
+  // The platform only accepts cpus/memoryMb/ephemeralDiskMb, so reject any
+  // other nested key locally instead of sending a request it returns 400 for.
+  if (opts.resources !== undefined) {
+    const nested = opts.resources as { vcpus?: unknown } | null;
+    if (typeof nested !== 'object' || nested === null || Array.isArray(nested)) {
+      throw invalidArgument('resources must be an object with vcpus');
+    }
+    for (const key of Object.keys(nested)) {
+      if (key !== 'vcpus') throw invalidArgument(`resources may only set vcpus (got ${key})`);
+    }
+    if (nested.vcpus !== undefined) {
+      if (typeof nested.vcpus !== 'number') throw invalidArgument('resources.vcpus must be a number');
+      if (resources.cpus === undefined) resources.cpus = nested.vcpus;
     }
   }
   const hasResources = Object.keys(resources).length > 0;
