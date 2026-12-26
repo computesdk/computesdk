@@ -1,6 +1,4 @@
 ---
-"computesdk": patch
-"@computesdk/provider": patch
 "@computesdk/modal": patch
 "@computesdk/daytona": patch
 ---
