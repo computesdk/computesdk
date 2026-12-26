@@ -42,6 +42,11 @@ function fileTransferTimeoutMs(bytes: number): number {
 function fileTimeout(what: string): Error {
   return new DOMException(`Uno file read timed out (${what})`, 'TimeoutError')
 }
+
+/** How long to wait for a memory snapshot whose answer was lost: a little over the API's own limit of 3 minutes. */
+const MEMORY_SNAPSHOT_TIMEOUT_MS = 200_000
+/** How many times to look for such a snapshot, 1 s apart, before calling it never taken. */
+const MEMORY_SNAPSHOT_LOOKUPS = 5
 /** Default for {@link UnoClientOptions.pauseInMemoryS}. */
 const DEFAULT_PAUSE_IN_MEMORY_S = 300
 /** How long one readiness poll asks the API to hold the answer (`GET /boxes/{id}?wait_ready_s`). */
@@ -98,6 +103,17 @@ export interface UnoVolume {
   box_id: number | null
   mount_path: string | null
   created_at: string
+}
+
+/** A snapshot of a running machine's memory and disk (`/api/v1/memory-snapshots`). It belongs to the account, not to the machine. */
+export interface UnoMemorySnapshot {
+  id: number
+  source_box_id: number
+  name: string
+  state: string
+  created_at: string
+  /** The API deletes the snapshot by itself at this time. */
+  expires_at?: string
 }
 
 /** A run as returned by `POST /boxes/{id}/run` (200) or `GET /boxes/{id}/runs/{rid}`. */
@@ -283,7 +299,10 @@ export class UnoClient {
    * idempotent, and a repeat of a delete that did land answers 404 — done.
    */
   async deleteBox(id: string | number): Promise<void> {
-    const path = `/api/v1/boxes/${encodeURIComponent(String(id))}?purge=now`
+    await this.deleteWithRetry(`/api/v1/boxes/${encodeURIComponent(String(id))}?purge=now`)
+  }
+
+  private async deleteWithRetry(path: string): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try {
         await this.request('DELETE', path, undefined, { accept: [200, 202, 204, 404], timeoutMs: DELETE_TIMEOUT_MS })
@@ -317,6 +336,133 @@ export class UnoClient {
     return created
   }
 
+  /**
+   * Whether the account has memory snapshots: `undefined` until a call finds
+   * out, `false` stops asking. Only the account's list route
+   * (`GET /memory-snapshots`) says "none": a refusal to snapshot one machine
+   * is about that machine (see {@link noMemorySnapshotsOn}).
+   */
+  memorySnapshots: boolean | undefined
+
+  /** Boxes whose snapshot route was unknown (an older server node, say): they get disk copies, other boxes still ask. */
+  private readonly noMemorySnapshotsOn = new Set<string>()
+
+  /**
+   * Snapshot a running box's memory and disk
+   * (`POST /boxes/{id}/memory-snapshots`). The source is paused while its
+   * memory is written and carries on. Returns `null` when the API has no
+   * memory snapshots for this box, and stops asking for it.
+   *
+   * The API finishes a snapshot whose request was cut off, so after a lost
+   * answer it is looked up by `name`, which must be unique, and waited for.
+   */
+  async createMemorySnapshot(id: string | number, name: string): Promise<UnoMemorySnapshot | null> {
+    if (this.memorySnapshots === false || this.noMemorySnapshotsOn.has(String(id))) return null
+    const deadline = Date.now() + MEMORY_SNAPSHOT_TIMEOUT_MS
+    try {
+      const { body } = await this.request<Partial<UnoMemorySnapshot>>(
+        'POST',
+        `/api/v1/boxes/${encodeURIComponent(String(id))}/memory-snapshots`,
+        { name },
+        { timeoutMs: CREATE_TIMEOUT_MS },
+      )
+      // A 200 without a snapshot is the console's web app answering an unknown path.
+      if (typeof body.id !== 'number') {
+        this.noMemorySnapshotsOn.add(String(id))
+        return null
+      }
+      this.memorySnapshots = true
+      return body as UnoMemorySnapshot
+    } catch (err) {
+      if (isUnknownRoute(err)) {
+        this.noMemorySnapshotsOn.add(String(id))
+        return null
+      }
+      if (!isTransient(err)) throw err
+      const found = await this.settleMemorySnapshot(name, deadline, isTimeout(err))
+      if (!found) throw err
+      this.memorySnapshots = true
+      return found
+    }
+  }
+
+  /**
+   * The snapshot called `name` once it is taken, or `null` if it failed, was
+   * not done by `deadline`, or was never seen: after a few looks, or, when the
+   * request timed out and the API may still be at it, by `deadline`. Before
+   * `null` it looks once more and deletes any snapshot of that name, so none
+   * is finished later unseen, holding a place in the account's limit.
+   */
+  private async settleMemorySnapshot(name: string, deadline: number, timedOut: boolean): Promise<UnoMemorySnapshot | null> {
+    let seen = false
+    for (let misses = 0; Date.now() <= deadline; ) {
+      try {
+        const found = (await this.fetchMemorySnapshots()).find(s => s.name === name)
+        if (found?.state === 'ready') return found
+        if (found && found.state !== 'creating') break
+        seen ||= found !== undefined
+      } catch (err) {
+        if (!isTransient(err)) break
+      }
+      // The request may still be on its way, or this look failed: a few tries before calling it lost.
+      if (!seen && !timedOut && ++misses >= MEMORY_SNAPSHOT_LOOKUPS) break
+      await sleep(READY_POLL_SLOW_MS)
+    }
+    const last = await this.fetchMemorySnapshots().catch(() => [])
+    const done = last.find(s => s.name === name && s.state === 'ready')
+    if (done) return done
+    await Promise.all(last.filter(s => s.name === name).map(s => this.deleteMemorySnapshot(s.id).catch(() => {})))
+    return null
+  }
+
+  private async fetchMemorySnapshots(): Promise<UnoMemorySnapshot[]> {
+    const { body } = await this.request<{ snapshots?: UnoMemorySnapshot[] }>('GET', '/api/v1/memory-snapshots')
+    if (!Array.isArray(body.snapshots)) throw new UnoError('Uno API has no memory snapshots', 404)
+    return body.snapshots
+  }
+
+  /**
+   * The account's memory snapshots, newest first; empty when the API has none
+   * to offer. Until the API is known to have them, a failure is "none" too:
+   * it must not break listing for an account that never had the feature.
+   */
+  async listMemorySnapshots(): Promise<UnoMemorySnapshot[]> {
+    if (this.memorySnapshots === false) return []
+    try {
+      const snapshots = await this.fetchMemorySnapshots()
+      this.memorySnapshots = true
+      return snapshots
+    } catch (err) {
+      if (isUnknownRoute(err)) this.memorySnapshots = false
+      else if (this.memorySnapshots) throw err
+      return []
+    }
+  }
+
+  /** Delete a memory snapshot; one that is already gone is not an error. Boxes made from it live on. Retried like {@link deleteBox}. */
+  async deleteMemorySnapshot(id: string | number): Promise<void> {
+    await this.deleteWithRetry(`/api/v1/memory-snapshots/${encodeURIComponent(String(id))}`)
+  }
+
+  /**
+   * Start a box from a memory snapshot: it continues from the instant of the
+   * snapshot, processes included, with its own address, host keys and machine
+   * id. The API holds the answer until the box is ready, up to `waitReadyS`.
+   */
+  async createFromMemorySnapshot(snapshotId: string | number, opts: { name?: string; signal?: AbortSignal; waitReadyS?: number } = {}): Promise<UnoBox> {
+    const waitS = Math.min(MAX_WAIT_READY_S, Math.max(0, Math.floor(opts.waitReadyS ?? 0)))
+    const path = `/api/v1/memory-snapshots/${encodeURIComponent(String(snapshotId))}/boxes` + (waitS > 0 ? `?wait_ready_s=${waitS}` : '')
+    const { body } = await this.request<{ boxes?: UnoBox[] }>(
+      'POST',
+      path,
+      { count: 1, ...(opts.name ? { name: opts.name } : {}) },
+      { accept: [201, 200], signal: opts.signal, timeoutMs: CREATE_TIMEOUT_MS },
+    )
+    const created = body.boxes?.[0]
+    if (!created) throw new UnoError(`Uno API made no box from memory snapshot ${snapshotId}`, 502, 'BAD_RESPONSE', body as Record<string, unknown>)
+    return created
+  }
+
   /** Create a volume: a disk that outlives the machines it is attached to. */
   async createVolume(req: { name: string; size_gb: number; region?: string }, signal?: AbortSignal): Promise<UnoVolume> {
     return (await this.request<UnoVolume>('POST', '/api/v1/volumes', req, { accept: [201, 200], signal, timeoutMs: CREATE_TIMEOUT_MS })).body
@@ -347,9 +493,13 @@ export class UnoClient {
     })
   }
 
-  /** The box named exactly `name`, created at or after `since` (ms epoch), if any. */
-  async findBoxByName(name: string, since: number): Promise<UnoBox | null> {
-    return (await this.listBoxes()).find(b => b.name === name && Date.parse(b.created_at) >= since) ?? null
+  /** The box named exactly `name`, created at or after `since` (ms epoch), if any. Looks up to `attempts` times, 2 s apart. */
+  async findBoxByName(name: string, since: number, attempts = 1): Promise<UnoBox | null> {
+    for (let i = 0; ; i++) {
+      const found = (await this.listBoxes()).find(b => b.name === name && Date.parse(b.created_at) >= since)
+      if (found || i + 1 >= attempts) return found ?? null
+      await sleep(2_000)
+    }
   }
 
   /**
@@ -692,6 +842,17 @@ function refusesOption(err: UnoError, code: string): boolean {
   if (err.code === code) return true
   if (err.status === 405) return true
   return err.status === 404 && err.code === undefined
+}
+
+/** The API does not know this path: a 404 without a JSON error code, or 405. (A missing box is a 404 `NOT_FOUND`.) */
+function isUnknownRoute(err: unknown): boolean {
+  return err instanceof UnoError && (err.status === 405 || (err.status === 404 && err.code === undefined))
+}
+
+/** No answer in time, from this client or the edge: the request may have arrived and still be running. */
+function isTimeout(err: unknown): boolean {
+  if (err instanceof UnoError) return err.status === 504 || err.status === 524
+  return err instanceof Error && err.name === 'TimeoutError'
 }
 
 /** Network failures and 5xx/524 from the edge, where trying again is harmless for reads. */
