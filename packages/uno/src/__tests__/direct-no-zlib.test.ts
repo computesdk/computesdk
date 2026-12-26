@@ -14,6 +14,7 @@ it('sends plain parts where there is no zlib', async () => {
   const got = Buffer.alloc(data.length)
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const offset = /\/t\/x\/(\d+)$/.exec(url)
+    let size = data.length
     if (offset) {
       const headers = new Headers(init.headers)
       expect(headers.has('content-encoding')).toBe(false)
@@ -23,9 +24,10 @@ it('sends plain parts where there is no zlib', async () => {
         got.set(piece, at)
         at += piece.length
       }
-      expect(at - Number(offset[1])).toBe(Number(headers.get('x-uno-part-size')))
+      size = at - Number(offset[1])
+      expect(size).toBe(Number(headers.get('x-uno-part-size')))
     }
-    return new Response(JSON.stringify({ id: 'x', size: data.length, part_max: 32 << 20, parallel: 6 }))
+    return new Response(JSON.stringify({ id: 'x', size, part_max: 32 << 20, parallel: 6 }))
   })
   const grant = { url: 'https://node.test/direct/v1/run', token: 't', expires_at: new Date(Date.now() + 900_000).toISOString() }
   const channel = new DirectChannel(async () => grant, () => new Error('file'))

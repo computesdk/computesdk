@@ -25,8 +25,8 @@ async function bytesOf(body: unknown): Promise<Buffer> {
   return Buffer.concat(parts)
 }
 
-/** An API and a machine's server holding files in memory. `on` may answer a request first. */
-function world(on: (r: Request, init: RequestInit) => Response | Promise<Response> | undefined | void = () => {}) {
+/** An API and a machine's server holding files in memory. `on` may answer a request first, `change` an answer. */
+function world(on: (r: Request, init: RequestInit) => Response | Promise<Response> | undefined | void = () => {}, change = (_: Request, res: Response) => res) {
   const files = new Map<string, Buffer>()
   const transfers = new Map<string, { op: string; path: string; data: Buffer; got: number }>()
   const requests: Request[] = []
@@ -80,7 +80,7 @@ function world(on: (r: Request, init: RequestInit) => Response | Promise<Respons
       if (t.op === 'read') return json(200, {})
       if (t.got !== t.data.length) return json(409, { error: 'TRANSFER_INCOMPLETE' })
       files.set(t.path, t.data)
-      return json(200, {})
+      return json(200, { size: t.data.length })
     }
     if (r.method === 'DELETE') return transfers.delete(id), json(200, { aborted: true })
     if (r.method === 'PUT') {
@@ -95,10 +95,21 @@ function world(on: (r: Request, init: RequestInit) => Response | Promise<Respons
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const r: Request = { method: init.method!, url, path: url.replace(api, 'api:').replace(node, 'node:'), headers: new Headers(init.headers), body: await bytesOf(init.body) }
     requests.push(r)
-    return (await on(r, init)) ?? serve(r)
+    return (await on(r, init)) ?? change(r, serve(r))
   })
   const count = (re: RegExp) => requests.filter(r => re.test(`${r.method} ${r.path}`)).length
   return { files, requests, count, sandbox: () => uno({ apiKey: 'secret', baseUrl: api }).instances.create() }
+}
+
+/** The clock moves 10 ms and stops: whatever waits longer never ends and fails the test. Real work may take its time. */
+async function withClockStopped(job: Promise<unknown>) {
+  let done = false
+  job.then(() => (done = true), () => (done = true))
+  for (let ms = 0; !done; ms++) {
+    await vi.advanceTimersByTimeAsync(ms < 10 ? 1 : 0)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await job
 }
 
 const text = (bytes: number) => crypto.randomBytes(Math.ceil((bytes * 3) / 4)).toString('base64').slice(0, bytes)
@@ -242,6 +253,64 @@ describe('files straight to the machine’s server', () => {
     expect(w.count(/api:.*\/files\?/)).toBe(0)
   })
 
+  it.each([
+    ['a small file', 'x'.repeat(1000), /^PUT node:\/files\?/],
+    ['a part', text(8 * MiB), /^PUT node:\/files\/t\/x1\/0$/],
+    ['the whole of a large file', text(8 * MiB), /^POST node:\/files\/t\/x1\/commit$/],
+  ])('writes through the API when the server stored less than was sent: %s', async (_, content, which) => {
+    let short = false
+    const w = world(undefined, (r, res) => (short && which.test(`${r.method} ${r.path}`) ? json(200, { size: 7 }) : res))
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    short = true
+    await sandbox.filesystem.writeFile('a', content)
+    expect(w.count(which)).toBeGreaterThan(0)
+    expect(w.count(/^PUT api:/)).toBeGreaterThan(0)
+    expect(w.files.get('a')!.toString() === content).toBe(true)
+  })
+
+  it('writes through the API when the server opened a transfer of another size', async () => {
+    const w = world(r => {
+      if (r.path === 'node:/files/open') return json(200, { id: 'x0', size: 7, part_max: 32 * MiB, parallel: 6 })
+    })
+    const sandbox = await w.sandbox()
+    const content = text(8 * MiB)
+    await sandbox.filesystem.writeFile('a', content)
+    expect(w.count(/^PUT node:/)).toBe(0)
+    expect(w.files.get('a')!.toString() === content).toBe(true)
+  })
+
+  it('keeps the channel when several files find the old token refused at once', async () => {
+    let old = ''
+    const w = world(r => {
+      if (r.path.startsWith('node:') && old && r.headers.get('authorization') === old) return json(401, { error: 'INVALID_TOKEN' })
+    })
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    old = w.requests.at(-1)!.headers.get('authorization')!
+    await Promise.all(['a', 'b', 'c'].map(name => sandbox.filesystem.writeFile(name, 'x')))
+    const before = w.count(/^PUT api:/)
+    await sandbox.filesystem.writeFile('big', text(8 * MiB))
+    expect(w.count(/^PUT api:/)).toBe(before)
+    expect(w.count(/\/direct$/)).toBe(2)
+  })
+
+  it('leaves the server alone when it refuses new tokens too', async () => {
+    const w = world(r => {
+      if (r.path.startsWith('node:') && r.path !== 'node:/health' && w.count(/^PUT node:/) > 6) return json(401, { error: 'INVALID_TOKEN' })
+    })
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    expect(w.count(/^PUT node:/)).toBe(6)
+    for (let i = 0; i < 10; i++) {
+      await sandbox.filesystem.writeFile(`s${i}`, 'x')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    expect(w.count(/^PUT node:\/files\?/)).toBeLessThanOrEqual(2)
+    expect(w.count(/\/direct$/)).toBe(2)
+    expect(w.count(/^PUT api:/)).toBe(10)
+  })
+
   it('drops its half-written file on the machine when a write fails', async () => {
     const w = world(r => {
       if (/^node:\/files\/t\/x0\/0$/.test(r.path) && r.method === 'PUT') return json(409, { error: 'TRANSFER_CLOSED' })
@@ -265,15 +334,7 @@ describe('files straight to the machine’s server', () => {
     const sandbox = await w.sandbox()
     await sandbox.filesystem.writeFile('a', text(8 * MiB))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let done = false
-    const writing = sandbox.filesystem.writeFile('b', text(8 * MiB)).then(() => (done = true))
-    let waited = 0
-    for (; !done && waited < 20_000; waited += 10) {
-      await vi.advanceTimersByTimeAsync(10)
-      await new Promise(resolve => setImmediate(resolve))
-    }
-    await writing
-    expect(waited).toBeLessThan(20_000)
+    await withClockStopped(sandbox.filesystem.writeFile('b', text(8 * MiB)))
     expect(w.count(/^PUT api:/)).toBe(1)
     expect(aborted.length).toBeGreaterThan(0)
     await new Promise(resolve => setImmediate(resolve))
@@ -399,20 +460,21 @@ describe('files straight to the machine’s server', () => {
 
   it('gives up a dead connection once, not three times over', async () => {
     const hangs = /^PUT node:\/files\/t\/x1\/0$/
+    let givenUp = false
     const w = world((r, init) => {
-      if (hangs.test(`${r.method} ${r.path}`)) return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+      if (hangs.test(`${r.method} ${r.path}`)) return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => ((givenUp = true), reject(init.signal!.reason))))
     })
     const sandbox = await w.sandbox()
     await sandbox.filesystem.writeFile('a', text(8 * MiB))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let done = false
-    const writing = sandbox.filesystem.writeFile('b', text(8 * MiB)).then(() => (done = true))
+    const writing = sandbox.filesystem.writeFile('b', text(8 * MiB))
     let waited = 0
-    while (!done && waited < 200_000) {
+    // The clock moves only while the connection hangs, not while the file is being compressed.
+    while (!givenUp && waited < 200_000) {
       if (w.count(hangs) > 0) await vi.advanceTimersByTimeAsync(1_000), (waited += 1_000)
       await new Promise(resolve => setImmediate(resolve))
     }
-    await writing
+    await withClockStopped(writing)
     expect(waited).toBeLessThan(40_000)
     expect(w.count(hangs)).toBe(1)
     expect(w.count(/^PUT api:/)).toBe(1)

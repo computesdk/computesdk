@@ -269,6 +269,21 @@ describe('commands straight to the machine’s server', () => {
     expect(w.count('/boxes/1/run')).toBe(0)
   })
 
+  it('does not flood the API with token requests when the server refuses every token', async () => {
+    let refused = false
+    const w = world({ onRun: (_, n) => (n === 1 ? json(202, { status: 'running', command_started: true }) : ((refused = true), json(401, { error: 'INVALID_TOKEN' }))) })
+    const sandbox = await w.provider.instances.create()
+    await settle()
+    vi.useFakeTimers()
+    const out = sandbox.runCommand('make').catch(err => err)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(refused).toBe(true)
+    expect(w.count('/boxes/1/direct')).toBeLessThanOrEqual(6)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(String(await out)).toContain('may have started')
+    expect(w.count('/boxes/1/run')).toBe(0)
+  })
+
   it('renews the token before it runs out while a command is running', async () => {
     const now = Date.now
     const w = world({

@@ -70,6 +70,8 @@ const RUN_BUSY_EVERY_MS = 500
 const RUN_BUSY_WAIT_MS = 60_000
 /** Longest pause between two attempts to get a command's result. */
 const RUN_PAUSE_MAX_MS = 3_000
+/** How often to try again while the server refuses even new tokens. */
+const RUN_REFUSED_EVERY_MS = 15_000
 /** A server that answered this recently is taken to be reachable for a new machine too. */
 const SERVER_FRESH_MS = 5 * 60_000
 /** Bodies go out in pieces of this size, so that a slow but moving link is told from a dead one. */
@@ -90,6 +92,8 @@ interface Channel {
   pending?: Promise<Grant | null>
   /** When a token was last asked for. */
   askedAt?: number
+  /** When the server last refused the token. */
+  refusedAt?: number
   /** Do not try the channel before this time. */
   offUntil: number
   /** The channel failed here and has not answered since: ask again, but nobody waits for it. */
@@ -157,6 +161,8 @@ class Refused extends Error {
     readonly status: number,
     readonly code: string,
     readonly body: Record<string, unknown>,
+    /** The token the request came with. */
+    readonly grant: Grant,
   ) {
     super(`direct channel: ${status} ${code}`)
   }
@@ -342,7 +348,8 @@ export class DirectChannel {
         this.failed(id, err)
         throw lost('EXEC_CONNECTION_LOST')
       }
-      await wait(pause)
+      // Every try with a refused token asks the API for another one: not that often.
+      await wait(err instanceof Refused && err.status === 401 ? RUN_REFUSED_EVERY_MS : pause)
       pause = Math.min(pause * 2, RUN_PAUSE_MAX_MS)
     }
   }
@@ -353,7 +360,7 @@ export class DirectChannel {
     if (!grant) return null
     const done = await this.attempt(id, 'PUT', path, async () => {
       if (data.length <= WHOLE_MAX_BYTES) {
-        await this.send(grant, 'PUT', `/files?path=${encodeURIComponent(path)}`, { body: data }, discard)
+        await this.send(grant, 'PUT', `/files?path=${encodeURIComponent(path)}`, { body: data }, wrote(data.length))
         return true as const
       }
       const t = await this.open(grant, { op: 'write', path, size: data.length })
@@ -371,11 +378,11 @@ export class DirectChannel {
                 stream: gzip ? gzipBlocks(part, gzip) : [part],
                 headers: { 'X-Uno-Part-Size': String(length), ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) },
               },
-              discard,
+              wrote(length),
             ),
           )
         })
-        await this.repeat(id, grant, undefined, g => this.send(g, 'POST', `/files/t/${t.id}/commit`, { timeoutMs: COMMIT_TIMEOUT_MS }, discard))
+        await this.repeat(id, grant, undefined, g => this.send(g, 'POST', `/files/t/${t.id}/commit`, { timeoutMs: COMMIT_TIMEOUT_MS }, wrote(data.length)))
       } catch (err) {
         this.tidy(id, grant, 'DELETE', `/files/t/${t.id}`)
         throw err
@@ -518,10 +525,16 @@ export class DirectChannel {
   private async replace(id: string, refused: Grant): Promise<Grant | null> {
     const ch = this.channels.get(id)
     if (!ch) return null
-    if (ch.grant === refused) ch.grant = undefined
+    if (ch.grant === refused) {
+      ch.grant = undefined
+      ch.refusedAt = Date.now()
+    }
     if (ch.grant) return ch.grant
     // The API has just failed to give one: do not press it.
-    if (!ch.pending && Date.now() < ch.offUntil) return null
+    if (!ch.pending && Date.now() < ch.offUntil) {
+      ch.shaky = true // ask again later, whatever comes next
+      return null
+    }
     return (ch.pending ??= this.renew(id, ch))
   }
 
@@ -598,9 +611,15 @@ export class DirectChannel {
     if (err instanceof Refused) {
       // Asleep or busy: the API wakes it or queues; the channel itself is fine.
       if (BUSY.has(err.code)) return
-      // Token refused: the next transfer gets a new one.
+      // Token refused: ask for a new one. Refused again soon after: the server does not take our tokens, leave it alone.
       if (err.status === 401 || err.status === 403) {
+        // Several requests may bring the same bad news: only the first one counts.
+        if (ch.grant !== err.grant) return
+        const again = Date.now() - (ch.refusedAt ?? -Infinity) < RENEW_EVERY_MS
+        ch.refusedAt = Date.now()
+        if (again) return this.pause(ch)
         ch.grant = undefined
+        this.askAgain(id, ch)
         return
       }
       // A server without the file routes answers like any unknown address.
@@ -617,6 +636,7 @@ export class DirectChannel {
   private async open(grant: Grant, req: { op: 'read' | 'write'; path: string; size?: number }): Promise<Transfer> {
     const t = await this.send(grant, 'POST', '/files/open', { json: req }, async res => (await res.json()) as Transfer)
     if (typeof t.id !== 'string' || !(t.size >= 0) || !(t.part_max > 0) || !(t.parallel > 0)) throw new Error('direct channel: bad answer')
+    if (req.op === 'write' && t.size !== req.size) throw new Error(`direct channel: opened for ${t.size} of ${req.size} bytes`)
     return t
   }
 
@@ -671,7 +691,7 @@ export class DirectChannel {
       } catch {
         // Not our server's answer: no code.
       }
-      throw new Refused(res.status, typeof parsed.error === 'string' ? parsed.error : '', parsed)
+      throw new Refused(res.status, typeof parsed.error === 'string' ? parsed.error : '', parsed, grant)
     } catch (err) {
       // `fetch` may wrap the reason of the abort.
       throw ctl.signal.aborted ? ctl.signal.reason : err
@@ -696,6 +716,14 @@ function neverConnected(err: unknown): boolean {
   // One error per address tried, when the name has several.
   const all: unknown[] = Array.isArray(cause.errors) && cause.errors.length > 0 ? cause.errors : [cause]
   return all.every(e => ['connect', 'getaddrinfo'].includes(String((e as { syscall?: unknown } | undefined)?.syscall)))
+}
+
+/** The server says how much it stored: anything else than what was sent is a failed write. */
+function wrote(bytes: number): (res: Response) => Promise<void> {
+  return async res => {
+    const { size } = (await res.json()) as { size?: number }
+    if (size !== bytes) throw new Error(`direct channel: wrote ${size} of ${bytes} bytes`)
+  }
 }
 
 /** Read an answer nobody needs, so that its connection can be used again. */
