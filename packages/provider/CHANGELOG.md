@@ -1,5 +1,13 @@
 # @computesdk/provider
 
+## 2.1.49
+
+### Patch Changes
+
+- 93c4a41: Add standard GPU requests: `gpuClass` takes a GPU size (`gpu-16` to `gpu-180`, the least GPU memory per GPU) or exact models, a count of 1, 2, 4 or 8, and `spot` (off by default). Adapters declare their GPUs with a `gpus` resolver (`provider.gpus.list()` / `resolve()`), and a create records what it booted as `instance.gpuPlacement`. Modal declares its GPU Sandboxes (all preemptible, so spot-only); Daytona v0 declares on-demand and spot GPUs.
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+
 ## 2.1.48
 
 ### Patch Changes
