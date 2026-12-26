@@ -284,6 +284,21 @@ class ComputeManager {
     return [known, ...providers.filter((p) => p !== known)];
   }
 
+  /**
+   * Destroy must only ask the provider that owns the instance. Trying another
+   * provider after a failure is unsafe: many treat an unknown id as already
+   * deleted, so the fallback "succeeds" while the real instance keeps billing.
+   *
+   * Unknown owner (fresh manager, clear(), or an id never seen by
+   * create/getById/list): we still have to probe every provider, so a provider
+   * that no-ops on unknown ids can still report success here. Callers should
+   * resolve ownership (e.g. getById) first.
+   */
+  private getDestroyCandidates(instanceId: string): DirectProvider[] {
+    const known = this.instanceProviders.get(instanceId);
+    return known ? [known] : this.getProviders();
+  }
+
   private getSnapshotDeleteCandidates(snapshotId: string): DirectProvider[] {
     const known = this.snapshotProviders.get(snapshotId);
     const providers = this.getProviders().filter((p) => !!p.snapshot);
@@ -491,7 +506,7 @@ class ComputeManager {
     },
 
     destroy: async (instanceId: string): Promise<void> => {
-      const candidates = this.getByIdCandidates(instanceId);
+      const candidates = this.getDestroyCandidates(instanceId);
       const errors: string[] = [];
 
       for (const [index, provider] of candidates.entries()) {
