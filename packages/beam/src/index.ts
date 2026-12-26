@@ -8,7 +8,7 @@
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
 import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
 import type { BeamConfig } from './metadata';
 
 export { beamMetadata } from './metadata';
@@ -189,41 +189,12 @@ function getCachedSandbox(cacheKey: string, sandboxConfig: any): Sandbox {
   return sandbox;
 }
 
-/**
- * The file upload/download routes carry the whole file base64-encoded in one
- * gateway message, which the gateway caps at 16 MiB. Larger files move in
- * parts below that cap and are joined or split inside the sandbox.
- */
-const FILE_CHUNK_BYTES = 8 * 1024 * 1024;
-
 async function execOrThrow(sandbox: SandboxInstance, script: string, what: string): Promise<void> {
   const proc = await sandbox.exec(['sh', '-c', script]);
   await proc.wait();
   if (proc.exitCode) {
     const stderr = await proc.stderr.read().catch(() => '');
     throw new Error(`${what} failed (exit ${proc.exitCode})${stderr ? `: ${stderr}` : ''}`);
-  }
-}
-
-async function writeLargeText(sandbox: SandboxInstance, path: string, content: string): Promise<void> {
-  const bytes = Buffer.from(content, 'utf8');
-  if (bytes.length <= FILE_CHUNK_BYTES) {
-    await sandbox.fs.writeText(path, content);
-    return;
-  }
-  const prefix = `${path}.computesdk-part-${Date.now().toString(36)}`;
-  const parts: string[] = [];
-  try {
-    for (let offset = 0, i = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES, i++) {
-      const part = `${prefix}-${String(i).padStart(6, '0')}`;
-      parts.push(part);
-      await sandbox.fs.writeBytes(part, bytes.subarray(offset, offset + FILE_CHUNK_BYTES));
-    }
-    await execOrThrow(sandbox, `cat ${parts.map(shellEscape).join(' ')} > ${shellEscape(path)}`, 'joining file parts');
-  } finally {
-    if (parts.length) {
-      await execOrThrow(sandbox, `rm -f ${parts.map(shellEscape).join(' ')}`, 'removing file parts').catch(() => {});
-    }
   }
 }
 
@@ -353,6 +324,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             name: sandboxName,
             ...providerOptions,
           };
+          sandboxConfig.memory ??= DEFAULT_MEMORY_MIB;
           // A create `timeout` wins; a native `keepWarmSeconds` (e.g. -1, never
           // time out) is used only when create sets no timeout.
           if (optTimeout !== undefined || typeof sandboxConfig.keepWarmSeconds !== 'number') {
@@ -542,7 +514,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
             try {
-              await writeLargeText(sandbox, path, content);
+              await sandbox.fs.writeText(path, content);
             } catch (error) {
               throw new Error(`Failed to write file ${path}: ${error instanceof Error ? error.message : String(error)}`);
             }
