@@ -2,4 +2,4 @@
 "@computesdk/vercel": patch
 ---
 
-Create running snapshots with `sandbox.snapshot({ stop: false })` and declare `destroysSource: false` and `source: 'kept'` in `snapshot.capabilities`.
+Capture Vercel Sandbox snapshots without stopping the source sandbox (`sandbox.snapshot({ stop: false })`), and update `snapshot.capabilities` to declare `destroysSource: false` and `source: 'kept'`.
