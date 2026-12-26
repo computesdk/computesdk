@@ -2810,6 +2810,102 @@
     {
       "path": [
         "instances",
+        "restart"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "restart"
+        ],
+        [
+          "sbx",
+          "restart"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--service",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Restart a running sandbox (Compose service(s) in place, or pause/resume cycle on standard sandboxes)"
+    },
+    {
+      "path": [
+        "instances",
+        "move"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "move"
+        ],
+        [
+          "sbx",
+          "move"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--provider",
+        "--size",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Move a running sandbox to another provider/region and/or resize it via a portable OCI snapshot"
+    },
+    {
+      "path": [
+        "instances",
+        "resize"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resize"
+        ],
+        [
+          "sbx",
+          "resize"
+        ]
+      ],
+      "args": [
+        "[sizeOrSandboxId]",
+        "[size]"
+      ],
+      "flags": [
+        "--size",
+        "--provider",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resize a running sandbox via a portable OCI snapshot (shorthand for `move --size`)"
+    },
+    {
+      "path": [
+        "instances",
         "settings"
       ],
       "aliases": [
@@ -3218,7 +3314,7 @@
         "--json",
         "--help"
       ],
-      "summary": "List org model gateway connections and connected GitHub repositories available to attach to sandboxes"
+      "summary": "List available org connections or inspect and swap brokered connections on a running sandbox"
     },
     {
       "path": [
@@ -3264,6 +3360,243 @@
         "--help"
       ],
       "summary": "List available model gateway connections and GitHub repositories"
+    },
+    {
+      "path": [
+        "instances",
+        "connections",
+        "get"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "connections",
+          "get"
+        ],
+        [
+          "sbx",
+          "connections",
+          "get"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show brokered connections currently attached to a sandbox (never prints secrets)"
+    },
+    {
+      "path": [
+        "instances",
+        "connections",
+        "set"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "connections",
+          "set"
+        ],
+        [
+          "sbx",
+          "connections",
+          "set"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--connection",
+        "--clear",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Swap or clear the brokered inference connection and model on a running sandbox live"
+    },
+    {
+      "path": [
+        "instances",
+        "backups"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "backups"
+        ],
+        [
+          "sbx",
+          "backups"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Inspect, schedule, and trigger OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "instances",
+        "backups",
+        "list"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "backups",
+          "ls"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "list"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "ls"
+        ],
+        [
+          "sbx",
+          "backups",
+          "list"
+        ],
+        [
+          "sbx",
+          "backups",
+          "ls"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox's backup schedule and list its backup snapshots"
+    },
+    {
+      "path": [
+        "instances",
+        "backups",
+        "schedule"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "backups",
+          "set"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "schedule"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "set"
+        ],
+        [
+          "sbx",
+          "backups",
+          "schedule"
+        ],
+        [
+          "sbx",
+          "backups",
+          "set"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--enable",
+        "--disable",
+        "--cadence",
+        "--retention",
+        "--utc-hour",
+        "--path",
+        "--clear-paths",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Enable, update, or disable automatic scheduled OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "instances",
+        "backups",
+        "create"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "backups",
+          "now"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "create"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "now"
+        ],
+        [
+          "sbx",
+          "backups",
+          "create"
+        ],
+        [
+          "sbx",
+          "backups",
+          "now"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--path",
+        "--visibility",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an immediate on-demand OCI backup snapshot for a running sandbox"
     },
     {
       "path": [
@@ -3669,6 +4002,72 @@
     },
     {
       "path": [
+        "restart"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--service",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Restart a running sandbox (Compose service(s) in place, or pause/resume cycle on standard sandboxes)"
+    },
+    {
+      "path": [
+        "move"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--provider",
+        "--size",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Move a running sandbox to another provider/region and/or resize it via a portable OCI snapshot"
+    },
+    {
+      "path": [
+        "resize"
+      ],
+      "aliases": [],
+      "args": [
+        "[sizeOrSandboxId]",
+        "[size]"
+      ],
+      "flags": [
+        "--size",
+        "--provider",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resize a running sandbox via a portable OCI snapshot (shorthand for `move --size`)"
+    },
+    {
+      "path": [
         "templates"
       ],
       "aliases": [],
@@ -3863,7 +4262,7 @@
         "--json",
         "--help"
       ],
-      "summary": "List org model gateway connections and connected GitHub repositories available to attach to sandboxes"
+      "summary": "List available org connections or inspect and swap brokered connections on a running sandbox"
     },
     {
       "path": [
@@ -3887,6 +4286,143 @@
         "--help"
       ],
       "summary": "List available model gateway connections and GitHub repositories"
+    },
+    {
+      "path": [
+        "connections",
+        "get"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show brokered connections currently attached to a sandbox (never prints secrets)"
+    },
+    {
+      "path": [
+        "connections",
+        "set"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--connection",
+        "--clear",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Swap or clear the brokered inference connection and model on a running sandbox live"
+    },
+    {
+      "path": [
+        "backups"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Inspect, schedule, and trigger OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "backups",
+        "list"
+      ],
+      "aliases": [
+        [
+          "backups",
+          "ls"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox's backup schedule and list its backup snapshots"
+    },
+    {
+      "path": [
+        "backups",
+        "schedule"
+      ],
+      "aliases": [
+        [
+          "backups",
+          "set"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--enable",
+        "--disable",
+        "--cadence",
+        "--retention",
+        "--utc-hour",
+        "--path",
+        "--clear-paths",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Enable, update, or disable automatic scheduled OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "backups",
+        "create"
+      ],
+      "aliases": [
+        [
+          "backups",
+          "now"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--path",
+        "--visibility",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an immediate on-demand OCI backup snapshot for a running sandbox"
     },
     {
       "path": [
