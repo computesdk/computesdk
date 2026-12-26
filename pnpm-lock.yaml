@@ -698,6 +698,43 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.5)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/blinkvm:
+    dependencies:
+      '@blinkdotnew/blinkvm':
+        specifier: ^1.0.4
+        version: 1.0.4
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
   packages/boat:
     dependencies:
       '@boatdev/sdk':
@@ -5119,6 +5156,41 @@ packages:
   '@blaxel/core@0.3.49':
     resolution: {integrity: sha512-XLDXd8wGwPSbtR3DWP/mcO+pyq9zQdMQqIjzeF5yRl1tJdyicwUEZDPfzr7DXpabIqhjaEX2IDoao3hkYlAa/w==}
     engines: {node: '>=18'}
+
+  '@blinkdotnew/blinkvm-cli-darwin-arm64@1.0.4':
+    resolution: {integrity: sha512-oe+s75t3QUXUv521Xn9nKSSgwmW5QqodAJciJfM71kHyVpO6M68KOAVaFID2fxDZSwuhB0XA293Qwxcqwv3Zlw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@blinkdotnew/blinkvm-cli-darwin-x64@1.0.4':
+    resolution: {integrity: sha512-0LUWaB3OzUbpu4PAQr1pENbl3QMP1oYQNeAFDcEmDSEOTocAlVWT5Rzk2XquSOLzid1zU3jrEthlyqQOg/08OQ==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@blinkdotnew/blinkvm-cli-linux-arm64@1.0.4':
+    resolution: {integrity: sha512-WXMeax8CXFx1YdlbU23EljRcJsxGNhcdsthb6I9Ws3xM0npjbNNpE96BvMMUQL4hMjgf1SlW5cOVYYp3Uu03Zw==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@blinkdotnew/blinkvm-cli-linux-x64@1.0.4':
+    resolution: {integrity: sha512-RJ2rWWKegtjrCp4s1bWqdcrcmaIBPPFZQobskxsZtZCUGIgiaZI3Gb8yYr5+mO2EevpTCKXi3UcREOa9t7apOQ==}
+    cpu: [x64]
+    os: [linux]
+
+  '@blinkdotnew/blinkvm-cli-win32-arm64@1.0.4':
+    resolution: {integrity: sha512-hg10omVl2Pc5+Bq3LwlIb9Nt7PeGR6ka/Hydajj5Ry887cKnUOuxemuqiqVyYFrNgCjrsfvZN93fE1PBZSUufw==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@blinkdotnew/blinkvm-cli-win32-x64@1.0.4':
+    resolution: {integrity: sha512-Oh7HA6+yprg2Opaordl9VzltQe+GzINOSQ15MThCzR2/PFb1X+l72rghD562RjokhD7jEueEVMRnasckeEULzQ==}
+    cpu: [x64]
+    os: [win32]
+
+  '@blinkdotnew/blinkvm@1.0.4':
+    resolution: {integrity: sha512-NH2vfbLUrBoz7Uq8JmfjFy3UELLrDKPtm5tedMRip3STBx8EAKpuMtozjgmCE17bQkbR6EjOghQpRO2DQ06QCA==}
+    engines: {node: '>=22'}
+    hasBin: true
 
   '@boatdev/sdk@1.17.0':
     resolution: {integrity: sha512-vrgflbAuz0OmtzGpMlt9gurch2jw9GfwngIO+9jRBSBgwyWOCaOYoIYhUvw5t0Qzx0z+YRFY3Hftd8H+iEUKFA==}
@@ -12927,6 +12999,33 @@ snapshots:
       - react-native-b4a
       - supports-color
       - utf-8-validate
+
+  '@blinkdotnew/blinkvm-cli-darwin-arm64@1.0.4':
+    optional: true
+
+  '@blinkdotnew/blinkvm-cli-darwin-x64@1.0.4':
+    optional: true
+
+  '@blinkdotnew/blinkvm-cli-linux-arm64@1.0.4':
+    optional: true
+
+  '@blinkdotnew/blinkvm-cli-linux-x64@1.0.4':
+    optional: true
+
+  '@blinkdotnew/blinkvm-cli-win32-arm64@1.0.4':
+    optional: true
+
+  '@blinkdotnew/blinkvm-cli-win32-x64@1.0.4':
+    optional: true
+
+  '@blinkdotnew/blinkvm@1.0.4':
+    optionalDependencies:
+      '@blinkdotnew/blinkvm-cli-darwin-arm64': 1.0.4
+      '@blinkdotnew/blinkvm-cli-darwin-x64': 1.0.4
+      '@blinkdotnew/blinkvm-cli-linux-arm64': 1.0.4
+      '@blinkdotnew/blinkvm-cli-linux-x64': 1.0.4
+      '@blinkdotnew/blinkvm-cli-win32-arm64': 1.0.4
+      '@blinkdotnew/blinkvm-cli-win32-x64': 1.0.4
 
   '@boatdev/sdk@1.17.0':
     dependencies:
