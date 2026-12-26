@@ -427,4 +427,36 @@ describe('compute multi-provider', () => {
     expect(sandbox.provider).toBe('e2b');
     expect(e2bCreate).toHaveBeenCalledTimes(1);
   });
+
+  it('throws a clear error when no configured provider supports snapshots', async () => {
+    const docker = makeProvider('docker');
+    const sdk = compute({ provider: docker });
+
+    await expect(sdk.snapshot.create('sb_123')).rejects.toThrow(
+      'No configured provider supports snapshots (configured: docker).'
+    );
+    await expect(sdk.snapshot.delete('snap_123')).rejects.toThrow(
+      'No configured provider supports snapshots (configured: docker).'
+    );
+  });
+
+  it('does not route snapshot.create for a tracked instance to another provider when its owner lacks snapshots', async () => {
+    const docker = makeProvider('docker', {
+      create: async () => makeSandbox('docker-sbx-1', 'docker'),
+    });
+    const modalSnapshotCreate = vi.fn(async () => ({
+      id: 'modal-snap',
+      provider: 'modal',
+      createdAt: new Date().toISOString(),
+    }));
+    const modal = makeProvider('modal', {}, { create: modalSnapshotCreate });
+
+    const sdk = compute({ providers: [docker, modal] });
+    const sandbox = await sdk.instances.create();
+
+    await expect(sdk.snapshot.create(sandbox.sandboxId)).rejects.toThrow(
+      /docker: snapshots not supported/
+    );
+    expect(modalSnapshotCreate).not.toHaveBeenCalled();
+  });
 });

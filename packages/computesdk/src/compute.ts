@@ -298,8 +298,8 @@ class ComputeManager {
     const known = this.instanceProviders.get(instanceId);
     const providers = this.getProviders().filter((p) => !!p.snapshot);
 
-    if (known && known.snapshot) {
-      return [known, ...providers.filter((p) => p !== known)];
+    if (known) {
+      return known.snapshot ? [known, ...providers.filter((p) => p !== known)] : [known];
     }
 
     return providers;
@@ -524,6 +524,10 @@ class ComputeManager {
       const preferredProviderName = options?.provider;
       const { provider: _providerName, ...providerOptions } = options || {};
       const candidates = this.getSnapshotCreateCandidates(instanceId, preferredProviderName);
+      if (candidates.length === 0) {
+        const names = this.getProviders().map((p, i) => getProviderLabel(p, i)).join(', ');
+        throw new Error(`No configured provider supports snapshots (configured: ${names || 'none'}).`);
+      }
       const errors: string[] = [];
 
       for (const [index, provider] of candidates.entries()) {
@@ -570,6 +574,10 @@ class ComputeManager {
 
     delete: async (snapshotId: string): Promise<void> => {
       const candidates = this.getSnapshotDeleteCandidates(snapshotId);
+      if (candidates.length === 0) {
+        const names = this.getProviders().map((p, i) => getProviderLabel(p, i)).join(', ');
+        throw new Error(`No configured provider supports snapshots (configured: ${names || 'none'}).`);
+      }
       const errors: string[] = [];
 
       for (const [index, provider] of candidates.entries()) {
