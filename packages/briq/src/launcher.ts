@@ -1,7 +1,7 @@
 import { fail } from '@briq-cloud/sdk';
 import { daemonSeedScriptCommand } from 'daemond';
 export const IMAGE =
-  'ghcr.io/briq-cloud/sandbox@sha256:b3de0c6a50bdceea0c95d346c6b3cbc996c74741748bd9d28ec5bd13e8eecdd9';
+  'ghcr.io/briq-cloud/sandbox@sha256:7b9a7ed0fa9c22da92af187261b9848b7d61474fbb3ed607ddf7134aacdb3d00';
 /** SHA-256 of the `daemon.cjs` that `daemond` persists in the guest. */
 export const DAEMON_SHA256 = 'a0042d08a9030dd1f18aa3439d50bbb9d59d2002ae5ac0ebce6d44d2133cb2c1';
 export const NODE_SHA256 = 'e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb';

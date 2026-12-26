@@ -622,14 +622,12 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 
 			// A Blaxel sandbox in standby keeps its memory, processes and files,
 			// and the next request wakes it. pause() asks for a standby through
-			// the sandbox's documented POST /standby, then waits for the control
-			// plane to record a standby that started after the call: the call
-			// answers 202 before the standby happens, and the platform can ignore
-			// it in documented cases (for example right after start), while the
-			// sandbox still goes to standby by itself once idle. resume() sends a
-			// request and waits for the answer. pause() holds the config gate only
-			// for each request, never across the waits between them.
-			pause: async (sandbox: SandboxInstance): Promise<void> => waitForStandby(sandbox),
+			// the sandbox's documented POST /standby and returns once the sandbox
+			// accepts it. The control plane's STANDBY state only catches up
+			// seconds later, so waiting for it measured that lag, not the pause.
+			// Acceptance is not a confirmation: see requestStandby. resume() sends
+			// a request and waits for the answer.
+			pause: async (sandbox: SandboxInstance): Promise<void> => requestStandby(sandbox),
 			resume: async (sandbox: SandboxInstance): Promise<void> =>
 				withBlaxelInstance(sandbox, async () => {
 					await sandbox.fs.ls('/');
@@ -759,62 +757,28 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 	}
 })(config);
 
-// Well under the 120 s that callers such as benchmark harnesses give a whole
-// pause step, so a missing standby surfaces as this error, not their timeout.
-const STANDBY_TIMEOUT_MS = 60_000;
-const STANDBY_POLL_MS = 500;
-
 /**
- * Asks the sandbox for a standby, then polls the control plane (not the
- * sandbox, which a request would wake) until it records a standby that
- * started after the call. The first read gives the sandbox's last activity
- * (`lastUsedAt`); a standby counts only once
- * `lastUsedAt` has moved past it, so a standby recorded before the call, or a
- * state read that lags the sandbox, is not taken for this pause. Only server
- * timestamps are compared: `lastUsedAt` has whole-second precision, so a
- * comparison with the local clock could miss a fresh standby. Each poll
- * enters the config gate under the sandbox's own config and leaves it before
- * the sleep, so calls under another config are not held up for the whole wait.
- */
-async function waitForStandby(sandbox: SandboxInstance): Promise<void> {
-	const name = sandbox.metadata?.name;
-	if (!name) throw new Error('Cannot pause a Blaxel sandbox that has no name');
-	const deadline = Date.now() + STANDBY_TIMEOUT_MS;
-	let baseline: number | undefined;
-	let first = true;
-	let state: string | undefined;
-	while (Date.now() < deadline) {
-		const { data, error } = await withBlaxelInstance(sandbox, () => getSandbox({ path: { sandboxName: name } }));
-		if (error !== undefined) throw new Error(`Failed to pause Blaxel sandbox ${name}: ${describeError(error)}`);
-		state = data?.state;
-		const lastUsedAt = parseTime(data?.lastUsedAt);
-		if (first) {
-			first = false;
-			baseline = lastUsedAt;
-			await requestStandby(sandbox);
-		} else if (state === 'STANDBY' && lastUsedAt !== undefined && (baseline === undefined || lastUsedAt > baseline)) {
-			return;
-		}
-		await new Promise((resolve) => setTimeout(resolve, STANDBY_POLL_MS));
-	}
-	throw new Error(`Blaxel sandbox ${name} did not reach standby within ${STANDBY_TIMEOUT_MS / 1000} s (state ${state ?? 'unknown'})`);
-}
-
-/**
- * Asks the sandbox to go to standby now through its documented POST /standby
+ * Puts the sandbox in standby through its documented POST /standby
  * (https://docs.blaxel.ai/api-reference/system/put-the-sandbox-in-standby).
- * Best effort: a 202 only means the request was accepted, and the platform
- * can ignore it in the cases that page lists (for example right after start),
- * so the caller still waits for the control plane to record the standby. A
- * failed call only means the sandbox goes to standby by itself once idle.
+ * A failed or refused call is an error: the sandbox was not paused. A 2xx
+ * (usually 202) means the sandbox accepted the request; the platform can still
+ * ignore it in the cases that page lists (for example right after start), and
+ * this does not wait for the control plane to confirm.
  */
 async function requestStandby(sandbox: SandboxInstance): Promise<void> {
+	const name = sandbox.metadata?.name;
+	if (!name) throw new Error('Cannot pause a Blaxel sandbox that has no name');
+	let result: { error?: unknown; response?: { status?: number } };
 	try {
-		await withBlaxelInstance(sandbox, () =>
+		result = await withBlaxelInstance(sandbox, () =>
 			sandbox.system.client.post({ baseUrl: sandbox.system.url, url: '/standby' }),
-		);
-	} catch {
-		// Non-fatal: see above.
+		) as typeof result;
+	} catch (error) {
+		throw new Error(`Failed to pause Blaxel sandbox ${name}: ${describeError(error)}`);
+	}
+	const status = result?.response?.status;
+	if (result?.error !== undefined || (status !== undefined && (status < 200 || status >= 300))) {
+		throw new Error(`Failed to pause Blaxel sandbox ${name}: ${describeError(result?.error ?? `HTTP ${status}`)}`);
 	}
 }
 
