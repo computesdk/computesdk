@@ -4774,6 +4774,46 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.5)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/zipbox:
+    dependencies:
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      '@zipbox/sdk':
+        specifier: ^0.6.0
+        version: 0.6.0
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+      undici:
+        specifier: 6.29.2
+        version: 6.29.2
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
 packages:
 
   '@a2a-js/sdk@0.3.14':
@@ -7952,6 +7992,10 @@ packages:
 
   '@xterm/xterm@5.5.0':
     resolution: {integrity: sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==}
+
+  '@zipbox/sdk@0.6.0':
+    resolution: {integrity: sha512-Au6jojmCGTuZN7DxOFKu+43pqi+GwYENrNj8/B9y1NwiXOUxEBWv+LmpwZ6AiqUOohlot2t13Ik/sQ4WUZnsqQ==}
+    engines: {node: '>=20.3'}
 
   abbrev@1.1.1:
     resolution: {integrity: sha512-nne9/IiQ/hzIhY6pdDnbBtz7DjPTKrY00P/zvPSm5pOFkl6xuGrGnXn/VtTNNfNtAfZ9/1RtehkszU9qcTii0Q==}
@@ -11841,6 +11885,10 @@ packages:
 
   undici@6.29.1:
     resolution: {integrity: sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA==}
+    engines: {node: '>=18.17'}
+
+  undici@6.29.2:
+    resolution: {integrity: sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==}
     engines: {node: '>=18.17'}
 
   undici@7.28.0:
@@ -16044,6 +16092,10 @@ snapshots:
   '@xterm/headless@5.5.0': {}
 
   '@xterm/xterm@5.5.0': {}
+
+  '@zipbox/sdk@0.6.0':
+    dependencies:
+      undici: 6.29.2
 
   abbrev@1.1.1: {}
 
@@ -20632,6 +20684,8 @@ snapshots:
     optional: true
 
   undici@6.29.1: {}
+
+  undici@6.29.2: {}
 
   undici@7.28.0: {}
 
