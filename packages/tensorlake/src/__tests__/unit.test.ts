@@ -17,9 +17,17 @@ const fsDeleted: string[] = [];
 let rejectFsDeletes = 0;
 const attachedMounts: Array<{ fileSystemId: string; mountPath: string }> = [];
 const detachedPaths: string[] = [];
+let connectStatus: string | undefined;
+let connectError: unknown;
+let listError: unknown;
+const listedSandboxes: Array<{ sandboxId: string; routingHint?: string }> = [];
 
 class FakeSandbox {
   sandboxId = "sb-test";
+
+  async status() {
+    return connectStatus ?? "running";
+  }
 
   async run(cmd: string, options?: { args?: string[] }) {
     const args = options?.args ?? [];
@@ -146,8 +154,14 @@ vi.mock("tensorlake", () => {
         createParams.push(params);
         return new FakeSandbox();
       };
-      static connect = async () => new FakeSandbox();
-      static list = async () => [];
+      static connect = async () => {
+        if (connectError) throw connectError;
+        return new FakeSandbox();
+      };
+      static list = async () => {
+        if (listError) throw listError;
+        return listedSandboxes;
+      };
       static listSnapshots = async () => snapshots.map((snapshotId) => ({ snapshotId }));
       static deleteSnapshot = async (id: string) => {
         if (rejectDeletes > 0) {
@@ -158,7 +172,7 @@ vi.mock("tensorlake", () => {
         snapshots.splice(snapshots.indexOf(id), 1);
       };
     },
-    SandboxStatus: { RUNNING: "RUNNING" },
+    SandboxStatus: { RUNNING: "running", TERMINATED: "terminated", FAILED: "failed", TIMEOUT: "timeout" },
     OutputMode: { DISCARD: "discard" },
     ProcessStatus: {},
   };
@@ -425,5 +439,57 @@ describe("tensorlake volumes (TLFS)", () => {
     await expect(sandbox.detachVolume!(vol, "/mnt/slow/")).rejects.toThrow(
       /unmount at \/mnt\/slow did not settle/,
     );
+  });
+});
+
+describe("tensorlake getById and list", () => {
+  beforeEach(() => {
+    connectStatus = undefined;
+    connectError = undefined;
+    listError = undefined;
+    listedSandboxes.length = 0;
+  });
+
+  it("returns null for terminated and failed sandboxes", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+
+    connectStatus = "terminated";
+    expect(await provider.sandbox.getById("sb-terminated")).toBeNull();
+
+    connectStatus = "failed";
+    expect(await provider.sandbox.getById("sb-failed")).toBeNull();
+  });
+
+  it("returns a handle for a running sandbox", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    connectStatus = "running";
+
+    const sandbox = await provider.sandbox.getById("sb-running");
+    expect(sandbox).not.toBeNull();
+    expect(sandbox?.sandboxId).toBe("sb-test");
+  });
+
+  it("returns null when getById hits a missing sandbox", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+
+    connectError = Object.assign(new Error("not found"), { name: "SandboxNotFoundError" });
+    expect(await provider.sandbox.getById("missing")).toBeNull();
+
+    connectError = Object.assign(new Error("not found"), { statusCode: 404 });
+    expect(await provider.sandbox.getById("missing")).toBeNull();
+  });
+
+  it("rethrows non-404 getById errors", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    connectError = new Error("boom");
+
+    await expect(provider.sandbox.getById("sb-broken")).rejects.toThrow("boom");
+  });
+
+  it("rethrows list failures instead of returning an empty list", async () => {
+    const provider = tensorlake({ apiKey: "test" });
+    listError = new Error("list failed");
+
+    await expect(provider.sandbox.list()).rejects.toThrow("list failed");
   });
 });

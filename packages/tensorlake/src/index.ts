@@ -365,9 +365,10 @@ export const tensorlake = (config: TensorlakeConfig & ProcessRuntimeOptions = {}
             apiUrl,
           });
           // `Sandbox.connect` is lazy and does not verify the sandbox exists,
-          // so read its status before handing the handle back.
+          // so read its status before handing the handle back. The SDK treats
+          // `failed` as terminal alongside `terminated`.
           const status = await sandbox.status();
-          if (status === SandboxStatus.TERMINATED) return null;
+          if (status === SandboxStatus.TERMINATED || status === SandboxStatus.FAILED) return null;
           const ctx: TensorlakeSandboxContext = {
             config,
             sandbox,
