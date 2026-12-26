@@ -115,7 +115,8 @@ Devsky's four fixed VM sizes map onto ComputeSDK size classes:
   still capped by the API at 300 seconds. Commands are limited to 7,800 characters; upload a script for longer work.
 - `filesystem.writeFile` uses the JSON upload endpoint (`POST /sandboxes/{name}/files`) and accepts up to 16 MiB decoded
   per request. Create parent directories first when needed. `readFile`, `mkdir`, `readdir`, `exists` and `remove` run
-  through `runCommand`, so reads share the 256 KiB command output cap.
+  through `runCommand`, so reads share the 256 KiB command output cap and fail with an error rather than returning a
+  partial file above it.
 
 ## Notes
 

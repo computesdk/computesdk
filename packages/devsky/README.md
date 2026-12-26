@@ -77,7 +77,8 @@ custom images are not exposed through the Agent API, so `snapshotId`, `templateI
   still capped by the API at 300 seconds.
 - `filesystem.writeFile` maps to the JSON upload endpoint (`POST /sandboxes/{name}/files`), which accepts up to 16 MiB
   decoded per request. Create parent directories first when needed. Other filesystem operations run shell commands
-  through `runCommand`, so `readFile` shares the 256 KiB command output cap.
+  through `runCommand`, so `readFile` shares the 256 KiB command output cap and fails with an error instead of returning
+  a partial file above it.
 
 ## Limits
 

@@ -219,9 +219,7 @@ function shellPath(path: string): string {
   return `"${escapeShellArg(path.startsWith('-') ? `./${path}` : path)}"`;
 }
 
-function shellQuoteSingle(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
+const TRUNCATION_NOTICE = `Devsky truncated command output at ${DEVSKY_OUTPUT_CAP_BYTES / 1024} KiB.`;
 
 /**
  * Composes env/cwd/background/timeout options around the command Devsky's
@@ -386,7 +384,7 @@ export const devsky = defineProvider<DevskySandbox, DevskyConfig>({
         const exitCode = typeof result.exit_code === 'number' ? result.exit_code : 1;
         return {
           stdout,
-          stderr: truncated ? `Devsky truncated command output at ${DEVSKY_OUTPUT_CAP_BYTES / 1024} KiB.` : '',
+          stderr: truncated ? TRUNCATION_NOTICE : '',
           exitCode,
           durationMs: Date.now() - start,
         };
@@ -438,6 +436,11 @@ export const devsky = defineProvider<DevskySandbox, DevskyConfig>({
         readFile: async (sandbox: DevskySandbox, path: string, run: FsRunCommand): Promise<string> => {
           const result = await run(sandbox, `cat ${shellPath(path)}`);
           if (result.exitCode !== 0) throw new Error(`Failed to read ${path}: ${commandError(result)}`);
+          if (result.stderr === TRUNCATION_NOTICE) {
+            throw new Error(
+              `Failed to read ${path}: file exceeds Devsky's ${DEVSKY_OUTPUT_CAP_BYTES / 1024} KiB command output cap; read it in chunks or over SSH.`,
+            );
+          }
           return result.stdout;
         },
         writeFile: async (sandbox: DevskySandbox, path: string, content: string): Promise<void> => {

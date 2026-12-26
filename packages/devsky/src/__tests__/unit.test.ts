@@ -370,6 +370,17 @@ describe('Devsky filesystem', () => {
     await expect(sandbox.filesystem.mkdir('/tmp/dir')).rejects.toThrow(/Failed to create \/tmp\/dir: mkdir: cannot create/);
   });
 
+  it('fails readFile loudly when the file exceeds the command output cap', async () => {
+    mockFetch([
+      { body: { ok: true, name: 'warm-1', status: 'running' } },
+      { body: { ok: true, output: 'partial', exit_code: 0, truncated: true } },
+    ]);
+    const sandbox = await devsky(config).instances.create();
+    await expect(sandbox.filesystem.readFile('/tmp/huge')).rejects.toThrow(
+      /file exceeds Devsky's 256 KiB command output cap/,
+    );
+  });
+
   it('quotes leading-dash and shell-metacharacter paths literally', async () => {
     const calls = mockFetch([
       { body: { ok: true, name: 'warm-1', status: 'running' } },
