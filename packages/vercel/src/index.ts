@@ -402,7 +402,7 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
         const sandbox = creds.useOidc
           ? await VercelSandbox.get({ name: sandboxId })
           : await VercelSandbox.get({ name: sandboxId, token: creds.token, teamId: creds.teamId, projectId: creds.projectId });
-        const snapshot = await sandbox.snapshot();
+        const snapshot = await sandbox.snapshot({ stop: false });
         // @vercel/sandbox's Snapshot class exposes `snapshotId`, not `id` —
         // map it to the ComputeSDK Snapshot shape ({ id }) consumers rely on.
         return {
@@ -433,9 +433,8 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
         await snapshot.delete();
       },
       // The whole rootfs (/tmp, $HOME, /etc, ...) is restored; processes are
-      // not. Snapshotting stops the source (it still exists and needs
-      // destroying); its next call starts a new session from the snapshot.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: true, source: 'stopped' },
+      // not. `stop: false` keeps the source running during capture.
+      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept' },
     },
 
     template: {

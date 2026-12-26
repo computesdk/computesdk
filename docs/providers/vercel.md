@@ -46,7 +46,7 @@ To call Vercel directly from your own code with your own credentials, use the ad
 
 Create with `{ persistent: true }` to use `pause()`/`resume()`. Pause stops the session; resume restores the filesystem into a fresh session, **not** its memory or processes (`provider.instances.pause.memory: false`).
 
-Snapshots capture the rootfs without memory. `snapshot.capabilities` has `destroysSource: true` and `source: 'stopped'`: the source still exists and needs explicit destruction. `destroy()` deletes the sandbox and its automatic snapshots rather than merely stopping it.
+Snapshots capture the rootfs without memory while keeping the source running (`snapshot.capabilities` has `destroysSource: false` and `source: 'kept'`). `destroy()` deletes the sandbox and its automatic snapshots rather than merely stopping it.
 
 Lifetime: a session runs 300,000 ms (5 min) unless you pass `timeout`, and at most 45 minutes on Hobby or 24 hours on Pro and Enterprise. `provider.instances.lifetime.maxMs` is Hobby's 2,700,000 with every plan's limit in `maxMsByPlan`; set `lifetimePlan: 'pro'` (or `'enterprise'`) to declare that plan's limit as `maxMs`. A `timeout` is sent as given either way. `extendLifetime(ms)` adds `ms` to the running session's timeout with `extendTimeout`, so its deadline moves `ms` later (Vercel refuses past the plan's limit); it does nothing when no session is running. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
