@@ -292,7 +292,7 @@ describe('kedge wire mapping', () => {
     const provider = kedge(CONFIG)
     const sandbox = await provider.instances.create()
 
-    const result = await sandbox.runCommand('node -v', { timeout: 30_000 })
+    const result = await sandbox.runCommand('node -v', { timeout: 29_400 })
 
     expect(result.stdout).toBe('v22.19.0\n')
     expect(result.exitCode).toBe(0)
@@ -341,7 +341,7 @@ describe('kedge wire mapping', () => {
     expect(calls).toHaveLength(1)
   }, 500)
 
-  it('opts in to CPU burst only on a one-CPU instance', async () => {
+  it('sets CPU burst only when asked and only on a one-CPU instance', async () => {
     const calls = mockKedgeApi(() => ({ status: 201, body: SANDBOX_RECORD }))
     const { instances, sizes } = kedge(CONFIG)
     expect(sizes!.resolve('sm', { cpuBurst: true }).status).toBe('supported')
@@ -351,41 +351,22 @@ describe('kedge wire mapping', () => {
     expect(calls[0].body).toMatchObject({ cpus: 1, memory_mb: 2048, cpu_burst: true })
     await instances.create({ cpus: 1 })
     expect(calls[1].body.cpu_burst).toBeUndefined()
+    await instances.create({ cpus: 1, cpuBurst: false, scratchMode: 'ephemeral' })
+    expect(calls[2].body).toMatchObject({ cpu_burst: false, scratch_mode: 'ephemeral' })
     await expect(instances.create({ cpus: 2, cpuBurst: true })).rejects.toThrow(/cpuBurst/)
-    await expect(instances.create({ snapshotId: 'snap', cpuBurst: true })).rejects.toThrow(/cpuBurst/)
-    expect(calls).toHaveLength(2)
+    for (const cpuBurst of [true, false]) {
+      await expect(instances.create({ snapshotId: 'snap', cpuBurst })).rejects.toThrow(/restores keep.*cpuBurst/)
+    }
+    expect(calls).toHaveLength(3)
   }, 500)
 
-  it('requests scratch mode explicitly and cleans up a sandbox that ignored it', async () => {
-    const calls = mockKedgeApi(({ body }) => ({
-      body: { ...SANDBOX_RECORD, scratch_mode: body.scratch_mode === 'ephemeral' ? 'ephemeral' : undefined },
-    }))
-    const provider = kedge(CONFIG)
-    await provider.instances.create()
-    expect(calls[0].body).not.toHaveProperty('scratch_mode')
-    await provider.instances.create({ scratchMode: 'ephemeral' })
-    expect(calls[1].body.scratch_mode).toBe('ephemeral')
-    await expect(provider.instances.create({ scratchMode: 'recoverable' })).rejects.toThrow(/did not confirm/)
-    expect(calls[3].method).toBe('DELETE')
-    expect(calls[3].url).toContain(`/sandboxes/${SANDBOX_RECORD.id}`)
-  })
-
-  it('identifies the sandbox when scratch mode cleanup fails', async () => {
-    mockKedgeApi(({ method }) => method === 'DELETE' ? { status: 503 } : { body: SANDBOX_RECORD })
-    await expect(kedge(CONFIG).instances.create({ scratchMode: 'recoverable' })).rejects.toMatchObject({
-      message: expect.stringMatching(/scratchMode=recoverable.*sbx_test.*may still be running/),
-      cause: { status: 503 },
-    })
-  })
-
-  it('maps image, snapshotId, hardDeadline, volumes, and sizeClass on create', async () => {
+  it('maps image, snapshotId, volumes, and sizeClass on create', async () => {
     const calls = mockKedgeApi(() => ({ status: 201, body: SANDBOX_RECORD }))
     const provider = kedge(CONFIG)
 
-    await provider.instances.create({ image: 'ubuntu:24.04', hardDeadline: true })
+    await provider.instances.create({ image: 'ubuntu:24.04' })
     expect(calls[0].body.image).toBe('ubuntu:24.04')
     expect(calls[0].body.runtime).toBeUndefined()
-    expect(calls[0].body.hard_deadline).toBe(true)
 
     await provider.instances.create({ snapshotId: 'snp1_abc' })
     expect(calls[1].body.snapshot_id).toBe('snp1_abc')
@@ -414,7 +395,15 @@ describe('kedge wire mapping', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('reports the current status and renewed deadline across pause and resume', async () => {
+  it('reports no deadline for a sandbox that never expires', async () => {
+    mockKedgeApi(() => ({ body: { ...SANDBOX_RECORD, expires_at: undefined } }))
+    const sandbox = await kedge(CONFIG).instances.getById(SANDBOX_RECORD.id)
+    const info = await sandbox!.getInfo()
+    expect(info.timeout).toBe(0)
+    expect(info.metadata?.expiresAt).toBeUndefined()
+  })
+
+  it('reports the current status and deadline across pause and resume', async () => {
     let record = SANDBOX_RECORD
     mockKedgeApi(({ url }) => {
       if (url.endsWith('/pause')) record = { ...record, status: 'paused' }
@@ -478,11 +467,11 @@ describe('kedge wire mapping', () => {
     expect(result.stderr).toBe('not found')
   })
 
-  it('surfaces the account sandbox limit distinctly from other failures', async () => {
-    mockKedgeApi(() => ({ status: 429, body: { error: 'account sandbox limit reached' } }))
+  it('says which account limit was reached', async () => {
+    mockKedgeApi(() => ({ status: 429, body: { error: 'sandbox storage limit reached' } }))
     const provider = kedge(CONFIG)
 
-    await expect(provider.instances.create()).rejects.toThrow(/sandbox limit reached/i)
+    await expect(provider.instances.create()).rejects.toThrow(/storage limit reached/)
   })
 
   it('surfaces an auth failure without echoing the token', async () => {

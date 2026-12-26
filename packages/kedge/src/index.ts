@@ -1,4 +1,4 @@
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, InstanceSizeError, lifetimeSeconds } from '@computesdk/provider'
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -34,18 +34,14 @@ export interface KedgeCreateOptions extends CreateInstanceOptions {
   ports?: number[]
   /** Override sandbox vCPUs (1..32). */
   cpus?: number
-  /** Allow a one-vCPU sandbox to use up to four cores when available. */
+  /** Whether a one-vCPU sandbox can use up to four cores when available. Kedge allows it by default. */
   cpuBurst?: boolean
   /** Ephemeral scratch skips automatic crash recovery. Attached volumes keep their own policy. */
   scratchMode?: 'recoverable' | 'ephemeral'
   /** Override sandbox memory in MiB (256..65536). */
   memoryMb?: number
-  /** Alias for memoryMb matching Kedge's REST field name. */
-  memory_mb?: number
   /** Override per-sandbox network egress policy. */
   network?: boolean
-  /** Disable sliding TTL renewal so the sandbox expires strictly at its initial timeout. */
-  hardDeadline?: boolean
 }
 
 export interface KedgeCreateTemplateOptions extends CreateTemplateOptions {
@@ -78,7 +74,8 @@ export interface KedgeSandbox {
   runtime: string
   status: string
   createdAt: Date
-  expiresAt: Date
+  /** Unset when the sandbox never expires. */
+  expiresAt?: Date
 }
 
 interface KedgeSandboxResponse {
@@ -87,7 +84,7 @@ interface KedgeSandboxResponse {
   runtime: string
   status: string
   created_at: string
-  expires_at: string
+  expires_at?: string
 }
 
 interface KedgeExecResponse {
@@ -131,7 +128,7 @@ function toResult(record: KedgeSandboxResponse, config: ResolvedConfig) {
     runtime: record.runtime,
     status: record.status,
     createdAt: new Date(record.created_at),
-    expiresAt: new Date(record.expires_at),
+    expiresAt: record.expires_at ? new Date(record.expires_at) : undefined,
   }
   contexts.set(sandbox, config)
   return { instance: sandbox, instanceId: record.id }
@@ -235,7 +232,7 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
     if (opts?.snapshotId || templateSnapshotId(opts?.templateId)) {
       throw new InstanceSizeError('conflict', 'snapshot restores keep the source size. Omit sizeClass.')
     }
-    if (opts?.cpus !== undefined || opts?.memoryMb !== undefined || opts?.memory_mb !== undefined) {
+    if (opts?.cpus !== undefined || opts?.memoryMb !== undefined) {
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with cpus or memoryMb')
     }
     if (opts?.cpuBurst && profile.vcpus !== 1) {
@@ -251,26 +248,22 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
   },
   methods: {
     instances: {
-      // UNKNOWN: `timeout` is Kedge's idle timeout (`ttl_seconds`, default 5 min, "up to 24
-      // hours"; foreground commands restart it and "Expiry destroys the VM"), not a lifetime cap,
-      // and Kedge documents no maximum total lifetime for a sandbox kept active
-      // (https://kedge.dev/docs/sandboxes). `hard_deadline: true` makes `ttl_seconds` fixed.
-      lifetime: { unknown: true },
+      // `ttl_seconds` counts from creation and has no maximum (https://kedge.dev/docs/sandboxes).
+      lifetime: { unbounded: true, defaultMs: DEFAULT_TIMEOUT_MS },
       commandLimit: KEDGE_COMMAND_LIMIT,
       pauseCapabilities: { memory: true },
 
       create: async (config: KedgeConfig, options?: KedgeCreateOptions) => {
         const resolved = resolveConfig(config)
-        const timeoutMs = options?.timeout ?? DEFAULT_TIMEOUT_MS
         const cpus = options?.cpus
-        const memoryMb = options?.memoryMb ?? options?.memory_mb
+        const memoryMb = options?.memoryMb
         const network = options?.network ?? resolved.network
         const template = templateSnapshotId(options?.templateId)
         if (options?.templateId && options.snapshotId) throw new Error('Choose either templateId or snapshotId.')
         if (template && (options?.runtime || options?.image)) throw new Error('Templates keep their runtime and image.')
         const snapshotId = options?.snapshotId ?? template
-        if (options?.cpuBurst && (cpus !== 1 || snapshotId)) {
-          throw new Error('cpuBurst requires a new sandbox with one vCPU. Set cpus to 1 or choose xs or sm.')
+        if (options?.cpuBurst && cpus !== 1 && !snapshotId) {
+          throw new Error('cpuBurst requires one vCPU. Set cpus to 1 or choose xs or sm.')
         }
         const image = options?.image && !CURATED_RUNTIMES.has(options.image) ? options.image : undefined
         const explicitRuntime =
@@ -278,8 +271,8 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
           (!template && options?.templateId) ||
           (options?.image && CURATED_RUNTIMES.has(options.image) ? options.image : undefined)
 
-        if (snapshotId && (cpus !== undefined || memoryMb !== undefined || image)) {
-          throw new Error('Kedge snapshot restores keep the source size and image. Omit cpus, memoryMb and image.')
+        if (snapshotId && (cpus !== undefined || memoryMb !== undefined || options?.cpuBurst !== undefined || image)) {
+          throw new Error('Kedge snapshot restores keep the source size and image. Omit cpus, memoryMb, cpuBurst and image.')
         }
         if ((options?.volumes?.length ?? 0) > 1) {
           throw new Error('Kedge supports one volume per sandbox. Pass a single mount.')
@@ -292,7 +285,7 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
         }
 
         const payload: Record<string, unknown> = {
-          ttl_seconds: Math.max(1, Math.round(timeoutMs / 1000)),
+          ttl_seconds: lifetimeSeconds(options?.timeout ?? DEFAULT_TIMEOUT_MS),
         }
         if (snapshotId) {
           payload.snapshot_id = snapshotId
@@ -303,12 +296,11 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
           payload.runtime = explicitRuntime || resolved.runtime
         }
         if (cpus !== undefined) payload.cpus = cpus
-        if (options?.cpuBurst) payload.cpu_burst = true
+        if (options?.cpuBurst !== undefined) payload.cpu_burst = options.cpuBurst
         if (options?.scratchMode !== undefined) payload.scratch_mode = options.scratchMode
         if (memoryMb !== undefined) payload.memory_mb = memoryMb
         if (network !== undefined) payload.network = network
         if (options?.preview || options?.ports?.length) payload.preview = true
-        if (options?.hardDeadline) payload.hard_deadline = true
         if (options?.volumes?.length) {
           payload.volumes = options.volumes.map(v => ({
             volume_id: typeof v.volume === 'string' ? v.volume : (v.volume.id ?? v.volume.name),
@@ -318,19 +310,6 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
 
         const record = await request<KedgeSandboxResponse>(resolved, 'POST', '/sandboxes', payload)
         if (!record?.id) throw new Error('Kedge create returned a sandbox without an ID')
-        // Older servers silently ignore unknown create options.
-        if (options?.scratchMode !== undefined && record.scratch_mode !== options.scratchMode) {
-          const message = `Kedge did not confirm scratchMode=${options.scratchMode} for sandbox ${record.id}.`
-          try {
-            await request<void>(resolved, 'DELETE', `/sandboxes/${encodeURIComponent(record.id)}`)
-          } catch (cause) {
-            if (!(cause instanceof ApiError && cause.status === 404)) {
-              const error = new Error(`${message} Cleanup failed. The sandbox may still be running.`)
-              throw Object.assign(error, { cause })
-            }
-          }
-          throw new Error(message)
-        }
         return toResult(record, resolved)
       },
 
@@ -370,7 +349,7 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
       ): Promise<CommandResult> => {
         const startTime = Date.now()
         const body: Record<string, unknown> = { cmd: buildShellCommand(command, options) }
-        if (options?.timeout) body.timeout = Math.max(1, Math.round(options.timeout / 1000))
+        if (options?.timeout) body.timeout = lifetimeSeconds(options.timeout)
 
         const result = await request<KedgeExecResponse>(
           configFor(sandbox),
@@ -391,15 +370,15 @@ const kedgeProvider = defineProvider<KedgeSandbox, KedgeConfig, KedgeTemplate, K
       },
 
       getInfo: async (sandbox: KedgeSandbox): Promise<InstanceInfo> => {
-        // Commands renew the deadline and another client can pause or destroy the VM.
+        // Another client can pause or destroy the VM.
         await refreshSandbox(sandbox)
         return {
           id: sandbox.id,
           provider: PROVIDER,
           status: sandbox.status === 'running' ? 'running' : 'stopped',
           createdAt: sandbox.createdAt,
-          timeout: Math.max(0, sandbox.expiresAt.getTime() - sandbox.createdAt.getTime()),
-          metadata: { runtime: sandbox.runtime, expiresAt: sandbox.expiresAt.toISOString() },
+          timeout: sandbox.expiresAt ? Math.max(0, sandbox.expiresAt.getTime() - sandbox.createdAt.getTime()) : 0,
+          metadata: { runtime: sandbox.runtime, expiresAt: sandbox.expiresAt?.toISOString() },
         }
       },
 

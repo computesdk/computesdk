@@ -62,27 +62,27 @@ Pass options to `client.instances.create()`. For example, `{ runtime: 'python3',
 | --- | --- |
 | `runtime` | Choose `node20`, `python3`, `ruby`, `deno`, `bash` or `cc`. `templateId` also accepts these names. |
 | `templateId` | Restore a named snapshot by ID, keeping the original size and runtime. |
-| `ports` | Pass `[3000]` or set `preview: true` to request a VM with a port tunnel. Only `getUrl` exposes a port. |
+| `ports` | Pass `[3000]` or set `preview: true` if you plan to call `getUrl`. No port is exposed until you do. |
 | `image` | A runtime name or, on supported hosts, an OCI image such as `ubuntu:24.04`. Commands require `sh`. |
 | `sizeClass` | Choose any standard size from `xs` to `3xl`. |
 | `cpus`, `memoryMb` | Request 1–32 vCPUs and 256–65,536 MiB. Omit `sizeClass` when setting either value. |
-| `cpuBurst` | One-vCPU sandboxes (`cpus: 1`, `xs`, `sm`) can use up to four cores when enabled. Kedge bills all CPU time and assigns a quarter of the usual scheduling weight under load. |
-| `scratchMode` | Cloud Hypervisor defaults to `'recoverable'`. Use `'ephemeral'` to skip disk barriers and automatic crash recovery for disposable work. Forks and restores inherit the mode. Attached volumes keep their own write policy. |
-| `network` | Overrides the provider default. Limited preview accounts receive HTTP 403 on creation or restore with `network: true`. Omit it or set it to `false`. |
-| `timeout` | Idle timeout in milliseconds, rounded to whole seconds. Defaults to five minutes. Foreground commands renew it. Set `hardDeadline: true` for a fixed lifetime. |
+| `cpuBurst` | With `cpus: 1`, `xs` or `sm`, a sandbox can use up to four cores when they're free. Kedge bills all CPU time, and gives the sandbox a quarter of the usual CPU share when the machine is busy. Set `false` with one of those sizes for a hard limit of one core. |
+| `scratchMode` | With `'recoverable'`, Kedge tries to bring the sandbox back after a crash or reboot, but a reboot loses memory and processes. With `'ephemeral'`, the whole sandbox can be lost. Don't rely on recovery for restores or sandboxes with volumes. The volumes themselves are unaffected. |
+| `network` | Overrides the provider default. With full access, outbound networking is on by default. Set `false` to turn it off, or `true` to require it, because a sandbox can otherwise start offline when capacity is short. Limited preview accounts have no outbound access and receive HTTP 403 for `true`. |
+| `timeout` | Lifetime in milliseconds from creation, rounded up to a whole second. Defaults to five minutes. |
 
-The maximum idle timeout is 24 hours. Background processes don't reset it. The adapter doesn't expose `extendLifetime()`. Check `(await sandbox.getInfo()).metadata?.expiresAt` for the current deadline.
+There is no maximum `timeout`, so to keep a sandbox up, pass a long one such as `365 * 86_400_000` for a year. Using or pausing a sandbox doesn't extend it, and at the deadline Kedge destroys the VM, even during a command. The adapter doesn't expose `extendLifetime()`. Check `(await sandbox.getInfo()).metadata?.expiresAt` for the deadline.
 
-Commands have a separate ten-minute limit. For a five-second limit, use `sandbox.runCommand('node -v', { timeout: 5000 })`.
+Commands have a separate ten-minute limit. When the provider uses `fetch`, Node stops waiting for a result after five minutes by default. For a five-second limit, use `sandbox.runCommand('node -v', { timeout: 5000 })`.
 
 ## features and limitations
 
 - **Reconnect.** Find IDs with `client.instances.list()`. `client.instances.getById(id)` returns `null` for unknown or expired IDs.
 - **Files.** Reads, writes and deletes fall back to shell commands if the file API is unavailable. Directory operations and existence checks always use the shell.
 - **Pause and resume.** `await sandbox.pause?.()` preserves memory until `await sandbox.resume?.()`. The sandbox can still expire while paused.
-- **Snapshots.** `const snapshot = await client.snapshot.create(sandbox.instanceId)` saves memory and the root filesystem while the source keeps running. Restore with `{ snapshotId: snapshot.id }`. The copy inherits the runtime, size and CPU burst setting.
+- **Snapshots.** `const snapshot = await client.snapshot.create(sandbox.instanceId)` saves memory and the root filesystem, and keeps the source sandbox. Restore with `{ snapshotId: snapshot.id }`. The copy inherits the runtime, size and CPU burst setting.
 - **Volumes.** `const volume = await client.volume.create({ name: 'data' })` creates persistent storage. Mount one writable volume with `{ volumes: [{ volume, mountPath: '/mnt/data' }] }`. Snapshot restores cannot attach volumes.
-- **Ports.** With full account access, `await sandbox.getUrl({ port: 3000 })` returns an HTTPS link. Anyone with the link can connect. Use `protocol: 'wss'` for WebSockets, `newToken: true` to rotate the link or `public: true` for a URL without a token. Switching visibility replaces the link. Preview traffic doesn't renew the VM's lease.
+- **Ports.** With full account access, `await sandbox.getUrl({ port: 3000 })` returns an HTTPS link. Anyone with the link can connect. Use `protocol: 'wss'` for WebSockets, `newToken: true` to rotate the link or `public: true` for a URL without a token. Switching visibility replaces the link.
 - **Templates.** Use the provider directly. A template is a named snapshot. Names can repeat, so restore and delete by ID.
 
 ```typescript

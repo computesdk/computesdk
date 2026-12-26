@@ -127,7 +127,7 @@ export async function pooledRequest(config: ResolvedConfig, method: string, path
 }
 
 export function checkAccess(status: number, text: string) {
-  if (status === 401) throw new ApiError(status, 'Kedge authentication failed. Check apiKey or KEDGE_API_KEY.')
+  if (status === 401) throw new ApiError(status, 'Kedge authentication failed. Check apiKey, KEDGE_API_KEY or KEDGE_TOKEN.')
   if (status === 403) {
     const hint = /outbound network/i.test(text)
       ? 'This account cannot enable outbound networking. Omit network or set it to false.'
@@ -182,9 +182,6 @@ export async function request<T>(
 
   if (!response.ok) {
     checkAccess(response.status, response.text)
-    if (response.status === 429) {
-      throw new ApiError(429, 'Kedge sandbox limit reached. Destroy a sandbox or wait for one to expire.')
-    }
     const message = (data as { error?: string } | null)?.error || response.text || response.statusText
     const error = new ApiError(response.status, `Kedge API ${method} ${path} failed (${response.status}): ${message}`)
     // Skip detach retries when another live sandbox holds the volume.
