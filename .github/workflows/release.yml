@@ -30,7 +30,7 @@ jobs:
           token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -64,6 +64,9 @@ jobs:
           # Same trusted-publisher workflow and token fallback for both flows.
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: 'true'
+          PNPM_CONFIG_PROVENANCE: 'true'
+          # Skip pre-run installs while release-core.mjs temporarily rewrites manifests.
+          PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
 
       - name: Restore queued changesets
         id: restore
