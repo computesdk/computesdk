@@ -72,6 +72,7 @@
   * [CreateOS](providers/createos-sandbox.md)
   * [Cubicle](providers/cubicle.md)
   * [Daytona](providers/daytona.md)
+  * [Devsky](providers/devsky.md)
   * [Docker](providers/docker.md)
   * [E2B](providers/e2b.md)
   * [EC2 Firecrab](providers/ec2-firecrab.md)
