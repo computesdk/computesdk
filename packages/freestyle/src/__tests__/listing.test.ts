@@ -50,13 +50,13 @@ describe('Freestyle listings (mocked SDK)', () => {
     expect(instances).toHaveLength(TOTAL);
     expect(instances[0]!.instanceId).toBe('vm-0');
     expect(instances.at(-1)!.instanceId).toBe(`vm-${TOTAL - 1}`);
-    expect(vmsList.mock.calls.map(([opts]) => opts.offset)).toEqual([0, 200]);
+    expect(vmsList.mock.calls.map(([opts]) => opts!.offset)).toEqual([0, 200]);
   });
 
   it('pages snapshot.list to completion when no limit is given', async () => {
     const snapshots = await provider().snapshot!.list();
     expect(snapshots).toHaveLength(TOTAL);
-    expect(snapshotsList.mock.calls.map(([opts]) => opts.offset)).toEqual([0, 200]);
+    expect(snapshotsList.mock.calls.map(([opts]) => opts!.offset)).toEqual([0, 200]);
   });
 
   it('still honors an explicit snapshot limit', async () => {
