@@ -701,14 +701,15 @@ describe('native file API', () => {
   it('never renames a short file into place when the file API goes away mid-file', async () => {
     const calls = mockFetch([
       () => [201, box()],
+      () => [404, { error: 'DIRECT_NOT_AVAILABLE' }],
       c => [200, { size: c.raw!.length }],
       () => [200, '<!doctype html><title>Uno</title>', { 'content-type': 'text/html' }],
       () => ok(),
     ])
     const sandbox = await uno({ apiKey: 'k', baseUrl: api }).instances.create()
     await expect(sandbox.filesystem.writeFile('/data/big.bin', 'x'.repeat(64 * 1024 * 1024 + 10))).rejects.toThrow(/stopped answering/)
-    expect(calls[3].body.cmd).toMatch(/^rm -f ".*\.part"$/)
-    expect(calls).toHaveLength(4)
+    expect(calls[4].body.cmd).toMatch(/^rm -f ".*\.part"$/)
+    expect(calls).toHaveLength(5)
   })
 
   it('gives up on a file read that gets no answer in minutes, not after 15 min per try', async () => {
@@ -729,6 +730,7 @@ describe('native file API', () => {
   it('sends a file over the edge body limit as parts and renames it into place', async () => {
     const calls = mockFetch([
       () => [201, box()],
+      () => [404, { error: 'DIRECT_NOT_AVAILABLE' }],
       c => [200, { size: c.raw!.length }],
       c => [200, { size: c.raw!.length }],
       () => ok(),
@@ -736,10 +738,10 @@ describe('native file API', () => {
     const sandbox = await uno({ apiKey: 'k', baseUrl: api }).instances.create()
     const content = 'x'.repeat(64 * 1024 * 1024 + 10)
     await sandbox.filesystem.writeFile('/data/big.bin', content)
-    expect(calls[1].url).toMatch(/files\?path=%2Fdata%2Fbig\.bin\.computesdk-[0-9a-f]{8}\.part$/)
-    expect(calls[2].url).toMatch(/\.part&append=1$/)
-    expect(calls[1].raw!.length + calls[2].raw!.length).toBe(content.length)
-    expect(calls[3].body.cmd).toMatch(/^mv -f ".*\.part" "\/data\/big\.bin"$/)
+    expect(calls[2].url).toMatch(/files\?path=%2Fdata%2Fbig\.bin\.computesdk-[0-9a-f]{8}\.part$/)
+    expect(calls[3].url).toMatch(/\.part&append=1$/)
+    expect(calls[2].raw!.length + calls[3].raw!.length).toBe(content.length)
+    expect(calls[4].body.cmd).toMatch(/^mv -f ".*\.part" "\/data\/big\.bin"$/)
   })
 })
 
