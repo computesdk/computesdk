@@ -203,7 +203,7 @@ function publish(plan) {
     writeFileSync(changelogPath, `# ${packageJson.name}\n\n## ${version}\n\n${entry}\n\n${history}`);
     // pnpm converts workspace dev dependencies without mutating the lockfile.
     const archive = pack(['pnpm', 'pack', '--pack-destination', temp], dir);
-    execFileSync('npm', ['publish', archive, '--access', 'public', '--provenance'], { stdio: 'inherit' });
+    execFileSync('npm', ['publish', archive, '--access', 'public', '--tag', 'latest', '--provenance'], { stdio: 'inherit' });
   } finally {
     writeFileSync(path, original);
     if (changelog === undefined) rmSync(changelogPath);
