@@ -12,6 +12,8 @@
 
 import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 
+import { requestHttp2 } from './http2';
+
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -65,7 +67,7 @@ export interface BoxLiteSandbox {
   prefix: string;
   /** Default command timeout in milliseconds. */
   timeoutMs: number;
-  /** W3C trace-id threading this box's lifecycle (create → exec → pause/stop). */
+  /** Log label threading this box's lifecycle (create → exec → pause/stop). */
   traceId: string;
 }
 
@@ -87,10 +89,64 @@ const WRITE_CHUNK_BYTES = 64 * 1024;
 const STOPPED_STATUSES = new Set(['stopping', 'stopped', 'paused']);
 const ERROR_STATUSES = new Set(['failed', 'unknown']);
 
+const IN_TEST = typeof process === 'undefined' || process.env?.VITEST != null || process.env?.NODE_ENV === 'test';
+
+
+// Transport: shared HTTP/2 session pool over node:http2 (same pattern as the
+// kedge provider's transport). Sessions carry concurrent streams, so a small
+// pool absorbs a 100-create burst — the undici h2 path serialises non-idempotent
+// requests to one in-flight POST per session and, when connections < burst
+// concurrency, drops server responses and hangs callers until its 300s headers
+// timeout (undici@7.30.5, reproduced in isolation). Fallbacks to globalThis.fetch
+// (HTTP/1.1): no node:http2, non-HTTPS base URL, proxy env, BOXLITE_H2=0, or a
+// fetch stub installed after import (test runs).
+const NATIVE_FETCH = globalThis.fetch;
+type Http2 = typeof import('node:http2');
+const h2: Http2 | undefined = typeof process !== 'undefined' && process.versions?.node
+  ? (process.getBuiltinModule?.('node:http2') as Http2 | undefined)
+  : undefined;
+
+function shouldUseHttp2(url: string): boolean {
+  if (!h2 || !url.startsWith('https://') || NATIVE_FETCH !== globalThis.fetch) return false;
+  const env = process.env;
+  // Leave proxy routing to fetch.
+  return env?.BOXLITE_H2 !== '0' &&
+    !(env?.https_proxy || env?.HTTPS_PROXY || env?.http_proxy || env?.HTTP_PROXY || env?.all_proxy || env?.ALL_PROXY);
+}
+
+interface HttpResponse {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  text(): Promise<string>;
+  headers: { get(name: string): string | null };
+}
+
+async function doFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }): Promise<HttpResponse> {
+  if (IN_TEST || !shouldUseHttp2(url)) {
+    return globalThis.fetch(url, init as RequestInit) as unknown as Promise<HttpResponse>;
+  }
+  const u = new URL(url);
+  const res = await requestHttp2(h2!, u.origin, u.pathname + u.search, init.method ?? 'GET', init.headers ?? {}, init.body);
+  if (res) {
+    const raw = res;
+    return {
+      status: raw.status,
+      statusText: raw.statusText,
+      ok: raw.ok,
+      text: async () => raw.text,
+      headers: raw.headers,
+    };
+  }
+  // Origin negotiated away from h2 — fall through to fetch for this request.
+  return globalThis.fetch(url, init as RequestInit) as unknown as Promise<HttpResponse>;
+}
+
+
 interface BoxLiteAuth {
   apiKey: string;
   baseUrl: string;
-  /** W3C trace-id to reuse across requests of one logical unit (a box lifecycle, one API call). */
+  /** Log label reused across requests of one logical unit (a box lifecycle, one API call). */
   traceId?: string;
 }
 
@@ -120,8 +176,8 @@ export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
   return {
     apiKey,
     baseUrl,
-    // One trace id per API call; toSandbox carries it onto the sandbox so all
-    // subsequent box operations (exec/pause/stop) continue the same trace.
+    // One log label per API call; toSandbox carries it onto the sandbox so all
+    // subsequent box operations (exec/pause/stop) share it in the trace log.
     traceId: randomHex(32),
     cpus: config.cpus ?? DEFAULT_CPUS,
     memoryMib: Math.max(128, Math.round(config.memoryMib ?? DEFAULT_MEMORY_MIB)),
@@ -145,11 +201,10 @@ async function resolvePrefix(auth: BoxLiteAuth): Promise<string> {
     const traceId = randomHex(32);
     const spanId = randomHex(16);
     const started = Date.now();
-    const res = await fetch(`${auth.baseUrl}/v1/me`, {
+    const res = await doFetch(`${auth.baseUrl}/v1/me`, {
       headers: {
         Authorization: `Bearer ${auth.apiKey}`,
         'User-Agent': 'computesdk-boxlite',
-        traceparent: `00-${traceId}-${spanId}-01`,
       },
     });
     const text = await res.text();
@@ -224,11 +279,11 @@ function boxPath(root: string, boxId: string, sub = ''): string {
   return `${root}/${encodeURIComponent(boxId)}${sub}`;
 }
 
-// Observability: every REST request carries a W3C traceparent (reused across one
-// box lifecycle so server-side OTel spans chain under the same trace id). The
-// response's x-cloud-trace-context (LB/Cloud-Trace layer id) can additionally be
-// captured into structured stderr log lines, off by default — set
-// BOXLITE_TRACE_LOG=1 to enable. The traceparent header is always sent.
+// Observability: each response's x-cloud-trace-context (LB/Cloud-Trace layer
+// trace id — the same id Cloud Run request logs carry) is captured into
+// structured stderr log lines, off by default — set BOXLITE_TRACE_LOG=1 to
+// enable. trace_id/span_id in the log lines are client-side labels for local
+// ordering.
 const TRACE_HEX = '0123456789abcdef';
 
 function randomHex(len: number): string {
@@ -248,7 +303,7 @@ function emitTraceLog(entry: Record<string, unknown>): void {
   }
 }
 
-function cloudTraceId(headers: Headers): string | undefined {
+function cloudTraceId(headers: { get(name: string): string | null }): string | undefined {
   const raw = headers.get('x-cloud-trace-context');
   if (!raw) return undefined;
   return raw.split(';')[0].split('/')[0] || undefined;
@@ -279,16 +334,15 @@ async function request<T>(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${auth.apiKey}`,
     'User-Agent': 'computesdk-boxlite',
-    traceparent: `00-${traceId}-${spanId}-01`,
   };
   let payload: string | undefined;
   if (body !== undefined) {
     payload = JSON.stringify(body);
     headers['Content-Type'] = 'application/json';
   }
-  let res: Response;
+  let res: HttpResponse;
   try {
-    res = await fetch(`${auth.baseUrl}${path}${query}`, { method, headers, body: payload });
+    res = await doFetch(`${auth.baseUrl}${path}${query}`, { method, headers, body: payload });
   } catch (e) {
     emitTraceLog({
       trace_id: traceId, span_id: spanId, method, path, query: query || undefined,
@@ -318,13 +372,12 @@ async function execRequest(
   const root = await boxesRoot(sandbox);
   const spanId = randomHex(16);
   const started = Date.now();
-  const res = await fetch(`${sandbox.baseUrl}${boxPath(root, sandbox.id, '/exec')}`, {
+  const res = await doFetch(`${sandbox.baseUrl}${boxPath(root, sandbox.id, '/exec')}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${sandbox.apiKey}`,
       'Content-Type': 'application/json',
       'User-Agent': 'computesdk-boxlite',
-      traceparent: `00-${sandbox.traceId}-${spanId}-01`,
     },
     body: JSON.stringify(body),
   });
