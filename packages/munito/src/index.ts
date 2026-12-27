@@ -450,7 +450,10 @@ export function createBody(config: MunitoConfig, options: CreateInstanceOptions 
     body.timeout = timeoutSec;
   }
 
-  const explicitPersistent = (rec.persistent as boolean | undefined) ?? config.persistent;
+  const explicitPersistent =
+    (rec.persistent as boolean | undefined) ??
+    (options.ephemeral !== undefined ? !options.ephemeral : undefined) ??
+    config.persistent;
   const networks = rec.networks as string[] | undefined;
   if (networks && networks.length > 0) body.networks = networks;
   if (typeof rec.hostname === 'string' && rec.hostname) body.hostname = rec.hostname;
@@ -891,7 +894,7 @@ const defineMunito = (factoryConfig: MunitoConfig) =>
           const auth = resolveConfig(config);
           const out: Array<{ instance: MunitoSandbox; instanceId: string }> = [];
           let after: string | undefined;
-          for (let page = 0; page < 50; page += 1) {
+          for (;;) {
             const qs = after ? `?limit=100&after=${encodeURIComponent(after)}` : '?limit=100';
             const res = await apiJson<{ data?: MunitoSandboxData[]; has_more?: boolean }>(auth, 'GET', `/sandboxes${qs}`);
             const rows = res?.data ?? [];
@@ -899,7 +902,11 @@ const defineMunito = (factoryConfig: MunitoConfig) =>
               if (!isGone(row)) out.push({ instance: toSandbox(auth, row), instanceId: row.id });
             }
             if (!res?.has_more || rows.length === 0) break;
-            after = rows[rows.length - 1]!.id;
+            const next = rows[rows.length - 1]!.id;
+            if (next === after) {
+              throw new Error('Munito list pagination cursor did not advance');
+            }
+            after = next;
           }
           return out;
         },

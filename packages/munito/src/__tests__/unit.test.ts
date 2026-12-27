@@ -125,13 +125,17 @@ describe('createBody', () => {
     });
   });
 
-  it('automatically enables persistent for timeouts over 24 h unless persistent: false is explicit', () => {
+  it('maps cross-provider ephemeral and auto-enables persistent for timeouts over 24 h', () => {
     const long = createBody({}, { timeout: 72 * 3_600_000 });
     expect(long.persistent).toBe(true);
     expect(long.timeout).toBe(72 * 3600);
 
     const optOut = createBody({ persistent: false }, { timeout: 72 * 3_600_000 });
     expect(optOut.persistent).toBe(false);
+
+    expect(createBody({}, { ephemeral: false }).persistent).toBe(true);
+    expect(createBody({ persistent: true }, { ephemeral: true }).persistent).toBe(false);
+    expect(createBody({}, { ephemeral: true, persistent: true } as never).persistent).toBe(true);
   });
 
   it('leaves internet unset when gpu is requested unless explicitly passed', () => {
@@ -249,6 +253,18 @@ describe('munito adapter HTTP contract', () => {
 
     await sb.destroy();
     expect(requests.some((r) => r.method === 'DELETE' && r.url === '/sandboxes/v1/sandboxes/sbx_new')).toBe(true);
+  });
+
+  it('throws if list pagination cursor stops advancing', async () => {
+    const { baseUrl } = await startStub((req, res) => {
+      if (req.method === 'GET' && req.url.startsWith('/sandboxes/v1/sandboxes')) {
+        return json(res, 200, { data: [sandboxFixture({ id: 'sbx_stuck' })], has_more: true });
+      }
+      json(res, 404, {});
+    });
+
+    const provider = munito({ apiKey: 'mto_test', baseUrl });
+    await expect(provider.instances.list()).rejects.toThrow(/cursor did not advance/);
   });
 
   it('cleans up sandbox if it fails while starting', async () => {
