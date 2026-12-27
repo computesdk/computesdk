@@ -489,11 +489,26 @@ type StreamExecAttempt =
   | { kind: 'interrupted'; processId: string; stdout: string; stderr: string }
   | { kind: 'unsupported' };
 
+const STREAM_EXEC_UNSUPPORTED_STATUSES = new Set([400, 404, 405, 415]);
+
+async function readApiError(response: Response): Promise<MosaicApiError> {
+  const body = await response.text().catch(() => '');
+  let detail = body || response.statusText;
+  try {
+    const parsed = JSON.parse(body) as { error?: string; message?: string };
+    detail = parsed.message || parsed.error || detail;
+  } catch {
+    // Keep the response body as the diagnostic.
+  }
+  return new MosaicApiError(
+    response.status,
+    `Mosaic API request failed (${response.status}): ${detail}`,
+  );
+}
+
 /**
  * Runs a command over Mosaic's streaming `/exec` endpoint (`stream: true`),
- * avoiding separate process start, stdin close, stream attach, and status
- * round-trips. Falls back to the `/processes` lifecycle when unsupported or
- * interrupted before an exit event.
+ * falling back to `/processes` when unsupported or interrupted after start.
  */
 async function execStreaming(
   sandbox: MosaicSandbox,
@@ -501,6 +516,7 @@ async function execStreaming(
   options: RunCommandOptions,
   deadline: number,
   timeoutMs: number,
+  idempotencyKey: string,
 ): Promise<StreamExecAttempt> {
   const remainingMs = deadline - Date.now();
   if (remainingMs <= 0) {
@@ -519,6 +535,17 @@ async function execStreaming(
   let callbackError: unknown;
   let hasCallbackError = false;
 
+  const invokeCallback = (cb: ((chunk: string) => void) | undefined, chunk: string) => {
+    if (!cb) return;
+    try {
+      cb(chunk);
+    } catch (err) {
+      callbackError = err;
+      hasCallbackError = true;
+      throw err;
+    }
+  };
+
   try {
     const response = await fetch(
       `${resolved.baseUrl}/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
@@ -528,6 +555,7 @@ async function execStreaming(
         headers: {
           'content-type': 'application/json',
           accept: 'text/event-stream',
+          'idempotency-key': idempotencyKey,
           ...(resolved.apiKey ? { authorization: `Bearer ${resolved.apiKey}` } : {}),
         },
         body: JSON.stringify({
@@ -544,16 +572,31 @@ async function execStreaming(
       if (data && typeof data.exit_code === 'number') {
         const out = data.stdout ?? '';
         const err = data.stderr ?? '';
-        if (out) options.onStdout?.(out);
-        if (err) options.onStderr?.(err);
+        if (out) invokeCallback(options.onStdout, out);
+        if (err) invokeCallback(options.onStderr, err);
         return { kind: 'completed', stdout: out, stderr: err, exitCode: data.exit_code };
       }
     }
-    if (!response.ok || !contentType.toLowerCase().includes('text/event-stream') || !response.body) {
+    if (!response.ok) {
+      if (processId) {
+        await response.body?.cancel().catch(() => {});
+        return { kind: 'interrupted', processId, stdout, stderr };
+      }
+      if (STREAM_EXEC_UNSUPPORTED_STATUSES.has(response.status)) {
+        await response.body?.cancel().catch(() => {});
+        return { kind: 'unsupported' };
+      }
+      throw await readApiError(response);
+    }
+    if (!contentType.toLowerCase().includes('text/event-stream') || !response.body) {
       await response.body?.cancel().catch(() => {});
-      return processId
-        ? { kind: 'interrupted', processId, stdout, stderr }
-        : { kind: 'unsupported' };
+      if (processId) {
+        return { kind: 'interrupted', processId, stdout, stderr };
+      }
+      throw new MosaicApiError(
+        response.status,
+        `Mosaic API streaming exec returned unexpected content-type: ${contentType || 'none'}`,
+      );
     }
 
     reader = response.body.getReader();
@@ -590,10 +633,11 @@ async function execStreaming(
         let payload: Record<string, unknown>;
         try {
           payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-        } catch {
-          return processId
-            ? { kind: 'interrupted', processId, stdout, stderr }
-            : { kind: 'unsupported' };
+        } catch (err) {
+          if (processId) {
+            return { kind: 'interrupted', processId, stdout, stderr };
+          }
+          throw err;
         }
 
         if (eventName === 'start' && typeof payload.process_id === 'string') {
@@ -602,42 +646,50 @@ async function execStreaming(
         }
         if (eventName === 'stdout' && typeof payload.text === 'string') {
           stdout += payload.text;
-          try {
-            options.onStdout?.(payload.text);
-          } catch (err) {
-            callbackError = err;
-            hasCallbackError = true;
-            throw err;
-          }
+          invokeCallback(options.onStdout, payload.text);
           continue;
         }
         if (eventName === 'stderr' && typeof payload.text === 'string') {
           stderr += payload.text;
-          try {
-            options.onStderr?.(payload.text);
-          } catch (err) {
-            callbackError = err;
-            hasCallbackError = true;
-            throw err;
-          }
+          invokeCallback(options.onStderr, payload.text);
           continue;
         }
         if (eventName === 'exit') {
+          const termination =
+            payload.termination && typeof payload.termination === 'object'
+              ? (payload.termination as { timed_out?: boolean })
+              : undefined;
+          if (
+            payload.state === 'timed_out' ||
+            payload.timed_out === true ||
+            termination?.timed_out === true
+          ) {
+            processId = undefined;
+            throw new CommandTimeoutError(timeoutMs);
+          }
           const exitCode = typeof payload.exit_code === 'number' ? payload.exit_code : 1;
           return { kind: 'completed', stdout, stderr, exitCode };
         }
         if (eventName === 'error') {
           if (typeof payload.process_id === 'string') processId = payload.process_id;
-          return processId
-            ? { kind: 'interrupted', processId, stdout, stderr }
-            : { kind: 'unsupported' };
+          if (processId) {
+            return { kind: 'interrupted', processId, stdout, stderr };
+          }
+          const message =
+            typeof payload.message === 'string'
+              ? payload.message
+              : typeof payload.error === 'string'
+                ? payload.error
+                : 'Streaming exec failed';
+          throw new MosaicApiError(502, `Mosaic API streaming exec failed: ${message}`);
         }
       }
 
       if (done) {
-        return processId
-          ? { kind: 'interrupted', processId, stdout, stderr }
-          : { kind: 'unsupported' };
+        if (processId) {
+          return { kind: 'interrupted', processId, stdout, stderr };
+        }
+        throw new MosaicApiError(502, 'Mosaic API streaming exec ended before process start');
       }
     }
   } catch (error) {
@@ -668,9 +720,13 @@ async function execStreaming(
       }
       throw error;
     }
-    return processId
-      ? { kind: 'interrupted', processId, stdout, stderr }
-      : { kind: 'unsupported' };
+    if (error instanceof MosaicApiError) {
+      throw error;
+    }
+    if (processId) {
+      return { kind: 'interrupted', processId, stdout, stderr };
+    }
+    throw error;
   } finally {
     if (reader) {
       await reader.cancel().catch(() => {});
@@ -691,7 +747,7 @@ async function execDetached(
   const basePath = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes`;
   const cmd = commandWithOptions(command, options);
 
-  const streamedExec = await execStreaming(sandbox, cmd, options, deadline, timeoutMs);
+  const streamedExec = await execStreaming(sandbox, cmd, options, deadline, timeoutMs, idempotencyKey);
   if (streamedExec.kind === 'completed') {
     return {
       stdout: streamedExec.stdout,
