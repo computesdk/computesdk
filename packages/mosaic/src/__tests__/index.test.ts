@@ -1138,6 +1138,10 @@ describe('Mosaic ComputeSDK provider', () => {
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
       }
       if (url.pathname === '/v1/sandboxes/sbx-sse-slot/exec' && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as { stream?: boolean };
+        if (parsed.stream) {
+          return new Response(JSON.stringify({ error: 'unsupported' }), { status: 400 });
+        }
         return json({ exit_code: 0, stdout: 'quick\n', stderr: '' });
       }
       if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/logs' && init?.method === 'GET') {
@@ -1169,6 +1173,107 @@ describe('Mosaic ComputeSDK provider', () => {
     } finally {
       unsubscribe('mosaic:benchmark:adapter_queue', onQueue);
     }
+  });
+
+  it('streams long commands in a single POST /exec (stream: true) request when supported', async () => {
+    const encoder = new TextEncoder();
+    const seenPaths: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      seenPaths.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-stream-exec', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-stream-exec/exec' && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as { cmd?: string; timeout_ms?: number; stream?: boolean };
+        expect(parsed.stream).toBe(true);
+        expect(parsed.timeout_ms).toBe(120_000);
+        expect(parsed.cmd).toContain('build.sh');
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: start\ndata: ${JSON.stringify({ process_id: 'proc-se-1', sandbox_id: 'sbx-stream-exec' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: stdout\ndata: ${JSON.stringify({ text: 'hello\n' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: stderr\ndata: ${JSON.stringify({ text: 'warn\n' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: exit\ndata: ${JSON.stringify({ process_id: 'proc-se-1', exit_code: 0, state: 'finished' })}\n\n`,
+            ));
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8', 'x-mosaic-process-id': 'proc-se-1' },
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const result = await sandbox.runCommand('build.sh', { timeout: 120_000 });
+
+    expect(result.stdout).toBe('hello\n');
+    expect(result.stderr).toBe('warn\n');
+    expect(result.exitCode).toBe(0);
+    expect(seenPaths).toEqual([
+      'POST /v1/sandboxes',
+      'POST /v1/sandboxes/sbx-stream-exec/exec',
+    ]);
+  });
+
+  it('reattaches via /processes/{id}/logs when POST /exec (stream: true) is interrupted mid-command', async () => {
+    const encoder = new TextEncoder();
+    const logQueries: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-se-drop', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-se-drop/exec' && init?.method === 'POST') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: start\ndata: ${JSON.stringify({ process_id: 'proc-se-drop' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: stdout\ndata: ${JSON.stringify({ text: 'part1\n' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: error\ndata: ${JSON.stringify({ error: 'stream_interrupted', process_id: 'proc-se-drop' })}\n\n`,
+            ));
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8', 'x-mosaic-process-id': 'proc-se-drop' },
+        });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-se-drop/processes/proc-se-drop/logs' && init?.method === 'GET') {
+        logQueries.push(url.search);
+        if (logQueries.length === 1) {
+          return json({ stdout: 'part2\n', stderr: '', next_stdout_offset: 12, next_stderr_offset: 0, state: 'finished', draining: false });
+        }
+        return json({ stdout: '', stderr: '', next_stdout_offset: 12, next_stderr_offset: 0, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-se-drop/processes/proc-se-drop' && init?.method === 'GET') {
+        return json({ id: 'proc-se-drop', state: 'finished', draining: false, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const result = await sandbox.runCommand('build.sh', { timeout: 120_000 });
+    expect(result.stdout).toBe('part1\npart2\n');
+    expect(result.exitCode).toBe(0);
+    expect(logQueries[0]).toBe('?stdout_offset=6&stderr_offset=0');
   });
 
   it('prioritizes queued exec requests when requestQueuePolicy is exec-first and honors abort while queued', async () => {
