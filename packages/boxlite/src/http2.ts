@@ -5,6 +5,13 @@ import type { SecureContext } from 'node:tls';
 type Http2 = typeof import('node:http2');
 const H2_IDLE_MS = 120_000;
 const FAMILY_TIMEOUT_MS = 25;
+/**
+ * Stream inactivity bound: `setTimeout` resets on every frame, so a healthy
+ * 300 s sync exec (index.ts MAX_EXEC_TIMEOUT_S) keeps streaming and never
+ * trips it, while a half-open TCP or stalled stream now rejects instead of
+ * hanging the caller forever. Timed-out streams are never retried.
+ */
+export const STREAM_TIMEOUT_MS = 310_000;
 
 export interface RawHttpResponse {
   status: number;
@@ -102,6 +109,11 @@ function acquireSession(h2: Http2, origin: string): H2Entry {
   return best ?? openH2Session(h2, origin);
 }
 
+function timeoutError(ms: number): Error {
+  const t = ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
+  return new Error(`BoxLite HTTP/2 stream timed out (no frames for ${t})`);
+}
+
 export async function requestHttp2(
   h2: Http2,
   origin: string,
@@ -110,6 +122,7 @@ export async function requestHttp2(
   headers: Record<string, string>,
   body?: string,
   allowRetry = true,
+  streamTimeoutMs: number = STREAM_TIMEOUT_MS,
 ): Promise<RawHttpResponse | null> {
   if (h2Unsupported.has(origin)) return null;
   const entry = acquireSession(h2, origin);
@@ -121,6 +134,7 @@ export async function requestHttp2(
   entry.inFlight++;
 
   let stream: ClientHttp2Stream | undefined;
+  let timedOut = false;
   try {
     const buf = body === undefined ? undefined : Buffer.from(body);
     const reqHeaders: Record<string, string | number> = { ':method': method, ':path': path };
@@ -129,9 +143,20 @@ export async function requestHttp2(
       reqHeaders['content-length'] = buf.byteLength;
       if (!reqHeaders['content-type']) reqHeaders['content-type'] = 'application/json';
     }
-    stream = entry.session.request(reqHeaders, buf === undefined ? { endStream: true } : undefined);
-    return await readResponse(stream, buf);
+    const s = entry.session.request(reqHeaders, buf === undefined ? { endStream: true } : undefined);
+    stream = s;
+    // Inactivity bound: reset on every frame, so only a truly stalled stream
+    // (half-open TCP, server that never answers) reaches the callback.
+    s.setTimeout(streamTimeoutMs, () => {
+      if (s.destroyed || s.readableEnded) return;
+      timedOut = true;
+      s.close(h2.constants.NGHTTP2_CANCEL);
+      s.destroy(timeoutError(streamTimeoutMs));
+    });
+    return await readResponse(s, buf);
   } catch (error) {
+    // A timed-out request may or may not have reached the server: never replay it.
+    if (timedOut) throw error;
     if (entry.alpnFallback) return null;
     const code = (error as NodeJS.ErrnoException).code;
     // A failed dial can cancel a pending stream before Node assigns an ID.
@@ -141,7 +166,7 @@ export async function requestHttp2(
       : code === 'ERR_HTTP2_GOAWAY_SESSION' || code === 'ERR_HTTP2_INVALID_SESSION';
     if (allowRetry && (unsent || stream?.rstCode === h2.constants.NGHTTP2_REFUSED_STREAM)) {
       removeEntry(origin, entry);
-      return requestHttp2(h2, origin, path, method, headers, body, false);
+      return requestHttp2(h2, origin, path, method, headers, body, false, streamTimeoutMs);
     }
     throw error;
   } finally {
@@ -160,6 +185,14 @@ function readResponse(stream: ClientHttp2Stream, body?: Uint8Array): Promise<Raw
     let responseHeaders: Record<string, string> | undefined;
     let buf: Buffer | undefined;
     let bufs: Buffer[] | undefined;
+    let settled = false;
+    // 'error' and 'close' can both fire (e.g. a timeout destroy): settle once.
+    const fail = (e: Error) => {
+      if (!settled) {
+        settled = true;
+        reject(e);
+      }
+    };
     stream.on('response', (h) => {
       status = Number(h[':status']);
       responseHeaders = {};
@@ -171,12 +204,13 @@ function readResponse(stream: ClientHttp2Stream, body?: Uint8Array): Promise<Raw
       else if (buf) bufs = [buf, c];
       else buf = c;
     });
-    stream.on('error', reject);
+    stream.on('error', fail);
     stream.on('close', () => {
-      if (!stream.readableEnded || !status) reject(new Error('HTTP/2 stream closed before a complete response'));
+      if (!stream.readableEnded || !status) fail(new Error('HTTP/2 stream closed before a complete response'));
     });
     stream.on('end', () => {
-      if (!status || stream.aborted || stream.rstCode) return reject(new Error('HTTP/2 response interrupted'));
+      if (!status || stream.aborted || stream.rstCode) return fail(new Error('HTTP/2 response interrupted'));
+      settled = true;
       const out = text || (bufs ? Buffer.concat(bufs).toString('utf8') : buf?.toString('utf8') ?? '');
       resolve({
         status,

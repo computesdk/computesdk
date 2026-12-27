@@ -89,7 +89,11 @@ const WRITE_CHUNK_BYTES = 64 * 1024;
 const STOPPED_STATUSES = new Set(['stopping', 'stopped', 'paused']);
 const ERROR_STATUSES = new Set(['failed', 'unknown']);
 
-const IN_TEST = typeof process === 'undefined' || process.env?.VITEST != null || process.env?.NODE_ENV === 'test';
+// Test detection: VITEST is set by the vitest runtime itself; a fetch stub
+// installed after import is caught separately by NATIVE_FETCH !== globalThis.fetch
+// below. NODE_ENV is deliberately not consulted — customers run their own
+// suites with NODE_ENV=test against the real API and must keep the HTTP/2 path.
+const IN_TEST = typeof process === 'undefined' || process.env?.VITEST != null;
 
 
 // Transport: shared HTTP/2 session pool over node:http2 (same pattern as the
