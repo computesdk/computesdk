@@ -49,7 +49,7 @@ export interface MosaicConfig {
    * How many HTTP requests this client keeps in flight before it starts
    * queueing. `fetch` opens a connection per in-flight request, so an
    * unbounded client answers a burst of sandbox creates with a burst of TLS
-   * handshakes. Defaults to 32; Infinity restores the unbounded behaviour.
+   * handshakes. Defaults to 128; Infinity restores the unbounded behaviour.
    */
   maxConcurrentRequests?: number;
   /**
