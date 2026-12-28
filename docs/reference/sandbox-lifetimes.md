@@ -19,7 +19,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [bead](../../packages/bead/src/index.ts#L266) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
-| [beam](../../packages/beam/src/metadata.ts#L86) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
+| [beam](../../packages/beam/src/metadata.ts#L93) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
 | [boat](../../packages/boat/src/metadata.ts#L80) | 2 h | 1 h | Yes | Yes | Excluded | Unknown |
 | [boxlite](../../packages/boxlite/src/metadata.ts#L51) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |

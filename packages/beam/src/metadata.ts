@@ -19,6 +19,13 @@ export interface BeamConfig {
   timeout?: number;
   /** HTTP request timeout for Beam API calls, in ms. Defaults to {@link DEFAULT_REQUEST_TIMEOUT_MS}. */
   requestTimeout?: number;
+  /**
+   * Absolute path of an existing folder that commands start in and relative
+   * file paths resolve against. Unset, that is Beam's `/mnt/code`, a mount
+   * shared with the host; `/root` is on the sandbox's own disk, which is
+   * faster and kept in snapshots.
+   */
+  workdir?: string;
 }
 
 /** The keep-warm this adapter sends when create sets no timeout, in seconds. */
