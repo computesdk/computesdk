@@ -91,6 +91,7 @@
   * [kosa8](providers/kosa8.md)
   * [Kubernetes](providers/k8s.md)
   * [Kubi](providers/kubi.md)
+  * [LangSmith](providers/langsmith.md)
   * [Leap0](providers/leap0.md)
   * [Lelantos](providers/lelantos.md)
   * [Lightning](providers/lightning.md)

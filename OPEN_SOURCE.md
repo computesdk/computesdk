@@ -58,6 +58,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Isorun** | `ISORUN_API_KEY` | Code execution with snapshot support |
 | **Kedge** | `KEDGE_API_KEY` | Sandbox VMs with port previews, templates, pause and resume, live snapshots and persistent volumes |
 | **kosa8** | `KOSA8_API_KEY` | Sandboxes that each run in their own microVM with its own kernel, per-second billing, sleep and wake |
+| **LangSmith** | `LANGSMITH_API_KEY` (+ optional `LANGSMITH_ENDPOINT`) | MicroVM sandboxes for agents with command streaming, files, port URLs, snapshots, templates and stop/start |
 | **Lightning** | `LIGHTNING_API_KEY` | Cloud sandboxes for command execution and filesystem access |
 | **Lizard** | `LIZARD_API_KEY`, `LIZARD_PROJECT_ID` | Lizard Sandboxes with native command streaming, files and authenticated port URLs |
 | **LumiCage** | `LUMICAGE_API_KEY` | E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots |
@@ -308,6 +309,7 @@ npm install @computesdk/instabox         # InstaBox provider
 npm install @computesdk/isorun           # Isorun provider
 npm install @computesdk/kedge            # Kedge sandbox VMs
 npm install @computesdk/kosa8            # kosa8 microVM sandboxes
+npm install @computesdk/langsmith        # LangSmith sandboxes
 npm install @computesdk/lightning        # Lightning AI provider
 npm install @computesdk/lizard           # Lizard Sandboxes provider
 npm install @computesdk/lumicage         # LumiCage provider
@@ -384,6 +386,7 @@ See individual provider READMEs for details:
 - **[@computesdk/isorun](./packages/isorun)** - Code execution with snapshot support
 - **[@computesdk/kedge](./packages/kedge)** - Sandbox VMs with port previews, templates, pause and resume, live snapshots and persistent volumes
 - **[@computesdk/kosa8](./packages/kosa8)** - Sandboxes that each run in their own microVM with its own kernel, with sleep and wake
+- **[@computesdk/langsmith](./packages/langsmith)** - MicroVM sandboxes for agents with command streaming, files, port URLs, snapshots, templates and stop/start
 - **[@computesdk/lightning](./packages/lightning)** - Lightning AI cloud sandboxes for command execution and filesystem access
 - **[@computesdk/lizard](./packages/lizard)** - Lizard Sandboxes with command streaming, files and authenticated port URLs
 - **[@computesdk/lumicage](./packages/lumicage)** - E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots
