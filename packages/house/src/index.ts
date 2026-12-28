@@ -40,6 +40,8 @@ export interface HouseInstance {
   timers?: ResumeHouse;
   /** Lifetime for a resume when `timers` is not known, in milliseconds. */
   timeout?: number;
+  /** How long a resume waits for the house, in milliseconds. */
+  readyTimeout?: number;
 }
 
 export interface HouseSnapshot extends SnapshotData {
@@ -97,6 +99,10 @@ async function waitUntilReady(house: House, timeoutMs: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 500));
     await house.refresh();
   }
+}
+
+function toInstance(house: House, { timeout, readyTimeout }: HouseConfig): { instance: HouseInstance; instanceId: string } {
+  return { instance: { house, timeout, readyTimeout }, instanceId: house.id };
 }
 
 const isMissing = (error: unknown) => error instanceof HouseError && error.status === 404;
@@ -209,13 +215,13 @@ const provide = defineProvider<HouseInstance, HouseConfig, never, HouseSnapshot>
           await house.delete().catch(() => undefined);
           throw error;
         }
-        return { instance: { house, timeout: config.timeout }, instanceId: house.id };
+        return toInstance(house, config);
       },
 
       async getById(config, instanceId) {
         try {
           const house = await connect(config).houses.get(instanceId);
-          return { instance: { house, timeout: config.timeout }, instanceId: house.id };
+          return toInstance(house, config);
         } catch (error) {
           if (isMissing(error)) return null;
           throw error;
@@ -225,7 +231,7 @@ const provide = defineProvider<HouseInstance, HouseConfig, never, HouseSnapshot>
       async list(config) {
         const found: { instance: HouseInstance; instanceId: string }[] = [];
         for await (const house of connect(config).houses.each({ all: true })) {
-          found.push({ instance: { house, timeout: config.timeout }, instanceId: house.id });
+          found.push(toInstance(house, config));
         }
         return found;
       },
@@ -247,7 +253,7 @@ const provide = defineProvider<HouseInstance, HouseConfig, never, HouseSnapshot>
       async resume(instance) {
         const house = await instance.house.resume(await timersForResume(instance));
         instance.timers = undefined;
-        await waitUntilReady(house, READY_TIMEOUT_MS);
+        await waitUntilReady(house, instance.readyTimeout ?? READY_TIMEOUT_MS);
       },
 
       async getExpiresAt({ house }) {

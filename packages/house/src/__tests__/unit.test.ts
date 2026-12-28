@@ -300,6 +300,13 @@ describe('lifetime', () => {
     expect(sent(RESUME)[0].body).toEqual({ ttl_seconds: 60, idle_stop_seconds: 900 });
   });
 
+  it('waits for a resumed house as long as readyTimeout says', async () => {
+    routes['GET /v1/houses/12-elm-st'] = () => ({ json: running({ state: 'provisioning' }) });
+    routes[RESUME] = () => ({ json: running({ state: 'provisioning' }) });
+    const instance = await provider({ readyTimeout: 1 }).instances.getById('12-elm-st');
+    await expect(instance!.resume!()).rejects.toThrow('was not ready after 1 ms');
+  });
+
   it('extends from the time that is left and keeps the idle stop', async () => {
     const at = new Date(Date.now() + 600_000).toISOString();
     routes['GET /v1/houses/12-elm-st'] = () => ({ json: running({ auto_stop_at: at, idle_stop_seconds: 900 }) });
