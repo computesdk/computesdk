@@ -15,7 +15,8 @@ describe.skipIf(!process.env.OFFSTAGE_API_KEY)('Offstage macOS (live)', () => {
   }, 120_000);
 
   it('boots an Apple silicon Mac for os: macos', async () => {
-    instance = await provider.instances.create({ os: 'macos' });
+    // Bounded, so a failed destroy can't leave the Mac up for Offstage's 24 h default.
+    instance = await provider.instances.create({ os: 'macos', timeout: 15 * 60_000 });
     const run = async (command: string) => {
       const result = await instance!.runCommand(command);
       return { ...result, out: `${result.stdout}${result.stderr}`.trim() };
