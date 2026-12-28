@@ -1,0 +1,74 @@
+{
+  "name": "@computesdk/house",
+  "version": "1.0.0",
+  "description": "House provider for ComputeSDK. Run commands in Linux virtual machines with files, snapshots and preview URLs.",
+  "author": "House",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "clean": "rimraf dist",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "test:coverage": "vitest run --coverage",
+    "test:unit": "vitest run src/__tests__/unit.test.ts",
+    "test:integration": "vitest run src/__tests__/index.test.ts src/__tests__/crud.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "@computesdk/provider": "workspace:*",
+    "@housedev/sdk": "^0.1.0",
+    "computesdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@computesdk/test-utils": "workspace:*",
+    "@types/node": "^20.0.0",
+    "@vitest/coverage-v8": "^1.0.0",
+    "eslint": "^8.37.0",
+    "rimraf": "^5.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  },
+  "keywords": [
+    "computesdk",
+    "house",
+    "sandbox",
+    "vm",
+    "code-execution",
+    "cloud",
+    "compute",
+    "provider"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/computesdk/computesdk.git",
+    "directory": "packages/house"
+  },
+  "homepage": "https://house.dev",
+  "bugs": {
+    "url": "https://github.com/computesdk/computesdk/issues"
+  },
+  "engines": {
+    "node": ">=20.3"
+  }
+}
