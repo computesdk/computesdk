@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 90 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 27 declare a finite limit, 49 declare no cap, and 14 still have an unresolved limit.
+The SDK has 91 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 27 declare a finite limit, 50 declare no cap, and 14 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -27,6 +27,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [briq](../../packages/briq/src/metadata.ts#L54) | No cap | — | — | Yes | Eligible | 1 h (untimed 30 s) |
 | [buddy](../../packages/buddy/src/metadata.ts#L140) | No cap | — | — | Yes | Eligible | 90 min (untimed 1 min) |
 | [buildpulse](../../packages/buildpulse/src/index.ts#L668) | 1 d | — | — | Yes | Excluded | 10 min (untimed 5 min) |
+| [cathedral](../../packages/cathedral/src/metadata.ts#L149) | No cap | — | Yes | Yes | Eligible | 4 h (untimed 45 s) |
 | [cloud-run](../../packages/gcp/src/cloud-run/metadata.ts#L129) | No cap | — | — | — | Eligible | 5 min |
 | [cloudflare](../../packages/cloudflare/src/metadata.ts#L151) | Unknown | — | — | — | Excluded | 15 min (untimed 30 s) |
 | [cocoonstack](../../packages/cocoonstack/src/index.ts#L602) | 1 d | 5 min | — | — | Excluded | No cap (untimed 2 min) |
