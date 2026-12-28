@@ -36,7 +36,7 @@ await instance.destroy();
 | `apiKey` | `HOUSE_TOKEN` | API key |
 | `organization` | `HOUSE_ORG`, then your own account | Organization ID or name to work in |
 | `timeout` | 1 hour, set by House | How long a house runs, in ms, when a create does not say. 30 days at most |
-| `readyTimeout` | 5 minutes | How long to wait for a new house, in ms |
+| `readyTimeout` | 5 minutes | How long to wait for a new or resumed house, in ms |
 | `snapshotTimeout` | 10 minutes | How long to wait for a snapshot to be saved, in ms |
 | `createOptions` | | House's own fields for every create: `size`, `address`, `environment`, `from_snapshot`, `idle_stop_seconds`, `no_auto_stop`, `temporary`, `private`, `network`, `inbound` |
 | `baseURL` | `HOUSE_API_URL`, then `https://api.house.dev` | Another API address |

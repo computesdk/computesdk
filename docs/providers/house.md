@@ -61,7 +61,7 @@ interface HouseConfig {
   organization?: string;
   /** How long a house runs when a create does not say, in ms. House uses 1 hour without it */
   timeout?: number;
-  /** How long to wait for a new house, in ms. 5 minutes by default */
+  /** How long to wait for a new or resumed house, in ms. 5 minutes by default */
   readyTimeout?: number;
   /** How long to wait for a snapshot to be saved, in ms. 10 minutes by default */
   snapshotTimeout?: number;
