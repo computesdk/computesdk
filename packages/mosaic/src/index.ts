@@ -529,6 +529,7 @@ async function execStreaming(
     remainingMs,
   );
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let detachDeadlineListener: (() => void) | undefined;
   let processId: string | undefined;
   let stdout = '';
   let stderr = '';
@@ -547,24 +548,78 @@ async function execStreaming(
   };
 
   try {
-    const response = await fetch(
-      `${resolved.baseUrl}/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
-      {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-          'idempotency-key': idempotencyKey,
-          ...(resolved.apiKey ? { authorization: `Bearer ${resolved.apiKey}` } : {}),
-        },
-        body: JSON.stringify({
-          cmd,
-          timeout_ms: timeoutMs,
-          stream: true,
-        }),
+    const start = await withTransientRetries<
+      { kind: 'response'; response: Response } | { kind: 'unsupported' }
+    >(
+      async (attemptTimeoutMs) => {
+        if (controller.signal.aborted) {
+          throw new CommandTimeoutError(timeoutMs);
+        }
+        const attemptController = new AbortController();
+        const onDeadlineAbort = () => attemptController.abort(controller.signal.reason);
+        controller.signal.addEventListener('abort', onDeadlineAbort, { once: true });
+        const detach = () => controller.signal.removeEventListener('abort', onDeadlineAbort);
+        const attemptTimer = setTimeout(
+          () => attemptController.abort(new Error('Mosaic API request timed out')),
+          attemptTimeoutMs,
+        );
+        try {
+          const res = await fetch(
+            `${resolved.baseUrl}/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
+            {
+              method: 'POST',
+              signal: attemptController.signal,
+              headers: {
+                'content-type': 'application/json',
+                accept: 'text/event-stream',
+                'idempotency-key': idempotencyKey,
+                ...(resolved.apiKey ? { authorization: `Bearer ${resolved.apiKey}` } : {}),
+              },
+              body: JSON.stringify({
+                cmd,
+                timeout_ms: timeoutMs,
+                stream: true,
+              }),
+            },
+          );
+          clearTimeout(attemptTimer);
+          if (!res.ok) {
+            const resProcessId = res.headers.get('x-mosaic-process-id') ?? undefined;
+            if (resProcessId) {
+              detach();
+              return { kind: 'response', response: res };
+            }
+            if (STREAM_EXEC_UNSUPPORTED_STATUSES.has(res.status)) {
+              await res.body?.cancel().catch(() => {});
+              detach();
+              return { kind: 'unsupported' };
+            }
+            const apiError = await readApiError(res);
+            detach();
+            if (isDetachedStartUnsupportedError(apiError)) {
+              return { kind: 'unsupported' };
+            }
+            throw apiError;
+          }
+          detachDeadlineListener = detach;
+          return { kind: 'response', response: res };
+        } catch (err) {
+          clearTimeout(attemptTimer);
+          detach();
+          if (controller.signal.aborted) {
+            throw new CommandTimeoutError(timeoutMs);
+          }
+          throw err;
+        }
       },
+      deadline,
+      timeoutMs,
+      true,
     );
+    if (start.kind === 'unsupported') {
+      return { kind: 'unsupported' };
+    }
+    const response = start.response;
     const contentType = response.headers.get('content-type') ?? '';
     processId = response.headers.get('x-mosaic-process-id') ?? undefined;
     if (response.ok && contentType.toLowerCase().includes('application/json')) {
@@ -578,13 +633,9 @@ async function execStreaming(
       }
     }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
       if (processId) {
-        await response.body?.cancel().catch(() => {});
         return { kind: 'interrupted', processId, stdout, stderr };
-      }
-      if (STREAM_EXEC_UNSUPPORTED_STATUSES.has(response.status)) {
-        await response.body?.cancel().catch(() => {});
-        return { kind: 'unsupported' };
       }
       throw await readApiError(response);
     }
@@ -731,6 +782,7 @@ async function execStreaming(
     if (reader) {
       await reader.cancel().catch(() => {});
     }
+    detachDeadlineListener?.();
     clearTimeout(deadlineTimer);
   }
 }

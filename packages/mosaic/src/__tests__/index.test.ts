@@ -1307,7 +1307,9 @@ describe('Mosaic ComputeSDK provider', () => {
   });
 
   it('does not re-run a command over /processes when streaming POST /exec fails with 5xx without a process id', async () => {
+    vi.useFakeTimers();
     const seenPaths: string[] = [];
+    const seenKeys: string[] = [];
     globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
       seenPaths.push(`${init?.method ?? 'GET'} ${url.pathname}`);
@@ -1315,21 +1317,26 @@ describe('Mosaic ComputeSDK provider', () => {
         return json({ id: 'sbx-se-502', state: 'running', tti_ms: 5 });
       }
       if (url.pathname === '/v1/sandboxes/sbx-se-502/exec' && init?.method === 'POST') {
+        seenKeys.push((init.headers as Record<string, string>)['idempotency-key']);
         return json({ error: 'bad_gateway', message: 'upstream error' }, 502);
       }
       throw new Error(`Unexpected request: ${init?.method} ${url}`);
     }) as typeof fetch;
 
     const sandbox = await mosaic(config).sandbox.create();
-    await expect(sandbox.runCommand('migrate.sh', { timeout: 120_000 })).rejects.toThrow(/502/);
-    expect(seenPaths).toEqual([
-      'POST /v1/sandboxes',
-      'POST /v1/sandboxes/sbx-se-502/exec',
-    ]);
+    const pending = sandbox.runCommand('migrate.sh', { timeout: 120_000 });
+    const expectation = expect(pending).rejects.toThrow(/502/);
+    await vi.runAllTimersAsync();
+    await expectation;
+    expect(seenPaths.filter((p) => p.includes('/processes'))).toEqual([]);
+    expect(seenKeys.length).toBeGreaterThan(1);
+    expect(new Set(seenKeys).size).toBe(1);
   });
 
   it('does not re-run a command over /processes on transport errors before start', async () => {
+    vi.useFakeTimers();
     const seenPaths: string[] = [];
+    const seenKeys: string[] = [];
     globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
       seenPaths.push(`${init?.method ?? 'GET'} ${url.pathname}`);
@@ -1337,16 +1344,99 @@ describe('Mosaic ComputeSDK provider', () => {
         return json({ id: 'sbx-se-net', state: 'running', tti_ms: 5 });
       }
       if (url.pathname === '/v1/sandboxes/sbx-se-net/exec' && init?.method === 'POST') {
+        seenKeys.push((init.headers as Record<string, string>)['idempotency-key']);
         throw new TypeError('socket hang up');
       }
       throw new Error(`Unexpected request: ${init?.method} ${url}`);
     }) as typeof fetch;
 
     const sandbox = await mosaic(config).sandbox.create();
-    await expect(sandbox.runCommand('migrate.sh', { timeout: 120_000 })).rejects.toThrow('socket hang up');
-    expect(seenPaths).toEqual([
-      'POST /v1/sandboxes',
-      'POST /v1/sandboxes/sbx-se-net/exec',
+    const pending = sandbox.runCommand('migrate.sh', { timeout: 120_000 });
+    const expectation = expect(pending).rejects.toThrow('socket hang up');
+    await vi.runAllTimersAsync();
+    await expectation;
+    expect(seenPaths.filter((p) => p.includes('/processes'))).toEqual([]);
+    expect(seenKeys.length).toBeGreaterThan(1);
+    expect(new Set(seenKeys).size).toBe(1);
+  });
+
+  it('retries transient failures on initial streaming POST /exec with the same idempotency key', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+    const seenKeys: string[] = [];
+    let execAttempts = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-se-retry', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-se-retry/exec' && init?.method === 'POST') {
+        execAttempts += 1;
+        seenKeys.push((init.headers as Record<string, string>)['idempotency-key']);
+        if (execAttempts === 1) throw new TypeError('socket hang up');
+        if (execAttempts === 2) return json({ error: 'service_unavailable' }, 503);
+        if (execAttempts === 3) return json({ error: 'idempotency_key_in_flight', retryable: true }, 409);
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('event: start\ndata: {"process_id":"proc-se-ok"}\n\n'));
+            controller.enqueue(encoder.encode('event: stdout\ndata: {"text":"recovered\\n"}\n\n'));
+            controller.enqueue(encoder.encode('event: exit\ndata: {"exit_code":0}\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const pending = sandbox.runCommand('build.sh', { timeout: 120_000 });
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expect(result.stdout).toBe('recovered\n');
+    expect(result.exitCode).toBe(0);
+    expect(execAttempts).toBe(4);
+    expect(new Set(seenKeys).size).toBe(1);
+  });
+
+  it('falls back to plain /exec when streaming POST /exec returns 409 keep_no_output', async () => {
+    const seenRequests: Array<{ path: string; hasKey: boolean; stream?: boolean }> = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const parsedBody = typeof init?.body === 'string' ? (JSON.parse(init.body) as { stream?: boolean }) : {};
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-se-kno', state: 'running', tti_ms: 5 });
+      }
+      seenRequests.push({
+        path: url.pathname,
+        hasKey: Boolean(headers['idempotency-key']),
+        stream: parsedBody.stream,
+      });
+      if (url.pathname === '/v1/sandboxes/sbx-se-kno/exec' && parsedBody.stream === true) {
+        return json({ error: 'keep_no_output' }, 409);
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-se-kno/processes') {
+        return json({ error: 'keep_no_output' }, 409);
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-se-kno/exec' && !parsedBody.stream) {
+        return json({ stdout: 'plain-ok\n', stderr: '', exit_code: 0, duration_ms: 5 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const result = await sandbox.runCommand('echo hi', { timeout: 120_000 });
+    expect(result.stdout).toBe('plain-ok\n');
+    expect(result.exitCode).toBe(0);
+    expect(seenRequests).toEqual([
+      { path: '/v1/sandboxes/sbx-se-kno/exec', hasKey: true, stream: true },
+      { path: '/v1/sandboxes/sbx-se-kno/processes', hasKey: true, stream: undefined },
+      { path: '/v1/sandboxes/sbx-se-kno/exec', hasKey: false, stream: undefined },
     ]);
   });
 
