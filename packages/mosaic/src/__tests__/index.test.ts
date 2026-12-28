@@ -1418,10 +1418,10 @@ describe('Mosaic ComputeSDK provider', () => {
         stream: parsedBody.stream,
       });
       if (url.pathname === '/v1/sandboxes/sbx-se-kno/exec' && parsedBody.stream === true) {
-        return json({ error: 'keep_no_output' }, 409);
+        return json({ error: 'keep_no_output', message: 'Keyed replay disabled', remediation: 'Retry without key' }, 409);
       }
       if (url.pathname === '/v1/sandboxes/sbx-se-kno/processes') {
-        return json({ error: 'keep_no_output' }, 409);
+        return json({ error: 'keep_no_output', message: 'Keyed replay disabled', remediation: 'Retry without key' }, 409);
       }
       if (url.pathname === '/v1/sandboxes/sbx-se-kno/exec' && !parsedBody.stream) {
         return json({ stdout: 'plain-ok\n', stderr: '', exit_code: 0, duration_ms: 5 });

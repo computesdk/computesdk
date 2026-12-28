@@ -495,8 +495,8 @@ async function readApiError(response: Response): Promise<MosaicApiError> {
   const body = await response.text().catch(() => '');
   let detail = body || response.statusText;
   try {
-    const parsed = JSON.parse(body) as { error?: string; message?: string };
-    detail = parsed.message || parsed.error || detail;
+    const parsed = JSON.parse(body) as { error?: string; message?: string; remediation?: string };
+    detail = [parsed.error, parsed.message, parsed.remediation].filter(Boolean).join(': ') || detail;
   } catch {
     // Keep the response body as the diagnostic.
   }
