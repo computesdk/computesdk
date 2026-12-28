@@ -52,16 +52,9 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** The /exec/stream answer for a command that printed `stdout` and exited 0. */
-function execStreamResponse(stdout: string): Response {
-  const events = [
-    { type: "stdout", line: stdout },
-    { type: "exit", exit_code: 0 },
-  ];
-  return new Response(
-    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
-    { status: 200, headers: { "content-type": "text/event-stream" } },
-  );
+/** The /exec answer for a command that printed `stdout` and exited 0. */
+function execResponse(stdout: string): Response {
+  return jsonResponse({ stdout, stderr: "", exit_code: 0 });
 }
 
 const misdirectedBody = { error: "misdirected", runner_url: OWNER_ORIGIN };
@@ -148,7 +141,8 @@ describe("a runner 421 the SDK's pool cannot follow to the owner", () => {
       }
       if (
         method === "POST" &&
-        url === `${OWNER_ORIGIN}/api/v1/sandboxes/${sandboxId}/exec/stream`
+        (url === `${OWNER_ORIGIN}/api/v1/sandboxes/${sandboxId}/exec` ||
+          url === `${OWNER_ORIGIN}/api/v1/sandboxes/${sandboxId}/exec/stream`)
       ) {
         return options.ownerExec();
       }
@@ -159,7 +153,11 @@ describe("a runner 421 the SDK's pool cannot follow to the owner", () => {
   /** The command requests that reached the owning runner by its hostname. */
   function ownerExecs(): Array<{ body: unknown; authorization: string | undefined }> {
     return fetchMock.mock.calls
-      .filter(([input]) => String(input).startsWith(OWNER_ORIGIN) && String(input).endsWith("/exec/stream"))
+      .filter(
+        ([input]) =>
+          String(input).startsWith(OWNER_ORIGIN) &&
+          (String(input).endsWith("/exec") || String(input).endsWith("/exec/stream")),
+      )
       .map(([, init]) => {
         const request = init as RequestInit;
         const headers = new Headers(request.headers);
@@ -194,7 +192,7 @@ describe("a runner 421 the SDK's pool cannot follow to the owner", () => {
     useEndpoints({
       sandboxId,
       accountKnowsSandbox: true,
-      ownerExec: () => execStreamResponse("hello\n"),
+      ownerExec: () => execResponse("hello\n"),
     });
     const provider = miosa({ apiKey: API_KEY });
 
@@ -235,7 +233,7 @@ describe("a runner 421 the SDK's pool cannot follow to the owner", () => {
     useEndpoints({
       sandboxId,
       accountKnowsSandbox: false,
-      ownerExec: () => execStreamResponse("hello\n"),
+      ownerExec: () => execResponse("hello\n"),
     });
     const provider = miosa({ apiKey: API_KEY });
 

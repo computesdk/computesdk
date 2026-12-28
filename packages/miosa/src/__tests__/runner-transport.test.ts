@@ -14,8 +14,12 @@ type ScriptedTransport = RunnerTransport;
 
 const runnerSpies = vi.hoisted(() => ({
   createSandbox: vi.fn(),
+  exec: vi.fn(),
   execStream: vi.fn(),
   destroySandbox: vi.fn(),
+  pause: vi.fn(),
+  resume: vi.fn(),
+  fsExists: vi.fn(),
   // The sandbox is already launched in every test that doesn't script a
   // launch wait, so the readiness poll answers `ready` by default.
   get: vi.fn().mockResolvedValue({ state: "ready" }),
@@ -53,8 +57,14 @@ vi.mock("@miosa/sdk", async (importOriginal) => {
           }
           return {
             createSandbox: runnerSpies.createSandbox,
+            exec: runnerSpies.exec,
             execStream: runnerSpies.execStream,
             destroySandbox: runnerSpies.destroySandbox,
+            pause: runnerSpies.pause,
+            resume: runnerSpies.resume,
+            filesystem: {
+              exists: runnerSpies.fsExists,
+            },
             get: runnerSpies.get,
             close: runnerSpies.close,
           };
@@ -105,23 +115,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** The execStream events a runner emits for a finished command, for the
- * spy client to return. `line` chunks are raw output and carry their own
- * newline. */
-function execStreamEvents(body: {
-  stdout?: string;
-  stderr?: string;
-  exit_code?: number;
-}): AsyncIterableIterator<
-  { type: "stdout" | "stderr"; line: string } | { type: "exit"; exit_code: number }
-> {
-  return (async function* () {
-    if (body.stdout) yield { type: "stdout" as const, line: body.stdout };
-    if (body.stderr) yield { type: "stderr" as const, line: body.stderr };
-    yield { type: "exit" as const, exit_code: body.exit_code ?? 0 };
-  })();
-}
-
 /** The SSE text /exec/stream sends for a buffered-exec-shaped reply. */
 function execSse(scripted: { status: number; body?: unknown }): string {
   const body = (scripted.body ?? {}) as {
@@ -148,8 +141,12 @@ describe("regional sandbox endpoint", () => {
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     runnerSpies.createSandbox.mockReset();
+    runnerSpies.exec.mockReset();
     runnerSpies.execStream.mockReset();
     runnerSpies.destroySandbox.mockReset();
+    runnerSpies.pause.mockReset();
+    runnerSpies.resume.mockReset();
+    runnerSpies.fsExists.mockReset();
     runnerSpies.get.mockReset().mockResolvedValue({ state: "ready" });
     runnerSpies.constructed.length = 0;
     runnerSpies.transport = undefined;
@@ -566,11 +563,13 @@ describe("regional sandbox endpoint", () => {
       return provider.sandbox.create();
     }
 
-    it("should exec through the RunnerClient's stream endpoint", async () => {
+    it("should exec through the RunnerClient's buffered exec endpoint", async () => {
       const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockReturnValueOnce(
-        execStreamEvents({ stdout: "hello\n" }),
-      );
+      runnerSpies.exec.mockResolvedValueOnce({
+        stdout: "hello\n",
+        stderr: "",
+        exit_code: 0,
+      });
 
       const result = await sandbox.runCommand("echo hello", {
         cwd: "/workspace",
@@ -578,21 +577,29 @@ describe("regional sandbox endpoint", () => {
         timeout: 30_000,
       });
 
-      expect(runnerSpies.execStream).toHaveBeenCalledWith(
+      expect(runnerSpies.exec).toHaveBeenCalledWith(
         sandbox.sandboxId,
         "echo hello",
-        { cwd: "/workspace", env: { NODE_ENV: "test" }, timeout: 30 }
+        {
+          cwd: "/workspace",
+          env: { NODE_ENV: "test" },
+          timeout: 30,
+          timeoutMs: 150_000,
+        },
       );
       expect(result.stdout).toBe("hello\n");
       expect(result.exitCode).toBe(0);
+      expect(runnerSpies.execStream).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("should return a non-zero exit code and stderr from the stream", async () => {
+    it("should return a non-zero exit code and stderr from buffered exec", async () => {
       const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockReturnValueOnce(
-        execStreamEvents({ stderr: "boom", exit_code: 1 }),
-      );
+      runnerSpies.exec.mockResolvedValueOnce({
+        stdout: "",
+        stderr: "boom",
+        exit_code: 1,
+      });
 
       const result = await sandbox.runCommand("false");
       expect(result.exitCode).toBe(1);
@@ -602,39 +609,52 @@ describe("regional sandbox endpoint", () => {
     it("should throw with the runner's error on cause when the runner rejects", async () => {
       const sandbox = await createRunnerSandbox();
       const rejection = new Error("runner request failed with 503 runtime_busy");
-      runnerSpies.execStream.mockRejectedValueOnce(rejection);
+      runnerSpies.exec.mockRejectedValueOnce(rejection);
 
       const run = sandbox.runCommand("echo hi");
       await expect(run).rejects.toThrow(/MIOSA runCommand failed: .*runtime_busy/);
       await expect(run).rejects.toMatchObject({ cause: rejection });
     });
 
-    it("should wait for a launching sandbox before streaming the exec", async () => {
-      // Runner create answers while the machine is still coming up; an exec
-      // sent mid-launch dies in the server-side hold. The readiness poll
-      // rides out the launch - a 404 on the per-sandbox route just means
-      // the runner has not attached the record yet.
-      const sandbox = await createRunnerSandbox();
+    it("should wait for a launching sandbox before running the exec", async () => {
+      // Runner create can answer while the machine is still coming up (state
+      // "starting"); the readiness poll rides out the launch with fast
+      // backoff, then caches readiness so subsequent commands skip GET.
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: sandboxRecord().id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ state: "starting" }),
+      });
+      const provider = miosa({ apiKey: API_KEY, runnerMode: true });
+      const sandbox = await provider.sandbox.create();
       runnerSpies.get
         .mockReset()
         .mockRejectedValueOnce(
           Object.assign(new Error("not provisioned"), { status: 404 })
         )
         .mockResolvedValue({ state: "ready" });
-      runnerSpies.execStream.mockReturnValueOnce(
-        execStreamEvents({ stdout: "warm\n" })
-      );
+      runnerSpies.exec
+        .mockResolvedValueOnce({ stdout: "warm\n", stderr: "", exit_code: 0 })
+        .mockResolvedValueOnce({ stdout: "second\n", stderr: "", exit_code: 0 });
 
       const result = await sandbox.runCommand("echo warm");
+      const second = await sandbox.runCommand("echo second");
 
       expect(runnerSpies.get).toHaveBeenCalledTimes(2);
-      expect(runnerSpies.execStream).toHaveBeenCalledTimes(1);
+      expect(runnerSpies.exec).toHaveBeenCalledTimes(2);
       expect(result.stdout).toBe("warm\n");
       expect(result.exitCode).toBe(0);
+      expect(second.stdout).toBe("second\n");
     });
 
-    it("should throw when the sandbox is stopping instead of running it", async () => {
-      const sandbox = await createRunnerSandbox();
+    it("should throw when a launching sandbox is stopping instead of running it", async () => {
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: sandboxRecord().id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ state: "starting" }),
+      });
+      const provider = miosa({ apiKey: API_KEY, runnerMode: true });
+      const sandbox = await provider.sandbox.create();
       runnerSpies.get.mockResolvedValue({ state: "stopping" });
 
       await expect(sandbox.runCommand("echo hi")).rejects.toThrow(/stopping/);
@@ -1258,11 +1278,34 @@ describe("regional sandbox endpoint", () => {
       expect(result.stdout).toBe("from-runner\n");
       expect(runnerCalls.map((call) => `${call.method} ${call.path}`)).toEqual([
         "POST /api/v1/sandboxes",
-        `GET /api/v1/sandboxes/${sandbox.sandboxId}`,
-        `POST /api/v1/sandboxes/${sandbox.sandboxId}/exec/stream`,
+        `POST /api/v1/sandboxes/${sandbox.sandboxId}/exec`,
         `DELETE /api/v1/sandboxes/${sandbox.sandboxId}`,
       ]);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("should attempt custom OCI image creates on the runner and fall back to the account API on 400 RUNNER_UNSUPPORTED_REQUEST", async () => {
+      useRunners((call) =>
+        call.method === "POST" && call.path === "/api/v1/sandboxes"
+          ? runnerRefused(400, "RUNNER_UNSUPPORTED_REQUEST")
+          : runnerExecOk(),
+      );
+      useAccountApi();
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.create({
+        image: "python:3.12-slim",
+      });
+
+      expect(runnerCreates()).toHaveLength(1);
+      expect(JSON.parse(runnerCreates()[0]?.body ?? "{}")).toMatchObject({
+        image: "python:3.12-slim",
+      });
+      expect(accountApiCalls()[0]).toEqual({
+        method: "POST",
+        path: "/sandboxes",
+      });
+      await expectWholeLifeOnAccountApi(provider, sandbox);
     });
 
     describe("a command refused while another command runs", () => {
@@ -1301,7 +1344,7 @@ describe("regional sandbox endpoint", () => {
           if (call.method === "POST" && call.path === "/api/v1/sandboxes") {
             return runnerCreated();
           }
-          if (call.path.endsWith("/exec/stream")) {
+          if (call.path.endsWith("/exec") || call.path.endsWith("/exec/stream")) {
             execTimes.push(Date.now());
             return answer(execTimes.length - 1);
           }
@@ -1338,6 +1381,7 @@ describe("regional sandbox endpoint", () => {
 
           expect(result).toMatchObject({ stdout: "from-runner\n", exitCode: 0 });
           expect(execTimes).toHaveLength(3);
+          expect(runnerCalls.filter((call) => call.method === "GET")).toHaveLength(0);
           expect(fetchMock).not.toHaveBeenCalled();
         },
       );
@@ -1596,7 +1640,7 @@ describe("regional sandbox endpoint", () => {
             })
           : jsonResponse(sandboxRecord({ id })),
       );
-      runnerSpies.execStream.mockRejectedValue(notFound());
+      runnerSpies.exec.mockRejectedValue(notFound());
       const provider = miosa({ apiKey: API_KEY });
 
       // Created by another process: this one has no record of its origin.
@@ -1607,7 +1651,7 @@ describe("regional sandbox endpoint", () => {
       expect(first.stdout).toBe("from-account-api\n");
       expect(second.stdout).toBe("from-account-api\n");
       // Learned once, then addressed directly.
-      expect(runnerSpies.execStream).toHaveBeenCalledTimes(1);
+      expect(runnerSpies.exec).toHaveBeenCalledTimes(1);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(2);
@@ -1711,7 +1755,7 @@ describe("regional sandbox endpoint", () => {
     it("should not re-run a reattached command on the account API after an ambiguous regional failure", async () => {
       const id = "b1000000-0000-0000-0000-000000000002";
       fetchMock.mockImplementation(async () => jsonResponse(sandboxRecord({ id })));
-      runnerSpies.execStream.mockRejectedValue(
+      runnerSpies.exec.mockRejectedValue(
         Object.assign(new Error("runner request failed with 500 internal_error"), {
           status: 500,
         }),
@@ -1756,9 +1800,11 @@ describe("regional sandbox endpoint", () => {
         runnerUrl: "https://b.run-us.miosa.ai",
         data: sandboxRecord({ id }),
       });
-      runnerSpies.execStream.mockReturnValue(
-        execStreamEvents({ stdout: "from-runner\n" }),
-      );
+      runnerSpies.exec.mockResolvedValueOnce({
+        stdout: "from-runner\n",
+        stderr: "",
+        exit_code: 0,
+      });
       runnerSpies.destroySandbox.mockResolvedValue({});
       fetchMock.mockImplementation(async () => jsonResponse(sandboxRecord({ id })));
       await miosa({ apiKey: API_KEY }).sandbox.create();
@@ -1861,7 +1907,7 @@ describe("regional sandbox endpoint", () => {
         runnerUrl: "https://3.run-us.miosa.ai",
         data: sandboxRecord({ id }),
       });
-      runnerSpies.execStream.mockRejectedValue(misdirected());
+      runnerSpies.exec.mockRejectedValue(misdirected());
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.create();
@@ -1881,9 +1927,11 @@ describe("regional sandbox endpoint", () => {
         state: "ready",
         backend: "firecracker",
       });
-      runnerSpies.execStream.mockReturnValue(
-        execStreamEvents({ stdout: "from-regional\n" }),
-      );
+      runnerSpies.exec.mockResolvedValueOnce({
+        stdout: "from-regional\n",
+        stderr: "",
+        exit_code: 0,
+      });
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.getById(id);
@@ -1895,7 +1943,7 @@ describe("regional sandbox endpoint", () => {
 
       const result = await sandbox!.runCommand("echo ok");
       expect(result.stdout).toBe("from-regional\n");
-      expect(runnerSpies.execStream).toHaveBeenCalledTimes(1);
+      expect(runnerSpies.exec).toHaveBeenCalledTimes(1);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(0);
@@ -2075,6 +2123,324 @@ describe("regional sandbox endpoint", () => {
       expect(error.message).toContain("runnerMode: false");
       expect(error.status).toBe(404);
       expect(error.code).toBe("NOT_FOUND");
+    });
+  });
+
+  describe("runner fast-path optimizations and lifecycle", () => {
+    it("should skip GET readiness polling after create_and_wait and clear cache on destroy", async () => {
+      const id = "31000000-0000-0000-0000-000000000101";
+      runnerSpies.exec.mockResolvedValue({
+        stdout: "fast\n",
+        stderr: "",
+        exit_code: 0,
+      });
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+      runnerSpies.destroySandbox.mockResolvedValueOnce({});
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+      const first = await sandbox.runCommand("echo fast");
+
+      expect(first.stdout).toBe("fast\n");
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+      expect(runnerSpies.exec).toHaveBeenCalledTimes(1);
+      expect(runnerSpies.execStream).not.toHaveBeenCalled();
+
+      await provider.sandbox.destroy(id);
+
+      // After destroy clears the cache, a fresh handle for the same id polls readiness.
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "starting" }),
+      });
+      const recreated = await provider.sandbox.create();
+      await recreated.runCommand("echo again");
+      expect(runnerSpies.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("should expire cached readiness after TTL so out-of-band stops fail fast on GET", async () => {
+      const id = "31000000-0000-0000-0000-000000000110";
+      runnerSpies.exec.mockResolvedValue({
+        stdout: "still-running\n",
+        stderr: "",
+        exit_code: 0,
+      });
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+
+      vi.useFakeTimers();
+      try {
+        const provider = miosa({ apiKey: API_KEY });
+        const sandbox = await provider.sandbox.create();
+
+        // Within the 5s TTL window, exec skips GET readiness polling.
+        await vi.advanceTimersByTimeAsync(2_000);
+        const first = await sandbox.runCommand("echo ok");
+        expect(first.stdout).toBe("still-running\n");
+        expect(runnerSpies.get).not.toHaveBeenCalled();
+
+        // After idle expiry past TTL, an out-of-band stop is caught on GET
+        // instead of sending exec straight at a stopped sandbox.
+        await vi.advanceTimersByTimeAsync(5_001);
+        runnerSpies.get.mockReset().mockResolvedValueOnce({ state: "stopped" });
+        await expect(sandbox.runCommand("echo after-stop")).rejects.toThrow(
+          /is stopped - not running the command/,
+        );
+        expect(runnerSpies.get).toHaveBeenCalledTimes(1);
+        expect(runnerSpies.exec).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("should poll launching sandboxes with fast exponential backoff (25ms -> 50ms -> 100ms -> 250ms, cap 500ms)", async () => {
+      const id = "31000000-0000-0000-0000-000000000102";
+      runnerSpies.exec.mockResolvedValue({
+        stdout: "ready\n",
+        stderr: "",
+        exit_code: 0,
+      });
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "starting" }),
+      });
+      runnerSpies.get
+        .mockReset()
+        .mockResolvedValueOnce({ state: "launching" })
+        .mockResolvedValueOnce({ state: "launching" })
+        .mockResolvedValueOnce({ state: "launching" })
+        .mockResolvedValueOnce({ state: "launching" })
+        .mockResolvedValueOnce({ state: "launching" })
+        .mockResolvedValueOnce({ state: "ready" });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+
+      vi.useFakeTimers();
+      try {
+        const cmd = sandbox.runCommand("echo ready");
+        await vi.advanceTimersByTimeAsync(25 + 50 + 100 + 250 + 500);
+        const result = await cmd;
+        expect(result.stdout).toBe("ready\n");
+        expect(runnerSpies.get).toHaveBeenCalledTimes(6);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("should pass timeout and timeoutMs to buffered client.exec without dialing execStream", async () => {
+      const id = "31000000-0000-0000-0000-000000000103";
+      runnerSpies.exec.mockResolvedValue({
+        data: { stdout: "long-ok\n", stderr: "", exit_code: 0 },
+      });
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+
+      const longResult = await sandbox.runCommand("make build", {
+        cwd: "/workspace",
+        timeout: 120_000,
+      });
+      expect(longResult.stdout).toBe("long-ok\n");
+      expect(runnerSpies.exec).toHaveBeenCalledWith(id, "make build", {
+        cwd: "/workspace",
+        timeout: 120,
+        timeoutMs: 240_000,
+      });
+      expect(runnerSpies.execStream).not.toHaveBeenCalled();
+
+      // Default (omitted) timeout still passes 150s transport deadline slack.
+      await sandbox.runCommand("echo default-timeout");
+      expect(runnerSpies.exec).toHaveBeenLastCalledWith(
+        id,
+        "echo default-timeout",
+        { timeoutMs: 150_000 },
+      );
+      expect(runnerSpies.execStream).not.toHaveBeenCalled();
+    });
+
+    it("should wire fs.exists directly to client.filesystem.exists on runner sandboxes", async () => {
+      const id = "31000000-0000-0000-0000-000000000105";
+      runnerSpies.fsExists
+        .mockResolvedValueOnce({ exists: true })
+        .mockResolvedValueOnce({ exists: false })
+        .mockResolvedValueOnce({ refusal: "not_found" });
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+
+      expect(await sandbox.filesystem.exists("/workspace/a.txt")).toBe(true);
+      expect(await sandbox.filesystem.exists("/workspace/missing.txt")).toBe(false);
+      expect(await sandbox.filesystem.exists("/workspace/gone.txt")).toBe(false);
+      expect(runnerSpies.fsExists).toHaveBeenCalledTimes(3);
+      expect(runnerSpies.exec).not.toHaveBeenCalled();
+      expect(runnerSpies.execStream).not.toHaveBeenCalled();
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+    });
+
+    it("should fall back to account API on 421 misdirected during runner fs.exists", async () => {
+      const id = "31000000-0000-0000-0000-000000000106";
+      runnerSpies.fsExists.mockRejectedValueOnce(
+        Object.assign(new Error("runner request failed with 421 misdirected"), {
+          status: 421,
+          code: "misdirected",
+        }),
+      );
+      runnerSpies.get.mockResolvedValue({ state: "ready" });
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/exec")) {
+          return jsonResponse({ data: { stdout: "", stderr: "", exit_code: 0 } });
+        }
+        return jsonResponse(sandboxRecord({ id }));
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.getById(id);
+      expect(await sandbox!.filesystem.exists("/workspace/file.txt")).toBe(true);
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
+      ).toHaveLength(1);
+    });
+
+    it("should use runner-native pause and resume when supported and update readiness cache", async () => {
+      const id = "31000000-0000-0000-0000-000000000107";
+      runnerSpies.pause.mockResolvedValueOnce({ instance_id: id, state: "paused" });
+      runnerSpies.resume.mockResolvedValueOnce({ instance_id: id, state: "ready" });
+      runnerSpies.exec.mockResolvedValueOnce({
+        stdout: "after-resume\n",
+        stderr: "",
+        exit_code: 0,
+      });
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+
+      await sandbox.pause!();
+      expect(runnerSpies.pause).toHaveBeenCalledWith(id);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await sandbox.resume!();
+      expect(runnerSpies.resume).toHaveBeenCalledWith(id);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Resume restored cached readiness, so exec does not poll GET.
+      const res = await sandbox.runCommand("echo after-resume");
+      expect(res.stdout).toBe("after-resume\n");
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+    });
+
+    it("should fall back cleanly on RunnerRouteUnsupportedError during runner pause and report regional guidance when account API 404s", async () => {
+      const id = "31000000-0000-0000-0000-000000000108";
+      const unsupportedErr = Object.assign(
+        new Error("runner route POST /pause is not supported"),
+        {
+          name: "RunnerRouteUnsupportedError",
+          status: 405,
+          code: "method_not_allowed",
+          isRouteUnsupported: true,
+        },
+      );
+      runnerSpies.pause.mockRejectedValueOnce(unsupportedErr);
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ error: { code: "NOT_FOUND" } }, 404),
+      );
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+
+      await expect(sandbox.pause!()).rejects.toThrow(/runnerMode: false/);
+    });
+
+    it("should clear readiness cache when a known-regional pause falls back through the account API", async () => {
+      const id = "31000000-0000-0000-0000-000000000111";
+      const unsupportedErr = Object.assign(
+        new Error("runner route POST /pause is not supported"),
+        {
+          name: "RunnerRouteUnsupportedError",
+          status: 405,
+          code: "method_not_allowed",
+          isRouteUnsupported: true,
+        },
+      );
+      runnerSpies.pause.mockRejectedValueOnce(unsupportedErr);
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id, state: "running" }),
+      });
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ data: { id, state: "paused" } }),
+      );
+      runnerSpies.get.mockReset().mockResolvedValueOnce({ state: "stopped" });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.create();
+
+      await sandbox.pause!();
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/pause")),
+      ).toHaveLength(1);
+
+      // The account-API pause fallback cleared the readiness cache, so the
+      // next exec polls GET instead of going straight at the paused sandbox.
+      await expect(sandbox.runCommand("echo after-pause")).rejects.toThrow(
+        /is stopped - not running the command/,
+      );
+      expect(runnerSpies.get).toHaveBeenCalledTimes(1);
+      expect(runnerSpies.exec).not.toHaveBeenCalled();
+    });
+
+    it("should fall back to account API pause on 421 misdirected for a reattached account-API sandbox", async () => {
+      const id = "31000000-0000-0000-0000-000000000109";
+      runnerSpies.pause.mockRejectedValueOnce(
+        Object.assign(new Error("runner request failed with 421 misdirected"), {
+          status: 421,
+          code: "misdirected",
+        }),
+      );
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/pause")) {
+          return jsonResponse({ data: { id, state: "paused" } });
+        }
+        return jsonResponse(sandboxRecord({ id }));
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.sandbox.getById(id);
+      await sandbox!.pause!();
+
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/pause")),
+      ).toHaveLength(1);
     });
   });
 });

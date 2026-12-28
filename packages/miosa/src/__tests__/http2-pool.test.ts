@@ -258,6 +258,33 @@ describe("http2 pool dispatch", () => {
     }
   });
 
+  it("should widen HTTP/2 receive flow-control windows on pooled sessions", async () => {
+    const server = await startServer(250);
+    try {
+      const results = await burst(server.origin, 1);
+      expect(results.every((r) => r.ok)).toBe(true);
+      expect(server.sessionsSeen.size).toBeGreaterThan(0);
+
+      // Give the server a brief tick to apply the client's initial SETTINGS
+      // and connection-level WINDOW_UPDATE frames.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      for (const session of server.sessionsSeen) {
+        expect(session.remoteSettings.initialWindowSize).toBe(4 * 1024 * 1024);
+        expect(session.remoteSettings.maxFrameSize).toBe(256 * 1024);
+        // The session that served the 2-byte "ok" response has consumed 2 bytes
+        // of its 8 MiB receive window; idle sessions stay at the full 8 MiB.
+        expect(session.state.remoteWindowSize).toBeGreaterThanOrEqual(
+          8 * 1024 * 1024 - 64,
+        );
+        expect(session.state.remoteWindowSize).toBeLessThanOrEqual(
+          8 * 1024 * 1024,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("should reject promptly when every connection is refused", async () => {
     const server = await startServer(250);
     const origin = server.origin;
