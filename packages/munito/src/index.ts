@@ -260,10 +260,21 @@ function parseApiError(text: string, fallback: string): { message: string; code?
   return { message: text.trim() || fallback };
 }
 
-async function readCapped(res: Response, maxBytes: number, what: string): Promise<Uint8Array> {
+const ERROR_BODY_MAX_BYTES = 64 * 1024;
+
+async function readCapped(
+  res: Response,
+  maxBytes: number,
+  what: string,
+  controller?: AbortController,
+): Promise<Uint8Array> {
+  const abortStream = async () => {
+    controller?.abort();
+    await res.body?.cancel().catch(() => {});
+  };
   const declared = Number(res.headers.get('content-length') ?? NaN);
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await res.body?.cancel().catch(() => {});
+    await abortStream();
     throw tooLarge(what, maxBytes);
   }
   if (!res.body) {
@@ -279,6 +290,7 @@ async function readCapped(res: Response, maxBytes: number, what: string): Promis
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
+      controller?.abort();
       await reader.cancel().catch(() => {});
       throw tooLarge(what, maxBytes);
     }
@@ -293,6 +305,43 @@ async function readCapped(res: Response, maxBytes: number, what: string): Promis
   return out;
 }
 
+async function readErrorText(res: Response, maxBytes: number): Promise<string> {
+  const cap = Math.min(maxBytes, ERROR_BODY_MAX_BYTES);
+  if (!res.body) {
+    const whole = new Uint8Array(await res.arrayBuffer());
+    return new TextDecoder().decode(whole.subarray(0, cap));
+  }
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const remaining = cap - total;
+    if (value.byteLength >= remaining) {
+      parts.push(value.subarray(0, remaining));
+      total += remaining;
+      await reader.cancel().catch(() => {});
+      break;
+    }
+    parts.push(value);
+    total += value.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
+
+function requestSignal(timeoutMs: number): { controller: AbortController; signal: AbortSignal } {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
+  return { controller, signal };
+}
+
 function authHeaders(apiKey: string, extra?: Record<string, string>): Record<string, string> {
   return {
     Authorization: `Bearer ${apiKey}`,
@@ -301,7 +350,7 @@ function authHeaders(apiKey: string, extra?: Record<string, string>): Record<str
   };
 }
 
-// JSON helper. Returns null on 404; throws MunitoApiError on other non-2xx responses.
+// JSON helper. Returns null on 404; enforces auth.maxResponseBytes before JSON.parse.
 async function apiJson<T>(
   auth: Auth,
   method: string,
@@ -313,18 +362,23 @@ async function apiJson<T>(
     ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     ...extraHeaders,
   });
+  const { controller, signal } = requestSignal(REQUEST_TIMEOUT_MS);
   const res = await fetch(`${auth.baseUrl}${API_PREFIX}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   });
-  if (res.status === 404) return null;
-  const text = await res.text();
+  if (res.status === 404) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
   if (!res.ok) {
+    const text = await readErrorText(res, auth.maxResponseBytes);
     const err = parseApiError(text, res.statusText);
     throw new MunitoApiError(res.status, `Munito API error (${res.status}) on ${method} ${path}: ${err.message}`, err.code);
   }
+  const text = new TextDecoder().decode(await readCapped(res, auth.maxResponseBytes, `${method} ${path}`, controller));
   return (text ? JSON.parse(text) : {}) as T;
 }
 
@@ -779,16 +833,17 @@ function shellPath(filePath: string): string {
 
 async function readFileNative(sandbox: MunitoSandbox, filePath: string): Promise<string> {
   const url = `${sandbox.baseUrl}${API_PREFIX}${sandboxPath(sandbox.id, `/files/content?path=${encodeURIComponent(filePath)}`)}`;
+  const { controller, signal } = requestSignal(REQUEST_TIMEOUT_MS);
   const res = await fetch(url, {
     headers: authHeaders(sandbox.apiKey),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   });
   if (!res.ok) {
-    const text = await res.text();
+    const text = await readErrorText(res, sandbox.maxResponseBytes);
     const err = parseApiError(text, res.statusText);
     throw new MunitoApiError(res.status, `Failed to read ${filePath}: ${err.message}`, err.code);
   }
-  return new TextDecoder().decode(await readCapped(res, sandbox.maxResponseBytes, `File ${filePath}`));
+  return new TextDecoder().decode(await readCapped(res, sandbox.maxResponseBytes, `File ${filePath}`, controller));
 }
 
 async function writeFileNative(sandbox: MunitoSandbox, filePath: string, content: string): Promise<void> {
@@ -801,10 +856,11 @@ async function writeFileNative(sandbox: MunitoSandbox, filePath: string, content
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!res.ok) {
-    const text = await res.text();
+    const text = await readErrorText(res, sandbox.maxResponseBytes);
     const err = parseApiError(text, res.statusText);
     throw new MunitoApiError(res.status, `Failed to write ${filePath}: ${err.message}`, err.code);
   }
+  await res.body?.cancel().catch(() => {});
 }
 
 async function readdirNative(sandbox: MunitoSandbox, dirPath: string): Promise<FileEntry[]> {

@@ -409,6 +409,25 @@ describe('munito adapter HTTP contract', () => {
         }
       }
       if (req.method === 'GET' && req.url.startsWith('/sandboxes/v1/sandboxes/sbx_abc123/files?')) {
+        const path = new URL(req.url, 'http://localhost').searchParams.get('path')!;
+        if (path === '/huge') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.write('{"data":[');
+          const entry = JSON.stringify({
+            name: 'file-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt',
+            path: '/huge/file-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt',
+            type: 'file',
+            size: 1,
+            mode: 0o644,
+            modified_at: 1_750_000_000,
+          });
+          for (let i = 0; i < 40; i += 1) {
+            if (res.destroyed) break;
+            res.write(`${i > 0 ? ',' : ''}${entry}`);
+          }
+          if (!res.destroyed) res.end(']}');
+          return;
+        }
         return json(res, 200, {
           data: [
             { name: 'a.txt', path: '/tmp/a.txt', type: 'file', size: 5, mode: 0o644, modified_at: 1_750_000_000 },
@@ -425,13 +444,16 @@ describe('munito adapter HTTP contract', () => {
       }
       if (req.method === 'POST' && req.url === '/sandboxes/v1/sandboxes/sbx_abc123/exec') {
         const { command } = JSON.parse(req.body) as { command: string };
+        if (command === 'echo big') {
+          return json(res, 200, { exit_code: 0, stdout: 'y'.repeat(2048), stderr: '', duration_ms: 2, timed_out: false, truncated: false });
+        }
         const exitCode = command.startsWith('test -e') ? (files.has('/tmp/a.txt') ? 0 : 1) : 0;
         return json(res, 200, { exit_code: exitCode, stdout: '', stderr: '', duration_ms: 2, timed_out: false, truncated: false });
       }
       json(res, 404, {});
     });
 
-    const provider = munito({ apiKey: 'mto_test', baseUrl, maxResponseBytes: 120 });
+    const provider = munito({ apiKey: 'mto_test', baseUrl, maxResponseBytes: 1024 });
     const sb = await provider.instances.create();
 
     await sb.filesystem.writeFile('/tmp/a.txt', 'hello');
@@ -444,16 +466,15 @@ describe('munito adapter HTTP contract', () => {
       ['sub', 'directory'],
     ]);
 
-    await sb.filesystem.writeFile('/tmp/big.txt', 'x'.repeat(200));
+    await sb.filesystem.writeFile('/tmp/big.txt', 'x'.repeat(2048));
     await expect(sb.filesystem.readFile('/tmp/big.txt')).rejects.toThrow(/maxResponseBytes/);
+    await expect(sb.filesystem.readdir('/huge')).rejects.toThrow(/maxResponseBytes/);
 
     await sb.filesystem.remove('/tmp/a.txt');
     await expect(sb.filesystem.readFile('/tmp/a.txt')).rejects.toBeInstanceOf(MunitoApiError);
 
     // Also verify postExec enforces maxResponseBytes cleanly with no unhandled errors.
-    const tinyProvider = munito({ apiKey: 'mto_test', baseUrl, maxResponseBytes: 10 });
-    const tinySb = await tinyProvider.instances.create();
-    await expect(tinySb.runCommand('echo hello')).rejects.toThrow(/maxResponseBytes/);
+    await expect(sb.runCommand('echo big')).rejects.toThrow(/maxResponseBytes/);
   });
 
   it('lists built-in + custom templates, creates custom templates, and protects built-ins on delete', async () => {
