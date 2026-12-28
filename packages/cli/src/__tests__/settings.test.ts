@@ -687,6 +687,10 @@ describe('the Sandboxes OS rule', () => {
     patch.mockClear();
     await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'linux'], { from: 'user' });
     expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: 'linux' } });
+    patch.mockClear();
+    // none clears the rule, like --pause none.
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'none'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: null } });
   });
 
   async function refused(run: () => Promise<unknown>): Promise<string> {

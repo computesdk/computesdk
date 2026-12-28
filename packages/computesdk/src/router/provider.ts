@@ -78,6 +78,12 @@ export interface PlatformConfig {
   allowUntrustedHost?: boolean;
   /** Applied to every create unless the call overrides it. */
   defaults?: {
+    /**
+     * Sent on every create that names no size, raw resources or `os: 'macos'`. A Mac
+     * has no platform size, so on an org whose Sandboxes OS rule is macOS a create
+     * carrying this default is refused ("pass os: linux"): leave it unset there, or
+     * pass `os` on each create.
+     */
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
     orderType?: 'market' | 'limit';

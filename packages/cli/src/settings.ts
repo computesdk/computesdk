@@ -509,8 +509,8 @@ export function registerSettingsCommands(
     );
   if (lane === 'sandboxes') {
     set.option(
-      '--os <linux|macos>',
-      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (your own Tuist or Offstage key), at each one\'s own Mac shape; a create can still pass --os linux unless routing is locked',
+      '--os <linux|macos|none>',
+      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (your own Tuist or Offstage key), at each one\'s own Mac shape; a create can still pass --os linux unless routing is locked; none (or linux) clears it',
     );
   }
   if (lane === 'actions') {
@@ -591,7 +591,7 @@ export function registerSettingsCommands(
       if (opts.pause !== undefined) {
         rules.requirePause = opts.pause.trim() === 'none' ? null : parsePauseMode(opts.pause, '--pause');
       }
-      if (opts.os !== undefined) rules.defaultOs = parseOs(opts.os);
+      if (opts.os !== undefined) rules.defaultOs = opts.os.trim() === 'none' ? null : parseOs(opts.os);
       if (Object.keys(rules).length > 0) routing.rules = rules;
 
       const settingsBody: Record<string, unknown> = {};
