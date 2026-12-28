@@ -280,6 +280,16 @@ describe('lazy sandbox readiness', () => {
     expect(create.mock.instances[0]).toBe(create.mock.instances[1]);
   });
 
+  test.each([
+    [{}, undefined],
+    [{ useVm: true }, true],
+  ])('creates %j with useVm %s', async (options, useVm) => {
+    mockSandbox();
+    await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create({ name: `vm-${JSON.stringify(options)}`, ...options } as any);
+    const builder = vi.mocked(Sandbox.prototype.create).mock.instances[0] as unknown as Sandbox;
+    expect(builder.stub.config.useVm).toBe(useVm);
+  });
+
   test('uses the supported Node 24 image by default', async () => {
     mockSandbox();
     const fromRegistry = vi.spyOn(Image, 'fromRegistry');
