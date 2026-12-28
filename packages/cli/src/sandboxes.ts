@@ -49,6 +49,7 @@ import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
 import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
+import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -1124,7 +1125,7 @@ export function registerSandboxesCommands(program: Command): void {
   // its parent on the object); both sets use the registrations below.
   const shortcuts = new Command().enablePositionalOptions();
   registerSandboxOperations(shortcuts);
-  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'templates', 'connections']);
+  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'restart', 'move', 'resize', 'templates', 'connections', 'backups']);
   for (const sub of shortcuts.commands) {
     if (rootCommands.has(sub.name())) {
       sub.configureOutput({ outputError: usageErrorOutput });
@@ -1984,6 +1985,15 @@ function registerSandboxOperations(cmd: Command): void {
       }
     });
 
+  const opsDeps = {
+    requireUuidOrImplicit,
+    resolveTwoArgTarget,
+    checkQuietJson,
+    printSnapshot,
+    formatLocalTime,
+  };
+  registerSandboxDirectOpsCommands(cmd, opsDeps);
+
   // One-off org override on every subcommand — sent as X-Org-Slug.
   for (const sub of cmd.commands) {
     sub.option('--org <slug>', 'organization slug for this command (or $COMPUTE_ORG)');
@@ -2001,7 +2011,8 @@ function registerSandboxOperations(cmd: Command): void {
   registerSettingsCommands(cmd, 'sandboxes', nestedCommon, { client, fail, output, usageErrorOutput });
   registerBillingCommands(cmd, nestedCommon, { client, fail, output });
   registerTemplatesCommand(cmd);
-  registerConnectionsCommand(cmd);
+  registerConnectionsCommand(cmd, requireUuidOrImplicit);
+  registerBackupsCommand(cmd, opsDeps);
 }
 
 /** Streams a process's daemon-buffered output to the console until `exit`. */
