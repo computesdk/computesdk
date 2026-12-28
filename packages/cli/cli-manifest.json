@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.8.1",
+  "version": "2.8.2",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
