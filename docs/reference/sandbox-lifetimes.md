@@ -39,7 +39,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [daytona-v0](../../packages/daytona/src/metadata.ts#L131) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
 | [daytona](../../packages/daytona/src/metadata.ts#L131) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |
-| [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
+| [docker](../../packages/docker/src/index.ts#L174) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [ec2-firecrab](../../packages/ec2-firecrab/src/index.ts#L52) | No cap | — | — | Yes | Eligible | No cap (untimed 15 min) |
 | [everstack](../../packages/everstack/src/metadata.ts#L79) | No cap | — | — | Yes | Eligible | 59 min (untimed 5 min) |
@@ -55,7 +55,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [instabox](../../packages/instabox/src/index.ts) | 2 h | — | — | Yes | Excluded | 10 min (untimed 1 min) |
 | [isorun](../../packages/isorun/src/metadata.ts#L89) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
-| [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
+| [k8s](../../packages/k8s/src/index.ts#L315) | No cap | — | — | — | Eligible | No cap |
 | [kedge](../../packages/kedge/src/index.ts#L258) | Unknown | — | — | Yes | Excluded | 10 min |
 | [kosa8](../../packages/kosa8/src/index.ts#L664) | No cap | — | Yes | Yes | Eligible | 90 s |
 | [kubi](../../packages/kubi/src/metadata.ts#L47) | No cap | 5 min | Yes | Yes | Eligible | 1 d |

@@ -477,7 +477,9 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
       list: async (config: CreateosConfig) => {
         const client = resolveClient(config);
         // No catch: a failed list is a broken boundary, not an empty account.
-        const sandboxes = await client.listSandboxes({ limit: 100 });
+        // Omit `limit`: the SDK walks every page by default, while a limit
+        // would silently cap the listing.
+        const sandboxes = await client.listSandboxes();
         return sandboxes.map((sandbox) => {
           return { instance: sandbox, instanceId: sandbox.id };
         });
@@ -710,7 +712,7 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
       list: async (config: CreateosConfig, options?: ListSnapshotsOptions) => {
         const client = resolveClient(config);
         const [snapshots, sandboxes] = await Promise.all([
-          client.snapshots.list(), client.listSandboxes({ limit: 500 }),
+          client.snapshots.list(), client.listSandboxes(),
         ]);
         const sourceId = options?.instanceId ?? options?.sandboxId;
         const entries = [
