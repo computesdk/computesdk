@@ -150,6 +150,30 @@ describe('lazy sandbox readiness', () => {
     expect(script).toMatch(/; nohup sh -c '.*export FOO="bar"\necho "\$HOME"' > \/dev\/null 2>&1 &$/s);
   });
 
+  test('starts commands and relative file paths in the configured workdir, and leaves both alone without one', async () => {
+    const instance = mockSandbox();
+    vi.spyOn(Sandbox, 'connect').mockResolvedValue(instance);
+    const script = () => vi.mocked(instance.exec).mock.lastCall![0][2];
+
+    const plain = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
+    await plain.runCommand('pwd');
+    expect(script()).not.toContain('cd ');
+    await plain.filesystem.writeFile('app.js', '1');
+    expect(instance.fs.writeText).toHaveBeenLastCalledWith('app.js', '1');
+
+    const sandbox = await beam({ token: 'token', workspaceId: 'workspace', workdir: '/root' }).sandbox.create();
+    await sandbox.runCommand('pwd');
+    expect(script()).toContain('cd "/root" || exit 1\npwd');
+    await sandbox.runCommand('pwd', { cwd: 'app' });
+    expect(script()).toContain('cd "/root" || exit 1; cd "app" || exit 1\npwd');
+    await sandbox.filesystem.writeFile('app.js', '1');
+    expect(instance.fs.writeText).toHaveBeenLastCalledWith('/root/app.js', '1');
+    await sandbox.filesystem.readFile('app.js');
+    expect(instance.fs.readText).toHaveBeenLastCalledWith('/root/app.js');
+    await sandbox.filesystem.readdir('/tmp');
+    expect(instance.fs.listFiles).toHaveBeenLastCalledWith('/tmp');
+  });
+
   test('writes and reads files through the native fs API instead of shell arguments', async () => {
     const instance = mockSandbox();
     vi.spyOn(Sandbox, 'connect').mockResolvedValue(instance);

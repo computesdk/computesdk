@@ -106,5 +106,7 @@ interface BeamConfig {
   gatewayUrl?: string;
   /** Request timeout in milliseconds */
   timeout?: number;
+  /** Existing folder commands start in and relative file paths use. Defaults to Beam's /mnt/code */
+  workdir?: string;
 }
 ```
