@@ -56,6 +56,7 @@
   * [bead](providers/bead.md)
   * [Beam](providers/beam.md)
   * [Blaxel](providers/blaxel.md)
+  * [BlinkVM](providers/blinkvm.md)
   * [Boat](providers/boat.md)
   * [BoxLite](providers/boxlite.md)
   * [Brezel](providers/brezel.md)
