@@ -484,6 +484,309 @@ async function streamDetachedLogs(
   }
 }
 
+type StreamExecAttempt =
+  | { kind: 'completed'; stdout: string; stderr: string; exitCode: number }
+  | { kind: 'interrupted'; processId: string; stdout: string; stderr: string }
+  | { kind: 'unsupported' };
+
+const STREAM_EXEC_UNSUPPORTED_STATUSES = new Set([400, 404, 405, 415]);
+
+async function readApiError(response: Response): Promise<MosaicApiError> {
+  const body = await response.text().catch(() => '');
+  let detail = body || response.statusText;
+  try {
+    const parsed = JSON.parse(body) as { error?: string; message?: string; remediation?: string };
+    detail = [parsed.error, parsed.message, parsed.remediation].filter(Boolean).join(': ') || detail;
+  } catch {
+    // Keep the response body as the diagnostic.
+  }
+  return new MosaicApiError(
+    response.status,
+    `Mosaic API request failed (${response.status}): ${detail}`,
+  );
+}
+
+/**
+ * Runs a command over Mosaic's streaming `/exec` endpoint (`stream: true`),
+ * falling back to `/processes` when unsupported or interrupted after start.
+ */
+async function execStreaming(
+  sandbox: MosaicSandbox,
+  cmd: string,
+  options: RunCommandOptions,
+  deadline: number,
+  timeoutMs: number,
+  idempotencyKey: string,
+): Promise<StreamExecAttempt> {
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    throw new CommandTimeoutError(timeoutMs);
+  }
+  const resolved = resolvedConfig(sandbox.config);
+  const controller = new AbortController();
+  const deadlineTimer = setTimeout(
+    () => controller.abort(new CommandTimeoutError(timeoutMs)),
+    remainingMs,
+  );
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let detachDeadlineListener: (() => void) | undefined;
+  let processId: string | undefined;
+  let stdout = '';
+  let stderr = '';
+  let callbackError: unknown;
+  let hasCallbackError = false;
+
+  const invokeCallback = (cb: ((chunk: string) => void) | undefined, chunk: string) => {
+    if (!cb) return;
+    try {
+      cb(chunk);
+    } catch (err) {
+      callbackError = err;
+      hasCallbackError = true;
+      throw err;
+    }
+  };
+
+  try {
+    const start = await withTransientRetries<
+      { kind: 'response'; response: Response } | { kind: 'unsupported' }
+    >(
+      async (attemptTimeoutMs) => {
+        if (controller.signal.aborted) {
+          throw new CommandTimeoutError(timeoutMs);
+        }
+        const attemptController = new AbortController();
+        const onDeadlineAbort = () => attemptController.abort(controller.signal.reason);
+        controller.signal.addEventListener('abort', onDeadlineAbort, { once: true });
+        const detach = () => controller.signal.removeEventListener('abort', onDeadlineAbort);
+        const attemptTimer = setTimeout(
+          () => attemptController.abort(new Error('Mosaic API request timed out')),
+          attemptTimeoutMs,
+        );
+        try {
+          const res = await fetch(
+            `${resolved.baseUrl}/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
+            {
+              method: 'POST',
+              signal: attemptController.signal,
+              headers: {
+                'content-type': 'application/json',
+                accept: 'text/event-stream',
+                'idempotency-key': idempotencyKey,
+                ...(resolved.apiKey ? { authorization: `Bearer ${resolved.apiKey}` } : {}),
+              },
+              body: JSON.stringify({
+                cmd,
+                timeout_ms: timeoutMs,
+                stream: true,
+              }),
+            },
+          );
+          clearTimeout(attemptTimer);
+          if (!res.ok) {
+            const resProcessId = res.headers.get('x-mosaic-process-id') ?? undefined;
+            if (resProcessId) {
+              detach();
+              return { kind: 'response', response: res };
+            }
+            if (STREAM_EXEC_UNSUPPORTED_STATUSES.has(res.status)) {
+              await res.body?.cancel().catch(() => {});
+              detach();
+              return { kind: 'unsupported' };
+            }
+            const apiError = await readApiError(res);
+            detach();
+            if (isDetachedStartUnsupportedError(apiError)) {
+              return { kind: 'unsupported' };
+            }
+            throw apiError;
+          }
+          detachDeadlineListener = detach;
+          return { kind: 'response', response: res };
+        } catch (err) {
+          clearTimeout(attemptTimer);
+          detach();
+          if (controller.signal.aborted) {
+            throw new CommandTimeoutError(timeoutMs);
+          }
+          throw err;
+        }
+      },
+      deadline,
+      timeoutMs,
+      true,
+    );
+    if (start.kind === 'unsupported') {
+      return { kind: 'unsupported' };
+    }
+    const response = start.response;
+    const contentType = response.headers.get('content-type') ?? '';
+    processId = response.headers.get('x-mosaic-process-id') ?? undefined;
+    if (response.ok && contentType.toLowerCase().includes('application/json')) {
+      const data = (await response.json().catch(() => null)) as MarExecResponse | null;
+      if (data && typeof data.exit_code === 'number') {
+        const out = data.stdout ?? '';
+        const err = data.stderr ?? '';
+        if (out) invokeCallback(options.onStdout, out);
+        if (err) invokeCallback(options.onStderr, err);
+        return { kind: 'completed', stdout: out, stderr: err, exitCode: data.exit_code };
+      }
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (processId) {
+        return { kind: 'interrupted', processId, stdout, stderr };
+      }
+      throw await readApiError(response);
+    }
+    if (!contentType.toLowerCase().includes('text/event-stream') || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      if (processId) {
+        return { kind: 'interrupted', processId, stdout, stderr };
+      }
+      throw new MosaicApiError(
+        response.status,
+        `Mosaic API streaming exec returned unexpected content-type: ${contentType || 'none'}`,
+      );
+    }
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+      } else if (done) {
+        buffer += decoder.decode().replace(/\r\n/g, '\n');
+      }
+
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const rawEvent = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf('\n\n');
+
+        let eventName = '';
+        const dataLines: string[] = [];
+        for (const line of rawEvent.split('\n')) {
+          if (line.startsWith(':')) continue;
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            const raw = line.slice(5);
+            dataLines.push(raw.startsWith(' ') ? raw.slice(1) : raw);
+          }
+        }
+        if (dataLines.length === 0) continue;
+
+        let payload: Record<string, unknown>;
+        try {
+          payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+        } catch (err) {
+          if (processId) {
+            return { kind: 'interrupted', processId, stdout, stderr };
+          }
+          throw err;
+        }
+
+        if (eventName === 'start' && typeof payload.process_id === 'string') {
+          processId = payload.process_id;
+          continue;
+        }
+        if (eventName === 'stdout' && typeof payload.text === 'string') {
+          stdout += payload.text;
+          invokeCallback(options.onStdout, payload.text);
+          continue;
+        }
+        if (eventName === 'stderr' && typeof payload.text === 'string') {
+          stderr += payload.text;
+          invokeCallback(options.onStderr, payload.text);
+          continue;
+        }
+        if (eventName === 'exit') {
+          const termination =
+            payload.termination && typeof payload.termination === 'object'
+              ? (payload.termination as { timed_out?: boolean })
+              : undefined;
+          if (
+            payload.state === 'timed_out' ||
+            payload.timed_out === true ||
+            termination?.timed_out === true
+          ) {
+            processId = undefined;
+            throw new CommandTimeoutError(timeoutMs);
+          }
+          const exitCode = typeof payload.exit_code === 'number' ? payload.exit_code : 1;
+          return { kind: 'completed', stdout, stderr, exitCode };
+        }
+        if (eventName === 'error') {
+          if (typeof payload.process_id === 'string') processId = payload.process_id;
+          if (processId) {
+            return { kind: 'interrupted', processId, stdout, stderr };
+          }
+          const message =
+            typeof payload.message === 'string'
+              ? payload.message
+              : typeof payload.error === 'string'
+                ? payload.error
+                : 'Streaming exec failed';
+          throw new MosaicApiError(502, `Mosaic API streaming exec failed: ${message}`);
+        }
+      }
+
+      if (done) {
+        if (processId) {
+          return { kind: 'interrupted', processId, stdout, stderr };
+        }
+        throw new MosaicApiError(502, 'Mosaic API streaming exec ended before process start');
+      }
+    }
+  } catch (error) {
+    if (hasCallbackError) {
+      if (processId) {
+        await killProcessBestEffort(
+          sandbox.config,
+          `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes/${encodeURIComponent(processId)}`,
+        );
+      }
+      throw callbackError;
+    }
+    if (controller.signal.aborted && (controller.signal.reason instanceof CommandTimeoutError || Date.now() >= deadline)) {
+      if (processId) {
+        await killProcessBestEffort(
+          sandbox.config,
+          `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes/${encodeURIComponent(processId)}`,
+        );
+      }
+      throw new CommandTimeoutError(timeoutMs);
+    }
+    if (error instanceof CommandTimeoutError) {
+      if (processId) {
+        await killProcessBestEffort(
+          sandbox.config,
+          `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes/${encodeURIComponent(processId)}`,
+        );
+      }
+      throw error;
+    }
+    if (error instanceof MosaicApiError) {
+      throw error;
+    }
+    if (processId) {
+      return { kind: 'interrupted', processId, stdout, stderr };
+    }
+    throw error;
+  } finally {
+    if (reader) {
+      await reader.cancel().catch(() => {});
+    }
+    detachDeadlineListener?.();
+    clearTimeout(deadlineTimer);
+  }
+}
+
 async function execDetached(
   sandbox: MosaicSandbox,
   command: string,
@@ -496,66 +799,17 @@ async function execDetached(
   const basePath = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/processes`;
   const cmd = commandWithOptions(command, options);
 
-  let startedProcess: MarProcessInfo;
-  try {
-    startedProcess = await withTransientRetries(
-      (attemptTimeoutMs) =>
-        request<MarProcessInfo>(
-          sandbox.config,
-          basePath,
-          {
-            method: 'POST',
-            headers: { 'idempotency-key': idempotencyKey },
-            body: JSON.stringify({
-              cmd,
-              timeout_ms: timeoutMs,
-              pty: false,
-            }),
-          },
-          attemptTimeoutMs,
-          'exec',
-        ),
-      deadline,
-      timeoutMs,
-      true,
-    );
-  } catch (error) {
-    // Edge refuses keyed /processes for keep_no_output orgs and isolated live
-    // recovery refuses daemon-owned process deadlines, both before launch.
-    if (isDetachedStartUnsupportedError(error)) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) throw new CommandTimeoutError(timeoutMs);
-      return exec(sandbox, command, { ...options, timeout: remainingMs });
-    }
-    throw error;
+  const streamedExec = await execStreaming(sandbox, cmd, options, deadline, timeoutMs, idempotencyKey);
+  if (streamedExec.kind === 'completed') {
+    return {
+      stdout: streamedExec.stdout,
+      stderr: streamedExec.stderr,
+      exitCode: streamedExec.exitCode,
+      durationMs: performance.now() - started,
+    };
   }
 
-  const processPath = `${basePath}/${encodeURIComponent(startedProcess.id)}`;
-  // Close stdin explicitly so commands reading stdin receive EOF on both Linux and Windows.
-  if (startedProcess.state === 'running') {
-    try {
-      await withTransientRetries(
-        (attemptTimeoutMs) =>
-          request<void>(
-            sandbox.config,
-            `${processPath}/input`,
-            {
-              method: 'POST',
-              body: JSON.stringify({ data: '', close: true }),
-            },
-            attemptTimeoutMs,
-            'exec',
-          ),
-        deadline,
-        timeoutMs,
-      );
-    } catch (error) {
-      if (!(error instanceof MosaicApiError && (error.status === 400 || error.status === 404 || error.status === 409))) {
-        await killProcessBestEffort(sandbox.config, processPath);
-        throw error;
-      }
-    }
-  }
+  let processPath: string;
   let stdout = '';
   let stderr = '';
   let stdoutOffset = 0;
@@ -564,24 +818,94 @@ async function execDetached(
   let finishedAt: number | undefined;
   let streamFinished = false;
 
-  try {
-    const streamed = await streamDetachedLogs(
-      sandbox,
-      processPath,
-      options,
-      deadline,
-      timeoutMs,
-      { stdout, stderr, stdoutOffset, stderrOffset, finishedAt },
-    );
-    stdout = streamed.stdout;
-    stderr = streamed.stderr;
-    stdoutOffset = streamed.stdoutOffset;
-    stderrOffset = streamed.stderrOffset;
-    finishedAt = streamed.finishedAt;
-    streamFinished = streamed.finished;
-  } catch (error) {
-    await killProcessBestEffort(sandbox.config, processPath);
-    throw error;
+  if (streamedExec.kind === 'interrupted') {
+    processPath = `${basePath}/${encodeURIComponent(streamedExec.processId)}`;
+    stdout = streamedExec.stdout;
+    stderr = streamedExec.stderr;
+    const encoder = new TextEncoder();
+    stdoutOffset = encoder.encode(stdout).length;
+    stderrOffset = encoder.encode(stderr).length;
+  } else {
+    let startedProcess: MarProcessInfo;
+    try {
+      startedProcess = await withTransientRetries(
+        (attemptTimeoutMs) =>
+          request<MarProcessInfo>(
+            sandbox.config,
+            basePath,
+            {
+              method: 'POST',
+              headers: { 'idempotency-key': idempotencyKey },
+              body: JSON.stringify({
+                cmd,
+                timeout_ms: timeoutMs,
+                pty: false,
+              }),
+            },
+            attemptTimeoutMs,
+            'exec',
+          ),
+        deadline,
+        timeoutMs,
+        true,
+      );
+    } catch (error) {
+      // Edge refuses keyed /processes for keep_no_output orgs and isolated live
+      // recovery refuses daemon-owned process deadlines, both before launch.
+      if (isDetachedStartUnsupportedError(error)) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) throw new CommandTimeoutError(timeoutMs);
+        return exec(sandbox, command, { ...options, timeout: remainingMs });
+      }
+      throw error;
+    }
+
+    processPath = `${basePath}/${encodeURIComponent(startedProcess.id)}`;
+    // Close stdin explicitly so commands reading stdin receive EOF on both Linux and Windows.
+    if (startedProcess.state === 'running') {
+      try {
+        await withTransientRetries(
+          (attemptTimeoutMs) =>
+            request<void>(
+              sandbox.config,
+              `${processPath}/input`,
+              {
+                method: 'POST',
+                body: JSON.stringify({ data: '', close: true }),
+              },
+              attemptTimeoutMs,
+              'exec',
+            ),
+          deadline,
+          timeoutMs,
+        );
+      } catch (error) {
+        if (!(error instanceof MosaicApiError && (error.status === 400 || error.status === 404 || error.status === 409))) {
+          await killProcessBestEffort(sandbox.config, processPath);
+          throw error;
+        }
+      }
+    }
+
+    try {
+      const streamed = await streamDetachedLogs(
+        sandbox,
+        processPath,
+        options,
+        deadline,
+        timeoutMs,
+        { stdout, stderr, stdoutOffset, stderrOffset, finishedAt },
+      );
+      stdout = streamed.stdout;
+      stderr = streamed.stderr;
+      stdoutOffset = streamed.stdoutOffset;
+      stderrOffset = streamed.stderrOffset;
+      finishedAt = streamed.finishedAt;
+      streamFinished = streamed.finished;
+    } catch (error) {
+      await killProcessBestEffort(sandbox.config, processPath);
+      throw error;
+    }
   }
 
   for (; !streamFinished;) {
