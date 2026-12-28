@@ -93,6 +93,86 @@ describe('kedge wire mapping', () => {
     }
   })
 
+  const DIRECT = 'https://host1.example/secret'
+
+  it('sends everything after create to the direct URL, without the API token', async () => {
+    const calls = mockKedgeApi(call => {
+      if (call.url.endsWith('/preview')) return { body: { url: 'https://preview.example' } }
+      if (call.url.endsWith('/snapshots')) return { body: { ...SANDBOX_RECORD, id: 'snp_1' } }
+      if (call.url.endsWith('/exec')) return { body: { exit_code: 0 } }
+      if (call.url.includes('/files?')) return { rawText: 'text' }
+      return { body: { ...SANDBOX_RECORD, direct_url: DIRECT } }
+    })
+    const provider = kedge(CONFIG)
+    const sandbox = await provider.instances.create()
+    expect(JSON.stringify(sandbox.getInstance())).not.toContain('secret')
+    await sandbox.runCommand('true')
+    await sandbox.filesystem.writeFile('/a', 'x')
+    await sandbox.filesystem.writeFile('/b', 'x'.repeat(1024 * 1024))
+    expect(await sandbox.filesystem.readFile('/a')).toBe('text')
+    await sandbox.filesystem.remove('/a')
+    await sandbox.getInfo()
+    await sandbox.pause?.()
+    await sandbox.resume?.()
+    await sandbox.getUrl({ port: 3000 })
+    await provider.snapshot!.create(sandbox.instanceId)
+    await provider.instances.getById(sandbox.instanceId)
+    await provider.instances.destroy(sandbox.instanceId)
+    const [create, ...rest] = calls
+    expect(create.url).toBe('https://kedge.example/api/sandboxes')
+    expect(rest.map(c => `${c.method} ${c.url.replace(DIRECT, '')}`)).toEqual([
+      'POST /exec', 'PUT /files?path=%2Fa', 'POST /files?path=%2Fb&size=1048576', 'GET /files?path=%2Fa',
+      'DELETE /files?path=%2Fa', 'GET ', 'POST /pause', 'POST /resume', 'POST /preview', 'POST /snapshots', 'GET ',
+      // getById also restores the saved egress policy.
+      'GET /files?path=%2Ftmp%2Fcomputesdk-egress%2Fcurrent.json', 'DELETE ',
+    ])
+    for (const call of rest) expect(call.headers).not.toHaveProperty('Authorization')
+    await provider.instances.getById(sandbox.instanceId)
+    expect(calls[14].url).toBe('https://kedge.example/api/sandboxes/sbx_test')
+  })
+
+  it.each([
+    ['expired', undefined],
+    ['refused', { syscall: 'connect', code: 'ECONNREFUSED' }],
+    ['unresolved', { syscall: 'getaddrinfo', code: 'ENOTFOUND' }],
+    ['blocked by a proxy', { code: 'UND_ERR_ABORTED', message: 'Proxy response (403) !== 200 when HTTP Tunneling' }],
+    ['untrusted', { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }],
+    ['for another host', { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }],
+  ])('sends a command to the API when the direct URL is %s', async (_name, cause) => {
+    const calls = mockKedgeApi(call => {
+      if (!call.url.startsWith(DIRECT)) return { body: { ...SANDBOX_RECORD, direct_url: DIRECT, exit_code: 0 } }
+      if (cause) throw Object.assign(new TypeError('fetch failed'), { cause })
+      return { status: 401 }
+    })
+    const sandbox = await kedge(CONFIG).instances.create()
+    await sandbox.runCommand('true')
+    await sandbox.runCommand('true')
+    const api = 'https://kedge.example/api/sandboxes/sbx_test/exec'
+    expect(calls.slice(1).map(c => c.url)).toEqual([`${DIRECT}/exec`, api, api])
+    for (const call of calls.slice(2)) expect(call.headers).toMatchObject({ Authorization: 'Bearer test-token' })
+  })
+
+  it('after a lost connection, repeats a read but nothing that changes the sandbox', async () => {
+    const calls = mockKedgeApi(call => {
+      if (call.url.startsWith(DIRECT)) throw Object.assign(new TypeError(`error sending request for url (${call.url})`), { cause: { code: 'ECONNRESET', syscall: 'read' } })
+      return { body: { ...SANDBOX_RECORD, direct_url: DIRECT, exit_code: 0 } }
+    })
+    const sandbox = await kedge(CONFIG).instances.create()
+    const error = await sandbox.runCommand('true').catch(e => e)
+    expect(error.message).toBe('Kedge request to sandbox sbx_test failed: Lost the connection to the sandbox host (ECONNRESET)')
+    expect(String(error.stack)).not.toContain('secret')
+    expect(calls).toHaveLength(2)
+
+    const api = 'https://kedge.example/api/sandboxes/sbx_test'
+    await sandbox.runCommand('true')
+    expect(calls[2].url).toBe(`${api}/exec`)
+    await sandbox.getInfo()
+    await sandbox.getInfo()
+    expect(calls.slice(3).map(c => c.url)).toEqual([api, DIRECT, api])
+    await expect(sandbox.filesystem.writeFile('/a', 'x')).rejects.toThrow('ECONNRESET')
+    expect(calls).toHaveLength(7)
+  })
+
   it('preserves literal text and the previous file if a shell upload fails midway', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'kedge-write-'))
     try {
@@ -292,7 +372,7 @@ describe('kedge wire mapping', () => {
     const provider = kedge(CONFIG)
     const sandbox = await provider.instances.create()
 
-    const result = await sandbox.runCommand('node -v', { timeout: 30_000 })
+    const result = await sandbox.runCommand('node -v', { timeout: 29_400 })
 
     expect(result.stdout).toBe('v22.19.0\n')
     expect(result.exitCode).toBe(0)
@@ -341,7 +421,7 @@ describe('kedge wire mapping', () => {
     expect(calls).toHaveLength(1)
   }, 500)
 
-  it('opts in to CPU burst only on a one-CPU instance', async () => {
+  it('sets CPU burst only when asked and only on a one-CPU instance', async () => {
     const calls = mockKedgeApi(() => ({ status: 201, body: SANDBOX_RECORD }))
     const { instances, sizes } = kedge(CONFIG)
     expect(sizes!.resolve('sm', { cpuBurst: true }).status).toBe('supported')
@@ -351,41 +431,22 @@ describe('kedge wire mapping', () => {
     expect(calls[0].body).toMatchObject({ cpus: 1, memory_mb: 2048, cpu_burst: true })
     await instances.create({ cpus: 1 })
     expect(calls[1].body.cpu_burst).toBeUndefined()
+    await instances.create({ cpus: 1, cpuBurst: false, scratchMode: 'ephemeral' })
+    expect(calls[2].body).toMatchObject({ cpu_burst: false, scratch_mode: 'ephemeral' })
     await expect(instances.create({ cpus: 2, cpuBurst: true })).rejects.toThrow(/cpuBurst/)
-    await expect(instances.create({ snapshotId: 'snap', cpuBurst: true })).rejects.toThrow(/cpuBurst/)
-    expect(calls).toHaveLength(2)
+    for (const cpuBurst of [true, false]) {
+      await expect(instances.create({ snapshotId: 'snap', cpuBurst })).rejects.toThrow(/restores keep.*cpuBurst/)
+    }
+    expect(calls).toHaveLength(3)
   }, 500)
 
-  it('requests scratch mode explicitly and cleans up a sandbox that ignored it', async () => {
-    const calls = mockKedgeApi(({ body }) => ({
-      body: { ...SANDBOX_RECORD, scratch_mode: body.scratch_mode === 'ephemeral' ? 'ephemeral' : undefined },
-    }))
-    const provider = kedge(CONFIG)
-    await provider.instances.create()
-    expect(calls[0].body).not.toHaveProperty('scratch_mode')
-    await provider.instances.create({ scratchMode: 'ephemeral' })
-    expect(calls[1].body.scratch_mode).toBe('ephemeral')
-    await expect(provider.instances.create({ scratchMode: 'recoverable' })).rejects.toThrow(/did not confirm/)
-    expect(calls[3].method).toBe('DELETE')
-    expect(calls[3].url).toContain(`/sandboxes/${SANDBOX_RECORD.id}`)
-  })
-
-  it('identifies the sandbox when scratch mode cleanup fails', async () => {
-    mockKedgeApi(({ method }) => method === 'DELETE' ? { status: 503 } : { body: SANDBOX_RECORD })
-    await expect(kedge(CONFIG).instances.create({ scratchMode: 'recoverable' })).rejects.toMatchObject({
-      message: expect.stringMatching(/scratchMode=recoverable.*sbx_test.*may still be running/),
-      cause: { status: 503 },
-    })
-  })
-
-  it('maps image, snapshotId, hardDeadline, volumes, and sizeClass on create', async () => {
+  it('maps image, snapshotId, volumes, and sizeClass on create', async () => {
     const calls = mockKedgeApi(() => ({ status: 201, body: SANDBOX_RECORD }))
     const provider = kedge(CONFIG)
 
-    await provider.instances.create({ image: 'ubuntu:24.04', hardDeadline: true })
+    await provider.instances.create({ image: 'ubuntu:24.04' })
     expect(calls[0].body.image).toBe('ubuntu:24.04')
     expect(calls[0].body.runtime).toBeUndefined()
-    expect(calls[0].body.hard_deadline).toBe(true)
 
     await provider.instances.create({ snapshotId: 'snp1_abc' })
     expect(calls[1].body.snapshot_id).toBe('snp1_abc')
@@ -414,7 +475,15 @@ describe('kedge wire mapping', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('reports the current status and renewed deadline across pause and resume', async () => {
+  it('reports no deadline for a sandbox that never expires', async () => {
+    mockKedgeApi(() => ({ body: { ...SANDBOX_RECORD, expires_at: undefined } }))
+    const sandbox = await kedge(CONFIG).instances.getById(SANDBOX_RECORD.id)
+    const info = await sandbox!.getInfo()
+    expect(info.timeout).toBe(0)
+    expect(info.metadata?.expiresAt).toBeUndefined()
+  })
+
+  it('reports the current status and deadline across pause and resume', async () => {
     let record = SANDBOX_RECORD
     mockKedgeApi(({ url }) => {
       if (url.endsWith('/pause')) record = { ...record, status: 'paused' }
@@ -478,11 +547,11 @@ describe('kedge wire mapping', () => {
     expect(result.stderr).toBe('not found')
   })
 
-  it('surfaces the account sandbox limit distinctly from other failures', async () => {
-    mockKedgeApi(() => ({ status: 429, body: { error: 'account sandbox limit reached' } }))
+  it('says which account limit was reached', async () => {
+    mockKedgeApi(() => ({ status: 429, body: { error: 'sandbox storage limit reached' } }))
     const provider = kedge(CONFIG)
 
-    await expect(provider.instances.create()).rejects.toThrow(/sandbox limit reached/i)
+    await expect(provider.instances.create()).rejects.toThrow(/storage limit reached/)
   })
 
   it('surfaces an auth failure without echoing the token', async () => {
@@ -635,7 +704,7 @@ describe('kedge wire mapping', () => {
         }
         vi.stubEnv('KEDGE_DISABLE_H2', '')
         vi.stubEnv('KEDGE_IO_THREADS', '')
-        vi.stubEnv('KEDGE_PRECONNECT', '')
+        vi.stubEnv('KEDGE_PRECONNECT', '0')
         const { kedge } = await import('../index')
         const context = tls.createSecureContext({ ca: readFileSync(cert) })
         vi.spyOn(tls, 'createSecureContext').mockReturnValueOnce(context)
