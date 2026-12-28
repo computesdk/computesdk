@@ -79,6 +79,7 @@
   * [floo](providers/floo.md)
   * [Freestyle](providers/freestyle.md)
   * [getrollouts](providers/getrollouts.md)
+  * [GMI Cloud](providers/gmi.md)
   * [GravixLayer](providers/gravixlayer.md)
   * [Groundbox](providers/groundbox.md)
   * [Heaven](providers/heaven.md)
