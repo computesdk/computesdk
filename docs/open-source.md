@@ -18,6 +18,7 @@ These references describe the common interfaces used by direct adapters. For hos
 * [Sandbox sizes](reference/sizes.md)
 * [Sandbox regions](reference/regions.md)
 * [Sandbox GPUs](reference/gpus.md)
+* [Sandbox operating systems](reference/os.md)
 
 ## Contributing
 

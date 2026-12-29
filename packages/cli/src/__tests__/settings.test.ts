@@ -677,6 +677,66 @@ describe('minimum lifetime rule', () => {
   });
 });
 
+describe('the Sandboxes OS rule', () => {
+  // Ways it can go wrong: --os sends the wrong field or a bad value, the
+  // Actions lane offers it (its jobs pick their OS from runs-on), or settings
+  // misreports what a create that names no OS boots.
+  it('--os sets the rule on the Sandboxes router', async () => {
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'macos'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: 'macos' } });
+    patch.mockClear();
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'linux'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: 'linux' } });
+    patch.mockClear();
+    // none clears the rule, like --pause none.
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'none'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: null } });
+  });
+
+  async function refused(run: () => Promise<unknown>): Promise<string> {
+    let errText = '';
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation((...a) => void (errText += a.join(' ')));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => ((errText += String(chunk)), true));
+    try {
+      await run();
+    } catch {
+      /* exit */
+    } finally {
+      expect(exit).toHaveBeenCalledWith(1);
+      exit.mockRestore();
+      err.mockRestore();
+      stderr.mockRestore();
+    }
+    expect(patch).not.toHaveBeenCalled();
+    return errText;
+  }
+
+  it('refuses an unknown --os before any request, and Actions has no --os', async () => {
+    expect(await refused(() => buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'windows'], { from: 'user' })))
+      .toMatch(/--os must be linux or macos/);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await expect(buildActions().parseAsync(['actions', 'settings', 'set', '--os', 'macos'], { from: 'user' }))
+        .rejects.toMatchObject({ code: 'commander.unknownOption' });
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('settings shows the OS rule', async () => {
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null, requirePause: null, defaultOs: 'macos' } });
+    let out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/OS\s+macos/);
+    mockGets(SANDBOX_SETTINGS, { ...ROUTING, rules: { minLifetimeMs: null, requirePause: null, defaultOs: null } });
+    out = await captureStdout(() => buildSandboxes().parseAsync(['sandboxes', 'settings'], { from: 'user' }));
+    expect(out).toMatch(/OS\s+linux/);
+  });
+});
+
 describe('routing strategy labels', () => {
   it('names the promo pool strategy, and prints an unknown one as sent', async () => {
     mockGets(SANDBOX_SETTINGS, { ...ROUTING, strategy: 'free' });

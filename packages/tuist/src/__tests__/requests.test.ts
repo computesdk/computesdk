@@ -16,6 +16,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tuist } from '../index';
+import { tuistMetadata } from '../metadata';
 
 const record = (body: Record<string, unknown> = {}) => ({
   id: '11111111-1111-1111-1111-111111111111',
@@ -77,6 +78,38 @@ describe('Tuist size classes', () => {
     [{ sizeClass: '2xl' }, 'unsupported'],
     [{ sizeClass: 'lg', platform: 'darwin' }, 'unsupported'],
     [{ sizeClass: 'md', vcpus: 2 }, 'conflict'],
+  ])('rejects %j with %s before any request', async (options, code) => {
+    const { calls, provider } = stubApi();
+    await expect(provider.instances.create(options as any)).rejects.toMatchObject({ code });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('Tuist operating systems', () => {
+  // Ways `os` could go wrong here: macOS boots Linux (the native `platform` not
+  // set), the metadata entry needs credentials or says something the provider
+  // doesn't, a macOS size is resolved as the Linux shape, or `os` and a native
+  // `platform` that disagree silently pick one.
+  it('declares Linux and macOS from the metadata entry, without credentials', () => {
+    vi.stubEnv('TUIST_TOKEN', '');
+    expect(tuistMetadata().os.list()).toEqual(['linux', 'macos']);
+    expect(tuistMetadata({ platform: 'darwin' }).os.list()).toEqual(['macos', 'linux']);
+    expect(tuistMetadata().sizes.resolve('xl', { os: 'macos' })).toMatchObject({ status: 'supported', resolved: { vcpus: 8, memoryMiB: 16384 } });
+    expect(tuistMetadata().sizes.resolve('lg', { os: 'macos' })).toMatchObject({ status: 'unsupported' });
+    expect(tuistMetadata().sizes.resolve('lg')).toMatchObject({ status: 'supported' });
+  });
+
+  it('boots macOS for os macos, with the macOS shape for a size', async () => {
+    const { calls, provider } = stubApi();
+    await provider.instances.create({ os: 'macos' });
+    expect(calls[0].body).toEqual({ platform: 'darwin', wait_for_capacity: false });
+    await provider.instances.create({ os: 'macos', sizeClass: 'xl' });
+    expect(calls[1].body).toEqual({ platform: 'darwin', vcpus: 8, memory_mb: 16384, wait_for_capacity: false });
+  });
+
+  it.each([
+    [{ os: 'macos', sizeClass: 'lg' }, 'unsupported'],
+    [{ os: 'linux', platform: 'darwin' }, 'conflict'],
   ])('rejects %j with %s before any request', async (options, code) => {
     const { calls, provider } = stubApi();
     await expect(provider.instances.create(options as any)).rejects.toMatchObject({ code });

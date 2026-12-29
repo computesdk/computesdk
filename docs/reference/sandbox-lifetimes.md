@@ -77,7 +77,7 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
 | [novita](../../packages/novita/src/metadata.ts#L100) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
 | [offbox](../../packages/offbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
-| [offstage](../../packages/offstage/src/index.ts#L596) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
+| [offstage](../../packages/offstage/src/metadata.ts#L62) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
 | [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
@@ -100,6 +100,7 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
+| [tuist](../../packages/tuist/src/metadata.ts#L107) | 1 d | 2 h | Yes | Yes | Excluded | 6 h (untimed 10 min) |
 | [uno](../../packages/uno/src/metadata.ts#L116) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | No cap | — | — | Yes | Eligible | 5 min |
 | [vercel](../../packages/vercel/src/metadata.ts#L94) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |

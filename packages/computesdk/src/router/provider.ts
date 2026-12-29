@@ -5,6 +5,7 @@
  * transport in `client.ts`.
  */
 import { REGION_CLASSES, getRegionRequest } from '../regions';
+import { INSTANCE_OS, getInstanceOs } from '../os';
 import { randomUUID } from 'node:crypto';
 import { defineProvider } from '../provider/index';
 import { emitProcessDiff } from '../provider/factory';
@@ -77,6 +78,12 @@ export interface PlatformConfig {
   allowUntrustedHost?: boolean;
   /** Applied to every create unless the call overrides it. */
   defaults?: {
+    /**
+     * Sent on every create that names no size, raw resources or `os: 'macos'`. A Mac
+     * has no platform size, so on an org whose Sandboxes OS rule is macOS a create
+     * carrying this default is refused ("pass os: linux"): leave it unset there, or
+     * pass `os` on each create.
+     */
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
     orderType?: 'market' | 'limit';
@@ -277,7 +284,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
-  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause',
+  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause', 'os',
   'template', 'modules', 'connections', 'repos', 'prompt', 'setupScript',
 ]);
 
@@ -362,7 +369,8 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   }
   const hasResources = Object.keys(resources).length > 0;
 
-  const size = opts.size ?? (hasResources ? undefined : config.defaults?.size);
+  // A Mac boots at its provider's own shape, so a configured default size isn't applied to it.
+  const size = opts.size ?? (hasResources || opts.os === 'macos' ? undefined : config.defaults?.size);
   if (size && hasResources) {
     throw invalidArgument('size and resources are mutually exclusive: pass one or the other');
   }
@@ -380,6 +388,9 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
     body.regionClass = regionRequest.requested;
     if (opts.regionMode !== undefined) body.regionMode = regionRequest.mode;
   }
+
+  // The platform only places the sandbox on a provider that boots this OS.
+  if (opts.os !== undefined) body.os = getInstanceOs(opts.os);
 
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
   // The platform only places the sandbox on a provider that can keep it running this long.
@@ -547,6 +558,11 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
     routed: true,
     support: () => ({ placement: 'selectable', regions: Object.fromEntries(REGION_CLASSES.map(area => [area, [area]])) }),
     nativeOptions: () => ({}),
+  },
+  // The platform router picks a provider that boots the requested OS.
+  os: {
+    routed: true,
+    supported: () => INSTANCE_OS,
   },
   methods: {
     instances: {

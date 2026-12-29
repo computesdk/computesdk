@@ -57,6 +57,8 @@ import { resolveLifetimeOptions, validateExtendMs } from '../lifetime';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
 import { InstanceGpuError, getGpuRequest, type InstanceGpuManager, type InstanceGpuMetadata } from '../gpus';
 import { applyGpuPatch, createInstanceGpuManager, type InstanceGpuResolver } from './gpus.js';
+import { InstanceOsError, getInstanceOs, type InstanceOsManager } from '../os';
+import { applyOsPatch, createOsManager, type InstanceOsResolver } from './os.js';
 import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
@@ -472,6 +474,8 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
   regions?: RegionResolver<TConfig>;
   /** Pure local GPU declarations and native request resolution. */
   gpus?: InstanceGpuResolver<TConfig>;
+  /** Which operating systems the adapter boots, and the native options that boot each. Omitted: Linux only. */
+  os?: InstanceOsResolver<TConfig>;
   methods: {
     /** Instance lifecycle methods (canonical key). */
     instances?: InstanceMethods<TInstance, TConfig>;
@@ -1199,7 +1203,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     private config: TConfig,
     private providerName: string,
     private methods: InstanceMethods<TInstance, TConfig>,
-    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager },
+    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager; readonly os: InstanceOsManager },
     private runtimeMode: 'shell' | 'daemond' = 'shell'
   ) {
     if (methods.pause && methods.resume) {
@@ -1267,6 +1271,13 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const gpuRequest = getGpuRequest(options);
     throwIfAborted(options?.signal);
     options = resolveLifetimeOptions(this.providerName, this.lifetime, options);
+    // OS first: its native options (Tuist's `platform: 'darwin'`) decide which shapes the size resolver offers.
+    if (options?.os !== undefined && !this.providerInstance.os.routed) {
+      const resolution = this.providerInstance.os.resolve(getInstanceOs(options.os));
+      if (resolution.status !== 'supported') throw new InstanceOsError('unsupported', resolution.reason, resolution);
+      const { os: _os, ...nativeRequest } = options;
+      options = applyOsPatch(nativeRequest, resolution.nativeOptions);
+    }
     const rawSizeClass = options?.sizeClass;
     let sizing: InstanceSizeMetadata | undefined;
     if (standardRequest && options) {
@@ -1496,6 +1507,7 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly gpus: InstanceGpuManager;
+  readonly os: InstanceOsManager;
   readonly instances: ProviderInstanceManager<TInstance>;
   /** @deprecated Use `instances`. Always the same manager object. */
   readonly sandbox: ProviderInstanceManager<TInstance>;
@@ -1512,6 +1524,8 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
     Object.defineProperty(this, 'regions', { writable: false, configurable: false });
     this.gpus = createInstanceGpuManager(config, providerConfig.gpus);
     Object.defineProperty(this, 'gpus', { writable: false, configurable: false });
+    this.os = createOsManager(config, providerConfig.os);
+    Object.defineProperty(this, 'os', { writable: false, configurable: false });
 
     const instanceMethods = providerConfig.methods.instances ?? providerConfig.methods.sandbox;
     if (!instanceMethods) {
@@ -1568,7 +1582,7 @@ function splitProcessRuntime<TConfig>(rawConfig: TConfig & ProcessRuntimeOptions
  */
 export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnapshot = any, TVolume extends Volume = Volume>(
   providerConfig: ProviderConfig<TInstance, TConfig, TTemplate, TSnapshot, TVolume>
-): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager } {
+): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager; readonly os: InstanceOsManager } {
   return (config: TConfig & ProcessRuntimeOptions) => {
     return new GeneratedProvider(config, providerConfig);
   };
