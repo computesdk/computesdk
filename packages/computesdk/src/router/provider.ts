@@ -590,7 +590,11 @@ async function runTrackedCommand(
         const exitCode = status.exitCode ?? 128;
         const result: CommandResult = { stdout: status.stdout, stderr: status.stderr, exitCode, durationMs };
         // The daemon kills a job at its timeout: by signal, or 124 from a timeout wrapper.
-        if (durationMs >= options.timeout && (status.signal !== null || exitCode === 124)) result.timedOut = true;
+        // Either way it exits 124, as a timed-out command does on every other path.
+        if (durationMs >= options.timeout && (status.signal !== null || exitCode === 124)) {
+          result.timedOut = true;
+          result.exitCode = 124;
+        }
         const stdoutBytes = status.stdoutBytes ?? undefined;
         const stderrBytes = status.stderrBytes ?? undefined;
         if (stdoutBytes !== undefined) result.stdoutBytes = stdoutBytes;

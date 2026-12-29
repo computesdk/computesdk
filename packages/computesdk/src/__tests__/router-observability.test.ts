@@ -154,12 +154,15 @@ describe('platform runCommand results', () => {
 
     const result = await sandbox.runCommand('build', { timeout: 800_000 });
 
-    expect(result).toMatchObject({ exitCode: 128, timedOut: true, truncated: true, stdout: 'tail', stdoutBytes: 9_000_000 });
+    // Killed by a signal at its timeout: 124, as on every other path, not 128.
+    expect(result).toMatchObject({ exitCode: 124, timedOut: true, truncated: true, stdout: 'tail', stdoutBytes: 9_000_000 });
     expect(String(warn.mock.calls[0][0])).toContain('Redirect it to a file');
 
     // Killed long before its timeout: a signal, not a timeout.
     exited = { signal: 'SIGTERM', exitedAt: '2026-12-28T00:00:05.000Z' };
-    expect((await sandbox.runCommand('build', { timeout: 800_000 })).timedOut).toBeUndefined();
+    const killed = await sandbox.runCommand('build', { timeout: 800_000 });
+    expect(killed.timedOut).toBeUndefined();
+    expect(killed.exitCode).toBe(128);
   });
 
   it('carries the timeout on a streamed result', async () => {
