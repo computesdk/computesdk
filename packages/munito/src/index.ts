@@ -222,15 +222,6 @@ export function resolveConfig(config: MunitoConfig = {}): Auth {
   return { apiKey, baseUrl, signedUrlExpiresInSeconds, readyTimeoutMs, maxResponseBytes };
 }
 
-function randomUUID(): string {
-  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  const hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16));
-  hex[12] = '4';
-  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`;
-}
-
 function tooLarge(what: string, maxBytes: number): Error {
   return new Error(`${what} exceeded ${maxBytes} bytes, the Munito adapter's maxResponseBytes limit`);
 }
@@ -922,12 +913,15 @@ const defineMunito = (factoryConfig: MunitoConfig) =>
 
         create: async (config: MunitoConfig, options?: CreateInstanceOptions) => {
           const auth = resolveConfig(config);
+          const rec = (options ?? {}) as Record<string, unknown>;
+          const rawKey = rec.idempotencyKey ?? rec.idempotency_key;
+          const idempotencyKey = typeof rawKey === 'string' && rawKey.length > 0 ? rawKey : undefined;
           const created = await apiJson<MunitoSandboxData>(
             auth,
             'POST',
             '/sandboxes',
             createBody(config, options),
-            { 'Idempotency-Key': randomUUID() },
+            idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
           );
           if (!created?.id) throw new Error('Munito API returned no sandbox on create');
           let data: MunitoSandboxData;

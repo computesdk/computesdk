@@ -242,7 +242,7 @@ describe('munito adapter HTTP contract', () => {
 
     const createReq = requests[0]!;
     expect(createReq.headers.authorization).toBe('Bearer mto_test');
-    expect(typeof createReq.headers['idempotency-key']).toBe('string');
+    expect(createReq.headers['idempotency-key']).toBeUndefined();
     expect(JSON.parse(createReq.body)).toMatchObject({ size: 'default', internet: true });
 
     expect(await provider.instances.getById('sbx_stopped')).toBeNull();
@@ -253,6 +253,20 @@ describe('munito adapter HTTP contract', () => {
 
     await sb.destroy();
     expect(requests.some((r) => r.method === 'DELETE' && r.url === '/sandboxes/v1/sandboxes/sbx_new')).toBe(true);
+  });
+
+  it('forwards explicit idempotencyKey on create when provided', async () => {
+    const { baseUrl, requests } = await startStub((req, res) => {
+      if (req.method === 'POST' && req.url === '/sandboxes/v1/sandboxes') {
+        return json(res, 201, sandboxFixture({ id: 'sbx_idem' }));
+      }
+      json(res, 404, {});
+    });
+
+    const provider = munito({ apiKey: 'mto_test', baseUrl });
+    await provider.instances.create({ idempotencyKey: 'req-123' } as never);
+    await provider.instances.create({ idempotency_key: 'req-456' } as never);
+    expect(requests.map((r) => r.headers['idempotency-key'])).toEqual(['req-123', 'req-456']);
   });
 
   it('throws if list pagination cursor stops advancing', async () => {
