@@ -190,6 +190,12 @@ async function sandboxEndAt(sandbox: GetrolloutsSandbox): Promise<Date | null> {
   return new Date(deadline);
 }
 
+interface ApiSnapshot {
+  snapshotID?: string;
+  names?: string[];
+  createdAt?: string;
+}
+
 export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntimeOptions) => defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
   name: 'getrollouts',
   sizes: (config, profile, options) => {
@@ -197,7 +203,7 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
       throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native cpuCount/memoryMB');
     }
     if (options?.templateId !== undefined || options?.snapshotId !== undefined) {
-      return { status: 'unsupported', reason: 'A getrollouts template fixes CPU and memory; drop templateId to boot the standard size template.' };
+      return { status: 'unsupported', reason: 'A getrollouts template or snapshot fixes CPU and memory; drop templateId/snapshotId to boot the standard size template.' };
     }
     const templateId = config.sizeTemplates?.[profile.sizeClass];
     if (typeof templateId !== 'string' || !templateId.trim()) {
@@ -220,14 +226,13 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
       commandLimit: GETROLLOUTS_COMMAND_LIMIT,
       create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {
         const apiKey = requireKey(config);
-        if (options?.snapshotId) {
-          throw new Error('getrollouts does not create sandboxes from snapshots through this provider; pause a sandbox and resume it instead.');
-        }
         const timeoutMs = lifetimeOf(config, options);
+        // A snapshot is a template on the platform: a sandbox created with its ID boots with the
+        // snapshot's memory and filesystem.
         const res = await apiRequest<ApiSandbox>(originOf(config), 'POST', '/sandboxes', {
           apiKey,
           body: {
-            templateID: options?.templateId || config.templateId || 'base',
+            templateID: options?.snapshotId || options?.templateId || config.templateId || 'base',
             timeout: seconds(timeoutMs),
             ...(options?.metadata ? { metadata: options.metadata } : {}),
             ...(options?.envs ? { envVars: options.envs } : {}),
@@ -376,6 +381,49 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
           const r = await runCommand(sandbox, `rm -rf "${escapeShellArg(path)}"`);
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to remove: ${path}`);
         },
+      },
+    },
+
+    // E2B API `POST /sandboxes/{id}/snapshots`: memory and filesystem of a running sandbox. The
+    // source keeps running; every sandbox created with the snapshot ID starts from that state.
+    snapshot: {
+      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      create: async (config: GetrolloutsConfig, sandboxId: string, options?: { name?: string }) => {
+        const res = await apiRequest<ApiSnapshot>(originOf(config), 'POST', `/sandboxes/${encodeURIComponent(sandboxId)}/snapshots`, {
+          apiKey: requireKey(config),
+          body: options?.name ? { name: options.name } : {},
+          timeoutMs: 300_000,
+        });
+        if (!res.data?.snapshotID) throw new Error('getrollouts snapshot returned no snapshot ID');
+        return { id: res.data.snapshotID, provider: 'getrollouts', createdAt: new Date(), metadata: { name: options?.name, names: res.data.names } };
+      },
+      list: async (config: GetrolloutsConfig) => {
+        // Paginated like the E2B API: at most 100 per page, the next cursor in `x-next-token`.
+        const apiKey = requireKey(config);
+        const all: ApiSnapshot[] = [];
+        let nextToken: string | undefined;
+        do {
+          const query = `limit=100${nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''}`;
+          const res = await apiRequest<ApiSnapshot[]>(originOf(config), 'GET', `/snapshots?${query}`, { apiKey });
+          all.push(...(res.data ?? []));
+          const header = res.headers?.['x-next-token'];
+          const token = Array.isArray(header) ? header[0] : header;
+          nextToken = token && token !== nextToken ? token : undefined;
+        } while (nextToken);
+        return all.filter((x) => x.snapshotID).map((x) => ({
+          id: x.snapshotID as string,
+          provider: 'getrollouts',
+          createdAt: x.createdAt ? new Date(x.createdAt) : new Date(0),
+          metadata: { names: x.names },
+        }));
+      },
+      delete: async (config: GetrolloutsConfig, snapshotId: string) => {
+        // A snapshot is a template; its ID carries the tag (`<id>:default`), the template path takes the bare ID.
+        const templateId = snapshotId.split(':')[0];
+        await apiRequest(originOf(config), 'DELETE', `/templates/${encodeURIComponent(templateId)}`, {
+          apiKey: requireKey(config),
+          allow: [404],
+        });
       },
     },
   },

@@ -23,6 +23,8 @@ export class GetrolloutsApiError extends Error {
 export interface ApiResponse<T = any> {
   status: number;
   data: T;
+  /** Response headers, names in lower case. */
+  headers?: http2.IncomingHttpHeaders;
 }
 
 export interface RequestOptions {
@@ -105,10 +107,12 @@ function attempt<T>(origin: string, method: string, path: string, options: Reque
 
     stream.on('ready', () => { sent = true; });
     let status = 0;
+    let responseHeaders: http2.IncomingHttpHeaders = {};
     const chunks: Buffer[] = [];
     stream.on('response', (headers) => {
       sent = true;
       status = Number(headers[':status']);
+      responseHeaders = headers;
     });
     stream.on('data', (chunk: Buffer) => chunks.push(chunk));
     stream.on('end', () => {
@@ -119,7 +123,7 @@ function attempt<T>(origin: string, method: string, path: string, options: Reque
       } else {
         data = undefined;
       }
-      finish(() => resolve({ status, data: data as T, sent: true }));
+      finish(() => resolve({ status, data: data as T, headers: responseHeaders, sent: true }));
     });
     stream.on('error', (err: NodeJS.ErrnoException) => {
       const refused = (stream.rstCode ?? 0) === http2.constants.NGHTTP2_REFUSED_STREAM;
