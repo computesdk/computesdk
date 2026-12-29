@@ -17,6 +17,11 @@ import type {
 } from '@computesdk/platform';
 import { client, fail, output, safeTerm, usageErrorOutput, type CommonOpts } from './actions.js';
 import { formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
+import {
+  printActiveConnections,
+  type ResolvedSandboxTarget,
+  type SandboxActiveConnectionsResponse,
+} from './sandbox-ops.js';
 
 /** Parse `--connection <id[:model]>` into a connection entry. */
 export function parseConnectionFlag(raw: string): SandboxConnectionEntry {
@@ -406,11 +411,14 @@ export function registerTemplatesCommand(parent: Command): void {
   });
 }
 
-export function registerConnectionsCommand(parent: Command): void {
+export function registerConnectionsCommand(
+  parent: Command,
+  resolveTarget?: (argId: string | undefined, opts: CommonOpts & { quiet?: boolean }) => ResolvedSandboxTarget,
+): void {
   const conn = addAuthFlags(
     parent
       .command('connections')
-      .description('List org model gateway connections and connected GitHub repositories available to attach to sandboxes')
+      .description('List available org connections or inspect and swap brokered connections on a running sandbox')
       .option('-q, --quiet', 'print only connected gateway ids'),
   )
     .enablePositionalOptions()
@@ -440,4 +448,56 @@ export function registerConnectionsCommand(parent: Command): void {
       .description('List available model gateway connections and GitHub repositories')
       .option('-q, --quiet', 'print only connected gateway ids'),
   ).action(runList);
+
+  if (resolveTarget) {
+    addAuthFlags(
+      conn
+        .command('get [sandboxId]')
+        .description('Show brokered connections currently attached to a sandbox (never prints secrets)'),
+    ).action(async (argId: string | undefined, opts: CommonOpts) => {
+      try {
+        const resolved = resolveTarget(argId, opts);
+        const c = await client(opts);
+        const res = await c
+          .get<SandboxActiveConnectionsResponse>(`/api/v1/sandboxes/${resolved.id}/connections`)
+          .catch((e) => {
+            resolved.clearStale(e);
+            throw e;
+          });
+        output(opts, res, printActiveConnections);
+      } catch (e) {
+        fail(e, opts);
+      }
+    });
+
+    addAuthFlags(
+      conn
+        .command('set [sandboxId]')
+        .description('Swap or clear the brokered inference connection and model on a running sandbox live')
+        .option('--connection <id[:model]>', 'org model gateway connection to attach (repeatable, e.g. anthropic:claude-sonnet-4-6)', (v, a: string[]) => a.concat(v), [] as string[])
+        .option('--clear', 'detach all brokered connections on a standard sandbox'),
+    ).action(async (argId: string | undefined, opts: CommonOpts & { connection?: string[]; clear?: boolean }) => {
+      try {
+        const hasConns = Boolean(opts.connection && opts.connection.length > 0);
+        if (opts.clear && hasConns) {
+          throw new Error('--clear cannot be combined with --connection.');
+        }
+        if (!opts.clear && !hasConns) {
+          throw new Error('Pass at least one --connection <id[:model]> or --clear.');
+        }
+        const connections = opts.clear ? [] : opts.connection!.map(parseConnectionFlag);
+        const resolved = resolveTarget(argId, opts);
+        const c = await client(opts);
+        const res = await c
+          .patch<SandboxActiveConnectionsResponse>(`/api/v1/sandboxes/${resolved.id}/connections`, { connections })
+          .catch((e) => {
+            resolved.clearStale(e);
+            throw e;
+          });
+        output(opts, res, printActiveConnections);
+      } catch (e) {
+        fail(e, opts);
+      }
+    });
+  }
 }

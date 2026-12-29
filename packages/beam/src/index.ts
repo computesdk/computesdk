@@ -8,7 +8,7 @@
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
 import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
 import type { BeamConfig } from './metadata';
 
 export { beamMetadata } from './metadata';
@@ -108,6 +108,12 @@ function withBeamInstance<T>(sandbox: SandboxInstance, fn: () => Promise<T>): Pr
  */
 const HOME_PRELUDE = `[ -n "$HOME" ] || HOME=$(awk -F: -v u="$(id -u 2>/dev/null)" '$3==u{print $6;exit}' /etc/passwd 2>/dev/null); export HOME="\${HOME:-/}"`;
 
+/** A relative `path` under the configured `workdir`; without one, Beam resolves it. */
+function inWorkdir(sandbox: SandboxInstance, path: string): string {
+  const workdir = beamStamp.config(sandbox)?.workdir;
+  return workdir && !path.startsWith('/') ? `${workdir}/${path}` : path;
+}
+
 function shellEscape(arg: string): string {
   if (arg === '') return "''";
   return `'${arg.replace(/'/g, "'\\''")}'`;
@@ -189,41 +195,12 @@ function getCachedSandbox(cacheKey: string, sandboxConfig: any): Sandbox {
   return sandbox;
 }
 
-/**
- * The file upload/download routes carry the whole file base64-encoded in one
- * gateway message, which the gateway caps at 16 MiB. Larger files move in
- * parts below that cap and are joined or split inside the sandbox.
- */
-const FILE_CHUNK_BYTES = 8 * 1024 * 1024;
-
 async function execOrThrow(sandbox: SandboxInstance, script: string, what: string): Promise<void> {
   const proc = await sandbox.exec(['sh', '-c', script]);
   await proc.wait();
   if (proc.exitCode) {
     const stderr = await proc.stderr.read().catch(() => '');
     throw new Error(`${what} failed (exit ${proc.exitCode})${stderr ? `: ${stderr}` : ''}`);
-  }
-}
-
-async function writeLargeText(sandbox: SandboxInstance, path: string, content: string): Promise<void> {
-  const bytes = Buffer.from(content, 'utf8');
-  if (bytes.length <= FILE_CHUNK_BYTES) {
-    await sandbox.fs.writeText(path, content);
-    return;
-  }
-  const prefix = `${path}.computesdk-part-${Date.now().toString(36)}`;
-  const parts: string[] = [];
-  try {
-    for (let offset = 0, i = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES, i++) {
-      const part = `${prefix}-${String(i).padStart(6, '0')}`;
-      parts.push(part);
-      await sandbox.fs.writeBytes(part, bytes.subarray(offset, offset + FILE_CHUNK_BYTES));
-    }
-    await execOrThrow(sandbox, `cat ${parts.map(shellEscape).join(' ')} > ${shellEscape(path)}`, 'joining file parts');
-  } finally {
-    if (parts.length) {
-      await execOrThrow(sandbox, `rm -f ${parts.map(shellEscape).join(' ')}`, 'removing file parts').catch(() => {});
-    }
   }
 }
 
@@ -353,6 +330,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             name: sandboxName,
             ...providerOptions,
           };
+          sandboxConfig.memory ??= DEFAULT_MEMORY_MIB;
           // A create `timeout` wins; a native `keepWarmSeconds` (e.g. -1, never
           // time out) is used only when create sets no timeout.
           if (optTimeout !== undefined || typeof sandboxConfig.keepWarmSeconds !== 'number') {
@@ -442,7 +420,9 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           let fullCommand = command;
           const setup: string[] = [];
           for (const [k, v] of Object.entries(options?.env ?? {})) setup.push(`export ${k}="${escapeShellArg(String(v))}"`);
-          if (options?.cwd) setup.push(`cd "${escapeShellArg(options.cwd)}" || exit 1`);
+          for (const dir of [beamStamp.config(sandbox)?.workdir, options?.cwd]) {
+            if (dir) setup.push(`cd "${escapeShellArg(dir)}" || exit 1`);
+          }
           if (setup.length) fullCommand = `${setup.join('; ')}\n${fullCommand}`;
           if (options?.background) fullCommand = `nohup sh -c ${shellEscape(fullCommand)} > /dev/null 2>&1 &`;
           fullCommand = `${HOME_PRELUDE}; ${fullCommand}`;
@@ -533,7 +513,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
             try {
-              return await readLargeText(sandbox, path);
+              return await readLargeText(sandbox, inWorkdir(sandbox, path));
             } catch (error) {
               throw new Error(`Failed to read file ${path}: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -542,7 +522,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
             try {
-              await writeLargeText(sandbox, path, content);
+              await sandbox.fs.writeText(inWorkdir(sandbox, path), content);
             } catch (error) {
               throw new Error(`Failed to write file ${path}: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -554,7 +534,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
         readdir: async (sandbox: SandboxInstance, path: string, _runCommand: RunCommandFn): Promise<FileEntry[]> =>
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
-            const files = await sandbox.fs.listFiles(path);
+            const files = await sandbox.fs.listFiles(inWorkdir(sandbox, path));
             return files.map((file: any) => ({
             name: file.name,
             type: file.isDir ? 'directory' as const : 'file' as const,

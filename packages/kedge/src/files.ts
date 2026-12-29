@@ -1,5 +1,6 @@
 import { escapeShellArg } from '@computesdk/provider'
-import { canUseHttp2, checkAccess, pooledRequest, type ResolvedConfig } from './client'
+import { canUseHttp2, checkAccess, failedToConnect, fetchRequest, pooledRequest, type ResolvedConfig } from './client'
+import { sandboxPath } from './direct'
 
 const MIB = 1024 * 1024
 
@@ -53,12 +54,6 @@ function fileUpload(text: string, compress: ReturnType<typeof zstdUpload>) {
   return { body: compress ? body.pipeThrough(compress()) : body, duplex: 'half' as const }
 }
 
-function failedToConnect(cause: unknown): boolean {
-  const error = cause as (NodeJS.ErrnoException & { errors?: unknown[] }) | undefined
-  if (Array.isArray(error?.errors)) return error.errors.length > 0 && error.errors.every(failedToConnect)
-  return error?.syscall === 'connect' || error?.code === 'EAI_AGAIN' || error?.code === 'UND_ERR_CONNECT_TIMEOUT'
-}
-
 // Older Node fetch versions return encoded bytes unchanged when sent zstd.
 function fetchDecodesZstd(): boolean {
   const versions = typeof process !== 'undefined' && process.versions
@@ -69,33 +64,33 @@ function fetchDecodesZstd(): boolean {
 
 type FileMethod = 'GET' | 'PUT' | 'DELETE'
 
-async function writeSmallFile(config: ResolvedConfig, endpoint: string, text: string) {
+async function writeSmallFile(config: ResolvedConfig, id: string, endpoint: string, text: string) {
   const bytes = Buffer.from(text)
-  if (bytes.length < 32 * 1024) return pooledRequest(config, 'PUT', endpoint, bytes)
+  if (bytes.length < 32 * 1024) return pooledRequest(config, 'PUT', endpoint, bytes, id)
   const zlib = process.getBuiltinModule?.('node:zlib') as UploadCodec | undefined
   if (zlib?.zstdCompressSync) {
     const compressed = zlib.zstdCompressSync(bytes, { params: zstdParams(zlib.constants) })
     // Only pay the decoding cost if compression saves at least one eighth.
     if (compressed.length * 8 <= bytes.length * 7) {
-      const res = await pooledRequest(config, 'POST', `${endpoint}&size=${bytes.length}`, compressed)
+      const res = await pooledRequest(config, 'POST', `${endpoint}&size=${bytes.length}`, compressed, id)
       if (res?.status !== 405) return res
     }
   }
-  return pooledRequest(config, 'PUT', endpoint, bytes)
+  return pooledRequest(config, 'PUT', endpoint, bytes, id)
 }
 
 /** A null result means this host needs the shell fallback. */
 export async function fileRequest(config: ResolvedConfig, id: string, path: string, method: FileMethod, content?: string) {
-  const endpoint = `/sandboxes/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`
+  const endpoint = `${sandboxPath(id)}/files?path=${encodeURIComponent(path)}`
   const size = content === undefined ? 0 : Buffer.byteLength(content)
   // Keep large transfers off the HTTP/2 workers to avoid copying whole files between threads.
   let res
   if (canUseHttp2(config)) {
-    if (method === 'DELETE') res = await pooledRequest(config, method, endpoint)
-    else if (content !== undefined && size < MIB) res = await writeSmallFile(config, endpoint, content)
+    if (method === 'DELETE') res = await pooledRequest(config, method, endpoint, undefined, id)
+    else if (content !== undefined && size < MIB) res = await writeSmallFile(config, id, endpoint, content)
   }
   if (!res) {
-    const response = await fetchFile(config, endpoint, method, size, content)
+    const response = await fetchFile(config, id, endpoint, method, size, content)
     res = { status: response.status, ok: response.ok, text: await response.text() }
   }
   if (res.ok || (method === 'DELETE' && res.status === 404)) return res.text
@@ -105,31 +100,32 @@ export async function fileRequest(config: ResolvedConfig, id: string, path: stri
   throw new Error(`Failed to ${action} ${path} (${res.status}): ${res.text}`)
 }
 
-async function fetchFile(config: ResolvedConfig, endpoint: string, method: FileMethod, size: number, content?: string) {
-  const url = config.baseUrl + endpoint
-  const headers: Record<string, string> = { Authorization: config.authHeader }
-  if (method === 'GET' && fetchDecodesZstd()) headers['Accept-Encoding'] = 'zstd'
+async function fetchFile(
+  config: ResolvedConfig, id: string, endpoint: string, method: FileMethod, size: number, content?: string
+) {
   const codec = size >= MIB && size <= 256 * MIB ? zstdUpload() : undefined
-  // Rebuild the stream only after a failed dial or an explicit refusal
-  // of the compressed method. Legacy PUT writes its body verbatim.
-  const send = (compress: typeof codec) => {
+  // Rebuild the stream only after a failed dial or an explicit refusal of the
+  // URL or compressed method. Legacy PUT writes its body verbatim.
+  const attempt = (compress: typeof codec) => fetchRequest(config, endpoint, id, method, (url, auth) => {
+    const headers: Record<string, string> = { ...auth }
+    if (method === 'GET' && fetchDecodesZstd()) headers['Accept-Encoding'] = 'zstd'
     if (content === undefined) return fetch(url, { method, headers })
     const upload = fileUpload(content, compress)
-    const fileHeaders = { ...headers, 'Content-Type': 'application/octet-stream' }
+    headers['Content-Type'] = 'application/octet-stream'
     // Fetch computes the UTF-8 length for strings. An explicit second
     // length can be rejected by the active Undici dispatcher.
-    if (typeof upload.body === 'string') return fetch(url, { method, headers: fileHeaders, ...upload })
+    if (typeof upload.body === 'string') return fetch(url, { method, headers, ...upload })
     return compress
-      ? fetch(`${url}&size=${size}`, { method: 'POST', headers: { ...fileHeaders, 'Content-Encoding': 'zstd' }, ...upload })
-      : fetch(url, { method, headers: { ...fileHeaders, 'Content-Length': String(size) }, ...upload })
-  }
-  const response = await send(codec).catch(error => {
-    if (failedToConnect(error?.cause)) return send(codec)
+      ? fetch(`${url}&size=${size}`, { method: 'POST', headers: { ...headers, 'Content-Encoding': 'zstd' }, ...upload })
+      : fetch(url, { method, headers: { ...headers, 'Content-Length': String(size) }, ...upload })
+  })
+  const response = await attempt(codec).catch(error => {
+    if (failedToConnect(error?.cause)) return attempt(codec)
     throw error
   })
   if (codec && response.status === 405) {
     await response.body?.cancel()
-    return send(undefined)
+    return attempt(undefined)
   }
   return response
 }

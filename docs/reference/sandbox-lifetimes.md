@@ -19,7 +19,7 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [bead](../../packages/bead/src/index.ts#L266) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
-| [beam](../../packages/beam/src/metadata.ts#L79) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
+| [beam](../../packages/beam/src/metadata.ts#L93) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
 | [boat](../../packages/boat/src/metadata.ts#L80) | 2 h | 1 h | Yes | Yes | Excluded | Unknown |
 | [boxlite](../../packages/boxlite/src/metadata.ts#L51) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
@@ -56,7 +56,7 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [isorun](../../packages/isorun/src/metadata.ts#L89) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 5 min) |
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
 | [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
-| [kedge](../../packages/kedge/src/index.ts#L258) | Unknown | — | — | Yes | Excluded | 10 min |
+| [kedge](../../packages/kedge/src/index.ts#L258) | No cap | 5 min | — | Yes | Eligible | 10 min |
 | [kosa8](../../packages/kosa8/src/index.ts#L664) | No cap | — | Yes | Yes | Eligible | 90 s |
 | [kubi](../../packages/kubi/src/metadata.ts#L47) | No cap | 5 min | Yes | Yes | Eligible | 1 d |
 | [leap0](../../packages/leap0/src/metadata.ts#L68) | 8 h | 5 min | — | Yes | Excluded | 5 min |

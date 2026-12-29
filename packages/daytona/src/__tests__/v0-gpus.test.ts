@@ -62,6 +62,14 @@ describe('daytona-v0 gpuClass', () => {
     expect(sandbox.gpuPlacement).toMatchObject({ preemptible: true });
   });
 
+  it('picks the card each size names, with no bigger card standing in', () => {
+    const picks = (['gpu-24', 'gpu-32', 'gpu-48', 'gpu-80', 'gpu-96', 'gpu-141', 'gpu-180', 'gpu-288'] as const)
+      .map(size => provider().gpus.resolve({ size }))
+      .map(resolution => resolution.status === 'supported' ? resolution.model : resolution.status);
+    expect(picks).toEqual(['rtx-4090', 'rtx-5090', 'l40s', 'h100', 'rtx-pro-6000', 'h200', 'b200', 'b300']);
+    expect(provider().gpus.resolve({ size: 'gpu-288', vendor: 'amd' })).toMatchObject({ model: 'mi355x' });
+  });
+
   it('merges the GPU into the CPU/RAM of a standard size and keeps a caller image', async () => {
     await provider().instances.create({ sizeClass: 'xl', gpuClass: { size: 'gpu-48' }, image: 'pytorch/pytorch:latest' } as any);
     const [params] = mocks.create.mock.calls[0];
