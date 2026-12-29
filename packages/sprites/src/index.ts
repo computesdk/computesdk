@@ -461,6 +461,10 @@ function s2WsRun(sandbox: SpritesSandbox, argv: string[], options: RunCommandOpt
 /** Runs a command over WebSocket exec, or over HTTP exec if the socket can't be opened (the command never started then). */
 async function s2WsExec(sandbox: SpritesSandbox, script: string, options: RunCommandOptions | undefined, callbacks: Callbacks = {}): Promise<ExecResult> {
   const argv = await s2Argv(sandbox, script);
+  // Node returns an HTTP connection to its pool one tick after the response
+  // body is read. Without this wait, a command run straight after create()
+  // misses that connection and pays for a new TCP and TLS handshake.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   try {
     return await s2WsRun(sandbox, argv, options, callbacks);
   } catch (error) {
