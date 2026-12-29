@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.8.2",
+  "version": "2.8.3",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1865,6 +1865,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -1954,6 +1955,7 @@
         "--cpus",
         "--memory-mb",
         "--disk-mb",
+        "--os",
         "--region",
         "--region-prefer",
         "--timeout-ms",
@@ -2200,6 +2202,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -2965,6 +2968,7 @@
         "--allow-untrusted-host",
         "--json",
         "--warm-pool",
+        "--os",
         "--help"
       ],
       "summary": "Change the Sandboxes router (owner/admin)"
@@ -3643,6 +3647,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -3777,6 +3782,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",

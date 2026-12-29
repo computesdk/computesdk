@@ -94,6 +94,7 @@ export type { CallableCompute, ExplicitComputeConfig, ComputeCreateVolumeOptions
 export * from './sizes';
 export * from './regions';
 export * from './gpus';
+export * from './os';
 export * from './lifetime';
 
 // Shared provider framework and built-in ComputeSDK router.

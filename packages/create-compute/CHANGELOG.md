@@ -1,5 +1,12 @@
 # create-compute
 
+## 0.2.55
+
+### Patch Changes
+
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+
 ## 0.2.54
 
 ### Patch Changes

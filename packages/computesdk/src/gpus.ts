@@ -47,8 +47,12 @@ export const GPU_MODEL_NAMES = Object.freeze(Object.keys(GPU_MODELS) as GpuModel
 /**
  * GPU sizes: the least GPU memory (GB) each GPU must have. A model covers a
  * size when its memory is at least the floor, the way a CPU size's RAM is a floor.
+ * There is one size for every memory amount in `GPU_MODELS`, so every model is
+ * the first pick of some size; a new model with a new amount needs a new size.
  */
-export const GPU_SIZE_CLASSES = Object.freeze(['gpu-16', 'gpu-24', 'gpu-48', 'gpu-80', 'gpu-141', 'gpu-180'] as const);
+export const GPU_SIZE_CLASSES = Object.freeze([
+  'gpu-16', 'gpu-24', 'gpu-32', 'gpu-40', 'gpu-48', 'gpu-80', 'gpu-96', 'gpu-141', 'gpu-180', 'gpu-192', 'gpu-288',
+] as const);
 
 export type GpuSizeClass = (typeof GPU_SIZE_CLASSES)[number];
 

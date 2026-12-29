@@ -1263,7 +1263,7 @@ describe('microsandbox provider', () => {
     await expect(localProvider.volume!.delete('local-dir')).resolves.toBeUndefined();
   });
 
-  it('uses native filesystem with lazy parent creation, 2 MiB streamed chunks, and single-call file remove', async () => {
+  it('uses native filesystem with lazy parent creation, 3 MiB streamed chunks, and single-call file remove', async () => {
     const sandbox = await microsandbox({ backend: 'local' }).instances.create({ name: 'fs-box' });
     const fsOps = mock.sandboxes.get('fs-box')!.fsOps;
 
@@ -1281,9 +1281,9 @@ describe('microsandbox provider', () => {
     await sandbox.filesystem.writeFile('/workspace/sub/second.txt', 'two');
     expect(fsOps.existsCalls).toBe(existsBefore);
 
-    // Payloads > 256 KiB stream in 2 MiB chunks (5 MiB => 3 chunks).
+    // Payloads > 256 KiB stream in 3 MiB chunks (7 MiB => 3 chunks).
     await sandbox.filesystem.mkdir('/workspace');
-    const payload = 'x'.repeat(5 * 1024 * 1024);
+    const payload = 'x'.repeat(7 * 1024 * 1024);
     await sandbox.filesystem.writeFile('/workspace/big.bin', payload);
     expect(fsOps.writes.filter((w: { path: string }) => w.path === '/workspace/big.bin')).toHaveLength(3);
     expect(await sandbox.filesystem.readFile('/workspace/big.bin')).toBe(payload);

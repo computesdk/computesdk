@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/example-basic",
-  "version": "0.4.171",
+  "version": "0.4.172",
   "private": true,
   "description": "Basic usage examples for ComputeSDK",
   "scripts": {

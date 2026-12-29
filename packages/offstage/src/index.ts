@@ -23,31 +23,16 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 import { DeferredCreate, placeholderId } from './lazy-create';
-import { LazyHandles, SANDBOX_LIFETIME_MS } from './lazy-handles';
+import { LazyHandles } from './lazy-handles';
 import { preconnect, send } from './transport';
 
 import type { HttpAnswer } from './transport';
 
-export type OffstageSession = 'headless' | 'gui';
+import { OFFSTAGE_COMMAND_LIMIT, offstageLifetime, offstageOs, offstageSizes } from './metadata';
+import type { OffstageConfig, OffstageSession } from './metadata';
 
-export interface OffstageConfig {
-  /** Offstage API key (`sk_offstage_...`) - if not provided, falls back to the OFFSTAGE_API_KEY environment variable */
-  apiKey?: string;
-  /** Base URL of the Offstage API - falls back to OFFSTAGE_API_URL, then https://api.offstage.cloud */
-  baseUrl?: string;
-  /** `headless` (default) runs commands with no desktop; `gui` gives the sandbox a logged-in desktop session */
-  session?: OffstageSession;
-  /**
-   * Defer fresh sandbox creation to first use. Restores always wait for readiness. `create()` then returns at
-   * once without a request, and the first `runCommand()` creates the sandbox
-   * and runs the command in one request; any other first call creates the
-   * sandbox before doing its own work. Errors from the create surface on that
-   * first call. `sandboxId` is then a placeholder that only this process
-   * knows; read the real id from `getInfo().id`. Off by default; falls back to
-   * the OFFSTAGE_LAZY_CREATE environment variable (`1` or `true`).
-   */
-  lazyCreate?: boolean;
-}
+export type { OffstageConfig, OffstageSession } from './metadata';
+export { offstageMetadata } from './metadata';
 
 /** The sandbox as Offstage's API returns it, plus the connection it was reached with. */
 export interface OffstageSandbox {
@@ -106,17 +91,8 @@ const RESTART_WAIT_MS = 30_000;
 const RETRY_AFTER_CODES = new Set(['rate-limit', 'uploads-busy']);
 /** Methods the server treats a second copy of as the same request. A POST is one only when the caller says so. */
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE']);
-/**
- * One foreground command: Offstage's command `timeoutMs` is "10 min by default, 30 min at most"
- * (https://api.offstage.cloud/llms.txt, "Run a command"). runForeground() long-polls the result
- * (`?wait=50`), so no HTTP timeout is reached first.
- */
-const OFFSTAGE_COMMAND_LIMIT = { maxMs: 1_800_000, defaultMs: 600_000 } as const;
 /** Exit code reported for a command Offstage killed at its timeout (the API reports `exitCode: null`). */
 const TIMEOUT_EXIT_CODE = 124;
-
-const FIXED_SHAPE_REASON =
-  'Offstage sandboxes have one fixed shape (a macOS user account on an Apple silicon Mac) and POST /v1/sandboxes takes no CPU, memory or disk fields, so no standard size can be selected.';
 
 interface Connection { apiKey: string; baseUrl: string }
 
@@ -537,7 +513,8 @@ function withConnection(record: Omit<OffstageSandbox, '_apiKey' | '_baseUrl'>, c
 
 export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, Snapshot>({
   name: 'offstage',
-  sizes: () => ({ status: 'unsupported', reason: FIXED_SHAPE_REASON }),
+  sizes: offstageSizes,
+  os: offstageOs,
   methods: {
     snapshot: {
       capabilities: {
@@ -593,7 +570,7 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, S
     instances: {
       // `timeoutMs` is "How long it may live ... 24 h at most" (https://api.offstage.cloud/llms.txt,
       // "Create a sandbox"); the API has no call to lengthen a sandbox's life. `timeout` is sent as is.
-      lifetime: { maxMs: SANDBOX_LIFETIME_MS },
+      lifetime: offstageLifetime,
       commandLimit: OFFSTAGE_COMMAND_LIMIT,
       // Only fresh creates can return pending or defer to the first operation.
       // Restore must complete before returning access to the saved workspace.

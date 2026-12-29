@@ -7,8 +7,7 @@
  * silicon VMs with Xcode.
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, ShellFileSystem } from '@computesdk/provider';
-import type { InstanceSizeSupport } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -20,27 +19,21 @@ import type {
   Snapshot,
 } from 'computesdk';
 
-export type TuistPlatform = 'linux' | 'darwin';
+import {
+  DEFAULT_LIFETIME_SECONDS,
+  MAX_LIFETIME_SECONDS,
+  MIN_LIFETIME_SECONDS,
+  platformOf,
+  tuistCommandLimit,
+  tuistLifetime,
+  tuistOs,
+  tuistPause,
+  tuistSizes,
+} from './metadata';
+import type { TuistConfig, TuistPlatform } from './metadata';
 
-export interface TuistConfig {
-  /** Account token with the `account:sandboxes:write` scope. Defaults to `TUIST_TOKEN`. */
-  token?: string;
-  /** Handle of the account that owns the sandboxes. Defaults to `TUIST_ACCOUNT_HANDLE`. */
-  accountHandle?: string;
-  /** Tuist server. Defaults to `TUIST_URL`, then `https://tuist.dev`. */
-  baseUrl?: string;
-  /** Platform of new sandboxes when the create options don't pick one. Defaults to `linux`. */
-  platform?: TuistPlatform;
-  /**
-   * Whether create and resume wait up to about 25 seconds in the server for
-   * a host or the account's limit to free up. Defaults to `false`: a busy
-   * fleet answers 503 and a limit 429 at once, so ComputeSDK can fall back
-   * to another provider.
-   */
-  waitForCapacity?: boolean;
-  /** Custom fetch implementation, for example for tests. */
-  fetch?: typeof fetch;
-}
+export type { TuistConfig, TuistPlatform } from './metadata';
+export { tuistMetadata } from './metadata';
 
 /** A sandbox as the Tuist API returns it. */
 export interface TuistSandboxRecord {
@@ -121,9 +114,6 @@ const DEFAULT_BASE_URL = 'https://tuist.dev';
 // `exec` answers inline and refuses timeouts above ten minutes; longer
 // commands go through `POST .../commands`, which allows six hours.
 const EXEC_MAX_TIMEOUT_MS = 600_000;
-const MIN_LIFETIME_SECONDS = 300;
-const MAX_LIFETIME_SECONDS = 86_400;
-const DEFAULT_LIFETIME_SECONDS = 7_200;
 // Writes up to this size go through one `exec`, which is several times
 // faster than the files API's trip through object storage.
 const INLINE_WRITE_BYTES = 32 * 1024;
@@ -132,11 +122,6 @@ const LOG_STREAM_RETRIES = 5;
 // server's `retry-after`, up to this long in total.
 const RATE_LIMIT_BUDGET_MS = 60_000;
 
-/** Linux shapes by vCPU; the API takes 2, 4 and 8 vCPUs with 4, 8 and 16 GiB. */
-const LINUX_SHAPES: Record<number, number> = { 2: 4096, 4: 8192, 8: 16384 };
-/** macOS sandboxes hold a whole 8-core VM with 8, 16 or 24 GiB. */
-const DARWIN_VCPUS = 8;
-const LINUX_WORKSPACE_MIB = 10 * 1024;
 
 export class TuistClient {
   readonly baseUrl: string;
@@ -260,12 +245,6 @@ async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<stri
   }
   buffer += decoder.decode();
   if (buffer.trim() !== '') yield buffer;
-}
-
-function platformOf(config: TuistConfig, options?: CreateInstanceOptions): TuistPlatform {
-  if (options?.platform === 'linux' || options?.platform === 'darwin') return options.platform;
-  if (options?.xcodeVersion !== undefined || options?.osVersion !== undefined || options?.repository !== undefined) return 'darwin';
-  return config.platform ?? 'linux';
 }
 
 function envFor(sandbox: TuistSandbox, options?: RunCommandOptions): Record<string, string> {
@@ -441,39 +420,8 @@ const SNAPSHOT_FIXED_OPTIONS = ['platform', 'templateId', 'template', 'xcodeVers
 
 const provider = defineProvider<TuistSandbox, TuistConfig>({
   name: 'tuist',
-  sizes: (config, profile, options): InstanceSizeSupport => {
-    const platform = platformOf(config, options);
-    if (options?.vcpus !== undefined || options?.memoryMb !== undefined || options?.guaranteedVcpus !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Tuist vcpus/memoryMb/guaranteedVcpus');
-    }
-    if (platform === 'darwin') {
-      if (profile.vcpus !== DARWIN_VCPUS) {
-        return {
-          status: 'unsupported',
-          reason: `Tuist macOS sandboxes hold a whole ${DARWIN_VCPUS}-vCPU VM, so only xl fits; ${profile.sizeClass} needs ${profile.vcpus} vCPU.`,
-        };
-      }
-      return {
-        status: 'supported',
-        nativeOptions: { vcpus: DARWIN_VCPUS, memoryMb: profile.memoryMiB },
-        resolved: { vcpus: DARWIN_VCPUS, memoryMiB: profile.memoryMiB },
-      };
-    }
-    const memoryMb = LINUX_SHAPES[profile.vcpus];
-    if (memoryMb === undefined || memoryMb < profile.memoryMiB) {
-      return {
-        status: 'unsupported',
-        reason: `Tuist Linux sandboxes come in 2, 4 and 8 vCPU with 4, 8 and 16 GiB; ${profile.sizeClass} needs ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
-    }
-    // A Linux sandbox bursts into 16 vCPUs but is only guaranteed a vCPU per
-    // 4 GiB unless asked for more, so the class's vCPUs are reserved here.
-    return {
-      status: 'supported',
-      nativeOptions: { vcpus: profile.vcpus, memoryMb, guaranteedVcpus: profile.vcpus },
-      resolved: { vcpus: profile.vcpus, memoryMiB: memoryMb, diskMiB: LINUX_WORKSPACE_MIB },
-    };
-  },
+  sizes: tuistSizes,
+  os: tuistOs,
   methods: {
     instances: {
       create: async (config, options = {}) => {
@@ -595,9 +543,19 @@ const provider = defineProvider<TuistSandbox, TuistConfig>({
         return sandbox;
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: tuistPause,
 
-      lifetime: { defaultMs: DEFAULT_LIFETIME_SECONDS * 1000, maxMs: MAX_LIFETIME_SECONDS * 1000 },
+      lifetime: tuistLifetime,
+      commandLimit: tuistCommandLimit,
+
+      // Read fresh, so a caller sees an extend made through another handle. A
+      // sandbox with no `expires_at` (paused and archived) has no deadline.
+      getExpiresAt: async (sandbox) => {
+        const record = await getSandbox(sandbox.client, sandbox.record.id);
+        if (record) sandbox.record = record;
+        const expiresAt = sandbox.record.expires_at;
+        return expiresAt ? new Date(expiresAt) : null;
+      },
 
       extendLifetime: async (sandbox, ms) => {
         sandbox.record = await sandbox.client.request<TuistSandboxRecord>('POST', `/${sandbox.record.id}/extend`, {

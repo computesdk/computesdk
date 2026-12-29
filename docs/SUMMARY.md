@@ -103,6 +103,7 @@
   * [MIOSA](providers/miosa.md)
   * [Modal](providers/modal.md)
   * [Mosaic](providers/mosaic.md)
+  * [Munito](providers/munito.md)
   * [Namespace](providers/namespace.md)
   * [NeevCloud](providers/neevcloud.md)
   * [Northflank](providers/northflank.md)
