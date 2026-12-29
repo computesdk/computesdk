@@ -9,7 +9,7 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, namespaceMetadata, namespaceSizes, plainObject } from './metadata';
+import { isNamespaceMacRequest, namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, NAMESPACE_MAC_ARCH, NAMESPACE_MAC_DEFAULT_SHAPE, namespaceMetadata, namespaceOs, namespaceSizes, plainObject } from './metadata';
 import type { NamespaceConfig, NamespaceSnapshotVolumeOptions } from './metadata';
 
 export { namespaceMetadata };
@@ -34,6 +34,47 @@ export interface NamespaceSandbox {
   snapshotVolumeMountPoint?: string;
   /** Lifetime requested at create, in ms (unknown for an instance looked up by id). */
   timeoutMs?: number;
+  /** A bare Mac: no container, so commands run on the instance itself. */
+  os?: 'macos';
+}
+
+/** Marks a Mac at create, so `getById` and `list` send its commands to the instance, not a container. */
+const OS_LABEL = 'computesdk-os';
+
+/**
+ * "On macOS, a shell's `PATH` is only `/opt/nsc/bin`. Use absolute paths, or set
+ * `PATH` in `envVars`" (https://namespace.so/docs/platform/instances/run-commands.md).
+ * Homebrew first, as on GitHub's macOS runners.
+ */
+const MAC_PATH = '/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/nsc/bin';
+
+/** Where a Mac keeps its create-time envs; every command loads it first. */
+const MAC_ENV_FILE = '$HOME/.computesdk/env';
+const MAC_ENV_PRELUDE = `[ -r "${MAC_ENV_FILE}" ] && . "${MAC_ENV_FILE}"; `;
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function isMacInstance(metadata: { labels?: WireLabel[]; shape?: { os?: unknown } } | undefined): boolean {
+  if (metadata?.labels?.some((label) => label.name === OS_LABEL && label.value === 'macos')) return true;
+  return metadata?.shape?.os === 'macos';
+}
+
+/** The create options a Mac can't take: everything here lives in the Linux container. */
+function refuseLinuxOnlyMacOptions(config: NamespaceConfig, options: CreateInstanceOptions | undefined): void {
+  const native = (options ?? {}) as Record<string, unknown>;
+  const refused = [
+    ['image', options?.image !== undefined],
+    ['dockerSockPath', typeof options?.dockerSockPath === 'string' && options.dockerSockPath !== ''],
+    ['snapshotVolume', Boolean(options?.snapshotVolume ?? config.snapshotVolume)],
+    ['snapshotId', options?.snapshotId !== undefined],
+    ['volumes', Array.isArray(options?.volumes) ? options.volumes.length > 0 : options?.volumes !== undefined],
+    ['containerOptions', Object.keys(plainObject(native.containerOptions)).length > 0],
+  ].filter(([, set]) => set).map(([name]) => name);
+  if (refused.length > 0) {
+    throw new Error(`Namespace macOS instances run no containers, so ${refused.join(', ')} ${refused.length === 1 ? 'is' : 'are'} not available on a Mac`);
+  }
 }
 
 
@@ -456,16 +497,29 @@ interface WireCommand {
  * fields, so they apply to the whole command line (`echo $FOO`, `a && b`), not
  * just its first word; background runs the line detached under `nohup sh -c`.
  */
-function wireCommand(command: string, options?: RunCommandOptions): WireCommand {
+function wireCommand(command: string, options?: RunCommandOptions, mac = false): WireCommand {
   const line = options?.background
     ? `nohup sh -c '${command.replace(/'/g, `'\\''`)}' > /dev/null 2>&1 &`
     : command;
+  const env: Record<string, string> = {
+    // A Mac's PATH is only /opt/nsc/bin; a caller's own PATH wins.
+    ...(mac ? { PATH: MAC_PATH } : {}),
+    ...Object.fromEntries(Object.entries(options?.env ?? {}).map(([name, value]) => [name, String(value)])),
+  };
   return {
-    command: ['sh', '-c', line],
-    ...(options?.env && Object.keys(options.env).length > 0
-      ? { envVars: Object.entries(options.env).map(([name, value]) => ({ name, value: String(value) })) }
-      : {}),
+    // `/bin/sh` by path on a Mac, whose PATH can't find `sh`; its create-time envs load first.
+    command: mac ? ['/bin/sh', '-c', `${MAC_ENV_PRELUDE}${line}`] : ['sh', '-c', line],
+    ...(Object.keys(env).length > 0 ? { envVars: Object.entries(env).map(([name, value]) => ({ name, value })) } : {}),
     ...(options?.cwd ? { cwd: options.cwd } : {}),
+  };
+}
+
+/** The RunCommand request body: a Mac has no container to target. */
+function commandRequest(sandbox: NamespaceSandbox, command: WireCommand): Record<string, unknown> {
+  return {
+    instanceId: sandbox.instanceId,
+    ...(sandbox.os === 'macos' ? {} : { targetContainerName: sandbox.targetContainerName }),
+    command,
   };
 }
 
@@ -563,11 +617,7 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
   };
 
   try {
-    const body = new TextEncoder().encode(JSON.stringify({
-      instanceId: sandbox.instanceId,
-      targetContainerName: sandbox.targetContainerName,
-      command,
-    }));
+    const body = new TextEncoder().encode(JSON.stringify(commandRequest(sandbox, command)));
     const envelope = new Uint8Array(5 + body.length);
     new DataView(envelope.buffer).setUint32(1, body.length);
     envelope.set(body, 5);
@@ -627,6 +677,94 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
 // CPU/RAM shape, so disk is reported as metadata and never sent in the request.
 // The minimum shape is 1x2, so xs boots 1 vCPU / 2 GiB (vCPU picks the class).
 // https://namespace.so/docs/architecture/compute/machine-shapes
+/** How long a new Mac may take to answer its first command, for writing create-time envs. */
+const MAC_ENV_WRITE_BUDGET_MS = 180_000;
+
+/**
+ * Write create-time envs where every command on the Mac loads them
+ * (`MAC_ENV_PRELUDE`): a Mac has no container environment to hold them. The
+ * first command is also the first proof the Mac answers, so it retries until it
+ * does; a Mac that never takes them is destroyed rather than left running
+ * without the envs the caller asked for.
+ */
+async function writeMacEnvs(sandbox: NamespaceSandbox, envs: Record<string, string>, destroyReason: string): Promise<void> {
+  const lines = Object.entries(envs).map(([name, value]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Namespace macOS env names must be shell identifiers, not ${JSON.stringify(name)}`);
+    return `export ${name}=${shellQuote(String(value))}`;
+  });
+  const delimiter = `COMPUTESDK_ENV_${randomUUID().replace(/-/g, '')}`;
+  const script = `umask 077 && mkdir -p "$HOME/.computesdk" && cat > "${MAC_ENV_FILE}" <<'${delimiter}'\n${lines.join('\n')}\n${delimiter}\n`;
+  const command: WireCommand = { command: ['/bin/sh', '-c', script], envVars: [{ name: 'PATH', value: MAC_PATH }] };
+  const deadline = Date.now() + MAC_ENV_WRITE_BUDGET_MS;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const result = await fetchNamespace(sandbox.token, COMMAND_SERVICE.RUN_COMMAND_SYNC, {
+        method: 'POST',
+        body: JSON.stringify(commandRequest(sandbox, command)),
+      }, sandbox.commandServiceEndpoint) as { exitCode?: number; stderr?: string };
+      if ((result.exitCode ?? 0) === 0) return;
+      lastError = new Error(`exit ${result.exitCode}: ${result.stderr ? Buffer.from(result.stderr, 'base64').toString() : ''}`);
+      break;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
+  await fetchNamespace(sandbox.token, API_ENDPOINTS.DESTROY_INSTANCE, {
+    method: 'POST',
+    body: JSON.stringify({ instance_id: sandbox.instanceId, reason: destroyReason }),
+  }).catch(() => {});
+  throw Object.assign(new Error(`Failed to write create-time envs to the Namespace Mac ${sandbox.instanceId}: ${lastError instanceof Error ? lastError.message : String(lastError)}`), { cause: lastError });
+}
+
+/**
+ * A bare Mac: CreateInstance with a macOS shape on Apple silicon and no
+ * container ("Starts containers via containerd; Linux only"), labelled so a
+ * later `getById` knows to run its commands on the instance itself.
+ */
+async function createMacInstance(config: NamespaceConfig, options?: CreateInstanceOptions): Promise<{ instance: NamespaceSandbox; instanceId: string }> {
+  const { token } = await getAndValidateCredentials(config);
+  const instanceOptions = plainObject(options?.instanceOptions) as Record<string, any>;
+  const lifetimeMs = options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : NAMESPACE_DEFAULT_TIMEOUT_MS);
+  // The config's CPU/RAM are Linux defaults unless the config itself is a Mac one.
+  const macConfig = config.os === 'macos';
+  try {
+    const requestBody = {
+      ...instanceOptions,
+      shape: {
+        virtual_cpu: (macConfig && config.virtualCpu) || NAMESPACE_MAC_DEFAULT_SHAPE.vcpus,
+        memory_megabytes: (macConfig && config.memoryMegabytes) || NAMESPACE_MAC_DEFAULT_SHAPE.memoryGiB * 1024,
+        machine_arch: NAMESPACE_MAC_ARCH,
+        os: 'macos',
+        ...plainObject(instanceOptions.shape),
+      },
+      labels: [...(Array.isArray(instanceOptions.labels) ? instanceOptions.labels : []), { name: OS_LABEL, value: 'macos' }],
+      documented_purpose: config.documentedPurpose || 'ComputeSDK sandbox',
+      deadline: new Date(Date.now() + Math.ceil(lifetimeMs)).toISOString(),
+    };
+    const responseData = await fetchNamespace(token, API_ENDPOINTS.CREATE_INSTANCE, { method: 'POST', body: JSON.stringify(requestBody) });
+    const instanceId = responseData.metadata?.instanceId;
+    if (!instanceId) throw new Error(`Instance ID is undefined. Full response object: ${JSON.stringify(responseData, null, 2)}`);
+    const sandbox: NamespaceSandbox = {
+      instanceId,
+      name: `instance-${instanceId}`,
+      commandServiceEndpoint: responseData.extendedMetadata?.commandServiceEndpoint,
+      token,
+      targetContainerName: '',
+      createdAt: new Date(),
+      timeoutMs: lifetimeMs,
+      os: 'macos',
+    };
+    if (options?.envs && Object.keys(options.envs).length > 0) {
+      await writeMacEnvs(sandbox, options.envs, config.destroyReason || 'ComputeSDK cleanup');
+    }
+    return { instance: sandbox, instanceId };
+  } catch (error) {
+    throw Object.assign(new Error(`Failed to create Namespace Mac: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
+  }
+}
+
 /**
  * Namespace provider
  *
@@ -635,12 +773,19 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
 export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
   name: 'namespace',
   sizes: namespaceSizes,
+  os: namespaceOs,
 
   methods: {
     instances: {
       lifetime: namespaceLifetime,
       commandLimit: namespaceCommandLimit,
       create: async (config: NamespaceConfig, options?: CreateInstanceOptions) => {
+        // A bare Mac (`os: 'macos'`, or the size patch's `shape.os`): no container.
+        const mac = isNamespaceMacRequest(config, options as { instanceOptions?: unknown });
+        if (mac) {
+          refuseLinuxOnlyMacOptions(config, options);
+          return createMacInstance(config, options);
+        }
         const { token } = await getAndValidateCredentials(config);
         const containerName = config.targetContainerName || 'main-container';
         const image = options?.image;
@@ -819,6 +964,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
             targetContainerName: config.targetContainerName || 'main-container',
             createdAt: responseData.metadata?.createdAt ? new Date(responseData.metadata.createdAt) : new Date(0),
             status: instanceStatus(responseData.metadata),
+            ...(isMacInstance(responseData.metadata) && { os: 'macos' as const }),
           };
           const mountPoint = snapshotMountFromLabels(responseData.metadata?.labels);
           if (mountPoint) sandbox.snapshotVolumeMountPoint = mountPoint;
@@ -859,6 +1005,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
                 targetContainerName: config.targetContainerName || 'main-container',
                 createdAt: instanceData.metadata?.createdAt ? new Date(instanceData.metadata.createdAt) : new Date(0),
                 status: instanceStatus(instanceData.metadata),
+                ...(isMacInstance(instanceData.metadata) && { os: 'macos' as const }),
               };
               const mountPoint = snapshotMountFromLabels(instanceData.metadata?.labels);
               if (mountPoint) sandbox.snapshotVolumeMountPoint = mountPoint;
@@ -916,11 +1063,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
                 timeoutMs !== undefined
                   ? AbortSignal.timeout(timeoutMs + 10_000)
                   : undefined,
-              body: JSON.stringify({
-                instanceId: sandbox.instanceId,
-                targetContainerName: sandbox.targetContainerName,
-                command: wireCommand(command, withDefaultCwd(sandbox, options)),
-              })
+              body: JSON.stringify(commandRequest(sandbox, wireCommand(command, withDefaultCwd(sandbox, options), sandbox.os === 'macos')))
             },
             sandbox.commandServiceEndpoint
           ) as {
@@ -950,7 +1093,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         if (!sandbox.commandServiceEndpoint) {
           throw new Error('Command service endpoint not available. The instance may not support command execution.');
         }
-        return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options)), options);
+        return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options), sandbox.os === 'macos'), options);
       },
 
       // "Every instance has a deadline, returned in `metadata.deadline`"; ExtendInstance `new_deadline` "Sets a

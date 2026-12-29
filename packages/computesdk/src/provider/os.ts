@@ -35,13 +35,27 @@ export function createOsManager<TConfig>(config: TConfig, resolver?: InstanceOsR
   return Object.freeze({ contract: 'computesdk.os.v1' as const, ...(resolver?.routed ? { routed: true } : {}), list, resolve });
 }
 
-/** Merge an OS patch, refusing a caller's native selector that names a different OS. */
-export function applyOsPatch<T extends Record<string, unknown>>(options: T, patch: Readonly<Record<string, unknown>>): T {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Merge an OS patch, refusing a caller's native selector that names a different OS.
+ * Plain objects merge key by key at any depth (Namespace's `instanceOptions.shape.os`
+ * sits beside the caller's own `instanceOptions`); any other value must match exactly.
+ */
+export function applyOsPatch<T extends Record<string, unknown>>(options: T, patch: Readonly<Record<string, unknown>>, path = ''): T {
+  const merged: Record<string, unknown> = { ...options };
   for (const [key, value] of Object.entries(patch)) {
     const current = options[key];
-    if (current !== undefined && JSON.stringify(current) !== JSON.stringify(value)) {
-      throw new InstanceOsError('conflict', `cannot combine os with ${key}`);
+    const at = path ? `${path}.${key}` : key;
+    if (current === undefined) {
+      merged[key] = value;
+    } else if (isPlainObject(current) && isPlainObject(value)) {
+      merged[key] = applyOsPatch(current, value, at);
+    } else if (JSON.stringify(current) !== JSON.stringify(value)) {
+      throw new InstanceOsError('conflict', `cannot combine os with ${at}`);
     }
   }
-  return { ...options, ...patch };
+  return merged as T;
 }
