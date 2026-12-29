@@ -130,7 +130,9 @@ const sandbox = await compute.instances.create({ sizeClass: 'md', gpuClass: { mo
 | `h200`, `b200`, `b300` | `H200`, `B200`, `B300` |
 
 Counts are 1, 2, 4 or 8 (A10: up to 4), sent as `H100!:2`. GPU Sandboxes run
-under gVisor, and `sizeClass` sets their CPU and memory as above.
+under gVisor, and `sizeClass` sets their CPU and memory as above. VM Sandboxes
+are CPU-only (https://modal.com/docs/guide/vm-sandboxes), so `gpuClass` with
+`runtime: 'vm'` fails before create.
 
 ### Configuration Options
 
