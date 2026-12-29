@@ -84,9 +84,28 @@ await compute.instances.create({ sizeClass: 'md' })
 
 A size without a mapped template reports `unconfigured`.
 
+## Snapshots
+
+`compute.snapshot.create(sandboxId)` takes a snapshot of a running sandbox, memory and filesystem together. The source keeps running. A snapshot is a template on getrollouts, so every sandbox created from its ID starts with the processes, memory and files the source had.
+
+```typescript
+const snapshot = await compute.snapshot.create(sandbox.sandboxId, { name: 'after-install' })
+const restored = await compute.instances.create({ snapshotId: snapshot.id })
+try {
+  console.log((await restored.runCommand('ls node_modules | wc -l')).stdout)
+} finally {
+  await restored.destroy()
+  await compute.snapshot.delete(snapshot.id)
+}
+
+await compute.snapshot.list() // every snapshot of the team
+```
+
+- One snapshot restores into any number of sandboxes, and it outlives its source.
+- A snapshot fixes CPU and memory like any template, so `sizeClass` cannot be combined with `snapshotId`.
+
 ## Limitations
 
 - Command output is returned when the command finishes; `onStdout`/`onStderr` receive it once at the end, not while it runs.
 - One command may run for at most 600 seconds; longer work runs with `background: true`.
-- Creating a sandbox from a snapshot ID is not supported by this provider. Use `pause()` and `resume()`.
 - The client uses HTTP/2 (Node.js `node:http2`), so it needs Node.js and does not run in browsers or edge runtimes.

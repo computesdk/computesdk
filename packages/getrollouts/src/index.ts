@@ -398,8 +398,19 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
         return { id: res.data.snapshotID, provider: 'getrollouts', createdAt: new Date(), metadata: { name: options?.name, names: res.data.names } };
       },
       list: async (config: GetrolloutsConfig) => {
-        const res = await apiRequest<ApiSnapshot[]>(originOf(config), 'GET', '/snapshots', { apiKey: requireKey(config) });
-        return (res.data ?? []).filter((x) => x.snapshotID).map((x) => ({
+        // Paginated like the E2B API: at most 100 per page, the next cursor in `x-next-token`.
+        const apiKey = requireKey(config);
+        const all: ApiSnapshot[] = [];
+        let nextToken: string | undefined;
+        do {
+          const query = `limit=100${nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''}`;
+          const res = await apiRequest<ApiSnapshot[]>(originOf(config), 'GET', `/snapshots?${query}`, { apiKey });
+          all.push(...(res.data ?? []));
+          const header = res.headers?.['x-next-token'];
+          const token = Array.isArray(header) ? header[0] : header;
+          nextToken = token && token !== nextToken ? token : undefined;
+        } while (nextToken);
+        return all.filter((x) => x.snapshotID).map((x) => ({
           id: x.snapshotID as string,
           provider: 'getrollouts',
           createdAt: x.createdAt ? new Date(x.createdAt) : new Date(0),
