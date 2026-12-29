@@ -1,0 +1,322 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Code, ConnectError } from '@connectrpc/connect';
+import type { HandlerContext } from '@connectrpc/connect';
+import { InstanceLifetimeError } from '@computesdk/provider';
+import { timestampFromDate } from '@bufbuild/protobuf/wkt';
+import { EndReason, ExitReason, SandboxState } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
+import type { CreateRequest, ExecIn, ExecStart, FileChunk, FileRef, SandboxRef } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
+import { anyscale, anyscaleMetadata, AnyscaleError } from '../index';
+/** A fake cell: what each RPC answers, and every call it took, by endpoint and credential. */
+const cell = vi.hoisted(() => ({
+  calls: [] as Array<{ rpc: string; endpoint: string; auth: string | null; timeoutMs?: number; request: any }>,
+  create: async (_request: CreateRequest): Promise<object> => ({}),
+  get: async (_request: SandboxRef): Promise<object> => ({}),
+  terminate: async (_request: { sandboxId: string }): Promise<object> => ({}),
+  exec: async function* (_start: ExecStart): AsyncGenerator<object> {},
+  readFile: async function* (_request: FileRef): AsyncGenerator<object> {},
+  writeFile: async (_chunks: FileChunk[]): Promise<object> => ({}),
+}));
+// The production client over an in-memory server: only the HTTP/2 transport is replaced.
+vi.mock('@connectrpc/connect-node', async () => {
+  const { createRouterTransport } = await import('@connectrpc/connect');
+  const pb = await import('../gen/anyscale/sandbox/v1/sbxapi_pb');
+  return {
+    createGrpcTransport: ({ baseUrl }: { baseUrl: string }) => createRouterTransport(({ service }) => {
+      const log = (rpc: string, ctx: HandlerContext, request: unknown) =>
+        cell.calls.push({ rpc, endpoint: baseUrl, auth: ctx.requestHeader.get('authorization'), timeoutMs: ctx.timeoutMs(), request });
+      service(pb.SandboxGateway, {
+        create: (request, ctx) => { log('create', ctx, request); return cell.create(request); },
+        get: (request, ctx) => { log('get', ctx, request); return cell.get(request); },
+        terminate: (request, ctx) => { log('terminate', ctx, request); return cell.terminate(request); },
+      });
+      service(pb.SandboxSession, {
+        async *exec(requests: AsyncIterable<ExecIn>, ctx) {
+          const messages: ExecIn[] = [];
+          for await (const message of requests) messages.push(message);
+          log('exec', ctx, messages);
+          yield* cell.exec(messages[0].input.value as ExecStart);
+        },
+        readFile: (request, ctx) => { log('readFile', ctx, request); return cell.readFile(request); },
+        async writeFile(requests: AsyncIterable<FileChunk>, ctx) {
+          const chunks: FileChunk[] = [];
+          for await (const chunk of requests) chunks.push(chunk);
+          log('writeFile', ctx, chunks);
+          return cell.writeFile(chunks);
+        },
+      });
+    }),
+  };
+});
+const CALLER = { token: 'caller-token', endpoint: 'gateway.example:443' };
+const GATEWAY = 'https://gateway.example';
+const SESSION = 'https://session.example:8443';
+const handle = (fields: object = {}) => ({
+  sandboxId: 'sb-c1-0a000001-abcdefghijklmnop',
+  region: 'us-west-2',
+  sessionEndpoint: 'session.example:8443',
+  token: 'session-token',
+  ...fields,
+});
+const bytes = (text: string) => new TextEncoder().encode(text);
+const stdout = (value: Uint8Array) => ({ output: { case: 'stdout' as const, value } });
+const exit = (reason: ExitReason, fields: object = {}) => ({ output: { case: 'exit' as const, value: { reason, ...fields } } });
+const calls = (rpc: string) => cell.calls.filter((call) => call.rpc === rpc);
+const execStart = (): ExecStart => calls('exec').slice(-1)[0].request[0].input.value;
+beforeEach(() => {
+  cell.calls.length = 0;
+  cell.create = async () => handle();
+  cell.get = async ({ sandboxId }) => ({ sandboxId, state: SandboxState.READY, profile: 'default', handle: handle({ sandboxId, token: 'fresh-session-token' }) });
+  cell.terminate = async () => ({});
+  cell.exec = async function* () { yield exit(ExitReason.EXITED); };
+  cell.readFile = async function* () {};
+  cell.writeFile = async () => ({ size: 0n });
+  for (const name of ['ANYSCALE_SANDBOX_TOKEN', 'ANYSCALE_SANDBOX_ENDPOINT', 'ANYSCALE_SANDBOX_PROFILE']) vi.stubEnv(name, '');
+});
+describe('declarations', () => {
+  it('declares the platform ceilings, and the metadata entry matches', () => {
+    const provider = anyscale(CALLER);
+    expect(provider.instances.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+    expect((provider.instances as { commandLimit?: unknown }).commandLimit).toEqual({ maxMs: 86_400_000 });
+    expect(anyscaleMetadata().sandbox).toEqual({ lifetime: provider.instances.lifetime, commandLimit: { maxMs: 86_400_000 } });
+  });
+});
+describe('create', () => {
+  it('sends the profile and the caller token to the gateway, with the profile lifetime by default', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    expect(sandbox.sandboxId).toBe('sb-c1-0a000001-abcdefghijklmnop');
+    expect(calls('create')).toMatchObject([{ endpoint: GATEWAY, auth: 'Bearer caller-token', request: { profile: 'default', image: '', timeouts: { lifetimeS: 0 } } }]);
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+  it('maps timeout to whole seconds of lifetime, rounding up, options over config', async () => {
+    await anyscale(CALLER).instances.create({ timeout: 1500 });
+    await anyscale({ ...CALLER, timeout: 600_000 }).instances.create();
+    await anyscale({ ...CALLER, timeout: 600_000 }).instances.create({ timeout: 7_200_000 });
+    expect(calls('create').map((call) => call.request.timeouts.lifetimeS)).toEqual([2, 600, 7200]);
+  });
+  it('takes the profile and image from options, config or the environment', async () => {
+    vi.stubEnv('ANYSCALE_SANDBOX_TOKEN', 'env-token');
+    vi.stubEnv('ANYSCALE_SANDBOX_ENDPOINT', 'gateway.example:443');
+    vi.stubEnv('ANYSCALE_SANDBOX_PROFILE', 'env-profile');
+    await anyscale({}).instances.create();
+    await anyscale({ profile: 'code-grader' }).instances.create({ image: 'python:3.12' });
+    await anyscale({ profile: 'code-grader' }).instances.create({ profile: 'big' } as object);
+    expect(calls('create').map((call) => [call.auth, call.request.profile, call.request.image])).toEqual([
+      ['Bearer env-token', 'env-profile', ''],
+      ['Bearer env-token', 'code-grader', 'python:3.12'],
+      ['Bearer env-token', 'big', ''],
+    ]);
+  });
+  it('refuses a lifetime the profile lowered, and terminates that sandbox', async () => {
+    cell.create = async () => handle({ clampedFields: ['timeouts.lifetime_s'] });
+    const error = await anyscale(CALLER).instances.create({ timeout: 7_200_000 }).catch((e) => e);
+    expect(error).toBeInstanceOf(InstanceLifetimeError);
+    expect(error.code).toBe('insufficient');
+    expect(calls('terminate')).toMatchObject([{ endpoint: GATEWAY, auth: 'Bearer caller-token', request: { sandboxId: handle().sandboxId } }]);
+  });
+  it('keeps a sandbox when only other fields were lowered', async () => {
+    cell.create = async () => handle({ clampedFields: ['timeouts.exec_max_s'] });
+    const sandbox = await anyscale(CALLER).instances.create({ timeout: 60_000 });
+    expect((await sandbox.getInfo()).metadata).toMatchObject({ clampedFields: ['timeouts.exec_max_s'] });
+    expect(calls('terminate')).toEqual([]);
+  });
+  it('retries quota, capacity and transport refusals', async () => {
+    const refusals = [
+      new ConnectError('QuotaExceeded(kind=concurrency): project p is at its limit of 10', Code.ResourceExhausted),
+      new ConnectError('CapacityUnavailable: no host in the cell has room', Code.Unavailable),
+      new ConnectError('host h1: connection refused', Code.Unavailable),
+    ];
+    cell.create = async () => {
+      const refusal = refusals.shift();
+      if (refusal) throw refusal;
+      return handle();
+    };
+    await anyscale(CALLER).instances.create();
+    expect(calls('create')).toHaveLength(4);
+  });
+  it('stops retrying after createMaxWaitMs', async () => {
+    cell.create = async () => { throw new ConnectError('CapacityUnavailable: no host in the cell has room', Code.Unavailable); };
+    const error = await anyscale({ ...CALLER, createMaxWaitMs: 0 }).instances.create().catch((e) => e);
+    expect(error).toMatchObject({ name: 'AnyscaleError', reason: 'CAPACITY_UNAVAILABLE' });
+    expect(calls('create')).toHaveLength(1);
+  });
+  it('maps each status to the contract reason and retries none of the others', async () => {
+    const cases: Array<[Code, string, string]> = [
+      [Code.Unauthenticated, 'caller: token expired', 'UNAUTHENTICATED'],
+      [Code.PermissionDenied, 'the credential doesn\'t allow profile "x"', 'PERMISSION_DENIED'],
+      [Code.InvalidArgument, 'PolicyViolation: project p\'s sandbox policy has no profile "x"', 'POLICY_VIOLATION'],
+      [Code.InvalidArgument, 'image "x": could not parse reference', 'INVALID_ARGUMENT'],
+      [Code.ResourceExhausted, 'disk full', 'RESOURCE_EXHAUSTED'],
+      [Code.FailedPrecondition, 'project p\'s sandbox policy: profile "x": network.mode allowlist', 'FAILED_PRECONDITION'],
+      [Code.Internal, 'admission: boom', 'INTERNAL'],
+    ];
+    for (const [code, message, reason] of cases) {
+      cell.calls.length = 0;
+      cell.create = async () => { throw new ConnectError(message, code); };
+      const error = await anyscale(CALLER).instances.create().catch((e) => e);
+      expect(error).toBeInstanceOf(AnyscaleError);
+      expect([error.reason, error.code, error.message.includes(message)]).toEqual([reason, code, true]);
+      expect(calls('create')).toHaveLength(1);
+    }
+  });
+  it('refuses templates, snapshots, missing credentials and plaintext endpoints before calling', async () => {
+    await expect(anyscale(CALLER).instances.create({ templateId: 't' })).rejects.toThrow(/no templates or snapshots/);
+    await expect(anyscale({}).instances.create()).rejects.toThrow(/ANYSCALE_SANDBOX_TOKEN/);
+    await expect(anyscale({ ...CALLER, endpoint: 'http://gateway.example:80' }).instances.create()).rejects.toThrow(/TLS only/);
+    expect(cell.calls).toEqual([]);
+  });
+});
+describe('runCommand', () => {
+  it('sends only the session token to the session endpoint, and only the caller token to the gateway', async () => {
+    const provider = anyscale(CALLER);
+    const sandbox = await provider.instances.create();
+    await sandbox.runCommand('echo hi');
+    await sandbox.filesystem.readFile('/etc/hostname');
+    await sandbox.filesystem.writeFile('/work/a.txt', 'a');
+    await provider.instances.destroy(sandbox.sandboxId);
+    const sessionCalls = cell.calls.filter((call) => call.endpoint === SESSION);
+    expect(sessionCalls.map((call) => call.rpc)).toEqual(['exec', 'readFile', 'writeFile']);
+    expect(sessionCalls.every((call) => call.auth === 'Bearer session-token')).toBe(true);
+    expect(cell.calls.filter((call) => call.endpoint === GATEWAY).map((call) => [call.rpc, call.auth])).toEqual([
+      ['create', 'Bearer caller-token'],
+      ['terminate', 'Bearer caller-token'],
+    ]);
+    expect(JSON.stringify(sandbox.getInstance())).not.toContain('session-token');
+  });
+  it('runs the command under sh -c with the create envs, then env and cwd', async () => {
+    const sandbox = await anyscale(CALLER).instances.create({ envs: { A: '1' } });
+    await sandbox.runCommand('echo hi', { cwd: '/tmp', env: { B: "it's" } });
+    expect(execStart()).toMatchObject({ sandboxId: handle().sandboxId, argv: ['sh', '-c', "export A='1'\nexport B='it'\\''s'\ncd '/tmp' || exit 1\necho hi\n"] });
+  });
+  it('starts a background command detached from the exec output', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    expect((await sandbox.runCommand('sleep 1', { background: true })).exitCode).toBe(0);
+    expect(execStart().argv).toEqual(['sh', '-c', "sh -c 'sleep 1\n' </dev/null >/dev/null 2>&1 &"]);
+  });
+  it('sends the timeout in whole ms, with a call deadline past it so the sandbox timer fires first', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    await sandbox.runCommand('true', { timeout: 1500.2 });
+    expect(execStart().timeoutMs).toBe(1501n);
+    expect(calls('exec')[0].timeoutMs).toBeGreaterThan(11_000);
+    expect(calls('exec')[0].timeoutMs).toBeLessThanOrEqual(11_501);
+    await sandbox.runCommand('true');
+    expect(execStart().timeoutMs).toBe(0n);
+    expect(calls('exec')[1].timeoutMs).toBeUndefined();
+  });
+  it('reports each exit reason as a shell would', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    const cases: Array<[object, number, boolean | undefined]> = [
+      [exit(ExitReason.EXITED, { exitCode: 3 }), 3, undefined],
+      [exit(ExitReason.SIGNALED, { signal: 15 }), 143, undefined],
+      [exit(ExitReason.TIMEOUT, { exitCode: -1 }), 124, true],
+      [exit(ExitReason.OOM, { signal: 9 }), 137, undefined],
+    ];
+    for (const [status, exitCode, timedOut] of cases) {
+      cell.exec = async function* () { yield status; };
+      const result = await sandbox.runCommand('x');
+      expect([result.exitCode, result.timedOut]).toEqual([exitCode, timedOut]);
+    }
+  });
+  it('streams output as it arrives, keeping characters split across messages whole', async () => {
+    const euro = bytes('€');
+    cell.exec = async function* () {
+      yield stdout(euro.subarray(0, 1));
+      yield stdout(euro.subarray(1));
+      yield { output: { case: 'stderr' as const, value: bytes('warn') } };
+      yield stdout(bytes('x'));
+      yield exit(ExitReason.EXITED);
+    };
+    const sandbox = await anyscale(CALLER).instances.create();
+    const chunks: string[] = [];
+    const result = await sandbox.runCommand('x', { onStdout: (chunk) => chunks.push(chunk) });
+    expect(result).toMatchObject({ stdout: '€x', stderr: 'warn', exitCode: 0 });
+    expect(chunks).toEqual(['€', 'x']);
+  });
+  it('fails when the stream ends without an exit status', async () => {
+    cell.exec = async function* () { yield stdout(bytes('partial')); };
+    const sandbox = await anyscale(CALLER).instances.create();
+    await expect(sandbox.runCommand('x')).rejects.toMatchObject({ reason: 'EXEC_INTERRUPTED' });
+  });
+  it('names a sandbox the session proxy no longer knows', async () => {
+    cell.exec = () => { throw new ConnectError('no sandbox sb-x on this host', Code.NotFound); };
+    const sandbox = await anyscale(CALLER).instances.create();
+    await expect(sandbox.runCommand('x')).rejects.toMatchObject({ reason: 'SANDBOX_NOT_FOUND' });
+  });
+});
+describe('filesystem', () => {
+  it('writes an absolute path in 256 KiB chunks after a start message', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    await sandbox.filesystem.writeFile('/work/big.txt', 'x'.repeat(600 * 1024));
+    const [start, ...data] = calls('writeFile')[0].request as FileChunk[];
+    expect(start.input).toMatchObject({ case: 'start', value: { sandboxId: handle().sandboxId, path: '/work/big.txt' } });
+    expect(data.map((chunk) => (chunk.input.value as Uint8Array).length)).toEqual([262_144, 262_144, 90_112]);
+  });
+  it('reads an absolute path, joining chunks', async () => {
+    const text = bytes('héllo');
+    cell.readFile = async function* () { yield { data: text.subarray(0, 2) }; yield { data: text.subarray(2) }; };
+    const sandbox = await anyscale(CALLER).instances.create();
+    expect(await sandbox.filesystem.readFile('/work/a.txt')).toBe('héllo');
+    expect(calls('readFile')[0].request).toMatchObject({ sandboxId: handle().sandboxId, path: '/work/a.txt' });
+  });
+  it('fails a read of a missing file', async () => {
+    cell.readFile = () => { throw new ConnectError('open /nope: no such file or directory', Code.NotFound); };
+    const sandbox = await anyscale(CALLER).instances.create();
+    await expect(sandbox.filesystem.readFile('/nope')).rejects.toMatchObject({ reason: 'FILE_NOT_FOUND' });
+  });
+  it('resolves a relative path through the shell, as commands do', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    await sandbox.filesystem.writeFile('notes.txt', 'hi');
+    expect(calls('writeFile')).toEqual([]);
+    expect(execStart().argv[2]).toContain("'notes.txt'");
+  });
+});
+describe('getById, list, getUrl and destroy', () => {
+  it('reaches a sandbox another process created through Get, then runs commands with its new session token', async () => {
+    const createdAt = new Date('2026-12-29T23:00:00Z');
+    cell.get = async ({ sandboxId }) => ({ sandboxId, state: SandboxState.READY, profile: 'computesdk-bench', createdAt: timestampFromDate(createdAt), handle: handle({ sandboxId, token: 'new-session-token' }) });
+    const sandbox = (await anyscale(CALLER).instances.getById('sb-c1-0a000001-elsewhere'))!;
+    expect(calls('get')).toMatchObject([{ endpoint: GATEWAY, auth: 'Bearer caller-token', request: { sandboxId: 'sb-c1-0a000001-elsewhere' } }]);
+    await sandbox.runCommand('true');
+    expect(calls('exec')).toMatchObject([{ endpoint: SESSION, auth: 'Bearer new-session-token' }]);
+    expect(execStart()).toMatchObject({ sandboxId: 'sb-c1-0a000001-elsewhere', argv: ['sh', '-c', 'true\n'] });
+    expect(await sandbox.getInfo()).toMatchObject({ createdAt, timeout: 0, metadata: { profile: 'computesdk-bench' } });
+    expect(JSON.stringify(sandbox.getInstance())).not.toContain('new-session-token');
+  });
+  it('keeps the create envs for a sandbox this process created, only for the caller that created it', async () => {
+    const created = await anyscale(CALLER).instances.create({ envs: { A: '1' } });
+    await (await anyscale(CALLER).instances.getById(created.sandboxId))!.runCommand('true');
+    await (await anyscale({ ...CALLER, token: 'other-token' }).instances.getById(created.sandboxId))!.runCommand('true');
+    expect(calls('get').map((call) => call.auth)).toEqual(['Bearer caller-token', 'Bearer other-token']);
+    expect(calls('exec').map((call) => [call.auth, call.request[0].input.value.argv[2]])).toEqual([
+      ['Bearer session-token', "export A='1'\ntrue\n"],
+      ['Bearer fresh-session-token', 'true\n'],
+    ]);
+  });
+  it('returns null for a sandbox that ended or that the gateway does not know', async () => {
+    cell.get = async ({ sandboxId }) => ({ sandboxId, state: SandboxState.ENDED, endReason: EndReason.LIFETIME });
+    expect(await anyscale(CALLER).instances.getById('sb-c1-0a000001-ended')).toBeNull();
+    cell.get = async ({ sandboxId }) => { throw new ConnectError(`no sandbox ${sandboxId}`, Code.NotFound); };
+    expect(await anyscale(CALLER).instances.getById('sb-c1-0a000001-unknown')).toBeNull();
+  });
+  it('refuses a sandbox still starting, and passes on other refusals', async () => {
+    cell.get = async ({ sandboxId }) => ({ sandboxId, state: SandboxState.STARTING });
+    await expect(anyscale(CALLER).instances.getById('sb-c1-0a000001-starting')).rejects.toMatchObject({ reason: 'SANDBOX_NOT_READY' });
+    cell.get = async () => { throw new ConnectError('the credential doesn\'t allow profile "gpu"', Code.PermissionDenied); };
+    await expect(anyscale(CALLER).instances.getById('sb-c1-0a000001-gpu')).rejects.toMatchObject({ reason: 'PERMISSION_DENIED' });
+  });
+  it('treats a sandbox already gone as destroyed, and passes on other terminate failures', async () => {
+    const created = await anyscale(CALLER).instances.create();
+    cell.terminate = async () => { throw new ConnectError(`no sandbox ${created.sandboxId}`, Code.NotFound); };
+    await anyscale(CALLER).instances.destroy(created.sandboxId);
+    cell.terminate = async () => { throw new ConnectError('host h1: unreachable', Code.Unavailable); };
+    await expect(anyscale(CALLER).instances.destroy(created.sandboxId)).rejects.toMatchObject({ reason: 'UNAVAILABLE' });
+    expect(calls('terminate')).toMatchObject([
+      { endpoint: GATEWAY, auth: 'Bearer caller-token', request: { sandboxId: created.sandboxId } },
+      { endpoint: GATEWAY, auth: 'Bearer caller-token', request: { sandboxId: created.sandboxId } },
+    ]);
+  });
+  it('says list and getUrl have no API', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    await expect(anyscale(CALLER).instances.list()).rejects.toThrow(/no API to list/);
+    await expect(sandbox.getUrl({ port: 3000 })).rejects.toThrow(/no API to expose/);
+  });
+});

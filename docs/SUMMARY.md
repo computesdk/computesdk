@@ -49,6 +49,7 @@
   * [Agent37](providers/agent37.md)
   * [Agentuity](providers/agentuity.md)
   * [Amber](providers/amber.md)
+  * [Anyscale](providers/anyscale.md)
   * [Archil](providers/archil.md)
   * [Arker](providers/arker.md)
   * [AWS Bedrock AgentCore](providers/agentcore.md)
