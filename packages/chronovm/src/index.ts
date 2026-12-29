@@ -537,16 +537,16 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
           const target = !path.startsWith('/') ? `/workspace/${path}` : path
           const r = await run(
             sandbox,
-            `for f in ${sq(target)}/* ${sq(target)}/.*; do [ -e "$f" ] || continue; n="$(basename "$f")"; [ "$n" = "." ] || [ "$n" = ".." ] && continue; if [ -d "$f" ]; then t=d; else t=f; fi; sz=$(wc -c < "$f" 2>/dev/null || echo 0); printf '%s\\t%s\\t%s\\n' "$t" "$sz" "$n"; done`,
+            `for f in ${sq(target)}/* ${sq(target)}/.*; do [ -e "$f" ] || continue; n="$(basename "$f")"; [ "$n" = "." ] || [ "$n" = ".." ] && continue; if [ -d "$f" ]; then t=d; else t=f; fi; sz=$(wc -c < "$f" 2>/dev/null || echo 0); printf '%s|%s|%s\\n' "$t" "$sz" "$n"; done`,
           )
           if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Cannot readdir ${path}`)
           return r.stdout
             .split('\n')
             .filter(Boolean)
             .map((line) => {
-              const [t, sz, ...rest] = line.split('\t')
+              const [t, sz, ...rest] = line.split('|')
               return {
-                name: rest.join('\t'),
+                name: rest.join('|'),
                 type: t === 'd' ? 'directory' : 'file',
                 size: Number.parseInt(sz, 10) || 0,
                 modified: new Date(),
