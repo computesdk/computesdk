@@ -33,6 +33,20 @@ describe('Sprites create rate limit', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['details.retry_ms', { error: { code: 'rate_limited', details: { retry_ms: 1_500 } } }, { 'Retry-After': '2' }, 1_750],
+    ['Retry-After', { error: { code: 'org_limit_exceeded', details: {} } }, { 'Retry-After': '3' }, 4_000],
+  ])('waits as long as a Sprites 2 429 asks (%s)', async (_from, body, headers, waitMs) => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 429, headers })).mockResolvedValueOnce(created());
+    const pending = sprites({ apiKey: 'token' }).sandbox.create();
+    await vi.advanceTimersByTimeAsync(waitMs - 50);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    await pending;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('still retries a 429 by default', async () => {
     vi.useFakeTimers();
     fetchMock.mockResolvedValueOnce(limited()).mockResolvedValueOnce(created());
