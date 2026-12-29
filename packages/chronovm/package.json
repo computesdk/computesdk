@@ -21,8 +21,16 @@
     }
   },
   "files": ["dist"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/computesdk/computesdk.git",
+    "directory": "packages/chronovm"
+  },
+  "keywords": ["computesdk", "chronovm", "sandbox", "microvm", "kvm", "ai-agents"],
   "scripts": {
     "build": "tsup",
+    "clean": "rm -rf dist",
+    "lint": "eslint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

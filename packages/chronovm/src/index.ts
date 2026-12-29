@@ -1,5 +1,5 @@
 import http2 from 'node:http2'
-import { defineProvider, escapeShellArg } from '@computesdk/provider'
+import { defineProvider } from '@computesdk/provider'
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -27,23 +27,27 @@ export type { ChronoVMConfig } from './metadata.js'
 export interface ChronoVMSandbox {
   id: string
   template: string
-  vcpus: number
-  memMib: number
+  vcpus?: number
+  memMib?: number
   createdAt: Date
   envs?: Record<string, string>
   baseUrl: string
   apiKey: string
+  requestTimeoutMs: number
 }
 
 const ERR_SEP = '__CSDK_ERR_SEP_9f3c__'
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 
-function resolveAuth(config: ChronoVMConfig): { baseUrl: string; apiKey: string } {
+function resolveAuth(config: ChronoVMConfig): { baseUrl: string; apiKey: string; requestTimeoutMs: number } {
   const baseUrl = (config.baseUrl ?? process.env.CHRONOVM_BASE_URL ?? 'https://chronovm.com').replace(/\/+$/, '')
   const apiKey = config.apiKey ?? process.env.CHRONOVM_API_KEY ?? ''
   if (!apiKey) {
     throw new Error('ChronoVM API key required (set apiKey or CHRONOVM_API_KEY)')
   }
-  return { baseUrl, apiKey }
+  const rawTimeout = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const requestTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.ceil(rawTimeout) : DEFAULT_REQUEST_TIMEOUT_MS
+  return { baseUrl, apiKey, requestTimeoutMs }
 }
 
 const h2Sessions = new Map<string, http2.ClientHttp2Session>()
@@ -72,6 +76,7 @@ async function edgeFetchH2<T = any>(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   const url = new URL(`${baseUrl}${path}`)
   const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : undefined
@@ -90,36 +95,45 @@ async function edgeFetchH2<T = any>(
     }
     if (payload) headers['content-length'] = payload.length
     const req = session.request(headers)
+    let settled = false
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener('abort', onAbort)
+      fn()
+    }
     let status = 0
     const chunks: Buffer[] = []
     const onAbort = () => {
       req.close(http2.constants.NGHTTP2_CANCEL)
-      reject(signal?.reason ?? new Error('Aborted'))
+      done(() => reject(signal?.reason ?? new Error('Aborted')))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
+    req.setTimeout(timeoutMs, () => {
+      req.close(http2.constants.NGHTTP2_CANCEL)
+      done(() => reject(new Error(`ChronoVM request timed out after ${timeoutMs}ms`)))
+    })
     req.on('response', (hdrs) => {
       status = Number(hdrs[':status'] ?? 0)
     })
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
-      signal?.removeEventListener('abort', onAbort)
       const text = Buffer.concat(chunks).toString('utf8')
       let json: any
       try {
         json = JSON.parse(text)
       } catch {
-        reject(new Error(`ChronoVM HTTP ${status}: ${text.slice(0, 200)}`))
+        done(() => reject(new Error(`ChronoVM HTTP ${status}: ${text.slice(0, 200)}`)))
         return
       }
       if (status < 200 || status >= 300 || json.ok === false) {
-        reject(new Error(json.error ?? `ChronoVM HTTP ${status}`))
+        done(() => reject(new Error(json.error ?? `ChronoVM HTTP ${status}`)))
         return
       }
-      resolve(json as T)
+      done(() => resolve(json as T))
     })
     req.on('error', (err) => {
-      signal?.removeEventListener('abort', onAbort)
-      reject(err)
+      done(() => reject(err))
     })
     if (payload) req.end(payload)
     else req.end()
@@ -133,6 +147,7 @@ async function edgeFileH2(
   vmId: string,
   filePath: string,
   payload?: Buffer,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<Buffer> {
   const url = new URL(`${baseUrl}/edge/v1/sandboxes/${encodeURIComponent(vmId)}/files?path=${encodeURIComponent(filePath)}`)
   if (!baseUrl.startsWith('https://')) {
@@ -144,6 +159,7 @@ async function edgeFileH2(
         'User-Agent': 'computesdk-chronovm/0.1.0',
       },
       body: payload ? new Uint8Array(payload) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const buf = Buffer.from(await res.arrayBuffer())
     if (!res.ok) throw new Error(`ChronoVM File API HTTP ${res.status}: ${buf.toString('utf8', 0, 200)}`)
@@ -162,8 +178,18 @@ async function edgeFileH2(
       headers['content-length'] = payload.length
     }
     const req = session.request(headers)
+    let settled = false
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      fn()
+    }
     let status = 0
     const chunks: Buffer[] = []
+    req.setTimeout(timeoutMs, () => {
+      req.close(http2.constants.NGHTTP2_CANCEL)
+      done(() => reject(new Error(`ChronoVM File API timed out after ${timeoutMs}ms`)))
+    })
     req.on('response', (hdrs) => {
       status = Number(hdrs[':status'] ?? 0)
     })
@@ -171,12 +197,12 @@ async function edgeFileH2(
     req.on('end', () => {
       const buf = Buffer.concat(chunks)
       if (status < 200 || status >= 300) {
-        reject(new Error(`ChronoVM File API HTTP ${status}: ${buf.toString('utf8', 0, 200)}`))
+        done(() => reject(new Error(`ChronoVM File API HTTP ${status}: ${buf.toString('utf8', 0, 200)}`)))
         return
       }
-      resolve(buf)
+      done(() => resolve(buf))
     })
-    req.on('error', reject)
+    req.on('error', (err) => done(() => reject(err)))
     if (payload) req.end(payload)
     else req.end()
   })
@@ -194,11 +220,14 @@ async function edgeFetch<T = any>(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   // Multiplex HTTPS traffic over HTTP/2 so Burst-32/64 TTI stays <150 ms over public internet!
   if (baseUrl.startsWith('https://')) {
-    return edgeFetchH2<T>(baseUrl, apiKey, method, path, body, signal)
+    return edgeFetchH2<T>(baseUrl, apiKey, method, path, body, signal, timeoutMs)
   }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
   const res = await fetch(`${baseUrl}${path}`, {
     method,
     headers: {
@@ -207,7 +236,7 @@ async function edgeFetch<T = any>(
       'User-Agent': 'computesdk-chronovm/0.1.0',
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal,
+    signal: combinedSignal,
   })
   const text = await res.text()
   let json: any
@@ -275,7 +304,7 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       lifetime: chronovmLifetime,
       commandLimit: chronovmCommandLimit,
       create: async (config: ChronoVMConfig, options?: CreateInstanceOptions) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
         const vcpus = Math.max(1, Math.min(8, Math.ceil((options as any)?.vcpus ?? config.vcpus ?? 1)))
         const memMib = Math.max(256, Math.min(16384, Math.ceil((options as any)?.memMib ?? (options as any)?.memoryMiB ?? config.memMib ?? 2048)))
         const template =
@@ -288,6 +317,9 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         const rawVols = (options as any)?.volumes
         let requestedMountPath: string | undefined
         if (Array.isArray(rawVols) && rawVols.length > 0) {
+          if (rawVols.length > 1) {
+            throw new Error(`ChronoVM supports at most 1 attached volume per sandbox (received ${rawVols.length})`)
+          }
           const first = rawVols[0]
           const volRef = typeof first?.volume === 'string' ? first.volume : first?.volume?.id ?? first?.volume?.name ?? first?.id ?? first?.name
           if (typeof volRef === 'string' && volRef.length >= 2) {
@@ -311,20 +343,31 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
           '/edge/v1/sandboxes',
           reqBody,
           options?.signal,
+          requestTimeoutMs,
         )
         const id = String(res.vm_id)
         if (requestedMountPath && requestedMountPath !== '/workspace/vol') {
-          await edgeFetch<any>(
-            baseUrl,
-            apiKey,
-            'POST',
-            `/edge/v1/sandboxes/${encodeURIComponent(id)}/exec`,
-            {
-              cmd: `mkdir -p ${sq(requestedMountPath)} && mount --bind /workspace/vol ${sq(requestedMountPath)}`,
-              timeout_secs: 15,
-            },
-            options?.signal,
-          )
+          try {
+            const bindRes = await edgeFetch<any>(
+              baseUrl,
+              apiKey,
+              'POST',
+              `/edge/v1/sandboxes/${encodeURIComponent(id)}/exec`,
+              {
+                cmd: `mkdir -p ${sq(requestedMountPath)} && mount --bind /workspace/vol ${sq(requestedMountPath)}`,
+                timeout_secs: 15,
+              },
+              options?.signal,
+              Math.min(requestTimeoutMs, 30_000),
+            )
+            const rc = typeof bindRes?.daemon?.exit_code === 'number' ? bindRes.daemon.exit_code : bindRes?.daemon?.ok ? 0 : 1
+            if (rc !== 0) {
+              throw new Error(`Failed to bind-mount volume at ${requestedMountPath} (exit ${rc}): ${String(bindRes?.daemon?.clean_stdout ?? '').slice(0, 200)}`)
+            }
+          } catch (err) {
+            await edgeFetch(baseUrl, apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(id)}/stop`, {}, undefined, 15_000).catch(() => {})
+            throw err
+          }
         }
         const sandbox: ChronoVMSandbox = {
           id,
@@ -335,56 +378,64 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
           envs: options?.envs,
           baseUrl,
           apiKey,
+          requestTimeoutMs,
         }
         return { instance: sandbox, instanceId: id }
       },
 
       getById: async (config: ChronoVMConfig, instanceId: string) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/sandboxes')
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/sandboxes', undefined, undefined, requestTimeoutMs)
         const found = (res.sandboxes ?? []).find(
           (s: any) =>
-            s.vm_name === instanceId ||
-            s.sandbox_id === instanceId ||
-            (typeof s.vm_name === 'string' && s.vm_name.endsWith(`--${instanceId}`)),
+            (s.status === 'running' || s.status === 'sleeping') &&
+            (s.vm_name === instanceId ||
+              s.sandbox_id === instanceId ||
+              (typeof s.vm_name === 'string' && s.vm_name.endsWith(`--${instanceId}`))),
         )
         if (!found) return null
         return {
           instanceId,
           instance: {
             id: instanceId,
-            template: found.template ?? 'smp-4vcpu',
-            vcpus: 4,
-            memMib: 8192,
+            template: found.template ?? 'base',
+            ...(typeof found.vcpus === 'number' ? { vcpus: found.vcpus } : {}),
+            ...(typeof found.mem_mib === 'number' ? { memMib: found.mem_mib } : {}),
             createdAt: new Date(found.created_at ?? Date.now()),
             baseUrl,
             apiKey,
+            requestTimeoutMs,
           },
         }
       },
 
       list: async (config: ChronoVMConfig) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/sandboxes')
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/sandboxes', undefined, undefined, requestTimeoutMs)
         return (res.sandboxes ?? [])
           .filter((s: any) => s.status === 'running' || s.status === 'sleeping')
-          .map((s: any) => ({
-            instanceId: String(s.vm_name),
-            instance: {
-              id: String(s.vm_name),
-              template: s.template ?? 'smp-4vcpu',
-              vcpus: 4,
-              memMib: 8192,
-              createdAt: new Date(s.created_at ?? Date.now()),
-              baseUrl,
-              apiKey,
-            },
-          }))
+          .map((s: any) => {
+            const rawName = String(s.vm_name ?? s.sandbox_id)
+            const id = rawName.includes('--') ? rawName.split('--').slice(1).join('--') : rawName
+            return {
+              instanceId: id,
+              instance: {
+                id,
+                template: s.template ?? 'base',
+                ...(typeof s.vcpus === 'number' ? { vcpus: s.vcpus } : {}),
+                ...(typeof s.mem_mib === 'number' ? { memMib: s.mem_mib } : {}),
+                createdAt: new Date(s.created_at ?? Date.now()),
+                baseUrl,
+                apiKey,
+                requestTimeoutMs,
+              },
+            }
+          })
       },
 
       destroy: async (config: ChronoVMConfig, instanceId: string) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        await edgeFetch(baseUrl, apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(instanceId)}/stop`, {}).catch(() => {})
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        await edgeFetch(baseUrl, apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(instanceId)}/stop`, {}, undefined, requestTimeoutMs).catch(() => {})
       },
 
       runCommand: async (
@@ -394,12 +445,15 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       ): Promise<CommandResult> => {
         const t0 = Date.now()
         const { cmd, splitStderr, timeoutSecs } = buildWrappedCommand(command, sandbox.envs, options)
+        const reqTimeoutMs = Math.max(sandbox.requestTimeoutMs, (timeoutSecs + 15) * 1000)
         const res = await edgeFetch<any>(
           sandbox.baseUrl,
           sandbox.apiKey,
           'POST',
           `/edge/v1/sandboxes/${encodeURIComponent(sandbox.id)}/exec`,
           { cmd, timeout_secs: timeoutSecs },
+          undefined,
+          reqTimeoutMs,
         )
         const d = res.daemon ?? {}
         const rawClean: string = typeof d.clean_stdout === 'string' ? d.clean_stdout : String(d.stdout ?? '')
@@ -431,8 +485,8 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         timeout: 0,
         metadata: {
           template: sandbox.template,
-          vcpus: sandbox.vcpus,
-          memMib: sandbox.memMib,
+          ...(sandbox.vcpus !== undefined ? { vcpus: sandbox.vcpus } : {}),
+          ...(sandbox.memMib !== undefined ? { memMib: sandbox.memMib } : {}),
         },
       }),
 
@@ -445,11 +499,11 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       getInstance: (sandbox: ChronoVMSandbox) => sandbox,
 
       pause: async (sandbox: ChronoVMSandbox): Promise<void> => {
-        await edgeFetch(sandbox.baseUrl, sandbox.apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(sandbox.id)}/sleep`, {})
+        await edgeFetch(sandbox.baseUrl, sandbox.apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(sandbox.id)}/sleep`, {}, undefined, sandbox.requestTimeoutMs)
       },
 
       resume: async (sandbox: ChronoVMSandbox): Promise<void> => {
-        await edgeFetch(sandbox.baseUrl, sandbox.apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(sandbox.id)}/wake`, {})
+        await edgeFetch(sandbox.baseUrl, sandbox.apiKey, 'POST', `/edge/v1/sandboxes/${encodeURIComponent(sandbox.id)}/wake`, {}, undefined, sandbox.requestTimeoutMs)
       },
 
       pauseCapabilities: chronovmPauseCapabilities,
@@ -457,7 +511,7 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       filesystem: {
         readFile: async (sandbox, path, run) => {
           if (isChronoFsPath(path)) {
-            const buf = await edgeFileH2(sandbox.baseUrl, sandbox.apiKey, 'GET', sandbox.id, path)
+            const buf = await edgeFileH2(sandbox.baseUrl, sandbox.apiKey, 'GET', sandbox.id, path, undefined, sandbox.requestTimeoutMs)
             return buf.toString('utf8')
           }
           const r = await run(sandbox, `cat ${sq(path)}`)
@@ -467,7 +521,7 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         writeFile: async (sandbox, path, content, run) => {
           if (isChronoFsPath(path)) {
             const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
-            await edgeFileH2(sandbox.baseUrl, sandbox.apiKey, 'PUT', sandbox.id, path, buf)
+            await edgeFileH2(sandbox.baseUrl, sandbox.apiKey, 'PUT', sandbox.id, path, buf, sandbox.requestTimeoutMs)
             return
           }
           const b64 = Buffer.from(content, 'utf8').toString('base64')
@@ -506,7 +560,7 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         },
         remove: async (sandbox, path, run) => {
           if (isChronoFsPath(path)) {
-            await edgeFileH2(sandbox.baseUrl, sandbox.apiKey, 'DELETE', sandbox.id, path)
+            await edgeFileH2(sandbox.baseUrl, sandbox.apiKey, 'DELETE', sandbox.id, path, undefined, sandbox.requestTimeoutMs)
             return
           }
           const r = await run(sandbox, `rm -rf ${sq(path)}`)
@@ -525,7 +579,7 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         readiness: 'immediate',
       },
       create: async (config: ChronoVMConfig, instanceId: string, options?: CreateSnapshotOptions) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
         const ckptId = (options?.name ?? `snap-${Date.now().toString(36)}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 44)
         const res = await edgeFetch<any>(
           baseUrl,
@@ -533,6 +587,8 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
           'POST',
           `/edge/v1/sandboxes/${encodeURIComponent(instanceId)}/checkpoint`,
           { ckpt_id: ckptId },
+          undefined,
+          requestTimeoutMs,
         )
         const id = String(res.daemon?.ckpt_id ?? ckptId)
         return {
@@ -544,8 +600,8 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         }
       },
       list: async (config: ChronoVMConfig, _options?: ListSnapshotsOptions) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/snapshots')
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/snapshots', undefined, undefined, requestTimeoutMs)
         return (res.snapshots ?? []).map((s: any) => ({
           id: String(s.id),
           name: String(s.id),
@@ -555,14 +611,14 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         }))
       },
       delete: async (config: ChronoVMConfig, snapshotId: string) => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        await edgeFetch(baseUrl, apiKey, 'DELETE', `/edge/v1/snapshots/${encodeURIComponent(snapshotId)}`).catch(() => {})
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        await edgeFetch(baseUrl, apiKey, 'DELETE', `/edge/v1/snapshots/${encodeURIComponent(snapshotId)}`, undefined, undefined, requestTimeoutMs).catch(() => {})
       },
     },
 
     volume: {
       create: async (config: ChronoVMConfig, options: CreateVolumeOptions): Promise<Volume> => {
-        const { baseUrl, apiKey } = resolveAuth(config)
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
         const safeName = (options.name || `vol-${Date.now().toString(36)}`)
           .toLowerCase()
           .replace(/[^a-z0-9_-]/g, '-')
@@ -575,7 +631,7 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
         const res = await edgeFetch<any>(baseUrl, apiKey, 'POST', '/edge/v1/volumes', {
           name: safeName,
           size_mib: sizeMib,
-        })
+        }, undefined, requestTimeoutMs)
         const id = String(res.volume_id ?? safeName)
         return {
           id,
@@ -588,8 +644,8 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       },
 
       get: async (config: ChronoVMConfig, volumeIdOrName: string): Promise<Volume | null> => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/volumes')
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/volumes', undefined, undefined, requestTimeoutMs)
         const found = (res.volumes ?? []).find(
           (v: any) => v.volume_id === volumeIdOrName || v.name === volumeIdOrName,
         )
@@ -605,8 +661,8 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       },
 
       list: async (config: ChronoVMConfig, options?: ListVolumesOptions): Promise<Volume[]> => {
-        const { baseUrl, apiKey } = resolveAuth(config)
-        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/volumes')
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
+        const res = await edgeFetch<any>(baseUrl, apiKey, 'GET', '/edge/v1/volumes', undefined, undefined, requestTimeoutMs)
         const rows = (res.volumes ?? []) as any[]
         return rows.slice(0, options?.limit ?? rows.length).map((v) => ({
           id: String(v.volume_id),
@@ -619,12 +675,15 @@ export const chronovm = defineProvider<ChronoVMSandbox, ChronoVMConfig>({
       },
 
       delete: async (config: ChronoVMConfig, volumeIdOrName: string): Promise<void> => {
-        const { baseUrl, apiKey } = resolveAuth(config)
+        const { baseUrl, apiKey, requestTimeoutMs } = resolveAuth(config)
         await edgeFetch(
           baseUrl,
           apiKey,
           'DELETE',
           `/edge/v1/volumes/${encodeURIComponent(volumeIdOrName)}`,
+          undefined,
+          undefined,
+          requestTimeoutMs,
         ).catch((err) => {
           if (!String(err?.message ?? err).includes('VOLUME_NOT_FOUND')) throw err
         })
