@@ -89,7 +89,17 @@ interface LumiCageConfig {
 
 ## Standard sizes
 
-A LumiCage template fixes CPU and memory. `sizeClass` boots the platform-provided public `base-*` templates by default (`xs` → `base-xs`, `sm` → `base-sm`, `md` → `base-md`, `lg` → `base-lg`, `xl` → `base-xl`); override any tier via `sizeTemplates`. `2xl` and `3xl` are `unknown` unless mapped in `sizeTemplates`. `sizeClass` with `templateId` or `snapshotId` is `unsupported`, and with native `cpuCount` or `memoryMB` is a `conflict`. You can also build custom templates with the E2B SDK's `Template.build()` or the E2B CLI (`E2B_DOMAIN=lumicage.dev`). The CPU and memory allowed per sandbox depend on the account's plan (Base: up to 4 vCPU / 8 GiB; Pro: up to 8 vCPU / 16 GiB).
+A LumiCage template fixes CPU and memory. `sizeClass` boots the platform-provided public `base-*` templates by default:
+
+| `sizeClass` | Template | vCPU / Memory | Plan |
+| --- | --- | --- | --- |
+| `xs` | `base-xs` | 1 vCPU / 1 GiB | Base & Pro |
+| `sm` | `base-sm` | 1 vCPU / 2 GiB | Base & Pro |
+| `md` | `base-md` | 2 vCPU / 4 GiB | Base & Pro |
+| `lg` | `base-lg` | 4 vCPU / 8 GiB | Base & Pro |
+| `xl` | `base-xl` | 8 vCPU / 16 GiB | Pro only (rejected on Base) |
+
+Override any tier via `sizeTemplates`. `2xl` and `3xl` are `unknown` unless mapped in `sizeTemplates`. `sizeClass` with `templateId` or `snapshotId` is `unsupported`, and with native `cpuCount` or `memoryMB` is a `conflict`. `xl` requires a Pro account and is rejected by LumiCage on Base accounts (which cap at 4 vCPU / 8 GiB). You can also build custom templates with the E2B SDK's `Template.build()` or the E2B CLI (`E2B_DOMAIN=lumicage.dev`).
 
 ## Lifetime
 
