@@ -195,7 +195,7 @@ export async function streamCommandViaProcess(
       ? TIMEOUT_EXIT_CODE
       : (info.exitCode ?? (info.running ? -1 : 0));
 
-    return { stdout, stderr, exitCode, durationMs: durationMs() };
+    return { stdout, stderr, exitCode, durationMs: durationMs(), ...(timedOut ? { timedOut: true } : {}) };
   } catch (error) {
     controller.abort();
     // The stream to the provider broke before an exit status: an API failure.

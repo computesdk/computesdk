@@ -24,6 +24,12 @@ export interface SandboxSummary {
   /** The `boot.image` asked for, and what the provider actually booted. */
   requestedImage: string | null;
   image: string | null;
+  /**
+   * The provider region the sandbox was placed in, when the platform knows
+   * it. Absent from servers that predate it; `attach.region` carries it
+   * there for your own-key sandboxes.
+   */
+  region?: string | null;
   createdAt: string;
   lastCommandAt: string | null;
   destroyedAt: string | null;
@@ -85,6 +91,8 @@ export interface SandboxProcess {
 export interface SandboxProcessStatus extends SandboxProcess {
   stdout: string;
   stderr: string;
+  /** True when `stdout`/`stderr` are only the tail of the job's output. */
+  truncated?: boolean;
   stdoutBytes?: number | null;
   stderrBytes?: number | null;
 }
@@ -96,6 +104,13 @@ export interface CommandResult {
   durationMs: number;
   stdout: string;
   stderr: string;
+  /** Each stream is cut to its last 1 MiB; true when either was. Absent from older servers. */
+  truncated?: boolean;
+  /** Bytes each stream held before any cut. */
+  stdoutBytes?: number;
+  stderrBytes?: number;
+  /** The command was killed at its timeout (exit code 124). Absent from older servers. */
+  timedOut?: boolean;
 }
 
 export interface FileEntry {
