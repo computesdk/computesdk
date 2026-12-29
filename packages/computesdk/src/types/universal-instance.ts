@@ -23,6 +23,23 @@ export interface CommandResult {
   stderr: string;
   exitCode: number;
   durationMs: number;
+  /**
+   * True when the command was killed because it ran past its `timeout`.
+   * `exitCode` is then 124, as with coreutils `timeout`, so check this flag
+   * to tell a timeout from a command that exited 124 itself. Absent when the
+   * command finished on its own or the provider can't tell.
+   */
+  timedOut?: boolean;
+  /**
+   * True when `stdout` or `stderr` holds only the end of what the command
+   * wrote: the transport returned the last part of a stream too large to
+   * carry whole. `stdoutBytes`/`stderrBytes` give the full sizes.
+   */
+  truncated?: boolean;
+  /** Bytes the command wrote to stdout, when the provider reports it (more than `stdout` holds when `truncated`). */
+  stdoutBytes?: number;
+  /** Bytes the command wrote to stderr, when the provider reports it (more than `stderr` holds when `truncated`). */
+  stderrBytes?: number;
 }
 
 /**

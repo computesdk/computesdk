@@ -874,10 +874,11 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
             ...providerOptions,
           };
           if (image) body.config = { ...(body.config ?? {}), image_url: image };
-          // S2 warm-stops a sprite after 30 s with no exec open, killing its
-          // background processes. A sandbox should keep them: suspend instead
-          // (processes resume as they were), after the caller's timeout or
-          // 5 minutes. Caller-set config wins; v1 ignores these fields.
+          // S2 puts a sprite to sleep 30 s after its last exec or request to
+          // its URL: it suspends the sprite, freezing its processes until the
+          // next one. A sandbox's background work should keep running, so it
+          // sleeps only after the caller's timeout, or 5 minutes. Caller-set
+          // config wins; v1 ignores these fields.
           body.config = {
             auto_idle: 'suspend',
             idle_timeout_ms: Math.min(Math.max(Math.round(_timeout ?? S2_DEFAULT_IDLE_MS), S2_MIN_IDLE_MS), S2_MAX_IDLE_MS),

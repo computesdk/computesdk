@@ -69,6 +69,24 @@ A command's timeout is separate from the sandbox's lifetime: ending a command
 does not release compute.
 CLI `--timeout` uses seconds; SDK `timeout` uses milliseconds.
 
+## Read a result
+
+A result's `exitCode` alone can hide what happened. Check these fields too:
+
+- `timedOut`: `true` when the command was killed at its `timeout`. It still
+  exits 124, but a command that exits 124 on its own doesn't set it.
+- `truncated`: `true` when the output was cut. Hosted sandboxes return the
+  last 1 MiB of each stream, and the SDK logs a warning. `stdoutBytes` and
+  `stderrBytes` give the full sizes. Pass `onStdout`/`onStderr` to stream all
+  of the output; for a command with a timeout above 790 seconds, redirect the
+  output to a file and read the file.
+
+```typescript
+const result = await sandbox.runCommand('npm test', { timeout: 120000 });
+if (result.timedOut) throw new Error('npm test timed out');
+if (result.truncated) console.warn(`stdout was ${result.stdoutBytes} bytes`);
+```
+
 See [CLI execution details](../cli/execution.md) for shell quoting, streaming,
 exit codes and process recovery. For development servers, continue with
 [application previews](previews.md). For API failures and safe retries, see
