@@ -9,7 +9,7 @@
  * @see https://getrollouts.dev
  */
 
-import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, lifetimeForPlan, lifetimeSeconds } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, isUnifiedVolumeMounts, lifetimeForPlan, lifetimeSeconds, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -22,7 +22,7 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-import { apiRequest } from './client';
+import { apiRequest, rawRequest } from './client';
 
 export { GetrolloutsApiError, closeSessions } from './client';
 
@@ -38,6 +38,11 @@ export interface GetrolloutsConfig {
   timeout?: number;
   /** Template used when `create()` gets no `templateId` (default `base`). */
   templateId?: string;
+  /**
+   * Linux user that commands run as and that owns written files: `root` (default) or `user`.
+   * Root is what installing packages, Docker, iptables or binding ports below 1024 needs.
+   */
+  user?: 'root' | 'user';
   /** Template to boot per standard `sizeClass`. A template fixes CPU and memory. */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /**
@@ -58,6 +63,10 @@ export interface GetrolloutsSandbox {
   timeoutMs: number;
   createdAt: Date;
   envdVersion?: string;
+  /** Token for the sandbox's envd endpoint (files), from the create or GET answer. */
+  envdAccessToken?: string;
+  /** Linux user for commands and files (GetrolloutsConfig.user). */
+  user: 'root' | 'user';
 }
 
 /** The domain used when none is configured. */
@@ -75,8 +84,6 @@ export const GETROLLOUTS_MAX_LIFETIME_MS = 86_400_000;
 export const GETROLLOUTS_TRIAL_MAX_LIFETIME_MS = 3_600_000;
 /** Longest single command the REST endpoint accepts, in seconds. */
 const MAX_COMMAND_TIMEOUT_S = 600;
-/** Base64 text per write step, kept well below the kernel's single-argument limit. */
-const WRITE_CHUNK_CHARS = 64 * 1024;
 
 const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
@@ -107,6 +114,7 @@ interface ApiSandbox {
   cpuCount?: number;
   memoryMB?: number;
   envdVersion?: string;
+  envdAccessToken?: string;
   metadata?: Record<string, string>;
 }
 
@@ -122,6 +130,8 @@ function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number):
     timeoutMs: timeoutMs ?? (ends ? Math.max(0, ends.getTime() - started.getTime()) : lifetimeOf(config)),
     createdAt: started,
     envdVersion: s.envdVersion,
+    envdAccessToken: s.envdAccessToken,
+    user: config.user ?? 'root',
   };
 }
 
@@ -154,7 +164,7 @@ async function runRest(sandbox: GetrolloutsSandbox, command: string, options?: R
     `/sandboxes/${encodeURIComponent(sandbox.sandboxId)}/commands`,
     {
       apiKey: sandbox.apiKey,
-      body: { cmd, ...(options?.cwd ? { cwd: options.cwd } : {}), ...(Object.keys(envs).length ? { envs } : {}), timeout: timeoutS },
+      body: { cmd, user: sandbox.user, ...(options?.cwd ? { cwd: options.cwd } : {}), ...(Object.keys(envs).length ? { envs } : {}), timeout: timeoutS },
       timeoutMs: timeoutS * 1000 + 30_000,
       allow: [504],
     },
@@ -188,6 +198,30 @@ async function sandboxEndAt(sandbox: GetrolloutsSandbox): Promise<Date | null> {
   const deadline = Date.parse(data.endAt);
   if (Number.isNaN(deadline)) throw new Error(`getrollouts reported an unreadable endAt (${data.endAt})`);
   return new Date(deadline);
+}
+
+/** Port of envd, the agent in every sandbox; its `/files` endpoint moves file bytes directly. */
+const ENVD_PORT = 49983;
+/** Time allowed per MiB on top of the base timeout when a file moves through envd. */
+const ENVD_MS_PER_MIB = 1_000;
+
+const envdOrigin = (sandbox: GetrolloutsSandbox) => `https://${ENVD_PORT}-${sandbox.sandboxId}.${sandbox.domain}`;
+const envdHeaders = (sandbox: GetrolloutsSandbox): Record<string, string> =>
+  sandbox.envdAccessToken ? { 'x-access-token': sandbox.envdAccessToken } : {};
+const envdTimeout = (bytes: number) => 60_000 + Math.ceil(bytes / (1 << 20)) * ENVD_MS_PER_MIB;
+const filesPath = (sandbox: GetrolloutsSandbox, path: string) =>
+  `/files?path=${encodeURIComponent(path)}&username=${encodeURIComponent(sandbox.user)}`;
+
+function envdError(op: string, path: string, status: number, body: Buffer): Error {
+  let detail = body.toString('utf8').slice(0, 300);
+  try { detail = (JSON.parse(detail) as { message?: string }).message ?? detail; } catch { /* keep text */ }
+  if (status === 404) return new Error(`No such file: ${path}`);
+  return new Error(`Failed to ${op} file ${path}: HTTP ${status}${detail ? ` ${detail}` : ''}`);
+}
+
+interface ApiVolume {
+  volumeID: string;
+  name: string;
 }
 
 interface ApiSnapshot {
@@ -227,6 +261,11 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
       create: async (config: GetrolloutsConfig, options?: CreateInstanceOptions) => {
         const apiKey = requireKey(config);
         const timeoutMs = lifetimeOf(config, options);
+        // Unified volume mounts become the E2B API's volumeMounts [{ name, path }].
+        const volumes = (options as { volumes?: unknown } | undefined)?.volumes;
+        const volumeMounts = isUnifiedVolumeMounts(volumes)
+          ? volumes.map((m: any) => ({ name: resolveVolumeRef(m.volume).name ?? resolveVolumeRef(m.volume).id, path: m.mountPath }))
+          : undefined;
         // A snapshot is a template on the platform: a sandbox created with its ID boots with the
         // snapshot's memory and filesystem.
         const res = await apiRequest<ApiSandbox>(originOf(config), 'POST', '/sandboxes', {
@@ -236,6 +275,7 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
             timeout: seconds(timeoutMs),
             ...(options?.metadata ? { metadata: options.metadata } : {}),
             ...(options?.envs ? { envVars: options.envs } : {}),
+            ...(volumeMounts ? { volumeMounts } : {}),
           },
         });
         if (!res.data?.sandboxID) throw new Error('getrollouts create returned no sandbox ID');
@@ -326,25 +366,25 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
       pauseCapabilities: { memory: true },
 
       filesystem: {
-        readFile: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<string> => {
-          const q = `"${escapeShellArg(path)}"`;
-          // The pipe would hide a failed read behind tr's exit code, so check the file first.
-          const r = await runCommand(sandbox, `[ -d ${q} ] && { echo "Is a directory: ${escapeShellArg(path)}" >&2; exit 1; }; ` +
-            `[ -r ${q} ] || { echo "No such file: ${escapeShellArg(path)}" >&2; exit 1; }; base64 < ${q} | tr -d '\\n'`);
-          if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Failed to read file: ${path}`);
-          return Buffer.from(r.stdout.trim(), 'base64').toString('utf8');
+        // File bytes go straight through envd's `/files` endpoint (one request per file, raw
+        // body), not through shell commands.
+        readFile: async (sandbox: GetrolloutsSandbox, path: string): Promise<string> => {
+          const res = await rawRequest(envdOrigin(sandbox), 'GET', filesPath(sandbox, path), {
+            headers: { ...envdHeaders(sandbox), accept: 'application/octet-stream' },
+            timeoutMs: 300_000,
+          });
+          if (res.status !== 200) throw envdError('read', path, res.status, res.body);
+          return res.body.toString('utf8');
         },
 
-        writeFile: async (sandbox: GetrolloutsSandbox, path: string, content: string, runCommand: FsRunCommand): Promise<void> => {
-          const q = `"${escapeShellArg(path)}"`;
-          const b64 = Buffer.from(content, 'utf8').toString('base64');
-          let first = true;
-          for (let i = 0; i < b64.length || first; i += WRITE_CHUNK_CHARS) {
-            const piece = b64.slice(i, i + WRITE_CHUNK_CHARS);
-            const r = await runCommand(sandbox, `printf '%s' '${piece}' | base64 -d ${first ? '>' : '>>'} ${q}`);
-            if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `Failed to write file: ${path}`);
-            first = false;
-          }
+        writeFile: async (sandbox: GetrolloutsSandbox, path: string, content: string): Promise<void> => {
+          const body = Buffer.from(content, 'utf8');
+          const res = await rawRequest(envdOrigin(sandbox), 'POST', filesPath(sandbox, path), {
+            headers: { ...envdHeaders(sandbox), 'content-type': 'application/octet-stream' },
+            body,
+            timeoutMs: envdTimeout(body.length),
+          });
+          if (res.status !== 200) throw envdError('write', path, res.status, res.body);
         },
 
         mkdir: async (sandbox: GetrolloutsSandbox, path: string, runCommand: FsRunCommand): Promise<void> => {
@@ -424,6 +464,36 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
           apiKey: requireKey(config),
           allow: [404],
         });
+      },
+    },
+
+    // E2B API `/volumes`: persistent volumes of the team, mounted into a sandbox at create time
+    // through `create({ volumes: [{ volume, mountPath }] })`.
+    volume: {
+      create: async (config: GetrolloutsConfig, options: { name: string }) => {
+        const res = await apiRequest<ApiVolume>(originOf(config), 'POST', '/volumes', {
+          apiKey: requireKey(config),
+          body: { name: options.name },
+        });
+        if (!res.data?.volumeID) throw new Error('getrollouts volume create returned no volume ID');
+        return { id: res.data.volumeID, name: res.data.name, native: res.data };
+      },
+      get: async (config: GetrolloutsConfig, id: string) => {
+        const res = await apiRequest<ApiVolume>(originOf(config), 'GET', `/volumes/${encodeURIComponent(id)}`, {
+          apiKey: requireKey(config),
+          allow: [404],
+        });
+        return res.status === 404 || !res.data?.volumeID ? null : { id: res.data.volumeID, name: res.data.name, native: res.data };
+      },
+      list: async (config: GetrolloutsConfig) => {
+        const res = await apiRequest<ApiVolume[]>(originOf(config), 'GET', '/volumes', { apiKey: requireKey(config) });
+        return (res.data ?? []).filter((v) => v.volumeID).map((v) => ({ id: v.volumeID, name: v.name, native: v }));
+      },
+      delete: async (config: GetrolloutsConfig, id: string) => {
+        await withVolumeSettle(() => apiRequest(originOf(config), 'DELETE', `/volumes/${encodeURIComponent(id)}`, {
+          apiKey: requireKey(config),
+          allow: [404],
+        }));
       },
     },
   },

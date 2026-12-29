@@ -44,6 +44,9 @@ interface SessionHolder {
 /** Close an idle session after this long without requests. */
 const IDLE_CLOSE_MS = 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+/** HTTP/2 receive window per stream and for the whole session. */
+const STREAM_WINDOW_BYTES = 16 * 1024 * 1024;
+const SESSION_WINDOW_BYTES = 64 * 1024 * 1024;
 
 const sessions = new Map<string, SessionHolder>();
 
@@ -55,7 +58,12 @@ function holderFor(origin: string): SessionHolder {
   const existing = sessions.get(origin);
   if (existing && !existing.session.closed && !existing.session.destroyed) return existing;
 
-  const session = http2.connect(origin);
+  // Large receive windows: with HTTP/2's 64 KiB default a download waits a round trip per
+  // window, which caps a file read at a few MB/s across the Atlantic.
+  const session = http2.connect(origin, { settings: { initialWindowSize: STREAM_WINDOW_BYTES } });
+  session.on('connect', () => {
+    try { session.setLocalWindowSize(SESSION_WINDOW_BYTES); } catch { /* older Node: keep the default */ }
+  });
   const holder: SessionHolder = { session, active: 0 };
   // Errors reach the streams; without a listener a session error would be thrown globally.
   session.on('error', () => forget(origin, session));
@@ -161,6 +169,83 @@ export async function apiRequest<T = any>(origin: string, method: string, path: 
     res.status,
     res.data,
   );
+}
+
+/** Raw answer of {@link rawRequest}: status, headers and the body bytes. */
+export interface RawResponse {
+  status: number;
+  headers: http2.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+export interface RawRequestOptions {
+  headers?: Record<string, string>;
+  body?: Buffer;
+  /** Abort the request after this many milliseconds. */
+  timeoutMs?: number;
+}
+
+function rawAttempt(origin: string, method: string, path: string, options: RawRequestOptions): Promise<RawResponse & { sent: boolean }> {
+  return new Promise((resolve, reject) => {
+    const holder = holderFor(origin);
+    if (holder.active++ === 0) holder.session.ref();
+    let settled = false;
+    let sent = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (--holder.active === 0 && !holder.session.destroyed) holder.session.unref();
+      fn();
+    };
+    let stream: http2.ClientHttp2Stream;
+    try {
+      stream = holder.session.request({
+        ':method': method,
+        ':path': path,
+        ...(options.body ? { 'content-length': String(options.body.length) } : {}),
+        ...options.headers,
+      });
+    } catch (err) {
+      forget(origin, holder.session);
+      finish(() => reject(Object.assign(err as Error, { sent: false })));
+      return;
+    }
+    let status = 0;
+    let headers: http2.IncomingHttpHeaders = {};
+    const chunks: Buffer[] = [];
+    stream.on('ready', () => { sent = true; });
+    stream.on('response', (h) => {
+      sent = true;
+      status = Number(h[':status']);
+      headers = h;
+    });
+    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+    stream.on('end', () => finish(() => resolve({ status, headers, body: Buffer.concat(chunks), sent: true })));
+    stream.on('error', (err: NodeJS.ErrnoException) => {
+      const refused = (stream.rstCode ?? 0) === http2.constants.NGHTTP2_REFUSED_STREAM;
+      finish(() => reject(Object.assign(err, { sent: sent && !refused && !NOT_SENT.has(err.code ?? '') })));
+    });
+    stream.setTimeout(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, () => {
+      stream.close(http2.constants.NGHTTP2_CANCEL);
+      finish(() => reject(Object.assign(new Error(`getrollouts: ${method} ${path} timed out`), { sent })));
+    });
+    if (options.body) stream.end(options.body);
+    else stream.end();
+  });
+}
+
+/**
+ * One request with a raw body and a raw answer over the shared session of origin (for
+ * example a sandbox's envd file endpoint). Retried once only if it provably never reached
+ * the server, like apiRequest. Any status is returned; the caller decides what is an error.
+ */
+export async function rawRequest(origin: string, method: string, path: string, options: RawRequestOptions = {}): Promise<RawResponse> {
+  try {
+    return await rawAttempt(origin, method, path, options);
+  } catch (err) {
+    if ((err as { sent?: boolean }).sent) throw err;
+    return rawAttempt(origin, method, path, options);
+  }
 }
 
 /** Closes every shared session (for tests and clean shutdown). */
