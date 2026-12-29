@@ -1,5 +1,14 @@
 # @computesdk/cli
 
+## 2.8.3
+
+### Patch Changes
+
+- 91aa6ad: Add sandbox post-boot operations to `@computesdk/cli`: `compute restart`, `compute move`, `compute resize`, per-sandbox `compute connections get|set`, and `compute backups list|schedule|create` (all available both at top level and under `compute instances`).
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+  - @computesdk/platform@0.2.32
+
 ## 2.8.2
 
 ### Patch Changes
