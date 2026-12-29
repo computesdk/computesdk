@@ -144,7 +144,8 @@ function launch(
 
 /**
  * `runCommand` and streaming `runCommand`: callbacks fire as envd delivers
- * output; a `timeout` kills the command's whole process group and reports 124.
+ * output; a `timeout` kills the command's whole process group and reports 124
+ * with `timedOut: true`.
  */
 export async function runE2BCommand(
   sandbox: E2BSandbox,
@@ -191,7 +192,7 @@ export async function runE2BCommand(
     const stderr = handle.stderr;
     await handle.disconnect();
     await signalProcess(sandbox, handle.pid, 'SIGKILL').catch(() => {});
-    return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs() };
+    return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs(), timedOut: true };
   } finally {
     clearTimeout(timer);
   }

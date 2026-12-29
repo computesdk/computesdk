@@ -67,10 +67,16 @@ describe('shell process tier (host sh)', () => {
       timeout: 1000,
       onStdout: (c) => out.push(c),
     })
-    expect(result.exitCode).toBe(124)
+    expect(result).toMatchObject({ exitCode: 124, timedOut: true })
     expect(out.join('')).toBe('starting\n')
     await new Promise((r) => setTimeout(r, 3500))
     expect(fs.existsSync(marker)).toBe(false)
+  }, 30_000)
+
+  it('does not call a command that exits 124 on its own timed out', async () => {
+    const result = await runCommandViaShell(run, 'echo done; exit 124', { timeout: 10_000, onStdout: () => {} })
+    expect(result).toMatchObject({ exitCode: 124, stdout: 'done\n' })
+    expect(result.timedOut).toBeUndefined()
   }, 30_000)
 
   it('starts 8 jobs in parallel on a fresh root', async () => {
