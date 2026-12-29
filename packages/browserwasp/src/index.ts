@@ -313,3 +313,67 @@ export const browserwasp = defineBrowserProvider<BrowserWaspSession, BrowserWasp
     },
   },
 });
+
+// ─── Session downloads ───────────────────────────────────────────────────────
+
+/** One file a session's page downloaded, as GET /v1/sessions/{id}/downloads lists it. */
+export interface BrowserWaspDownload {
+  name: string;
+  size: number;
+  modifiedAt: string;
+}
+
+/**
+ * The files a session's pages downloaded, oldest first. Every download is saved in the remote
+ * browser's Downloads folder under the site's name (whatever folder a CDP client asked for), so a
+ * plain `page.click` on a download link is listed here once it finishes. Works while the session
+ * runs and for an hour after it ends.
+ */
+export async function listSessionDownloads(
+  config: BrowserWaspConfig,
+  sessionId: string,
+): Promise<BrowserWaspDownload[]> {
+  const { apiKey, baseUrl } = resolveConfig(config);
+  const r = await fetch(`${baseUrl}/v1/sessions/${enc(sessionId)}/downloads`, { headers: headers(apiKey) });
+  if (!r.ok) throw await apiError('listSessionDownloads', r);
+  const body = (await r.json()) as { data?: BrowserWaspDownload[] };
+  return body.data ?? [];
+}
+
+/** One of a session's downloads, by its name from listSessionDownloads. */
+export async function readSessionDownload(
+  config: BrowserWaspConfig,
+  sessionId: string,
+  name: string,
+): Promise<Buffer> {
+  const { apiKey, baseUrl } = resolveConfig(config);
+  const r = await fetch(
+    `${baseUrl}/v1/sessions/${enc(sessionId)}/downloads/${encodeURIComponent(name)}`,
+    { headers: { 'X-BW-API-Key': apiKey } },
+  );
+  if (!r.ok) throw await apiError('readSessionDownload', r);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+/**
+ * Every file a session's pages downloaded, with its bytes.
+ *
+ * @example
+ * ```ts
+ * const download = page.waitForEvent('download');
+ * await page.click('a[href$="some-file.txt"]');
+ * await download;
+ * const files = await fetchSessionDownloads({ apiKey }, session.sessionId);
+ * // [{ name: 'some-file.txt', bytes: <Buffer ...> }]
+ * ```
+ */
+export async function fetchSessionDownloads(
+  config: BrowserWaspConfig,
+  sessionId: string,
+): Promise<{ name: string; bytes: Buffer }[]> {
+  const files: { name: string; bytes: Buffer }[] = [];
+  for (const { name } of await listSessionDownloads(config, sessionId)) {
+    files.push({ name, bytes: await readSessionDownload(config, sessionId, name) });
+  }
+  return files;
+}
