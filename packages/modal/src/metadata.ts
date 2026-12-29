@@ -95,8 +95,13 @@ const MODAL_GPU_NAMES: Readonly<Partial<Record<GpuModel, string>>> = {
  * Up to 8 GPUs per Sandbox, 4 for A10 (https://modal.com/docs/guide/gpu). CPU and
  * memory are requested apart from the GPU.
  */
+// https://modal.com/docs/guide/vm-sandboxes: VM Sandboxes are CPU-only; GPU
+// Sandboxes run on gVisor, which a GPU create picks unless `runtime` says otherwise.
 export const modalGpus: InstanceGpuResolver<ModalConfig> = {
-  support: () => ({
+  support: (_config, options) => (options as { runtime?: unknown } | undefined)?.runtime === 'vm' ? {
+    offerings: [],
+    reason: 'Modal runs GPU Sandboxes only on gVisor; runtime "vm" is CPU-only. Leave runtime unset or use "gvisor".',
+  } : ({
     offerings: (Object.keys(MODAL_GPU_NAMES) as GpuModel[]).map((model): InstanceGpuOffering => ({
       model,
       counts: model === 'a10' ? [1, 2, 4] : [1, 2, 4, 8],

@@ -20,7 +20,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { compute, type DirectProvider } from '../compute';
 import {
-  GPU_MODELS, GPU_SIZE_CLASSES, InstanceGpuError, gpuModelCovers, isInstanceGpuManager, largestGpuSizeCovered,
+  GPU_MODELS, GPU_MODEL_NAMES, GPU_SIZE_CLASSES, InstanceGpuError, gpuModelCovers, gpuSizeMemoryGB, isInstanceGpuManager, largestGpuSizeCovered,
   normalizeGpuRequest, type InstanceGpuOffering,
 } from '../gpus';
 import { defineProvider } from '../provider/factory';
@@ -60,16 +60,28 @@ function adapter(gpus?: InstanceGpuResolver<Record<string, unknown>>, sizes?: In
 
 describe('GPU catalog and sizes', () => {
   it('names sizes by the least GPU memory and covers by that floor', () => {
-    expect(GPU_SIZE_CLASSES).toEqual(['gpu-16', 'gpu-24', 'gpu-48', 'gpu-80', 'gpu-141', 'gpu-180']);
-    expect(gpuModelCovers('a100-40', 'gpu-24')).toBe(true);
+    expect(GPU_SIZE_CLASSES).toEqual([
+      'gpu-16', 'gpu-24', 'gpu-32', 'gpu-40', 'gpu-48', 'gpu-80', 'gpu-96', 'gpu-141', 'gpu-180', 'gpu-192', 'gpu-288',
+    ]);
+    expect(gpuModelCovers('a100-40', 'gpu-40')).toBe(true);
     expect(gpuModelCovers('a100-40', 'gpu-48')).toBe(false);
     expect(gpuModelCovers('l40s', 'gpu-48')).toBe(true);
     expect(gpuModelCovers('h100', 'gpu-80')).toBe(true);
-    expect(gpuModelCovers('h100', 'gpu-141')).toBe(false);
-    expect(largestGpuSizeCovered('rtx-pro-6000')).toBe('gpu-80');
-    expect(largestGpuSizeCovered('b300')).toBe('gpu-180');
+    expect(gpuModelCovers('h100', 'gpu-96')).toBe(false);
+    expect(largestGpuSizeCovered('rtx-pro-6000')).toBe('gpu-96');
+    expect(largestGpuSizeCovered('b300')).toBe('gpu-288');
     expect(Object.isFrozen(GPU_MODELS)).toBe(true);
     expect(Object.isFrozen(GPU_MODELS.h100)).toBe(true);
+  });
+
+  // Failure mode: a model whose memory falls between two sizes is never the
+  // first pick of any size, so a job sized for it gets a bigger, dearer card.
+  it('has a size for every model memory, so every model is reachable by size', () => {
+    for (const model of GPU_MODEL_NAMES) {
+      expect(largestGpuSizeCovered(model), model).toBe(`gpu-${GPU_MODELS[model].memoryGB}`);
+    }
+    const memories = [...new Set(GPU_MODEL_NAMES.map(model => GPU_MODELS[model].memoryGB))].sort((a, b) => a - b);
+    expect(GPU_SIZE_CLASSES.map(gpuSizeMemoryGB)).toEqual(memories);
   });
 });
 
@@ -82,7 +94,7 @@ describe('GPU request validation', () => {
   it.each([
     [{}, /exactly one of size or model/],
     [{ size: 'gpu-24', model: 'h100' }, /exactly one of size or model/],
-    [{ size: 'gpu-32' }, /size must be one of/],
+    [{ size: 'gpu-64' }, /size must be one of/],
     [{ model: 'h1000' }, /unknown GPU model "h1000"/],
     [{ model: [] }, /at least one GPU model/],
     [{ model: ['h100', 'h100'] }, /twice/],
@@ -197,6 +209,13 @@ describe('GPU create path', () => {
     expect(() => applyGpuPatch({ resources: { gpu: 2 } }, { resources: { gpu: 1 } })).toThrow(/resources.gpu/);
     expect(() => applyGpuPatch({ image: 'a' }, { image: 'b' })).toThrow(/cannot combine gpuClass with image/);
     expect(applyGpuPatch({ image: 'a' }, { image: 'a', resources: { gpu: 1 } })).toEqual({ image: 'a', resources: { gpu: 1 } });
+    // The same value with keys in another order is not a conflict; a different one still is.
+    expect(applyGpuPatch({ placement: { zone: 'a', pool: 'p' } }, { placement: { pool: 'p', zone: 'a' } }))
+      .toEqual({ placement: { zone: 'a', pool: 'p' } });
+    expect(applyGpuPatch({ resources: { accel: { type: 'h100', n: 1 } } }, { resources: { accel: { n: 1, type: 'h100' } } }))
+      .toEqual({ resources: { accel: { type: 'h100', n: 1 } } });
+    expect(() => applyGpuPatch({ resources: { accel: { type: 'h100', n: 1 } } }, { resources: { accel: { type: 'h100', n: 2 } } }))
+      .toThrow(/resources.accel/);
   });
 
   it('fails before create on a provider that declares no GPUs', async () => {

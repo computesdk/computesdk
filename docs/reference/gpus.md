@@ -14,13 +14,13 @@ create({ gpuClass: { model: 'h100', spot: true } });              // a spot H100
 
 | Field | Values | Default |
 | --- | --- | --- |
-| `size` | `gpu-16`, `gpu-24`, `gpu-48`, `gpu-80`, `gpu-141`, `gpu-180` (least GPU memory per GPU, GB) | one of `size` or `model` |
+| `size` | `gpu-16`, `gpu-24`, `gpu-32`, `gpu-40`, `gpu-48`, `gpu-80`, `gpu-96`, `gpu-141`, `gpu-180`, `gpu-192`, `gpu-288` (least GPU memory per GPU, GB) | one of `size` or `model` |
 | `model` | a model or an ordered list (below) | one of `size` or `model` |
 | `count` | `1`, `2`, `4`, `8` | `1` |
 | `spot` | `true` asks for a spot box (one the provider can stop to reclaim the GPU) where the provider offers one | `false` |
 | `vendor` | with `size`: `nvidia` or `amd` | `nvidia` |
 
-A model covers a size when its GPU memory is at least the size's floor, and a size request gets the smallest covering model the provider declares. Sizes default to NVIDIA cards, since most GPU code is CUDA.
+A model covers a size when its GPU memory is at least the size's floor, and a size request gets the smallest covering model the provider declares. There is one size for every GPU memory amount in the table below, so each model is the first pick of the size that matches its memory. Sizes default to NVIDIA cards, since most GPU code is CUDA.
 
 | Model | GPU memory (GB) | Model | GPU memory (GB) |
 | --- | ---: | --- | ---: |
