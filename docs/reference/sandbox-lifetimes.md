@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 90 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 27 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
+The SDK has 91 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 28 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -71,6 +71,7 @@ The SDK has 90 direct sandbox adapter declarations and 1 hosted router declarati
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
 | [modal](../../packages/modal/src/metadata.ts#L47) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L163) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
+| [munito](../../packages/munito/src/metadata.ts#L214) | 2 h | 1 h | Yes | Yes | Excluded | 30 min (untimed 5 min) |
 | [namespace](../../packages/namespace/src/metadata.ts#L136) | Unknown | 1 h | Yes | — | Excluded | 5 min |
 | [neevcloud](../../packages/neevcloud/src/index.ts#L48) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
