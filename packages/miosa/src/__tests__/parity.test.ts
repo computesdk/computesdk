@@ -470,9 +470,71 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
       ]);
     });
 
-    it("should pass create-time volumes inline in POST /sandboxes for default SOMA sandboxes without post-boot attach", async () => {
+    it("should verify inline create-time volumes via GET /sandboxes/:id/volumes, cache attachment id, and skip post-boot attach", async () => {
       const record = sandboxRecord();
-      fetchMock.mockResolvedValueOnce(jsonResponse(record, 201));
+      const att = {
+        id: ATT_ID,
+        volume_id: VOL_ID,
+        computer_id: record.id,
+        mount_path: "/mnt/data",
+        read_only: true,
+        status: "attached",
+      };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(jsonResponse({ data: [att] }))
+        .mockResolvedValueOnce(jsonResponse({ data: { ...att, status: "detached" } }));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create({
+        volumes: [
+          { volume: { id: VOL_ID }, mountPath: "/mnt/data", readOnly: true },
+        ],
+      });
+
+      expect(sandbox.sandboxId).toBe(record.id);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(
+        JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit)?.body)),
+      ).toMatchObject({
+        wait: true,
+        volumes: [{ volume_id: VOL_ID, mount_path: "/mnt/data", read_only: true }],
+      });
+
+      // Detach uses the attachment id populated during create-time verification
+      // without issuing another GET /sandboxes/:id/volumes round trip.
+      await sandbox.detachVolume?.(VOL_ID, "/mnt/data");
+
+      const calls = fetchMock.mock.calls.map(([url, init]) => ({
+        url: String(url),
+        method: (init as RequestInit)?.method,
+      }));
+      expect(calls).toEqual([
+        { url: `${DEFAULT_BASE_URL}/sandboxes`, method: "POST" },
+        { url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes`, method: "GET" },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes/${ATT_ID}`,
+          method: "DELETE",
+        },
+      ]);
+    });
+
+    it("should accept inline create-time attachments embedded in the POST /sandboxes response without GET or explicit attach", async () => {
+      const att = {
+        id: ATT_ID,
+        volume_id: VOL_ID,
+        computer_id: "01955555-5555-7555-8555-555555555555",
+        mount_path: "/mnt/data",
+        read_only: true,
+        status: "attached",
+      };
+      const record = sandboxRecord({
+        id: att.computer_id,
+        volume_attachments: [att],
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(jsonResponse({ data: { ...att, status: "detached" } }));
 
       const provider = miosa({ apiKey: API_KEY });
       const sandbox = await provider.instances.create({
@@ -483,11 +545,149 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
 
       expect(sandbox.sandboxId).toBe(record.id);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(lastRequest(fetchMock).url).toBe(`${DEFAULT_BASE_URL}/sandboxes`);
-      expect(requestBody(fetchMock)).toMatchObject({
-        wait: true,
-        volumes: [{ volume_id: VOL_ID, mount_path: "/mnt/data", read_only: true }],
+
+      // Attachment id was cached from the create response so detach skips GET.
+      await sandbox.detachVolume?.(VOL_ID, "/mnt/data");
+      const calls = fetchMock.mock.calls.map(([url, init]) => ({
+        url: String(url),
+        method: (init as RequestInit)?.method,
+      }));
+      expect(calls).toEqual([
+        { url: `${DEFAULT_BASE_URL}/sandboxes`, method: "POST" },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes/${ATT_ID}`,
+          method: "DELETE",
+        },
+      ]);
+    });
+
+    it("should fall back to explicit POST /sandboxes/:id/volumes when inline create-time volumes are omitted (e.g. auto landing on Firecracker or older control plane)", async () => {
+      const record = sandboxRecord({
+        id: "01955555-5555-7555-8555-555555555556",
+        runtime: "firecracker",
       });
+      const att = {
+        id: ATT_ID,
+        volume_id: VOL_ID,
+        computer_id: record.id,
+        mount_path: "/mnt/data",
+        read_only: true,
+        status: "attached",
+      };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(jsonResponse({ data: [] }))
+        .mockResolvedValueOnce(jsonResponse({ data: att }, 201))
+        .mockResolvedValueOnce(jsonResponse({ data: { ...att, status: "detached" } }));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const sandbox = await provider.instances.create({
+        runtime: "auto",
+        volumes: [
+          { volume: { id: VOL_ID }, mountPath: "/mnt/data", readOnly: true },
+        ],
+      } as never);
+
+      expect(sandbox.sandboxId).toBe(record.id);
+      await sandbox.detachVolume?.(VOL_ID, "/mnt/data");
+
+      const calls = fetchMock.mock.calls.map(([url, init]) => ({
+        url: String(url),
+        method: (init as RequestInit)?.method,
+        body: (init as RequestInit)?.body
+          ? JSON.parse(String((init as RequestInit).body))
+          : undefined,
+      }));
+      expect(calls).toEqual([
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes`,
+          method: "POST",
+          body: expect.objectContaining({
+            wait: true,
+            runtime_profile: "auto",
+            volumes: [{ volume_id: VOL_ID, mount_path: "/mnt/data", read_only: true }],
+          }),
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes`,
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes`,
+          method: "POST",
+          body: { volume_id: VOL_ID, mount_path: "/mnt/data", read_only: true },
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes/${ATT_ID}`,
+          method: "DELETE",
+          body: undefined,
+        },
+      ]);
+    });
+
+    it("should clean up sandbox if fallback explicit attach fails after control plane drops inline volumes", async () => {
+      const record = sandboxRecord({
+        id: "01955555-5555-7555-8555-555555555557",
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(record, 201))
+        .mockResolvedValueOnce(jsonResponse({ data: [] }))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: "volume attachment failed",
+              code: "VOLUME_ATTACH_FAILED",
+            },
+            409,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({ id: record.id, state: "destroyed" }),
+        );
+
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(
+        provider.instances.create({
+          volumes: [
+            { volume: { id: VOL_ID }, mountPath: "/mnt/data", readOnly: true },
+          ],
+        }),
+      ).rejects.toThrow(/VOLUME_ATTACH_FAILED/);
+
+      const calls = fetchMock.mock.calls.map(([url, init]) => ({
+        url: String(url),
+        method: (init as RequestInit)?.method,
+        body: (init as RequestInit)?.body
+          ? JSON.parse(String((init as RequestInit).body))
+          : undefined,
+      }));
+      expect(calls).toEqual([
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes`,
+          method: "POST",
+          body: expect.objectContaining({
+            wait: true,
+            volumes: [{ volume_id: VOL_ID, mount_path: "/mnt/data", read_only: true }],
+          }),
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes`,
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}/volumes`,
+          method: "POST",
+          body: { volume_id: VOL_ID, mount_path: "/mnt/data", read_only: true },
+        },
+        {
+          url: `${DEFAULT_BASE_URL}/sandboxes/${record.id}`,
+          method: "DELETE",
+          body: undefined,
+        },
+      ]);
     });
 
     it("should attach create-time volumes post-create on Firecracker and clean up sandbox if attach fails", async () => {

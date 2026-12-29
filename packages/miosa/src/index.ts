@@ -1411,23 +1411,15 @@ function isRunnerReadyCached(sandboxId: string): boolean {
   return true;
 }
 
-function markRunnerReady(
-  sandboxId: string,
-  ttlMs: number = RUNNER_READY_CACHE_TTL_MS,
-): void {
+function markRunnerReady(sandboxId: string): void {
   if (!sandboxId) return;
-  const boundedTtlMs = Math.min(ttlMs, RUNNER_READY_CACHE_TTL_MS);
-  if (boundedTtlMs <= 0) {
-    runnerReadySandboxes.delete(sandboxId);
-    return;
-  }
   if (runnerReadySandboxes.has(sandboxId)) {
     runnerReadySandboxes.delete(sandboxId);
   } else if (runnerReadySandboxes.size >= RUNNER_READY_CACHE_LIMIT) {
     const oldest = runnerReadySandboxes.keys().next().value;
     if (oldest !== undefined) runnerReadySandboxes.delete(oldest);
   }
-  runnerReadySandboxes.set(sandboxId, Date.now() + boundedTtlMs);
+  runnerReadySandboxes.set(sandboxId, Date.now() + RUNNER_READY_CACHE_TTL_MS);
 }
 
 function clearRunnerReady(sandboxId: string): void {
@@ -2611,13 +2603,7 @@ function settleCreated(auth: MiosaAuth, created: CreatedSandbox): MiosaAuth {
     sandboxRunnerUrl.delete(created.record.id);
   }
   if (!created.servedByAccountApi && isRunnerRecordReady(created.record.state)) {
-    const recordTtlMs =
-      typeof created.record.timeout_sec === "number" &&
-      Number.isFinite(created.record.timeout_sec) &&
-      created.record.timeout_sec > 0
-        ? created.record.timeout_sec * 1000
-        : RUNNER_READY_CACHE_TTL_MS;
-    markRunnerReady(created.record.id, recordTtlMs);
+    markRunnerReady(created.record.id);
   } else {
     clearRunnerReady(created.record.id);
   }
@@ -3132,19 +3118,81 @@ async function attachSandboxVolume(
   return attachment;
 }
 
-async function listSandboxVolumes(
-  auth: { apiKey: string; baseUrl: string },
+interface ResolvedCreateVolumeMount {
+  volumeId: string;
+  mountPath: string;
+  readOnly?: boolean;
+}
+
+function normalizeMountPath(mountPath: string): string {
+  const trimmed = mountPath.trim();
+  if (trimmed.length > 1 && trimmed.endsWith("/")) {
+    return trimmed.replace(/\/+$/, "") || "/";
+  }
+  return trimmed;
+}
+
+function isActiveVolumeAttachment(
+  candidate: unknown,
+): candidate is Partial<MiosaVolumeAttachmentRecord> & {
+  volume_id: string;
+  mount_path: string;
+} {
+  if (candidate === null || typeof candidate !== "object") return false;
+  const record = candidate as Record<string, unknown>;
+  if (
+    typeof record.volume_id !== "string" ||
+    record.volume_id.length === 0 ||
+    typeof record.mount_path !== "string" ||
+    record.mount_path.length === 0
+  ) {
+    return false;
+  }
+  if (typeof record.status === "string") {
+    const status = record.status.toLowerCase();
+    if (
+      status === "detached" ||
+      status === "detaching" ||
+      status === "error" ||
+      status === "failed"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractRecordVolumeAttachments(
+  record: MiosaSandboxRecord,
+): Array<
+  Partial<MiosaVolumeAttachmentRecord> & {
+    volume_id: string;
+    mount_path: string;
+  }
+> {
+  const raw = Array.isArray(record.volume_attachments)
+    ? record.volume_attachments
+    : Array.isArray(record.volumes)
+      ? record.volumes
+      : undefined;
+  if (!raw) return [];
+  return raw.filter(isActiveVolumeAttachment);
+}
+
+function indexVolumeAttachments(
+  auth: { apiKey: string },
   sandboxId: string,
-): Promise<MiosaVolumeAttachmentRecord[]> {
-  const response = await miosaRequest<unknown>(
-    auth,
-    "GET",
-    `/sandboxes/${encodeURIComponent(sandboxId)}/volumes`,
-  );
-  const unwrapped = unwrapData<MiosaVolumeAttachmentRecord[]>(response);
-  const attachments = Array.isArray(unwrapped) ? unwrapped : [];
+  attachments: readonly Partial<MiosaVolumeAttachmentRecord>[],
+): void {
   for (const attachment of attachments) {
-    if (attachment?.id && attachment?.volume_id && attachment?.mount_path) {
+    if (
+      typeof attachment?.id === "string" &&
+      attachment.id.length > 0 &&
+      typeof attachment.volume_id === "string" &&
+      attachment.volume_id.length > 0 &&
+      typeof attachment.mount_path === "string" &&
+      attachment.mount_path.length > 0
+    ) {
       volumeAttachmentIndex.set(
         attachmentIndexKey(
           auth,
@@ -3156,6 +3204,57 @@ async function listSandboxVolumes(
       );
     }
   }
+}
+
+function matchesRequestedMount(
+  attachment: Partial<MiosaVolumeAttachmentRecord> & {
+    volume_id: string;
+    mount_path: string;
+  },
+  mount: ResolvedCreateVolumeMount,
+): boolean {
+  if (attachment.volume_id !== mount.volumeId) return false;
+  if (
+    normalizeMountPath(attachment.mount_path) !==
+    normalizeMountPath(mount.mountPath)
+  ) {
+    return false;
+  }
+  if (
+    mount.readOnly !== undefined &&
+    typeof attachment.read_only === "boolean" &&
+    attachment.read_only !== mount.readOnly
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function findMissingVolumeMounts(
+  requested: readonly ResolvedCreateVolumeMount[],
+  confirmed: readonly (Partial<MiosaVolumeAttachmentRecord> & {
+    volume_id: string;
+    mount_path: string;
+  })[],
+): ResolvedCreateVolumeMount[] {
+  return requested.filter(
+    (mount) =>
+      !confirmed.some((attachment) => matchesRequestedMount(attachment, mount)),
+  );
+}
+
+async function listSandboxVolumes(
+  auth: { apiKey: string; baseUrl: string },
+  sandboxId: string,
+): Promise<MiosaVolumeAttachmentRecord[]> {
+  const response = await miosaRequest<unknown>(
+    auth,
+    "GET",
+    `/sandboxes/${encodeURIComponent(sandboxId)}/volumes`,
+  );
+  const unwrapped = unwrapData<MiosaVolumeAttachmentRecord[]>(response);
+  const attachments = Array.isArray(unwrapped) ? unwrapped : [];
+  indexVolumeAttachments(auth, sandboxId, attachments);
   return attachments;
 }
 
@@ -3483,10 +3582,14 @@ const createMiosaProvider = defineProvider<
           })),
         );
 
-        // Pass create-time volumes inline in POST /sandboxes for SOMA/auto
-        // sandboxes so the volume is bound during initial boot (avoiding a
-        // post-create VM swap/double boot). Firecracker (`standard`) still
-        // attaches volumes after creation via POST /sandboxes/:id/volumes.
+        // Pass create-time volumes inline in POST /sandboxes when not explicitly
+        // targeting Firecracker (`standard`) so SOMA binds them during initial
+        // boot (avoiding a post-create VM swap/double boot). After create we
+        // verify every requested attachment (from the create response or
+        // GET /sandboxes/:id/volumes) and fall back to explicit
+        // POST /sandboxes/:id/volumes for any missing mount, which also protects
+        // `auto` creates that land on Firecracker or older control planes that
+        // ignore inline `volumes`.
         const attachVolumesInline =
           resolvedMounts.length > 0 && profile !== "standard";
         if (attachVolumesInline) {
@@ -3507,9 +3610,68 @@ const createMiosaProvider = defineProvider<
         const created = await createSandboxRecord(auth, body);
         const handleAuth = settleCreated(auth, created);
 
-        if (resolvedMounts.length > 0 && !attachVolumesInline) {
+        if (resolvedMounts.length > 0) {
           try {
-            for (const mount of resolvedMounts) {
+            let mountsToAttach: ResolvedCreateVolumeMount[] = resolvedMounts;
+
+            if (attachVolumesInline) {
+              const inlineAttachments = extractRecordVolumeAttachments(
+                created.record,
+              );
+              indexVolumeAttachments(
+                accountCreds,
+                created.record.id,
+                inlineAttachments,
+              );
+
+              // Only trust inline create-response attachments to skip the live
+              // GET check when every requested mount has a confirmed attachment
+              // id, ensuring volumeAttachmentIndex is populated and echoed
+              // request specs cannot mask dropped mounts.
+              const inlineWithId = inlineAttachments.filter(
+                (attachment) =>
+                  typeof attachment.id === "string" && attachment.id.length > 0,
+              );
+              let confirmed: Array<
+                Partial<MiosaVolumeAttachmentRecord> & {
+                  volume_id: string;
+                  mount_path: string;
+                }
+              > = inlineWithId;
+              let missing = findMissingVolumeMounts(resolvedMounts, confirmed);
+
+              if (missing.length > 0) {
+                const liveAttachments = (
+                  await listSandboxVolumes(accountCreds, created.record.id)
+                ).filter(isActiveVolumeAttachment);
+                confirmed = [...inlineWithId, ...liveAttachments];
+                missing = findMissingVolumeMounts(resolvedMounts, confirmed);
+              }
+
+              for (const mount of resolvedMounts) {
+                const match = confirmed.find(
+                  (attachment) =>
+                    typeof attachment.id === "string" &&
+                    attachment.id.length > 0 &&
+                    matchesRequestedMount(attachment, mount),
+                );
+                if (match?.id) {
+                  volumeAttachmentIndex.set(
+                    attachmentIndexKey(
+                      accountCreds,
+                      created.record.id,
+                      mount.volumeId,
+                      mount.mountPath,
+                    ),
+                    match.id,
+                  );
+                }
+              }
+
+              mountsToAttach = missing;
+            }
+
+            for (const mount of mountsToAttach) {
               await attachSandboxVolume(
                 accountCreds,
                 created.record.id,
@@ -3527,6 +3689,8 @@ const createMiosaProvider = defineProvider<
               `/sandboxes/${encodeURIComponent(created.record.id)}`,
             ).catch(() => undefined);
             sandboxTransport.delete(created.record.id);
+            sandboxRunnerUrl.delete(created.record.id);
+            clearRunnerReady(created.record.id);
             clearSandboxAttachmentIndex(auth.apiKey, created.record.id);
             throw error;
           }

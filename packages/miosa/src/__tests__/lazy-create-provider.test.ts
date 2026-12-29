@@ -1060,7 +1060,11 @@ describe("lazy create", () => {
 
     it("should route create-time volumes eagerly through the account API instead of lazy runner create", async () => {
       useRunners(() => execOk());
-      fetchMock.mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201));
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(sandboxRecord(), 201))
+        .mockResolvedValueOnce(
+          jsonResponse({ data: [attachmentReply({ read_only: true }).data] }),
+        );
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
 
       const sandbox = await provider.sandbox.create({
@@ -1069,7 +1073,10 @@ describe("lazy create", () => {
 
       expect(sandbox.sandboxId).toBe(SANDBOX_ID);
       expect(runnerCalls).toEqual([]);
-      expect(accountApiCalls()).toEqual(["POST /sandboxes"]);
+      expect(accountApiCalls()).toEqual([
+        "POST /sandboxes",
+        `GET /sandboxes/${SANDBOX_ID}/volumes`,
+      ]);
       expect(
         JSON.parse(String((fetchMock.mock.calls[0]?.[1] as { body: string }).body)),
       ).toMatchObject({
