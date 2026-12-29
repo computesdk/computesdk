@@ -69,7 +69,7 @@ describe('Vercel Snapshot Support', () => {
     // We can't easily access the mock instance returned by get() inside the mock definition unless we expose it
     // But verify calling sequence is enough for now or use the return value
     const mockSandbox = await (VercelSandbox.get as any).mock.results[0].value;
-    expect(mockSandbox.snapshot).toHaveBeenCalled();
+    expect(mockSandbox.snapshot).toHaveBeenCalledWith({ stop: false });
   });
 
   it('should delete a snapshot', async () => {
@@ -135,8 +135,8 @@ describe('Vercel Snapshot Support', () => {
     expect(snapshots.map((s: any) => s.id)).toEqual(['snap-1']);
   });
 
-  it('declares rootfs snapshots that stop the source', () => {
-    expect(provider.snapshot?.capabilities).toEqual({ scope: 'rootfs', memory: false, destroysSource: true, source: 'stopped' });
+  it('declares rootfs snapshots that keep the source running', () => {
+    expect(provider.snapshot?.capabilities).toEqual({ scope: 'rootfs', memory: false, destroysSource: false, source: 'kept' });
   });
 
   it('pauses by stopping a persistent sandbox and resumes with a fresh handle', async () => {
