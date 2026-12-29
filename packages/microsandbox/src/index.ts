@@ -58,9 +58,9 @@ const DEFAULT_TIMEOUT_MS = 900_000;
 const DEFAULT_NAME_PREFIX = 'csdk-';
 const DEFAULT_LIST_PAGE_SIZE = 100;
 
-/** Single-shot `fs.write` stays fast for small files; larger payloads stream in 2 MiB chunks. */
+/** Single-shot `fs.write` stays fast for small files; larger payloads stream in 3 MiB chunks (matching `FS_CHUNK_SIZE`). */
 const FS_SINGLE_WRITE_MAX_BYTES = 256 * 1024;
-const FS_WRITE_CHUNK_BYTES = 2 * 1024 * 1024;
+const FS_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
 
 const RUNTIME_IMAGES: Record<string, string> = {
   node: 'node:22-alpine',
