@@ -122,14 +122,14 @@ describe('kernel option mapping', () => {
     warn.mockRestore();
   });
 
-  it('maps keepAlive to a long inactivity timeout unless timeout is set', async () => {
+  it('maps keepAlive to a long inactivity timeout unless timeout is set, and delays standby', async () => {
     const provider = kernel({ apiKey: 'test' });
 
     await provider.session.create({ keepAlive: true });
-    expect(sdk.create).toHaveBeenLastCalledWith({ timeout_seconds: 3600 });
+    expect(sdk.create).toHaveBeenLastCalledWith({ timeout_seconds: 3600, standby_idle_timeout_seconds: 300 });
 
     await provider.session.create({ keepAlive: true, timeout: 120 });
-    expect(sdk.create).toHaveBeenLastCalledWith({ timeout_seconds: 120 });
+    expect(sdk.create).toHaveBeenLastCalledWith({ timeout_seconds: 120, standby_idle_timeout_seconds: 300 });
 
     await provider.session.create({ keepAlive: false });
     expect(sdk.create).toHaveBeenLastCalledWith({});
