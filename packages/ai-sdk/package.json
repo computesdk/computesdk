@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/ai-sdk",
-  "version": "0.0.22",
+  "version": "0.0.23",
   "description": "ComputeSDK sandbox sessions for the Vercel AI SDK harness. Run HarnessAgent sandboxes on any ComputeSDK provider.",
   "author": "ComputeSDK",
   "license": "MIT",
