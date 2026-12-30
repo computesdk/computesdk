@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { Arker, ArkerError, VM } from '@arker-ai/sdk';
 import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef } from '@computesdk/provider';
-import { arkerLifetime, arkerCommandLimit, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities } from './metadata';
+import { arkerLifetime, arkerCommandLimit, arkerSizes, env, GOLDEN_BOUNDS, arkerPauseCapabilities, arkerSnapshotCapabilities } from './metadata';
 import type { ArkerConfig } from './metadata';
 
 export { arkerMetadata } from './metadata';
@@ -1042,9 +1042,7 @@ export const arker = defineProvider<VM, ArkerConfig>({
     // A snapshot is a warm fork of the VM (disk + memory). Restore by passing
     // its id as `snapshotId` to create(), which forks from it again.
     snapshot: {
-      // The whole root disk (including /tmp, which is not a tmpfs) and running
-      // processes; the source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: arkerSnapshotCapabilities,
 
       create: async (config: ArkerConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<ArkerSnapshot> => {
         const client = makeClient(config);

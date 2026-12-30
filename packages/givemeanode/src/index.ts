@@ -23,7 +23,7 @@ import type {
   RunCommandOptions,
   InstanceInfo,
 } from '@computesdk/provider'
-import { givemeanodeCommandLimit, givemeanodeLifetime, givemeanodeRegions, givemeanodeSizes } from './metadata'
+import { givemeanodeCommandLimit, givemeanodeLifetime, givemeanodeRegions, givemeanodeSizes, givemeanodeSnapshotCapabilities } from './metadata'
 
 export { GIVEMEANODE_SIZE_TYPES, givemeanodeMetadata, type GivemeanodeMetadataConfig } from './metadata'
 
@@ -257,7 +257,7 @@ const provider = defineProvider<
     // it), memory, and running processes. There is no pause call to map:
     // an idle sandbox parks itself and wakes on the next command.
     snapshot: {
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: givemeanodeSnapshotCapabilities,
       create: (config: ConfigWithClient, sandboxId: string) => ops.createSnapshot(getClient(config), sandboxId),
       list: (config: ConfigWithClient, options?: { sandboxId?: string; limit?: number }) =>
         ops.listSnapshots(getClient(config), options),

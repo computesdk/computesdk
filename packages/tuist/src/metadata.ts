@@ -1,6 +1,6 @@
 /**
- * What Tuist declares (operating systems, sizes, lifetime) without the API
- * client. `index.ts` passes these to `defineProvider`; `tuistMetadata` is
+ * What Tuist declares (operating systems, sizes, lifetime, command limit,
+ * pause and snapshots) without the API client. `index.ts` passes these to `defineProvider`; `tuistMetadata` is
  * published as `@computesdk/tuist/metadata` for callers that only need to
  * price, size or route. Keep SDK runtime imports out of this file.
  */
@@ -17,6 +17,7 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export type TuistPlatform = 'linux' | 'darwin';
@@ -116,12 +117,30 @@ export const tuistCommandLimit: DeclaredCommandLimit = { maxMs: 6 * 60 * 60 * 10
 /** Pausing keeps memory. */
 export const tuistPause: PauseCapabilities = { memory: true };
 
+/**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Saving pauses a running sandbox, copies its disks and resumes it; memory and
+ * processes are not kept, and a restore is a new sandbox. A snapshot is
+ * `saving` until `snapshot.waitUntilReady` sees it `ready`.
+ */
+export const tuistSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  fork: true,
+  readiness: 'eventual',
+};
+
 export function tuistMetadata(config: TuistConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly os: InstanceOsManager;
   readonly sandbox: { readonly lifetime: LifetimeCapabilities; readonly commandLimit: DeclaredCommandLimit; readonly pause: PauseCapabilities };
+  readonly snapshot: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'tuist',
@@ -129,5 +148,6 @@ export function tuistMetadata(config: TuistConfig = {}): {
     regions: createRegionManager(config),
     os: createOsManager(config, tuistOs),
     sandbox: { lifetime: { ...tuistLifetime, extendable: true }, commandLimit: tuistCommandLimit, pause: tuistPause },
+    snapshot: { capabilities: tuistSnapshotCapabilities },
   };
 }

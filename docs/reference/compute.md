@@ -331,6 +331,21 @@ Affinity is **preferred, not exclusive**: if the owning provider fails, ComputeS
 
 All of these accept a `provider` override where applicable. See [Instance](./Instance.md) for the instance methods (`runCommand`, `filesystem.*`).
 
+### Instance declarations
+
+A direct provider also declares, on `provider.instances`, what its instances
+can do. An undeclared one means the provider doesn't have it; the conformance
+suite checks each declared one live.
+
+| Declaration | Meaning |
+| --- | --- |
+| `concurrentCommands: true` | Overlapping `runCommand` calls on one instance run at the same time. Without it, run commands one after another. |
+| `ociImages: true` | `create({ image })` boots any public OCI image ref (`node:24-bookworm`, `ghcr.io/org/app:tag`, a digest pin), not only a registered image or template. |
+| `docker` | `{ createOptions }`: a create with these options boots an instance whose Docker daemon runs containers, with nothing to install. |
+
+Adapters with a `./metadata` entry publish the same declarations there, so a
+router can read them without loading the vendor SDK.
+
 <br>
 
 ***
@@ -339,16 +354,18 @@ All of these accept a `provider` override where applicable. See [Instance](./Ins
 
 Available when at least one configured provider supports snapshots.
 
-Core `compute.snapshot` routes `create`/`list`/`delete`. Capability discovery and
-`waitUntilReady` belong to the **direct provider's** snapshot manager; they are
-not aggregated by core `compute`. The same applies to `provider.sizes`,
-`provider.instances.pause`, and `provider.instances.lifetime`.
+Core `compute.snapshot` routes `create`/`list`/`delete` and `waitUntilReady`.
+Capability discovery belongs to the **direct provider's** snapshot manager; it
+is not aggregated by core `compute`. The same applies to `provider.sizes`,
+`provider.instances.pause`, `provider.instances.lifetime` and the
+[instance declarations](#instance-declarations).
 
 | Method                        | Purpose                                              |
 | ----------------------------- | ---------------------------------------------------- |
 | `create(instanceId, options?)` | Capture a snapshot of a running sandbox              |
 | `list()`                      | List snapshots across providers that support listing |
 | `delete(snapshotId)`          | Delete a snapshot                                    |
+| `waitUntilReady(snapshotId, { timeoutMs })` | Wait until `create({ snapshotId })` can restore it; resolves at once where snapshots are ready on capture |
 
 ```typescript
 const sandbox = await compute.instances.create();

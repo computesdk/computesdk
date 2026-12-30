@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from "@computesdk/provider";
 
 export interface LuxorConfig {
@@ -109,6 +110,16 @@ export const luxorCommandLimit: DeclaredCommandLimit = { unknown: true };
 export const luxorPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Memory snapshots: the restore resumes running processes and keeps the
+ * root filesystem, except /tmp, which Luxor empties on the source while
+ * capturing. The source keeps running.
+ */
+export const luxorSnapshotCapabilities: SnapshotCapabilities = { scope: "rootfs", path: "/home/tenki", memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `luxor(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same
  * way `defineProvider` builds them, without the SDK.
@@ -118,11 +129,13 @@ export function luxorMetadata(config: LuxorConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: "luxor",
     sizes: createInstanceSizeManager(config, luxorSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...luxorLifetime, extendable: true }, commandLimit: luxorCommandLimit, pause: luxorPauseCapabilities },
+    snapshot: { capabilities: luxorSnapshotCapabilities },
   };
 }

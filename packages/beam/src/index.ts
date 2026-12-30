@@ -8,7 +8,7 @@
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
 import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS } from './metadata';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS, beamSnapshotCapabilities, beamDocker } from './metadata';
 import type { BeamConfig } from './metadata';
 
 export { beamMetadata } from './metadata';
@@ -493,6 +493,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
       // Beam ends a sandbox when its keep-warm runs out; -1 never times out and no cap is published (see metadata.ts).
       lifetime: beamLifetime,
       commandLimit: beamCommandLimit,
+      docker: beamDocker,
       // No extendLifetime: `updateTtl(ttl)` sets "the number of seconds to keep the sandbox alive" from now
       // (beam-js dist/lib/resources/abstraction/sandbox.d.ts), and beam-js has no call that reads a sandbox's
       // keep-warm, deadline or start time (`Sandbox.connect` returns only the container and stub ids), so the
@@ -556,11 +557,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
     },
 
     snapshot: {
-      // snapshot-memory checkpoints memory and filesystem; the checkpoint id
-      // restores through `create({ snapshotId })`. Verified live: running
-      // processes, /tmp, /root, /etc and /opt survive, the source keeps
-      // running, but the /mnt/code mount (the default cwd) is not kept.
-      capabilities: { scope: 'rootfs', path: '/root', memory: true, destroysSource: false },
+      capabilities: beamSnapshotCapabilities,
       create: async (config: BeamConfig, instanceId: string, options?: { name?: string; metadata?: Record<string, string> }) =>
         withBeamConfig(config, async () => {
           try {

@@ -210,5 +210,6 @@ describe('lifetime', () => {
     expect(meta.sandbox.lifetime).toEqual(provider.instances.lifetime);
     expect(meta.sandbox.commandLimit).toEqual({ maxMs: 600_000, defaultMs: 60_000 });
     expect(meta.sandbox.commandLimit).toEqual(provider.instances.commandLimit);
+    expect(meta.snapshot.capabilities).toEqual(provider.snapshot?.capabilities);
   });
 });

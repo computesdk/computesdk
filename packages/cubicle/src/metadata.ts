@@ -18,6 +18,7 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 /** Cubicle Box size presets (`GET /v1/box-sizes`). */
@@ -107,6 +108,15 @@ export const cubicleCommandLimit = {
 } as const satisfies DeclaredCommandLimit
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Captures rootfs + memory (processes survive), keeps the source Box running,
+ * and survives deletion of the source Box.
+ */
+export const cubicleSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false }
+
+/**
  * Cubicle's declarations for a config, matching `cubicle(config)`:
  * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.pause`, and `sandbox.commandLimit`,
  * without loading `@cubicle-hq/sdk`.
@@ -120,6 +130,7 @@ export function cubicleMetadata(config: CubicleConfig = {}): {
     readonly pause?: PauseCapabilities
     readonly commandLimit?: DeclaredCommandLimit
   }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'cubicle',
@@ -130,5 +141,6 @@ export function cubicleMetadata(config: CubicleConfig = {}): {
       pause: cubiclePauseCapabilities,
       commandLimit: cubicleCommandLimit,
     },
+    snapshot: { capabilities: cubicleSnapshotCapabilities },
   }
 }

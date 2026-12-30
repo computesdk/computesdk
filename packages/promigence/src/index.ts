@@ -28,6 +28,8 @@ import {
   promigenceCommandLimit,
   show,
   promigencePauseCapabilities,
+  promigenceSnapshotCapabilities,
+  promigenceOciImages,
 } from './metadata';
 
 export { PROMIGENCE_SIZE_TIERS, PROMIGENCE_SIZE_SNAPSHOTS, promigenceMetadata } from './metadata';
@@ -732,6 +734,7 @@ export const promigence = (config: PromigenceConfig & ProcessRuntimeOptions = {}
       // 24 h on Dedicated, 1 h on Pay as you go (see metadata.ts).
       lifetime: promigenceLifetimeFor(config),
       commandLimit: promigenceCommandLimit,
+      ociImages: promigenceOciImages,
       extendLifetime,
       getExpiresAt,
 
@@ -763,9 +766,7 @@ export const promigence = (config: PromigenceConfig & ProcessRuntimeOptions = {}
     },
 
     snapshot: {
-      // The whole sandbox, memory included: a restored sandbox has the files and running processes
-      // the source had. Only background execs are ended to take it.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: promigenceSnapshotCapabilities,
       /**
        * A snapshot of the sandbox as it is now; the sandbox keeps running. Background execs are
        * ended to take it (`metadata.backgroundExecsKilled`). Restore with `create({ snapshotId })`.

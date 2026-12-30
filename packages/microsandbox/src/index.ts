@@ -16,7 +16,6 @@ import type {
   ListVolumesOptions,
   ProcessRuntimeOptions,
   Provider,
-  SnapshotCapabilities,
   Volume,
   VolumeMount,
 } from '@computesdk/provider';
@@ -35,10 +34,13 @@ import {
 } from './process';
 import {
   microsandboxCloudPauseCapabilities,
+  microsandboxCloudSnapshotCapabilities,
   microsandboxCommandLimit,
   microsandboxLifetime,
   microsandboxLocalPauseCapabilities,
+  microsandboxLocalSnapshotCapabilities,
   microsandboxSizes,
+  microsandboxOciImages,
 } from './metadata';
 import type { MicrosandboxPort } from './metadata';
 
@@ -590,25 +592,6 @@ function toVolumeInfo(volume: NativeVolume): Volume {
   };
 }
 
-const LOCAL_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
-  scope: 'rootfs',
-  memory: true,
-  destroysSource: false,
-  source: 'kept',
-  fork: true,
-  readiness: 'immediate',
-};
-
-const CLOUD_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
-  scope: 'rootfs',
-  memory: false,
-  destroysSource: false,
-  source: 'kept',
-  excludes: ['/tmp'],
-  fork: true,
-  readiness: 'immediate',
-};
-
 function makeProvider(backend: 'local' | 'cloud') {
   return defineProvider<Sandbox, MicrosandboxInternalConfig, never, MicrosandboxSnapshot>({
     name: PROVIDER,
@@ -618,6 +601,7 @@ function makeProvider(backend: 'local' | 'cloud') {
         lifetime: microsandboxLifetime,
         // See metadata.ts: local is uncapped; cloud polls a detached command, limit unknown.
         commandLimit: microsandboxCommandLimit(backend),
+        ociImages: microsandboxOciImages,
         create: async (config, options) => {
           options?.signal?.throwIfAborted();
           const ctx = await config._getContext();
@@ -882,12 +866,9 @@ function makeProvider(backend: 'local' | 'cloud') {
       },
 
       snapshot: {
-        // Local supports live full-memory fork snapshots; cloud supports live
-        // disk-only snapshots on running sandboxes (ephemeral or persistent),
-        // falling back to stop-capture-restart for persistent sandboxes on older
-        // cloud backends.
+        // Local: live full-memory forks. Cloud: live disk-only snapshots (metadata.ts).
         capabilities:
-          backend === 'local' ? LOCAL_SNAPSHOT_CAPABILITIES : CLOUD_SNAPSHOT_CAPABILITIES,
+          backend === 'local' ? microsandboxLocalSnapshotCapabilities : microsandboxCloudSnapshotCapabilities,
 
         create: async (config, instanceId, options?: CreateSnapshotOptions) => {
           const ctx = await config._getContext();

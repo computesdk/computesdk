@@ -14,6 +14,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface KubiConfig {
@@ -55,6 +56,12 @@ export const kubiCommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000 };
 export const kubiPauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ */
+export const kubiSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'immediate' };
+
+/**
  * The provider's declarations for a config, matching `kubi(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without loading the full adapter.
@@ -64,11 +71,13 @@ export function kubiMetadata(config: KubiConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'kubi',
     sizes: createInstanceSizeManager(config, kubiSizes),
     regions: createRegionManager(config, kubiRegions),
     sandbox: { lifetime: { ...kubiLifetime, extendable: true }, pause: kubiPauseCapabilities, commandLimit: kubiCommandLimit },
+    snapshot: { capabilities: kubiSnapshotCapabilities },
   };
 }

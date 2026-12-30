@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface SpritesConfig {
@@ -71,6 +72,20 @@ export const spritesCommandLimit: DeclaredCommandLimit = { maxMs: 600_000 };
 export const spritesPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ */
+export const spritesSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  fork: true,
+  readiness: 'eventual',
+  excludes: ['/dev/shm'],
+};
+
+/**
  * The provider's declarations for a config, matching `sprites(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them.
@@ -80,11 +95,13 @@ export function spritesMetadata(config: SpritesConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'sprites',
     sizes: createInstanceSizeManager(config, spritesSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...spritesLifetime, extendable: false }, commandLimit: spritesCommandLimit, pause: spritesPauseCapabilities },
+    snapshot: { capabilities: spritesSnapshotCapabilities },
   };
 }

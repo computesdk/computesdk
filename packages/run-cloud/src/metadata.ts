@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from '@computesdk/provider';
 
 /** Run Cloud's lifetime when `timeoutSeconds` is unset (`CreateSandboxOptions.timeoutSeconds`: "Defaults to 300"). */
 export const DEFAULT_LIFETIME_MS = 300_000;
@@ -18,7 +18,7 @@ export interface RunCloudConfig {
   apiUrl?: string;
   /** Custom fetch implementation, useful in proxies and tests. */
   fetch?: typeof fetch;
-  /** Default OCI image registered with Run Cloud. */
+  /** Default OCI image ref: any public image, or one registered with Run Cloud. */
   image?: string;
   /** Default vCPU allocation. Fractional values are supported. */
   cpu?: number;
@@ -60,6 +60,22 @@ export const runCloudCommandLimit: DeclaredCommandLimit = { unknown: true, defau
 export const runCloudPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Filesystem snapshots of the ext4 rootfs: the tmpfs /tmp and processes
+ * are not kept, and the source keeps running.
+ */
+export const runCloudSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): Run Cloud
+ * converts the ref to a microVM root filesystem on first use, one to a few minutes, and
+ * create waits for `running` (https://docs.run.cloud/compute/images).
+ */
+export const runCloudOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `runCloud(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -68,12 +84,14 @@ export function runCloudMetadata(config: RunCloudConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'run-cloud',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runCloudLifetime, extendable: false }, commandLimit: runCloudCommandLimit, pause: runCloudPauseCapabilities },
+    sandbox: { lifetime: { ...runCloudLifetime, extendable: false }, commandLimit: runCloudCommandLimit, pause: runCloudPauseCapabilities, ociImages: runCloudOciImages },
+    snapshot: { capabilities: runCloudSnapshotCapabilities },
   };
 }

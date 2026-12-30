@@ -54,6 +54,7 @@ import {
   corevelosSizes,
   DEFAULT_COMMAND_TIMEOUT_MS,
   MAX_COMMAND_TIMEOUT_MS,
+  corevelosSnapshotCapabilities,
 } from './metadata';
 import type { CorevelosConfig } from './metadata';
 
@@ -848,14 +849,7 @@ export const corevelos = defineProvider<
     },
 
     snapshot: {
-      capabilities: {
-        scope: 'rootfs',
-        memory: true,
-        destroysSource: false,
-        source: 'kept',
-        fork: true,
-        readiness: 'immediate',
-      },
+      capabilities: corevelosSnapshotCapabilities,
 
       create: async (config, instanceId, options?: CreateSnapshotOptions) => {
         const client = getClient(config);

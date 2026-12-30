@@ -21,7 +21,7 @@ import {
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
 import type { RunnerRequestInit, RunnerTransport } from "@miosa/sdk";
-import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
+import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities, miosaSnapshotCapabilities } from "./metadata";
 import type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
 
 export { DEFAULT_BASE_URL, MIOSA_SIZE_CONTRACTS, miosaMetadata } from "./metadata";
@@ -4078,21 +4078,7 @@ const createMiosaProvider = defineProvider<
     // request; an unrecorded id's 404 gets the same remedy appended while
     // keeping its NOT_FOUND status (the sandbox may simply be missing).
     snapshot: {
-      // Native SOMA XFS reflink COW snapshots (and Firecracker checkpoints)
-      // on the account API (runnerMode: false): POST /sandboxes/:id/snapshots.
-      // Declaring createOptions: { runnerMode: false } ensures callers that
-      // apply snapshot.capabilities.createOptions create snapshotable sandboxes
-      // on the account API without overriding runtime (so SOMA remains default
-      // and explicit Firecracker callers keep runtime: "firecracker").
-      capabilities: {
-        scope: "rootfs",
-        memory: true,
-        destroysSource: false,
-        source: "kept",
-        fork: true,
-        readiness: "immediate",
-        createOptions: { runnerMode: false },
-      },
+      capabilities: miosaSnapshotCapabilities,
       // Native SOMA XFS reflink checkpoints (synchronous status="ready") & Firecracker fallback:
       // POST /sandboxes/:id/snapshots
       create: async (

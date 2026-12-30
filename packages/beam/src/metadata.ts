@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { CreateInstanceOptions, InstanceSizeManager, InstanceSizeProfile, InstanceSizeResolver, InstanceSizeSupport, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver } from '@computesdk/provider';
+import type { CreateInstanceOptions, InstanceSizeManager, InstanceSizeProfile, InstanceSizeResolver, InstanceSizeSupport, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver, SnapshotCapabilities, DockerCapabilities } from '@computesdk/provider';
 
 export interface BeamConfig {
   token?: string;
@@ -99,6 +99,24 @@ export const beamLifetime = { unbounded: true, defaultMs: DEFAULT_KEEP_WARM_SECO
 export const beamCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: DEFAULT_REQUEST_TIMEOUT_MS };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * snapshot-memory checkpoints memory and filesystem; the checkpoint id
+ * restores through `create({ snapshotId })`. Verified live: running
+ * processes, /tmp, /root, /etc and /opt survive, the source keeps
+ * running, but the /mnt/code mount (the default cwd) is not kept.
+ */
+export const beamSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', path: '/root', memory: true, destroysSource: false };
+
+/**
+ * A running Docker daemon (`provider.sandbox.docker`): `dockerEnabled` (beam-js 1.0.22+)
+ * boots the sandbox with one. It cannot schedule on a plain image, so the default image
+ * gets beam-js's `withDocker()` build steps.
+ */
+export const beamDocker: DockerCapabilities = { createOptions: { dockerEnabled: true } };
+
+/**
  * The provider's declarations for a config, matching `beam(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without `@beamcloud/beam-js`.
@@ -107,12 +125,14 @@ export function beamMetadata(config: BeamConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly docker?: DockerCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'beam',
     sizes: createInstanceSizeManager(config, beamSizes),
     regions: createRegionManager(config, beamRegions),
-    sandbox: { lifetime: { ...beamLifetime, extendable: false }, commandLimit: beamCommandLimit },
+    sandbox: { lifetime: { ...beamLifetime, extendable: false }, commandLimit: beamCommandLimit, docker: beamDocker },
+    snapshot: { capabilities: beamSnapshotCapabilities },
   };
 }

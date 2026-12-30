@@ -27,6 +27,8 @@ import {
   isorunSizes,
   type IsorunConfig,
   isorunPauseCapabilities,
+  isorunSnapshotCapabilities,
+  isorunOciImages,
 } from './metadata'
 
 export { ISORUN_SIZE_SHAPES, isorunMetadata, type IsorunConfig } from './metadata'
@@ -296,6 +298,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
 
       lifetime: isorunLifetime,
       commandLimit: isorunCommandLimit,
+      ociImages: isorunOciImages,
       // No extendLifetime: `setTimeout(seconds)` resets the auto-destroy timer from now (isorun README,
       // "keep-alive; 0 disables auto-destroy"), and isorun reports no deadline or configured timeout
       // (`Sandbox.info()` has only `createdAt`; dist/index.d.ts `SandboxInfo`), so the current
@@ -384,9 +387,7 @@ export const isorun = defineProvider<Sandbox, ConfigWithClient, never, IsorunSna
     },
 
     snapshot: {
-      // Snapshots capture the running VM (rootfs incl. /tmp, memory and
-      // processes) and leave the source running; restores get a new id.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: isorunSnapshotCapabilities,
 
       create: async (config: ConfigWithClient, sandboxId: string): Promise<IsorunSnapshot> => {
         const sandbox = await getClient(config).get(sandboxId)

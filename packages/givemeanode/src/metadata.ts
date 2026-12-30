@@ -17,6 +17,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 /** Subset of `GivemeanodeConfig` without `./client` transport types. */
@@ -118,6 +119,16 @@ export const givemeanodeLifetime = { unbounded: true } as const;
 export const givemeanodeCommandLimit: DeclaredCommandLimit = { maxMs: 600_000, defaultMs: 60_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `snapshot_sandbox` captures a running sandbox without stopping it, and a
+ * fork (`create({ snapshotId })`) resumes that exact state: the whole disk
+ * (`/tmp` is on it), memory, and running processes.
+ */
+export const givemeanodeSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false }
+
+/**
  * The provider's declarations for a config, matching `givemeanode(config)`:
  * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
  * builds them, without opening a connection.
@@ -127,11 +138,13 @@ export function givemeanodeMetadata(config: GivemeanodeMetadataConfig = {}): {
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'givemeanode',
     sizes: createInstanceSizeManager(config, givemeanodeSizes),
     regions: createRegionManager(config, givemeanodeRegions),
     sandbox: { lifetime: { ...givemeanodeLifetime, extendable: false }, commandLimit: givemeanodeCommandLimit },
+    snapshot: { capabilities: givemeanodeSnapshotCapabilities },
   }
 }

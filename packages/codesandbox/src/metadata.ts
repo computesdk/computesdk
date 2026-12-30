@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface CodesandboxConfig {
@@ -106,6 +107,15 @@ export const codesandboxLifetime = { unknown: true } as const;
 export const codesandboxCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Forks keep the whole VM, memory and /tmp included; the source keeps
+ * running, and each restore is an independent fork of the snapshot.
+ */
+export const codesandboxSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true, readiness: 'immediate' };
+
+/**
  * The provider's declarations for a config, matching `codesandbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.pause` and `sandbox.commandLimit`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -115,11 +125,13 @@ export function codesandboxMetadata(config: CodesandboxConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'codesandbox',
     sizes: createInstanceSizeManager(config, codesandboxSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...codesandboxLifetime, extendable: false }, pause: codesandboxPauseCapabilities, commandLimit: codesandboxCommandLimit },
+    snapshot: { capabilities: codesandboxSnapshotCapabilities },
   };
 }

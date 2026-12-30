@@ -34,6 +34,7 @@ import {
   buddyRegions,
   buddySizes,
   buddyPauseCapabilities,
+  buddySnapshotCapabilities,
 } from './metadata.js';
 import { createSnapshot, deleteSnapshot, listSnapshots } from './snapshots.js';
 import {
@@ -218,9 +219,7 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
     },
 
     snapshot: {
-      // A restore boots a new sandbox from the whole root disk; processes and
-      // the `/dev/shm` tmpfs are not kept. The source keeps running.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: buddySnapshotCapabilities,
       create: (config: BuddyConfig, sandboxId: string, options?: { name?: string }) =>
         createSnapshot(resolveConfig(config), sandboxId, options),
       list: (config: BuddyConfig, options?: ListSnapshotsOptions) =>

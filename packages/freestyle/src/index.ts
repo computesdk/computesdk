@@ -28,7 +28,7 @@ import type {
   FileEntry,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { freestyleCommandLimit, freestyleLifetime, freestyleSizes, freestylePauseCapabilities } from './metadata';
+import { freestyleCommandLimit, freestyleLifetime, freestyleSizes, freestylePauseCapabilities, freestyleSnapshotCapabilities } from './metadata';
 
 export { freestyleMetadata, type FreestyleMetadataConfig } from './metadata';
 
@@ -607,10 +607,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         await client.vms.snapshots.delete(snapshotId);
       },
 
-      // A Freestyle snapshot captures the whole VM, memory and disk, and
-      // leaves the source running. Live-checked: the whole ext4 rootfs (/tmp,
-      // /root) and running processes survive a restore.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: freestyleSnapshotCapabilities,
     },
   },
 });

@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { DeclaredCommandLimit, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { DeclaredCommandLimit, InstanceSizeManager, InstanceSizeResolver, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from '@computesdk/provider';
 
 export interface OrbleConfig {
   /** Orble API key - if not provided, will fallback to ORBLE_API_KEY environment variable */
@@ -65,6 +65,16 @@ export const orbleLifetime = { unknown: true } as const;
 export const orbleCommandLimit: DeclaredCommandLimit = { maxMs: 600_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A snapshot keeps the box's disk, memory and running programs. A running box pauses briefly while it is taken,
+ * then keeps running. A box started from it at the snapshot's size resumes where the snapshot was taken; at a
+ * larger size it boots from the snapshot's disk. The API answers once the snapshot is ready.
+ */
+export const orbleSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true };
+
+/**
  * The provider's declarations for a config, matching `orble(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -74,11 +84,13 @@ export function orbleMetadata(config: OrbleConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'orble',
     sizes: createInstanceSizeManager(config, orbleSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...orbleLifetime, extendable: false }, pause: orblePauseCapabilities, commandLimit: orbleCommandLimit },
+    snapshot: { capabilities: orbleSnapshotCapabilities },
   };
 }

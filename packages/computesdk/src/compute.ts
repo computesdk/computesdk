@@ -87,6 +87,8 @@ interface ProviderSnapshotManager {
   create(instanceId: string, options?: { name?: string; metadata?: Record<string, any> }): Promise<{ id: string; provider: string; createdAt: Date | string; metadata?: Record<string, any> }>;
   list(): Promise<Array<{ id: string; provider: string; createdAt: Date | string; metadata?: Record<string, any> }>>;
   delete(snapshotId: string): Promise<void>;
+  /** Present when `create` can return before the snapshot can be restored (`readiness: 'eventual'`). */
+  waitUntilReady?(snapshotId: string, options?: { timeoutMs?: number }): Promise<void>;
 }
 
 interface ProviderVolumeManager {
@@ -580,6 +582,24 @@ class ComputeManager {
       }
 
       return snapshots;
+    },
+
+    /**
+     * Resolves once `snapshotId` can be restored with `create({ snapshotId })`.
+     * Resolves at once on a provider whose snapshots are ready when `create`
+     * returns (it has no `snapshot.waitUntilReady`). The snapshot must have
+     * been created or listed through this instance, unless only one provider
+     * has snapshots.
+     */
+    waitUntilReady: async (snapshotId: string, options?: { timeoutMs?: number }): Promise<void> => {
+      const candidates = this.getSnapshotDeleteCandidates(snapshotId);
+      if (candidates.length > 1) {
+        throw new Error(
+          `Snapshot "${snapshotId}" was not created or listed through this compute instance, so its provider is unknown; ` +
+          'list snapshots first, or wait through that provider\'s snapshot.waitUntilReady.'
+        );
+      }
+      await candidates[0]?.snapshot?.waitUntilReady?.(snapshotId, options);
     },
 
     delete: async (snapshotId: string): Promise<void> => {

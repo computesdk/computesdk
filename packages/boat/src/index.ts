@@ -2,7 +2,7 @@ import { BoatApi, Configuration, ResponseError } from '@boatdev/sdk';
 import type { CreateSandboxRequest, InitOverrideFunction, RequestOpts, Sandbox } from '@boatdev/sdk';
 import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeSeconds } from '@computesdk/provider';
 import type { Provider, ProviderSnapshotManager, ProviderTemplateManager, CreateTemplateOptions, InstanceSizeManager } from '@computesdk/provider';
-import { boatLifetimeFor, boatCommandLimit, boatSizes, boatPauseCapabilities, DEFAULT_LIFETIME_MS } from './metadata';
+import { boatLifetimeFor, boatCommandLimit, boatSizes, boatPauseCapabilities, DEFAULT_LIFETIME_MS, boatSnapshotCapabilities, boatConcurrentCommands } from './metadata';
 import type { BoatLifetimePlan, BoatPreviewDefaults } from './metadata';
 
 export { boatMetadata } from './metadata';
@@ -282,6 +282,7 @@ const createBoatProvider = (boatConfig: BoatConfig) => defineProvider<BoatSandbo
       // Boat's TTL stops (archives) the sandbox and can be disabled; see boatLifetime for sources.
       lifetime: boatLifetimeFor(boatConfig),
       commandLimit: boatCommandLimit,
+      concurrentCommands: boatConcurrentCommands,
       // PATCH ttlSeconds sets the auto-stop to now + ttlSeconds (UpdateSandboxRequest), so it gets
       // what's left until the current auto-stop (`archiveAfter`, read fresh; Sandbox model) plus `ms`.
       // A sandbox with auto-stop disabled (`archiveAfter` null) is left as it is; extendOnly never
@@ -295,6 +296,7 @@ const createBoatProvider = (boatConfig: BoatConfig) => defineProvider<BoatSandbo
       getExpiresAt: autoStopAt,
     },
     snapshot: {
+      capabilities: boatSnapshotCapabilities,
       create: (config, sandboxId, options) => saveSnapshot(client(config), config, sandboxId, options),
       list: (config, options) => listSnapshots(client(config), options),
       delete: async (config, name) => {

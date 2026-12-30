@@ -28,7 +28,7 @@ import { preconnect, send } from './transport';
 
 import type { HttpAnswer } from './transport';
 
-import { OFFSTAGE_COMMAND_LIMIT, offstageLifetime, offstageOs, offstageSizes } from './metadata';
+import { OFFSTAGE_COMMAND_LIMIT, offstageLifetime, offstageOs, offstageSizes, offstageSnapshotCapabilities } from './metadata';
 import type { OffstageConfig, OffstageSession } from './metadata';
 
 export type { OffstageConfig, OffstageSession } from './metadata';
@@ -517,10 +517,7 @@ export const offstage = defineProvider<OffstageSandbox, OffstageConfig, never, S
   os: offstageOs,
   methods: {
     snapshot: {
-      capabilities: {
-        scope: 'volume', path: '.', memory: false, destroysSource: false,
-        source: 'kept', fork: true, readiness: 'eventual',
-      },
+      capabilities: offstageSnapshotCapabilities,
       create: async (config, instanceId, options) => {
         if (options?.metadata && Object.keys(options.metadata).length) {
           throw new Error('Offstage snapshots do not accept custom metadata.');

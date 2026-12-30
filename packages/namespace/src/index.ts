@@ -9,7 +9,7 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
 import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { isNamespaceMacRequest, namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, NAMESPACE_MAC_ARCH, NAMESPACE_MAC_DEFAULT_SHAPE, namespaceMetadata, namespaceOs, namespaceSizes, plainObject } from './metadata';
+import { DEFAULT_SNAPSHOT_MOUNT_PATH, isNamespaceMacRequest, namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, NAMESPACE_MAC_ARCH, NAMESPACE_MAC_DEFAULT_SHAPE, namespaceMetadata, namespaceOs, namespaceSizes, namespaceSnapshotCapabilities, plainObject, namespaceConcurrentCommands, namespaceOciImages, namespaceDocker } from './metadata';
 import type { NamespaceConfig, NamespaceSnapshotVolumeOptions } from './metadata';
 
 export { namespaceMetadata };
@@ -233,7 +233,6 @@ async function listVolumeSnapshotRecords(token: string, tag?: string): Promise<W
  * that same `<tag>/<volumeId>` reference.
  */
 const SNAPSHOT_VOLUME_HOST_PATH = `/volumes/computesdk-snapshot`;
-const DEFAULT_SNAPSHOT_MOUNT_PATH = '/workspace';
 /** Instance label carrying the snapshot volume's tag. */
 const SNAPSHOT_TAG_LABEL = 'computesdk-snapshot-tag';
 /** Instance label carrying the container mount path (base64url — labels are tag-like strings). */
@@ -793,6 +792,9 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
     instances: {
       lifetime: namespaceLifetime,
       commandLimit: namespaceCommandLimit,
+      concurrentCommands: namespaceConcurrentCommands,
+      ociImages: namespaceOciImages,
+      docker: namespaceDocker,
       create: async (config: NamespaceConfig, options?: CreateInstanceOptions) => {
         // A bare Mac (`os: 'macos'`, or the size patch's `shape.os`): no container.
         const mac = isNamespaceMacRequest(config, options as { instanceOptions?: unknown });
@@ -1183,13 +1185,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
     // a snapshot volume (opt-in `snapshotVolume`, or a restore) can snapshot;
     // the rootfs is never captured.
     snapshot: {
-      capabilities: {
-        scope: 'volume',
-        path: DEFAULT_SNAPSHOT_MOUNT_PATH,
-        memory: false,
-        destroysSource: true,
-        createOptions: { snapshotVolume: true },
-      },
+      capabilities: namespaceSnapshotCapabilities,
       create: async (config: NamespaceConfig, sandboxId: string, options?: CreateSnapshotOptions) => {
         const { token } = await getAndValidateCredentials(config);
 

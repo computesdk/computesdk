@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, RegionResolver, PauseCapabilities, SnapshotCapabilities, DockerCapabilities } from '@computesdk/provider';
 
 /**
  * Blaxel-specific configuration options
@@ -101,6 +101,22 @@ export const blaxelPauseCapabilities: PauseCapabilities = { memory: true };
 export const blaxelCommandLimit: DeclaredCommandLimit = { unknown: true, defaultMs: 300_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Live-observed: a fork restores the whole overlay rootfs (/tmp, home
+ * and /opt included) and the source's running processes; the source
+ * keeps running.
+ */
+export const blaxelSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
+ * A running Docker daemon (`provider.sandbox.docker`): `blaxel/docker-in-sandbox` is a
+ * Blaxel image that boots a real dockerd; the default image has none.
+ */
+export const blaxelDocker: DockerCapabilities = { createOptions: { image: 'blaxel/docker-in-sandbox' } };
+
+/**
  * The provider's declarations for a config, matching `blaxel(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `@blaxel/core`.
@@ -109,12 +125,14 @@ export function blaxelMetadata(config: BlaxelConfig = {}): {
 	readonly name: string;
 	readonly sizes: InstanceSizeManager;
 	readonly regions: RegionManager;
-	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+	readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities; readonly docker?: DockerCapabilities };
+	readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
 	return {
 		name: 'blaxel',
 		sizes: createInstanceSizeManager(config, blaxelSizes),
 		regions: createRegionManager(config, blaxelRegions),
-		sandbox: { lifetime: { ...blaxelLifetimeFor(config), extendable: true }, commandLimit: blaxelCommandLimit, pause: blaxelPauseCapabilities },
+		sandbox: { lifetime: { ...blaxelLifetimeFor(config), extendable: true }, commandLimit: blaxelCommandLimit, pause: blaxelPauseCapabilities, docker: blaxelDocker },
+		snapshot: { capabilities: blaxelSnapshotCapabilities },
 	};
 }

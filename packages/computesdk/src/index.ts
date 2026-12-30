@@ -24,6 +24,7 @@ export type {
   LifetimeCapabilities,
   DeclaredLifetime,
   DeclaredCommandLimit,
+  DockerCapabilities,
   FileEntry,
   RunCommandOptions,
   StartProcessOptions,

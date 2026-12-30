@@ -11,7 +11,6 @@ import type {
   ListSnapshotsOptions,
   ProviderConfig,
   RunCommandOptions,
-  SnapshotCapabilities,
 } from '@computesdk/provider';
 import type { Snapshot } from 'computesdk';
 import { createHash } from 'node:crypto';
@@ -56,7 +55,7 @@ export {
   type PlacementAnswer,
 } from './client.js';
 
-import { amberLeaseSeconds, amberLifetimeFor, amberCommandLimit, amberPauseCapabilities, amberSizes } from './metadata.js';
+import { amberLeaseSeconds, amberLifetimeFor, amberCommandLimit, amberPauseCapabilities, amberSizes, amberSnapshotCapabilities as SNAPSHOT_CAPABILITIES } from './metadata.js';
 export { amberMetadata } from './metadata.js';
 
 /** Labels that mark a snapshot: a persistent fork that holds the source's memory and disk. */
@@ -74,20 +73,6 @@ const FORK_REQUEST_LABELS = 1;
 const DEFAULT_LEASE_SECONDS = 3_600;
 /** Default ComputeSDK sandbox user (`V1-12`), which receives passwordless sudo inside the microVM boundary. */
 const DEFAULT_PERSON: AmberPerson = Object.freeze({ name: 'amber', home: '/home/amber' });
-
-/**
- * A fork clones the source's disk while the source pauses briefly, and boots the copy: files survive a restore,
- * running processes do not, and neither do the RAM-backed mounts.
- */
-const SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
-  scope: 'rootfs',
-  memory: false,
-  destroysSource: false,
-  source: 'kept',
-  excludes: ['/tmp', '/run', '/dev/shm'],
-  fork: true,
-  readiness: 'immediate',
-};
 
 /** One client for each provider config, so its sessions and Door sockets carry over between calls. */
 const clients = new WeakMap<AmberConfig, AmberClient>();

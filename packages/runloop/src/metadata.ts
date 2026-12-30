@@ -12,6 +12,7 @@ import type {
   DeclaredCommandLimit,
   LifetimeCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -83,6 +84,23 @@ export const runloopLifetime = { defaultMs: 1_800_000, maxMs: 172_800_000 } as c
 export const runloopCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `devboxes.snapshotDisk` saves the devbox's disk (no memory) and answers once the snapshot
+ * exists (`snapshotDiskAsync` is the background variant); `create({ snapshotId })` boots it
+ * through `snapshot_id`. The devbox keeps running.
+ */
+export const runloopSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
+ * Overlapping `runCommand` calls run side by side (`provider.sandbox.concurrentCommands`):
+ * each is its own `devbox.cmd.execAsync` execution. Seen on a live act run: checkout, dockerd
+ * and runtime install ran in parallel on one devbox.
+ */
+export const runloopConcurrentCommands = true;
+
+/**
  * The provider's declarations for a config, matching `runloop(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -91,12 +109,14 @@ export function runloopMetadata(config: RunloopConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly concurrentCommands?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'runloop',
     sizes: createInstanceSizeManager(config, runloopSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...runloopLifetime, extendable: false }, commandLimit: runloopCommandLimit },
+    sandbox: { lifetime: { ...runloopLifetime, extendable: false }, commandLimit: runloopCommandLimit, concurrentCommands: runloopConcurrentCommands },
+    snapshot: { capabilities: runloopSnapshotCapabilities },
   };
 }

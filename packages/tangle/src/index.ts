@@ -2,7 +2,7 @@
  * Tangle Sandbox provider for ComputeSDK, a thin adapter over @tangle-network/sandbox.
  */
 
-import { tangleCommandLimit, tangleLifetime, tanglePauseCapabilities } from './metadata';
+import { tangleCommandLimit, tangleLifetime, tanglePauseCapabilities, tangleSnapshotCapabilities } from './metadata';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NetworkError, NotFoundError, Sandbox, SandboxError, type CreateSandboxOptions, type SandboxInstance, type SandboxStatus, type SnapshotResult } from '@tangle-network/sandbox';
@@ -368,7 +368,7 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
       },
     },
     snapshot: {
-      capabilities: { scope: 'volume', path: '/home/agent', memory: false, destroysSource: false, fork: true, readiness: 'eventual' },
+      capabilities: tangleSnapshotCapabilities,
       waitUntilReady: waitForSnapshot,
       create: async (config, sandboxId, options) => {
         // ComputeSDK treats scope as a hint. Every capture has the advertised volume scope.

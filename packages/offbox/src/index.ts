@@ -32,6 +32,7 @@ import {
   offboxSizes,
   OFFBOX_MAX_TTL_SECONDS,
   type OffboxConfig,
+  offboxSnapshotCapabilities,
 } from './metadata'
 
 export { OffboxError } from './api'
@@ -419,10 +420,7 @@ export const offbox = defineProvider<OffboxSandbox, ConfigWithApi, never, Snapsh
     },
 
     snapshot: {
-      // A snapshot is the machine's disk at one instant, taken while it runs on. Memory is not saved: a
-      // sandbox made from it boots cold, with the files there and no programs running. One snapshot starts
-      // any number of sandboxes. A copy that takes over a minute is `pending` first: wait with waitUntilReady().
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' },
+      capabilities: offboxSnapshotCapabilities,
 
       // `name`: lower-case letters, digits and single hyphens, at most 40 characters, unique in the organisation.
       create: async (config: ConfigWithApi, instanceId: string, options?: CreateSnapshotOptions): Promise<Snapshot> => {

@@ -17,6 +17,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `PromigenceConfig` without `@promigence/sdk` types. */
@@ -183,6 +184,21 @@ export const promigenceCommandLimit: DeclaredCommandLimit = { unknown: true };
 export const promigencePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * The whole sandbox, memory included: a restored sandbox has the files and running processes
+ * the source had. Only background execs are ended to take it.
+ */
+export const promigenceSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): the API
+ * builds a sandbox snapshot from the ref on first use and reuses it after.
+ */
+export const promigenceOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `promigence(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without the SDK.
@@ -191,12 +207,14 @@ export function promigenceMetadata(config: PromigenceMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, promigenceSizes),
     regions: createRegionManager(config, promigenceRegions),
-    sandbox: { lifetime: { ...promigenceLifetimeFor(config), extendable: true }, pause: promigencePauseCapabilities, commandLimit: promigenceCommandLimit },
+    sandbox: { lifetime: { ...promigenceLifetimeFor(config), extendable: true }, pause: promigencePauseCapabilities, commandLimit: promigenceCommandLimit, ociImages: promigenceOciImages },
+    snapshot: { capabilities: promigenceSnapshotCapabilities },
   };
 }

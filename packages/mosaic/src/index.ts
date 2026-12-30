@@ -26,6 +26,7 @@ import {
   mosaicLifetime,
   mosaicCommandLimit,
   mosaicPauseCapabilities,
+  mosaicSnapshotCapabilities,
 } from './metadata';
 import type { MosaicConfig } from './metadata';
 
@@ -1712,9 +1713,7 @@ export const mosaic = defineProvider<MosaicSandbox, MosaicConfig, MosaicSnapshot
     },
 
     snapshot: {
-      // A checkpoint captures memory and the whole disk (including /tmp, which
-      // is not a tmpfs) while the source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: mosaicSnapshotCapabilities,
       create: async (config, sandboxId, options?: CreateSnapshotOptions) => {
         const snapshot = await request<MarSnapshotInfo>(
           config,

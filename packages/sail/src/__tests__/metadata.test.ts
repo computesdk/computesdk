@@ -10,7 +10,7 @@ import { sailMetadata } from '../metadata';
 const SIZE_CLASSES = ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'] as const;
 const CONFIGS: Record<string, unknown>[] = [{}, { apiKey: "k", region: "us-east" }];
 
-function declarations(build: (config: never) => { sizes: { resolve(sizeClass: never, options?: never): unknown }; regions?: { support(options?: never): unknown; catalog?(): unknown }; sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown } }, config: Record<string, unknown>) {
+function declarations(build: (config: never) => { sizes: { resolve(sizeClass: never, options?: never): unknown }; regions?: { support(options?: never): unknown; catalog?(): unknown }; sandbox?: { lifetime?: unknown; pause?: unknown; concurrentCommands?: unknown; ociImages?: unknown; docker?: unknown; commandLimit?: unknown }; snapshot?: { capabilities?: unknown } }, config: Record<string, unknown>) {
   const read = (f: () => unknown) => {
     try {
       return JSON.parse(JSON.stringify(f() ?? null)) as unknown;
@@ -28,6 +28,10 @@ function declarations(build: (config: never) => { sizes: { resolve(sizeClass: ne
     lifetime: read(() => built.sandbox?.lifetime),
     commandLimit: read(() => built.sandbox?.commandLimit),
     pause: read(() => built.sandbox?.pause),
+    concurrentCommands: read(() => built.sandbox?.concurrentCommands),
+    ociImages: read(() => built.sandbox?.ociImages),
+    docker: read(() => built.sandbox?.docker),
+    snapshot: read(() => built.snapshot?.capabilities),
   };
 }
 

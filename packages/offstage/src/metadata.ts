@@ -1,6 +1,6 @@
 /**
- * What Offstage declares (operating system, sizes, lifetime, command limit)
- * without the HTTP/2 transport, which opens connections when it is imported.
+ * What Offstage declares (operating system, sizes, lifetime, command limit,
+ * snapshots) without the HTTP/2 transport, which opens connections when it is imported.
  * `index.ts` passes these to `defineProvider`; `offstageMetadata` is published
  * as `@computesdk/offstage/metadata` for callers that only need to price, size
  * or route. Keep runtime imports out of this file.
@@ -15,6 +15,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 import { SANDBOX_LIFETIME_MS } from './lazy-handles';
@@ -61,12 +62,25 @@ export const offstageOs: InstanceOsResolver<OffstageConfig> = { supported: () =>
  */
 export const offstageLifetime = { maxMs: SANDBOX_LIFETIME_MS } as const;
 
+/**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new sandbox from one. A snapshot saves the supported files under the
+ * sandbox's working directory (`.`), not processes or memory; the source keeps
+ * running, and a capture is ready once `snapshot.waitUntilReady` sees a local or
+ * durable copy.
+ */
+export const offstageSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'volume', path: '.', memory: false, destroysSource: false,
+  source: 'kept', fork: true, readiness: 'eventual',
+};
+
 export function offstageMetadata(config: OffstageConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly os: InstanceOsManager;
   readonly sandbox: { readonly lifetime: LifetimeCapabilities; readonly commandLimit: DeclaredCommandLimit };
+  readonly snapshot: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'offstage',
@@ -74,5 +88,6 @@ export function offstageMetadata(config: OffstageConfig = {}): {
     regions: createRegionManager(config),
     os: createOsManager(config, offstageOs),
     sandbox: { lifetime: { ...offstageLifetime, extendable: false }, commandLimit: OFFSTAGE_COMMAND_LIMIT },
+    snapshot: { capabilities: offstageSnapshotCapabilities },
   };
 }

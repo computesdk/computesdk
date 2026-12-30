@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 // @ts-ignore - workspace reference
 import type { Provider, ProviderInstance, CommandResult, FileEntry, RunCommandOptions, InstanceInfo, ProcessTier } from '@computesdk/provider';
+import { defineCapabilityTests } from './capability-tests';
 
 /** Which runtime served streaming and background processes in a conformance run. */
 export interface ProcessRuntimeCoverage {
@@ -74,7 +75,23 @@ export interface ProviderTestConfig {
    * Defaults to whether the provider declares `snapshot.capabilities`.
    */
   supportsSnapshots?: boolean;
-  /** Timeout for pause and snapshot tests (default: 300000) */
+  /**
+   * Whether to check that two overlapping `runCommand` calls run at the same
+   * time. Defaults to whether the provider declares `sandbox.concurrentCommands`.
+   */
+  supportsConcurrentCommands?: boolean;
+  /**
+   * Whether to boot a public OCI image through create's `image`. Defaults to
+   * whether the provider declares `sandbox.ociImages`.
+   */
+  supportsOciImages?: boolean;
+  /**
+   * Whether to check for a Docker daemon that runs containers, creating with
+   * the declared `sandbox.docker.createOptions`. Defaults to whether the
+   * provider declares `sandbox.docker`.
+   */
+  supportsDocker?: boolean;
+  /** Timeout for pause, snapshot, image and Docker tests (default: 300000) */
   lifecycleTimeout?: number;
   /** Reuse one sandbox for the cheap conformance tests instead of creating one per test. */
   shareSandbox?: boolean;
@@ -115,6 +132,9 @@ export function defineProviderTests(config: ProviderTestConfig) {
     expectProcessRuntime,
     supportsPauseResume = !!config.provider.sandbox.pause,
     supportsSnapshots = !!config.provider.snapshot?.capabilities,
+    supportsConcurrentCommands = !!config.provider.sandbox.concurrentCommands,
+    supportsOciImages = !!config.provider.sandbox.ociImages,
+    supportsDocker = !!config.provider.sandbox.docker,
     lifecycleTimeout = 300000,
     shareSandbox = false,
     skipLifecycle = false,
@@ -691,6 +711,21 @@ export function defineProviderTests(config: ProviderTestConfig) {
             await destroyQuietly(source);
           }
         }, lifecycleTimeout);
+      });
+    }
+
+    if (!skipIntegration) {
+      defineCapabilityTests({
+        provider,
+        name,
+        sandbox: () => sandbox,
+        create: createLifecycleSource,
+        destroy: destroyQuietly,
+        timeout,
+        lifecycleTimeout,
+        concurrentCommands: supportsConcurrentCommands,
+        ociImages: supportsOciImages,
+        docker: supportsDocker,
       });
     }
   };

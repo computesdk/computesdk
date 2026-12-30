@@ -26,6 +26,8 @@ import {
   daytonaSizes,
   daytonaV0Metadata,
   daytonaPauseCapabilities,
+  daytonaSnapshotCapabilities,
+  daytonaOciImages,
 } from './metadata';
 import type { DaytonaConfig, DaytonaLifetimePlan } from './metadata';
 
@@ -478,6 +480,7 @@ export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => define
 
       lifetime: daytonaLifetimeFor(config),
       commandLimit: daytonaCommandLimit,
+      ociImages: daytonaOciImages,
       // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy),
       // so it gets what's left until `lifecyclePolicy.timeoutAt` (read fresh; v2/types.d.ts
       // SandboxLifecycle) plus `ms`. A sandbox reporting no deadline is left as it is.
@@ -491,7 +494,7 @@ export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => define
 
     // v2 snapshots capture memory and disk of a running sandbox.
     snapshot: {
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: daytonaSnapshotCapabilities,
       create: async (config: DaytonaConfig, sandboxId: string, options?: { name?: string }) => {
         try {
           const requested = options?.name || `snapshot-${Date.now()}`;

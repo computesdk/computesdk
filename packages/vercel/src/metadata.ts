@@ -1,8 +1,9 @@
 /**
- * What Vercel Sandbox declares — sizes, regions and lifetime — without
- * `@vercel/sandbox`. `index.ts` passes these to `defineProvider`;
- * `vercelMetadata` is published as `@computesdk/vercel/metadata` for callers
- * that only need to price, size or route. Keep SDK imports out of this file.
+ * What Vercel Sandbox declares — sizes, regions, lifetime, pause and
+ * snapshots — without `@vercel/sandbox`. `index.ts` passes these to
+ * `defineProvider`; `vercelMetadata` is published as
+ * `@computesdk/vercel/metadata` for callers that only need to price, size or
+ * route. Keep SDK imports out of this file.
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
@@ -14,6 +15,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface VercelConfig {
@@ -111,20 +113,37 @@ export const vercelCommandLimit: DeclaredCommandLimit = { unknown: true };
 export const vercelPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`). `sandbox.snapshot()`
+ * captures the whole rootfs (/tmp, $HOME, /etc, ...) but no processes, and
+ * stops the source: it still exists and needs destroying, and its next call
+ * starts a new session from the snapshot. `create({ snapshotId })` boots it
+ * through `source: { type: 'snapshot' }`.
+ */
+export const vercelSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: true, source: 'stopped' };
+
+/**
+ * Overlapping `runCommand` calls run side by side (`provider.sandbox.concurrentCommands`):
+ * each is its own Vercel Sandbox command, with its own command id.
+ */
+export const vercelConcurrentCommands = true;
+
+/**
  * The provider's declarations for a config, matching `vercel(config)`: `sizes`,
- * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
- * them, without the SDK.
+ * `regions`, `sandbox.lifetime`, `sandbox.pause` and `snapshot.capabilities`,
+ * built the same way `defineProvider` builds them, without the SDK.
  */
 export function vercelMetadata(config: VercelConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities; readonly concurrentCommands?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'vercel',
     sizes: createInstanceSizeManager(config, resolveVercelSize),
     regions: createRegionManager(config, vercelRegions),
-    sandbox: { lifetime: { ...vercelLifetimeFor(config), extendable: true }, commandLimit: vercelCommandLimit, pause: vercelPauseCapabilities },
+    sandbox: { lifetime: { ...vercelLifetimeFor(config), extendable: true }, commandLimit: vercelCommandLimit, pause: vercelPauseCapabilities, concurrentCommands: vercelConcurrentCommands },
+    snapshot: { capabilities: vercelSnapshotCapabilities },
   };
 }

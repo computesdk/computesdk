@@ -14,6 +14,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export const PROVIDER = 'buddy' as const;
@@ -144,6 +145,15 @@ export const buddyLifetime = { unbounded: true } as const;
 export const buddyCommandLimit: DeclaredCommandLimit = { maxMs: 5_400_000, defaultMs: 60_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A restore boots a new sandbox from the whole root disk; processes and
+ * the `/dev/shm` tmpfs are not kept. The source keeps running.
+ */
+export const buddySnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `buddy(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -153,11 +163,13 @@ export function buddyMetadata(config: BuddyConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, buddySizes),
     regions: createRegionManager(config, buddyRegions),
     sandbox: { lifetime: { ...buddyLifetime, extendable: false }, commandLimit: buddyCommandLimit, pause: buddyPauseCapabilities },
+    snapshot: { capabilities: buddySnapshotCapabilities },
   };
 }

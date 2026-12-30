@@ -24,7 +24,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { spritesCommandLimit, spritesLifetime, spritesSizes, spritesPauseCapabilities } from './metadata';
+import { spritesCommandLimit, spritesLifetime, spritesSizes, spritesPauseCapabilities, spritesSnapshotCapabilities } from './metadata';
 import type { SpritesConfig } from './metadata';
 
 export { spritesMetadata } from './metadata';
@@ -1085,15 +1085,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
     // S2 only: checkpoint the source (live, disk and services, no memory),
     // then fork it into a holder sprite that restores fork from.
     snapshot: {
-      capabilities: {
-        scope: 'rootfs',
-        memory: false,
-        destroysSource: false,
-        source: 'kept',
-        fork: true,
-        readiness: 'eventual',
-        excludes: ['/dev/shm'],
-      },
+      capabilities: spritesSnapshotCapabilities,
 
       create: async (config: SpritesConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<SpritesSnapshot> => {
         const { token, baseUrl } = credentials(config);

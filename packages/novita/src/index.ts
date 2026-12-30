@@ -15,6 +15,7 @@ import {
   novitaSizes,
   sizeTemplateOf,
   novitaPauseCapabilities,
+  novitaSnapshotCapabilities,
 } from './metadata';
 import type { NovitaConfig } from './metadata';
 
@@ -325,7 +326,7 @@ const createNovitaProvider = (config: NovitaConfig) => defineProvider<NovitaSand
         return (await collectPages(paginator, options?.limit)).map(snapshotInfo);
       },
       delete: async (config, snapshotId) => { await client(config).sandbox.deleteSnapshot(snapshotId); },
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: novitaSnapshotCapabilities,
     },
 
     volume: {

@@ -18,7 +18,7 @@ import {
 } from '@computesdk/provider';
 import { protect, sanitized } from './factory-errors';
 import { DAEMON_SHA256, IMAGE, daemonPayload, launch } from './launcher';
-import { briqLifetime, briqCommandLimit, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes } from './metadata';
+import { briqLifetime, briqCommandLimit, briqPauseCapabilities, BRIQ_SIZES, briqMetadata, briqSizes, briqSnapshotCapabilities } from './metadata';
 import type { BriqConfig, BriqInstance } from './types';
 export { briqMetadata };
 export type { BriqConfig, BriqInstance } from './types';
@@ -665,16 +665,7 @@ export function briq(config: BriqConfig = {}) {
       // (the /workspace volume and the rest of the root disk, not /tmp, memory or processes) as it
       // is when the fork is taken. The source is left running.
       snapshot: {
-        capabilities: {
-          scope: 'rootfs',
-          memory: false,
-          destroysSource: false,
-          source: 'kept',
-          excludes: ['/tmp', '/run', '/dev', '/etc/hosts', '/etc/hostname', '/etc/resolv.conf'],
-          fork: true,
-          readiness: 'immediate',
-          createOptions: { snapshotVolume: true },
-        },
+        capabilities: briqSnapshotCapabilities,
         async create(_config, sandboxId, options) {
           const source = await owned(sandboxId);
           if (isSnapshot(source) || source.name.startsWith(SNAPSHOT_PREFIX))

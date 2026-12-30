@@ -21,7 +21,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { pickDiskGb, unoRegions, unoSizes, unoPauseCapabilities } from './metadata.js'
+import { pickDiskGb, unoRegions, unoSizes, unoPauseCapabilities, unoSnapshotCapabilities } from './metadata.js'
 import type { UnoConfig } from './metadata.js'
 
 export { unoMetadata } from './metadata.js'
@@ -426,15 +426,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
     // it is never taken unasked. Any refusal goes back to the disk copy, so
     // the capabilities below state what holds for every account.
     snapshot: {
-      capabilities: {
-        scope: 'rootfs',
-        memory: false,
-        destroysSource: false,
-        source: 'kept',
-        excludes: ['/tmp'],
-        fork: true,
-        readiness: 'immediate',
-      },
+      capabilities: unoSnapshotCapabilities,
 
       create: async (config: ConfigWithClient, instanceId: string, options?: CreateSnapshotOptions) => {
         const client = getClient(config)

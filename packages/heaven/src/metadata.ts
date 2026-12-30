@@ -15,6 +15,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface HeavenConfig {
@@ -90,15 +91,26 @@ export const heavenCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000 };
 export const heavenPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * The whole disk, taken while the Computer keeps running. A snapshot is kept with its Computer,
+ * and any number of Computers can be created from it. `scope: 'full'` on create saves memory too.
+ */
+export const heavenSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true };
+
+/**
  * The provider's declarations for a config, matching `heaven(config)`: `sizes`,
- * `regions`, `sandbox.lifetime`, `sandbox.pause` and `sandbox.commandLimit`, built the same way `defineProvider` builds
- * them, without operational modules.
+ * `regions`, `sandbox.lifetime`, `sandbox.pause`, `sandbox.commandLimit` and (on
+ * the Computers API) `snapshot.capabilities`, built the same way `defineProvider`
+ * builds them, without operational modules.
  */
 export function heavenMetadata(config: HeavenConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   const project = usesSandboxes(config);
   return {
@@ -106,5 +118,7 @@ export function heavenMetadata(config: HeavenConfig = {}): {
     sizes: createInstanceSizeManager(config, project ? projectSizes : heavenSizes),
     regions: createRegionManager(config, project ? projectRegions : heavenRegions),
     sandbox: { lifetime: { ...heavenLifetime, extendable: false }, pause: heavenPauseCapabilities, commandLimit: project ? { unknown: true } : heavenCommandLimit },
+    // The Sandboxes API (`api: 'sandboxes'`, `hprj_` keys) has no snapshot manager.
+    ...(project ? {} : { snapshot: { capabilities: heavenSnapshotCapabilities } }),
   };
 }

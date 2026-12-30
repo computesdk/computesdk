@@ -15,6 +15,7 @@ import type {
   PauseCapabilities,
   LifetimeCapabilities,
   DeclaredCommandLimit,
+  DockerCapabilities,
   SnapshotCapabilities,
   Volume,
 } from '../../index';
@@ -160,6 +161,12 @@ export interface ProviderInstanceManager<TInstance = any> {
   readonly lifetime?: LifetimeCapabilities;
   /** How long one foreground command can run; absent on providers that haven't declared it. */
   readonly commandLimit?: DeclaredCommandLimit;
+  /** Present when overlapping `runCommand` calls on one instance run at the same time. */
+  readonly concurrentCommands?: true;
+  /** Present when create's `image` boots any public OCI image reference. */
+  readonly ociImages?: true;
+  /** Present when the provider supplies a running Docker daemon; see {@link DockerCapabilities}. */
+  readonly docker?: DockerCapabilities;
   /**
    * Dry-run a create with the same options: where it would place and what it
    * would cost, creating nothing. Present only on providers that support it
@@ -200,7 +207,10 @@ export interface ProviderSnapshotManager<TSnapshot = any> {
   list(options?: ListSnapshotsOptions): Promise<TSnapshot[]>;
   /** Delete a snapshot */
   delete(snapshotId: string): Promise<void>;
-  /** What snapshots keep; absent on providers that haven't declared it. */
+  /**
+   * What snapshots keep; absent on providers that haven't declared it. Present
+   * means `create({ snapshotId })` also boots a new instance from a snapshot.
+   */
   readonly capabilities?: SnapshotCapabilities;
   /** Resolve once a snapshot can be restored; present when `readiness` is `eventual`. */
   waitUntilReady?(snapshotId: string, options?: { timeoutMs?: number }): Promise<void>;

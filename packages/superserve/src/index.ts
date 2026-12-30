@@ -33,6 +33,7 @@ import {
   superserveRegions,
   superserveSizes,
   superservePauseCapabilities,
+  superserveSnapshotCapabilities,
 } from './metadata';
 import type { SuperserveConfig } from './metadata';
 
@@ -579,9 +580,7 @@ export const superserve = defineProvider<SuperserveSandbox, SuperserveConfig>({
     },
 
     snapshot: {
-      // Snapshots hold memory and disk: restores keep the whole filesystem,
-      // tmpfs /tmp included, and running processes. The source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: superserveSnapshotCapabilities,
       create: async (config: SuperserveConfig, sandboxId: string, options?: { name?: string }) => {
         const apiKey = resolveApiKey(config);
         const baseUrl = resolveBaseUrl(config);

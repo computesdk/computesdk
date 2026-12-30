@@ -12,7 +12,7 @@ import type {
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { runCloudCommandLimit, RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities } from './metadata';
+import { runCloudCommandLimit, RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities, runCloudSnapshotCapabilities, runCloudOciImages } from './metadata';
 import type { RunCloudConfig } from './metadata';
 
 export { runCloudMetadata } from './metadata';
@@ -671,6 +671,7 @@ const _provider = defineProvider<
       lifetime: runCloudLifetime,
 
       commandLimit: runCloudCommandLimit,
+      ociImages: runCloudOciImages,
       // No extendLifetime: `sandboxes.setTimeout` restarts the window from now, and a sandbox reports neither
       // when its timer fires nor when its window started (@run-cloud/sdk 0.66.0 dist/index.d.ts `Sandbox`:
       // `timeoutSeconds`, `createdAt`, `stateChangedAt` only; a setTimeout or resume restarts it unseen), so
@@ -758,9 +759,7 @@ const _provider = defineProvider<
     },
 
     snapshot: {
-      // Filesystem snapshots of the ext4 rootfs: the tmpfs /tmp and processes
-      // are not kept, and the source keeps running.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: runCloudSnapshotCapabilities,
 
       create: async (
         config,

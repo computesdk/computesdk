@@ -37,6 +37,7 @@ import {
   sizeTemplateOf,
   type GravixLayerConfig,
   gravixlayerPauseCapabilities,
+  gravixlayerSnapshotCapabilities,
 } from './metadata'
 
 export { GRAVIXLAYER_SIZE_TEMPLATES, gravixlayerMetadata, type GravixLayerConfig } from './metadata'
@@ -802,9 +803,7 @@ const createGravixLayerProvider = defineProvider<
     },
 
     snapshot: {
-      // Hot snapshots (the default) keep the whole rootfs, `/tmp` included,
-      // and running processes. The source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: gravixlayerSnapshotCapabilities,
 
       create: async (
         config: GravixLayerConfig,
