@@ -16,6 +16,7 @@ Every adapter boots Linux unless it declares otherwise. An adapter that boots ma
 | [Offstage](../providers/offstage.md) | `macos` | A macOS user account on an Apple silicon Mac. No sudo; one fixed shape, so no `sizeClass` |
 | [Daytona](../providers/daytona.md) | `linux`, `macos` | A macOS VM (`createMacos`, image `base-macos`: Xcode, Homebrew, admin user with passwordless sudo) on a Mac the Daytona organization reserves in 24-hour or 30-day terms. `lg`, `xl`, `2xl` in Mac cores; Macs must be enabled for the organization. With auto-reserve on, a create with no free Mac buys a reservation |
 | [Namespace](../providers/namespace.md) | `linux`, `macos` | A bare Mac on Apple silicon, no container, billed per minute. `lg` (6x14), `xl` (12x28), `2xl` (16x56); no size boots 6x14. Create-time envs are kept in `~/.computesdk/env` and loaded before each command |
+| [TestMu Embody](../providers/embody.md) | `linux`, `macos` | A macOS desktop VM with Xcode. One fixed shape, so no `sizeClass` |
 | Every other adapter | `linux` | — |
 
 ```typescript
