@@ -64,7 +64,7 @@ interface AnyscaleConfig {
 }
 ```
 
-A create also takes `profile` and `image` (any image on a public registry, in place of the profile's) as options.
+A create also takes `profile` and `image` (the profile's own, or a public one from a repository its `images` lists) as options.
 
 ## Lifetimes and limits
 
