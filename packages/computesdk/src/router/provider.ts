@@ -5,6 +5,7 @@
  * transport in `client.ts`.
  */
 import { REGION_CLASSES, getRegionRequest } from '../regions';
+import { INSTANCE_OS, getInstanceOs } from '../os';
 import { randomUUID } from 'node:crypto';
 import { defineProvider } from '../provider/index';
 import { emitProcessDiff } from '../provider/factory';
@@ -23,6 +24,7 @@ import {
   readSseNamedEvents,
   resolvePlatformAuth,
 } from './client.js';
+import { timingFromEvent, type GatewayTimingEvent } from './timing.js';
 import type {
   CommandResult as PlatformCommandResult,
   PathView,
@@ -77,6 +79,13 @@ export interface PlatformConfig {
   allowUntrustedHost?: boolean;
   /** Applied to every create unless the call overrides it. */
   defaults?: {
+    /**
+     * Sent on every create that names no size, raw resources or `os: 'macos'`: a
+     * default chosen for Linux never sizes an explicit Mac, which takes its own
+     * `size` or boots each provider's smallest Mac. On an org whose Sandboxes OS rule
+     * is macOS, a create that names no `os` carries this default onto the Mac, so set
+     * it to a size Macs come in (`large` and up) or leave it unset there.
+     */
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
     orderType?: 'market' | 'limit';
@@ -85,6 +94,14 @@ export interface PlatformConfig {
   } & PlatformRouterOptions;
   /** fetch override, for tests and proxies. */
   fetch?: typeof fetch;
+  /**
+   * Called with whose time each create, command, pause and resume request
+   * spent, as the platform reports it: `{ method, path, status, timing }`.
+   * Each attempt the SDK retries is reported. Commands also carry it as
+   * `result.timing`, and API errors as `error.timing`. Never called for a
+   * 401 or 403. Errors it throws are ignored.
+   */
+  onTiming?: (event: GatewayTimingEvent) => void;
 }
 
 /** Platform-specific create options, alongside the universal ones. */
@@ -277,7 +294,7 @@ const KNOWN_CREATE_KEYS = new Set([
   'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
-  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause',
+  'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause', 'os',
   'template', 'modules', 'connections', 'repos', 'prompt', 'setupScript',
 ]);
 
@@ -362,7 +379,8 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   }
   const hasResources = Object.keys(resources).length > 0;
 
-  const size = opts.size ?? (hasResources ? undefined : config.defaults?.size);
+  // A Mac boots at its provider's own shape, so a configured default size isn't applied to it.
+  const size = opts.size ?? (hasResources || opts.os === 'macos' ? undefined : config.defaults?.size);
   if (size && hasResources) {
     throw invalidArgument('size and resources are mutually exclusive: pass one or the other');
   }
@@ -380,6 +398,9 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
     body.regionClass = regionRequest.requested;
     if (opts.regionMode !== undefined) body.regionMode = regionRequest.mode;
   }
+
+  // The platform only places the sandbox on a provider that boots this OS.
+  if (opts.os !== undefined) body.os = getInstanceOs(opts.os);
 
   if (opts.timeout !== undefined) body.timeoutMs = opts.timeout;
   // The platform only places the sandbox on a provider that can keep it running this long.
@@ -423,13 +444,23 @@ function toInstance(detail: SandboxDetail, client: PlatformClient, envs?: Record
   return { id: detail.id, detail, client, envs: envs ?? {}, createTimeout };
 }
 
+/** The provider region, from the summary or (older servers, own-key sandboxes) the attach descriptor. */
+function regionOf(detail: SandboxDetail): string | null {
+  return detail.region ?? detail.attach?.region ?? null;
+}
+
 function toInfo(detail: SandboxDetail, createTimeout?: number): InstanceInfo {
+  // A paused sandbox isn't running (commands are refused until it resumes),
+  // but it still exists and its disk is billed: `stopped`, as the E2B adapter
+  // reports one, with `metadata.platformStatus: 'paused'`.
   const status: InstanceInfo['status'] =
     detail.status === 'destroyed'
       ? detail.destroyError
         ? 'error'
         : 'stopped'
-      : 'running';
+      : detail.status === 'paused'
+        ? 'stopped'
+        : 'running';
   return {
     id: detail.id,
     provider: 'platform',
@@ -440,13 +471,63 @@ function toInfo(detail: SandboxDetail, createTimeout?: number): InstanceInfo {
       provider: detail.provider,
       providerSandboxId: detail.providerSandboxId,
       platformStatus: detail.status,
+      region: regionOf(detail),
       placement: detail.placement,
       cost: detail.cost,
       label: detail.label,
+      requestedImage: detail.requestedImage ?? null,
       image: detail.image,
+      pausedAt: detail.pausedAt ?? null,
       secrets: detail.secrets,
     },
   };
+}
+
+/** What keeps all of a cut output: streaming for a buffered command; a file for a tracked job, whose daemon keeps only a tail even between polls. */
+const KEEP_ALL_OUTPUT = {
+  buffered: 'Pass onStdout/onStderr to stream all of it.',
+  tracked: 'Redirect it to a file in the sandbox and read that to keep all of it.',
+} as const;
+
+/**
+ * The platform cuts each stream of a buffered result to its last 1 MiB, and
+ * a tracked job's daemon keeps only a tail. Say so, rather than hand back a
+ * silently shortened output.
+ */
+function warnTruncated(inst: PlatformInstance, result: CommandResult, path: keyof typeof KEEP_ALL_OUTPUT): void {
+  if (!result.truncated) return;
+  const sizes = [
+    result.stdoutBytes !== undefined ? `stdout ${result.stdoutBytes} bytes, ${byteLength(result.stdout)} returned` : undefined,
+    result.stderrBytes !== undefined ? `stderr ${result.stderrBytes} bytes, ${byteLength(result.stderr)} returned` : undefined,
+  ].filter(Boolean).join('; ');
+  console.warn(
+    `computesdk: sandbox ${inst.id}: the command's output was cut to its last part${sizes ? ` (${sizes})` : ''}; ` +
+      `result.truncated is true. ${KEEP_ALL_OUTPUT[path]}`,
+  );
+}
+
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * A timed-out command exits 124. Servers that predate `timedOut` say so only
+ * through that code, so a 124 from a command that ran its whole timeout reads
+ * as one too.
+ */
+function timedOutOf(reported: unknown, exitCode: number, durationMs: number, timeout: number | undefined): boolean {
+  if (typeof reported === 'boolean') return reported;
+  return exitCode === 124 && timeout !== undefined && durationMs >= timeout;
+}
+
+/** A buffered (JSON) command result as the SDK reports it. */
+function bufferedResult(res: PlatformCommandResult, timeout: number | undefined): CommandResult {
+  const result: CommandResult = { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, durationMs: res.durationMs };
+  if (timedOutOf(res.timedOut, res.exitCode, res.durationMs, timeout)) result.timedOut = true;
+  if (res.truncated === true) result.truncated = true;
+  if (typeof res.stdoutBytes === 'number') result.stdoutBytes = res.stdoutBytes;
+  if (typeof res.stderrBytes === 'number') result.stderrBytes = res.stderrBytes;
+  return result;
 }
 
 function checkCommandLength(command: string): void {
@@ -514,13 +595,28 @@ async function runTrackedCommand(
         emitProcessDiff(seenStderr, status.stderr, status.stderrBytes ?? Buffer.byteLength(status.stderr), options.onStderr);
       }
       if (status.status === 'exited') {
-        const durationMs = Date.parse(status.exitedAt ?? '') - Date.parse(status.startedAt);
-        return {
-          stdout: status.stdout,
-          stderr: status.stderr,
-          exitCode: status.exitCode ?? 128,
-          durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0,
-        };
+        const elapsed = Date.parse(status.exitedAt ?? '') - Date.parse(status.startedAt);
+        const durationMs = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
+        const exitCode = status.exitCode ?? 128;
+        const result: CommandResult = { stdout: status.stdout, stderr: status.stderr, exitCode, durationMs };
+        // The daemon kills a job at its timeout: by signal, or 124 from a timeout wrapper.
+        // Either way it exits 124, as a timed-out command does on every other path.
+        if (durationMs >= options.timeout && (status.signal !== null || exitCode === 124)) {
+          result.timedOut = true;
+          result.exitCode = 124;
+        }
+        const stdoutBytes = status.stdoutBytes ?? undefined;
+        const stderrBytes = status.stderrBytes ?? undefined;
+        if (stdoutBytes !== undefined) result.stdoutBytes = stdoutBytes;
+        if (stderrBytes !== undefined) result.stderrBytes = stderrBytes;
+        // The daemon keeps only the tail of each stream.
+        if (status.truncated === true ||
+            (stdoutBytes !== undefined && stdoutBytes > byteLength(status.stdout)) ||
+            (stderrBytes !== undefined && stderrBytes > byteLength(status.stderr))) {
+          result.truncated = true;
+        }
+        warnTruncated(inst, result, 'tracked');
+        return result;
       }
     }
   } catch (error) {
@@ -547,6 +643,11 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
     routed: true,
     support: () => ({ placement: 'selectable', regions: Object.fromEntries(REGION_CLASSES.map(area => [area, [area]])) }),
     nativeOptions: () => ({}),
+  },
+  // The platform router picks a provider that boots the requested OS.
+  os: {
+    routed: true,
+    supported: () => INSTANCE_OS,
   },
   methods: {
     instances: {
@@ -717,6 +818,12 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         }
       },
 
+      // Running and paused sandboxes: a paused one still exists, keeps its
+      // disk (billed as storage) and is destroyed after its keep window, so
+      // leaving it out made it easy to forget. `active` is every status but
+      // destroyed; a create still placing (`creating`) has no box yet.
+      // `getInfo()` reports a paused one as `stopped`, with
+      // `metadata.platformStatus: 'paused'`.
       list: async (config: PlatformConfig) => {
         const client = await resolveClient(config);
         const instances: { instance: PlatformInstance; instanceId: string }[] = [];
@@ -725,13 +832,14 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           const res = await request(
             () =>
               client.get<{ sandboxes: SandboxSummary[]; nextCursor: string | null }>(SANDBOXES, {
-                status: 'running',
+                status: 'active',
                 limit: '100',
                 ...(cursor ? { cursor } : {}),
               }),
             true,
           );
           for (const summary of res.sandboxes) {
+            if (summary.status !== 'running' && summary.status !== 'paused') continue;
             const detail = summary as unknown as SandboxDetail;
             instances.push({ instance: toInstance(detail, client), instanceId: summary.id });
           }
@@ -813,13 +921,16 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           if ('result' in long) return long.result;
           options = long.buffered;
         }
-        const res = await request(
-          () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
+        const { body: res, timing } = await request(
+          () => inst.client.postTimed<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
             responseTimeoutMs: BUFFERED_RESPONSE_TIMEOUT_MS,
           }),
           false,
         );
-        return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, durationMs: res.durationMs };
+        const result = bufferedResult(res, options?.timeout);
+        if (timing) result.timing = timing;
+        warnTruncated(inst, result, 'buffered');
+        return result;
       },
 
       streamCommand: async (inst: PlatformInstance, command: string, options: RunCommandOptions): Promise<CommandResult> => {
@@ -836,6 +947,12 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         );
         let stdout = '';
         let stderr = '';
+        /** The split on the stream's last event, reported to `onTiming`. */
+        const timingOn = (d: Record<string, unknown>, status: number) => {
+          const timing = timingFromEvent(d.timing);
+          if (timing) inst.client.reportTiming({ method: 'POST', path: `${SANDBOXES}/${inst.id}/commands`, status, timing });
+          return timing;
+        };
         for await (const { event, data } of readSseNamedEvents(body)) {
           const d = data as Record<string, unknown>;
           if (event === 'stdout') {
@@ -845,18 +962,21 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
             stderr += String(d.chunk ?? '');
             options.onStderr?.(String(d.chunk ?? ''));
           } else if (event === 'exit') {
-            return {
-              stdout,
-              stderr,
-              // Killed by a signal → 128, as the CLI's followProcess does.
-              exitCode: typeof d.exitCode === 'number' ? d.exitCode : 128,
-              durationMs: typeof d.durationMs === 'number' ? d.durationMs : 0,
-            };
+            // Killed by a signal → 128, as the CLI's followProcess does.
+            const exitCode = typeof d.exitCode === 'number' ? d.exitCode : 128;
+            const durationMs = typeof d.durationMs === 'number' ? d.durationMs : 0;
+            // A streamed result carries every chunk, so it is never truncated.
+            const result: CommandResult = { stdout, stderr, exitCode, durationMs };
+            if (timedOutOf(d.timedOut, exitCode, durationMs, options.timeout)) result.timedOut = true;
+            const timing = timingOn(d, 200);
+            if (timing) result.timing = timing;
+            return result;
           } else if (event === 'error') {
-            throw new PlatformApiError(
-              typeof d.status === 'number' ? d.status : 500,
-              typeof d.error === 'string' ? d.error : 'Command stream failed',
-            );
+            const status = typeof d.status === 'number' ? d.status : 500;
+            const error = new PlatformApiError(status, typeof d.error === 'string' ? d.error : 'Command stream failed');
+            const timing = timingOn(d, status);
+            if (timing) error.timing = timing;
+            throw error;
           }
         }
         throw new PlatformClientError('stream_ended', 'Command stream ended before the command exited');
@@ -1063,7 +1183,7 @@ function resolveClient(config: PlatformConfig): Promise<PlatformClient> {
       baseUrl: config.baseUrl,
       allowUntrustedHost: config.allowUntrustedHost,
       org: config.org,
-    }).then((auth) => new PlatformClient(auth, config.fetch));
+    }).then((auth) => new PlatformClient(auth, config.fetch, { onTiming: config.onTiming }));
     resolvedClients.set(config, promise);
     // A failed resolution (no_credentials, untrusted host) should not poison
     // the cache — the next call can succeed after env vars change.

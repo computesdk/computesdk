@@ -1,5 +1,56 @@
 # @computesdk/cli
 
+## 2.8.7
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+  - @computesdk/platform@0.2.36
+
+## 2.8.6
+
+### Patch Changes
+
+- 93b483c: Daytona and Namespace boot macOS through the standard `os` option. Daytona creates Macs with `createMacos` from `base-macos` (or a captured macOS image named as `templateId`) on Macs the organization reserves, sized `lg`, `xl` and `2xl` in Mac cores, always with an explicit lifetime; a create with no reserved Mac free fails naming Daytona's code (`NO_FREE_SLOT`, `NO_ACTIVE_RESERVATION`, …). Namespace boots bare Apple silicon Macs with no container, sized `lg` (6x14), `xl` (12x28) and `2xl` (16x56), runs commands on the Mac through `/bin/sh` with a usable `PATH`, keeps create-time envs in `~/.computesdk/env`, and refuses the Linux container's options on a Mac. Both declare `os` in `./metadata`, and their size resolvers read `os: 'macos'` so metadata callers get Mac shapes. `applyOsPatch` merges nested native OS options (Namespace's `instanceOptions.shape.os`) beside a caller's own instead of refusing them. The CLI's `--os` help describes Mac sizes.
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+  - @computesdk/platform@0.2.35
+
+## 2.8.5
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+  - @computesdk/platform@0.2.34
+
+## 2.8.4
+
+### Patch Changes
+
+- ebfa1a0: Add the standard `os` create option (`linux` or `macos`) and the `provider.os` declaration. Adapters boot Linux unless they declare otherwise; Tuist declares Linux and macOS (`os: 'macos'` sets `platform: 'darwin'`) and Offstage declares macOS only. The OS is resolved before the size, `compute` skips providers that cannot boot it, and the hosted platform forwards it. Tuist and Offstage gain `./metadata` entry points; Tuist now declares `getExpiresAt` and its command limit, without which it could not be constructed. The CLI takes `--os` on `create`, `run` and `route`, and `sandboxes settings set --os` sets the org's Sandboxes OS rule (what a create that names no OS boots), which `sandboxes settings` shows.
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+  - @computesdk/platform@0.2.33
+
+## 2.8.3
+
+### Patch Changes
+
+- 91aa6ad: Add sandbox post-boot operations to `@computesdk/cli`: `compute restart`, `compute move`, `compute resize`, per-sandbox `compute connections get|set`, and `compute backups list|schedule|create` (all available both at top level and under `compute instances`).
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+  - @computesdk/platform@0.2.32
+
+## 2.8.2
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+  - @computesdk/platform@0.2.31
+
 ## 2.8.1
 
 ### Patch Changes

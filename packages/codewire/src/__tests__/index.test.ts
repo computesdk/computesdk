@@ -675,7 +675,7 @@ describe('codewire context cache and snapshot delete retries', () => {
     }
   });
 
-  it('polls snapshot.waitUntilReady at 100ms intervals until ready', async () => {
+  it('polls snapshot.waitUntilReady at 75ms for 2s then backs off to 250ms until ready', async () => {
     vi.useFakeTimers();
     const probe = new Codewire({
       apiKey: 'cw_test_key',
@@ -686,6 +686,7 @@ describe('codewire context cache and snapshot delete retries', () => {
     probe.close();
 
     let pollCount = 0;
+    let ready = false;
     const getSpy = vi.spyOn(snapshotsProto, 'get').mockImplementation(async (snapshotId: string) => {
       pollCount += 1;
       return {
@@ -693,7 +694,7 @@ describe('codewire context cache and snapshot delete retries', () => {
         orgId: 'org-snap-poll',
         name: 'snap',
         sourceEnvironmentId: 'env-1',
-        state: pollCount < 3 ? 'capturing' : 'ready',
+        state: ready ? 'ready' : 'capturing',
         hasLiveCheckpoint: false,
       };
     });
@@ -705,16 +706,31 @@ describe('codewire context cache and snapshot delete retries', () => {
         apiUrl: 'https://snap-poll.example.invalid',
       });
 
-      const waitPromise = provider.snapshot!.waitUntilReady!('snap-fast-poll', { timeoutMs: 5_000 });
+      const waitPromise = provider.snapshot!.waitUntilReady!('snap-fast-poll', { timeoutMs: 10_000 });
       await vi.advanceTimersByTimeAsync(0);
       expect(pollCount).toBe(1);
 
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(74);
+      expect(pollCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(pollCount).toBe(2);
 
-      await vi.advanceTimersByTimeAsync(100);
-      await waitPromise;
+      await vi.advanceTimersByTimeAsync(75);
       expect(pollCount).toBe(3);
+
+      // Advance past the 2s fast window (27 * 75ms = 2025ms total elapsed):
+      // the poll at t=2025ms sees elapsed >= 2000ms and schedules a 250ms backoff.
+      await vi.advanceTimersByTimeAsync(25 * 75);
+      const countAtBackoffStart = pollCount;
+      expect(countAtBackoffStart).toBe(28);
+
+      await vi.advanceTimersByTimeAsync(249);
+      expect(pollCount).toBe(countAtBackoffStart);
+
+      ready = true;
+      await vi.advanceTimersByTimeAsync(1);
+      await waitPromise;
+      expect(pollCount).toBe(countAtBackoffStart + 1);
     } finally {
       getSpy.mockRestore();
       vi.useRealTimers();

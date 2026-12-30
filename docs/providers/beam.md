@@ -52,7 +52,13 @@ To call Beam directly from your own code with your own credentials, use the adap
 - `cpuTier: 'shared'` caps at 8 vCPU / 16 GiB, so `2xl` and `3xl` are `unsupported` there.
 - `gpu`, `gpuCount` or `pool` placement is `unknown`: Beam lists no CPU/RAM limits for it.
 
+With neither `sizeClass` nor `memory`, a sandbox gets 1 GiB of memory.
+
 See [Sandbox sizes](../reference/sizes.md).
+
+## VMs and containers
+
+Sandboxes run in containers by default. Pass `useVm: true` to `instances.create` for a VM. A snapshot restores the way it was taken.
 
 ## Lifecycle
 
@@ -106,5 +112,7 @@ interface BeamConfig {
   gatewayUrl?: string;
   /** Request timeout in milliseconds */
   timeout?: number;
+  /** Absolute path of an existing folder commands start in and relative file paths use. Defaults to Beam's /mnt/code; /root is on the sandbox's own disk */
+  workdir?: string;
 }
 ```

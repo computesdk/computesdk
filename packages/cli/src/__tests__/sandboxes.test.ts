@@ -318,6 +318,25 @@ describe('quiet and verbose output', () => {
     }
   });
 
+  it('create --os sends the standard OS and refuses anything else before a request', async () => {
+    post.mockResolvedValue({ sandbox });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const create = (...args: string[]) => buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', ...args], { from: 'user' });
+    try {
+      await create('--os', 'macos');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { os: 'macos' });
+      await create('--os', ' MacOS ', '--provider', 'tuist');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['tuist'], os: 'macos' });
+      post.mockClear();
+      for (const value of ['darwin', 'windows', 'mac']) await create('--os', value).catch(() => undefined);
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
 
   it('create --managed / --byok override the router mode for one create; --order stays hidden', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});

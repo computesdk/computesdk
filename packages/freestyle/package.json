@@ -33,7 +33,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "freestyle": "^0.2.26",
+    "freestyle": "^0.2.30",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

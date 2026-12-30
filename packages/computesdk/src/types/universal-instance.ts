@@ -6,6 +6,8 @@
  * this shape (re-exported as InstanceInterface).
  */
 
+import type { GatewayTiming } from '../router/timing';
+
 /**
  * Code execution result
  */
@@ -23,6 +25,31 @@ export interface CommandResult {
   stderr: string;
   exitCode: number;
   durationMs: number;
+  /**
+   * True when the command was killed because it ran past its `timeout`.
+   * `exitCode` is then 124, as with coreutils `timeout`, so check this flag
+   * to tell a timeout from a command that exited 124 itself. Absent when the
+   * command finished on its own or the provider can't tell.
+   */
+  timedOut?: boolean;
+  /**
+   * True when `stdout` or `stderr` holds only the end of what the command
+   * wrote: the transport returned the last part of a stream too large to
+   * carry whole. `stdoutBytes`/`stderrBytes` give the full sizes.
+   */
+  truncated?: boolean;
+  /** Bytes the command wrote to stdout, when the provider reports it (more than `stdout` holds when `truncated`). */
+  stdoutBytes?: number;
+  /** Bytes the command wrote to stderr, when the provider reports it (more than `stderr` holds when `truncated`). */
+  stderrBytes?: number;
+  /**
+   * Whose time the request spent, on a command run through the ComputeSDK
+   * gateway: the gateway's own, the provider's, and a command's run through
+   * ComputeSDK's in-sandbox Runtime. Absent from other providers, from a
+   * command over 790 s (it runs as a tracked process), and from servers that
+   * predate it.
+   */
+  timing?: GatewayTiming;
 }
 
 /**
@@ -531,6 +558,14 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * which sets the host CPU/RAM where the provider lets them be set apart from the GPU.
    */
   gpuClass?: import('../gpus').GpuRequest;
+  /**
+   * Standard operating system: `linux` or `macos`. Never aliases a provider-native
+   * selector (Tuist's `platform`, Namespace's `shape.os`). A requirement, not a
+   * preference: a provider that does not declare the OS fails before create, and
+   * compute moves on to the next provider when it may select another. Omitted: the
+   * provider's own default, which is Linux for every adapter that declares nothing.
+   */
+  os?: import('../os').InstanceOs;
   /**
    * Select the provider's ephemeral compute surface when it offers both
    * ephemeral and persistent instances.

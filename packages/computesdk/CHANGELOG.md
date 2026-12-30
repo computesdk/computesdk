@@ -1,5 +1,49 @@
 # computesdk
 
+## 4.2.7
+
+### Patch Changes
+
+- b78ab4f: Commands run through the ComputeSDK gateway now report whose time the request spent, as `result.timing`: `{ totalMs, gatewayMs, providerMs, runtimeMs, provider, gateway }`, in whole milliseconds. `gatewayMs` is the gateway's own work, including calls it adds at the provider (`gateway.reconnect`, `gateway.readiness`, …). `providerMs` is the provider doing what was asked (`provider.exec`, `provider.create`, …). `runtimeMs` is a command run through ComputeSDK's in-sandbox Runtime, whose tunnel and run can't be split yet. The three add up to `totalMs`, the platform's own time; your network to it comes on top.
+
+  The SDK reads it from the platform's `Server-Timing` header, or from a streamed command's last event. A failed request carries it as `error.timing`. To see creates, pauses and resumes too, pass `platform({ onTiming })`: it's called with `{ method, path, status, timing }` for each timed request, including each attempt the SDK retries. Errors it throws are ignored.
+
+  A server that doesn't send it, a 401 or 403, and a command over 790 s (it runs as a tracked process) leave `timing` absent. Nothing else about a result or an error changes.
+
+## 4.2.6
+
+### Patch Changes
+
+- 93b483c: Daytona and Namespace boot macOS through the standard `os` option. Daytona creates Macs with `createMacos` from `base-macos` (or a captured macOS image named as `templateId`) on Macs the organization reserves, sized `lg`, `xl` and `2xl` in Mac cores, always with an explicit lifetime; a create with no reserved Mac free fails naming Daytona's code (`NO_FREE_SLOT`, `NO_ACTIVE_RESERVATION`, …). Namespace boots bare Apple silicon Macs with no container, sized `lg` (6x14), `xl` (12x28) and `2xl` (16x56), runs commands on the Mac through `/bin/sh` with a usable `PATH`, keeps create-time envs in `~/.computesdk/env`, and refuses the Linux container's options on a Mac. Both declare `os` in `./metadata`, and their size resolvers read `os: 'macos'` so metadata callers get Mac shapes. `applyOsPatch` merges nested native OS options (Namespace's `instanceOptions.shape.os`) beside a caller's own instead of refusing them. The CLI's `--os` help describes Mac sizes.
+
+## 4.2.5
+
+### Patch Changes
+
+- 2986d38: Platform sandboxes no longer fail silently in benchmarks:
+
+  - A command killed at its `timeout` has `timedOut: true` on its result. It still exits 124, but a command that exits 124 on its own no longer looks the same. The shell and streamed-process helpers that adapters share set it too. A platform command with a timeout over 790 s that is killed at it now exits 124 as well, instead of 128.
+  - A result whose output was cut to its last 1 MiB has `truncated: true` and the full `stdoutBytes`/`stderrBytes`, and the SDK logs a warning.
+  - `instances.list()` includes paused sandboxes, which are still billed for storage. `getInfo()` reports a paused sandbox as `stopped` (it used to say `running`), with `metadata.platformStatus: 'paused'` and `metadata.pausedAt`. Metadata also carries the `region` and the `requestedImage`.
+
+## 4.2.4
+
+### Patch Changes
+
+- ebfa1a0: Add the standard `os` create option (`linux` or `macos`) and the `provider.os` declaration. Adapters boot Linux unless they declare otherwise; Tuist declares Linux and macOS (`os: 'macos'` sets `platform: 'darwin'`) and Offstage declares macOS only. The OS is resolved before the size, `compute` skips providers that cannot boot it, and the hosted platform forwards it. Tuist and Offstage gain `./metadata` entry points; Tuist now declares `getExpiresAt` and its command limit, without which it could not be constructed. The CLI takes `--os` on `create`, `run` and `route`, and `sandboxes settings set --os` sets the org's Sandboxes OS rule (what a create that names no OS boots), which `sandboxes settings` shows.
+
+## 4.2.3
+
+### Patch Changes
+
+- 67caf06: GPU sizes now cover every GPU memory amount in the model table: `gpu-32`, `gpu-40`, `gpu-96`, `gpu-192` and `gpu-288` join the existing sizes, so a size picks the RTX 5090, A100 40 GB, RTX PRO 6000 or B300 instead of skipping to a bigger card. Modal refuses `gpuClass` with `runtime: 'vm'` before create, since VM Sandboxes are CPU-only. A GPU patch no longer reports a conflict for the same nested value written with its keys in another order.
+
+## 4.2.2
+
+### Patch Changes
+
+- 93c4a41: Add standard GPU requests: `gpuClass` takes a GPU size (`gpu-16` to `gpu-180`, the least GPU memory per GPU) or exact models, a count of 1, 2, 4 or 8, and `spot` (off by default). Adapters declare their GPUs with a `gpus` resolver (`provider.gpus.list()` / `resolve()`), and a create records what it booted as `instance.gpuPlacement`. Modal declares its GPU Sandboxes (all preemptible, so spot-only); Daytona v0 declares on-demand and spot GPUs.
+
 ## 4.2.1
 
 ### Patch Changes

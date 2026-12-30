@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@daytona/sdk": "^2.20.0",
+    "@daytona/sdk": "^2.23.0",
     "computesdk": "workspace:*"
   },
   "keywords": [

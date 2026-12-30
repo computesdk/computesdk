@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 91 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 28 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
+The SDK has 93 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 30 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -19,7 +19,7 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [bead](../../packages/bead/src/index.ts#L266) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
-| [beam](../../packages/beam/src/metadata.ts#L86) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
+| [beam](../../packages/beam/src/metadata.ts#L93) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
 | [boat](../../packages/boat/src/metadata.ts#L80) | 2 h | 1 h | Yes | Yes | Excluded | Unknown |
 | [boxlite](../../packages/boxlite/src/metadata.ts#L51) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
@@ -36,8 +36,8 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [corevelos](../../packages/corevelos/src/metadata.ts#L157) | 1 d | 10 min | Yes | Yes | Excluded | 10 min (untimed 2 min) |
 | [createos-sandbox](../../packages/createos-sandbox/src/metadata.ts#L143) | No cap | — | — | Yes | Eligible | Unknown (untimed 1 min) |
 | [cubicle](../../packages/cubicle/src/metadata.ts#L98) | No cap | — | — | Yes | Eligible | 7 d (untimed 1 min) |
-| [daytona-v0](../../packages/daytona/src/metadata.ts#L131) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
-| [daytona](../../packages/daytona/src/metadata.ts#L131) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
+| [daytona-v0](../../packages/daytona/src/metadata.ts#L184) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 10 s) |
+| [daytona](../../packages/daytona/src/metadata.ts#L184) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [digitalocean](../../packages/digitalocean/src/index.ts#L386) | Unknown | — | — | Yes | Excluded | Unknown |
 | [docker](../../packages/docker/src/index.ts#L143) | No cap | — | — | — | Eligible | No cap |
 | [e2b](../../packages/e2b/src/metadata.ts#L133) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
@@ -65,19 +65,20 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [lightning](../../packages/lightning/src/metadata.ts#L90) | No cap | — | Yes | Yes | Eligible | 30 s |
 | [lithosbox](../../packages/lithosbox/src/metadata.ts#L80) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
-| [lumicage](../../packages/lumicage/src/index.ts#L48) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [lumicage](../../packages/lumicage/src/metadata.ts#L39) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [luxor](../../packages/luxor/src/metadata.ts#L101) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | Yes | Eligible | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
 | [modal](../../packages/modal/src/metadata.ts#L47) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L163) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
-| [namespace](../../packages/namespace/src/metadata.ts#L136) | Unknown | 1 h | Yes | — | Excluded | 5 min |
+| [munito](../../packages/munito/src/metadata.ts#L214) | 2 h | 1 h | Yes | Yes | Excluded | 30 min (untimed 5 min) |
+| [namespace](../../packages/namespace/src/metadata.ts#L217) | Unknown | 1 h | Yes | — | Excluded | 5 min |
 | [neevcloud](../../packages/neevcloud/src/index.ts#L48) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
 | [novita](../../packages/novita/src/metadata.ts#L100) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |
 | [offbox](../../packages/offbox/src/metadata.ts#L74) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
-| [offstage](../../packages/offstage/src/index.ts#L596) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
+| [offstage](../../packages/offstage/src/metadata.ts#L62) | 1 d | — | — | — | Excluded | 30 min (untimed 10 min) |
 | [opencomputer](../../packages/opencomputer/src/metadata.ts#L56) | Unknown | — | — | Yes | Excluded | Unknown (untimed 1 min) |
 | [orble](../../packages/orble/src/metadata.ts#L58) | Unknown | — | — | Yes | Excluded | 10 min |
 | [pcplace](../../packages/pcplace/src/metadata.ts#L65) | No cap | — | — | Yes | Eligible | 270 s (untimed 1 min) |
@@ -100,6 +101,7 @@ The SDK has 91 direct sandbox adapter declarations and 1 hosted router declarati
 | [superserve](../../packages/superserve/src/metadata.ts#L125) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
+| [tuist](../../packages/tuist/src/metadata.ts#L107) | 1 d | 2 h | Yes | Yes | Excluded | 6 h (untimed 10 min) |
 | [uno](../../packages/uno/src/metadata.ts#L116) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | No cap | — | — | Yes | Eligible | 5 min |
 | [vercel](../../packages/vercel/src/metadata.ts#L94) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |

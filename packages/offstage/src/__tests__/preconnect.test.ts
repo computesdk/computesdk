@@ -68,6 +68,14 @@ describe('preconnect on import', () => {
     expect(server.connections()).toBe(SESSIONS_PER_ORIGIN);
   });
 
+  it('opens nothing when only the metadata entry is imported, which routers load to read the declarations', async () => {
+    vi.resetModules();
+    const { offstageMetadata } = await import('../metadata');
+    expect(offstageMetadata().os.list()).toEqual(['macos']);
+    await settle(200);
+    expect(server.connections()).toBe(0);
+  });
+
   it('opens nothing without a key', async () => {
     vi.stubEnv('OFFSTAGE_API_KEY', '');
     await importFresh();

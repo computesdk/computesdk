@@ -79,10 +79,12 @@ await sandbox.destroy();
 ### macOS with Xcode
 
 ```typescript
-const mac = await compute.instances.create({ platform: 'darwin', xcodeVersion: '26.1.1' });
+const mac = await compute.instances.create({ os: 'macos', xcodeVersion: '26.1.1' });
 console.log((await mac.runCommand('xcodebuild -version')).stdout);
 await mac.destroy();
 ```
+
+`os: 'macos'` is the standard way to ask for a Mac (see [operating systems](../reference/os.md)); it sets the native `platform: 'darwin'`, which still works on its own. `provider.os.list()` is `['linux', 'macos']`, and `@computesdk/tuist/metadata` declares the same without the API client.
 
 ### Configuration Options
 

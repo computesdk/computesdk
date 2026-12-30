@@ -49,6 +49,8 @@ import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
 import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
+import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
+import { OS_HELP, parseOs } from './os.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -575,6 +577,7 @@ function addCreateFlags(c: Command): Command {
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
     .option('--size <size>', 'platform size: small (1 vCPU/2 GiB), medium, large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB); default medium')
+    .option('--os <os>', OS_HELP)
     .option('--region <regions>', REGION_HELP)
     .addOption(new Option('--region-class <areas>').hideHelp())
     .option('--region-prefer', REGION_PREFER_HELP)
@@ -604,7 +607,7 @@ function addCreateFlags(c: Command): Command {
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; label?: string; image?: string; snapshotId?: string;
   size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
-  region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
+  os?: string; region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   template?: string; module?: string[]; connection?: string[]; repo?: string[]; prompt?: string; setupScript?: string;
   secret?: string[];
@@ -761,6 +764,8 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   Object.assign(body, routerOverrides(opts));
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
   if (opts.size) body.size = opts.size;
+  const os = parseOs(opts.os);
+  if (os !== undefined) body.os = os;
   Object.assign(body, region);
   if (opts.label) body.label = opts.label;
   if (opts.image) body.image = opts.image;
@@ -1024,6 +1029,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
   if (opts.order || opts.market || opts.orderType || opts.maxPrice) return;
   const params: Record<string, string | undefined> = {
     size: opts.size,
+    os: parseOs(opts.os),
     cpus: opts.cpus,
     memoryMb: opts.memoryMb,
     ephemeralDiskMb: opts.diskMb,
@@ -1124,7 +1130,7 @@ export function registerSandboxesCommands(program: Command): void {
   // its parent on the object); both sets use the registrations below.
   const shortcuts = new Command().enablePositionalOptions();
   registerSandboxOperations(shortcuts);
-  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'templates', 'connections']);
+  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'restart', 'move', 'resize', 'templates', 'connections', 'backups']);
   for (const sub of shortcuts.commands) {
     if (rootCommands.has(sub.name())) {
       sub.configureOutput({ outputError: usageErrorOutput });
@@ -1167,6 +1173,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--cpus <n>', 'CPU cores (raw resources instead of --size)')
       .option('--memory-mb <n>', 'memory in MB')
       .option('--disk-mb <n>', 'ephemeral disk in MB')
+      .option('--os <os>', OS_HELP)
       .option('--region <regions>', REGION_HELP)
       .addOption(new Option('--region-class <areas>').hideHelp())
       .option('--region-prefer', REGION_PREFER_HELP)
@@ -1183,12 +1190,13 @@ function registerSandboxOperations(cmd: Command): void {
     command.action(async (opts: CommonOpts & {
       size?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
       region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
-      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string;
+      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string; os?: string;
     }) => {
       try {
         const c = await client(opts);
         const params: Record<string, string | undefined> = {
           size: opts.size,
+          os: parseOs(opts.os),
           ...overrideParams(opts),
           cpus: opts.cpus,
           memoryMb: opts.memoryMb,
@@ -1984,6 +1992,15 @@ function registerSandboxOperations(cmd: Command): void {
       }
     });
 
+  const opsDeps = {
+    requireUuidOrImplicit,
+    resolveTwoArgTarget,
+    checkQuietJson,
+    printSnapshot,
+    formatLocalTime,
+  };
+  registerSandboxDirectOpsCommands(cmd, opsDeps);
+
   // One-off org override on every subcommand — sent as X-Org-Slug.
   for (const sub of cmd.commands) {
     sub.option('--org <slug>', 'organization slug for this command (or $COMPUTE_ORG)');
@@ -2001,7 +2018,8 @@ function registerSandboxOperations(cmd: Command): void {
   registerSettingsCommands(cmd, 'sandboxes', nestedCommon, { client, fail, output, usageErrorOutput });
   registerBillingCommands(cmd, nestedCommon, { client, fail, output });
   registerTemplatesCommand(cmd);
-  registerConnectionsCommand(cmd);
+  registerConnectionsCommand(cmd, requireUuidOrImplicit);
+  registerBackupsCommand(cmd, opsDeps);
 }
 
 /** Streams a process's daemon-buffered output to the console until `exit`. */

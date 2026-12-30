@@ -150,7 +150,9 @@ async function codewireDeadline(handle: CodewireSandboxHandle) {
 const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 60_000;
 const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
 const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
-const SNAPSHOT_READY_POLL_INTERVAL_MS = 100;
+const SNAPSHOT_READY_POLL_INITIAL_MS = 75;
+const SNAPSHOT_READY_POLL_FAST_WINDOW_MS = 2_000;
+const SNAPSHOT_READY_POLL_BACKOFF_MS = 250;
 
 // Reuse resolved organization discovery and Codewire clients across repeated
 // `codewire({ apiKey })` factory calls with identical credentials so callers
@@ -400,7 +402,8 @@ async function waitForSnapshotReady(
   snapshotId: string,
   timeoutMs: number
 ): Promise<SandboxSnapshot> {
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   while (Date.now() < deadline) {
     const snap = await ctx.client.snapshots.get(snapshotId);
     if (snap.state === 'ready') {
@@ -409,11 +412,16 @@ async function waitForSnapshotReady(
     if (snap.state === 'failed') {
       throw new Error(`Codewire snapshot ${snapshotId} failed (${snap.failureCode ?? 'unknown'})`);
     }
-    const remainingMs = deadline - Date.now();
+    const now = Date.now();
+    const remainingMs = deadline - now;
     if (remainingMs <= 0) {
       break;
     }
-    await new Promise((r) => setTimeout(r, Math.min(SNAPSHOT_READY_POLL_INTERVAL_MS, remainingMs)));
+    const pollMs =
+      now - startedAt < SNAPSHOT_READY_POLL_FAST_WINDOW_MS
+        ? SNAPSHOT_READY_POLL_INITIAL_MS
+        : SNAPSHOT_READY_POLL_BACKOFF_MS;
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, remainingMs)));
   }
   throw new Error(`Codewire snapshot ${snapshotId} not ready after ${timeoutMs}ms`);
 }
