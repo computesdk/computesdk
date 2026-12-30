@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // - sizing reads only the native marker, so a metadata caller passing `os` gets Linux sizes
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), createMacos: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), delete: vi.fn(),
+  reservations: vi.fn(),
 }));
 const errors = vi.hoisted(() => {
   class DaytonaError extends Error {
@@ -35,6 +36,7 @@ vi.mock('@daytona/sdk', () => ({
     v2 = {
       create: mocks.create, createMacos: mocks.createMacos, createFromSnapshot: mocks.createFromSnapshot,
       createFromBuild: mocks.createFromBuild, get: mocks.get, delete: mocks.delete,
+      reservations: { list: mocks.reservations },
     };
   },
 }));
@@ -55,6 +57,7 @@ describe('daytona macOS', () => {
     vi.resetAllMocks();
     mocks.createMacos.mockResolvedValue({ id: 'mac-1', state: 'started' });
     mocks.create.mockResolvedValue({ id: 'linux-1', state: 'started' });
+    mocks.reservations.mockResolvedValue({ items: [] });
   });
 
   it('declares Linux and macOS, the same in metadata and the adapter', () => {
@@ -149,3 +152,96 @@ describe('daytona macOS', () => {
     expect(mocks.create).toHaveBeenCalledTimes(1);
   });
 });
+
+// A Mac create that names no region is refused when the organization can use
+// Macs in several regions: 400 "region is required: several Mac regions are
+// available (us-east-bhm-1, us-east-bos-1); name one in region" (production,
+// 2026-12-30). Ways the region choice can fail, each covered below:
+// - it still names no region, so every Mac create on such an account is refused
+// - it names a region whose reservation isn't active (pending, ending, released,
+//   failed), so Daytona answers NO_ACTIVE_RESERVATION while another region has a Mac
+// - it picks a full reservation over one with room for the size
+// - with no active reservation it names a region anyway, so the account's
+//   auto-reserve may buy a 24-hour Mac nobody asked for (the SDK can't read
+//   whether auto-reserve is on)
+// - it overrides a region or a reservation the caller named
+// - a failed reservations lookup fails the create, instead of leaving it to Daytona
+// - it looks reservations up for a Linux create
+describe('daytona macOS region', () => {
+  const mac = { cores: 8, memoryMib: 16_384, diskMib: 409_600 };
+  const none = { cores: 0, memoryMib: 0, diskMib: 0 };
+  const reservation = (region: string, status = 'active', resourcesUsed = none, id = `res-${region}`) =>
+    ({ id, region, status, capacity: mac, resourcesUsed });
+  const sent = () => mocks.createMacos.mock.calls[0][1];
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.createMacos.mockResolvedValue({ id: 'mac-1', state: 'started' });
+    mocks.create.mockResolvedValue({ id: 'linux-1', state: 'started' });
+    mocks.reservations.mockResolvedValue({ items: [] });
+  });
+
+  it('names the region of the organization\'s active Mac reservation', async () => {
+    mocks.reservations.mockResolvedValue({ items: [reservation('us-east-bos-1')] });
+    await provider().instances.create({ os: 'macos' });
+    expect(sent().region).toBe('us-east-bos-1');
+  });
+
+  it('skips reservations that are not active', async () => {
+    mocks.reservations.mockResolvedValue({
+      items: [reservation('us-east-bhm-1', 'ending'), reservation('us-east-bos-1', 'pending_mac'), reservation('eu-central-prg-1')],
+    });
+    await provider().instances.create({ os: 'macos' });
+    expect(sent().region).toBe('eu-central-prg-1');
+  });
+
+  it('prefers a reservation with room for the size, else the first active one', async () => {
+    mocks.reservations.mockResolvedValue({
+      items: [reservation('us-east-bhm-1', 'active', { cores: 6, memoryMib: 12_288, diskMib: 204_800 }), reservation('us-east-bos-1')],
+    });
+    await provider().instances.create({ os: 'macos', sizeClass: 'lg' });
+    expect(sent().region).toBe('us-east-bos-1');
+    mocks.createMacos.mockClear();
+    // Neither has room for 16 cores: Daytona answers NO_FREE_SLOT, which routing reads as capacity.
+    await provider().instances.create({ os: 'macos', sizeClass: '2xl' });
+    expect(sent().region).toBe('us-east-bhm-1');
+  });
+
+  it('names no region when the organization holds no active reservation, so nothing is bought', async () => {
+    mocks.reservations.mockResolvedValue({ items: [reservation('us-east-bos-1', 'released')] });
+    await provider().instances.create({ os: 'macos' });
+    expect(sent()).not.toHaveProperty('region');
+    mocks.createMacos.mockClear();
+    mocks.reservations.mockResolvedValue({ items: [] });
+    await provider().instances.create({ os: 'macos' });
+    expect(sent()).not.toHaveProperty('region');
+  });
+
+  it('keeps a region the caller named, and looks nothing up', async () => {
+    await provider().instances.create({ os: 'macos', regionClass: 'us' } as any);
+    expect(sent().region).toBe('us');
+    mocks.createMacos.mockClear();
+    await provider().instances.create({ os: 'macos', region: 'us-east-bhm-1' } as any);
+    expect(sent().region).toBe('us-east-bhm-1');
+    expect(mocks.reservations).not.toHaveBeenCalled();
+  });
+
+  it('names the region of the reservation the caller named', async () => {
+    mocks.reservations.mockResolvedValue({ items: [reservation('us-east-bhm-1'), reservation('us-east-bos-1', 'active', none, 'res-mine')] });
+    await provider().instances.create({ os: 'macos', reservation: 'res-mine' } as any);
+    expect(sent()).toMatchObject({ reservation: 'res-mine', region: 'us-east-bos-1' });
+  });
+
+  it('leaves the create to Daytona when the reservations lookup fails', async () => {
+    mocks.reservations.mockRejectedValue(new Error('reservations unavailable'));
+    await provider().instances.create({ os: 'macos' });
+    expect(mocks.createMacos).toHaveBeenCalledTimes(1);
+    expect(sent()).not.toHaveProperty('region');
+  });
+
+  it('never looks reservations up for a Linux create', async () => {
+    await provider().instances.create({ sizeClass: 'md' });
+    expect(mocks.reservations).not.toHaveBeenCalled();
+  });
+});
+

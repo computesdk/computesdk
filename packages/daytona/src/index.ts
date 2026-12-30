@@ -7,7 +7,7 @@ import type { DaytonaV2Client } from '@daytona/sdk';
 import {
   AuthenticationError, ConflictError, FeatureNotEnabledError, ImageBuilder, LimitExceededError, NotFoundError, Sandbox as DaytonaSandbox,
 } from '@daytona/sdk/v2';
-import type { CreateSandboxOptions } from '@daytona/sdk/v2';
+import type { CreateSandboxOptions, MacReservation } from '@daytona/sdk/v2';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
 import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
@@ -116,6 +116,38 @@ const MAC_CAPACITY_CODES = new Set([
 ]);
 
 /**
+ * The region for a Mac create that names none. Daytona refuses a Mac create
+ * without a region when the organization can use Macs in several regions (400
+ * "region is required: several Mac regions are available (…)"), so name the
+ * region of one of the organization's own Mac reservations: the one the caller
+ * named, else an active one with room for the size, else the first active one
+ * (Daytona then answers NO_FREE_SLOT, read as no Mac capacity). With no active
+ * reservation, name none and let Daytona answer: a region could make the
+ * organization's auto-reserve buy a 24-hour Mac, and whether auto-reserve is on
+ * can't be read. A failed lookup also leaves the create to Daytona.
+ */
+async function macReservationRegion(
+  d: DaytonaV2Client, reservationId: unknown, resources: { cpu?: number; memoryMib?: number; diskMib?: number } | undefined,
+): Promise<string | undefined> {
+  let reservations: readonly MacReservation[];
+  try {
+    reservations = (await d.reservations.list({ limit: 100 })).items;
+  } catch {
+    return undefined;
+  }
+  if (typeof reservationId === 'string' && reservationId !== 'new') {
+    return reservations.find((reservation) => reservation.id === reservationId)?.region;
+  }
+  const active = reservations.filter((reservation) => reservation.status === 'active');
+  const hasRoom = ({ capacity, resourcesUsed: used }: MacReservation) => capacity === undefined || (
+    capacity.cores - used.cores >= (resources?.cpu ?? 1)
+    && capacity.memoryMib - used.memoryMib >= (resources?.memoryMib ?? 1)
+    && capacity.diskMib - used.diskMib >= (resources?.diskMib ?? 1)
+  );
+  return (active.find(hasRoom) ?? active[0])?.region;
+}
+
+/**
  * A Mac: `createMacos` from `base-macos` (or a captured macOS image named as the
  * template), sized in Mac cores and MiB. Daytona's lifetime timeout can't be
  * turned off and defaults to 300 s, so the requested lifetime is always sent, and
@@ -155,6 +187,10 @@ async function createMacosSandbox(config: DaytonaConfig, options: CreateInstance
     ...lifecyclePolicy,
   };
   const d = client(config);
+  if (createOptions.region === undefined) {
+    const region = await macReservationRegion(d, createOptions.reservation, createOptions.resources);
+    if (region !== undefined) createOptions.region = region;
+  }
   let session: DaytonaSandbox;
   try {
     session = await d.createMacos(templateId || DAYTONA_MACOS_IMAGE, createOptions as any);
