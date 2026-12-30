@@ -114,6 +114,7 @@
   * [Orble](providers/orble.md)
   * [PC Place](providers/pcplace.md)
   * [Pethost](providers/pethost.md)
+  * [Phron](providers/phron.md)
   * [Platinum](providers/platinum.md)
   * [Promigence](providers/promigence.md)
   * [Quilt](providers/quilt.md)

@@ -75,6 +75,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Orble** | `ORBLE_API_KEY` | Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs |
 | **PC Place** | `PCPLACE_API_KEY` | Always-on Linux VMs with their own kernel, pause/resume with memory, and public HTTPS port URLs |
 | **Pethost** | `PETHOST_TOKEN` | Firecracker microVM sandboxes with native commands and files, port URLs, pause with memory kept, and templates |
+| **Phron** | `PHRON_API_KEY` | E2B-compatible Sandboxes and Devboxes with streaming commands, files, port URLs and pause with memory kept |
 | **Platinum** | `PLATINUM_API_KEY` | MicroVM sandboxes with per-create CPU and memory and preview URLs |
 | **Promigence** | `PROMIGENCE_API_KEY` | Production-grade sandboxes for AI agents, with filesystem and streaming output |
 | **Render** | `RENDER_API_KEY`, `RENDER_WORKSPACE_ID` | Render Sandboxes (beta) with native command streaming, file transfer and snapshots |
@@ -323,6 +324,7 @@ npm install @computesdk/offstage         # Offstage macOS sandboxes
 npm install @computesdk/orble            # Orble provider
 npm install @computesdk/pcplace          # PC Place Linux VMs
 npm install @computesdk/pethost          # Pethost Agent Sandboxes provider
+npm install @computesdk/phron            # Phron Sandboxes and Devboxes
 npm install @computesdk/platform         # ComputeSDK Platform hosted sandboxes (managed compute or own keys)
 npm install @computesdk/platinum         # Platinum provider
 npm install @computesdk/promigence       # Promigence provider
@@ -399,6 +401,7 @@ See individual provider READMEs for details:
 - **[@computesdk/orble](./packages/orble)** - Linux VMs with sudo and Docker, memory snapshots, pause/resume, and port URLs
 - **[@computesdk/pcplace](./packages/pcplace)** - Always-on Linux VMs with their own kernel, pause/resume with memory, and public HTTPS port URLs
 - **[@computesdk/pethost](./packages/pethost)** - Pethost Agent Sandboxes: Firecracker microVMs with native commands and files, port URLs, pause with memory kept, and templates
+- **[@computesdk/phron](./packages/phron)** - E2B-compatible Sandboxes and Devboxes with streaming commands, files, port URLs and pause with memory kept
 - **[@computesdk/platform](./packages/platform)** - ComputeSDK Platform hosted sandboxes: managed compute or your own provider keys, one API and sandbox ID space
 - **[@computesdk/platinum](./packages/platinum)** - MicroVM sandboxes with per-create CPU and memory and preview URLs
 - **[@computesdk/promigence](./packages/promigence)** - Production-grade sandboxes for AI agents, with filesystem and streaming output
