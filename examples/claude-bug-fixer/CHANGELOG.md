@@ -1,5 +1,12 @@
 # @computesdk/example-claude-bug-fixer
 
+## 0.0.20
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
 ## 0.0.19
 
 ### Patch Changes

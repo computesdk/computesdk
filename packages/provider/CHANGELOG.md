@@ -1,5 +1,12 @@
 # @computesdk/provider
 
+## 2.1.54
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
 ## 2.1.53
 
 ### Patch Changes
