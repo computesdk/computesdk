@@ -4,7 +4,7 @@ import { namespace } from '../index';
 // Live: a Namespace create through the standard `os` option boots a real Mac
 // (docs/reference/os.md). Ways it can go wrong: the Mac isn't Apple silicon;
 // commands can't reach it without a container, or can't find `sh`; create-time
-// envs never reach a command; a Mac looked up by id is driven as Linux; files
+// envs never reach a command, or override a command's own env or PATH; a Mac looked up by id is driven as Linux; files
 // can't be written or read back; or the box is left running. Whether sudo,
 // Homebrew, git and Xcode are there decides whether Mac Actions jobs can run
 // here, so each is printed and sudo/git are asserted.
@@ -27,6 +27,9 @@ describe.skipIf(!process.env.NSC_TOKEN)('Namespace macOS (live)', () => {
     expect(os.exitCode).toBe(0);
     expect(os.out).toMatch(/^Darwin\s+arm64\s+\d+\.\d+/);
     expect((await run('printf %s "$CSDK_LIVE"')).out).toBe("mac 'ok'");
+    // A command's own env wins over the create-time one, and its PATH over the Mac's default.
+    const own = await sandbox.runCommand('printf "%s|%s" "$CSDK_LIVE" "$PATH"', { env: { CSDK_LIVE: "cmd 'wins'", PATH: '/usr/bin:/bin' } });
+    expect(own.stdout).toBe("cmd 'wins'|/usr/bin:/bin");
 
     const sudo = await run('sudo -n true 2>/dev/null && echo yes || echo no');
     const brew = await run('command -v brew || echo none');
