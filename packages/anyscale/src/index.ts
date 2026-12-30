@@ -20,7 +20,7 @@ import { runFile, shQuote } from 'computesdk';
 import { createHash } from 'node:crypto';
 import { ExitReason, SandboxGateway, SandboxSession, SandboxState } from './gen/anyscale/sandbox/v1/sbxapi_pb';
 import type { ExitStatus } from './gen/anyscale/sandbox/v1/sbxapi_pb';
-import { anyscaleCommandLimit, anyscaleLifetime, anyscaleMetadata } from './metadata';
+import { anyscaleCommandLimit, anyscaleConcurrentCommands, anyscaleLifetime, anyscaleMetadata } from './metadata';
 import type { AnyscaleConfig } from './metadata';
 export { anyscaleMetadata };
 export type { AnyscaleConfig };
@@ -210,6 +210,7 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
     instances: {
       lifetime: anyscaleLifetime,
       commandLimit: anyscaleCommandLimit,
+      concurrentCommands: anyscaleConcurrentCommands,
       create: async (config: AnyscaleConfig, options?: CreateInstanceOptions) => {
         const { endpoint, token } = caller(config);
         const native = (options ?? {}) as CreateInstanceOptions & { profile?: string };

@@ -25,13 +25,18 @@ export const anyscaleLifetime = { maxMs: 86_400_000 } as const;
  * (at most 86 400 s); an untimed command runs until that limit, which the API doesn't report.
  */
 export const anyscaleCommandLimit = { maxMs: 86_400_000 } as const;
+/**
+ * Overlapping `runCommand` calls run side by side: each is its own Exec stream and its own process in the sandbox.
+ * Seen December 30, 2026: the live suite's two overlapping 4 s commands finished in 4.3 s.
+ */
+export const anyscaleConcurrentCommands = true;
 /** The provider's declarations, matching `anyscale(config)`, without loading the gRPC client. */
 export function anyscaleMetadata(_config: AnyscaleConfig = {}): {
   readonly name: string;
-  readonly sandbox: { readonly lifetime: LifetimeCapabilities; readonly commandLimit: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime: LifetimeCapabilities; readonly commandLimit: DeclaredCommandLimit; readonly concurrentCommands: true };
 } {
   return {
     name: 'anyscale',
-    sandbox: { lifetime: { ...anyscaleLifetime, extendable: false }, commandLimit: anyscaleCommandLimit },
+    sandbox: { lifetime: { ...anyscaleLifetime, extendable: false }, commandLimit: anyscaleCommandLimit, concurrentCommands: anyscaleConcurrentCommands },
   };
 }

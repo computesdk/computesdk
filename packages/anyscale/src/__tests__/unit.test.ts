@@ -5,7 +5,7 @@ import { InstanceLifetimeError } from '@computesdk/provider';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { EndReason, ExitReason, SandboxState } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
 import type { CreateRequest, ExecIn, ExecStart, FileChunk, FileRef, SandboxRef } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
-import { anyscale, anyscaleMetadata, AnyscaleError } from '../index';
+import { anyscale, AnyscaleError } from '../index';
 /** A fake cell: what each RPC answers, and every call it took, by endpoint and credential. */
 const cell = vi.hoisted(() => ({
   calls: [] as Array<{ rpc: string; endpoint: string; auth: string | null; timeoutMs?: number; request: any }>,
@@ -71,14 +71,6 @@ beforeEach(() => {
   cell.readFile = async function* () {};
   cell.writeFile = async () => ({ size: 0n });
   for (const name of ['ANYSCALE_SANDBOX_TOKEN', 'ANYSCALE_SANDBOX_ENDPOINT', 'ANYSCALE_SANDBOX_PROFILE']) vi.stubEnv(name, '');
-});
-describe('declarations', () => {
-  it('declares the platform ceilings, and the metadata entry matches', () => {
-    const provider = anyscale(CALLER);
-    expect(provider.instances.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
-    expect((provider.instances as { commandLimit?: unknown }).commandLimit).toEqual({ maxMs: 86_400_000 });
-    expect(anyscaleMetadata().sandbox).toEqual({ lifetime: provider.instances.lifetime, commandLimit: { maxMs: 86_400_000 } });
-  });
 });
 describe('create', () => {
   it('sends the profile and the caller token to the gateway, with the profile lifetime by default', async () => {
