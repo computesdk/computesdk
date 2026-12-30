@@ -1480,13 +1480,20 @@ async function execOnRunner(
       break;
     }
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    const raced = await Promise.race([
-      iterator.next(),
-      new Promise<typeof STALLED>((resolve) => {
-        stallTimer = setTimeout(() => resolve(STALLED), remaining);
-      }),
-    ]);
-    if (stallTimer !== undefined) clearTimeout(stallTimer);
+    // Cleared on a refusal too: the first `next()` sends the request and
+    // throws the runner's refusal, which would leave the timer running for
+    // the command's whole budget.
+    let raced: Awaited<ReturnType<typeof iterator.next>> | typeof STALLED;
+    try {
+      raced = await Promise.race([
+        iterator.next(),
+        new Promise<typeof STALLED>((resolve) => {
+          stallTimer = setTimeout(() => resolve(STALLED), remaining);
+        }),
+      ]);
+    } finally {
+      if (stallTimer !== undefined) clearTimeout(stallTimer);
+    }
     if (raced === STALLED) {
       stalled = true;
       break;
@@ -1705,6 +1712,55 @@ function isSandboxBusyError(error: unknown): boolean {
 // into a clean teardown instead of a leaked sandbox.
 const DESTROY_BUSY_BUDGET_MS = 60_000;
 const DESTROY_BUSY_INTERVAL_MS = 2_000;
+
+/** MIOSA refuses an exec that arrives while another command still holds the
+ * sandbox: "another command is executing in this sandbox; retry shortly",
+ * with no documented code, or SANDBOX_BUSY. It happens most in a sandbox's
+ * first moments, while a client's own setup command is still running. Both
+ * endpoints send the refusal before the command starts (the runner as the
+ * exec stream's HTTP status, the account API as the exec's), so the command
+ * can be sent again. */
+function isExecBusyRefusal(error: unknown): boolean {
+  if (isSandboxBusyError(error)) return true;
+  const message =
+    typeof error === "object" && error !== null
+      ? (error as { message?: unknown }).message
+      : undefined;
+  return (
+    typeof message === "string" && /another command is executing/i.test(message)
+  );
+}
+
+// How long an exec keeps sending a command MIOSA refused as busy, and the
+// waits between tries: 250ms, then twice as long each time, at most 2s.
+// Never longer than the command's own timeout: a caller who gives a command
+// 5s doesn't wait 30s for it to start.
+const EXEC_BUSY_BUDGET_MS = 30_000;
+const EXEC_BUSY_FIRST_WAIT_MS = 250;
+const EXEC_BUSY_MAX_WAIT_MS = 2_000;
+
+/** Runs `attempt`, and runs it again while MIOSA refuses it as busy, until
+ * `budgetMs` has passed. Any other failure, and the last refusal, is thrown
+ * as it came. */
+async function sendWhileBusy<T>(
+  attempt: () => Promise<T>,
+  budgetMs: number,
+): Promise<T> {
+  const deadline = Date.now() + budgetMs;
+  let wait = EXEC_BUSY_FIRST_WAIT_MS;
+  for (;;) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (!isExecBusyRefusal(error) || remaining <= 0) throw error;
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(wait, remaining)),
+      );
+      wait = Math.min(wait * 2, EXEC_BUSY_MAX_WAIT_MS);
+    }
+  }
+}
 
 function resolveAuth(config: MiosaConfig): MiosaAuth {
   const apiKey =
@@ -2389,8 +2445,9 @@ async function execInSandbox(
   if (options?.timeout !== undefined)
     body.timeout = Math.ceil(options.timeout / 1000);
 
-  try {
-    let result: MiosaExecResult;
+  // A refusal can move the handle to the account API (execAfterRunnerRefusal),
+  // so each try picks its endpoint afresh.
+  const execOnce = async (): Promise<MiosaExecResult> => {
     if (sandbox.runner) {
       // wait/wait_timeout_ms (body, above) are accepted from the caller but
       // intentionally dropped here, not forwarded: on the runner, create
@@ -2404,7 +2461,7 @@ async function execInSandbox(
       const client = await getRunnerClient(sandbox);
       // Streamed, not buffered: the buffered exec dies on the transport's
       // 30s request deadline whatever the command's own timeout is.
-      result = await execOnRunner(
+      return execOnRunner(
         client,
         sandbox.record.id,
         fullCommand,
@@ -2416,15 +2473,23 @@ async function execInSandbox(
           ),
         ),
       );
-    } else {
-      const response = await miosaRequest<{ data: MiosaExecResult }>(
-        sandbox,
-        "POST",
-        `/sandboxes/${sandbox.record.id}/exec`,
-        body,
-      );
-      result = response.data ?? {};
     }
+    const response = await miosaRequest<{ data: MiosaExecResult }>(
+      sandbox,
+      "POST",
+      `/sandboxes/${sandbox.record.id}/exec`,
+      body,
+    );
+    return response.data ?? {};
+  };
+
+  const ownTimeout = options?.timeout;
+  const busyBudgetMs =
+    ownTimeout !== undefined && ownTimeout > 0
+      ? Math.min(ownTimeout, EXEC_BUSY_BUDGET_MS)
+      : EXEC_BUSY_BUDGET_MS;
+  try {
+    const result = await sendWhileBusy(execOnce, busyBudgetMs);
     return {
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? "",
