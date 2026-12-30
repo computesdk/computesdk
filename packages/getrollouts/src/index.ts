@@ -43,7 +43,11 @@ export interface GetrolloutsConfig {
    * Root is what installing packages, Docker, iptables or binding ports below 1024 needs.
    */
   user?: 'root' | 'user';
-  /** Template to boot per standard `sizeClass`. A template fixes CPU and memory. */
+  /**
+   * Template to boot per standard `sizeClass`. A template fixes CPU and memory. Defaults to the
+   * platform's public size templates for sm/md/lg/xl ({@link DEFAULT_SIZE_TEMPLATES}); an entry
+   * here replaces the default for that size.
+   */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /**
    * The account's plan, for the declared lifetime limit (`maxMs`). Without it the trial's
@@ -266,6 +270,17 @@ interface ApiSnapshot {
   createdAt?: string;
 }
 
+/**
+ * Public size templates every getrollouts team can boot: sm 1 vCPU / 2 GiB, md 2 / 4,
+ * lg 4 / 8, xl 8 / 16. Other size classes have no default template.
+ */
+export const DEFAULT_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
+  sm: 'size-1c2g',
+  md: 'size-2c4g',
+  lg: 'size-4c8g',
+  xl: 'size-8c16g',
+});
+
 export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntimeOptions) => defineProvider<GetrolloutsSandbox, GetrolloutsConfig>({
   name: 'getrollouts',
   sizes: (config, profile, options) => {
@@ -275,7 +290,7 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
     if (options?.templateId !== undefined || options?.snapshotId !== undefined) {
       return { status: 'unsupported', reason: 'A getrollouts template or snapshot fixes CPU and memory; drop templateId/snapshotId to boot the standard size template.' };
     }
-    const templateId = config.sizeTemplates?.[profile.sizeClass];
+    const templateId = config.sizeTemplates?.[profile.sizeClass] ?? DEFAULT_SIZE_TEMPLATES[profile.sizeClass];
     if (typeof templateId !== 'string' || !templateId.trim()) {
       return {
         status: 'unconfigured',

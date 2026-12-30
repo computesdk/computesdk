@@ -38,7 +38,7 @@ await sandbox.destroy()
 | `domain` | `GETROLLOUTS_DOMAIN` | `getrollouts.dev` | Platform domain; the API is `https://api.<domain>` |
 | `timeout` | | `300000` | Sandbox lifetime in milliseconds |
 | `templateId` | | `base` | Template used when `create()` gets no `templateId` |
-| `sizeTemplates` | | | Template per standard `sizeClass` (see below) |
+| `sizeTemplates` | | public size templates | Template per standard `sizeClass` (see below) |
 | `lifetimePlan` | | | `trial` or `paid`: declares that plan's lifetime limit (1 h or 24 h) instead of the trial's |
 | `user` | | `root` | User that runs commands and owns written files: `root` or `user` |
 | `maxFileBytes` | | `536870912` | Largest file `readFile` reads into memory (512 MiB); a larger one throws `ResponseTooLargeError` |
@@ -74,7 +74,20 @@ await sandbox.destroy()
 
 ## Templates and sizes
 
-A template fixes CPU and memory. `create({ templateId })` boots any template your team can use; the default is `base`. To use the standard `sizeClass` option, map each size to a template you built at that size:
+A template fixes CPU and memory. `create({ templateId })` boots any template your team can use; the default is `base`. The standard `sizeClass` option boots the platform's public size templates, built from `base`:
+
+| `sizeClass` | Template | vCPU | Memory |
+|---|---|---|---|
+| `sm` | `size-1c2g` | 1 | 2 GiB |
+| `md` | `size-2c4g` | 2 | 4 GiB |
+| `lg` | `size-4c8g` | 4 | 8 GiB |
+| `xl` | `size-8c16g` | 8 | 16 GiB |
+
+```typescript
+await compute.instances.create({ sizeClass: 'md' })
+```
+
+To boot your own template for a size, map it in `sizeTemplates`; it replaces the default for that size:
 
 ```typescript
 const compute = getrollouts({
@@ -84,7 +97,7 @@ const compute = getrollouts({
 await compute.instances.create({ sizeClass: 'md' })
 ```
 
-A size without a mapped template reports `unconfigured`.
+Other sizes (`xs`, `2xl`, `3xl`) report `unconfigured` until you map a template.
 
 ## Snapshots
 

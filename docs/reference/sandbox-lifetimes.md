@@ -45,7 +45,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [everstack](../../packages/everstack/src/metadata.ts#L79) | No cap | — | — | Yes | Eligible | 59 min (untimed 5 min) |
 | [floo](../../packages/floo/src/index.ts#L57) | 1 h | — | — | Yes | Excluded | Unknown |
 | [freestyle](../../packages/freestyle/src/metadata.ts#L103) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 5 min) |
-| [getrollouts](../../packages/getrollouts/src/index.ts#L373) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
+| [getrollouts](../../packages/getrollouts/src/index.ts#L388) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
 | [givemeanode](../../packages/givemeanode/src/metadata.ts#L110) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
 | [gravixlayer](../../packages/gravixlayer/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown (untimed 1 min) |
 | [groundbox](../../packages/groundbox/src/metadata.ts#L85) | 1 h | 1 h | Yes | Yes | Excluded | 5 min (untimed 1 min) |
