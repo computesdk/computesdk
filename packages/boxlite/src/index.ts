@@ -72,7 +72,10 @@ export interface BoxLiteSandbox {
 }
 
 const DEFAULT_BASE_URL = 'https://api.boxlite.ai';
-const DEFAULT_IMAGE = 'node:22-alpine';
+// v0.1.0, pinned by digest (the multi-arch OCI index digest, so each runner
+// architecture still resolves its own platform manifest).
+const DEFAULT_IMAGE =
+  'ghcr.io/boxlite-ai/boxlite-agent-node@sha256:ce1a08fae99992a985507ca7f8407aea02129c5b75374aa0c7458ce58866b30d';
 const DEFAULT_CPUS = 1;
 const DEFAULT_MEMORY_MIB = 512;
 const DEFAULT_TIMEOUT_MS = 30_000;

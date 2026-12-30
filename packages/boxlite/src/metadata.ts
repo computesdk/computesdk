@@ -25,7 +25,7 @@ export interface BoxLiteConfig {
   cpus?: number;
   /** Default memory in MiB for created boxes (default 512; BoxLite minimum is 128) */
   memoryMib?: number;
-  /** Default image to boot (default 'node:22-alpine'; the image must contain a shell, and node for the TTI probe) */
+  /** Default image to boot (default 'ghcr.io/boxlite-ai/boxlite-agent-node@sha256:ce1a08fae99992a985507ca7f8407aea02129c5b75374aa0c7458ce58866b30d', the digest-pinned v0.1.0; the image must contain a shell, and node for the TTI probe) */
   image?: string;
   /** Default command timeout in milliseconds (default 30000; sync exec accepts 0.1-300 s) */
   timeout?: number;
