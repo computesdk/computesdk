@@ -120,7 +120,7 @@ describe('Namespace standard size mapping (mock-only)', () => {
     await expect(namespace({ tokenFile: '/must-not-read' }).instances.create({ sizeClass: 'sm', instanceOptions: { shape } })).rejects.toMatchObject({ code: 'invalid' });
     expect(fetch).not.toHaveBeenCalled();
   });
-  it('rejects non-Linux container creates and leaves ambiguous Linux ARM64 shapes unknown', async () => {
+  it('refuses small sizes on a Mac and Windows outright, and leaves ambiguous Linux ARM64 shapes unknown', async () => {
     const fetch = mockFetch();
     for (const os of ['macos', 'windows']) {
       const provider = namespace({ os });

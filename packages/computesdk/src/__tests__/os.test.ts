@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compute, type DirectProvider } from '../compute';
 import { defineProvider } from '../provider/factory';
-import { createOsManager, type InstanceOsResolver } from '../provider/os';
+import { applyOsPatch, createOsManager, type InstanceOsResolver } from '../provider/os';
 import { INSTANCE_OS, InstanceOsError, isInstanceOsManager, type InstanceOs } from '../os';
 import { platform } from '../router/provider';
 
@@ -11,6 +11,8 @@ import { platform } from '../router/provider';
 // - a macOS-only adapter is asked for Linux and boots macOS
 // - the SDK-only `os` field leaks into the adapter's create options
 // - a caller's native selector names a different OS than `os`, and one silently wins
+// - a nested native selector (Namespace `instanceOptions.shape.os`) clashes with the
+//   caller's other nested options, or a different nested OS silently wins
 // - a resolver emits `os` itself as a native option
 // - the size resolver resolves the Linux shape for a macOS create
 // - compute with several providers creates on one that cannot boot the OS
@@ -124,6 +126,26 @@ describe('os on create', () => {
     expect(create).not.toHaveBeenCalled();
     await provider.instances.create({ os: 'macos', platform: 'darwin' });
     expect(create.mock.calls[0][1]).toEqual({ platform: 'darwin' });
+  });
+
+  it('merges a nested OS selector into the caller\'s other nested options', () => {
+    const merged = applyOsPatch(
+      { instanceOptions: { labels: [{ name: 'team', value: 'ios' }], shape: { selectors: [{ name: 'macos.version', value: '26.x' }] } } },
+      { instanceOptions: { shape: { os: 'macos', machine_arch: 'arm64' } } },
+    );
+    expect(merged).toEqual({
+      instanceOptions: {
+        labels: [{ name: 'team', value: 'ios' }],
+        shape: { selectors: [{ name: 'macos.version', value: '26.x' }], os: 'macos', machine_arch: 'arm64' },
+      },
+    });
+  });
+
+  it('refuses a nested selector that names another OS, and allows the same one', () => {
+    const patch = { instanceOptions: { shape: { os: 'macos', machine_arch: 'arm64' } } };
+    expect(() => applyOsPatch({ instanceOptions: { shape: { os: 'linux' } } }, patch)).toThrow(/instanceOptions\.shape\.os/);
+    expect(() => applyOsPatch({ instanceOptions: { shape: { machine_arch: 'amd64' } } }, patch)).toThrow(InstanceOsError);
+    expect(applyOsPatch({ instanceOptions: { shape: { os: 'macos' } } }, patch)).toEqual(patch);
   });
 
   it('resolves the size for the requested OS', async () => {

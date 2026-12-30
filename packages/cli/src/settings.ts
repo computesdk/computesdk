@@ -510,7 +510,7 @@ export function registerSettingsCommands(
   if (lane === 'sandboxes') {
     set.option(
       '--os <linux|macos|none>',
-      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (your own Tuist or Offstage key), at each one\'s own Mac shape; a create can still pass --os linux unless routing is locked; none (or linux) clears it',
+      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (Tuist, Offstage, Daytona, Namespace; your own key or a ComputeSDK managed account); a create can still pass --os linux unless routing is locked; none (or linux) clears it',
     );
   }
   if (lane === 'actions') {

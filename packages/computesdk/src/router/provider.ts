@@ -79,10 +79,11 @@ export interface PlatformConfig {
   /** Applied to every create unless the call overrides it. */
   defaults?: {
     /**
-     * Sent on every create that names no size, raw resources or `os: 'macos'`. A Mac
-     * has no platform size, so on an org whose Sandboxes OS rule is macOS a create
-     * carrying this default is refused ("pass os: linux"): leave it unset there, or
-     * pass `os` on each create.
+     * Sent on every create that names no size, raw resources or `os: 'macos'`: a
+     * default chosen for Linux never sizes an explicit Mac, which takes its own
+     * `size` or boots each provider's smallest Mac. On an org whose Sandboxes OS rule
+     * is macOS, a create that names no `os` carries this default onto the Mac, so set
+     * it to a size Macs come in (`large` and up) or leave it unset there.
      */
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };

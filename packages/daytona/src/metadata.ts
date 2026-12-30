@@ -6,16 +6,19 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceGpuManager, createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
+import { createInstanceGpuManager, createInstanceSizeManager, createOsManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
   GpuModel,
   InstanceGpuManager,
   InstanceGpuOffering,
   InstanceGpuResolver,
+  InstanceOsManager,
+  InstanceOsResolver,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  InstanceSizeSupport,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
@@ -105,8 +108,58 @@ export const daytonaRegions: RegionResolver<DaytonaConfig> = {
   nativeOptions: region => ({ region }),
 };
 
+/**
+ * Daytona boots Macs only through `createMacos` (`POST /sandboxes/macos`); this
+ * native marker (Daytona's own name for the sandbox class) sends a create there.
+ */
+export const DAYTONA_MACOS_CLASS = 'macos';
+
+/** The macOS image a Mac create boots unless it names a captured one (https://www.daytona.com/docs/images.md). */
+export const DAYTONA_MACOS_IMAGE = 'base-macos';
+
+/**
+ * Mac sizes, in Mac CPU cores and MiB ("a macOS core is one Mac CPU"). A sandbox
+ * needs at least 4 cores and 4 GiB, and the largest Mac model has 18 cores
+ * (https://www.daytona.com/docs/macos-sandboxes/mac-models.md), so lg, xl and 2xl
+ * fit and nothing else does. Disk is left to the model's default, which is at
+ * least the 80 GiB minimum; a reservation too small for a size refuses the create.
+ */
+const DAYTONA_MAC_MIN_CORES = 4;
+const DAYTONA_MAC_MAX_CORES = 18;
+
+/** Daytona boots Linux and, through `createMacos`, macOS on Macs the organization reserves. */
+export const daytonaOs: InstanceOsResolver<DaytonaConfig> = {
+  supported: () => ['linux', 'macos'],
+  nativeOptions: (os) => (os === 'macos' ? { sandboxClass: DAYTONA_MACOS_CLASS } : {}),
+};
+
+/** Whether a create (or a metadata caller's `os`) asks for a Mac. */
+export function isDaytonaMacRequest(options?: { os?: unknown; sandboxClass?: unknown }): boolean {
+  return options?.os === 'macos' || options?.sandboxClass === DAYTONA_MACOS_CLASS;
+}
+
+function daytonaMacSize(profile: Parameters<InstanceSizeResolver<DaytonaConfig>>[1]): InstanceSizeSupport {
+  if (profile.vcpus < DAYTONA_MAC_MIN_CORES || profile.vcpus > DAYTONA_MAC_MAX_CORES) {
+    return {
+      status: 'unsupported',
+      reason: `Daytona macOS sandboxes take ${DAYTONA_MAC_MIN_CORES} to ${DAYTONA_MAC_MAX_CORES} Mac cores, so ${profile.sizeClass} (${profile.vcpus} vCPU) doesn't fit.`,
+    };
+  }
+  return {
+    status: 'supported',
+    nativeOptions: { sandboxClass: DAYTONA_MACOS_CLASS, resources: { cpu: profile.vcpus, memoryMib: profile.memoryMiB } },
+    resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
+  };
+}
+
 export const daytonaSizes: InstanceSizeResolver<DaytonaConfig> = (config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
+  if (isDaytonaMacRequest(native)) {
+    if (native?.resources !== undefined) {
+      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Daytona macOS resources');
+    }
+    return daytonaMacSize(profile);
+  }
   if (native?.disk !== undefined || native?.gpu !== undefined) {
     throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Daytona disk/gpu resources');
   }
@@ -161,12 +214,14 @@ export function daytonaMetadata(config: DaytonaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
+  readonly os: InstanceOsManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'daytona',
     sizes: createInstanceSizeManager(config, daytonaSizes),
     regions: createRegionManager(config, daytonaRegions),
+    os: createOsManager(config, daytonaOs),
     sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit },
   };
 }

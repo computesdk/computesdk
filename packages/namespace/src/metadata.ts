@@ -5,11 +5,21 @@
  * or route. Keep SDK and runtime imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
+import {
+  createInstanceSizeManager,
+  createOsManager,
+  createRegionManager,
+  InstanceSizeError,
+  instanceSizeMemoryFloorMiB,
+  nextInstanceSizeVcpus,
+} from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
+  InstanceOsManager,
+  InstanceOsResolver,
   InstanceSizeManager,
   InstanceSizeResolver,
+  InstanceSizeSupport,
   LifetimeCapabilities,
   RegionManager,
 } from '@computesdk/provider';
@@ -78,6 +88,74 @@ const LINUX_DISK_GIB = {
   '3xl': 288,
 };
 
+/**
+ * The macOS machine shapes Namespace sells, vCPU x GiB, on Apple silicon
+ * (https://namespace.so/docs/platform/compute/machine-shapes.md#macos-configurations:
+ * 4x7, 6x14, 6x28, 8x14, 12x28, 12x56, 16x28, 16x56). The macOS page says "up to
+ * 12 vCPU and 56GB", the shape table lists 16-vCPU Macs; the table is the published
+ * list, and a workspace without access answers the create with its own error.
+ */
+export const NAMESPACE_MAC_SHAPES: readonly { readonly vcpus: number; readonly memoryGiB: number }[] = Object.freeze([
+  { vcpus: 4, memoryGiB: 7 },
+  { vcpus: 6, memoryGiB: 14 },
+  { vcpus: 6, memoryGiB: 28 },
+  { vcpus: 8, memoryGiB: 14 },
+  { vcpus: 12, memoryGiB: 28 },
+  { vcpus: 12, memoryGiB: 56 },
+  { vcpus: 16, memoryGiB: 28 },
+  { vcpus: 16, memoryGiB: 56 },
+]);
+
+/** A Mac create that names no size boots 6x14, the shape Namespace's own macOS examples use. */
+export const NAMESPACE_MAC_DEFAULT_SHAPE = Object.freeze({ vcpus: 6, memoryGiB: 14 });
+
+/** macOS runs only on Apple silicon. */
+export const NAMESPACE_MAC_ARCH = 'arm64';
+
+/** Whether a create (or a metadata caller's `os`) asks for a Mac. */
+export function isNamespaceMacRequest(config: NamespaceConfig, options?: { os?: unknown; instanceOptions?: unknown }): boolean {
+  if (options?.os === 'macos') return true;
+  if (options?.os === 'linux') return false;
+  const shape = plainObject(plainObject(options?.instanceOptions).shape);
+  const os = typeof shape.os === 'string' ? shape.os : config.os;
+  return os === 'macos';
+}
+
+/** Namespace boots Linux and, with `shape.os: "macos"`, bare Macs on Apple silicon. */
+export const namespaceOs: InstanceOsResolver<NamespaceConfig> = {
+  supported: (config) => (config.os === 'macos' ? ['macos', 'linux'] : ['linux', 'macos']),
+  nativeOptions: (os, config) => os === 'macos'
+    ? { instanceOptions: { shape: { os: 'macos', machine_arch: NAMESPACE_MAC_ARCH } } }
+    : config.os !== undefined && config.os !== 'linux'
+      ? { instanceOptions: { shape: { os: 'linux' } } }
+      : {},
+};
+
+/**
+ * The smallest listed Mac shape that is `profile`'s class: vCPU from the class up to
+ * (not including) the next class, and RAM at or above the class's memory floor.
+ */
+function namespaceMacSize(profile: Parameters<InstanceSizeResolver<NamespaceConfig>>[1], arch: unknown): InstanceSizeSupport {
+  if (arch !== undefined && arch !== NAMESPACE_MAC_ARCH) {
+    return { status: 'unsupported', reason: 'Namespace macOS machines are Apple silicon (arm64) only.' };
+  }
+  const below = nextInstanceSizeVcpus(profile);
+  const floor = instanceSizeMemoryFloorMiB(profile);
+  const shape = NAMESPACE_MAC_SHAPES.find((s) => s.vcpus >= profile.vcpus && (below === undefined || s.vcpus < below) && s.memoryGiB * 1024 >= floor);
+  if (!shape) {
+    return {
+      status: 'unsupported',
+      reason: `Namespace sells no ${profile.sizeClass} Mac (${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GiB); its macOS shapes are ${NAMESPACE_MAC_SHAPES.map((s) => `${s.vcpus}x${s.memoryGiB}`).join(', ')}.`,
+    };
+  }
+  const memoryMiB = shape.memoryGiB * 1024;
+  return {
+    status: 'supported',
+    nativeOptions: { instanceOptions: { shape: { virtual_cpu: shape.vcpus, memory_megabytes: memoryMiB, os: 'macos', machine_arch: NAMESPACE_MAC_ARCH } } },
+    resolved: { vcpus: shape.vcpus, memoryMiB },
+  };
+}
+
 export const namespaceSizes: InstanceSizeResolver<NamespaceConfig> = (config, profile, options) => {
   for (const [field, value] of [['instanceOptions', options?.instanceOptions], ['instanceOptions.shape', options?.instanceOptions?.shape]] as const) {
     if (value !== undefined && (value === null || typeof value !== 'object' || Array.isArray(value))) {
@@ -101,10 +179,13 @@ export const namespaceSizes: InstanceSizeResolver<NamespaceConfig> = (config, pr
       throw new InstanceSizeError('invalid', 'Namespace platform selectors must be strings when present');
     }
   }
+  if (isNamespaceMacRequest(config, options as { os?: unknown; instanceOptions?: unknown })) {
+    return namespaceMacSize(profile, shape.machine_arch ?? (config.machineArch === undefined || config.os !== 'macos' ? undefined : config.machineArch));
+  }
   const os = shape.os ?? config.os ?? 'linux';
   const arch = shape.machine_arch ?? config.machineArch ?? 'amd64';
   if (os !== 'linux') {
-    return { status: 'unsupported', reason: 'The Namespace adapter starts a container, which requires a Linux instance.' };
+    return { status: 'unsupported', reason: 'Namespace boots Linux and macOS; the adapter has no Windows support.' };
   }
   if (arch === 'arm64') {
     return { status: 'unknown', reason: 'Namespace lists different shapes and disks for Linux on Ampere and Apple Silicon. The ARM64 architecture alone does not identify which machine family will be used.' };
@@ -149,12 +230,14 @@ export function namespaceMetadata(config: NamespaceConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
+  readonly os: InstanceOsManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
 } {
   return {
     name: 'namespace',
     sizes: createInstanceSizeManager(config, namespaceSizes),
     regions: createRegionManager(config),
+    os: createOsManager(config, namespaceOs),
     sandbox: { lifetime: { ...namespaceLifetime, extendable: true }, commandLimit: namespaceCommandLimit },
   };
 }
