@@ -59,8 +59,9 @@ const isMs = (value: unknown): value is number => typeof value === 'number' && N
 /**
  * The platform's split from a `Server-Timing` value, or undefined when it
  * carries none. Entries it doesn't know (another proxy's, a route's own
- * stages) are skipped; without `total`, `gateway` and `provider` there is
- * no split. `runtime` is 0 when absent.
+ * stages), and entries whose `dur` isn't whole milliseconds, are skipped;
+ * without `total`, `gateway` and `provider` there is no split. `runtime` is
+ * 0 when absent.
  */
 export function parseServerTiming(value: string | null | undefined): GatewayTiming | undefined {
   if (!value) return undefined;
@@ -68,8 +69,10 @@ export function parseServerTiming(value: string | null | undefined): GatewayTimi
   const parts = { provider: {} as Record<string, number>, gateway: {} as Record<string, number> };
   for (const entry of value.split(',')) {
     const [name, ...params] = entry.split(';').map((piece) => piece.trim());
-    const dur = params.find((param) => /^dur=/i.test(param));
-    const ms = dur === undefined ? NaN : Number(dur.slice(4));
+    const dur = params.find((param) => /^dur=/i.test(param))?.slice(4);
+    // Whole milliseconds, as the platform sends them: Number() would read '' as 0, and 0x10 or 1e3 too.
+    if (dur === undefined || !/^\d+$/.test(dur)) continue;
+    const ms = Number(dur);
     if (!isMs(ms)) continue;
     const dot = /^(provider|gateway)\.([A-Za-z][A-Za-z0-9]*)$/.exec(name ?? '');
     if (dot) parts[dot[1] as 'provider' | 'gateway'][dot[2]] = ms;

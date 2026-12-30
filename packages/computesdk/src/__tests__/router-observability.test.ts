@@ -15,8 +15,9 @@ import { parseServerTiming, type GatewayTimingEvent } from '../router/timing';
 //   T2. Another proxy's `Server-Timing` entries, or a route's own stages
 //       (the URLs route sends `attach` and `runtime`), are read as the
 //       platform's split: a header without its four totals yields a timing.
-//   T3. A malformed header or event throws, or fails the call, instead of
-//       leaving `timing` absent, as from a server that predates it.
+//   T3. A malformed header or event throws, fails the call, or gives a split
+//       (a `dur` that isn't whole milliseconds, an empty one included),
+//       instead of leaving `timing` absent, as from a server that predates it.
 //   T4. An API error loses the timing its reply carried: the header on a
 //       JSON error, or a streamed command's `error` event.
 //   T5. `onTiming` misses a timed request (a create, a pause, a resume, each
@@ -333,7 +334,14 @@ describe('platform timing', () => {
 
     const before = await sandbox.runCommand('echo hi');
     expect(before.timing).toBeUndefined();
-    for (const malformed of ['total;dur=abc, gateway;dur=-1, provider', 'total, gateway, provider', ';;,,']) {
+    for (const malformed of [
+      'total;dur=abc, gateway;dur=-1, provider',
+      'total, gateway, provider',
+      ';;,,',
+      'total;dur=, gateway;dur=, provider;dur=',
+      'total;dur=0x10, gateway;dur=1e3, provider;dur=+5',
+      'total;dur=1.5, gateway;dur=1, provider;dur=0.5',
+    ]) {
       header = malformed;
       const ran = await sandbox.runCommand('echo hi');
       expect(ran).toEqual(before);
