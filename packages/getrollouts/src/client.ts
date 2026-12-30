@@ -183,6 +183,19 @@ export interface RawRequestOptions {
   body?: Buffer;
   /** Abort the request after this many milliseconds. */
   timeoutMs?: number;
+  /** Abort once the answer body exceeds this many bytes (default DEFAULT_MAX_RESPONSE_BYTES). */
+  maxResponseBytes?: number;
+}
+
+/** Largest raw answer body read into memory by default: 512 MiB. */
+export const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024 * 1024;
+
+/** Error thrown when a raw answer is larger than maxResponseBytes. */
+export class ResponseTooLargeError extends Error {
+  constructor(readonly limit: number) {
+    super(`getrollouts: response larger than ${limit} bytes, aborted (raise maxResponseBytes to allow it)`);
+    this.name = 'ResponseTooLargeError';
+  }
 }
 
 function rawAttempt(origin: string, method: string, path: string, options: RawRequestOptions): Promise<RawResponse & { sent: boolean }> {
@@ -213,13 +226,27 @@ function rawAttempt(origin: string, method: string, path: string, options: RawRe
     let status = 0;
     let headers: http2.IncomingHttpHeaders = {};
     const chunks: Buffer[] = [];
+    const limit = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    let received = 0;
+    const tooLarge = () => {
+      stream.close(http2.constants.NGHTTP2_CANCEL);
+      chunks.length = 0;
+      finish(() => reject(Object.assign(new ResponseTooLargeError(limit), { sent: true })));
+    };
     stream.on('ready', () => { sent = true; });
     stream.on('response', (h) => {
       sent = true;
       status = Number(h[':status']);
       headers = h;
+      const declared = Number(h['content-length']);
+      if (Number.isFinite(declared) && declared > limit) tooLarge();
     });
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+    stream.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      received += chunk.length;
+      if (received > limit) { tooLarge(); return; }
+      chunks.push(chunk);
+    });
     stream.on('end', () => finish(() => resolve({ status, headers, body: Buffer.concat(chunks), sent: true })));
     stream.on('error', (err: NodeJS.ErrnoException) => {
       const refused = (stream.rstCode ?? 0) === http2.constants.NGHTTP2_REFUSED_STREAM;

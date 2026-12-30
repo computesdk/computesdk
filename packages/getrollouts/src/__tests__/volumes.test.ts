@@ -18,6 +18,7 @@ describe('getrollouts volumes (mocked API)', () => {
       if (method === 'GET' && path === '/volumes') return { status: 200, data: [{ volumeID: 'vol1', name: 'data' }] } as any;
       if (method === 'GET' && path === '/volumes/vol1') return { status: 200, data: { volumeID: 'vol1', name: 'data' } } as any;
       if (method === 'GET' && path === '/volumes/missing') return { status: 404, data: undefined } as any;
+      if (method === 'GET' && path === '/volumes/data') return { status: 404, data: undefined } as any;
       if (method === 'POST' && path === '/sandboxes') return { status: 201, data: { sandboxID: 'sbx1', startedAt: new Date().toISOString() } } as any;
       return { status: 200, data: undefined } as any;
     });
@@ -42,5 +43,24 @@ describe('getrollouts volumes (mocked API)', () => {
     await provider().sandbox.create({ volumes: [{ volume: { id: 'vol1', name: 'data' }, mountPath: '/mnt/data' }] });
     const body = calls.find((c) => c.path === '/sandboxes')!.body;
     expect(body.volumeMounts).toEqual([{ name: 'data', path: '/mnt/data' }]);
+  });
+
+  it('looks a volume given by ID up by name', async () => {
+    await provider().sandbox.create({ volumes: [{ volume: 'vol1', mountPath: '/mnt/data' }] });
+    const body = calls.find((c) => c.path === '/sandboxes')!.body;
+    expect(calls.some((c) => c.method === 'GET' && c.path === '/volumes/vol1')).toBe(true);
+    expect(body.volumeMounts).toEqual([{ name: 'data', path: '/mnt/data' }]);
+  });
+
+  it('takes a string that is no volume ID as the name', async () => {
+    await provider().sandbox.create({ volumes: [{ volume: 'data', mountPath: '/mnt/data' }] });
+    const body = calls.find((c) => c.path === '/sandboxes')!.body;
+    expect(body.volumeMounts).toEqual([{ name: 'data', path: '/mnt/data' }]);
+  });
+
+  it('refuses read-only mounts', async () => {
+    await expect(provider().sandbox.create({ volumes: [{ volume: 'vol1', mountPath: '/mnt/data', readOnly: true }] }))
+      .rejects.toThrow(/readOnly is not supported/);
+    expect(calls.some((c) => c.path === '/sandboxes')).toBe(false);
   });
 });

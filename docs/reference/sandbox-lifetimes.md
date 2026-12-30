@@ -7,16 +7,18 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 92 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 29 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
+The SDK has 95 direct sandbox adapter declarations and 0 hosted router declaration. Of the direct adapters, 30 declare a finite limit, 51 declare no cap, and 13 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
 | [agent37](../../packages/agent37/src/metadata.ts#L65) | No cap | — | — | — | Eligible | 5 min |
 | [agentcore](../../packages/aws/src/agentcore/metadata.ts#L40) | 8 h | 15 min | — | — | Excluded | 15 min |
+| [agentcore](../../packages/aws/src/agentcore/metadata.ts#L40) | 8 h | 15 min | — | — | Excluded | 15 min |
 | [agentuity](../../packages/agentuity/src/index.ts#L222) | Unknown | — | — | Yes | Excluded | 2 min |
 | [amber](../../packages/amber/src/metadata.ts#L103) | No cap | 1 h | Yes | Yes | Eligible | No cap |
 | [archil](../../packages/archil/src/metadata.ts#L143) | 30 min | — | — | Yes | Excluded | Unknown |
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
+| [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [bead](../../packages/bead/src/index.ts#L266) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
 | [beam](../../packages/beam/src/metadata.ts#L93) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
@@ -45,7 +47,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [everstack](../../packages/everstack/src/metadata.ts#L79) | No cap | — | — | Yes | Eligible | 59 min (untimed 5 min) |
 | [floo](../../packages/floo/src/index.ts#L57) | 1 h | — | — | Yes | Excluded | Unknown |
 | [freestyle](../../packages/freestyle/src/metadata.ts#L103) | No cap | — | Yes | Yes | Eligible | 1 d (untimed 5 min) |
-| [getrollouts](../../packages/getrollouts/src/index.ts#L300) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
+| [getrollouts](../../packages/getrollouts/src/index.ts#L366) | 1 h | 5 min | Yes | Yes | Excluded | 10 min (untimed 1 min) |
 | [givemeanode](../../packages/givemeanode/src/metadata.ts#L110) | No cap | — | — | — | Eligible | 10 min (untimed 1 min) |
 | [gravixlayer](../../packages/gravixlayer/src/metadata.ts#L74) | No cap | — | Yes | Yes | Eligible | Unknown (untimed 1 min) |
 | [groundbox](../../packages/groundbox/src/metadata.ts#L85) | 1 h | 1 h | Yes | Yes | Excluded | 5 min (untimed 1 min) |

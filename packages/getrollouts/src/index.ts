@@ -22,9 +22,9 @@ import type {
   RunCommandOptions,
 } from '@computesdk/provider';
 
-import { apiRequest, rawRequest } from './client';
+import { apiRequest, DEFAULT_MAX_RESPONSE_BYTES, rawRequest } from './client';
 
-export { GetrolloutsApiError, closeSessions } from './client';
+export { DEFAULT_MAX_RESPONSE_BYTES, GetrolloutsApiError, ResponseTooLargeError, closeSessions } from './client';
 
 export interface GetrolloutsConfig {
   /** API key. Falls back to the GETROLLOUTS_API_KEY environment variable. */
@@ -50,6 +50,11 @@ export interface GetrolloutsConfig {
    * hour is declared. Timeouts are sent as given either way.
    */
   lifetimePlan?: 'trial' | 'paid';
+  /**
+   * Largest file `filesystem.readFile` reads into memory, in bytes (default 512 MiB). A larger
+   * file aborts the read with ResponseTooLargeError instead of filling the process memory.
+   */
+  maxFileBytes?: number;
 }
 
 /** The native sandbox handle returned by `getInstance()`. */
@@ -67,6 +72,8 @@ export interface GetrolloutsSandbox {
   envdAccessToken?: string;
   /** Linux user for commands and files (GetrolloutsConfig.user). */
   user: 'root' | 'user';
+  /** Largest file readFile reads (GetrolloutsConfig.maxFileBytes). */
+  maxFileBytes: number;
 }
 
 /** The domain used when none is configured. */
@@ -132,6 +139,7 @@ function handleOf(config: GetrolloutsConfig, s: ApiSandbox, timeoutMs?: number):
     envdVersion: s.envdVersion,
     envdAccessToken: s.envdAccessToken,
     user: config.user ?? 'root',
+    maxFileBytes: config.maxFileBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
   };
 }
 
@@ -224,6 +232,27 @@ interface ApiVolume {
   name: string;
 }
 
+/**
+ * Unified mounts as the E2B API's volumeMounts [{ name, path }]. The API mounts by name, so a
+ * volume given by ID (a string or a handle without name) is looked up with GET /volumes/{id}; a
+ * string that is no volume ID is taken as the name. The API has no read-only mounts.
+ */
+async function volumeMountsOf(config: GetrolloutsConfig, volumes: unknown): Promise<Array<{ name: string; path: string }> | undefined> {
+  if (!isUnifiedVolumeMounts(volumes)) return undefined;
+  return Promise.all(volumes.map(async (m) => {
+    if (m.readOnly) throw new Error('getrollouts mounts volumes read-write only; readOnly is not supported');
+    const ref = resolveVolumeRef(m.volume);
+    let name = typeof m.volume === 'string' ? undefined : ref.name;
+    const id = ref.id ?? ref.name;
+    if (!name && id) {
+      const res = await apiRequest<ApiVolume>(originOf(config), 'GET', `/volumes/${encodeURIComponent(id)}`, { apiKey: requireKey(config), allow: [404] });
+      name = res.status === 404 || !res.data?.name ? id : res.data.name;
+    }
+    if (!name) throw new Error('getrollouts volume mount needs a volume ID or name');
+    return { name, path: m.mountPath };
+  }));
+}
+
 interface ApiSnapshot {
   snapshotID?: string;
   names?: string[];
@@ -262,10 +291,7 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
         const apiKey = requireKey(config);
         const timeoutMs = lifetimeOf(config, options);
         // Unified volume mounts become the E2B API's volumeMounts [{ name, path }].
-        const volumes = (options as { volumes?: unknown } | undefined)?.volumes;
-        const volumeMounts = isUnifiedVolumeMounts(volumes)
-          ? volumes.map((m: any) => ({ name: resolveVolumeRef(m.volume).name ?? resolveVolumeRef(m.volume).id, path: m.mountPath }))
-          : undefined;
+        const volumeMounts = await volumeMountsOf(config, (options as { volumes?: unknown } | undefined)?.volumes);
         // A snapshot is a template on the platform: a sandbox created with its ID boots with the
         // snapshot's memory and filesystem.
         const res = await apiRequest<ApiSandbox>(originOf(config), 'POST', '/sandboxes', {
@@ -372,6 +398,7 @@ export const getrollouts = (getrolloutsConfig: GetrolloutsConfig & ProcessRuntim
           const res = await rawRequest(envdOrigin(sandbox), 'GET', filesPath(sandbox, path), {
             headers: { ...envdHeaders(sandbox), accept: 'application/octet-stream' },
             timeoutMs: 300_000,
+            maxResponseBytes: sandbox.maxFileBytes,
           });
           if (res.status !== 200) throw envdError('read', path, res.status, res.body);
           return res.body.toString('utf8');

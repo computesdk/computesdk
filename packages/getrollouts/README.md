@@ -41,6 +41,7 @@ await sandbox.destroy()
 | `sizeTemplates` | | | Template per standard `sizeClass` (see below) |
 | `lifetimePlan` | | | `trial` or `paid`: declares that plan's lifetime limit (1 h or 24 h) instead of the trial's |
 | `user` | | `root` | User that runs commands and owns written files: `root` or `user` |
+| `maxFileBytes` | | `536870912` | Largest file `readFile` reads into memory (512 MiB); a larger one throws `ResponseTooLargeError` |
 
 ## Sandbox API
 
@@ -115,6 +116,8 @@ const sandbox = await compute.instances.create({ volumes: [{ volume, mountPath: 
 await compute.volume.list()
 await compute.volume.delete(volume.id)
 ```
+
+`volume` takes a `Volume` from `compute.volume`, a volume ID or a volume name. Mounts are read-write; `readOnly: true` is refused.
 
 ## Limitations
 
