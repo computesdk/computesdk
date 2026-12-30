@@ -492,23 +492,37 @@ interface WireCommand {
   cwd?: string;
 }
 
+const SHELL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * A command's own env as shell exports, for a Mac: they run after its
+ * create-time env file loads, so the command's env wins over the box's, as a
+ * Linux command's env wins over its container's.
+ */
+function macCommandExports(env: Record<string, string>): string {
+  return Object.entries(env).map(([name, value]) => {
+    if (!SHELL_NAME.test(name)) throw new Error(`Namespace macOS: env name "${name}" can't be exported by the Mac's shell`);
+    return `export ${name}=${shellQuote(value)}; `;
+  }).join('');
+}
+
 /**
  * `command` as a CommandService `Command`. Env and cwd go in the request's own
  * fields, so they apply to the whole command line (`echo $FOO`, `a && b`), not
  * just its first word; background runs the line detached under `nohup sh -c`.
+ * On a Mac, which has no container env, the order is the Mac's default PATH
+ * (process env), then its create-time envs, then the command's own.
  */
 function wireCommand(command: string, options?: RunCommandOptions, mac = false): WireCommand {
   const line = options?.background
     ? `nohup sh -c '${command.replace(/'/g, `'\\''`)}' > /dev/null 2>&1 &`
     : command;
-  const env: Record<string, string> = {
-    // A Mac's PATH is only /opt/nsc/bin; a caller's own PATH wins.
-    ...(mac ? { PATH: MAC_PATH } : {}),
-    ...Object.fromEntries(Object.entries(options?.env ?? {}).map(([name, value]) => [name, String(value)])),
-  };
+  const own = Object.fromEntries(Object.entries(options?.env ?? {}).map(([name, value]) => [name, String(value)]));
+  // A Mac's PATH is only /opt/nsc/bin, so its default PATH always rides as process env.
+  const env: Record<string, string> = mac ? { PATH: MAC_PATH } : own;
   return {
-    // `/bin/sh` by path on a Mac, whose PATH can't find `sh`; its create-time envs load first.
-    command: mac ? ['/bin/sh', '-c', `${MAC_ENV_PRELUDE}${line}`] : ['sh', '-c', line],
+    // `/bin/sh` by path on a Mac, whose PATH can't find `sh`.
+    command: mac ? ['/bin/sh', '-c', `${MAC_ENV_PRELUDE}${macCommandExports(own)}${line}`] : ['sh', '-c', line],
     ...(Object.keys(env).length > 0 ? { envVars: Object.entries(env).map(([name, value]) => ({ name, value })) } : {}),
     ...(options?.cwd ? { cwd: options.cwd } : {}),
   };

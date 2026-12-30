@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 //   class below Daytona's 4-core / 4 GiB Mac minimum, or one no Mac model has (32 cores)
 // - it omits the lifetime, so Daytona's 300 s default deletes the Mac mid-job, or
 //   leaves a Mac that outlives the requested timeout
+// - an idle timeout deletes a persistent Mac that its lifetime would only stop
 // - it builds a registry image or restores a Linux snapshot on a Mac
 // - a "no reserved Mac has room" refusal reads like a broken adapter, so routing
 //   can't tell capacity from failure; the same for Macs not enabled on the org
@@ -77,6 +78,14 @@ describe('daytona macOS', () => {
     mocks.createMacos.mockClear();
     await provider().instances.create({ os: 'macos' });
     expect(mocks.createMacos.mock.calls[0][1].lifecyclePolicy).toMatchObject({ timeoutSeconds: 300, onTimeout: 'delete' });
+  });
+
+  it('idles a Mac out the same way its lifetime ends it: stops a persistent Mac, deletes the rest', async () => {
+    await provider().instances.create({ os: 'macos', autoStopInterval: 15, persistent: true } as any);
+    expect(mocks.createMacos.mock.calls[0][1].lifecyclePolicy).toMatchObject({ onTimeout: 'stop', idleExpirySeconds: 15 * 60, onIdleTimeout: 'stop' });
+    mocks.createMacos.mockClear();
+    await provider().instances.create({ os: 'macos', autoStopInterval: 15 } as any);
+    expect(mocks.createMacos.mock.calls[0][1].lifecyclePolicy).toMatchObject({ onTimeout: 'delete', idleExpirySeconds: 15 * 60, onIdleTimeout: 'delete' });
   });
 
   it.each([

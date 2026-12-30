@@ -10,6 +10,8 @@ import { namespace, namespaceMetadata } from '../index';
 // - commands on a Mac target the Linux container, can't find `sh` (a Mac's PATH is
 //   only /opt/nsc/bin), or lose the caller's own PATH and env
 // - create-time envs are dropped on a Mac, where there is no container environment
+// - create-time envs override a command's own env (or its PATH), when the command's
+//   should win as on Linux: Mac PATH, then create-time envs, then the command's own
 // - a Mac instance looked up by id is treated as Linux, so its commands go to a container
 // - Linux-only options (image, volumes, snapshots, Docker socket, container fields)
 //   are silently ignored on a Mac instead of refused
@@ -102,14 +104,27 @@ describe('namespace macOS', () => {
     expect(path.value.split(':')).toEqual(expect.arrayContaining(['/opt/homebrew/bin', '/usr/bin', '/bin']));
   });
 
-  it('keeps a caller\'s own PATH and env on a Mac command', async () => {
+  it('keeps a caller\'s own PATH and env on a Mac command, set after the create-time envs load', async () => {
     const calls = mockFetch();
     const provider = namespace({ token: 't' });
     const sandbox = await provider.sandbox.create({ os: 'macos' });
-    await sandbox.runCommand('echo $FOO', { env: { FOO: 'bar', PATH: '/custom/bin' } });
-    const vars = commandCalls(calls).at(-1)!.body.command.envVars;
-    expect(vars).toEqual(expect.arrayContaining([{ name: 'FOO', value: 'bar' }, { name: 'PATH', value: '/custom/bin' }]));
-    expect(vars.filter((v: { name: string }) => v.name === 'PATH')).toHaveLength(1);
+    await sandbox.runCommand('echo $FOO', { env: { FOO: "b'ar", PATH: '/custom/bin' } });
+    const command = commandCalls(calls).at(-1)!.body.command;
+    // Only the Mac's default PATH rides as process env; the command's own env is
+    // exported in the shell line, after the env file, so it wins.
+    expect(command.envVars).toEqual([{ name: 'PATH', value: expect.stringContaining('/opt/homebrew/bin') }]);
+    const line: string = command.command[2];
+    const prelude = line.indexOf('.computesdk/env');
+    expect(prelude).toBeGreaterThan(-1);
+    expect(line.indexOf(`export FOO='b'\\''ar';`)).toBeGreaterThan(prelude);
+    expect(line.indexOf("export PATH='/custom/bin';")).toBeGreaterThan(prelude);
+    expect(line.endsWith('echo $FOO')).toBe(true);
+  });
+
+  it('refuses a command env name the Mac shell can\'t export', async () => {
+    mockFetch();
+    const sandbox = await namespace({ token: 't' }).sandbox.create({ os: 'macos' });
+    await expect(sandbox.runCommand('true', { env: { 'BAD-NAME': 'x' } })).rejects.toThrow(/BAD-NAME/);
   });
 
   it('writes create-time envs to the Mac and loads them before every command', async () => {

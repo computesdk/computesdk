@@ -143,12 +143,13 @@ async function createMacosSandbox(config: DaytonaConfig, options: CreateInstance
   if (metadata && typeof metadata === 'object') {
     createOptions.labels = Object.fromEntries(Object.entries(metadata).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
   }
-  // A persistent Mac would stop at its lifetime and keep holding the Mac's disk.
+  // A persistent Mac stops at its lifetime, keeping its disk; any other Mac is
+  // deleted. Idling out ends it the same way, so idle never deletes a persistent Mac.
   const onTimeout = createOptions.persistent === true ? 'stop' : 'delete';
   createOptions.lifecyclePolicy = {
     timeoutSeconds: lifetimeSeconds(timeoutMs),
     onTimeout,
-    ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && { idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: 'delete' }),
+    ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && { idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: onTimeout }),
     ...lifecyclePolicy,
   };
   const d = client(config);
