@@ -18,6 +18,10 @@ compute url --port 3000
 Use your application's startup flags and actual port. Inspect a background job
 with `compute logs <sandbox-id> <job-id> --follow`.
 
+Use `compute sandboxes serve --port 3000 -- npm run dev -- --host 0.0.0.0`
+to start the app, wait for the listener, and print its URL. Where managed
+previews are available, preview preparation can run while the app starts.
+
 {% endtab %}
 {% tab title="TypeScript" %}
 
