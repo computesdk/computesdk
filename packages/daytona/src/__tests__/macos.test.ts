@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // - sizing reads only the native marker, so a metadata caller passing `os` gets Linux sizes
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), createMacos: vi.fn(), createFromSnapshot: vi.fn(), createFromBuild: vi.fn(), get: vi.fn(), delete: vi.fn(),
-  reservations: vi.fn(),
+  reservations: vi.fn(), reservation: vi.fn(),
 }));
 const errors = vi.hoisted(() => {
   class DaytonaError extends Error {
@@ -36,7 +36,7 @@ vi.mock('@daytona/sdk', () => ({
     v2 = {
       create: mocks.create, createMacos: mocks.createMacos, createFromSnapshot: mocks.createFromSnapshot,
       createFromBuild: mocks.createFromBuild, get: mocks.get, delete: mocks.delete,
-      reservations: { list: mocks.reservations },
+      reservations: { list: mocks.reservations, get: mocks.reservation },
     };
   },
 }));
@@ -58,6 +58,7 @@ describe('daytona macOS', () => {
     mocks.createMacos.mockResolvedValue({ id: 'mac-1', state: 'started' });
     mocks.create.mockResolvedValue({ id: 'linux-1', state: 'started' });
     mocks.reservations.mockResolvedValue({ items: [] });
+    mocks.reservation.mockRejectedValue(new Error('not found'));
   });
 
   it('declares Linux and macOS, the same in metadata and the adapter', () => {
@@ -164,6 +165,11 @@ describe('daytona macOS', () => {
 // - with no active reservation it names a region anyway, so the account's
 //   auto-reserve may buy a 24-hour Mac nobody asked for (the SDK can't read
 //   whether auto-reserve is on)
+// - it reads only the first page of reservations: ended and released ones stay
+//   listed and auto-reserve buys a new one each time, so on an account with a
+//   long history the active reservation falls off page one and the create
+//   names no region again; or it pages without bound before every Mac create
+// - it scans the list for a reservation the caller named, missing it past page one
 // - it overrides a region or a reservation the caller named
 // - a failed reservations lookup fails the create, instead of leaving it to Daytona
 // - it looks reservations up for a Linux create
@@ -179,6 +185,7 @@ describe('daytona macOS region', () => {
     mocks.createMacos.mockResolvedValue({ id: 'mac-1', state: 'started' });
     mocks.create.mockResolvedValue({ id: 'linux-1', state: 'started' });
     mocks.reservations.mockResolvedValue({ items: [] });
+    mocks.reservation.mockRejectedValue(new Error('not found'));
   });
 
   it('names the region of the organization\'s active Mac reservation', async () => {
@@ -226,10 +233,42 @@ describe('daytona macOS region', () => {
     expect(mocks.reservations).not.toHaveBeenCalled();
   });
 
-  it('names the region of the reservation the caller named', async () => {
-    mocks.reservations.mockResolvedValue({ items: [reservation('us-east-bhm-1'), reservation('us-east-bos-1', 'active', none, 'res-mine')] });
+  it('names the region of the reservation the caller named, read by its id', async () => {
+    mocks.reservation.mockResolvedValue(reservation('us-east-bos-1', 'active', none, 'res-mine'));
     await provider().instances.create({ os: 'macos', reservation: 'res-mine' } as any);
+    expect(mocks.reservation).toHaveBeenCalledWith('res-mine');
+    expect(mocks.reservations).not.toHaveBeenCalled();
     expect(sent()).toMatchObject({ reservation: 'res-mine', region: 'us-east-bos-1' });
+    mocks.createMacos.mockClear();
+    // One that doesn't exist: name no region and let Daytona answer.
+    mocks.reservation.mockRejectedValue(new Error('not found'));
+    await provider().instances.create({ os: 'macos', reservation: 'res-gone' } as any);
+    expect(sent()).toMatchObject({ reservation: 'res-gone' });
+    expect(sent()).not.toHaveProperty('region');
+  });
+
+  it('reads past the first page of reservations to find an active one', async () => {
+    const ended = Array.from({ length: 100 }, (_, i) => reservation('us-east-bhm-1', 'released', none, `old-${i}`));
+    mocks.reservations
+      .mockResolvedValueOnce({ items: ended, nextCursor: 'page-2' })
+      .mockResolvedValueOnce({ items: [reservation('us-east-bos-1')] });
+    await provider().instances.create({ os: 'macos' });
+    expect(mocks.reservations).toHaveBeenNthCalledWith(2, { limit: 200, cursor: 'page-2' });
+    expect(sent().region).toBe('us-east-bos-1');
+  });
+
+  it('stops at the first active reservation with room, and after a bounded number of pages', async () => {
+    mocks.reservations.mockResolvedValue({ items: [reservation('us-east-bos-1')], nextCursor: 'more' });
+    await provider().instances.create({ os: 'macos' });
+    expect(mocks.reservations).toHaveBeenCalledTimes(1);
+    expect(sent().region).toBe('us-east-bos-1');
+    mocks.reservations.mockReset();
+    mocks.createMacos.mockClear();
+    // An endless list of ended reservations: give up after the cap, naming no region.
+    mocks.reservations.mockResolvedValue({ items: [reservation('us-east-bhm-1', 'released')], nextCursor: 'more' });
+    await provider().instances.create({ os: 'macos' });
+    expect(mocks.reservations).toHaveBeenCalledTimes(5);
+    expect(sent()).not.toHaveProperty('region');
   });
 
   it('leaves the create to Daytona when the reservations lookup fails', async () => {

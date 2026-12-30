@@ -115,36 +115,59 @@ const MAC_CAPACITY_CODES = new Set([
   'AUTO_RESERVE_LIMIT_REACHED', 'RESERVATION_UNAVAILABLE', 'PLACEMENT_UNAVAILABLE',
 ]);
 
+// The most pages of the organization's reservations read before a Mac create,
+// at the largest page Daytona serves. Ended and released reservations stay
+// listed, and auto-reserve buys a new one each time, so an active one can sit
+// past the first page.
+const MAC_RESERVATION_PAGES = 5;
+const MAC_RESERVATION_PAGE_SIZE = 200;
+
 /**
  * The region for a Mac create that names none. Daytona refuses a Mac create
  * without a region when the organization can use Macs in several regions (400
  * "region is required: several Mac regions are available (…)"), so name the
  * region of one of the organization's own Mac reservations: the one the caller
- * named, else an active one with room for the size, else the first active one
- * (Daytona then answers NO_FREE_SLOT, read as no Mac capacity). With no active
- * reservation, name none and let Daytona answer: a region could make the
- * organization's auto-reserve buy a 24-hour Mac, and whether auto-reserve is on
- * can't be read. A failed lookup also leaves the create to Daytona.
+ * named (read by its id), else the first active one with room for the size,
+ * else the first active one (Daytona then answers NO_FREE_SLOT, read as no Mac
+ * capacity). With no active reservation, name none and let Daytona answer: a
+ * region could make the organization's auto-reserve buy a 24-hour Mac, and
+ * whether auto-reserve is on can't be read. A failed lookup also leaves the
+ * create to Daytona, with what was read before it.
  */
 async function macReservationRegion(
   d: DaytonaV2Client, reservationId: unknown, resources: { cpu?: number; memoryMib?: number; diskMib?: number } | undefined,
 ): Promise<string | undefined> {
-  let reservations: readonly MacReservation[];
-  try {
-    reservations = (await d.reservations.list({ limit: 100 })).items;
-  } catch {
-    return undefined;
-  }
   if (typeof reservationId === 'string' && reservationId !== 'new') {
-    return reservations.find((reservation) => reservation.id === reservationId)?.region;
+    try {
+      return (await d.reservations.get(reservationId)).region;
+    } catch {
+      return undefined;
+    }
   }
-  const active = reservations.filter((reservation) => reservation.status === 'active');
   const hasRoom = ({ capacity, resourcesUsed: used }: MacReservation) => capacity === undefined || (
     capacity.cores - used.cores >= (resources?.cpu ?? 1)
     && capacity.memoryMib - used.memoryMib >= (resources?.memoryMib ?? 1)
     && capacity.diskMib - used.diskMib >= (resources?.diskMib ?? 1)
   );
-  return (active.find(hasRoom) ?? active[0])?.region;
+  let firstActive: MacReservation | undefined;
+  let cursor: string | undefined;
+  try {
+    for (let page = 0; page < MAC_RESERVATION_PAGES; page++) {
+      const { items, nextCursor } = await d.reservations.list({
+        limit: MAC_RESERVATION_PAGE_SIZE, ...(cursor !== undefined && { cursor }),
+      });
+      for (const reservation of items) {
+        if (reservation.status !== 'active') continue;
+        if (hasRoom(reservation)) return reservation.region;
+        firstActive ??= reservation;
+      }
+      if (nextCursor === undefined) break;
+      cursor = nextCursor;
+    }
+  } catch {
+    // A failed page: go with what was read.
+  }
+  return firstActive?.region;
 }
 
 /**
