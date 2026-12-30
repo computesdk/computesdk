@@ -399,6 +399,36 @@ describe("miosa provider", () => {
       expect((error as Error & { cause?: unknown }).cause).toBeDefined();
     });
 
+    it("should send a command again when MIOSA refuses it because another command is running", async () => {
+      // The account API's form of the refusal runner-transport.test.ts
+      // covers: it comes back before the command starts, so the command can
+      // go again once the other one ends.
+      const sandbox = await createSandbox();
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: {
+                message:
+                  "another command is executing in this sandbox; retry shortly",
+              },
+            },
+            409,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({ data: { stdout: "hello\n", stderr: "", exit_code: 0 } }),
+        );
+
+      const result = await sandbox.runCommand("echo hello");
+
+      expect(result).toMatchObject({ stdout: "hello\n", exitCode: 0 });
+      const execs = fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith(`/sandboxes/${sandbox.sandboxId}/exec`),
+      );
+      expect(execs).toHaveLength(2);
+    });
+
     it("should still return a nonzero command exit as a result", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(
