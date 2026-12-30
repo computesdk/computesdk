@@ -19,6 +19,7 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  RegionResolver,
   SnapshotCapabilities,
 } from '@computesdk/provider';
 
@@ -116,6 +117,11 @@ export const lumicageSizes: InstanceSizeResolver<LumiCageConfig> = (config, prof
   return { status: 'supported', nativeOptions: { templateId } };
 };
 
+/** LumiCage runs one region, Singapore (README), and takes no region option. */
+export const lumicageRegions: RegionResolver<LumiCageConfig> = {
+  support: () => ({ placement: 'fixed', regions: { 'ap-southeast': ['singapore'] } }),
+};
+
 /**
  * The provider's declarations for a config, matching `lumicage(config)`:
  * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.pause`, `sandbox.commandLimit`,
@@ -136,7 +142,7 @@ export function lumicageMetadata(config: LumiCageConfig = {}): {
   return {
     name: 'lumicage',
     sizes: createInstanceSizeManager(config, lumicageSizes),
-    regions: createRegionManager(config),
+    regions: createRegionManager(config, lumicageRegions),
     sandbox: {
       lifetime: { ...lifetimeForPlan('lumicage', lumicageLifetime, config.lifetimePlan), extendable: true },
       pause: lumicagePauseCapabilities,

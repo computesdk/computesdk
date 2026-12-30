@@ -64,7 +64,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [lightning](../../packages/lightning/src/metadata.ts#L91) | No cap | — | Yes | Yes | Eligible | 30 s |
 | [lithosbox](../../packages/lithosbox/src/metadata.ts#L81) | No cap | — | — | Yes | Eligible | No cap (untimed 110 s) |
 | [lizard](../../packages/lizard/src/index.ts#L57) | 1 h | 5 min | Yes | Yes | Excluded | 5 min (untimed 1 min) |
-| [lumicage](../../packages/lumicage/src/metadata.ts#L40) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
+| [lumicage](../../packages/lumicage/src/metadata.ts#L41) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [luxor](../../packages/luxor/src/metadata.ts#L102) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | Yes | Eligible | Unknown |

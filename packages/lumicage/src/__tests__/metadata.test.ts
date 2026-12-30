@@ -51,6 +51,10 @@ describe('lumicageMetadata', () => {
     expect(declarations(lumicageMetadata as never, config)).toEqual(declarations(lumicage as never, config));
   });
 
+  it('declares its one fixed region, Singapore', () => {
+    expect(lumicageMetadata().regions.support()).toMatchObject({ placement: 'fixed', regions: { 'ap-southeast': ['singapore'] } });
+  });
+
   it('declares memory + rootfs snapshots that keep the source', () => {
     expect(lumicageMetadata().snapshot.capabilities).toEqual({ scope: 'rootfs', memory: true, destroysSource: false });
   });

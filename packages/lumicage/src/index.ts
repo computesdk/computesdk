@@ -21,6 +21,7 @@ import {
   lumicageCommandLimit,
   lumicageLifetime,
   lumicagePauseCapabilities,
+  lumicageRegions,
   lumicageSizes,
   lumicageSnapshotCapabilities,
   type LumiCageConfig,
@@ -103,6 +104,7 @@ const connectionOptions = (config: LumiCageConfig) => ({
 export const lumicage = (config: LumiCageConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, LumiCageConfig>({
   name: 'lumicage',
   sizes: lumicageSizes,
+  regions: lumicageRegions,
   methods: {
     instances: {
       create: async (config: LumiCageConfig, options?: CreateInstanceOptions) => {
