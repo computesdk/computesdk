@@ -42,6 +42,7 @@ import {
   styneRegions,
   styneSizes,
   stynePauseCapabilities,
+  styneSnapshotCapabilities,
 } from './metadata';
 import type { StyneConfig, StyneSize } from './metadata';
 
@@ -817,8 +818,7 @@ const defineStyne = (config: StyneConfig) => defineProvider<StyneInstance, Styne
     },
 
     snapshot: {
-      // Snapshots keep memory, processes and the root filesystem; the source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, fork: true },
+      capabilities: styneSnapshotCapabilities,
       create: (config, instanceId, options?: CreateSnapshotOptions) =>
         createSnapshot(resolveConfig(config), instanceId, options?.name),
       list: (config, options) => listSnapshots(resolveConfig(config), options),

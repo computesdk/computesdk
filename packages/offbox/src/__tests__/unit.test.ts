@@ -343,6 +343,7 @@ describe('declarations', () => {
     const p = provider()
     expect(p.sandbox.pause).toEqual({ memory: true })
     expect(p.snapshot?.capabilities).toMatchObject({ scope: 'rootfs', memory: false, fork: true, readiness: 'eventual' })
+    expect(meta.snapshot?.capabilities).toEqual(p.snapshot?.capabilities)
   })
 
   it('sizes every class up to 16 vCPUs exactly', () => {

@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface LightningConfig {
@@ -103,6 +104,17 @@ export const lightningCommandLimit: DeclaredCommandLimit = { maxMs: 30_000 };
 export const lightningPauseCapabilities: PauseCapabilities = { memory: false, createOptions: { persistent: true } };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `Sandbox.createSnapshot()` captures a running sandbox's filesystem (no memory) and waits
+ * until the snapshot is `ready`; `create({ snapshotId })` boots it through `Sandbox.create`'s
+ * `snapshotId`. /tmp (and other platform defaults) are not kept, so data that must survive a
+ * restore lives under $HOME.
+ */
+export const lightningSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false, excludes: ['/tmp'] };
+
+/**
  * The provider's declarations for a config, matching `lightning(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -112,11 +124,13 @@ export function lightningMetadata(config: LightningConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'lightning',
     sizes: createInstanceSizeManager(config, lightningSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...lightningLifetime, extendable: true }, pause: lightningPauseCapabilities, commandLimit: lightningCommandLimit },
+    snapshot: { capabilities: lightningSnapshotCapabilities },
   };
 }

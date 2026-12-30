@@ -12,6 +12,7 @@ import type {
   DeclaredCommandLimit, LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface BriqConfig {
@@ -65,6 +66,21 @@ export const briqPauseCapabilities: PauseCapabilities = { memory: false };
 export const briqCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 30_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ */
+export const briqSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  excludes: ['/tmp', '/run', '/dev', '/etc/hosts', '/etc/hostname', '/etc/resolv.conf'],
+  fork: true,
+  readiness: 'immediate',
+  createOptions: { snapshotVolume: true },
+};
+
+/**
  * The provider's declarations for a config, matching `briq(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -74,11 +90,13 @@ export function briqMetadata(config: BriqConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'briq',
     sizes: createInstanceSizeManager(config, briqSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...briqLifetime, extendable: false }, commandLimit: briqCommandLimit, pause: briqPauseCapabilities },
+    snapshot: { capabilities: briqSnapshotCapabilities },
   };
 }

@@ -12,6 +12,7 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `TangleConfig` without `@tangle-network/sandbox` types. */
@@ -52,6 +53,18 @@ export const tangleCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defa
 export const tanglePauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A workspace snapshot (`sandbox.snapshot()`) keeps the files under
+ * `/home/agent`, not the rest of the root filesystem or memory, and leaves the
+ * source running; `create({ snapshotId })` boots a new sandbox with that
+ * workspace, any number of times. The capture can answer before its remote
+ * copy is synced, so restore after `snapshot.waitUntilReady` (README, Snapshots).
+ */
+export const tangleSnapshotCapabilities: SnapshotCapabilities = { scope: 'volume', path: '/home/agent', memory: false, destroysSource: false, fork: true, readiness: 'eventual' };
+
+/**
  * The provider's declarations for a config, matching `tangle(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -61,11 +74,13 @@ export function tangleMetadata(config: TangleMetadataConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'tangle',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...tangleLifetime, extendable: false }, commandLimit: tangleCommandLimit, pause: tanglePauseCapabilities },
+    snapshot: { capabilities: tangleSnapshotCapabilities },
   };
 }

@@ -29,6 +29,7 @@ import {
   tuistOs,
   tuistPause,
   tuistSizes,
+  tuistSnapshotCapabilities,
 } from './metadata';
 import type { TuistConfig, TuistPlatform } from './metadata';
 
@@ -588,9 +589,7 @@ const provider = defineProvider<TuistSandbox, TuistConfig>({
     },
 
     snapshot: {
-      // Saving pauses a running sandbox, copies its disks and resumes it;
-      // memory and processes are not kept, and a restore is a new sandbox.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' },
+      capabilities: tuistSnapshotCapabilities,
 
       create: async (config, instanceId, options: CreateSnapshotOptions = {}) => {
         const client = new TuistClient(config);

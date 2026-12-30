@@ -7,7 +7,7 @@
 
 import { RunloopSDK, type Runloop } from "@runloop/api-client";
 import { defineProvider } from "@computesdk/provider";
-import { runloopCommandLimit, runloopLifetime, runloopSizes } from "./metadata";
+import { runloopCommandLimit, runloopLifetime, runloopSizes, runloopSnapshotCapabilities, runloopConcurrentCommands } from "./metadata";
 import type { RunloopConfig } from "./metadata";
 
 export { runloopMetadata } from "./metadata";
@@ -489,6 +489,7 @@ export const runloop = defineProvider<
       // `keepAlive` only resets an idle timer; nothing lengthens the keep-alive.
       lifetime: runloopLifetime,
       commandLimit: runloopCommandLimit,
+      concurrentCommands: runloopConcurrentCommands,
       create: async (config: RunloopConfig, options?: CreateInstanceOptions) => {
         const timeout = config.timeout;
 
@@ -693,6 +694,7 @@ export const runloop = defineProvider<
     },
 
     snapshot: {
+      capabilities: runloopSnapshotCapabilities,
       create: async (config: RunloopConfig, sandboxId: string, options?: CreateSnapshotOptions) => {
         const client = getRunloopClient(config);
         const snapshotParams: Runloop.DevboxSnapshotDiskParams = {};

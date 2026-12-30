@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from "@computesdk/provider";
-import type { DeclaredCommandLimit, InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
+import type { DeclaredCommandLimit, InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from "@computesdk/provider";
 
 export type MiosaRuntime = "firecracker" | "soma" | "auto";
 export type MiosaRuntimeProfile = "standard" | "soma" | "auto";
@@ -206,6 +206,27 @@ export const miosaCommandLimit = { unknown: true, defaultMs: 30_000 } as const;
 export const miosaPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { runtime: "firecracker" } };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Native SOMA XFS reflink COW snapshots (and Firecracker checkpoints)
+ * on the account API (runnerMode: false): POST /sandboxes/:id/snapshots.
+ * Declaring createOptions: { runnerMode: false } ensures callers that
+ * apply snapshot.capabilities.createOptions create snapshotable sandboxes
+ * on the account API without overriding runtime (so SOMA remains default
+ * and explicit Firecracker callers keep runtime: "firecracker").
+ */
+export const miosaSnapshotCapabilities: SnapshotCapabilities = {
+  scope: "rootfs",
+  memory: true,
+  destroysSource: false,
+  source: "kept",
+  fork: true,
+  readiness: "immediate",
+  createOptions: { runnerMode: false },
+};
+
+/**
  * The provider's declarations for a config, matching `miosa(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -215,11 +236,13 @@ export function miosaMetadata(config: MiosaConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: "miosa",
     sizes: createInstanceSizeManager(config, miosaSizes),
     regions: createRegionManager(config, miosaRegions),
     sandbox: { lifetime: { ...miosaLifetime, extendable: false }, pause: miosaPauseCapabilities, commandLimit: miosaCommandLimit },
+    snapshot: { capabilities: miosaSnapshotCapabilities },
   };
 }

@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { DeclaredCommandLimit, InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import type { DeclaredCommandLimit, InstanceSizeResolver, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager, SnapshotCapabilities } from '@computesdk/provider';
 
 export interface MicrosandboxPort {
   /** Host TCP port. Local backend only. */
@@ -74,6 +74,34 @@ export function microsandboxCommandLimit(backend: 'local' | 'cloud' | undefined)
 export const microsandboxLocalPauseCapabilities: PauseCapabilities = { memory: true };
 export const microsandboxCloudPauseCapabilities: PauseCapabilities = { memory: false };
 
+/**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one. Local takes live full-memory fork snapshots.
+ */
+export const microsandboxLocalSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: true,
+  destroysSource: false,
+  source: 'kept',
+  fork: true,
+  readiness: 'immediate',
+};
+
+/**
+ * Cloud takes live disk-only snapshots of running sandboxes (ephemeral or
+ * persistent), falling back to stop-capture-restart for persistent sandboxes
+ * on older cloud backends; `/tmp` is not kept.
+ */
+export const microsandboxCloudSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  excludes: ['/tmp'],
+  fork: true,
+  readiness: 'immediate',
+};
+
 /** The same for the cloud and local backends. */
 export const microsandboxSizes: InstanceSizeResolver<MicrosandboxMetadataConfig> = (_config, profile, options) => {
   if ((options as { memoryMib?: unknown } | undefined)?.memoryMib !== undefined) {
@@ -96,15 +124,23 @@ export const microsandboxSizes: InstanceSizeResolver<MicrosandboxMetadataConfig>
 };
 
 /**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`):
+ * `builder.image(...)` takes the ref itself (the default is `alpine:3.21`).
+ */
+export const microsandboxOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `microsandbox(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
- * them, without the SDK.
+ * `regions`, `sandbox.lifetime`, `sandbox.pause`, `sandbox.commandLimit` and
+ * `snapshot.capabilities`, built the same way `defineProvider` builds them,
+ * without the SDK.
  */
 export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'microsandbox',
@@ -117,6 +153,13 @@ export function microsandboxMetadata(config: MicrosandboxMetadataConfig = {}): {
         config.backend === 'local'
           ? microsandboxLocalPauseCapabilities
           : microsandboxCloudPauseCapabilities,
+      ociImages: microsandboxOciImages,
+    },
+    snapshot: {
+      capabilities:
+        config.backend === 'local'
+          ? microsandboxLocalSnapshotCapabilities
+          : microsandboxCloudSnapshotCapabilities,
     },
   };
 }

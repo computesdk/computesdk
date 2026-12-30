@@ -1,5 +1,5 @@
 /**
- * What LumiCage declares — sizes, regions, lifetime, pause, and command limit — without `e2b`.
+ * What LumiCage declares — sizes, regions, lifetime, pause, command limit, and snapshots — without `e2b`.
  * `index.ts` passes these to `defineProvider`; `lumicageMetadata` is published as
  * `@computesdk/lumicage/metadata` for callers that only need to price, size, or route.
  * Keep SDK imports out of this file.
@@ -19,6 +19,8 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  RegionResolver,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /** The domain used when none is configured. */
@@ -53,6 +55,16 @@ export const lumicageCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /** What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same. */
 export const lumicagePauseCapabilities: PauseCapabilities = { memory: true };
+
+/**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A memory + rootfs snapshot (`sandbox.createSnapshot()`, served by LumiCage's
+ * E2B API); the source is paused while it is taken, then keeps running.
+ * `create({ snapshotId })` boots it like a template (`Sandbox.create(snapshotId)`).
+ */
+export const lumicageSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
 
 export interface LumiCageConfig {
   /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY. */
@@ -105,10 +117,16 @@ export const lumicageSizes: InstanceSizeResolver<LumiCageConfig> = (config, prof
   return { status: 'supported', nativeOptions: { templateId } };
 };
 
+/** LumiCage runs one region, Singapore (README), and takes no region option. */
+export const lumicageRegions: RegionResolver<LumiCageConfig> = {
+  support: () => ({ placement: 'fixed', regions: { 'ap-southeast': ['singapore'] } }),
+};
+
 /**
  * The provider's declarations for a config, matching `lumicage(config)`:
- * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.pause`, and `sandbox.commandLimit`,
- * built the same way `defineProvider` builds them, without the `e2b` SDK.
+ * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.pause`, `sandbox.commandLimit`,
+ * and `snapshot.capabilities`, built the same way `defineProvider` builds them,
+ * without the `e2b` SDK.
  */
 export function lumicageMetadata(config: LumiCageConfig = {}): {
   readonly name: string;
@@ -119,15 +137,17 @@ export function lumicageMetadata(config: LumiCageConfig = {}): {
     readonly pause?: PauseCapabilities;
     readonly commandLimit?: DeclaredCommandLimit;
   };
+  readonly snapshot: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'lumicage',
     sizes: createInstanceSizeManager(config, lumicageSizes),
-    regions: createRegionManager(config),
+    regions: createRegionManager(config, lumicageRegions),
     sandbox: {
       lifetime: { ...lifetimeForPlan('lumicage', lumicageLifetime, config.lifetimePlan), extendable: true },
       pause: lumicagePauseCapabilities,
       commandLimit: lumicageCommandLimit,
     },
+    snapshot: { capabilities: lumicageSnapshotCapabilities },
   };
 }

@@ -16,6 +16,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface StyneConfig {
@@ -133,6 +134,14 @@ export const styneCommandLimit: DeclaredCommandLimit = { unknown: true };
 export const stynePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Snapshots keep memory, processes and the root filesystem; the source keeps running.
+ */
+export const styneSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false, fork: true };
+
+/**
  * The provider's declarations for a config, matching `styne(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them.
@@ -142,11 +151,13 @@ export function styneMetadata(config: StyneConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'styne',
     sizes: createInstanceSizeManager(config, styneSizes),
     regions: createRegionManager(config, styneRegions),
     sandbox: { lifetime: { ...styneLifetimeFor(config), extendable: true }, pause: stynePauseCapabilities, commandLimit: styneCommandLimit },
+    snapshot: { capabilities: styneSnapshotCapabilities },
   };
 }

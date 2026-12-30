@@ -23,7 +23,7 @@ import type {
 } from '@computesdk/provider';
 import type { Snapshot } from 'computesdk';
 
-import { instaboxCommandLimit, instaboxLifetime, instaboxPause, instaboxSizes } from './metadata';
+import { instaboxCommandLimit, instaboxLifetime, instaboxPause, instaboxSizes, instaboxSnapshotCapabilities } from './metadata';
 import type { InstaboxConfig } from './metadata';
 
 export { INSTABOX_SIZES, instaboxMetadata } from './metadata';
@@ -253,9 +253,7 @@ export const instabox = (config: InstaboxConfig & ProcessRuntimeOptions = {}) =>
     },
 
     snapshot: {
-      // A snapshot keeps the machine's system disk and /data, not its memory or running programs. A running machine
-      // is saved live and keeps running; the snapshot is `pending` until saved, so wait with waitUntilReady().
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' },
+      capabilities: instaboxSnapshotCapabilities,
       create: async (config: InstaboxConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<Snapshot> => {
         const sandbox = await connect(config, instanceId);
         const name = options?.name ?? `snapshot-${Date.now()}`;

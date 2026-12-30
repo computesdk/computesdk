@@ -1,5 +1,6 @@
 /**
- * What Namespace declares — sizes — without the Compute/Storage API runtime.
+ * What Namespace declares — sizes, lifetime, command limit and snapshots —
+ * without the Compute/Storage API runtime.
  * `index.ts` passes these to `defineProvider`; `namespaceMetadata` is published
  * as `@computesdk/namespace/metadata` for callers that only need to price, size
  * or route. Keep SDK and runtime imports out of this file.
@@ -22,6 +23,8 @@ import type {
   InstanceSizeSupport,
   LifetimeCapabilities,
   RegionManager,
+  SnapshotCapabilities,
+  DockerCapabilities,
 } from '@computesdk/provider';
 
 /** Opt-in persistent volume that makes a sandbox snapshot-capable. */
@@ -221,23 +224,66 @@ export const namespaceLifetime = { unknown: true, defaultMs: NAMESPACE_DEFAULT_T
 // response headers, whatever `timeout` (Connect-Timeout-Ms) asks for.
 export const namespaceCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
 
+/** Where the snapshot volume mounts when `snapshotVolume` names no `mountPath`. */
+export const DEFAULT_SNAPSHOT_MOUNT_PATH = '/workspace';
+
+/**
+ * What a snapshot keeps (`provider.snapshot.capabilities`), on Linux instances (a Mac
+ * refuses `snapshotVolume` and `snapshotId`). Only the opt-in
+ * persistent volume (`snapshotVolume`) is snapshotted, never the rootfs:
+ * Namespace snapshots a volume when its instance shuts down, so
+ * `snapshot.create` destroys the source to take it. `create({ snapshotId })`
+ * seeds a new persistent volume from the snapshot and mounts it at `path`.
+ */
+export const namespaceSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'volume',
+  path: DEFAULT_SNAPSHOT_MOUNT_PATH,
+  memory: false,
+  destroysSource: true,
+  createOptions: { snapshotVolume: true },
+};
+
+/**
+ * Overlapping `runCommand` calls run side by side (`provider.sandbox.concurrentCommands`):
+ * each is its own `RunCommandSync` call to the instance's command service.
+ */
+export const namespaceConcurrentCommands = true;
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): it is the
+ * container's `image_ref` (without one, `builtin:base` boots). A Mac runs no container
+ * and refuses `image`.
+ */
+export const namespaceOciImages = true;
+
+/**
+ * A running Docker daemon (`provider.sandbox.docker`): `dockerSockPath` mounts the
+ * instance's managed dockerd socket into the container. The daemon runs on the micro-VM;
+ * dockerd cannot run inside a Namespace container (no NET_ADMIN for iptables or overlay).
+ * A Mac runs no container and refuses `dockerSockPath`.
+ */
+export const namespaceDocker: DockerCapabilities = { createOptions: { dockerSockPath: '/var/run/docker.sock' } };
+
 /**
  * The provider's declarations for a config, matching `namespace(config)`:
- * `sizes`, `regions` and `sandbox.lifetime`, built the same way `defineProvider`
- * builds them, without loading the full adapter.
+ * `sizes`, `regions`, `sandbox.lifetime`, `sandbox.commandLimit` and
+ * `snapshot.capabilities`, built the same way `defineProvider` builds them,
+ * without loading the full adapter.
  */
 export function namespaceMetadata(config: NamespaceConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly os: InstanceOsManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly concurrentCommands?: true; readonly ociImages?: true; readonly docker?: DockerCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'namespace',
     sizes: createInstanceSizeManager(config, namespaceSizes),
     regions: createRegionManager(config),
     os: createOsManager(config, namespaceOs),
-    sandbox: { lifetime: { ...namespaceLifetime, extendable: true }, commandLimit: namespaceCommandLimit },
+    sandbox: { lifetime: { ...namespaceLifetime, extendable: true }, commandLimit: namespaceCommandLimit, concurrentCommands: namespaceConcurrentCommands, ociImages: namespaceOciImages, docker: namespaceDocker },
+    snapshot: { capabilities: namespaceSnapshotCapabilities },
   };
 }

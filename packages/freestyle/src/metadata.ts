@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `FreestyleConfig` without `freestyle` SDK types. */
@@ -114,6 +115,16 @@ export const freestyleLifetime = { unbounded: true } as const;
 export const freestyleCommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000, defaultMs: 300_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A Freestyle snapshot captures the whole VM, memory and disk, and
+ * leaves the source running; it outlives its (ephemeral) source VM. Live-checked:
+ * the whole ext4 rootfs (/tmp, /root) and running processes survive a restore.
+ */
+export const freestyleSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `freestyle(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -123,11 +134,13 @@ export function freestyleMetadata(config: FreestyleMetadataConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'freestyle',
     sizes: createInstanceSizeManager(config, freestyleSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...freestyleLifetime, extendable: true }, pause: freestylePauseCapabilities, commandLimit: freestyleCommandLimit },
+    snapshot: { capabilities: freestyleSnapshotCapabilities },
   };
 }

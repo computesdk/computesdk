@@ -24,7 +24,7 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
-import { lithosboxLifetime, lithosboxCommandLimit, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities } from './metadata'
+import { lithosboxLifetime, lithosboxCommandLimit, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities, lithosboxSnapshotCapabilities } from './metadata'
 import type { LithosBoxConfig } from './metadata'
 
 export { lithosboxMetadata }
@@ -719,10 +719,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
     },
 
     snapshot: {
-      // A snapshot captures the whole running sandbox (disk, memory and
-      // processes) and leaves it running. Restoring creates a new sandbox
-      // with its own id: create({ snapshotId }).
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: lithosboxSnapshotCapabilities,
 
       create: async (config: ConfigWithApi, sandboxId: string): Promise<LithosBoxSnapshot> => {
         const d = await getApi(config).request<SnapshotDocument>('POST', `/vms/${encodeURIComponent(sandboxId)}/snapshot`,

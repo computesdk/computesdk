@@ -14,6 +14,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 export interface GravixLayerConfig {
@@ -88,6 +89,15 @@ export const gravixlayerCommandLimit: DeclaredCommandLimit = { unknown: true, de
 export const gravixlayerPauseCapabilities: PauseCapabilities = { memory: true }
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Hot snapshots (the default) keep the whole rootfs, `/tmp` included,
+ * and running processes. The source keeps running.
+ */
+export const gravixlayerSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false }
+
+/**
  * The provider's declarations for a config, matching `gravixlayer(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without the SDK.
@@ -97,11 +107,13 @@ export function gravixlayerMetadata(config: GravixLayerConfig = {}): {
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'gravixlayer',
     sizes: createInstanceSizeManager(config, gravixlayerSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...gravixlayerLifetime, extendable: true }, pause: gravixlayerPauseCapabilities, commandLimit: gravixlayerCommandLimit },
+    snapshot: { capabilities: gravixlayerSnapshotCapabilities },
   }
 }

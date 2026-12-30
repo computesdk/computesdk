@@ -16,6 +16,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 export interface UnoClientOptions {
@@ -121,6 +122,20 @@ export const unoLifetime = { unbounded: true } as const;
 export const unoCommandLimit: DeclaredCommandLimit = { maxMs: 3_600_000, defaultMs: 300_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ */
+export const unoSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  excludes: ['/tmp'],
+  fork: true,
+  readiness: 'immediate',
+}
+
+/**
  * The provider's declarations for a config, matching `uno(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them.
@@ -130,11 +145,13 @@ export function unoMetadata(config: UnoConfig = {}): {
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'uno',
     sizes: createInstanceSizeManager(config, unoSizes),
     regions: createRegionManager(config, unoRegions),
     sandbox: { lifetime: { ...unoLifetime, extendable: false }, commandLimit: unoCommandLimit, pause: unoPauseCapabilities },
+    snapshot: { capabilities: unoSnapshotCapabilities },
   }
 }

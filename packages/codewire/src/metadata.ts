@@ -15,6 +15,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export type CodewireIsolationTier = 'standard' | 'gvisor' | 'confidential';
@@ -111,6 +112,24 @@ export const codewireCommandLimit: DeclaredCommandLimit = { unknown: true, defau
 export const codewirePauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Codewire SnapshotService captures a running standard VM live via
+ * Cloud Hypervisor vm.snapshot (memory, processes, tmpfs, rootfs, and
+ * /workspace) without stopping the source VM, and restores copies into
+ * new environments via source_snapshot_id.
+ */
+export const codewireSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: true,
+  destroysSource: false,
+  source: 'kept',
+  fork: true,
+  readiness: 'eventual',
+};
+
+/**
  * The provider's declarations for a config, matching `codewire(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -120,11 +139,13 @@ export function codewireMetadata(config: CodewireConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'codewire',
     sizes: createInstanceSizeManager(config, codewireSizes),
     regions: createRegionManager(config, codewireRegions),
     sandbox: { lifetime: { ...codewireLifetime, extendable: true }, pause: codewirePauseCapabilities, commandLimit: codewireCommandLimit },
+    snapshot: { capabilities: codewireSnapshotCapabilities },
   };
 }

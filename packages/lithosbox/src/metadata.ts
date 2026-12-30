@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 export interface LithosBoxConfig {
@@ -86,6 +87,16 @@ export const lithosboxLifetime = { unbounded: true } as const;
 export const lithosboxCommandLimit: DeclaredCommandLimit = { unbounded: true, defaultMs: 110_000 }
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A snapshot captures the whole running sandbox (disk, memory and
+ * processes) and leaves it running. Restoring creates a new sandbox
+ * with its own id: create({ snapshotId }).
+ */
+export const lithosboxSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false }
+
+/**
  * The provider's declarations for a config, matching `lithosbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without loading the full adapter.
@@ -95,11 +106,13 @@ export function lithosboxMetadata(config: LithosBoxConfig = {}): {
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'lithosbox',
     sizes: createInstanceSizeManager(config, lithosboxSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...lithosboxLifetime, extendable: false }, pause: lithosboxPauseCapabilities, commandLimit: lithosboxCommandLimit },
+    snapshot: { capabilities: lithosboxSnapshotCapabilities },
   }
 }

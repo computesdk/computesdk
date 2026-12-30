@@ -15,6 +15,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface NovitaConfig {
@@ -117,6 +118,16 @@ export const novitaCommandLimit: DeclaredCommandLimit = { unknown: true, default
 export const novitaPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `sandbox.createSnapshot` captures the rootfs and memory, and
+ * `create({ snapshotId })` boots it the way it boots a template. The source
+ * keeps running.
+ */
+export const novitaSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `novita(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -126,11 +137,13 @@ export function novitaMetadata(config: NovitaConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'novita',
     sizes: createInstanceSizeManager(config, novitaSizes),
     regions: createRegionManager(config, novitaRegions),
     sandbox: { lifetime: { ...novitaLifetimeFor(config), extendable: true }, pause: novitaPauseCapabilities, commandLimit: novitaCommandLimit },
+    snapshot: { capabilities: novitaSnapshotCapabilities },
   };
 }

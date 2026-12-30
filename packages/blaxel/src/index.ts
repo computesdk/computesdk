@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { SANDBOX_API_IMAGE, SANDBOX_API_PATH, SandboxInstance, Snapshot, VolumeInstance, deleteImage, deleteImageTag, getImage, getSandbox, initialize, listImages, listImageTags, settings, updateSandbox } from '@blaxel/core';
 import type { ImageSummary as BlaxelImage, ImageTag as BlaxelImageTag } from '@blaxel/core';
 import { defineProvider, createConfigGate, createConfigStamp, lifetimeSeconds, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { blaxelLifetimeFor, blaxelCommandLimit, blaxelRegions, blaxelSizes, blaxelPauseCapabilities } from './metadata';
+import { blaxelLifetimeFor, blaxelCommandLimit, blaxelRegions, blaxelSizes, blaxelPauseCapabilities, blaxelSnapshotCapabilities, blaxelDocker } from './metadata';
 import type { BlaxelConfig } from './metadata';
 
 export { BLAXEL_SIZE_MEMORY, blaxelMetadata } from './metadata';
@@ -444,6 +444,7 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 			// Plan-dependent TTL limits (see blaxelLifetime); `lifetimePlan` states the account's tier.
 			lifetime: blaxelLifetimeFor(config),
 			commandLimit: blaxelCommandLimit,
+			docker: blaxelDocker,
 			extendLifetime: async (sandbox: SandboxInstance, ms: number) => {
 				const name = sandboxName(sandbox);
 				await withBlaxelInstance(sandbox, async () => {
@@ -641,10 +642,7 @@ export const blaxel = (config: BlaxelConfig & ProcessRuntimeOptions) => definePr
 		},
 
 		snapshot: {
-			// Live-observed: a fork restores the whole overlay rootfs (/tmp, home
-			// and /opt included) and the source's running processes; the source
-			// keeps running.
-			capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+			capabilities: blaxelSnapshotCapabilities,
 
 			create: async (config: BlaxelConfig, sandboxId: string, options?: CreateSnapshotOptions) =>
 				withBlaxelConfig(config, async () => {

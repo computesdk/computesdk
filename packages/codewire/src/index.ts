@@ -48,6 +48,7 @@ import {
   codewireRegions,
   codewireSizes,
   codewirePauseCapabilities,
+  codewireSnapshotCapabilities,
 } from './metadata';
 import type { CodewireConfig, CodewireIsolationTier } from './metadata';
 
@@ -876,18 +877,7 @@ export const codewire = defineProvider<
     },
 
     snapshot: {
-      // Codewire SnapshotService captures a running standard VM live via
-      // Cloud Hypervisor vm.snapshot (memory, processes, tmpfs, rootfs, and
-      // /workspace) without stopping the source VM, and restores copies into
-      // new environments via source_snapshot_id.
-      capabilities: {
-        scope: 'rootfs',
-        memory: true,
-        destroysSource: false,
-        source: 'kept',
-        fork: true,
-        readiness: 'eventual',
-      },
+      capabilities: codewireSnapshotCapabilities,
 
       create: async (
         config: ConfigWithContext,

@@ -7,7 +7,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeClass, InstanceSizeResolver, RegionResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from '@computesdk/provider';
 
 /** Subset of `SailConfig` without `@sailresearch/sdk` types. */
 export interface SailMetadataConfig {
@@ -94,6 +94,16 @@ export const sailCommandLimit: DeclaredCommandLimit = { unknown: true };
 export const sailPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A checkpoint saves the Sailbox's memory and disk and leaves it
+ * running; `create({ snapshotId })` starts a new Sailbox from it.
+ * `/tmp` lives on the root disk, so the whole filesystem is kept.
+ */
+export const sailSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `sail(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -103,11 +113,13 @@ export function sailMetadata(config: SailMetadataConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, sailSizes),
     regions: createRegionManager(config, sailRegions),
     sandbox: { lifetime: { ...sailLifetime, extendable: false }, commandLimit: sailCommandLimit, pause: sailPauseCapabilities },
+    snapshot: { capabilities: sailSnapshotCapabilities },
   };
 }

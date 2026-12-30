@@ -33,6 +33,7 @@ import type {
   LifetimeCapabilities,
   DeclaredLifetime,
   DeclaredCommandLimit,
+  DockerCapabilities,
   CreateVolumeOptions,
   ListVolumesOptions,
   ProcessRuntimeOptions,
@@ -391,6 +392,32 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   /** How long one foreground command can run (`maxMs`, `unbounded`, `unknown`); a declaration only. */
   commandLimit?: DeclaredCommandLimit;
   /**
+   * Set when overlapping `runCommand` calls on one instance run at the same
+   * time: each call is its own exec on the provider, so a second starts while
+   * the first is still running and neither fails for it. Leave unset when the
+   * provider runs one command at a time or rejects an overlapping call, and
+   * until two overlapping commands have been seen to run together: unset tells
+   * callers to run commands one after another. A declaration only, exposed as
+   * `provider.sandbox.concurrentCommands`.
+   */
+  concurrentCommands?: true;
+  /**
+   * Set when create's `image` boots any public OCI image reference
+   * (`node:24-bookworm`, `ghcr.io/org/app:tag`, a digest pin) as the
+   * instance's root filesystem, not only an image or template registered with
+   * the provider first. A declaration only, exposed as
+   * `provider.sandbox.ociImages`.
+   */
+  ociImages?: true;
+  /**
+   * Set when the provider itself supplies a running Docker daemon: a create
+   * with `docker.createOptions` boots an instance whose daemon runs
+   * containers, with nothing to install. A VM that merely allows installing
+   * dockerd declares nothing. A declaration only, exposed as
+   * `provider.sandbox.docker`.
+   */
+  docker?: DockerCapabilities;
+  /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
    * Moves the instance's current deadline `ms` later (passed to the provider as
    * is); never shortens it, and leaves an instance without a deadline as it is.
@@ -445,7 +472,10 @@ export interface SnapshotMethods<TSnapshot = any, TConfig = any> {
   create: (config: TConfig, instanceId: string, options?: CreateSnapshotOptions) => Promise<TSnapshot>;
   list: (config: TConfig, options?: ListSnapshotsOptions) => Promise<TSnapshot[]>;
   delete: (config: TConfig, snapshotId: string) => Promise<void>;
-  /** What snapshots keep and what the source needs; see {@link SnapshotCapabilities}. */
+  /**
+   * What snapshots keep and what the source needs; see {@link SnapshotCapabilities}.
+   * Declare it only when `create({ snapshotId })` restores one into a new instance.
+   */
   capabilities?: SnapshotCapabilities;
   /** For `readiness: 'eventual'` providers: resolve once the snapshot can be restored. */
   waitUntilReady?: (config: TConfig, snapshotId: string, options?: { timeoutMs?: number }) => Promise<void>;
@@ -1196,6 +1226,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
   readonly commandLimit?: DeclaredCommandLimit;
+  readonly concurrentCommands?: true;
+  readonly ociImages?: true;
+  readonly docker?: DockerCapabilities;
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
   readonly createGroup?: (options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{ group: SandboxGroupView; instances: ProviderInstance<TInstance>[] }>;
   readonly releaseGroup?: (groupId: string) => Promise<SandboxGroupView>;
@@ -1226,6 +1259,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...(methods.lifetime as Omit<LifetimeCapabilities, 'extendable'> | undefined), extendable: !!methods.extendLifetime };
     }
+    if (methods.concurrentCommands) this.concurrentCommands = true;
+    if (methods.ociImages) this.ociImages = true;
+    if (methods.docker) this.docker = methods.docker;
     const plan = methods.plan;
     if (plan) {
       this.plan = async (options?: CreateInstanceOptions) => {

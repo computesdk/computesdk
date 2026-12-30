@@ -21,7 +21,9 @@ import {
   lumicageCommandLimit,
   lumicageLifetime,
   lumicagePauseCapabilities,
+  lumicageRegions,
   lumicageSizes,
+  lumicageSnapshotCapabilities,
   type LumiCageConfig,
 } from './metadata';
 import { runE2BCommand, startE2BProcess } from './process';
@@ -102,6 +104,7 @@ const connectionOptions = (config: LumiCageConfig) => ({
 export const lumicage = (config: LumiCageConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, LumiCageConfig>({
   name: 'lumicage',
   sizes: lumicageSizes,
+  regions: lumicageRegions,
   methods: {
     instances: {
       create: async (config: LumiCageConfig, options?: CreateInstanceOptions) => {
@@ -248,8 +251,7 @@ export const lumicage = (config: LumiCageConfig & ProcessRuntimeOptions = {}) =>
     },
 
     snapshot: {
-      // A memory + rootfs snapshot; the source is paused while it is taken, then keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: lumicageSnapshotCapabilities,
       create: async (config: LumiCageConfig, sandboxId: string, options?: { name?: string }) => {
         try {
           const sandbox = await E2BSandbox.connect(sandboxId, connectionOptions(config)) as SnapshotCapableE2BSandbox;

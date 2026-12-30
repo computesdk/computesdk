@@ -23,6 +23,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -206,6 +207,19 @@ export const daytonaCommandLimit: DeclaredCommandLimit = { unbounded: true };
 export const daytonaPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one. v2 snapshots capture memory and disk of a
+ * running sandbox.
+ */
+export const daytonaSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): a registry
+ * ref (`debian:12.9`, `ghcr.io/…`) boots through an `ImageBuilder.fromRegistry` build.
+ */
+export const daytonaOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `daytona(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -215,14 +229,16 @@ export function daytonaMetadata(config: DaytonaConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly os: InstanceOsManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'daytona',
     sizes: createInstanceSizeManager(config, daytonaSizes),
     regions: createRegionManager(config, daytonaRegions),
     os: createOsManager(config, daytonaOs),
-    sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit },
+    sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit, ociImages: daytonaOciImages },
+    snapshot: { capabilities: daytonaSnapshotCapabilities },
   };
 }
 
@@ -335,6 +351,23 @@ export const daytonaV0CommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000, 
 export const daytonaV0PauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * v0 `sandbox.createSnapshot()` captures the runtime filesystem, not memory,
+ * and `create({ snapshotId })` boots it through `createParams.snapshot`; the
+ * live conformance suite round-tripped it, 2026-12-07.
+ */
+export const daytonaV0SnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): v0
+ * `createParams.image` takes a Docker ref, built into a v0 snapshot on first use
+ * (`node:22` booted live with the requested resources, 2026-12-07).
+ */
+export const daytonaV0OciImages = true;
+
+/**
  * The provider's declarations for a config, matching `daytonaV0(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -344,13 +377,15 @@ export function daytonaV0Metadata(config: DaytonaV0Config = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly gpus: InstanceGpuManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'daytona-v0',
     sizes: createInstanceSizeManager(config, daytonaV0Sizes),
     regions: createRegionManager(config, daytonaV0Regions),
     gpus: createInstanceGpuManager(config, daytonaV0Gpus),
-    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities, commandLimit: daytonaV0CommandLimit },
+    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities, commandLimit: daytonaV0CommandLimit, ociImages: daytonaV0OciImages },
+    snapshot: { capabilities: daytonaV0SnapshotCapabilities },
   };
 }

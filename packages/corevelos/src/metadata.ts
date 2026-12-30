@@ -15,6 +15,7 @@ import type {
   LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface CorevelosConfig {
@@ -168,6 +169,19 @@ export const corevelosCommandLimit: DeclaredCommandLimit = {
 export const corevelosPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ */
+export const corevelosSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: true,
+  destroysSource: false,
+  source: 'kept',
+  fork: true,
+  readiness: 'immediate',
+};
+
+/**
  * Static provider declarations matching `corevelos(config)` without loading `corevelos`.
  */
 export function corevelosMetadata(config: CorevelosConfig = {}): {
@@ -179,6 +193,7 @@ export function corevelosMetadata(config: CorevelosConfig = {}): {
     readonly pause?: PauseCapabilities;
     readonly commandLimit?: DeclaredCommandLimit;
   };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'corevelos',
@@ -189,5 +204,6 @@ export function corevelosMetadata(config: CorevelosConfig = {}): {
       pause: corevelosPauseCapabilities,
       commandLimit: corevelosCommandLimit,
     },
+    snapshot: { capabilities: corevelosSnapshotCapabilities },
   };
 }

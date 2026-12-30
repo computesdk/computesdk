@@ -32,4 +32,9 @@ describe('@computesdk/tenki (deprecated)', () => {
     expect(old.sandbox.lifetime).toEqual(now.sandbox.lifetime);
     expect(old.sandbox.pause).toEqual(now.sandbox.pause);
   });
+
+  it('declares the same snapshot capabilities in ./metadata as the full adapter', () => {
+    expect(legacyMetadata.tenkiMetadata(config).snapshot?.capabilities).toEqual(legacy.tenki(config).snapshot?.capabilities);
+    expect(legacyMetadata.tenkiMetadata(config).snapshot?.capabilities).toEqual(current.luxor(config).snapshot?.capabilities);
+  });
 });

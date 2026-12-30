@@ -1,6 +1,6 @@
 /** InstaBox declarations shared by the adapter and metadata-only consumers. */
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
-import type { InstanceSizeResolver } from '@computesdk/provider';
+import type { InstanceSizeResolver, SnapshotCapabilities } from '@computesdk/provider';
 
 export interface InstaboxConfig {
   /** InstaBox API key, defaulting to INSTABOX_API_KEY. */
@@ -37,11 +37,21 @@ export const instaboxSizes: InstanceSizeResolver<InstaboxConfig> = (_config, pro
     : { status: 'unsupported', reason: `InstaBox has no ${profile.sizeClass} size; its smallest standard shape is 2 vCPU / 4 GiB.` };
 };
 
+/**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A snapshot keeps the machine's system disk and /data, not its memory or running programs. A running machine
+ * is saved live and keeps running; the snapshot is `pending` until saved, so wait with waitUntilReady().
+ */
+export const instaboxSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' };
+
 export function instaboxMetadata(config: InstaboxConfig = {}) {
   return {
     name: 'instabox',
     sizes: createInstanceSizeManager(config, instaboxSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: instaboxLifetime(config), commandLimit: instaboxCommandLimit, pause: instaboxPause },
+    snapshot: { capabilities: instaboxSnapshotCapabilities },
   };
 }

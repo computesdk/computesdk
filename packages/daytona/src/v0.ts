@@ -22,6 +22,8 @@ import {
   daytonaV0PauseCapabilities,
   daytonaV0Regions,
   daytonaV0Sizes,
+  daytonaV0SnapshotCapabilities,
+  daytonaV0OciImages,
 } from './metadata';
 import type { DaytonaV0Config } from './metadata';
 
@@ -352,6 +354,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       // v0 sets no TTL and no auto-delete unless asked (SDK v0/Daytona.d.ts CreateSandboxBaseParams).
       lifetime: daytonaV0Lifetime,
       commandLimit: daytonaV0CommandLimit,
+      ociImages: daytonaV0OciImages,
       // `setTtl` re-anchors the deadline from now in whole minutes (SDK v0/Sandbox.d.ts setTtl; 0 would
       // turn the TTL off), so it gets what's left until `autoDestroyAt` (read fresh) plus `ms`. A
       // sandbox without a TTL has no `autoDestroyAt` and is left as it is.
@@ -364,7 +367,7 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
     },
 
     snapshot: {
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: daytonaV0SnapshotCapabilities,
       create: async (config: DaytonaV0Config, sandboxId: string, options?: { name?: string }) => {
         try {
           const name = options?.name || `snapshot-${Date.now()}`;

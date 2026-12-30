@@ -53,6 +53,7 @@ import {
   createosSandboxSizes,
   createosSandboxPauseCapabilities,
   createosTimeoutMinutes,
+  createosSandboxSnapshotCapabilities,
 } from "./metadata";
 import type { CreateosConfig, CreateosCreateOptions } from "./metadata";
 
@@ -662,7 +663,7 @@ export const createosSandbox = defineProvider<Sandbox, CreateosConfig>({
     },
 
     snapshot: {
-      capabilities: { scope: "rootfs", memory: true, destroysSource: false },
+      capabilities: createosSandboxSnapshotCapabilities,
       create: async (
         config: CreateosConfig,
         sandboxId: string,

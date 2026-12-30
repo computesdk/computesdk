@@ -16,7 +16,7 @@ import {
   SandboxNotFoundError,
 } from 'railway';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { railwayCommandLimit, railwayLifetime, railwayRegions, railwaySizes } from './metadata';
+import { railwayCommandLimit, railwayLifetime, railwayRegions, railwaySizes, railwaySnapshotCapabilities } from './metadata';
 import type { RailwayConfig } from './metadata';
 
 export { railwayMetadata } from './metadata';
@@ -532,9 +532,7 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
     },
 
     snapshot: {
-      // A checkpoint copies the sandbox's whole disk while the source keeps
-      // running; a sandbox booted from it starts fresh, so processes are not kept.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: railwaySnapshotCapabilities,
 
       create: async (
         config: RailwayConfig,

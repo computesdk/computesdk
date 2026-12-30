@@ -13,7 +13,7 @@
 import { defineProvider, createConfigGate, createConfigStamp } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { lightningLifetime, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes } from './metadata';
+import { lightningLifetime, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes, lightningSnapshotCapabilities } from './metadata';
 import type { LightningConfig } from './metadata';
 
 export { LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata };
@@ -472,6 +472,7 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
     },
 
     snapshot: {
+      capabilities: lightningSnapshotCapabilities,
       // Capture a filesystem snapshot of an existing sandbox. Lightning snapshots
       // are unnamed, so `options.name`/`options.metadata` are accepted for API
       // parity but not persisted. Restore via `snapshotId` on sandbox create.

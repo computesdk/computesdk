@@ -13,6 +13,7 @@ import type {
   DeclaredCommandLimit, LifetimeCapabilities,
   PauseCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface AmberPerson {
@@ -119,6 +120,23 @@ export function amberLeaseSeconds(ms: number): number | null {
 export const amberCommandLimit: DeclaredCommandLimit = { unbounded: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A fork clones the source's disk while the source pauses briefly, and boots the copy: files survive a restore,
+ * running processes do not, and neither do the RAM-backed mounts.
+ */
+export const amberSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  excludes: ['/tmp', '/run', '/dev/shm'],
+  fork: true,
+  readiness: 'immediate',
+};
+
+/**
  * The provider's declarations for a config, matching `amber(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the transport client.
@@ -128,11 +146,13 @@ export function amberMetadata(config: AmberConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'amber',
     sizes: createInstanceSizeManager(config, amberSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...amberLifetimeFor(config), extendable: true }, commandLimit: amberCommandLimit, pause: amberPauseCapabilities },
+    snapshot: { capabilities: amberSnapshotCapabilities },
   };
 }

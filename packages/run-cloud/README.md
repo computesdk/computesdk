@@ -97,7 +97,11 @@ interface RunCloudConfig {
 - `idlePauseSeconds` is seconds; set it to `0` to disable automatic pause.
 - The provider declares its lifetime unbounded: a timeout past Run Cloud's 24
   hour window is sent as `0` (no timer).
-- `templateId` and `image` both select a registered Run Cloud OCI image.
+- `templateId` and `image` both take an OCI image ref: any public image
+  (`python:3.12-slim`) or one registered ahead with `runcloud image create`.
+  The first create from a new ref converts it to a microVM root filesystem
+  (one to a few minutes; [Custom images](https://docs.run.cloud/compute/images));
+  `create()` waits until the sandbox is running.
 - `snapshotId` restores a previously created Run Cloud snapshot.
 - Fresh creates accept per-create `cpu`, `memory`, `disk`, `idlePauseSeconds`,
   `timeoutSeconds`, `onTimeout`, `region`, `name`, `orgId`, and `idempotencyKey`

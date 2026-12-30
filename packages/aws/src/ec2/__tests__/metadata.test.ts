@@ -17,7 +17,7 @@ function declarations(
     name: string;
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
-    sandbox?: { lifetime?: unknown; pause?: unknown; commandLimit?: unknown };
+    sandbox?: { lifetime?: unknown; pause?: unknown; concurrentCommands?: unknown; ociImages?: unknown; docker?: unknown; commandLimit?: unknown };
   },
   config: Record<string, unknown>,
 ) {
@@ -36,6 +36,9 @@ function declarations(
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
     pause: read(() => built.sandbox?.pause),
+    concurrentCommands: read(() => built.sandbox?.concurrentCommands),
+    ociImages: read(() => built.sandbox?.ociImages),
+    docker: read(() => built.sandbox?.docker),
     commandLimit: read(() => built.sandbox?.commandLimit),
   };
 }

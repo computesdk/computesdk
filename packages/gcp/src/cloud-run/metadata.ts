@@ -13,6 +13,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   RegionManager,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 export const PROVIDER = 'cloud-run' as const
@@ -140,6 +141,25 @@ export const cloudRunLifetime = { unbounded: true } as const;
 export const cloudRunCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Proven against a deployed v2 gateway: `sandbox tar`/`fork` export the
+ * writable rootfs overlay; /tmp and --mount paths are excluded, the source
+ * keeps running and fork restarts the startup command (no memory). A gateway
+ * deployed without the `snapshot` feature refuses both halves at call time.
+ */
+export const cloudRunSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  excludes: ['/tmp'],
+  fork: true,
+  createOptions: { ephemeral: false },
+}
+
+/**
  * The provider's declarations for a config, matching `cloudRun(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without gateway or CLI code.
@@ -149,11 +169,13 @@ export function cloudRunMetadata(config: CloudRunConfig = {}): {
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, cloudRunSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...cloudRunLifetime, extendable: false }, commandLimit: cloudRunCommandLimit },
+    snapshot: { capabilities: cloudRunSnapshotCapabilities },
   }
 }

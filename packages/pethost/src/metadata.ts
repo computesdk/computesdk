@@ -14,6 +14,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /** Subset of `PethostConfig` without `pethost` SDK types. */
@@ -87,20 +88,39 @@ export const pethostCommandLimit: DeclaredCommandLimit = { unknown: true };
 export const pethostPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Snapshots and templates are both Pethost templates: a sandbox's disk and settings saved as a
+ * version, `name@version`, which any number of sandboxes start from on any server. The source
+ * runs on; memory and processes are not kept (pause keeps those).
+ */
+export const pethostSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: false,
+  destroysSource: false,
+  source: 'kept',
+  // A new version is SAVING until it is uploaded; create starts only from a READY one.
+  readiness: 'eventual',
+};
+
+/**
  * The provider's declarations for a config, matching `pethost(config)`: `sizes`,
- * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
- * them, without the SDK.
+ * `regions`, `sandbox.lifetime`, `sandbox.pause` and `snapshot.capabilities`, built the same
+ * way `defineProvider` builds them, without the SDK.
  */
 export function pethostMetadata(config: PethostMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'pethost',
     sizes: createInstanceSizeManager(config, pethostSizes),
     regions: createRegionManager(config, pethostRegions),
     sandbox: { lifetime: { ...pethostLifetime, extendable: true }, pause: pethostPauseCapabilities, commandLimit: pethostCommandLimit },
+    snapshot: { capabilities: pethostSnapshotCapabilities },
   };
 }

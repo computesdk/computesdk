@@ -15,6 +15,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 export interface IsorunConfig {
@@ -101,6 +102,21 @@ export const isorunCommandLimit: DeclaredCommandLimit = { unknown: true, default
 export const isorunPauseCapabilities: PauseCapabilities = { memory: true }
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Snapshots capture the running VM (rootfs incl. /tmp, memory and
+ * processes) and leave the source running; restores get a new id.
+ */
+export const isorunSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false }
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): Isorun's
+ * create takes the ref itself (its default is `node:22`).
+ */
+export const isorunOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `isorun(config)`: `sizes`,
  * `regions`, `sandbox.lifetime`, `sandbox.pause` and `sandbox.commandLimit`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -109,12 +125,14 @@ export function isorunMetadata(config: IsorunConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly regions: RegionManager
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'isorun',
     sizes: createInstanceSizeManager(config, isorunSizes),
     regions: createRegionManager(config, isorunRegions),
-    sandbox: { lifetime: { ...isorunLifetime, extendable: false }, pause: isorunPauseCapabilities, commandLimit: isorunCommandLimit },
+    sandbox: { lifetime: { ...isorunLifetime, extendable: false }, pause: isorunPauseCapabilities, commandLimit: isorunCommandLimit, ociImages: isorunOciImages },
+    snapshot: { capabilities: isorunSnapshotCapabilities },
   }
 }

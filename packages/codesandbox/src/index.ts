@@ -16,6 +16,7 @@ import {
   codesandboxPauseCapabilities,
   codesandboxLifetime,
   codesandboxCommandLimit,
+  codesandboxSnapshotCapabilities,
 } from './metadata';
 import type { CodesandboxConfig } from './metadata';
 
@@ -441,9 +442,7 @@ export const codesandbox = defineProvider<CodesandboxSandbox, CodesandboxConfig,
           }
         }
       },
-      // Forks keep the whole VM, memory and /tmp included; the source keeps
-      // running, and each restore is an independent fork of the snapshot.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true, readiness: 'immediate' },
+      capabilities: codesandboxSnapshotCapabilities,
     },
 
     template: {

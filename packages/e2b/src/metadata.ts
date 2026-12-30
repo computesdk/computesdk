@@ -16,6 +16,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface E2BConfig {
@@ -167,6 +168,14 @@ export const e2bPauseCapabilities: PauseCapabilities = { memory: true };
 export const e2bCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A full memory + rootfs snapshot; the source is paused while it is taken, then keeps running.
+ */
+export const e2bSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `e2b(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -176,11 +185,13 @@ export function e2bMetadata(config: E2BConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'e2b',
     sizes: createInstanceSizeManager(config, e2bSizes),
     regions: createRegionManager(config, e2bRegions),
     sandbox: { lifetime: { ...e2bLifetimeFor(config), extendable: true }, pause: e2bPauseCapabilities, commandLimit: e2bCommandLimit },
+    snapshot: { capabilities: e2bSnapshotCapabilities },
   };
 }

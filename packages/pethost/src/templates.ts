@@ -1,21 +1,11 @@
-import type { CreateSnapshotOptions, CreateTemplateOptions, ListSnapshotsOptions, ListTemplatesOptions, SnapshotCapabilities } from '@computesdk/provider';
+import type { CreateSnapshotOptions, CreateTemplateOptions, ListSnapshotsOptions, ListTemplatesOptions } from '@computesdk/provider';
 import type { Sandboxes, Template } from 'pethost/sandboxes';
 import { client, isCode, sleep } from './client';
 import type { PethostConfig } from './client';
+import { pethostSnapshotCapabilities } from './metadata';
 
-/**
- * Snapshots and templates are both Pethost templates: a sandbox's disk and settings saved as a
- * version, `name@version`, which any number of sandboxes start from on any server. The source
- * runs on; memory and processes are not kept (pause keeps those).
- */
-export const snapshotCapabilities: SnapshotCapabilities = {
-  scope: 'rootfs',
-  memory: false,
-  destroysSource: false,
-  source: 'kept',
-  // A new version is SAVING until it is uploaded; create starts only from a READY one.
-  readiness: 'eventual',
-};
+/** What a snapshot keeps; declared in metadata.ts so the `./metadata` entry answers the same. */
+export const snapshotCapabilities = pethostSnapshotCapabilities;
 
 export interface PethostSnapshot {
   /** `name@version`: what create's snapshotId and templateId take. */

@@ -232,6 +232,13 @@ export interface Snapshot {
  * What a provider's snapshots keep, and what the source instance needs.
  * Callers read this before snapshotting, e.g. to create the source with
  * `createOptions` and write state they expect to survive under `path`.
+ *
+ * Declaring it is a claim of both halves: `snapshot.create` captures a
+ * running instance, and `create({ snapshotId })` boots a new instance from
+ * that snapshot. A provider whose snapshots can't seed a new instance declares
+ * none. The conformance suite (`runProviderTestSuite`) round-trips the claim
+ * live, and adapters with a `./metadata` entry declare the same object there
+ * (`snapshot.capabilities`), so routers can read it without the vendor SDK.
  */
 export interface SnapshotCapabilities {
   /** `rootfs`: the whole root filesystem. `volume`: only the volume at `path`. */
@@ -334,6 +341,19 @@ export type DeclaredCommandLimit = (
   | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
   | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
 );
+
+/**
+ * How to get an instance with a running Docker daemon
+ * (`provider.sandbox.docker`). Declared only when the provider itself supplies
+ * the daemon (a create flag, a vendor image that starts dockerd, or a mounted
+ * daemon socket): `docker run` works for the user `runCommand` runs as, with
+ * nothing to install. A VM that merely lets a caller install and start dockerd
+ * declares nothing.
+ */
+export interface DockerCapabilities {
+  /** Create options that boot an instance with the daemon running. */
+  createOptions?: Record<string, unknown>;
+}
 
 /**
  * What `instance.pause()`/`resume()` keep, and what the instance needs.

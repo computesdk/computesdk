@@ -28,7 +28,7 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
-import { tensorlakeCommandLimit, tensorlakeLifetimeFor, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import { tensorlakeCommandLimit, tensorlakeLifetimeFor, tensorlakeSizes, tensorlakePauseCapabilities, tensorlakeSnapshotCapabilities, tensorlakeConcurrentCommands } from "./metadata";
 import type { TensorlakeConfig } from "./metadata";
 
 export { tensorlakeMetadata } from "./metadata";
@@ -252,6 +252,7 @@ export const tensorlake = (config: TensorlakeConfig & ProcessRuntimeOptions = {}
     instances: {
       lifetime: tensorlakeLifetimeFor(config),
       commandLimit: tensorlakeCommandLimit,
+      concurrentCommands: tensorlakeConcurrentCommands,
       create: async (
         config: TensorlakeConfig,
         options?: CreateInstanceOptions,
@@ -749,10 +750,7 @@ export const tensorlake = (config: TensorlakeConfig & ProcessRuntimeOptions = {}
     },
 
     snapshot: {
-      // checkpoint() defaults to a filesystem checkpoint: the whole disk
-      // (/tmp and $HOME included) is restored, processes are not, and the
-      // source keeps running.
-      capabilities: { scope: "rootfs", memory: false, destroysSource: false },
+      capabilities: tensorlakeSnapshotCapabilities,
       create: async (
         config: TensorlakeConfig,
         sandboxId: string,
