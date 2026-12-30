@@ -153,10 +153,18 @@ export function supervisorFile(): string {
     '  wd=$!',
     'fi',
     'wait "$pg"; code=$?',
-    // Give the pumps a moment to drain what the command wrote; a background
-    // grandchild that keeps the pipe open does not hold up the exit record.
-    'i=0',
-    'while [ "$i" -lt 20 ] && { kill -0 "$po" 2>/dev/null || kill -0 "$pe" 2>/dev/null; }; do nap; i=$((i+1)); done',
+    // Wait for the pumps to drain what the command wrote. A busy box can need
+    // more than a few seconds to move a full pipe into out.log, so keep waiting
+    // while the log grows and give up only after it has been quiet for a while.
+    // A background grandchild that keeps the pipe open but prints nothing still
+    // does not hold up the exit record.
+    'i=0; quiet=0; last=-1',
+    'while [ "$i" -lt 150 ] && { kill -0 "$po" 2>/dev/null || kill -0 "$pe" 2>/dev/null; }; do',
+    '  nap; i=$((i+1))',
+    '  size=$(wc -c < "$D/out.log" 2>/dev/null || echo 0)',
+    '  if [ "$size" = "$last" ]; then quiet=$((quiet+1)); else last=$size; quiet=0; fi',
+    '  [ "$quiet" -ge 15 ] && break',
+    'done',
     'kill "$po" "$pe" 2>/dev/null',
     '[ -f "$D/holder" ] && kill "$(cat "$D/holder")" 2>/dev/null',
     '[ -n "$wd" ] && { kill -s KILL -- "-$wd" 2>/dev/null || kill -s KILL "$wd" 2>/dev/null; }',
