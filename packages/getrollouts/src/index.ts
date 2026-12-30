@@ -234,9 +234,11 @@ interface ApiVolume {
 
 /**
  * Unified mounts as the E2B API's volumeMounts [{ name, path }]. The API mounts by name, so a
- * volume given by ID (a string or a handle without name) is looked up with GET /volumes/{id}; a
- * string that is no volume ID is taken as the name. The API has no read-only mounts.
+ * volume given by ID (a UUID string or a handle without name) is looked up with GET /volumes/{id};
+ * any other string is taken as the name. The API has no read-only mounts.
  */
+const VOLUME_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function volumeMountsOf(config: GetrolloutsConfig, volumes: unknown): Promise<Array<{ name: string; path: string }> | undefined> {
   if (!isUnifiedVolumeMounts(volumes)) return undefined;
   return Promise.all(volumes.map(async (m) => {
@@ -245,8 +247,13 @@ async function volumeMountsOf(config: GetrolloutsConfig, volumes: unknown): Prom
     let name = typeof m.volume === 'string' ? undefined : ref.name;
     const id = ref.id ?? ref.name;
     if (!name && id) {
-      const res = await apiRequest<ApiVolume>(originOf(config), 'GET', `/volumes/${encodeURIComponent(id)}`, { apiKey: requireKey(config), allow: [404] });
-      name = res.status === 404 || !res.data?.name ? id : res.data.name;
+      // Volume IDs are UUIDs; anything else is a name (GET /volumes/{name} answers 400 Invalid volume ID).
+      if (!VOLUME_ID_RE.test(id)) {
+        name = id;
+      } else {
+        const res = await apiRequest<ApiVolume>(originOf(config), 'GET', `/volumes/${encodeURIComponent(id)}`, { apiKey: requireKey(config), allow: [400, 404] });
+        name = res.status !== 200 || !res.data?.name ? id : res.data.name;
+      }
     }
     if (!name) throw new Error('getrollouts volume mount needs a volume ID or name');
     return { name, path: m.mountPath };

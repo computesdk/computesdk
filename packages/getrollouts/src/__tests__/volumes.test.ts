@@ -16,6 +16,7 @@ describe('getrollouts volumes (mocked API)', () => {
       calls.push({ method, path, body: options.body });
       if (method === 'POST' && path === '/volumes') return { status: 201, data: { volumeID: 'vol1', name: options.body.name } } as any;
       if (method === 'GET' && path === '/volumes') return { status: 200, data: [{ volumeID: 'vol1', name: 'data' }] } as any;
+      if (method === 'GET' && path === '/volumes/3f2b8c1e-5a7d-4e9f-8b6c-1d2e3f4a5b6c') return { status: 200, data: { volumeID: '3f2b8c1e-5a7d-4e9f-8b6c-1d2e3f4a5b6c', name: 'data' } } as any;
       if (method === 'GET' && path === '/volumes/vol1') return { status: 200, data: { volumeID: 'vol1', name: 'data' } } as any;
       if (method === 'GET' && path === '/volumes/missing') return { status: 404, data: undefined } as any;
       if (method === 'GET' && path === '/volumes/data') return { status: 404, data: undefined } as any;
@@ -46,15 +47,16 @@ describe('getrollouts volumes (mocked API)', () => {
   });
 
   it('looks a volume given by ID up by name', async () => {
-    await provider().sandbox.create({ volumes: [{ volume: 'vol1', mountPath: '/mnt/data' }] });
+    await provider().sandbox.create({ volumes: [{ volume: '3f2b8c1e-5a7d-4e9f-8b6c-1d2e3f4a5b6c', mountPath: '/mnt/data' }] });
     const body = calls.find((c) => c.path === '/sandboxes')!.body;
-    expect(calls.some((c) => c.method === 'GET' && c.path === '/volumes/vol1')).toBe(true);
+    expect(calls.some((c) => c.method === 'GET' && c.path === '/volumes/3f2b8c1e-5a7d-4e9f-8b6c-1d2e3f4a5b6c')).toBe(true);
     expect(body.volumeMounts).toEqual([{ name: 'data', path: '/mnt/data' }]);
   });
 
   it('takes a string that is no volume ID as the name', async () => {
     await provider().sandbox.create({ volumes: [{ volume: 'data', mountPath: '/mnt/data' }] });
     const body = calls.find((c) => c.path === '/sandboxes')!.body;
+    expect(calls.some((c) => c.method === 'GET' && c.path.startsWith('/volumes/'))).toBe(false);
     expect(body.volumeMounts).toEqual([{ name: 'data', path: '/mnt/data' }]);
   });
 
