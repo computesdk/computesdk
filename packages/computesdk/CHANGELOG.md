@@ -1,5 +1,13 @@
 # computesdk
 
+## 4.2.8
+
+### Patch Changes
+
+- 2244ef3: Add `compute.snapshot.waitUntilReady(snapshotId, { timeoutMs })`, which waits through the provider that created the snapshot until `create({ snapshotId })` can restore it. It resolves at once on providers whose snapshots are ready when `snapshot.create` returns, and throws when no configured provider has snapshots.
+- 2244ef3: Add three instance declarations to `defineProvider`, exposed on `provider.sandbox`: `concurrentCommands: true` (overlapping `runCommand` calls run at the same time), `ociImages: true` (create's `image` boots any public OCI image) and `docker` (`DockerCapabilities`: the create options that boot an instance with a running Docker daemon). Declaring none means the provider lacks it. The conformance suite checks each declared one live: two overlapping commands start together, `alpine:3.20` boots through `image`, and the declared Docker create runs a container.
+- 2244ef3: Declare snapshot capabilities in each adapter's `./metadata` entry (`snapshot.capabilities`, the same object `provider.snapshot.capabilities` returns), so routers can tell which providers snapshot and restore without loading a vendor SDK. Declared capabilities now state both halves: `snapshot.create` captures a running instance and `create({ snapshotId })` boots a new one from it. Boat, Lightning, OpenComputer and Runloop declare the snapshots they already took and restored; Heaven declares none for the Sandboxes API (`hprj_` keys), which has no snapshot manager.
+
 ## 4.2.7
 
 ### Patch Changes
