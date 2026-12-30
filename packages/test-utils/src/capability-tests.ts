@@ -67,10 +67,11 @@ export function defineCapabilityTests(ctx: CapabilityTestContext) {
   if (ctx.docker) {
     describe('Docker daemon', () => {
       it('should boot with a Docker daemon that runs containers', async () => {
-        const caps = ctx.provider.sandbox.docker!;
+        // Forced on (`supportsDocker`) without a declaration, a default create is checked.
+        const createOptions = ctx.provider.sandbox.docker?.createOptions;
         let instance: ProviderInstance | undefined;
         try {
-          instance = await ctx.create(caps.createOptions);
+          instance = await ctx.create(createOptions);
           // The daemon may still be starting when create returns.
           const info = () => instance!.runCommand("docker info --format '{{.ServerVersion}}'");
           const deadline = Date.now() + 60_000;

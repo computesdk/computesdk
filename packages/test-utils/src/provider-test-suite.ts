@@ -87,8 +87,9 @@ export interface ProviderTestConfig {
   supportsOciImages?: boolean;
   /**
    * Whether to check for a Docker daemon that runs containers, creating with
-   * the declared `sandbox.docker.createOptions`. Defaults to whether the
-   * provider declares `sandbox.docker`.
+   * the declared `sandbox.docker.createOptions` (default create options when
+   * forced on without a declaration). Defaults to whether the provider
+   * declares `sandbox.docker`.
    */
   supportsDocker?: boolean;
   /** Timeout for pause, snapshot, image and Docker tests (default: 300000) */

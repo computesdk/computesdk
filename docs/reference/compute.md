@@ -365,7 +365,7 @@ is not aggregated by core `compute`. The same applies to `provider.sizes`,
 | `create(instanceId, options?)` | Capture a snapshot of a running sandbox              |
 | `list()`                      | List snapshots across providers that support listing |
 | `delete(snapshotId)`          | Delete a snapshot                                    |
-| `waitUntilReady(snapshotId, { timeoutMs })` | Wait until `create({ snapshotId })` can restore it; resolves at once where snapshots are ready on capture |
+| `waitUntilReady(snapshotId, { timeoutMs })` | Wait until `create({ snapshotId })` can restore it; resolves at once where snapshots are ready on capture, and throws when no configured provider has snapshots |
 
 ```typescript
 const sandbox = await compute.instances.create();
