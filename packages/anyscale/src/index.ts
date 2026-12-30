@@ -193,7 +193,15 @@ async function exec(sandbox: AnyscaleSandbox, command: string, options: RunComma
   };
 }
 type CommandRunner = (sandbox: AnyscaleSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
-/** The file RPCs take absolute paths; relative ones resolve, as commands do, through the shell. */
+/**
+ * The path a file RPC takes for `path`: the host refuses empty, `.` and `..` segments. Undefined for one the shell must
+ * resolve, as commands do: a relative path, or one with `..`, which may follow a symlink. A trailing slash or `.` names
+ * a directory, so it stays for the host to refuse.
+ */
+function rpcPath(path: string): string | undefined {
+  if (!path.startsWith('/') || path.split('/').includes('..')) return undefined;
+  return path.replace(/\/(\.?\/)+/g, '/');
+}
 const shell = (sandbox: AnyscaleSandbox, run: CommandRunner) =>
   new ShellFileSystem((command, options) => run(sandbox, command, options));
 export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
@@ -282,21 +290,23 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
       },
       filesystem: {
         readFile: async (sandbox: AnyscaleSandbox, path: string, run: CommandRunner) => {
-          if (!path.startsWith('/')) return shell(sandbox, run).readFile(path);
+          const clean = rpcPath(path);
+          if (clean === undefined) return shell(sandbox, run).readFile(path);
           const { client, call } = session(sandbox, CALL_TIMEOUT_MS);
           const chunks: Uint8Array[] = [];
           await rpc(`read of ${path}`, async () => {
-            for await (const chunk of client.readFile({ sandboxId: sandbox.sandboxId, path }, call)) chunks.push(chunk.data);
+            for await (const chunk of client.readFile({ sandboxId: sandbox.sandboxId, path: clean }, call)) chunks.push(chunk.data);
           });
           return Buffer.concat(chunks).toString('utf8');
         },
         writeFile: async (sandbox: AnyscaleSandbox, path: string, content: string, run: CommandRunner) => {
-          if (!path.startsWith('/')) return shell(sandbox, run).writeFile(path, content);
+          const clean = rpcPath(path);
+          if (clean === undefined) return shell(sandbox, run).writeFile(path, content);
           const { client, call } = session(sandbox, CALL_TIMEOUT_MS);
           const data = Buffer.from(content, 'utf8');
           // The file appears only once the stream completes, so a failed write leaves nothing.
           const requests = (async function* () {
-            yield { input: { case: 'start' as const, value: { sandboxId: sandbox.sandboxId, path } } };
+            yield { input: { case: 'start' as const, value: { sandboxId: sandbox.sandboxId, path: clean } } };
             for (let at = 0; at < data.length; at += WRITE_CHUNK_BYTES) {
               yield { input: { case: 'data' as const, value: data.subarray(at, at + WRITE_CHUNK_BYTES) } };
             }

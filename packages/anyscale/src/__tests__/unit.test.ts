@@ -262,11 +262,33 @@ describe('filesystem', () => {
     const sandbox = await anyscale(CALLER).instances.create();
     await expect(sandbox.filesystem.readFile('/nope')).rejects.toMatchObject({ reason: 'FILE_NOT_FOUND' });
   });
-  it('resolves a relative path through the shell, as commands do', async () => {
+  it('drops the empty and `.` segments the host refuses, and leaves it a trailing one', async () => {
     const sandbox = await anyscale(CALLER).instances.create();
-    await sandbox.filesystem.writeFile('notes.txt', 'hi');
-    expect(calls('writeFile')).toEqual([]);
-    expect(execStart().argv[2]).toContain("'notes.txt'");
+    const sent = {
+      '//bench-1/a.txt': '/bench-1/a.txt',
+      '/bench-1///a.txt': '/bench-1/a.txt',
+      '/./bench-1/.//./a.txt': '/bench-1/a.txt',
+      '/bench-1/.a/..b/c.': '/bench-1/.a/..b/c.',
+      '//bench-1//': '/bench-1/',
+      '//bench-1/.': '/bench-1/.',
+    };
+    for (const path of Object.keys(sent)) {
+      await sandbox.filesystem.writeFile(path, 'hi');
+      await sandbox.filesystem.readFile(path);
+    }
+    expect(calls('writeFile').map((call) => call.request[0].input.value.path)).toEqual(Object.values(sent));
+    expect(calls('readFile').map((call) => call.request.path)).toEqual(Object.values(sent));
+    expect(calls('exec')).toEqual([]);
+  });
+  it('resolves a relative path, and one with `..`, through the shell, as commands do', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    for (const path of ['notes.txt', '/var/run/../notes.txt']) {
+      await sandbox.filesystem.writeFile(path, 'hi');
+      expect(execStart().argv[2]).toContain(`'${path}'`);
+      await sandbox.filesystem.readFile(path);
+      expect(execStart().argv[2]).toContain(`base64 < '${path}'`);
+    }
+    expect([...calls('writeFile'), ...calls('readFile')]).toEqual([]);
   });
 });
 describe('getById, list, getUrl and destroy', () => {
