@@ -88,13 +88,15 @@ describe('embody adapter', () => {
     expect(fake.requests.length).toBe(before);
   });
 
-  it('passes env natively, changes directory in the shell and allows 10 minutes', async () => {
+  it('passes env natively, changes directory in the shell and allows at most 10 minutes', async () => {
     const sandbox = await make().instances.create({ envs: { A: '1', B: '1' } });
     await sandbox.runCommand('echo hi', { cwd: '/a "b"', env: { B: '2' } });
     await sandbox.runCommand('echo hi', { timeout: 1_500 });
-    const [first, second] = execBodies(sandbox.sandboxId);
+    await sandbox.runCommand('echo hi', { timeout: 900_000 });
+    const [first, second, third] = execBodies(sandbox.sandboxId);
     expect(first).toMatchObject({ command: 'cd -- "/a \\"b\\"" || exit 1\necho hi', env: { A: '1', B: '2' }, timeout_seconds: 600 });
     expect(second.timeout_seconds).toBe(2);
+    expect(third.timeout_seconds).toBe(600);
     await sandbox.destroy();
   });
 

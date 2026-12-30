@@ -121,8 +121,8 @@ async function runCommand(sandbox: EmbodySandbox, command: string, options: RunC
 
   const result = await sandbox.lease.process.exec(script, {
     env: { ...sandbox.envs, ...options.env },
-    // Embody stops a command after 60 s unless told otherwise.
-    timeoutSeconds: Math.max(1, Math.ceil((options.timeout ?? MAX_COMMAND_MS) / 1000)),
+    // Embody stops a command after 60 s unless told otherwise, and takes at most 600 s.
+    timeoutSeconds: Math.min(MAX_COMMAND_MS / 1000, Math.max(1, Math.ceil((options.timeout ?? MAX_COMMAND_MS) / 1000))),
   });
   return {
     stdout: result.stdout,
