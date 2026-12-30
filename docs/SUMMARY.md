@@ -106,6 +106,7 @@
   * [Munito](providers/munito.md)
   * [Namespace](providers/namespace.md)
   * [NeevCloud](providers/neevcloud.md)
+  * [Nodus](providers/nodus.md)
   * [Northflank](providers/northflank.md)
   * [Novita](providers/novita.md)
   * [Offbox](providers/offbox.md)
