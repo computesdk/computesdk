@@ -85,7 +85,7 @@ interface NodusConfig {
 - **Pause/resume**: pause keeps memory and the filesystem (`pauseMode: 'full'`)
 - **Lifetime**: 300,000 ms by default (`timeout`), at most 24 hours from each start; a longer request is clamped. `instance.extendLifetime(ms)` moves the sandbox's current end time `ms` later.
 - **Filesystem**: read, write, list, mkdir, exists, remove
-- **Preview URLs**: `getUrl({ port })` returns `https://{port}-{instanceId}.nodus-compute.ai`
+- **Preview URLs**: `getUrl({ port })` returns `https://{port}-{instanceId}-preview.nodus-compute.ai`
 - **Snapshots**: snapshot a running sandbox, boot new sandboxes from it, list and delete your snapshots. Snapshots are private to your account.
 - **Templates**: `template.list()` returns the public `base` template. Custom template builds are not open yet.
 

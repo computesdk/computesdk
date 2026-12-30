@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/nodus",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Nodus Compute sandbox adapter for ComputeSDK. E2B-compatible full Linux VMs (Docker, systemd) with pause/resume, files, streaming commands and preview URLs.",
   "author": "Nodus",
   "license": "MIT",
@@ -33,7 +33,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "e2b": "^2.26.0",
+    "e2b": "^2.64.0",
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*"
   },

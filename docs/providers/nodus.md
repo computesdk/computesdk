@@ -67,7 +67,7 @@ const sandbox = await compute.instances.create();
 const result = await sandbox.runCommand('python3 -c "print(6 * 7)"');
 console.log(result.stdout); // 42
 
-const url = await sandbox.getUrl({ port: 3000 }); // https://3000-<id>.nodus-compute.ai
+const url = await sandbox.getUrl({ port: 3000 }); // https://3000-<id>-preview.nodus-compute.ai
 
 await sandbox.destroy();
 ```

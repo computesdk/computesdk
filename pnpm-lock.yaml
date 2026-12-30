@@ -3184,7 +3184,7 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       e2b:
-        specifier: ^2.26.0
+        specifier: ^2.64.0
         version: 2.68.0
     devDependencies:
       '@computesdk/test-utils':

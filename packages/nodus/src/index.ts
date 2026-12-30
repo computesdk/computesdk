@@ -122,7 +122,7 @@ export const nodus = (config: NodusConfig & ProcessRuntimeOptions = {}) => defin
           throw new Error(`Invalid Nodus API key format. Nodus API keys are 'nd_' followed by 64 hex characters (create one at https://console.nodus-compute.ai).`);
         }
 
-        // Absolute sandbox lifetime (`timeoutMs`), sent unchanged; Nodus rejects one past the plan's limit.
+        // Absolute sandbox lifetime (`timeoutMs`), sent unchanged; Nodus clamps one past 24 h to what is left.
         const timeout = options?.timeout ?? config.timeout ?? NODUS_DEFAULT_TIMEOUT_MS;
 
         try {
