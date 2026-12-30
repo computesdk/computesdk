@@ -24,6 +24,7 @@ import {
   readSseNamedEvents,
   resolvePlatformAuth,
 } from './client.js';
+import { timingFromEvent, type GatewayTimingEvent } from './timing.js';
 import type {
   CommandResult as PlatformCommandResult,
   PathView,
@@ -93,6 +94,14 @@ export interface PlatformConfig {
   } & PlatformRouterOptions;
   /** fetch override, for tests and proxies. */
   fetch?: typeof fetch;
+  /**
+   * Called with whose time each create, command, pause and resume request
+   * spent, as the platform reports it: `{ method, path, status, timing }`.
+   * Each attempt the SDK retries is reported. Commands also carry it as
+   * `result.timing`, and API errors as `error.timing`. Never called for a
+   * 401 or 403. Errors it throws are ignored.
+   */
+  onTiming?: (event: GatewayTimingEvent) => void;
 }
 
 /** Platform-specific create options, alongside the universal ones. */
@@ -912,13 +921,14 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
           if ('result' in long) return long.result;
           options = long.buffered;
         }
-        const res = await request(
-          () => inst.client.post<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
+        const { body: res, timing } = await request(
+          () => inst.client.postTimed<PlatformCommandResult>(`${SANDBOXES}/${inst.id}/commands`, commandBody(inst, command, options), {
             responseTimeoutMs: BUFFERED_RESPONSE_TIMEOUT_MS,
           }),
           false,
         );
         const result = bufferedResult(res, options?.timeout);
+        if (timing) result.timing = timing;
         warnTruncated(inst, result, 'buffered');
         return result;
       },
@@ -937,6 +947,12 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
         );
         let stdout = '';
         let stderr = '';
+        /** The split on the stream's last event, reported to `onTiming`. */
+        const timingOn = (d: Record<string, unknown>, status: number) => {
+          const timing = timingFromEvent(d.timing);
+          if (timing) inst.client.reportTiming({ method: 'POST', path: `${SANDBOXES}/${inst.id}/commands`, status, timing });
+          return timing;
+        };
         for await (const { event, data } of readSseNamedEvents(body)) {
           const d = data as Record<string, unknown>;
           if (event === 'stdout') {
@@ -952,12 +968,15 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
             // A streamed result carries every chunk, so it is never truncated.
             const result: CommandResult = { stdout, stderr, exitCode, durationMs };
             if (timedOutOf(d.timedOut, exitCode, durationMs, options.timeout)) result.timedOut = true;
+            const timing = timingOn(d, 200);
+            if (timing) result.timing = timing;
             return result;
           } else if (event === 'error') {
-            throw new PlatformApiError(
-              typeof d.status === 'number' ? d.status : 500,
-              typeof d.error === 'string' ? d.error : 'Command stream failed',
-            );
+            const status = typeof d.status === 'number' ? d.status : 500;
+            const error = new PlatformApiError(status, typeof d.error === 'string' ? d.error : 'Command stream failed');
+            const timing = timingOn(d, status);
+            if (timing) error.timing = timing;
+            throw error;
           }
         }
         throw new PlatformClientError('stream_ended', 'Command stream ended before the command exited');
@@ -1164,7 +1183,7 @@ function resolveClient(config: PlatformConfig): Promise<PlatformClient> {
       baseUrl: config.baseUrl,
       allowUntrustedHost: config.allowUntrustedHost,
       org: config.org,
-    }).then((auth) => new PlatformClient(auth, config.fetch));
+    }).then((auth) => new PlatformClient(auth, config.fetch, { onTiming: config.onTiming }));
     resolvedClients.set(config, promise);
     // A failed resolution (no_credentials, untrusted host) should not poison
     // the cache — the next call can succeed after env vars change.

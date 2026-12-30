@@ -6,6 +6,8 @@
  * this shape (re-exported as InstanceInterface).
  */
 
+import type { GatewayTiming } from '../router/timing';
+
 /**
  * Code execution result
  */
@@ -40,6 +42,14 @@ export interface CommandResult {
   stdoutBytes?: number;
   /** Bytes the command wrote to stderr, when the provider reports it (more than `stderr` holds when `truncated`). */
   stderrBytes?: number;
+  /**
+   * Whose time the request spent, on a command run through the ComputeSDK
+   * gateway: the gateway's own, the provider's, and a command's run through
+   * ComputeSDK's in-sandbox Runtime. Absent from other providers, from a
+   * command over 790 s (it runs as a tracked process), and from servers that
+   * predate it.
+   */
+  timing?: GatewayTiming;
 }
 
 /**

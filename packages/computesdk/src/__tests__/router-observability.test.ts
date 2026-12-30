@@ -1,9 +1,29 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { platform } from '../router/provider';
+import { platform, type PlatformConfig } from '../router/provider';
+import { PlatformApiError } from '../router/client';
+import { parseServerTiming, type GatewayTimingEvent } from '../router/timing';
 
 // What a benchmark needs to read off a platform result: whether output was
 // cut, whether a command timed out, where the time went, which region and
 // image it got, and every sandbox that still exists (paused ones included).
+//
+// Where the time went (the platform's `Server-Timing`, or `timing` on a
+// streamed command's last event). Ways it could go wrong, written before the
+// code:
+//   T1. A buffered command's `timing` differs from the header the platform
+//       sent, or a streamed command's from its `exit` event.
+//   T2. Another proxy's `Server-Timing` entries, or a route's own stages
+//       (the URLs route sends `attach` and `runtime`), are read as the
+//       platform's split: a header without its four totals yields a timing.
+//   T3. A malformed header or event throws, or fails the call, instead of
+//       leaving `timing` absent, as from a server that predates it.
+//   T4. An API error loses the timing its reply carried: the header on a
+//       JSON error, or a streamed command's `error` event.
+//   T5. `onTiming` misses a timed request (a create, a pause, a resume, each
+//       attempt the SDK retried) or fires for one that carried no split.
+//   T6. A hook that throws fails the call: a create that succeeded would look
+//       failed, leaving its sandbox running and billing.
+//   T7. Reading the timing changes what a call returns or throws otherwise.
 
 const detail = {
   id: 'sb_obs', status: 'running', provider: 'e2b', providerSandboxId: 'e2b-1',
@@ -23,6 +43,11 @@ type Route = (url: URL, init?: RequestInit) => Response | undefined;
 
 /** A platform that creates `detail`, then answers each request with the first route that does. */
 function fakePlatform(...routes: Route[]) {
+  return fakePlatformWith({}, ...routes);
+}
+
+/** `fakePlatform` with more of the provider's config. */
+function fakePlatformWith(config: Partial<PlatformConfig>, ...routes: Route[]) {
   const calls: URL[] = [];
   const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -33,7 +58,7 @@ function fakePlatform(...routes: Route[]) {
     }
     return json({ sandbox: detail });
   });
-  return { provider: platform({ apiKey: 'csdk_test', fetch: fetcher as unknown as typeof fetch }), calls };
+  return { provider: platform({ ...config, apiKey: 'csdk_test', fetch: fetcher as unknown as typeof fetch }), calls };
 }
 
 const commands = (respond: (body: Record<string, unknown>, init?: RequestInit) => Response): Route =>
@@ -178,5 +203,164 @@ describe('platform runCommand results', () => {
     expect(chunks).toEqual(['start\n']);
     expect(result).toMatchObject({ stdout: 'start\n', exitCode: 124, timedOut: true });
     expect(result.truncated).toBeUndefined();
+  });
+});
+
+/** What the platform sends for a command whose reconnect was ours and exec the provider's. */
+const SPLIT = 'total;dur=412, gateway;dur=210, provider;dur=202, runtime;dur=0, provider.exec;dur=202, gateway.reconnect;dur=180';
+const split = { totalMs: 412, gatewayMs: 210, providerMs: 202, runtimeMs: 0, provider: { exec: 202 }, gateway: { reconnect: 180 } };
+/** A command through ComputeSDK's Runtime: its tunnel and run are `runtime`, as a streamed `exit` event carries it. */
+const runtimeSplit = { totalMs: 300, gatewayMs: 40, providerMs: 0, runtimeMs: 260, provider: {}, gateway: {} };
+const withTiming = (response: Response, value = SPLIT) => {
+  response.headers.set('Server-Timing', value);
+  return response;
+};
+const streamed = (init?: RequestInit) => new Headers(init?.headers).get('accept') === 'text/event-stream';
+const result = { commandId: 'c1', exitCode: 0, durationMs: 98, stdout: 'hi\n', stderr: '', truncated: false, stdoutBytes: 3, stderrBytes: 0, timedOut: false };
+
+describe('platform timing', () => {
+  it("T1, T5. carries the split a buffered command's reply sent, and a streamed command's `exit` event, and reports both", async () => {
+    const events: GatewayTimingEvent[] = [];
+    const { provider } = fakePlatformWith({ onTiming: (event) => events.push(event) }, commands((_, init) => streamed(init)
+      ? sse([
+        { event: 'stdout', data: { chunk: 'hi\n' } },
+        { event: 'exit', data: { commandId: 'c2', exitCode: 0, durationMs: 250, timedOut: false, timing: runtimeSplit } },
+      ])
+      : withTiming(json(result))));
+    const sandbox = await provider.sandbox.create();
+
+    const buffered = await sandbox.runCommand('echo hi');
+    const live = await sandbox.runCommand('echo hi', { onStdout: () => {} });
+
+    expect(buffered.timing).toEqual(split);
+    expect(live.timing).toEqual(runtimeSplit);
+    expect(events).toEqual([
+      { method: 'POST', path: '/api/v1/sandboxes/sb_obs/commands', status: 200, timing: split },
+      { method: 'POST', path: '/api/v1/sandboxes/sb_obs/commands', status: 200, timing: runtimeSplit },
+    ]);
+  });
+
+  it('T5. reports a create, a pause and a resume, and each attempt it retried, but not untimed reads', async () => {
+    const events: GatewayTimingEvent[] = [];
+    let rateLimited = true;
+    const { provider } = fakePlatformWith({ onTiming: (event) => events.push(event) }, (url, init) => {
+      const post = init?.method === 'POST';
+      if (post && url.pathname === '/api/v1/sandboxes') return withTiming(json({ sandbox: detail }, 201), 'total;dur=900, gateway;dur=100, provider;dur=800, runtime;dur=0, provider.create;dur=800');
+      if (post && /\/(pause|resume)$/.test(url.pathname)) return withTiming(json({ sandbox: detail }), 'total;dur=50, gateway;dur=20, provider;dur=30, runtime;dur=0, provider.pause;dur=30');
+      if (post && url.pathname.endsWith('/commands')) {
+        if (!rateLimited) return withTiming(json(result));
+        rateLimited = false;
+        const limited = withTiming(json({ error: 'Provider rate limit', code: 'provider_rate_limited' }, 429), 'total;dur=70, gateway;dur=10, provider;dur=60, runtime;dur=0, provider.exec;dur=60');
+        limited.headers.set('Retry-After', '0');
+        return limited;
+      }
+      return undefined;
+    });
+    const sandbox = await provider.sandbox.create();
+
+    await sandbox.getInfo();
+    await sandbox.pause!();
+    await sandbox.resume!();
+    const ran = await sandbox.runCommand('echo hi');
+
+    expect(events.map((event) => [event.method, event.path, event.status, event.timing.totalMs])).toEqual([
+      ['POST', '/api/v1/sandboxes', 201, 900],
+      ['POST', '/api/v1/sandboxes/sb_obs/pause', 200, 50],
+      ['POST', '/api/v1/sandboxes/sb_obs/resume', 200, 50],
+      ['POST', '/api/v1/sandboxes/sb_obs/commands', 429, 70],
+      ['POST', '/api/v1/sandboxes/sb_obs/commands', 200, 412],
+    ]);
+    expect(events[0].timing.provider).toEqual({ create: 800 });
+    // The result is the attempt that answered.
+    expect(ran.timing).toEqual(split);
+  });
+
+  it("T4. keeps the split on an API error: a JSON error's header and a streamed command's `error` event", async () => {
+    const events: GatewayTimingEvent[] = [];
+    const { provider } = fakePlatformWith({ onTiming: (event) => events.push(event) }, commands((_, init) => streamed(init)
+      ? sse([{ event: 'error', data: { status: 503, error: 'Sandbox not found at the provider', timing: runtimeSplit } }])
+      : withTiming(json({ error: 'Command failed to run', code: 'command_failed' }, 502))));
+    const sandbox = await provider.sandbox.create();
+
+    const failed = await sandbox.runCommand('echo hi').catch((error: unknown) => error);
+    const failedStream = await sandbox.runCommand('echo hi', { onStdout: () => {} }).catch((error: unknown) => error);
+
+    expect(failed).toBeInstanceOf(PlatformApiError);
+    expect(failed).toMatchObject({ status: 502, timing: split });
+    expect(failedStream).toBeInstanceOf(PlatformApiError);
+    expect(failedStream).toMatchObject({ status: 503, timing: runtimeSplit });
+    expect(events.map((event) => event.status)).toEqual([502, 503]);
+  });
+
+  it('T4. leaves it absent on a 401, which carries none', async () => {
+    const { provider } = fakePlatform(commands(() => json({ error: 'Invalid API key' }, 401)));
+    const sandbox = await provider.sandbox.create();
+
+    const refused = await sandbox.runCommand('echo hi').catch((error: unknown) => error);
+
+    expect(refused).toMatchObject({ status: 401 });
+    expect((refused as PlatformApiError).timing).toBeUndefined();
+  });
+
+  it("T2. reads only the platform's split: other entries are skipped, and a header without the four totals is none", () => {
+    // A CDN's entries around the platform's.
+    expect(parseServerTiming(`cdn-cache;desc=HIT, edge;dur=3.5, ${SPLIT}, app;dur=9`)).toEqual(split);
+    // The URLs route's own stages: no split.
+    expect(parseServerTiming('attach;dur=120.4, runtime;dur=40.2')).toBeUndefined();
+    expect(parseServerTiming('total;dur=10, gateway;dur=4')).toBeUndefined();
+    // An older platform before `runtime`: 0.
+    expect(parseServerTiming('total;dur=10, gateway;dur=4, provider;dur=6')).toMatchObject({ runtimeMs: 0 });
+  });
+
+  it('T2, T5. reports nothing for a URL, whose route sends its own stages', async () => {
+    const events: GatewayTimingEvent[] = [];
+    const { provider } = fakePlatformWith({ onTiming: (event) => events.push(event) }, (url) => url.pathname.endsWith('/urls')
+      ? withTiming(json({ url: 'https://3000-sb.example.test' }), 'attach;dur=120.4, runtime;dur=40.2')
+      : undefined);
+    const sandbox = await provider.sandbox.create();
+
+    expect(await sandbox.getUrl({ port: 3000, public: true })).toBe('https://3000-sb.example.test');
+    expect(events).toEqual([]);
+  });
+
+  it('T3, T7. leaves it absent for a server that predates it, or a malformed header or event, and changes nothing else', async () => {
+    let header: string | null = null;
+    let exitTiming: unknown;
+    const { provider } = fakePlatform(commands((_, init) => streamed(init)
+      ? sse([{ event: 'exit', data: { commandId: 'c2', exitCode: 0, durationMs: 5, timedOut: false, ...(exitTiming === undefined ? {} : { timing: exitTiming }) } }])
+      : header === null ? json(result) : withTiming(json(result), header)));
+    const sandbox = await provider.sandbox.create();
+
+    const before = await sandbox.runCommand('echo hi');
+    expect(before.timing).toBeUndefined();
+    for (const malformed of ['total;dur=abc, gateway;dur=-1, provider', 'total, gateway, provider', ';;,,']) {
+      header = malformed;
+      const ran = await sandbox.runCommand('echo hi');
+      expect(ran).toEqual(before);
+    }
+    header = SPLIT;
+    const { timing, ...rest } = await sandbox.runCommand('echo hi');
+    expect(timing).toEqual(split);
+    expect(rest).toEqual(before);
+
+    for (const malformed of [undefined, 'garbage', { totalMs: 'x', gatewayMs: 1, providerMs: 1 }, null]) {
+      exitTiming = malformed;
+      const live = await sandbox.runCommand('echo hi', { onStdout: () => {} });
+      expect(live.timing).toBeUndefined();
+      expect(live.exitCode).toBe(0);
+    }
+  });
+
+  it('T6. ignores a hook that throws: a create that succeeded still returns its sandbox', async () => {
+    const { provider } = fakePlatformWith({ onTiming: () => { throw new Error('hook bug'); } }, (url, init) =>
+      init?.method === 'POST' && url.pathname === '/api/v1/sandboxes'
+        ? withTiming(json({ sandbox: detail }, 201), 'total;dur=900, gateway;dur=100, provider;dur=800, runtime;dur=0')
+        : url.pathname.endsWith('/commands') ? withTiming(json(result)) : undefined);
+
+    const sandbox = await provider.sandbox.create();
+    const ran = await sandbox.runCommand('echo hi');
+
+    expect(sandbox.instanceId).toBe('sb_obs');
+    expect(ran).toMatchObject({ stdout: 'hi\n', timing: split });
   });
 });
