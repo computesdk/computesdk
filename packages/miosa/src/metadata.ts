@@ -200,21 +200,20 @@ export const miosaCommandLimit = { unknown: true, defaultMs: 30_000 } as const;
 
 /**
  * What survives `pause`/`resume` (`provider.sandbox.pause`); `index.ts` declares the same.
- * Firecracker only: "A paused sandbox stays resident for at most 30 minutes,
- * with memory and processes intact" (https://miosa.ai/docs/develop/sandboxes/lifecycle.md).
+ * Live-verified on both SOMA runner and Firecracker: memory, running processes,
+ * `/tmp`, and rootfs files survive pause/resume.
  */
-export const miosaPauseCapabilities: PauseCapabilities = { memory: true, createOptions: { runtime: "firecracker" } };
+export const miosaPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
  * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
  * boots a new instance from one.
  *
- * Native SOMA XFS reflink COW snapshots (and Firecracker checkpoints)
- * on the account API (runnerMode: false): POST /sandboxes/:id/snapshots.
- * Declaring createOptions: { runnerMode: false } ensures callers that
- * apply snapshot.capabilities.createOptions create snapshotable sandboxes
- * on the account API without overriding runtime (so SOMA remains default
- * and explicit Firecracker callers keep runtime: "firecracker").
+ * Native SOMA runner checkpoints (`POST /sandboxes/:id/checkpoints`, forked via
+ * `POST /sandboxes/:id/fork`, deleted via `DELETE /checkpoints/:id`) capture
+ * full rootfs, `/tmp`, memory, and running processes while keeping the source
+ * sandbox intact. Account-API snapshots remain supported for explicit
+ * `runnerMode: false` and Firecracker sandboxes.
  */
 export const miosaSnapshotCapabilities: SnapshotCapabilities = {
   scope: "rootfs",
@@ -223,13 +222,13 @@ export const miosaSnapshotCapabilities: SnapshotCapabilities = {
   source: "kept",
   fork: true,
   readiness: "immediate",
-  createOptions: { runnerMode: false },
 };
 
 /**
  * The provider's declarations for a config, matching `miosa(config)`: `sizes`,
- * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
- * them, without the SDK.
+ * `regions`, `sandbox.lifetime`, `sandbox.pause`, `sandbox.commandLimit`, and
+ * `snapshot.capabilities`, built the same way `defineProvider` builds them,
+ * without the SDK.
  */
 export function miosaMetadata(config: MiosaConfig = {}): {
   readonly name: string;
