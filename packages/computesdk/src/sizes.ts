@@ -18,6 +18,36 @@ export const INSTANCE_SIZE_PROFILES: Readonly<Record<InstanceSizeClass, Instance
 });
 
 /**
+ * The long name of each size class, as the hosted platform names its sizes:
+ * `large` is `lg`. They are the same shapes, so either spelling is accepted
+ * wherever a size class is, in any case. Adapters and resolvers only ever see
+ * the size class.
+ */
+export const INSTANCE_SIZE_NAMES = Object.freeze({
+  xs: 'xsmall', sm: 'small', md: 'medium', lg: 'large', xl: 'xlarge', '2xl': '2xlarge', '3xl': '3xlarge',
+} as const satisfies Record<InstanceSizeClass, string>);
+
+/** A size class's long name: `large` for `lg`. */
+export type InstanceSizeName = (typeof INSTANCE_SIZE_NAMES)[InstanceSizeClass];
+
+/** A size as a caller may spell it: the size class (`lg`) or its long name (`large`). */
+export type InstanceSizeInput = InstanceSizeClass | InstanceSizeName;
+
+const SIZE_CLASS_BY_SPELLING: ReadonlyMap<string, InstanceSizeClass> = new Map(
+  (Object.entries(INSTANCE_SIZE_NAMES) as [InstanceSizeClass, InstanceSizeName][])
+    .flatMap(([sizeClass, name]) => [[sizeClass, sizeClass], [name, sizeClass]] as const),
+);
+
+/** The size class a spelling names: `lg`, `large` and `LARGE` are `lg`. Anything else is undefined. */
+export function canonicalInstanceSizeClass(value: unknown): InstanceSizeClass | undefined {
+  return typeof value === 'string' ? SIZE_CLASS_BY_SPELLING.get(value.trim().toLowerCase()) : undefined;
+}
+
+/** "xs (xsmall), sm (small), …": every size with both spellings, for messages. */
+export const INSTANCE_SIZE_SPELLINGS = (Object.entries(INSTANCE_SIZE_NAMES) as [InstanceSizeClass, InstanceSizeName][])
+  .map(([sizeClass, name]) => `${sizeClass} (${name})`).join(', ');
+
+/**
  * How far below a class's memory a shape's RAM may fall and still be that class.
  * vCPU picks the class; memory is a floor with this tolerance, and any shortfall is recorded.
  */
@@ -84,7 +114,8 @@ export interface InstanceSizeManager {
   /** Explicit opt-in: an unrelated legacy `sizes` property is not a sizing contract. */
   readonly contract: 'computesdk.instance-sizes.v1';
   list(options?: import('./types/universal-instance').CreateInstanceOptions): readonly InstanceSizeResolution[];
-  resolve(sizeClass: InstanceSizeClass, options?: import('./types/universal-instance').CreateInstanceOptions): InstanceSizeResolution;
+  /** Either spelling of the size (`lg` or `large`). */
+  resolve(sizeClass: InstanceSizeInput, options?: import('./types/universal-instance').CreateInstanceOptions): InstanceSizeResolution;
 }
 
 /** Stable code and fallback=false prevent silently trying another provider/default size. */
@@ -97,10 +128,14 @@ export class InstanceSizeError extends Error {
 }
 
 export function getInstanceSizeProfile(sizeClass: unknown): InstanceSizeProfile {
-  if (typeof sizeClass !== 'string' || !Object.prototype.hasOwnProperty.call(INSTANCE_SIZE_PROFILES, sizeClass)) {
-    throw new InstanceSizeError('invalid', `invalid standard size (${typeof sizeClass === 'string' ? JSON.stringify(sizeClass) : typeof sizeClass})`);
+  const canonical = canonicalInstanceSizeClass(sizeClass);
+  if (canonical === undefined) {
+    throw new InstanceSizeError(
+      'invalid',
+      `invalid standard size (${typeof sizeClass === 'string' ? JSON.stringify(sizeClass) : typeof sizeClass}); expected ${INSTANCE_SIZE_SPELLINGS}`,
+    );
   }
-  return INSTANCE_SIZE_PROFILES[sizeClass as InstanceSizeClass];
+  return INSTANCE_SIZE_PROFILES[canonical];
 }
 
 /** Detect opt-in without invoking a sizeClass accessor or losing inherited fields in spreads. */

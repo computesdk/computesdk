@@ -97,13 +97,16 @@ function immutableCopy<T>(value: T, ancestors = new Set<object>()): T {
 }
 
 export function createInstanceSizeManager<TConfig>(config: TConfig, resolver?: InstanceSizeResolver<TConfig>): InstanceSizeManager {
-  const resolve: InstanceSizeManager['resolve'] = (sizeClass, options) => {
-    const profile = getInstanceSizeProfile(sizeClass);
+  const resolve: InstanceSizeManager['resolve'] = (spelled, options) => {
+    // Either spelling (`large` or `lg`); the resolver only sees the size class.
+    const profile = getInstanceSizeProfile(spelled);
+    const sizeClass = profile.sizeClass;
     if (hasInstanceSizeRequest(options)) validateInstanceSizeOptions(options!);
     validateResourceContext(options);
-    if (options?.sizeClass !== undefined && options.sizeClass !== sizeClass) {
+    if (options?.sizeClass !== undefined && getInstanceSizeProfile(options.sizeClass).sizeClass !== sizeClass) {
       throw new InstanceSizeError('conflict', 'resolve size differs from options.sizeClass');
     }
+    if (options?.sizeClass !== undefined && options.sizeClass !== sizeClass) options = { ...options, sizeClass };
     validateInstanceSizeOptions({ ...options, sizeClass });
     const support = resolver?.(config, profile, options) ?? {
       status: 'unknown' as const, reason: 'This adapter has no verified standard sizing mapping.',

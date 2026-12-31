@@ -6,6 +6,7 @@
  */
 import { REGION_CLASSES, getRegionRequest } from '../regions';
 import { INSTANCE_OS, getInstanceOs } from '../os';
+import { canonicalInstanceSizeClass, INSTANCE_SIZE_NAMES, type InstanceSizeInput, type InstanceSizeName } from '../sizes';
 import { randomUUID } from 'node:crypto';
 import { defineProvider } from '../provider/index';
 import { emitProcessDiff } from '../provider/factory';
@@ -39,7 +40,11 @@ import type {
   SandboxSummary,
 } from './types.js';
 
-export type PlatformSize = 'small' | 'medium' | 'large' | 'xlarge' | '2xlarge' | '3xlarge';
+/**
+ * A platform size, either spelling in any case: `large` or its size class `lg`
+ * (`INSTANCE_SIZE_NAMES`). The platform is sent the long name.
+ */
+export type PlatformSize = InstanceSizeInput;
 
 /**
  * How the router orders managed accounts: `auto` (ComputeSDK's order, by
@@ -357,13 +362,20 @@ function applyRouting(body: Record<string, unknown>, opts: PlatformCreateOptions
   if (ignore) body.ignore = ignore;
 }
 
-const VALID_SIZES: ReadonlySet<string> = new Set(['small', 'medium', 'large', 'xlarge', '2xlarge', '3xlarge']);
+/** "xsmall (xs), small (sm), …": the platform's sizes, platform name first. */
+const PLATFORM_SIZE_SPELLINGS = (Object.entries(INSTANCE_SIZE_NAMES) as [string, InstanceSizeName][])
+  .map(([sizeClass, name]) => `${name} (${sizeClass})`).join(', ');
+
+/** A size as the platform names it (`large`), from either spelling; an unknown size is refused before any request. */
+function platformSizeName(size: unknown, field: string): InstanceSizeName {
+  const sizeClass = canonicalInstanceSizeClass(size);
+  if (sizeClass === undefined) throw invalidArgument(`${field} must be one of ${PLATFORM_SIZE_SPELLINGS} (got ${JSON.stringify(size)})`);
+  return INSTANCE_SIZE_NAMES[sizeClass];
+}
 
 function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions): Record<string, unknown> {
   const opts = (options ?? {}) as PlatformCreateOptions;
-  if (opts.size !== undefined && !VALID_SIZES.has(opts.size)) {
-    throw invalidArgument(`size must be one of ${[...VALID_SIZES].join('/')}`);
-  }
+  if (opts.size !== undefined) platformSizeName(opts.size, 'size');
   const body: Record<string, unknown> = {};
 
   // Resource options → body resources {cpus, memoryMb, ephemeralDiskMb}.
@@ -380,7 +392,8 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
   const hasResources = Object.keys(resources).length > 0;
 
   // A Mac boots at its provider's own shape, so a configured default size isn't applied to it.
-  const size = opts.size ?? (hasResources || opts.os === 'macos' ? undefined : config.defaults?.size);
+  const spelled = opts.size ?? (hasResources || opts.os === 'macos' ? undefined : config.defaults?.size);
+  const size = spelled === undefined ? undefined : platformSizeName(spelled, opts.size !== undefined ? 'size' : 'defaults.size');
   if (size && hasResources) {
     throw invalidArgument('size and resources are mutually exclusive: pass one or the other');
   }
@@ -649,6 +662,12 @@ export const platform = defineProvider<PlatformInstance, PlatformConfig>({
     routed: true,
     supported: () => INSTANCE_OS,
   },
+  // Every standard size is a platform size: `sizeClass` is sent as `size`, by the platform's name for it.
+  sizes: (_config: PlatformConfig, profile) => ({
+    status: 'supported',
+    nativeOptions: { size: INSTANCE_SIZE_NAMES[profile.sizeClass] },
+    resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
+  }),
   methods: {
     instances: {
       create: async (config: PlatformConfig, options?: CreateInstanceOptions) => {

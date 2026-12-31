@@ -1303,7 +1303,11 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     regionPlacement?: RegionPlacement;
   } {
     const standardRequest = hasInstanceSizeRequest(options);
-    if (standardRequest) validateInstanceSizeOptions(options!);
+    if (standardRequest) {
+      const profile = validateInstanceSizeOptions(options!);
+      // Either spelling (`large` or `lg`): resolvers and adapters only see the size class.
+      if (options!.sizeClass !== profile.sizeClass) options = { ...options!, sizeClass: profile.sizeClass };
+    }
     const gpuRequest = getGpuRequest(options);
     throwIfAborted(options?.signal);
     options = resolveLifetimeOptions(this.providerName, this.lifetime, options);

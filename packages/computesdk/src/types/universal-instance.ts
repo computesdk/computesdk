@@ -556,8 +556,10 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * Native CPU/RAM/tier selectors cannot be combined with this field.
    * Standard root/resource context requires enumerable own string-key data
    * properties; callable options, accessors and non-enumerable controls reject.
+   * Either spelling, in any case: `lg` or `large` (`INSTANCE_SIZE_NAMES`);
+   * adapters see the size class.
    */
-  sizeClass?: import('../sizes').InstanceSizeClass;
+  sizeClass?: import('../sizes').InstanceSizeInput;
   /**
    * Standard US placement area (`us`, `us-east`, `us-central`, `us-south`, `us-west`),
    * or an ordered list of them. Never aliases a provider-native `region`.

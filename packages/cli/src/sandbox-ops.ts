@@ -12,8 +12,9 @@ import type { SandboxDetail, SandboxSnapshot } from '@computesdk/platform';
 import { client, fail, output, safeTerm, usageErrorOutput, type CommonOpts } from './actions.js';
 import { isUuid, orgKey, readFileCurrent, setCurrentInstance } from './current-instance.js';
 
-export const PLATFORM_SIZES = ['xsmall', 'small', 'medium', 'large', 'xlarge', '2xlarge', '3xlarge'] as const;
-export type PlatformSizeName = (typeof PLATFORM_SIZES)[number];
+import { parsePlatformSize, PLATFORM_SIZE_SPELLINGS, PLATFORM_SIZES, type PlatformSizeName } from './sizes.js';
+
+export { parsePlatformSize, PLATFORM_SIZES, type PlatformSizeName };
 
 export const BACKUP_CADENCES = ['hourly', 'daily', 'weekly'] as const;
 export type BackupCadence = (typeof BACKUP_CADENCES)[number];
@@ -83,14 +84,6 @@ export interface SandboxOpsDeps {
   checkQuietJson: (opts: CommonOpts & { quiet?: boolean }) => void;
   printSnapshot: (s: SandboxSnapshot) => void;
   formatLocalTime: (iso: string) => string;
-}
-
-export function parsePlatformSize(raw: string, flag = '--size'): PlatformSizeName {
-  const size = raw.trim();
-  if (!(PLATFORM_SIZES as readonly string[]).includes(size)) {
-    throw new Error(`${flag} must be one of ${PLATFORM_SIZES.join(', ')} (got "${raw}").`);
-  }
-  return size as PlatformSizeName;
 }
 
 export function parseBackupCadence(raw: string): BackupCadence {
@@ -248,7 +241,7 @@ export function registerSandboxDirectOpsCommands(cmd: Command, deps: SandboxOpsD
     .command('move [sandboxId]')
     .description('Move a running sandbox to another provider/region and/or resize it via a portable OCI snapshot')
     .option('--provider <id>', 'target provider id (omit to stay on the current provider when resizing)')
-    .option('--size <size>', `target platform size (${PLATFORM_SIZES.join(', ')})`)
+    .option('--size <size>', `target platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}`)
     .option('--region <region>', 'target region on the destination provider')
     .option('--keep-source', 'keep the source sandbox running after the replacement is live (destroySource: false)')
     .option('-q, --quiet', 'print only the replacement sandbox ID')
@@ -288,7 +281,7 @@ export function registerSandboxDirectOpsCommands(cmd: Command, deps: SandboxOpsD
   cmd
     .command('resize [sizeOrSandboxId] [size]')
     .description('Resize a running sandbox via a portable OCI snapshot (shorthand for `move --size`)')
-    .option('--size <size>', `target platform size (${PLATFORM_SIZES.join(', ')})`)
+    .option('--size <size>', `target platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}`)
     .option('--provider <id>', 'also move to this target provider id')
     .option('--region <region>', 'target region on the destination provider')
     .option('--keep-source', 'keep the source sandbox running after the replacement is live (destroySource: false)')

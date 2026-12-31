@@ -51,6 +51,7 @@ import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUn
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
 import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
 import { OS_HELP, parseOs } from './os.js';
+import { canonicalPlatformSize, parsePlatformSize, PLATFORM_SIZE_SPELLINGS } from './sizes.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -576,7 +577,7 @@ function addCreateFlags(c: Command): Command {
     .option('--ignore <names>', 'never place on these providers for this create, e.g. e2b or e2b,modal')
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
-    .option('--size <size>', 'platform size: small (1 vCPU/2 GiB), medium, large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB); default medium')
+    .option('--size <size>', `platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}. ${'Linux defaults to medium; a Mac (--os macos) comes in large and up, and no --size gets each provider\'s smallest Mac'}`)
     .option('--os <os>', OS_HELP)
     .option('--region <regions>', REGION_HELP)
     .addOption(new Option('--region-class <areas>').hideHelp())
@@ -763,7 +764,7 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   }
   Object.assign(body, routerOverrides(opts));
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
-  if (opts.size) body.size = opts.size;
+  if (opts.size) body.size = parsePlatformSize(opts.size);
   const os = parseOs(opts.os);
   if (os !== undefined) body.os = os;
   Object.assign(body, region);
@@ -1028,7 +1029,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
   // --order and the market flags don't walk the router the quote describes.
   if (opts.order || opts.market || opts.orderType || opts.maxPrice) return;
   const params: Record<string, string | undefined> = {
-    size: opts.size,
+    size: opts.size === undefined ? undefined : canonicalPlatformSize(opts.size) ?? opts.size,
     os: parseOs(opts.os),
     cpus: opts.cpus,
     memoryMb: opts.memoryMb,
@@ -1164,7 +1165,7 @@ function registerSandboxOperations(cmd: Command): void {
     const command = cmd
       .command(name, { hidden: name === 'quote' })
       .description('Show where a sandbox create would land, how it is billed, and the price — creates nothing')
-      .option('--size <size>', 'platform size: small, medium (default), large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB)')
+      .option('--size <size>', `platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}. ${'Linux defaults to medium; a Mac (--os macos) comes in large and up, and no --size gets each provider\'s smallest Mac'}`)
       .option('--provider <names>', 'only these providers, through your router (e.g. daytona)')
       .option('--byok', 'only your own keys')
       .option('--managed', 'only ComputeSDK managed accounts')
@@ -1195,7 +1196,7 @@ function registerSandboxOperations(cmd: Command): void {
       try {
         const c = await client(opts);
         const params: Record<string, string | undefined> = {
-          size: opts.size,
+          size: opts.size === undefined ? undefined : parsePlatformSize(opts.size),
           os: parseOs(opts.os),
           ...overrideParams(opts),
           cpus: opts.cpus,
