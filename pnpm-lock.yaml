@@ -1846,6 +1846,43 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
 
+  packages/embody:
+    dependencies:
+      '@computesdk/provider':
+        specifier: workspace:*
+        version: link:../provider
+      '@testmuai/embody-sdk':
+        specifier: ^0.1.1
+        version: 0.1.1
+      computesdk:
+        specifier: workspace:*
+        version: link:../computesdk
+    devDependencies:
+      '@computesdk/test-utils':
+        specifier: workspace:*
+        version: link:../test-utils
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.41
+      '@vitest/coverage-v8':
+        specifier: ^1.0.0
+        version: 1.6.1(vitest@1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1))
+      eslint:
+        specifier: ^8.37.0
+        version: 8.57.1
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.6)(tsx@4.20.3)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.0.0
+        version: 1.6.1(@types/node@20.19.41)(jsdom@23.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(terser@5.43.1)
+
   packages/events:
     devDependencies:
       '@types/node':
@@ -7784,6 +7821,11 @@ packages:
   '@tensorlakeai/tensorlake@0.5.165':
     resolution: {integrity: sha512-Vtu/I9aGV7BNRe967OQqEEKmpkD/6D0lxLJqe8NcRNncHdUvbNYIRs7usDhpmXs/9fekxPNvrpwK508TlDQckQ==}
     engines: {node: '>=22.0.0'}
+    hasBin: true
+
+  '@testmuai/embody-sdk@0.1.1':
+    resolution: {integrity: sha512-n95p7d3dQJRsuwYhzTgQJjsd6QTg55ZWXD9nf1Nm8FNtI9RyGHZ+duVq0+3kDmWsYF1kmEoackYe0PXF7MG0Pg==}
+    engines: {node: '>=22.18'}
     hasBin: true
 
   '@tigrisdata/storage@3.30.0':
@@ -15814,6 +15856,8 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@testmuai/embody-sdk@0.1.1': {}
 
   '@tigrisdata/storage@3.30.0':
     dependencies:

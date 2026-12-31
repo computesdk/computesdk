@@ -132,6 +132,7 @@
   * [Superserve](providers/superserve.md)
   * [Tangle Sandbox](providers/tangle.md)
   * [Tensorlake](providers/tensorlake.md)
+  * [TestMu Embody](providers/embody.md)
   * [Tuist](providers/tuist.md)
   * [Uno](providers/uno.md)
   * [Upstash](providers/upstash.md)
