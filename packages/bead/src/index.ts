@@ -321,7 +321,9 @@ export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvid
   try {
     const routing = routingOptions(config ?? {});
     sandboxFor(routing.domain).preconnect(routing);
-  } catch {}
+  } catch {
+    // Best-effort warm-up. The same checks run again and throw on the first operation.
+  }
   return beadProvider(config as Parameters<typeof beadProvider>[0]);
 }) as typeof beadProvider;
 
