@@ -16,12 +16,16 @@ const cell = vi.hoisted(() => ({
   readFile: async function* (_request: FileRef): AsyncGenerator<object> {},
   writeFile: async (_chunks: FileChunk[]): Promise<object> => ({}),
 }));
-// The production client over an in-memory server: only the HTTP/2 transport is replaced.
-vi.mock('@connectrpc/connect-node', async () => {
-  const { createRouterTransport } = await import('@connectrpc/connect');
+// The production client over an in-memory gRPC server: only the HTTP/2 connection is replaced.
+vi.mock('@connectrpc/connect-node', async (importActual) => {
+  const { createConnectRouter } = await import('@connectrpc/connect');
+  const { createUniversalHandlerClient } = await import('@connectrpc/connect/protocol');
+  const { createTransport } = await import('@connectrpc/connect/protocol-grpc');
   const pb = await import('../gen/anyscale/sandbox/v1/sbxapi_pb');
   return {
-    createGrpcTransport: ({ baseUrl }: { baseUrl: string }) => createRouterTransport(({ service }) => {
+    ...(await importActual<typeof import('@connectrpc/connect-node')>()),
+    createGrpcTransport: ({ baseUrl }: { baseUrl: string }) => {
+      const { service, handlers } = createConnectRouter();
       const log = (rpc: string, ctx: HandlerContext, request: unknown) =>
         cell.calls.push({ rpc, endpoint: baseUrl, auth: ctx.requestHeader.get('authorization'), timeoutMs: ctx.timeoutMs(), request });
       service(pb.SandboxGateway, {
@@ -44,7 +48,11 @@ vi.mock('@connectrpc/connect-node', async () => {
           return cell.writeFile(chunks);
         },
       });
-    }),
+      return createTransport({
+        baseUrl, httpClient: createUniversalHandlerClient(handlers), useBinaryFormat: true, interceptors: [], acceptCompression: [],
+        sendCompression: null, compressMinBytes: 0, readMaxBytes: 0xffffffff, writeMaxBytes: 0xffffffff,
+      });
+    },
   };
 });
 const CALLER = { token: 'caller-token', endpoint: 'gateway.example:443' };

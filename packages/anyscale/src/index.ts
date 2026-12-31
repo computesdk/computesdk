@@ -2,10 +2,11 @@
  * Anyscale Sandboxes provider: gRPC to `anyscale.sandbox.v1`. Creates, gets and terminates go to the gateway
  * with the caller's sandbox token; exec and files go to the handle's session endpoint with its own token.
  */
+import type { MessageInitShape } from '@bufbuild/protobuf';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import { Code, ConnectError, createClient } from '@connectrpc/connect';
 import type { CallOptions, Transport } from '@connectrpc/connect';
-import { createGrpcTransport } from '@connectrpc/connect-node';
+import { createGrpcTransport, Http2SessionManager } from '@connectrpc/connect-node';
 import {
   calculateBackoff,
   defineProvider,
@@ -19,7 +20,7 @@ import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOpti
 import { runFile, shQuote } from 'computesdk';
 import { createHash } from 'node:crypto';
 import { ExitReason, SandboxGateway, SandboxSession, SandboxState } from './gen/anyscale/sandbox/v1/sbxapi_pb';
-import type { ExitStatus } from './gen/anyscale/sandbox/v1/sbxapi_pb';
+import type { CreateRequestSchema, ExitStatus, SandboxHandle } from './gen/anyscale/sandbox/v1/sbxapi_pb';
 import { anyscaleCommandLimit, anyscaleConcurrentCommands, anyscaleLifetime, anyscaleMetadata } from './metadata';
 import type { AnyscaleConfig } from './metadata';
 export { anyscaleMetadata };
@@ -91,18 +92,20 @@ function caller(config: AnyscaleConfig): { endpoint: string; token: string } {
   }
   return { endpoint, token };
 }
-const transports = new Map<string, Transport>();
-/** One HTTP/2 transport per endpoint, shared by every sandbox in the process. Endpoints are TLS only. */
-function transport(endpoint: string): Transport {
-  let shared = transports.get(endpoint);
+const channels = new Map<string, { connection: Http2SessionManager; transport: Transport }>();
+/** One HTTP/2 connection per endpoint, shared by every sandbox in the process. Endpoints are TLS only. */
+function channel(endpoint: string) {
+  let shared = channels.get(endpoint);
   if (!shared) {
     const url = new URL(endpoint.includes('://') ? endpoint : `https://${endpoint}`);
     if (url.protocol !== 'https:') throw new Error(`Anyscale endpoints take TLS only, not ${endpoint}`);
-    shared = createGrpcTransport({ baseUrl: url.origin });
-    transports.set(endpoint, shared);
+    const connection = new Http2SessionManager(url.origin);
+    shared = { connection, transport: createGrpcTransport({ baseUrl: url.origin, sessionManager: connection }) };
+    channels.set(endpoint, shared);
   }
   return shared;
 }
+const transport = (endpoint: string): Transport => channel(endpoint).transport;
 const bearer = (token: string): CallOptions['headers'] => ({ authorization: `Bearer ${token}` });
 const sessionTokens = new WeakMap<AnyscaleSandbox, string>();
 /** Calls on one sandbox: to its session endpoint, with its own token, never the caller's. */
@@ -134,6 +137,22 @@ async function unlessGone<T>(what: string, call: () => Promise<T>): Promise<T | 
 async function terminate(endpoint: string, token: string, sandboxId: string): Promise<void> {
   const gateway = createClient(SandboxGateway, transport(endpoint));
   await unlessGone('terminate', () => gateway.terminate({ sandboxId }, { headers: bearer(token), timeoutMs: CALL_TIMEOUT_MS }));
+}
+/**
+ * One create. The gateway's headers come before the sandbox starts and name the session endpoint (an older gateway's don't),
+ * so its connection opens meanwhile. The call is made as a stream of one answer: a unary one shows its headers only with it.
+ */
+async function createSandbox(endpoint: string, request: MessageInitShape<typeof CreateRequestSchema>, call: CallOptions): Promise<SandboxHandle> {
+  const method = { ...SandboxGateway.method.create, methodKind: 'server_streaming' as const };
+  const requests = (async function* () { yield request; })();
+  const answer = await transport(endpoint).stream(method, call.signal, call.timeoutMs, call.headers, requests);
+  const sessionEndpoint = answer.header.get('sbx-session-endpoint');
+  // Never rejects: after a failed attempt, the first command connects again and reports what it finds.
+  if (sessionEndpoint) void channel(sessionEndpoint).connection.connect();
+  let handle: SandboxHandle | undefined;
+  for await (const message of answer.message) handle = message;
+  if (!handle) throw new ConnectError('the create was answered without a sandbox', Code.Unimplemented);
+  return handle;
 }
 async function createRetrying<T>(maxWaitMs: number, call: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + maxWaitMs;
@@ -219,14 +238,13 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
         }
         const profile = native.profile ?? config.profile ?? (process.env.ANYSCALE_SANDBOX_PROFILE || DEFAULT_PROFILE);
         const lifetimeMs = native.timeout ?? (isLifetimeMs(config.timeout) ? config.timeout : undefined);
-        const gateway = createClient(SandboxGateway, transport(endpoint));
         const request = {
           profile,
           image: native.image ?? '',
           timeouts: { lifetimeS: lifetimeMs === undefined ? 0 : lifetimeSeconds(lifetimeMs) },
         };
         const handle = await createRetrying(config.createMaxWaitMs ?? CREATE_MAX_WAIT_MS, () =>
-          gateway.create(request, { headers: bearer(token), timeoutMs: CREATE_TIMEOUT_MS, signal: native.signal }));
+          createSandbox(endpoint, request, { headers: bearer(token), timeoutMs: CREATE_TIMEOUT_MS, signal: native.signal }));
         // The gateway lowers a lifetime past the profile's instead of refusing it; refuse it here, as a router expects.
         if (lifetimeMs !== undefined && handle.clampedFields.includes('timeouts.lifetime_s')) {
           await terminate(endpoint, token, handle.sandboxId).catch(() => {});
