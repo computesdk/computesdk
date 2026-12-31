@@ -62,6 +62,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **Lizard** | `LIZARD_API_KEY`, `LIZARD_PROJECT_ID` | Lizard Sandboxes with native command streaming, files and authenticated port URLs |
 | **LumiCage** | `LUMICAGE_API_KEY` | E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots |
 | **Maritime** | `MARITIME_API_KEY` | Firecracker microVM sandboxes with streaming output, files, port URLs, snapshots and templates |
+| **MeDo** | `MEDO_API_KEY` | Fast, open microVM sandboxes (Firecracker, QEMU/KVM, gVisor; multi-cloud) with dynamic sizing (`xs`–`xl`), streaming commands, direct files, memory/disk snapshots, pause/resume, and OCI image boot |
 | **Modal** | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | GPU computing, ML inference |
 | **Microsandbox** | `MSB_API_KEY` or `MSB_PROFILE` for cloud; none for explicit local mode | Hardware-isolated microVMs on local machines or microsandbox cloud |
 | **MIOSA** | `MIOSA_API_KEY` | Snapshot-backed Firecracker microVM sandboxes with native filesystem and preview URLs |
@@ -312,6 +313,7 @@ npm install @computesdk/lightning        # Lightning AI provider
 npm install @computesdk/lizard           # Lizard Sandboxes provider
 npm install @computesdk/lumicage         # LumiCage provider
 npm install @computesdk/maritime         # Maritime provider
+npm install @computesdk/medo             # MeDo provider
 npm install @computesdk/modal            # Modal provider
 npm install @computesdk/microsandbox     # Local and cloud microsandbox provider
 npm install @computesdk/miosa            # MIOSA provider
@@ -388,6 +390,7 @@ See individual provider READMEs for details:
 - **[@computesdk/lizard](./packages/lizard)** - Lizard Sandboxes with command streaming, files and authenticated port URLs
 - **[@computesdk/lumicage](./packages/lumicage)** - E2B-compatible sandboxes in Singapore with files, preview URLs, pause/resume and snapshots
 - **[@computesdk/maritime](./packages/maritime)** - Firecracker microVM sandboxes with streaming output, files, port URLs, snapshots and templates
+- **[@computesdk/medo](./packages/medo)** - Fast, open MeDo microVM sandboxes (multi-runtime, multi-cloud) with dynamic sizing (`xs`–`xl`), streaming commands, direct files, memory/disk snapshots, pause/resume, and OCI image boot
 - **[@computesdk/modal](./packages/modal)** - GPU computing, ML inference
 - **[@computesdk/miosa](./packages/miosa)** - Snapshot-backed Firecracker microVMs with native filesystem, preview URLs, and checkpoints
 - **[@computesdk/mosaic](./packages/mosaic)** - Firecracker microVMs with preview URLs, snapshots, and container-image environments
