@@ -9,7 +9,7 @@ runProviderTestSuite({
   supportsFilesystem: true,
   // The regional endpoint's sandboxes answer POST /sandboxes/:id/expose with 404.
   supportsGetUrl: false,
-  // Pause and snapshot sources use the declared createOptions ({ runtime: "firecracker" }).
+  // Pause and snapshot run natively on SOMA runner by default.
   supportsPauseResume: true,
   supportsSnapshots: true,
   skipIntegration: !live,

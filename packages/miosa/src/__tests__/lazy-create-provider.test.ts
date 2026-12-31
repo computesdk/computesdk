@@ -746,18 +746,31 @@ describe("lazy create", () => {
     });
 
     it("should create the sandbox before resolving its placeholder id for a snapshot", async () => {
-      // A runner-created sandbox cannot be snapshotted - snapshots are
-      // account-API only - but the create must still have run so the real id
-      // is what the refusal names.
-      useRunners((call) => (isCreate(call) ? createdPlain() : execOk()));
+      useRunners((call) => {
+        if (isCreate(call)) return createdPlain();
+        if (call.path.endsWith("/checkpoints")) {
+          return {
+            status: 200,
+            body: {
+              schema: "soma.api.v1",
+              status: "ok",
+              result: { instance_id: REAL_ID, checkpoint_id: "ckpt123" },
+              error: null,
+            },
+          };
+        }
+        return execOk();
+      });
       const provider = miosa({ apiKey: API_KEY, lazyCreate: true });
       const sandbox = await provider.sandbox.create();
 
-      await expect(
-        provider.snapshot!.create(sandbox.sandboxId, { name: "s" }),
-      ).rejects.toThrow("does not own it");
+      const snap = await provider.snapshot!.create(sandbox.sandboxId, {
+        name: "s",
+      });
 
       expect(creates()).toHaveLength(1);
+      expect(snap.id).toBe(`rcp:a:${REAL_ID}:ckpt123`);
+      expect(snap.status).toBe("ready");
       expect(accountApiCalls().filter((c) => c.includes("/snapshots"))).toEqual(
         [],
       );

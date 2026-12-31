@@ -11,6 +11,9 @@ import type { MiosaSandboxRecord } from "../index";
 
 const runnerSpies = vi.hoisted(() => ({
   createSandbox: vi.fn(),
+  checkpoint: vi.fn(),
+  fork: vi.fn(),
+  deleteCheckpoint: vi.fn(),
   close: vi.fn().mockResolvedValue(undefined),
   correctedTagFor: vi.fn().mockReturnValue(undefined),
   fsRead: vi.fn(),
@@ -26,6 +29,9 @@ vi.mock("@miosa/sdk", async (importOriginal) => {
     ...actual,
     RunnerClient: vi.fn().mockImplementation(() => ({
       createSandbox: runnerSpies.createSandbox,
+      checkpoint: runnerSpies.checkpoint,
+      fork: runnerSpies.fork,
+      deleteCheckpoint: runnerSpies.deleteCheckpoint,
       get: vi.fn().mockResolvedValue({ state: "ready" }),
       close: runnerSpies.close,
       correctedTagFor: runnerSpies.correctedTagFor,
@@ -96,6 +102,9 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     runnerSpies.createSandbox.mockReset();
+    runnerSpies.checkpoint.mockReset();
+    runnerSpies.fork.mockReset();
+    runnerSpies.deleteCheckpoint.mockReset();
     runnerSpies.correctedTagFor.mockReset().mockReturnValue(undefined);
     runnerSpies.fsRead.mockReset();
     runnerSpies.fsWrite.mockReset();
@@ -833,22 +842,73 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it("should route snapshot.capabilities.createOptions and snapshotId restores to account API with default runnerMode", async () => {
+    it("should run default snapshots natively on the regional runner and keep account-API fallback for runnerMode: false", async () => {
       delete process.env.MIOSA_RUNNER_MODE;
-      const sourceRecord = sandboxRecord({
-        id: "a1b2c3d4-0000-0000-0000-000000000010",
+      const sourceId = "41b2c3d4-0000-0000-0000-000000000010";
+      const forkedId = "41b2c3d4-0000-0000-0000-000000000011";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: sourceId,
+        runnerUrl: "https://4.run-us.miosa.ai",
+        data: sandboxRecord({ id: sourceId }),
       });
-      const restoredRecord = sandboxRecord({
-        id: "a1b2c3d4-0000-0000-0000-000000000011",
+      runnerSpies.checkpoint.mockResolvedValueOnce({
+        instance_id: sourceId,
+        checkpoint_id: "ckpt-runner-1",
+      });
+      runnerSpies.fork.mockResolvedValueOnce({
+        id: forkedId,
+        sandbox_id: forkedId,
+        runnerUrl: "https://4.run-us.miosa.ai",
+        state: "ready",
+        data: { id: forkedId, state: "ready" },
+      });
+      runnerSpies.deleteCheckpoint.mockResolvedValueOnce({
+        deleted: true,
+        checkpoint_id: "ckpt-runner-1",
+      });
+
+      const provider = miosa({ apiKey: API_KEY });
+      expect(provider.snapshot!.capabilities?.createOptions).toBeUndefined();
+
+      const source = await provider.instances.create(
+        provider.snapshot!.capabilities!.createOptions as never,
+      );
+      expect(runnerSpies.createSandbox).toHaveBeenCalledTimes(1);
+
+      const snap = await provider.snapshot!.create(source.sandboxId, {
+        name: "bench",
+      });
+      expect(snap.id).toBe(`rcp:4:${sourceId}:ckpt-runner-1`);
+      expect(runnerSpies.checkpoint).toHaveBeenCalledWith(sourceId);
+
+      const restored = await provider.instances.create({ snapshotId: snap.id });
+      expect(restored.sandboxId).toBe(forkedId);
+      expect(runnerSpies.fork).toHaveBeenCalledWith(sourceId, {
+        checkpointId: "ckpt-runner-1",
+      });
+
+      await provider.snapshot!.delete(snap.id);
+      expect(runnerSpies.deleteCheckpoint).toHaveBeenCalledWith("ckpt-runner-1", {
+        sandboxId: sourceId,
+        tag: "4",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Explicit runnerMode: false and non-runner snapshotIds still use account API.
+      const accountSource = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000012",
+      });
+      const accountRestored = sandboxRecord({
+        id: "a1b2c3d4-0000-0000-0000-000000000013",
       });
       fetchMock
-        .mockResolvedValueOnce(jsonResponse(sourceRecord, 201))
+        .mockResolvedValueOnce(jsonResponse(accountSource, 201))
         .mockResolvedValueOnce(
           jsonResponse(
             {
               data: {
                 id: "snap-soma-2",
-                sandbox_id: sourceRecord.id,
+                sandbox_id: accountSource.id,
                 status: "ready",
                 comment: "bench",
                 created_at: "2026-12-05T00:00:00Z",
@@ -857,22 +917,19 @@ describe("miosa OCI, sizing, volume, lifecycle, and snapshot parity", () => {
             201,
           ),
         )
-        .mockResolvedValueOnce(jsonResponse(restoredRecord, 201));
+        .mockResolvedValueOnce(jsonResponse(accountRestored, 201));
 
-      const provider = miosa({ apiKey: API_KEY });
-      const source = await provider.instances.create(
-        provider.snapshot!.capabilities!.createOptions as never,
-      );
-      expect(runnerSpies.createSandbox).not.toHaveBeenCalled();
-
-      const snap = await provider.snapshot!.create(source.sandboxId, {
+      const accountSb = await provider.instances.create({
+        runnerMode: false,
+      } as never);
+      const accountSnap = await provider.snapshot!.create(accountSb.sandboxId, {
         name: "bench",
       });
-      expect(snap.id).toBe("snap-soma-2");
-
-      const restored = await provider.instances.create({ snapshotId: snap.id });
-      expect(restored.sandboxId).toBe(restoredRecord.id);
-      expect(runnerSpies.createSandbox).not.toHaveBeenCalled();
+      expect(accountSnap.id).toBe("snap-soma-2");
+      const accountRestoreSb = await provider.instances.create({
+        snapshotId: accountSnap.id,
+      });
+      expect(accountRestoreSb.sandboxId).toBe(accountRestored.id);
       expect(requestBody(fetchMock).snapshot_id).toBe("snap-soma-2");
     });
 

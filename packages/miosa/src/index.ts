@@ -2439,11 +2439,89 @@ async function waitForSnapshotReady(
 
 function regionalSnapshotError(sandboxId: string): Error {
   return new Error(
-    `MIOSA cannot snapshot sandbox ${sandboxId}: the account API does not ` +
-      `own it. SOMA and Firecracker snapshots live on the account API and are ` +
-      `unavailable to sandboxes created on the regional endpoint — recreate ` +
-      `the sandbox with runnerMode: false (or MIOSA_RUNNER_MODE=0) to snapshot it.`,
+    `MIOSA cannot snapshot sandbox ${sandboxId}: this regional runner does ` +
+      `not support that snapshot operation yet - recreate the sandbox with ` +
+      `runnerMode: false (or MIOSA_RUNNER_MODE=0) to use account-API snapshots.`,
   );
+}
+
+const RUNNER_SNAPSHOT_PREFIX = "rcp:";
+const RUNNER_SNAPSHOT_PART = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export interface ParsedRunnerSnapshotId {
+  readonly tag: string;
+  readonly sandboxId: string;
+  readonly checkpointId: string;
+}
+
+/**
+ * Deterministically encodes a regional runner checkpoint reference as
+ * `rcp:<tag>:<sandboxId>:<checkpointId>` so any fresh `miosa()` instance can
+ * fork or delete it directly on the owning runner host without shared
+ * in-memory state. Guaranteed distinct from `sandboxId`, URL-safe, and
+ * JSON-safe.
+ */
+export function encodeRunnerSnapshotId(
+  tag: string,
+  sandboxId: string,
+  checkpointId: string,
+): string {
+  const normalizedTag = tag.trim().toLowerCase();
+  if (!RUNNER_HOST_LABEL.test(normalizedTag)) {
+    throw new Error(
+      `Invalid MIOSA runner tag for snapshot id: ${JSON.stringify(tag)}`,
+    );
+  }
+  if (
+    !RUNNER_SNAPSHOT_PART.test(sandboxId) ||
+    !RUNNER_SNAPSHOT_PART.test(checkpointId)
+  ) {
+    throw new Error(
+      `Invalid MIOSA runner checkpoint identifiers: sandbox=${JSON.stringify(sandboxId)} checkpoint=${JSON.stringify(checkpointId)}`,
+    );
+  }
+  return `${RUNNER_SNAPSHOT_PREFIX}${normalizedTag}:${sandboxId}:${checkpointId}`;
+}
+
+/**
+ * Parses a stateless runner snapshot ID produced by `encodeRunnerSnapshotId`.
+ * Returns `undefined` for account-API snapshot IDs or malformed values.
+ */
+export function parseRunnerSnapshotId(
+  snapshotId: string,
+): ParsedRunnerSnapshotId | undefined {
+  if (!snapshotId.startsWith(RUNNER_SNAPSHOT_PREFIX)) return undefined;
+  const parts = snapshotId.slice(RUNNER_SNAPSHOT_PREFIX.length).split(":");
+  if (parts.length !== 3) return undefined;
+  const [tag, sandboxId, checkpointId] = parts as [string, string, string];
+  if (
+    !RUNNER_HOST_LABEL.test(tag) ||
+    !RUNNER_SNAPSHOT_PART.test(sandboxId) ||
+    !RUNNER_SNAPSHOT_PART.test(checkpointId)
+  ) {
+    return undefined;
+  }
+  return { tag, sandboxId, checkpointId };
+}
+
+function resolveRunnerTag(
+  sandboxId: string,
+  client?: MiosaRunnerClient,
+): string {
+  const corrected = client?.correctedTagFor?.(sandboxId);
+  if (corrected && RUNNER_HOST_LABEL.test(corrected.toLowerCase())) {
+    return corrected.toLowerCase();
+  }
+  const knownUrl = sandboxRunnerUrl.get(sandboxId);
+  if (knownUrl) {
+    try {
+      const label = new URL(knownUrl).hostname.split(".")[0]?.toLowerCase();
+      if (label && RUNNER_HOST_LABEL.test(label)) return label;
+    } catch {
+      // Fall through to sandboxId prefix.
+    }
+  }
+  return sandboxId.charAt(0).toLowerCase();
 }
 
 // An unrecorded id's 404 is ambiguous: the account API does not own a
@@ -2455,8 +2533,8 @@ function snapshotNotFoundError(error: unknown, sandboxId: string): MiosaApiError
   const code = error instanceof MiosaApiError ? error.code : undefined;
   return new MiosaApiError(
     `${(error as Error).message} If ${sandboxId} was created on the regional ` +
-      `endpoint (runnerMode), it cannot be snapshotted — recreate it with ` +
-      `runnerMode: false (or MIOSA_RUNNER_MODE=0) to snapshot it.`,
+      `endpoint (runnerMode), ensure the runner supports checkpoints or ` +
+      `recreate it with runnerMode: false (or MIOSA_RUNNER_MODE=0).`,
     status,
     code,
   );
@@ -2993,10 +3071,20 @@ async function lifecycleVerb(
     const client = await getRunnerClient(runnerAuth);
 
     try {
-      const result =
+      const result = await (
         verb === "pause"
-          ? await client.pause(sandboxId)
-          : await client.resume(sandboxId);
+          ? client.pause(sandboxId)
+          : client.resume(sandboxId)
+      ).catch((error: unknown) => {
+        if (!knownRegional || !isUnplacedRunnerMisdirect(error, sandboxId)) {
+          throw error;
+        }
+        return viaRunnerHost(runnerAuth, (hostClient, signal) =>
+          verb === "pause"
+            ? hostClient.pause(sandboxId, { signal })
+            : hostClient.resume(sandboxId, { signal }),
+        );
+      });
       if (verb === "pause") {
         clearRunnerReady(sandboxId);
         sandbox.record.state =
@@ -3024,13 +3112,46 @@ async function lifecycleVerb(
         ((status === 404 || status === 405) && code !== "NOT_FOUND");
       if (
         !knownRegional &&
-        (isRunnerNotOwnedError(error) || routeUnsupported)
+        (isRunnerNotOwnedError(error) ||
+          isRunnerMisdirect(error) ||
+          routeUnsupported)
       ) {
-        const record = await runOnAccountApi();
-        sandboxTransport.set(sandboxId, "account");
-        sandbox.runner = undefined;
-        clearRunnerReady(sandboxId);
-        return record;
+        try {
+          const record = await runOnAccountApi();
+          sandboxTransport.set(sandboxId, "account");
+          sandbox.runner = undefined;
+          clearRunnerReady(sandboxId);
+          return record;
+        } catch (accountError) {
+          if (
+            isNotFoundError(accountError) &&
+            isUnplacedRunnerMisdirect(error, sandboxId)
+          ) {
+            const result = await viaRunnerHost(
+              runnerAuth,
+              (hostClient, signal) =>
+                verb === "pause"
+                  ? hostClient.pause(sandboxId, { signal })
+                  : hostClient.resume(sandboxId, { signal }),
+            );
+            sandboxTransport.set(sandboxId, "regional");
+            if (verb === "pause") {
+              clearRunnerReady(sandboxId);
+              sandbox.record.state =
+                typeof result?.state === "string" ? result.state : "paused";
+            } else {
+              const rawState =
+                typeof result?.state === "string" ? result.state : "running";
+              sandbox.record.state =
+                rawState === "ready" ? "running" : rawState;
+              if (isRunnerRecordReady(rawState)) {
+                markRunnerReady(sandboxId);
+              }
+            }
+            return sandbox.record;
+          }
+          throw accountError;
+        }
       }
       if (knownRegional && routeUnsupported) {
         try {
@@ -3700,11 +3821,93 @@ const createMiosaProvider = defineProvider<
         if (typeof options?.image === "string" && options.image.trim() !== "") {
           body.image = options.image.trim();
         }
-        if (options?.snapshotId !== undefined)
+        const parsedRunnerSnapshot =
+          typeof options?.snapshotId === "string"
+            ? parseRunnerSnapshotId(options.snapshotId)
+            : undefined;
+        if (options?.snapshotId !== undefined && !parsedRunnerSnapshot) {
           body.snapshot_id = options.snapshotId;
+        }
         if (options?.name !== undefined) body.name = options.name;
         if (options?.envs !== undefined) body.env = options.envs;
         if (options?.metadata !== undefined) body.metadata = options.metadata;
+
+        // Stateless runner checkpoint restore: `rcp:<tag>:<srcId>:<ckptId>`
+        // forks directly on the owning SOMA runner host, even after the source
+        // sandbox has been destroyed or from a fresh provider instance.
+        if (parsedRunnerSnapshot) {
+          if (createVolumes.length > 0) {
+            throw new Error(
+              "MIOSA create: create-time volumes cannot be combined with a runner snapshot restore",
+            );
+          }
+          const baseAuth = resolveAuth(config);
+          const rAuth = regionalAuth(config, baseAuth);
+          const client = await getRunnerClient(rAuth);
+          const forked = await client
+            .fork(parsedRunnerSnapshot.sandboxId, {
+              checkpointId: parsedRunnerSnapshot.checkpointId,
+            })
+            .catch((error: unknown) => {
+              if (!isRunnerMisdirect(error)) {
+                throw error;
+              }
+              return viaRunnerHost(rAuth, (hostClient, signal) =>
+                hostClient.fork(parsedRunnerSnapshot.sandboxId, {
+                  checkpointId: parsedRunnerSnapshot.checkpointId,
+                  signal,
+                }),
+              );
+            });
+          const forkId = forked.id || forked.sandbox_id;
+          if (!forkId) {
+            throw new Error(
+              `MIOSA runner fork of snapshot ${options!.snapshotId} returned no sandbox id`,
+            );
+          }
+          const fallbackRunnerUrl = `https://${parsedRunnerSnapshot.tag}.run-us.${rAuth.runner?.baseDomain ?? "miosa.ai"}`;
+          const runnerUrl =
+            normalizeRunnerOrigin(forked.runnerUrl) ?? fallbackRunnerUrl;
+          const rawState =
+            typeof forked.state === "string"
+              ? forked.state
+              : typeof forked.data?.["state"] === "string"
+                ? String(forked.data["state"])
+                : "running";
+          const record: MiosaSandboxRecord = {
+            id: forkId,
+            slug: forkId,
+            name: options?.name ?? null,
+            state: rawState === "ready" ? "running" : rawState,
+            template_id: null,
+            cpu_count: null,
+            memory_mb: null,
+            timeout_sec:
+              body.always_on === true
+                ? null
+                : typeof body.timeout_sec === "number"
+                  ? body.timeout_sec
+                  : null,
+            metadata: options?.metadata ?? null,
+            preview_url: null,
+            preview_domain: null,
+            created_at: new Date().toISOString(),
+            ...(body.always_on === true ? { always_on: true } : {}),
+          };
+          const handleAuth = settleCreated(rAuth, {
+            record,
+            servedByAccountApi: false,
+            runnerUrl,
+          });
+          return {
+            instance: withLifecycle({
+              record,
+              ...handleAuth,
+              runnerUrl,
+            }),
+            instanceId: forkId,
+          };
+        }
 
         // Route directly to the account API for explicit runnerMode opt-outs
         // (including snapshot.capabilities.createOptions) and options the
@@ -4241,9 +4444,8 @@ const createMiosaProvider = defineProvider<
         await lifecycleVerb(sandbox, "resume");
       },
 
-      // Live-verified on Firecracker: files anywhere on the rootfs and
-      // background processes survive pause/resume. SOMA (the default
-      // runtime, served by the regional endpoint) has no pause.
+      // Live-verified on both SOMA runner and Firecracker: memory, running
+      // processes, `/tmp`, and rootfs files survive pause/resume.
       pauseCapabilities: miosaPauseCapabilities,
 
       attachVolume: async (sandbox, volume, mountPath) => {
@@ -4655,16 +4857,15 @@ const createMiosaProvider = defineProvider<
       },
     },
 
-    // Snapshots are account-API only: the regional endpoint exposes no
-    // snapshot routes, and the account API does not know the id of a sandbox
-    // it did not create, so POST /sandboxes/:id/snapshots 404s for a
-    // regionally-created sandbox. A recorded-regional id fails before the
-    // request; an unrecorded id's 404 gets the same remedy appended while
-    // keeping its NOT_FOUND status (the sandbox may simply be missing).
+    // Regional runner sandboxes use native SOMA checkpoints
+    // (`POST /sandboxes/:id/checkpoints`, forked via `POST /sandboxes/:id/fork`,
+    // deleted via `DELETE /checkpoints/:id`) encoded as stateless
+    // `rcp:<tag>:<srcId>:<ckptId>` IDs so any fresh provider instance can fork
+    // or delete them directly on the owning host. Account-API sandboxes
+    // (explicit `runnerMode: false`, Firecracker, volumes, etc.) continue to
+    // use `POST /sandboxes/:id/snapshots` and `DELETE /snapshots/:id`.
     snapshot: {
       capabilities: miosaSnapshotCapabilities,
-      // Native SOMA XFS reflink checkpoints (synchronous status="ready") & Firecracker fallback:
-      // POST /sandboxes/:id/snapshots
       create: async (
         config: MiosaConfig,
         sandboxId: string,
@@ -4672,23 +4873,154 @@ const createMiosaProvider = defineProvider<
       ): Promise<MiosaSnapshotRecord> => {
         const auth = resolveAuth(config);
         sandboxId = await resolveSandboxId(auth.apiKey, sandboxId);
-        if (sandboxTransport.get(sandboxId) === "regional")
-          throw regionalSnapshotError(sandboxId);
-        const body: Record<string, unknown> = {};
-        if (options?.name !== undefined) body.comment = options.name;
-        let response: { data?: MiosaSnapshotRecord } & MiosaSnapshotRecord;
-        try {
-          response = await miosaRequest<
-            { data?: MiosaSnapshotRecord } & MiosaSnapshotRecord
-          >(auth, "POST", `/sandboxes/${sandboxId}/snapshots`, body);
-        } catch (error) {
-          if (isNotFoundError(error)) throw snapshotNotFoundError(error, sandboxId);
-          throw error;
+        const known = sandboxTransport.get(sandboxId);
+
+        const createOnAccountApi = async (): Promise<MiosaSnapshotRecord> => {
+          const body: Record<string, unknown> = {};
+          if (options?.name !== undefined) body.comment = options.name;
+          let response: { data?: MiosaSnapshotRecord } & MiosaSnapshotRecord;
+          try {
+            response = await miosaRequest<
+              { data?: MiosaSnapshotRecord } & MiosaSnapshotRecord
+            >(
+              { apiKey: auth.apiKey, baseUrl: auth.baseUrl },
+              "POST",
+              `/sandboxes/${sandboxId}/snapshots`,
+              body,
+            );
+          } catch (error) {
+            if (isNotFoundError(error)) {
+              throw snapshotNotFoundError(error, sandboxId);
+            }
+            throw error;
+          }
+          const record = response.data ?? response;
+          if (record?.id) {
+            snapshotSandboxIndex.set(
+              snapshotIndexKey(auth, record.id),
+              sandboxId,
+            );
+          }
+          return record?.id
+            ? waitForSnapshotReady(auth, sandboxId, record)
+            : record;
+        };
+
+        const formatRunnerCheckpoint = (
+          checkpointId: string,
+          client?: MiosaRunnerClient,
+        ): MiosaSnapshotRecord => {
+          const tag = resolveRunnerTag(sandboxId, client);
+          const id = encodeRunnerSnapshotId(tag, sandboxId, checkpointId);
+          return {
+            id,
+            sandbox_id: sandboxId,
+            status: "ready",
+            comment: options?.name ?? null,
+            created_at: new Date().toISOString(),
+            checkpoint_id: checkpointId,
+            runner_tag: tag,
+          };
+        };
+
+        const checkpointOnRunner = async (
+          rAuth: MiosaAuth,
+          waitReady: boolean,
+        ): Promise<MiosaSnapshotRecord> => {
+          const client = await getRunnerClient(rAuth);
+          if (waitReady) {
+            await waitForRunnerReady(client, sandboxId, RUNNER_READY_WAIT_MS);
+          }
+          // Omit `comment`: the SOMA runner checkpoint endpoint only accepts
+          // `{ operation_id?, flush_timeout_ms? }`.
+          let usedClient = client;
+          const checkpoint = await client.checkpoint(sandboxId).catch(
+            (error: unknown) => {
+              if (!isUnplacedRunnerMisdirect(error, sandboxId)) throw error;
+              return viaRunnerHost(rAuth, (hostClient, signal) => {
+                usedClient = hostClient;
+                return hostClient.checkpoint(sandboxId, { signal });
+              });
+            },
+          );
+          if (!checkpoint?.checkpoint_id) {
+            throw new Error(
+              `MIOSA runner checkpoint for sandbox ${sandboxId} returned no checkpoint_id`,
+            );
+          }
+          markRunnerReady(sandboxId);
+          return formatRunnerCheckpoint(checkpoint.checkpoint_id, usedClient);
+        };
+
+        if (known === "regional") {
+          const rAuth = regionalAuth(config, auth);
+          try {
+            return await checkpointOnRunner(rAuth, true);
+          } catch (error) {
+            if (isRunnerRouteUnsupportedError(error)) {
+              throw regionalSnapshotError(sandboxId);
+            }
+            throw error;
+          }
         }
-        const record = response.data ?? response;
-        if (record?.id)
-          snapshotSandboxIndex.set(snapshotIndexKey(auth, record.id), sandboxId);
-        return record?.id ? waitForSnapshotReady(auth, sandboxId, record) : record;
+
+        if (
+          known === undefined &&
+          auth.runner !== undefined &&
+          !isPlaceholderId(sandboxId)
+        ) {
+          const client = await getRunnerClient(auth);
+          try {
+            const checkpoint = await client.checkpoint(sandboxId);
+            if (!checkpoint?.checkpoint_id) {
+              throw new Error(
+                `MIOSA runner checkpoint for sandbox ${sandboxId} returned no checkpoint_id`,
+              );
+            }
+            sandboxTransport.set(sandboxId, "regional");
+            markRunnerReady(sandboxId);
+            return formatRunnerCheckpoint(checkpoint.checkpoint_id, client);
+          } catch (runnerError) {
+            const fallbackToAccount =
+              isRunnerNotOwnedError(runnerError) ||
+              isRunnerMisdirect(runnerError) ||
+              isRunnerRouteUnsupportedError(runnerError);
+            if (!fallbackToAccount) throw runnerError;
+            try {
+              const record = await createOnAccountApi();
+              sandboxTransport.set(sandboxId, "account");
+              return record;
+            } catch (accountError) {
+              if (
+                isNotFoundError(accountError) &&
+                isUnplacedRunnerMisdirect(runnerError, sandboxId)
+              ) {
+                let usedClient = client;
+                const checkpoint = await viaRunnerHost(
+                  auth,
+                  (hostClient, signal) => {
+                    usedClient = hostClient;
+                    return hostClient.checkpoint(sandboxId, { signal });
+                  },
+                );
+                if (!checkpoint?.checkpoint_id) {
+                  throw new Error(
+                    `MIOSA runner checkpoint for sandbox ${sandboxId} returned no checkpoint_id`,
+                  );
+                }
+                sandboxTransport.set(sandboxId, "regional");
+                markRunnerReady(sandboxId);
+                return formatRunnerCheckpoint(
+                  checkpoint.checkpoint_id,
+                  usedClient,
+                );
+              }
+              throw accountError;
+            }
+          }
+        }
+
+        return createOnAccountApi();
       },
 
       list: async (
@@ -4735,6 +5067,38 @@ const createMiosaProvider = defineProvider<
         const encodedSnapshotId = encodeURIComponent(validSnapshotId);
         const auth = resolveAuth(config);
         const indexKey = snapshotIndexKey(auth, validSnapshotId);
+
+        const parsedRunnerSnapshot = parseRunnerSnapshotId(validSnapshotId);
+        if (parsedRunnerSnapshot) {
+          const rAuth = regionalAuth(config, auth);
+          const client = await getRunnerClient(rAuth);
+          try {
+            await client
+              .deleteCheckpoint(parsedRunnerSnapshot.checkpointId, {
+                sandboxId: parsedRunnerSnapshot.sandboxId,
+                tag: parsedRunnerSnapshot.tag,
+              })
+              .catch((error: unknown) => {
+                if (!isRunnerMisdirect(error)) {
+                  throw error;
+                }
+                return viaRunnerHost(rAuth, (hostClient, signal) =>
+                  hostClient.deleteCheckpoint(
+                    parsedRunnerSnapshot.checkpointId,
+                    {
+                      sandboxId: parsedRunnerSnapshot.sandboxId,
+                      tag: parsedRunnerSnapshot.tag,
+                      signal,
+                    },
+                  ),
+                );
+              });
+          } catch (error) {
+            if (!isNotFoundError(error)) throw error;
+          }
+          snapshotSandboxIndex.delete(indexKey);
+          return;
+        }
         // Prefer the account-wide DELETE /snapshots/:id route (works even after
         // the source sandbox has been destroyed, and discards SOMA checkpoints).
         try {

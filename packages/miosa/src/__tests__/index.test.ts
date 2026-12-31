@@ -241,7 +241,6 @@ describe("miosa provider", () => {
       const provider = miosa({ apiKey: API_KEY });
       expect(provider.sandbox.pause).toEqual({
         memory: true,
-        createOptions: { runtime: "firecracker" },
       });
       const sandbox = await provider.sandbox.create({ runtime: "firecracker" } as never);
       fetchMock.mockResolvedValueOnce(jsonResponse({ id: sandbox.sandboxId, state: "paused" }));
@@ -963,7 +962,7 @@ describe("miosa provider", () => {
       await expect(provider.snapshot!.create("sb-1")).rejects.toThrow(/failed: disk full/);
     });
 
-    it("should declare native SOMA rootfs snapshots without a firecracker override", () => {
+    it("should declare native SOMA runner snapshots without runnerMode or runtime overrides", () => {
       const provider = miosa({ apiKey: API_KEY });
       expect(provider.snapshot?.capabilities).toEqual({
         scope: "rootfs",
@@ -972,11 +971,8 @@ describe("miosa provider", () => {
         source: "kept",
         fork: true,
         readiness: "immediate",
-        createOptions: { runnerMode: false },
       });
-      expect(provider.snapshot?.capabilities?.createOptions).not.toHaveProperty(
-        "runtime",
-      );
+      expect(provider.snapshot?.capabilities?.createOptions).toBeUndefined();
     });
 
     it("delete should prefer account-wide DELETE /snapshots/:id", async () => {

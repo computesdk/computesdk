@@ -19,6 +19,10 @@ const runnerSpies = vi.hoisted(() => ({
   destroySandbox: vi.fn(),
   pause: vi.fn(),
   resume: vi.fn(),
+  checkpoint: vi.fn(),
+  fork: vi.fn(),
+  deleteCheckpoint: vi.fn(),
+  correctedTagFor: vi.fn().mockReturnValue(undefined),
   fsExists: vi.fn(),
   // The sandbox is already launched in every test that doesn't script a
   // launch wait, so the readiness poll answers `ready` by default.
@@ -62,6 +66,10 @@ vi.mock("@miosa/sdk", async (importOriginal) => {
             destroySandbox: runnerSpies.destroySandbox,
             pause: runnerSpies.pause,
             resume: runnerSpies.resume,
+            checkpoint: runnerSpies.checkpoint,
+            fork: runnerSpies.fork,
+            deleteCheckpoint: runnerSpies.deleteCheckpoint,
+            correctedTagFor: runnerSpies.correctedTagFor,
             filesystem: {
               exists: runnerSpies.fsExists,
             },
@@ -78,8 +86,14 @@ vi.mock("@miosa/sdk", async (importOriginal) => {
 });
 
 import { RunnerConnectError, RunnerTimeoutError } from "@miosa/sdk";
-import { closeMiosaRunnerConnections, miosa, DEFAULT_BASE_URL } from "../index";
-import type { MiosaSandboxRecord } from "../index";
+import {
+  closeMiosaRunnerConnections,
+  encodeRunnerSnapshotId,
+  miosa,
+  parseRunnerSnapshotId,
+  DEFAULT_BASE_URL,
+} from "../index";
+import type { MiosaSandboxHandle, MiosaSandboxRecord } from "../index";
 
 // The regional endpoint is the default transport, so every test that does
 // not opt out reaches for the RunnerClient. Opting out is explicit:
@@ -146,6 +160,10 @@ describe("regional sandbox endpoint", () => {
     runnerSpies.destroySandbox.mockReset();
     runnerSpies.pause.mockReset();
     runnerSpies.resume.mockReset();
+    runnerSpies.checkpoint.mockReset();
+    runnerSpies.fork.mockReset();
+    runnerSpies.deleteCheckpoint.mockReset();
+    runnerSpies.correctedTagFor.mockReset().mockReturnValue(undefined);
     runnerSpies.fsExists.mockReset();
     runnerSpies.get.mockReset().mockResolvedValue({ state: "ready" });
     runnerSpies.constructed.length = 0;
@@ -2222,22 +2240,155 @@ describe("regional sandbox endpoint", () => {
   });
 
   describe("snapshots on regional sandboxes", () => {
-    // Snapshots are account-API only: the regional endpoint exposes no
-    // snapshot routes and the account API does not know a regional sandbox's
-    // id, so a snapshot call must fail with the remedy spelled out rather
-    // than a bare 404.
-    it("should refuse snapshot.create for a regional sandbox without calling the account API", async () => {
+    it("should encode and decode stateless runner snapshot IDs safely", () => {
+      const srcId = "41b2c3d4-0000-0000-0000-000000000001";
+      const ckptId = "ckpt_9876543210-abcd";
+      const encoded = encodeRunnerSnapshotId("4", srcId, ckptId);
+
+      expect(encoded).toBe(`rcp:4:${srcId}:${ckptId}`);
+      expect(encoded).not.toBe(srcId);
+      expect(encodeURIComponent(encoded)).not.toContain("%20");
+      expect(JSON.parse(JSON.stringify({ id: encoded }))).toEqual({
+        id: encoded,
+      });
+      expect(parseRunnerSnapshotId(encoded)).toEqual({
+        tag: "4",
+        sandboxId: srcId,
+        checkpointId: ckptId,
+      });
+
+      // Account-API and malformed IDs do not parse as runner snapshots.
+      expect(parseRunnerSnapshotId("snap-soma-1")).toBeUndefined();
+      expect(parseRunnerSnapshotId("rcp:4:only-two")).toBeUndefined();
+      expect(parseRunnerSnapshotId("rcp:4:a:b:extra")).toBeUndefined();
+      expect(parseRunnerSnapshotId("rcp:BAD_TAG!:a:b")).toBeUndefined();
+      expect(parseRunnerSnapshotId("rcp:4:bad/id:ckpt")).toBeUndefined();
+    });
+
+    it("should checkpoint, fork from a fresh instance, and delete on the regional runner", async () => {
+      const srcId = "41b2c3d4-0000-0000-0000-000000000099";
+      const forkId = "41b2c3d4-0000-0000-0000-000000000100";
+      const ckptId = "ckpt-fast-01";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: srcId,
+        runnerUrl: "https://4.run-us.miosa.ai",
+        data: sandboxRecord({ id: srcId, state: "running" }),
+      });
+      runnerSpies.checkpoint.mockResolvedValueOnce({
+        instance_id: srcId,
+        checkpoint_id: ckptId,
+      });
+      runnerSpies.fork.mockResolvedValueOnce({
+        id: forkId,
+        sandbox_id: forkId,
+        runnerUrl: "https://4.run-us.miosa.ai",
+        state: "ready",
+        data: { id: forkId, state: "ready" },
+      });
+      runnerSpies.exec.mockResolvedValueOnce({
+        stdout: "restored\n",
+        stderr: "",
+        exit_code: 0,
+      });
+      runnerSpies.deleteCheckpoint.mockResolvedValueOnce({
+        deleted: true,
+        checkpoint_id: ckptId,
+      });
+
+      const provider1 = miosa({ apiKey: API_KEY });
+      const source = await provider1.sandbox.create();
+      const snap = await provider1.snapshot!.create(source.sandboxId, {
+        name: "before-mutation",
+      });
+
+      // Runner checkpoint endpoint must NOT receive `comment`.
+      expect(runnerSpies.checkpoint).toHaveBeenCalledTimes(1);
+      expect(runnerSpies.checkpoint).toHaveBeenCalledWith(srcId);
+      expect(snap.id).toBe(`rcp:4:${srcId}:${ckptId}`);
+      expect(snap.id).not.toBe(srcId);
+      expect(snap.status).toBe("ready");
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Fresh provider instance decodes the snapshot ID statelessly and forks.
+      const provider2 = miosa({ apiKey: API_KEY });
+      const restored = await provider2.sandbox.create({ snapshotId: snap.id });
+      expect(restored.sandboxId).toBe(forkId);
+      expect(runnerSpies.fork).toHaveBeenCalledWith(srcId, {
+        checkpointId: ckptId,
+      });
+      expect(runnerSpies.createSandbox).toHaveBeenCalledTimes(1);
+
+      // Forked handle is immediately ready - first exec skips GET polling.
+      const cmd = await restored.runCommand("echo restored");
+      expect(cmd.stdout).toBe("restored\n");
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+
+      // Delete routes straight to runner.deleteCheckpoint with owning sandbox + tag.
+      await provider2.snapshot!.delete(snap.id);
+      expect(runnerSpies.deleteCheckpoint).toHaveBeenCalledWith(ckptId, {
+        sandboxId: srcId,
+        tag: "4",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("should treat 404 from runner deleteCheckpoint as idempotent success", async () => {
+      const snapId = encodeRunnerSnapshotId(
+        "4",
+        "41b2c3d4-0000-0000-0000-000000000088",
+        "ckpt-gone",
+      );
+      runnerSpies.deleteCheckpoint.mockRejectedValueOnce(
+        Object.assign(new Error("not found"), { status: 404, code: "NOT_FOUND" }),
+      );
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(provider.snapshot!.delete(snapId)).resolves.toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("should still route non-runner snapshotId restores and deletes to the account API", async () => {
+      const restoredRecord = sandboxRecord({
+        id: "b1000000-0000-0000-0000-000000000033",
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(restoredRecord, 201))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+      const provider = miosa({ apiKey: API_KEY });
+      const restored = await provider.sandbox.create({
+        snapshotId: "snap-account-1",
+      });
+      expect(restored.sandboxId).toBe(restoredRecord.id);
+      expect(runnerSpies.fork).not.toHaveBeenCalled();
+
+      await provider.snapshot!.delete("snap-account-1");
+      expect(runnerSpies.deleteCheckpoint).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${DEFAULT_BASE_URL}/snapshots/snap-account-1`,
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    });
+
+    it("should surface regional guidance without calling account API when runner checkpoint route is unsupported", async () => {
       runnerSpies.createSandbox.mockResolvedValueOnce({
         id: sandboxRecord().id,
         runnerUrl: "https://3.run-us.miosa.ai",
         data: sandboxRecord(),
       });
+      runnerSpies.checkpoint.mockRejectedValueOnce(
+        Object.assign(new Error("runner route POST /checkpoints is not supported"), {
+          name: "RunnerRouteUnsupportedError",
+          status: 405,
+          isRouteUnsupported: true,
+        }),
+      );
       const provider = miosa({ apiKey: API_KEY });
       const sandbox = await provider.sandbox.create();
 
       await expect(
         provider.snapshot!.create(sandbox.sandboxId, { name: "s" }),
-      ).rejects.toThrow("does not own it");
+      ).rejects.toThrow("runnerMode: false");
 
       expect(
         fetchMock.mock.calls.filter(([url]) =>
@@ -2257,14 +2408,17 @@ describe("regional sandbox endpoint", () => {
 
       await expect(
         provider.snapshot!.list({ sandboxId: sandbox.sandboxId }),
-      ).rejects.toThrow("does not own it");
+      ).rejects.toThrow("runnerMode: false");
     });
 
-    it("should keep the 404 status while appending regional guidance", async () => {
-      // A handle whose origin this process never recorded gets a real
-      // NOT_FOUND (the sandbox may simply be missing) with the regional
-      // remedy appended as context.
+    it("should fall back to account API on runner 404 for an unrecorded id and keep 404 status with regional guidance", async () => {
+      // A handle whose origin this process never recorded tries the runner
+      // first, falls back to the account API on 404, and preserves NOT_FOUND
+      // with regional guidance when neither endpoint owns it.
       const id = "b1000000-0000-0000-0000-000000000020";
+      runnerSpies.checkpoint.mockRejectedValueOnce(
+        Object.assign(new Error("not found"), { status: 404, code: "NOT_FOUND" }),
+      );
       fetchMock.mockImplementation(async (url: string) =>
         url.includes("/snapshots")
           ? jsonResponse({ error: { code: "NOT_FOUND" } }, 404)
@@ -2506,6 +2660,16 @@ describe("regional sandbox endpoint", () => {
       const res = await sandbox.runCommand("echo after-resume");
       expect(res.stdout).toBe("after-resume\n");
       expect(runnerSpies.get).not.toHaveBeenCalled();
+
+      // getInstance() also exposes runner-native pause/resume directly.
+      runnerSpies.pause.mockResolvedValueOnce({ state: "paused" });
+      runnerSpies.resume.mockResolvedValueOnce({ state: "ready" });
+      const handle = sandbox.getInstance() as MiosaSandboxHandle;
+      expect((await handle.pause()).state).toBe("paused");
+      expect((await handle.resume()).state).toBe("running");
+      expect(runnerSpies.pause).toHaveBeenCalledTimes(2);
+      expect(runnerSpies.resume).toHaveBeenCalledTimes(2);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("should fall back cleanly on RunnerRouteUnsupportedError during runner pause and report regional guidance when account API 404s", async () => {
