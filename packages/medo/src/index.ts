@@ -513,32 +513,41 @@ export const medo = (config: MedoConfig & ProcessRuntimeOptions = {}) =>
               },
             };
           } catch (error) {
-            throw new Error(
-              `Failed to create MeDo snapshot: ${error instanceof Error ? error.message : String(error)}`
-            );
+            throw wrapControlError('snapshot', error);
           }
         },
 
         list: async (cfg: MedoConfig, options?: ListSnapshotsOptions): Promise<Snapshot[]> => {
           const client = new MedoControlClient(cfg);
-          const snaps = await client.listSnapshots({ limit: options?.limit });
-          return snaps.map((snap) => ({
-            id: snap.snapshotID,
-            provider: 'medo',
-            createdAt: snap.createdAt ? new Date(snap.createdAt) : new Date(),
-            metadata: {
-              ...(snap.metadata ?? {}),
-              name: snap.names?.[0],
-              sandboxId: snap.sandboxID,
-              memory: snap.memory,
-              ...(snap.sizeBytes !== undefined ? { sizeBytes: snap.sizeBytes } : {}),
-            },
-          }));
+          try {
+            const snaps = await client.listSnapshots({
+              sandboxId: options?.instanceId ?? options?.sandboxId,
+              limit: options?.limit,
+            });
+            return snaps.map((snap) => ({
+              id: snap.snapshotID,
+              provider: 'medo',
+              createdAt: snap.createdAt ? new Date(snap.createdAt) : new Date(),
+              metadata: {
+                ...(snap.metadata ?? {}),
+                name: snap.names?.[0],
+                sandboxId: snap.sandboxID,
+                memory: snap.memory,
+                ...(snap.sizeBytes !== undefined ? { sizeBytes: snap.sizeBytes } : {}),
+              },
+            }));
+          } catch (error) {
+            throw wrapControlError('list snapshots for', error);
+          }
         },
 
         delete: async (cfg: MedoConfig, snapshotId: string): Promise<void> => {
           const client = new MedoControlClient(cfg);
-          await client.deleteSnapshot(snapshotId);
+          try {
+            await client.deleteSnapshot(snapshotId);
+          } catch (error) {
+            throw wrapControlError('delete snapshot for', error);
+          }
         },
       },
     },

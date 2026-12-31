@@ -91,8 +91,8 @@ export interface MedoConfig {
    */
   requestTimeoutMs?: number;
   /**
-   * Maximum bytes buffered from a single file read via `sandbox-envd`.
-   * Defaults to 134_217_728 (128 MiB).
+   * Maximum bytes buffered from a single file read or command/process output
+   * stream via `sandbox-envd`. Defaults to 134_217_728 (128 MiB).
    */
   maxResponseBytes?: number;
 }

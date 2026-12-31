@@ -119,7 +119,7 @@ MeDo accepts `cpuCount` and `memoryMB` directly on create (including fresh templ
 - **Pause / resume**: Preserves guest memory and running processes (`pauseCapabilities: { memory: true }`).
 - **Snapshots**: Full memory + rootfs snapshots keep the source VM running and support instant multi-VM fanout restores (`scope: 'rootfs', memory: true, destroysSource: false, fork: true, readiness: 'immediate'`). Pass `scope: 'disk'` for fast filesystem-only snapshots.
 - **Commands & OCI images**: Supports concurrent overlapping commands (`concurrentCommands: true`), unbounded foreground command execution (within sandbox lifetime), interactive processes (`startProcess`), and arbitrary public OCI images (`ociImages: true`).
-- **Filesystem**: Direct `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, and `remove` over `sandbox-envd`. File reads enforce `maxResponseBytes` (default 128 MiB).
+- **Filesystem**: Direct `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, and `remove` over `sandbox-envd`. File reads and command/process output streams enforce `maxResponseBytes` (default 128 MiB).
 
 ## Configuration Options
 
@@ -143,7 +143,7 @@ interface MedoConfig {
   maxLifetimeMs?: number;
   /** Request per-sandbox `X-Access-Token` enforcement. Defaults to `true`. */
   secure?: boolean;
-  /** Maximum bytes buffered from a single `filesystem.readFile()` response. Defaults to `134_217_728` (128 MiB). */
+  /** Maximum bytes buffered from a single file read or command/process output stream. Defaults to `134_217_728` (128 MiB). */
   maxResponseBytes?: number;
 }
 ```

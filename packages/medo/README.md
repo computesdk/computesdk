@@ -46,7 +46,7 @@ Optional overrides for custom or self-hosted deployments:
 | `timeout` | — | `300000` (5m) | Default absolute sandbox lifetime (ms), forwarded to the server as given |
 | `maxLifetimeMs` | — | `86400000` (24h) | Declared maximum absolute sandbox lifetime (ms) |
 | `secure` | — | `true` | Request per-sandbox `X-Access-Token` on create |
-| `maxResponseBytes` | — | `134217728` (128 MiB) | Maximum bytes buffered per `filesystem.readFile()` response |
+| `maxResponseBytes` | — | `134217728` (128 MiB) | Maximum bytes buffered per file read or command/process output stream |
 
 ## Usage
 

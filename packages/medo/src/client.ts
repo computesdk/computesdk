@@ -4,6 +4,7 @@
  * Zero external dependencies — built on Node 18+ native `fetch`.
  */
 
+import { readBoundedResponseText } from './http';
 import {
   MEDO_DEFAULT_API_URL,
   MEDO_DEFAULT_DOMAIN,
@@ -153,44 +154,6 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_CONTROL_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_CONTROL_ERROR_BYTES = 64 * 1024;
 const MAX_SNAPSHOT_PAGES = 100;
-
-async function readBoundedText(res: Response, maxBytes: number, label: string): Promise<string> {
-  const contentLength = Number(res.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await res.body?.cancel().catch(() => {});
-    throw new MedoAPIError(413, `${label} response (${contentLength} bytes) exceeds ${maxBytes} bytes`);
-  }
-  if (!res.body) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw new MedoAPIError(413, `${label} response exceeds ${maxBytes} bytes`);
-    }
-    return text;
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let total = 0;
-  let out = '';
-  try {
-    let step = await reader.read();
-    while (!step.done) {
-      const chunk = step.value;
-      if (chunk && chunk.byteLength > 0) {
-        total += chunk.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new MedoAPIError(413, `${label} response exceeds ${maxBytes} bytes`);
-        }
-        out += decoder.decode(chunk, { stream: true });
-      }
-      step = await reader.read();
-    }
-    out += decoder.decode();
-    return out;
-  } finally {
-    reader.releaseLock();
-  }
-}
 
 function envVar(name: string): string {
   return (typeof process !== 'undefined' && process.env?.[name]?.trim()) || '';
@@ -360,10 +323,15 @@ export class MedoControlClient {
         return { data: undefined as T, headers: res.headers, status: 404 };
       }
 
-      const text = await readBoundedText(
+      const maxBytes = res.ok ? MAX_CONTROL_RESPONSE_BYTES : MAX_CONTROL_ERROR_BYTES;
+      const text = await readBoundedResponseText(
         res,
-        res.ok ? MAX_CONTROL_RESPONSE_BYTES : MAX_CONTROL_ERROR_BYTES,
-        `${method} ${path}`
+        maxBytes,
+        (observed) =>
+          new MedoAPIError(
+            413,
+            `${method} ${path} response${observed !== undefined ? ` (${observed} bytes)` : ''} exceeds ${maxBytes} bytes`
+          )
       );
       if (!res.ok) {
         let message = `${method} ${path} failed with HTTP ${res.status}`;

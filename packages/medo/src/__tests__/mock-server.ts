@@ -94,6 +94,7 @@ export interface MockMedoServer {
   forceNextCreateStatus?: number;
   loopSnapshotNextToken?: boolean;
   snapshotListCalls: number;
+  largeStreamChunksSent: number;
   close(): Promise<void>;
 }
 
@@ -112,6 +113,7 @@ export async function startMockMedoServer(apiKey = 'medo_test_secret_key'): Prom
     snapshots,
     signalsSent,
     snapshotListCalls: 0,
+    largeStreamChunksSent: 0,
   };
 
   const deriveToken = (id: string) =>
@@ -314,6 +316,42 @@ export async function startMockMedoServer(apiKey = 'medo_test_secret_key'): Prom
             res.write(encodeConnectEnvelope({ event: { data: { stdout: bytes.subarray(0, 4).toString('base64') } } }));
             res.write(encodeConnectEnvelope({ event: { data: { stdout: bytes.subarray(4).toString('base64') } } }));
             finish(0);
+            return;
+          }
+
+          if (command.startsWith('STREAM_LARGE')) {
+            // Emit 200 chunks of 64 bytes each over timers so client abort stops early.
+            state.largeStreamChunksSent = 0;
+            const chunkB64 = Buffer.from('a'.repeat(64), 'utf8').toString('base64');
+            let sent = 0;
+            const interval = setInterval(() => {
+              if (res.writableEnded || res.destroyed) {
+                clearInterval(interval);
+                return;
+              }
+              sent += 1;
+              state.largeStreamChunksSent = sent;
+              res.write(encodeConnectEnvelope({ event: { data: { stdout: chunkB64 } } }));
+              if (sent >= 200) {
+                clearInterval(interval);
+                finish(0);
+              }
+            }, 5);
+            const stop = () => {
+              clearInterval(interval);
+              processes.delete(pid);
+            };
+            req.on('close', stop);
+            res.on('close', stop);
+            return;
+          }
+
+          if (command.startsWith('OVERSIZED_FRAME')) {
+            // Malicious Connect header declaring a 32 MiB frame length.
+            const header = new Uint8Array(9);
+            header[0] = 0x00;
+            new DataView(header.buffer).setUint32(1, 32 * 1024 * 1024, false);
+            res.write(header);
             return;
           }
 
@@ -591,7 +629,10 @@ export async function startMockMedoServer(apiKey = 'medo_test_secret_key'): Prom
 
       if (route === '/snapshots' && method === 'GET') {
         state.snapshotListCalls += 1;
-        const list = [...snapshots.values()].map((s) => ({ ...s, createdAt: s.createdAt.toISOString() }));
+        const filterSandboxId = fullUrl.searchParams.get('sandboxID')?.trim() || '';
+        const list = [...snapshots.values()]
+          .filter((s) => !filterSandboxId || s.sandboxID === filterSandboxId)
+          .map((s) => ({ ...s, createdAt: s.createdAt.toISOString() }));
         const extraHeaders: Record<string, string> = state.loopSnapshotNextToken ? { 'x-next-token': 'repeat-tok' } : {};
         sendJson(res, 200, list, extraHeaders);
         return;

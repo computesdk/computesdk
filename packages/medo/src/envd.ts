@@ -12,6 +12,7 @@
  */
 
 import type { FileEntry } from '@computesdk/provider';
+import { readBoundedResponseText } from './http';
 
 export class EnvdRPCError extends Error {
   readonly code: string;
@@ -78,57 +79,17 @@ const DEFAULT_MAX_FILE_BYTES = 128 * 1024 * 1024;
 const DEFAULT_MAX_RPC_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_ERROR_BYTES = 64 * 1024;
 
-async function readResponseTextCapped(res: Response, maxBytes: number, label: string): Promise<string> {
-  const contentLength = Number(res.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await res.body?.cancel().catch(() => {});
-    throw new EnvdRPCError(
-      'resource_exhausted',
-      `${label} response (${contentLength} bytes) exceeds maxResponseBytes (${maxBytes})`,
-      413
-    );
-  }
-
-  if (!res.body) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw new EnvdRPCError(
+function readResponseTextCapped(res: Response, maxBytes: number, label: string): Promise<string> {
+  return readBoundedResponseText(
+    res,
+    maxBytes,
+    (observed) =>
+      new EnvdRPCError(
         'resource_exhausted',
-        `${label} response exceeds maxResponseBytes (${maxBytes})`,
+        `${label} response${observed !== undefined ? ` (${observed} bytes)` : ''} exceeds maxResponseBytes (${maxBytes})`,
         413
-      );
-    }
-    return text;
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let totalBytes = 0;
-  let out = '';
-
-  try {
-    let step = await reader.read();
-    while (!step.done) {
-      const chunk = step.value;
-      if (chunk && chunk.byteLength > 0) {
-        totalBytes += chunk.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new EnvdRPCError(
-            'resource_exhausted',
-            `${label} response exceeds maxResponseBytes (${maxBytes})`,
-            413
-          );
-        }
-        out += decoder.decode(chunk, { stream: true });
-      }
-      step = await reader.read();
-    }
-    out += decoder.decode();
-    return out;
-  } finally {
-    reader.releaseLock();
-  }
+      )
+  );
 }
 
 /** Encodes a single uncompressed Connect streaming message envelope (1B flags + 4B BE length + JSON). */
@@ -188,6 +149,10 @@ export class EnvdClient {
 
   getAccessToken(): string {
     return this.accessToken;
+  }
+
+  getMaxResponseBytes(): number {
+    return this.maxResponseBytes;
   }
 
   private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -371,13 +336,34 @@ export class EnvdClient {
     const reader = res.body.getReader();
     const stdoutDecoder = new TextDecoder('utf-8');
     const stderrDecoder = new TextDecoder('utf-8');
+    const maxOutputBytes = this.maxResponseBytes;
+    const maxFrameBytes = Math.min(Math.max(maxOutputBytes * 2 + 4096, 4096), DEFAULT_MAX_RPC_BYTES);
     let pending: Uint8Array = new Uint8Array(0);
+    let decodedOutputBytes = 0;
+
+    const failStreamCap = async (message: string): Promise<never> => {
+      await reader.cancel().catch(() => {});
+      throw new EnvdRPCError('resource_exhausted', message, 413);
+    };
 
     try {
       let step = await reader.read();
       while (!step.done) {
         const value = step.value;
         if (value && value.length > 0) {
+          if (pending.length === 0 && value.length >= 5) {
+            const firstLen = new DataView(value.buffer, value.byteOffset, value.byteLength).getUint32(1, false);
+            if (firstLen > maxFrameBytes) {
+              await failStreamCap(
+                `process stream frame (${firstLen} bytes) exceeds maximum allowed frame size (${maxFrameBytes})`
+              );
+            }
+          }
+          if (pending.length + value.length > DEFAULT_MAX_RPC_BYTES + 5) {
+            await failStreamCap(
+              `process stream buffer (${pending.length + value.length} bytes) exceeds maximum frame limit (${DEFAULT_MAX_RPC_BYTES})`
+            );
+          }
           pending = concatBytes(pending, value);
         }
 
@@ -385,6 +371,11 @@ export class EnvdClient {
           const flags = pending[0];
           const view = new DataView(pending.buffer, pending.byteOffset, pending.byteLength);
           const payloadLen = view.getUint32(1, false);
+          if (payloadLen > maxFrameBytes) {
+            await failStreamCap(
+              `process stream frame (${payloadLen} bytes) exceeds maximum allowed frame size (${maxFrameBytes})`
+            );
+          }
           if (pending.length < 5 + payloadLen) {
             break;
           }
@@ -393,6 +384,7 @@ export class EnvdClient {
           pending = pending.subarray(5 + payloadLen);
 
           if (flags & FLAG_COMPRESSED) {
+            await reader.cancel().catch(() => {});
             throw new EnvdRPCError('internal', 'unexpected compressed Connect frame from sandbox-envd', 500);
           }
 
@@ -425,11 +417,25 @@ export class EnvdClient {
           }
           if (ev.data) {
             if (ev.data.stdout) {
-              const chunk = stdoutDecoder.decode(Buffer.from(ev.data.stdout, 'base64'), { stream: true });
+              const rawBytes = Buffer.from(ev.data.stdout, 'base64');
+              if (decodedOutputBytes + rawBytes.byteLength > maxOutputBytes) {
+                await failStreamCap(
+                  `process output exceeds maxResponseBytes (${maxOutputBytes})`
+                );
+              }
+              decodedOutputBytes += rawBytes.byteLength;
+              const chunk = stdoutDecoder.decode(rawBytes, { stream: true });
               if (chunk) callbacks.onStdout?.(chunk);
             }
             if (ev.data.stderr) {
-              const chunk = stderrDecoder.decode(Buffer.from(ev.data.stderr, 'base64'), { stream: true });
+              const rawBytes = Buffer.from(ev.data.stderr, 'base64');
+              if (decodedOutputBytes + rawBytes.byteLength > maxOutputBytes) {
+                await failStreamCap(
+                  `process output exceeds maxResponseBytes (${maxOutputBytes})`
+                );
+              }
+              decodedOutputBytes += rawBytes.byteLength;
+              const chunk = stderrDecoder.decode(rawBytes, { stream: true });
               if (chunk) callbacks.onStderr?.(chunk);
             }
           }

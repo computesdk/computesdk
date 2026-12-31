@@ -10,7 +10,7 @@ import type {
   RunCommandOptions,
   StartProcessOptions,
 } from '@computesdk/provider';
-import { EnvdClient, type EnvdEndEvent, type EnvdProcessConfig } from './envd';
+import { EnvdClient, EnvdRPCError, type EnvdEndEvent, type EnvdProcessConfig } from './envd';
 
 const TIMEOUT_EXIT_CODE = 124;
 
@@ -115,11 +115,31 @@ export async function runMedoCommand(
   const durationMs = () => Date.now() - startTime;
 
   const controller = new AbortController();
+  const maxOutputBytes = envd.getMaxResponseBytes();
+  let bufferedBytes = 0;
+  let outputExceeded: EnvdRPCError | undefined;
   let stdout = '';
   let stderr = '';
   let pid: number | null = null;
   let endEvent: EnvdEndEvent | undefined;
   let timedOut = false;
+
+  const appendBounded = (chunk: string, target: 'stdout' | 'stderr'): boolean => {
+    const chunkBytes = Buffer.byteLength(chunk, 'utf8');
+    if (bufferedBytes + chunkBytes > maxOutputBytes) {
+      outputExceeded = new EnvdRPCError(
+        'resource_exhausted',
+        `process output exceeds maxResponseBytes (${maxOutputBytes})`,
+        413
+      );
+      controller.abort(outputExceeded);
+      return false;
+    }
+    bufferedBytes += chunkBytes;
+    if (target === 'stdout') stdout += chunk;
+    else stderr += chunk;
+    return true;
+  };
 
   let resolveStarted!: () => void;
   let rejectStarted!: (err: unknown) => void;
@@ -142,11 +162,11 @@ export async function runMedoCommand(
         }
       },
       onStdout: (chunk) => {
-        stdout += chunk;
+        if (!appendBounded(chunk, 'stdout')) return;
         options.onStdout?.(chunk);
       },
       onStderr: (chunk) => {
-        stderr += chunk;
+        if (!appendBounded(chunk, 'stderr')) return;
         options.onStderr?.(chunk);
       },
       onEnd: (ev) => {
@@ -203,6 +223,14 @@ export async function runMedoCommand(
     if (timedOut) {
       return finishTimeout();
     }
+    const capError =
+      outputExceeded ?? (error instanceof EnvdRPCError && error.code === 'resource_exhausted' ? error : undefined);
+    if (capError) {
+      if (pid !== null) {
+        await envd.sendSignal(pid, 'SIGKILL').catch(() => {});
+      }
+      throw capError;
+    }
     if (pid === null && !endEvent) {
       throw Object.assign(
         new Error(`Could not start the command: ${error instanceof Error ? error.message : String(error)}`),
@@ -218,6 +246,13 @@ export async function runMedoCommand(
     };
   } finally {
     clearTimeout(timer);
+  }
+
+  if (outputExceeded) {
+    if (pid !== null) {
+      await envd.sendSignal(pid, 'SIGKILL').catch(() => {});
+    }
+    throw outputExceeded;
   }
 
   if (timedOut) {
@@ -239,6 +274,8 @@ class MedoProcessHandle implements ProcessHandle {
   readonly jobId: string;
   private stdout = '';
   private stderr = '';
+  private bufferedBytes = 0;
+  private truncated = false;
   private exit?: MedoExit;
   private sentSignal: string | null = null;
   private readonly startedAt = Date.now();
@@ -248,18 +285,34 @@ class MedoProcessHandle implements ProcessHandle {
     private readonly envd: EnvdClient,
     pid: number,
     private readonly options: StartProcessOptions,
+    private readonly controller: AbortController,
     streamDone: Promise<EnvdEndEvent | undefined>,
-    attachOutput: (handlers: { onStdout: (c: string) => void; onStderr: (c: string) => void }) => void
+    attachOutput: (handlers: { onStdout: (c: string) => void; onStderr: (c: string) => void; onTruncated: () => void }) => void
   ) {
     this.pid = pid;
     this.jobId = String(pid);
+    const maxOutputBytes = envd.getMaxResponseBytes();
+
+    const appendBounded = (chunk: string, target: 'stdout' | 'stderr') => {
+      if (this.truncated) return;
+      const chunkBytes = Buffer.byteLength(chunk, 'utf8');
+      if (this.bufferedBytes + chunkBytes > maxOutputBytes) {
+        this.truncated = true;
+        this.controller.abort(
+          new EnvdRPCError('resource_exhausted', `process output exceeds maxResponseBytes (${maxOutputBytes})`, 413)
+        );
+        return;
+      }
+      this.bufferedBytes += chunkBytes;
+      if (target === 'stdout') this.stdout += chunk;
+      else this.stderr += chunk;
+    };
 
     attachOutput({
-      onStdout: (chunk) => {
-        this.stdout += chunk;
-      },
-      onStderr: (chunk) => {
-        this.stderr += chunk;
+      onStdout: (chunk) => appendBounded(chunk, 'stdout'),
+      onStderr: (chunk) => appendBounded(chunk, 'stderr'),
+      onTruncated: () => {
+        this.truncated = true;
       },
     });
 
@@ -281,6 +334,9 @@ class MedoProcessHandle implements ProcessHandle {
         return result;
       },
       (err) => {
+        if (err instanceof EnvdRPCError && err.code === 'resource_exhausted') {
+          this.truncated = true;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const result: MedoExit = {
           stdout: this.stdout,
@@ -322,6 +378,7 @@ class MedoProcessHandle implements ProcessHandle {
         signal: this.exit.signal,
         stdout: this.exit.stdout,
         stderr: this.exit.stderr,
+        ...(this.truncated ? { truncated: true } : {}),
       };
     }
     return {
@@ -330,6 +387,7 @@ class MedoProcessHandle implements ProcessHandle {
       signal: null,
       stdout: this.stdout,
       stderr: this.stderr,
+      ...(this.truncated ? { truncated: true } : {}),
     };
   }
 
@@ -377,11 +435,19 @@ export async function startMedoProcess(
     rejectStart = rej;
   });
 
+  const controller = new AbortController();
+  const maxOutputBytes = envd.getMaxResponseBytes();
   let startedPid: number | null = null;
   let endEvent: EnvdEndEvent | undefined;
   let pendingStdout = '';
   let pendingStderr = '';
-  let outputHandlers: { onStdout: (c: string) => void; onStderr: (c: string) => void } | null = null;
+  let pendingBytes = 0;
+  let pendingTruncated = false;
+  let outputHandlers: {
+    onStdout: (c: string) => void;
+    onStderr: (c: string) => void;
+    onTruncated: () => void;
+  } | null = null;
 
   const streamDone = envd
     .startProcessStream(
@@ -395,19 +461,44 @@ export async function startMedoProcess(
           resolveStart(ev.pid);
         },
         onStdout: (chunk) => {
-          if (outputHandlers) outputHandlers.onStdout(chunk);
-          else pendingStdout += chunk;
+          if (outputHandlers) {
+            outputHandlers.onStdout(chunk);
+          } else if (!pendingTruncated) {
+            const chunkBytes = Buffer.byteLength(chunk, 'utf8');
+            if (pendingBytes + chunkBytes > maxOutputBytes) {
+              pendingTruncated = true;
+              controller.abort(
+                new EnvdRPCError('resource_exhausted', `process output exceeds maxResponseBytes (${maxOutputBytes})`, 413)
+              );
+              return;
+            }
+            pendingBytes += chunkBytes;
+            pendingStdout += chunk;
+          }
           options.onStdout?.(chunk);
         },
         onStderr: (chunk) => {
-          if (outputHandlers) outputHandlers.onStderr(chunk);
-          else pendingStderr += chunk;
+          if (outputHandlers) {
+            outputHandlers.onStderr(chunk);
+          } else if (!pendingTruncated) {
+            const chunkBytes = Buffer.byteLength(chunk, 'utf8');
+            if (pendingBytes + chunkBytes > maxOutputBytes) {
+              pendingTruncated = true;
+              controller.abort(
+                new EnvdRPCError('resource_exhausted', `process output exceeds maxResponseBytes (${maxOutputBytes})`, 413)
+              );
+              return;
+            }
+            pendingBytes += chunkBytes;
+            pendingStderr += chunk;
+          }
           options.onStderr?.(chunk);
         },
         onEnd: (ev) => {
           endEvent = ev;
         },
-      }
+      },
+      controller.signal
     )
     .then(
       () => {
@@ -428,7 +519,7 @@ export async function startMedoProcess(
   streamDone.catch(() => {});
 
   const pid = await started;
-  return new MedoProcessHandle(envd, pid, options, streamDone, (handlers) => {
+  return new MedoProcessHandle(envd, pid, options, controller, streamDone, (handlers) => {
     outputHandlers = handlers;
     if (pendingStdout) {
       handlers.onStdout(pendingStdout);
@@ -437,6 +528,9 @@ export async function startMedoProcess(
     if (pendingStderr) {
       handlers.onStderr(pendingStderr);
       pendingStderr = '';
+    }
+    if (pendingTruncated) {
+      handlers.onTruncated();
     }
   });
 }

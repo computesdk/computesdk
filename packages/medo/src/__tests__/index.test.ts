@@ -7,6 +7,7 @@ import {
   MEDO_DEFAULT_ENVD_URL,
   MEDO_DEFAULT_TIMEOUT_MS,
   MEDO_MAX_LIFETIME_MS,
+  MedoAPIError,
   medo,
   medoMetadata,
 } from '../index';
@@ -326,9 +327,18 @@ describe('@computesdk/medo end-to-end (mocked control plane + envd)', () => {
     });
     expect(diskSnap.metadata?.memory).toBe(false);
 
-    // List snapshots and restore from snapshotId
-    const snaps = await provider.snapshot!.list();
-    expect(snaps.map((s) => s.id)).toEqual(expect.arrayContaining([fullSnap.id, diskSnap.id]));
+    // List snapshots globally and filtered by instanceId / deprecated sandboxId
+    const otherSandbox = await provider.instances.create();
+    const otherSnap = await provider.snapshot!.create(otherSandbox.instanceId, { name: 'other-snap' });
+
+    const allSnaps = await provider.snapshot!.list();
+    expect(allSnaps.map((s) => s.id)).toEqual(expect.arrayContaining([fullSnap.id, diskSnap.id, otherSnap.id]));
+
+    const filteredByInstance = await provider.snapshot!.list({ instanceId: sandbox.instanceId });
+    expect(filteredByInstance.map((s) => s.id).sort()).toEqual([diskSnap.id, fullSnap.id].sort());
+
+    const filteredByOther = await provider.snapshot!.list({ sandboxId: otherSandbox.instanceId });
+    expect(filteredByOther.map((s) => s.id)).toEqual([otherSnap.id]);
 
     const restored = await provider.instances.create({ snapshotId: fullSnap.id });
     expect(mock.lastCreateBody?.snapshotID).toBe(fullSnap.id);
@@ -344,24 +354,55 @@ describe('@computesdk/medo end-to-end (mocked control plane + envd)', () => {
     // Clean up
     await provider.snapshot!.delete(fullSnap.id);
     await provider.snapshot!.delete(diskSnap.id);
+    await provider.snapshot!.delete(otherSnap.id);
     await restored.destroy();
+    await otherSandbox.destroy();
     for (const c of children) await provider.instances.destroy(c.sandboxId);
     await sandbox.destroy();
   });
 
-  it('surfaces clean auth, rate-limit, response-cap, and pagination-cycle guards', async () => {
+  it('surfaces clean auth, rate-limit, response-cap, stream-cap, and pagination-cycle guards', async () => {
     const badAuth = makeProvider({ apiKey: 'wrong-key' });
     await expect(badAuth.instances.create()).rejects.toThrow(/authentication failed/i);
+
+    // snapshot.create preserves cause and applies auth error handling
+    let snapshotErr: unknown;
+    try {
+      await badAuth.snapshot!.create('sbx-missing');
+    } catch (err) {
+      snapshotErr = err;
+    }
+    expect(snapshotErr).toBeInstanceOf(Error);
+    expect((snapshotErr as Error).message).toMatch(/authentication failed/i);
+    expect((snapshotErr as { cause?: unknown }).cause).toBeInstanceOf(MedoAPIError);
 
     const provider = makeProvider();
     mock.forceNextCreateStatus = 429;
     await expect(provider.instances.create()).rejects.toThrow(/rate limited/i);
 
-    // Bounded response cap protects against oversized file reads
-    const capped = makeProvider({ maxResponseBytes: 32 });
+    // Bounded response cap protects against oversized file reads AND oversized command/process streams
+    const capped = makeProvider({ maxResponseBytes: 128 });
     const sandbox = await capped.instances.create();
-    await sandbox.filesystem.writeFile('/workspace/big.txt', 'x'.repeat(128));
+
+    await sandbox.filesystem.writeFile('/workspace/big.txt', 'x'.repeat(256));
     await expect(sandbox.filesystem.readFile('/workspace/big.txt')).rejects.toThrow(/maxResponseBytes/i);
+
+    // Streaming command aborts early once decoded output exceeds maxResponseBytes
+    await expect(sandbox.runCommand('STREAM_LARGE')).rejects.toThrow(/maxResponseBytes/i);
+    expect(mock.largeStreamChunksSent).toBeGreaterThan(0);
+    expect(mock.largeStreamChunksSent).toBeLessThan(20);
+
+    // Malicious Connect frame declaring 32 MiB payloadLen is rejected immediately
+    await expect(sandbox.runCommand('OVERSIZED_FRAME')).rejects.toThrow(/frame/i);
+
+    // Interactive startProcess caps buffered output and marks status.truncated = true
+    const proc = await sandbox.startProcess('STREAM_LARGE');
+    await proc.wait({ timeout: 2000 });
+    const st = await proc.status();
+    expect(st.truncated).toBe(true);
+    expect(Buffer.byteLength(st.stdout, 'utf8')).toBeLessThanOrEqual(128);
+    expect(mock.largeStreamChunksSent).toBeLessThan(20);
+
     await sandbox.destroy();
 
     // Pagination cycle guard stops cleanly if server repeats x-next-token
