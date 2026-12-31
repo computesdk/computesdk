@@ -212,14 +212,29 @@ async function exec(sandbox: AnyscaleSandbox, command: string, options: RunComma
   };
 }
 type CommandRunner = (sandbox: AnyscaleSandbox, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
+const workdirs = new WeakMap<AnyscaleSandbox, Promise<string>>();
+/** The directory the sandbox's commands start in. The API doesn't say, so its shell is asked, once. */
+function workdir(sandbox: AnyscaleSandbox, run: CommandRunner): Promise<string> {
+  let found = workdirs.get(sandbox);
+  if (!found) {
+    found = run(sandbox, 'pwd').then(({ exitCode, stdout, stderr }) => {
+      if (exitCode !== 0) throw new Error(`Anyscale sandbox ${sandbox.sandboxId}: pwd failed (exit ${exitCode}): ${stderr.trim()}`);
+      return stdout.replace(/\n$/, '');
+    });
+    workdirs.set(sandbox, found);
+    found.catch(() => workdirs.delete(sandbox));
+  }
+  return found;
+}
 /**
- * The path a file RPC takes for `path`: the host refuses empty, `.` and `..` segments. Undefined for one the shell must
- * resolve, as commands do: a relative path, or one with `..`, which may follow a symlink. A trailing slash or `.` names
+ * The path a file RPC takes for `path`: the host refuses relative ones, and empty, `.` and `..` segments. Undefined for
+ * one with `..`, which may follow a symlink, so the shell must resolve it, as commands do. A trailing slash or `.` names
  * a directory, so it stays for the host to refuse.
  */
-function rpcPath(path: string): string | undefined {
-  if (!path.startsWith('/') || path.split('/').includes('..')) return undefined;
-  return path.replace(/\/(\.?\/)+/g, '/');
+async function rpcPath(sandbox: AnyscaleSandbox, path: string, run: CommandRunner): Promise<string | undefined> {
+  if (path.split('/').includes('..')) return undefined;
+  const absolute = path.startsWith('/') ? path : `${await workdir(sandbox, run)}/${path}`;
+  return absolute.replace(/\/(\.?\/)+/g, '/');
 }
 const shell = (sandbox: AnyscaleSandbox, run: CommandRunner) =>
   new ShellFileSystem((command, options) => run(sandbox, command, options));
@@ -309,7 +324,7 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
       },
       filesystem: {
         readFile: async (sandbox: AnyscaleSandbox, path: string, run: CommandRunner) => {
-          const clean = rpcPath(path);
+          const clean = await rpcPath(sandbox, path, run);
           if (clean === undefined) return shell(sandbox, run).readFile(path);
           const { client, call } = session(sandbox, CALL_TIMEOUT_MS);
           const chunks: Uint8Array[] = [];
@@ -319,7 +334,7 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
           return Buffer.concat(chunks).toString('utf8');
         },
         writeFile: async (sandbox: AnyscaleSandbox, path: string, content: string, run: CommandRunner) => {
-          const clean = rpcPath(path);
+          const clean = await rpcPath(sandbox, path, run);
           if (clean === undefined) return shell(sandbox, run).writeFile(path, content);
           const { client, call } = session(sandbox, CALL_TIMEOUT_MS);
           const data = Buffer.from(content, 'utf8');

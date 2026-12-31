@@ -3,8 +3,12 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import type { HandlerContext } from '@connectrpc/connect';
 import { InstanceLifetimeError } from '@computesdk/provider';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EndReason, ExitReason, SandboxState } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
-import type { CreateRequest, ExecIn, ExecStart, FileChunk, FileRef, SandboxRef } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
+import type { CreateRequest, ExecIn, ExecStart, FileChunk, FileRef, FileTarget, SandboxRef } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
 import { anyscale, AnyscaleError } from '../index';
 /** A fake cell: what each RPC answers, and every call it took, by endpoint and credential. */
 const cell = vi.hoisted(() => ({
@@ -280,9 +284,57 @@ describe('filesystem', () => {
     expect(calls('readFile').map((call) => call.request.path)).toEqual(Object.values(sent));
     expect(calls('exec')).toEqual([]);
   });
-  it('resolves a relative path, and one with `..`, through the shell, as commands do', async () => {
+  it('sends a relative path from where commands start, which it asks each sandbox once', async () => {
+    for (const [workdir, notes, nested] of [['/srv/my app', '/srv/my app/notes.txt', '/srv/my app/a/b.txt'], ['/', '/notes.txt', '/a/b.txt']]) {
+      cell.calls.length = 0;
+      cell.exec = async function* () { yield stdout(bytes(`${workdir}\n`)); yield exit(ExitReason.EXITED); };
+      const { filesystem } = await anyscale(CALLER).instances.create();
+      await Promise.all([filesystem.writeFile('notes.txt', 'hi'), filesystem.writeFile('./a//b.txt', 'hi')]);
+      await filesystem.readFile('notes.txt');
+      expect(calls('writeFile').map((call) => call.request[0].input.value.path)).toEqual([notes, nested]);
+      expect(calls('readFile').map((call) => call.request.path)).toEqual([notes]);
+      expect(calls('exec').map((call) => call.request[0].input.value.argv)).toEqual([['sh', '-c', 'pwd\n']]);
+    }
+  });
+  it('means the same file by a relative path as commands, mkdir, exists and remove do', async () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'workdir-'));
+    try {
+      cell.exec = async function* ({ argv }) {
+        const ran = spawnSync(argv[0], argv.slice(1), { cwd: workdir });
+        yield stdout(ran.stdout);
+        yield exit(ExitReason.EXITED, { exitCode: ran.status });
+      };
+      cell.readFile = async function* ({ path }) { yield { data: readFileSync(path) }; };
+      cell.writeFile = async ([start, data]) => {
+        writeFileSync((start.input.value as FileTarget).path, data.input.value as Uint8Array);
+        return {};
+      };
+      const sandbox = await anyscale(CALLER).instances.create();
+      await sandbox.filesystem.mkdir('made');
+      await sandbox.filesystem.writeFile('made/a.txt', 'from the file call');
+      expect((await sandbox.runCommand('cat made/a.txt')).stdout).toBe('from the file call');
+      await sandbox.runCommand('printf "from a command" > made/b.txt');
+      expect(await sandbox.filesystem.readFile('made/b.txt')).toBe('from a command');
+      await sandbox.filesystem.remove('made/a.txt');
+      expect(await sandbox.filesystem.exists('made/a.txt')).toBe(false);
+      expect(await sandbox.filesystem.exists('made/b.txt')).toBe(true);
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+  it('asks again after a failure to learn where commands start', async () => {
     const sandbox = await anyscale(CALLER).instances.create();
-    for (const path of ['notes.txt', '/var/run/../notes.txt']) {
+    cell.exec = () => { throw new ConnectError('host h1: connection refused', Code.Unavailable); };
+    await expect(sandbox.filesystem.readFile('notes.txt')).rejects.toMatchObject({ reason: 'UNAVAILABLE' });
+    cell.exec = async function* () { yield exit(ExitReason.EXITED, { exitCode: 2 }); };
+    await expect(sandbox.filesystem.readFile('notes.txt')).rejects.toThrow(/pwd failed \(exit 2\)/);
+    cell.exec = async function* () { yield stdout(bytes('/app\n')); yield exit(ExitReason.EXITED); };
+    await sandbox.filesystem.readFile('notes.txt');
+    expect(calls('readFile').map((call) => call.request.path)).toEqual(['/app/notes.txt']);
+  });
+  it('resolves a path with `..` through the shell, as commands do', async () => {
+    const sandbox = await anyscale(CALLER).instances.create();
+    for (const path of ['../notes.txt', '/var/run/../notes.txt']) {
       await sandbox.filesystem.writeFile(path, 'hi');
       expect(execStart().argv[2]).toContain(`'${path}'`);
       await sandbox.filesystem.readFile(path);
