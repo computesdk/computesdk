@@ -1858,11 +1858,12 @@ function isSandboxBusyError(error: unknown): boolean {
 // How long destroy waits for an in-flight lifecycle operation or burst rate
 // limit to clear before reporting the refusal. SANDBOX_BUSY and HTTP 429
 // (rate_limited / runtime_busy) both mean the destroy was refused before
-// taking effect: fast exponential backoff turns burst teardown contention
-// into clean deletes instead of leaked sandboxes.
+// taking effect: SANDBOX_BUSY polls quickly while a command drains, whereas
+// 429 honors server Retry-After up to the remaining budget and falls back to
+// a gentler backoff so burst teardowns drain without hammering rate limits.
 const DESTROY_BUSY_BUDGET_MS = 60_000;
-const DESTROY_RETRY_SCHEDULE_MS = [50, 100, 250, 500] as const;
-const DESTROY_RETRY_AFTER_CAP_MS = 1_000;
+const DESTROY_BUSY_RETRY_SCHEDULE_MS = [50, 100, 250, 500] as const;
+const DESTROY_RATE_LIMIT_RETRY_SCHEDULE_MS = [500, 1_000, 2_000] as const;
 
 function parseRetryAfterMs(raw: unknown): number | undefined {
   if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
@@ -1905,8 +1906,7 @@ function retryAfterMsFromError(error: unknown): number | undefined {
   return undefined;
 }
 
-function isRetryableDestroyError(error: unknown): boolean {
-  if (isSandboxBusyError(error)) return true;
+function isRateLimitedDestroyError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const shaped = error as {
     status?: unknown;
@@ -1915,6 +1915,10 @@ function isRetryableDestroyError(error: unknown): boolean {
   };
   if (shaped.status === 429 || shaped.isRateLimited === true) return true;
   return shaped.code === "rate_limited" || shaped.code === "runtime_busy";
+}
+
+function isRetryableDestroyError(error: unknown): boolean {
+  return isSandboxBusyError(error) || isRateLimitedDestroyError(error);
 }
 
 /** MIOSA refuses an exec that arrives while another command still holds the
@@ -4017,12 +4021,15 @@ const createMiosaProvider = defineProvider<
         };
         // Resolves true only when the endpoint answered 404, meaning it never
         // had this sandbox - which says nothing about the other endpoint.
-        // SANDBOX_BUSY and HTTP 429 (rate_limited / runtime_busy) refusals
-        // retry with fast exponential backoff inside the shared busy budget:
-        // the busy window is sandbox-scoped, not endpoint-scoped, so the budget
-        // is wall-clock across whichever endpoints get tried.
+        // SANDBOX_BUSY uses fast exponential backoff (50 -> 100 -> 250 -> 500ms)
+        // while a lifecycle op drains; HTTP 429 (rate_limited / runtime_busy)
+        // honors Retry-After up to the remaining budget and otherwise uses a
+        // gentler backoff (500 -> 1000 -> 2000ms) so burst teardowns drain
+        // cleanly. The busy window is sandbox-scoped, not endpoint-scoped, so
+        // the budget is wall-clock across whichever endpoints get tried.
         const busyDeadline = Date.now() + DESTROY_BUSY_BUDGET_MS;
-        let retryAttempt = 0;
+        let busyAttempt = 0;
+        let rateLimitAttempt = 0;
         const missing = async (run: () => Promise<unknown>): Promise<boolean> => {
           for (;;) {
             try {
@@ -4039,16 +4046,27 @@ const createMiosaProvider = defineProvider<
               if (!isRetryableDestroyError(error) || remaining <= 0) {
                 throw error;
               }
-              const baseDelay =
-                DESTROY_RETRY_SCHEDULE_MS[
-                  Math.min(retryAttempt, DESTROY_RETRY_SCHEDULE_MS.length - 1)
-                ]!;
+              const rateLimited = isRateLimitedDestroyError(error);
+              const baseDelay = rateLimited
+                ? DESTROY_RATE_LIMIT_RETRY_SCHEDULE_MS[
+                    Math.min(
+                      rateLimitAttempt,
+                      DESTROY_RATE_LIMIT_RETRY_SCHEDULE_MS.length - 1,
+                    )
+                  ]!
+                : DESTROY_BUSY_RETRY_SCHEDULE_MS[
+                    Math.min(
+                      busyAttempt,
+                      DESTROY_BUSY_RETRY_SCHEDULE_MS.length - 1,
+                    )
+                  ]!;
+              if (rateLimited) rateLimitAttempt += 1;
+              else busyAttempt += 1;
               const retryAfter = retryAfterMsFromError(error);
               const delayMs =
                 retryAfter !== undefined && retryAfter > 0
-                  ? Math.min(retryAfter, DESTROY_RETRY_AFTER_CAP_MS)
+                  ? retryAfter
                   : baseDelay;
-              retryAttempt += 1;
               await new Promise((resolve) =>
                 setTimeout(resolve, Math.min(delayMs, remaining)),
               );
