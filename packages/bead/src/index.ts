@@ -111,7 +111,7 @@ async function sandboxEndAt(sandbox: E2BSandbox): Promise<Date> {
   return endAt;
 }
 
-export const bead: ReturnType<typeof defineProvider<E2BSandbox, BeadConfig>> = defineProvider<E2BSandbox, BeadConfig>({
+const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
   name: 'bead',
   sizes: (_config, profile, options) => {
     if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
@@ -317,5 +317,10 @@ export const bead: ReturnType<typeof defineProvider<E2BSandbox, BeadConfig>> = d
     },
   },
 });
+
+export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvider>[0]) => {
+  sandboxFor(config?.domain).preconnect({ domain: config?.domain });
+  return beadProvider(config as Parameters<typeof beadProvider>[0]);
+}) as typeof beadProvider;
 
 export type { E2BSandbox } from './sandbox';
