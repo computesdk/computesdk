@@ -21,6 +21,7 @@ import { ActionsApiError, ActionsCliError, type ActionsClient } from './actions-
 import { formatDuration, parseDuration } from './lifetime.js';
 import { parsePauseMode, type PauseMode } from './pause.js';
 import { parseOs } from './os.js';
+import { canonicalPlatformSize, PLATFORM_SIZE_SPELLINGS } from './sizes.js';
 import { safeTerm } from './term.js';
 import type { CommonOpts } from './actions.js';
 
@@ -36,7 +37,6 @@ export interface SettingsDeps {
   usageErrorOutput: (str: string, write: (str: string) => void, argv?: string[]) => void;
 }
 
-export const PLATFORM_SIZES = ['small', 'medium', 'large', 'xlarge', '2xlarge', '3xlarge'] as const;
 
 type Rate = { usd: number; per: string };
 
@@ -101,10 +101,11 @@ export function parseMaxPrice(
 /** One `<size>=<usd>/<unit>` or `<size>=none` `--cap` flag value. */
 function parseSizeCap(entry: string): { size: string; cap: Rate | null } {
   const eq = entry.indexOf('=');
-  const size = eq === -1 ? entry : entry.slice(0, eq);
-  if (!(PLATFORM_SIZES as readonly string[]).includes(size)) {
+  const spelled = eq === -1 ? entry : entry.slice(0, eq);
+  const size = canonicalPlatformSize(spelled);
+  if (size === undefined) {
     throw new Error(
-      `Invalid --cap "${entry}" — size must be one of ${PLATFORM_SIZES.join(', ')}.`,
+      `Invalid --cap "${entry}" — size must be one of ${PLATFORM_SIZE_SPELLINGS}.`,
     );
   }
   const value = eq === -1 ? '' : entry.slice(eq + 1);

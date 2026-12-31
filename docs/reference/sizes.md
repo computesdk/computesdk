@@ -2,15 +2,17 @@
 
 `sizeClass` requests a standard CPU/RAM size on the selected provider. It is opt-in: omitting it (or passing `undefined`) preserves the provider's native defaults and options. It is not an alias for the provider-specific `size` option.
 
-| `sizeClass` | vCPU | Memory (MiB) |
-| --- | ---: | ---: |
-| `xs` | 1 | 1024 |
-| `sm` | 1 | 2048 |
-| `md` | 2 | 4096 |
-| `lg` | 4 | 8192 |
-| `xl` | 8 | 16384 |
-| `2xl` | 16 | 32768 |
-| `3xl` | 32 | 65536 |
+| `sizeClass` | Same as | vCPU | Memory (MiB) |
+| --- | --- | ---: | ---: |
+| `xs` | `xsmall` | 1 | 1024 |
+| `sm` | `small` | 1 | 2048 |
+| `md` | `medium` | 2 | 4096 |
+| `lg` | `large` | 4 | 8192 |
+| `xl` | `xlarge` | 8 | 16384 |
+| `2xl` | `2xlarge` | 16 | 32768 |
+| `3xl` | `3xlarge` | 32 | 65536 |
+
+Each size has two spellings, and both work everywhere a size does, in any case. `sizeClass: 'large'` is `sizeClass: 'lg'`. On the hosted platform (`platform()`), `size: 'lg'` is `size: 'large'`. The CLI's `--size` and the platform API take either spelling. Adapters and size resolvers only ever see the short size class (`INSTANCE_SIZE_NAMES`, `canonicalInstanceSizeClass`). On `platform()`, `sizeClass` is sent as the platform `size`; a create can't name both.
 
 ```typescript
 import { namespace } from '@computesdk/namespace';

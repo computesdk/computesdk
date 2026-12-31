@@ -9,7 +9,7 @@
  * vendor API.
  */
 
-import { INSTANCE_SIZE_PROFILES, type InstanceSizeClass } from './sizes';
+import { canonicalInstanceSizeClass, INSTANCE_SIZE_PROFILES, type InstanceSizeInput } from './sizes';
 
 export type GpuVendor = 'nvidia' | 'amd';
 
@@ -275,10 +275,11 @@ function describeRequest(request: NormalizedGpuRequest): string {
 }
 
 /** Whether the offering's host can carry the standard size the create asks for. */
-function hostFits(host: InstanceGpuHost, count: number, sizeClass: InstanceSizeClass | undefined): string | null {
+function hostFits(host: InstanceGpuHost, count: number, spelled: InstanceSizeInput | undefined): string | null {
+  // Either spelling (`2xlarge` or `2xl`) is the same size.
+  const sizeClass = canonicalInstanceSizeClass(spelled);
   if (sizeClass === undefined) return null;
   const profile = INSTANCE_SIZE_PROFILES[sizeClass];
-  if (!profile) return null;
   if (host.kind === 'unknown') return `the host CPU/RAM for this GPU isn't declared, so sizeClass ${sizeClass} can't be promised`;
   if (host.kind === 'fixed') {
     if (host.vcpusPerGpu * count < profile.vcpus || host.memoryMiBPerGpu * count < profile.memoryMiB) {
@@ -302,7 +303,7 @@ function hostFits(host: InstanceGpuHost, count: number, sizeClass: InstanceSizeC
 export function matchGpuOfferings(
   request: NormalizedGpuRequest,
   offerings: readonly InstanceGpuOffering[],
-  sizeClass?: InstanceSizeClass,
+  sizeClass?: InstanceSizeInput,
 ): { readonly matches: readonly InstanceGpuOffering[]; readonly reason?: string } {
   const wanted = (offering: InstanceGpuOffering) => request.models !== null
     ? request.models.includes(offering.model)

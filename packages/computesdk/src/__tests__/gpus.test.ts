@@ -163,6 +163,9 @@ describe('GPU matching', () => {
     const fixed = createInstanceGpuManager({}, resolver([offer('h100', { host: { kind: 'fixed', vcpusPerGpu: 8, memoryMiBPerGpu: 65536 } })]));
     expect(fixed.resolve({ model: 'h100' }, { sizeClass: 'xl' })).toMatchObject({ status: 'supported' });
     expect(fixed.resolve({ model: 'h100' }, { sizeClass: '2xl' })).toMatchObject({ status: 'unsupported', reason: expect.stringContaining('below sizeClass 2xl') });
+    // The long spelling is the same size: the host check still applies (a skipped check let `2xlarge` through).
+    expect(fixed.resolve({ model: 'h100' }, { sizeClass: '2xlarge' } as never)).toMatchObject({ status: 'unsupported', reason: expect.stringContaining('below sizeClass 2xl') });
+    expect(capped.resolve({ model: 'h100' }, { sizeClass: '3XLARGE' } as never)).toMatchObject({ status: 'unsupported', reason: expect.stringContaining('above the CPU/RAM') });
     const unknownHost = createInstanceGpuManager({}, resolver([offer('h100', { host: { kind: 'unknown' } })]));
     expect(unknownHost.resolve({ model: 'h100' })).toMatchObject({ status: 'supported' });
     expect(unknownHost.resolve({ model: 'h100' }, { sizeClass: 'md' })).toMatchObject({ status: 'unsupported' });
