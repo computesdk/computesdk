@@ -2347,6 +2347,117 @@ describe("regional sandbox endpoint", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it("should rethrow route-unsupported 404 errors from runner deleteCheckpoint instead of treating them as deleted", async () => {
+      const snapId = encodeRunnerSnapshotId(
+        "4",
+        "41b2c3d4-0000-0000-0000-000000000089",
+        "ckpt-still-there",
+      );
+      runnerSpies.deleteCheckpoint.mockRejectedValueOnce(
+        Object.assign(new Error("runner route DELETE /checkpoints is not supported"), {
+          name: "RunnerRouteUnsupportedError",
+          status: 404,
+          code: "not_found",
+          isRouteUnsupported: true,
+        }),
+      );
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(provider.snapshot!.delete(snapId)).rejects.toThrow(
+        "not supported",
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("should never invoke the regional runner for rcp: restore/delete when custom baseUrl or runnerMode: false is configured", async () => {
+      const snapId = encodeRunnerSnapshotId(
+        "4",
+        "41b2c3d4-0000-0000-0000-000000000090",
+        "ckpt-private",
+      );
+      const restoredRecord = sandboxRecord({
+        id: "b1000000-0000-0000-0000-000000000044",
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(restoredRecord, 201))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(jsonResponse(restoredRecord, 201))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+      // Custom control plane must never send its key to MIOSA's public runner.
+      const privateProvider = miosa({
+        apiKey: "msk_private_key_12345",
+        baseUrl: "https://private.miosa.internal",
+      });
+      const r1 = await privateProvider.sandbox.create({ snapshotId: snapId });
+      expect(r1.sandboxId).toBe(restoredRecord.id);
+      await privateProvider.snapshot!.delete(snapId);
+
+      // runnerMode: false must also stay strictly on the account API.
+      const optOutProvider = miosa({ apiKey: API_KEY, runnerMode: false });
+      const r2 = await optOutProvider.sandbox.create({ snapshotId: snapId });
+      expect(r2.sandboxId).toBe(restoredRecord.id);
+      await optOutProvider.snapshot!.delete(snapId);
+
+      expect(runnerSpies.constructed).toHaveLength(0);
+      expect(runnerSpies.fork).not.toHaveBeenCalled();
+      expect(runnerSpies.deleteCheckpoint).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://private.miosa.internal/sandboxes",
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://private.miosa.internal/snapshots/${encodeURIComponent(snapId)}`,
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    });
+
+    it("should reject unsupported fork overrides and forward image without echoing unapplied fields on runner snapshot restore", async () => {
+      const srcId = "41b2c3d4-0000-0000-0000-000000000091";
+      const forkId = "41b2c3d4-0000-0000-0000-000000000092";
+      const snapId = encodeRunnerSnapshotId("4", srcId, "ckpt-opts");
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(
+        provider.sandbox.create({
+          snapshotId: snapId,
+          envs: { FOO: "bar" },
+          timeout: 60_000,
+          name: "custom",
+        }),
+      ).rejects.toThrow(/runner snapshot restore does not support.*envs.*name.*timeout/);
+      expect(runnerSpies.fork).not.toHaveBeenCalled();
+
+      runnerSpies.fork.mockResolvedValueOnce({
+        id: forkId,
+        sandbox_id: forkId,
+        runnerUrl: "https://4.run-us.miosa.ai",
+        state: "ready",
+        receipt: {
+          effective_shape: {
+            vcpu_count: { state: "observed", value: 2 },
+            memory_mib: { state: "observed", value: 4096 },
+          },
+        },
+        data: { id: forkId, state: "ready" },
+      });
+
+      const restored = await provider.sandbox.create({
+        snapshotId: snapId,
+        image: "ubuntu:24.04",
+      });
+      expect(runnerSpies.fork).toHaveBeenCalledWith(srcId, {
+        checkpointId: "ckpt-opts",
+        image: "ubuntu:24.04",
+      });
+      const rec = restored.getInstance().record;
+      expect(rec.name).toBeNull();
+      expect(rec.metadata).toBeNull();
+      expect(rec.timeout_sec).toBeNull();
+      expect(rec.cpu_count).toBe(2);
+      expect(rec.memory_mb).toBe(4096);
+    });
+
     it("should still route non-runner snapshotId restores and deletes to the account API", async () => {
       const restoredRecord = sandboxRecord({
         id: "b1000000-0000-0000-0000-000000000033",

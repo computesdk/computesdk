@@ -3825,7 +3825,15 @@ const createMiosaProvider = defineProvider<
           typeof options?.snapshotId === "string"
             ? parseRunnerSnapshotId(options.snapshotId)
             : undefined;
-        if (options?.snapshotId !== undefined && !parsedRunnerSnapshot) {
+        const baseAuth = resolveAuth(config);
+        // Gate stateless runner snapshot restore on the same custom-baseUrl /
+        // runnerMode check as regular runner creates so a custom control
+        // plane's API key is never sent to MIOSA's public regional runner.
+        const useRunnerSnapshotRestore =
+          parsedRunnerSnapshot !== undefined &&
+          baseAuth.runner !== undefined &&
+          explicitRunnerMode !== false;
+        if (options?.snapshotId !== undefined && !useRunnerSnapshotRestore) {
           body.snapshot_id = options.snapshotId;
         }
         if (options?.name !== undefined) body.name = options.name;
@@ -3835,26 +3843,55 @@ const createMiosaProvider = defineProvider<
         // Stateless runner checkpoint restore: `rcp:<tag>:<srcId>:<ckptId>`
         // forks directly on the owning SOMA runner host, even after the source
         // sandbox has been destroyed or from a fresh provider instance.
-        if (parsedRunnerSnapshot) {
-          if (createVolumes.length > 0) {
+        if (useRunnerSnapshotRestore) {
+          const unsupportedForkOptions: string[] = [];
+          if (createVolumes.length > 0) unsupportedForkOptions.push("volumes");
+          if (options?.envs !== undefined) unsupportedForkOptions.push("envs");
+          if (options?.name !== undefined) unsupportedForkOptions.push("name");
+          if (options?.metadata !== undefined) {
+            unsupportedForkOptions.push("metadata");
+          }
+          if (options?.timeout !== undefined) {
+            unsupportedForkOptions.push("timeout");
+          }
+          if (persistentOption !== undefined) {
+            unsupportedForkOptions.push("persistent");
+          }
+          if (region !== undefined) unsupportedForkOptions.push("region");
+          if (options?.templateId !== undefined) {
+            unsupportedForkOptions.push("templateId");
+          }
+          if (profile === "standard") unsupportedForkOptions.push("runtime");
+          if (
+            body.size !== undefined ||
+            body.cpu_count !== undefined ||
+            body.memory_mb !== undefined ||
+            body.disk_mb !== undefined
+          ) {
+            unsupportedForkOptions.push("size/resources");
+          }
+          if (unsupportedForkOptions.length > 0) {
             throw new Error(
-              "MIOSA create: create-time volumes cannot be combined with a runner snapshot restore",
+              `MIOSA create: runner snapshot restore does not support ${unsupportedForkOptions.join(", ")} - recreate the source sandbox with runnerMode: false to restore with those options on the account API`,
             );
           }
-          const baseAuth = resolveAuth(config);
-          const rAuth = regionalAuth(config, baseAuth);
-          const client = await getRunnerClient(rAuth);
+
+          const forkImage =
+            typeof body.image === "string" ? body.image : undefined;
+          const client = await getRunnerClient(baseAuth);
           const forked = await client
             .fork(parsedRunnerSnapshot.sandboxId, {
               checkpointId: parsedRunnerSnapshot.checkpointId,
+              ...(forkImage !== undefined ? { image: forkImage } : {}),
             })
             .catch((error: unknown) => {
               if (!isRunnerMisdirect(error)) {
                 throw error;
               }
-              return viaRunnerHost(rAuth, (hostClient, signal) =>
+              return viaRunnerHost(baseAuth, (hostClient, signal) =>
                 hostClient.fork(parsedRunnerSnapshot.sandboxId, {
                   checkpointId: parsedRunnerSnapshot.checkpointId,
+                  ...(forkImage !== undefined ? { image: forkImage } : {}),
                   signal,
                 }),
               );
@@ -3865,7 +3902,7 @@ const createMiosaProvider = defineProvider<
               `MIOSA runner fork of snapshot ${options!.snapshotId} returned no sandbox id`,
             );
           }
-          const fallbackRunnerUrl = `https://${parsedRunnerSnapshot.tag}.run-us.${rAuth.runner?.baseDomain ?? "miosa.ai"}`;
+          const fallbackRunnerUrl = `https://${parsedRunnerSnapshot.tag}.run-us.${baseAuth.runner?.baseDomain ?? "miosa.ai"}`;
           const runnerUrl =
             normalizeRunnerOrigin(forked.runnerUrl) ?? fallbackRunnerUrl;
           const rawState =
@@ -3874,27 +3911,39 @@ const createMiosaProvider = defineProvider<
               : typeof forked.data?.["state"] === "string"
                 ? String(forked.data["state"])
                 : "running";
+          const effectiveShape = (
+            forked.receipt as
+              | {
+                  effective_shape?: {
+                    vcpu_count?: { value?: unknown };
+                    memory_mib?: { value?: unknown };
+                  };
+                }
+              | undefined
+          )?.effective_shape;
+          const observedCpu =
+            typeof effectiveShape?.vcpu_count?.value === "number"
+              ? effectiveShape.vcpu_count.value
+              : null;
+          const observedMemory =
+            typeof effectiveShape?.memory_mib?.value === "number"
+              ? effectiveShape.memory_mib.value
+              : null;
           const record: MiosaSandboxRecord = {
             id: forkId,
             slug: forkId,
-            name: options?.name ?? null,
+            name: null,
             state: rawState === "ready" ? "running" : rawState,
             template_id: null,
-            cpu_count: null,
-            memory_mb: null,
-            timeout_sec:
-              body.always_on === true
-                ? null
-                : typeof body.timeout_sec === "number"
-                  ? body.timeout_sec
-                  : null,
-            metadata: options?.metadata ?? null,
+            cpu_count: observedCpu,
+            memory_mb: observedMemory,
+            timeout_sec: null,
+            metadata: null,
             preview_url: null,
             preview_domain: null,
             created_at: new Date().toISOString(),
-            ...(body.always_on === true ? { always_on: true } : {}),
           };
-          const handleAuth = settleCreated(rAuth, {
+          const handleAuth = settleCreated(baseAuth, {
             record,
             servedByAccountApi: false,
             runnerUrl,
@@ -5068,10 +5117,15 @@ const createMiosaProvider = defineProvider<
         const auth = resolveAuth(config);
         const indexKey = snapshotIndexKey(auth, validSnapshotId);
 
-        const parsedRunnerSnapshot = parseRunnerSnapshotId(validSnapshotId);
+        // Gate stateless runner checkpoint deletion on the same custom-baseUrl /
+        // runnerMode check so a custom control plane's API key is never sent
+        // to MIOSA's public regional runner.
+        const parsedRunnerSnapshot =
+          auth.runner !== undefined
+            ? parseRunnerSnapshotId(validSnapshotId)
+            : undefined;
         if (parsedRunnerSnapshot) {
-          const rAuth = regionalAuth(config, auth);
-          const client = await getRunnerClient(rAuth);
+          const client = await getRunnerClient(auth);
           try {
             await client
               .deleteCheckpoint(parsedRunnerSnapshot.checkpointId, {
@@ -5082,7 +5136,7 @@ const createMiosaProvider = defineProvider<
                 if (!isRunnerMisdirect(error)) {
                   throw error;
                 }
-                return viaRunnerHost(rAuth, (hostClient, signal) =>
+                return viaRunnerHost(auth, (hostClient, signal) =>
                   hostClient.deleteCheckpoint(
                     parsedRunnerSnapshot.checkpointId,
                     {
@@ -5094,7 +5148,9 @@ const createMiosaProvider = defineProvider<
                 );
               });
           } catch (error) {
-            if (!isNotFoundError(error)) throw error;
+            if (!isNotFoundError(error) || isRunnerRouteUnsupportedError(error)) {
+              throw error;
+            }
           }
           snapshotSandboxIndex.delete(indexKey);
           return;
