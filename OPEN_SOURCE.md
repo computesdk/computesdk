@@ -57,6 +57,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **InstaBox** | `INSTABOX_API_KEY` | Firecracker Linux machines with pause/resume, disk snapshots, and public or private port URLs |
 | **Isorun** | `ISORUN_API_KEY` | Code execution with snapshot support |
 | **Kedge** | `KEDGE_API_KEY` | Sandbox VMs with port previews, templates, pause and resume, live snapshots and persistent volumes |
+| **KookaBox** | `KOOKABOX_API_KEY` | Linux boxes with live output, pause and resume with memory kept, snapshots, and public or private port URLs |
 | **kosa8** | `KOSA8_API_KEY` | Sandboxes that each run in their own microVM with its own kernel, per-second billing, sleep and wake |
 | **Lightning** | `LIGHTNING_API_KEY` | Cloud sandboxes for command execution and filesystem access |
 | **Lizard** | `LIZARD_API_KEY`, `LIZARD_PROJECT_ID` | Lizard Sandboxes with native command streaming, files and authenticated port URLs |
@@ -307,6 +308,7 @@ npm install @computesdk/inis             # inis.run provider
 npm install @computesdk/instabox         # InstaBox provider
 npm install @computesdk/isorun           # Isorun provider
 npm install @computesdk/kedge            # Kedge sandbox VMs
+npm install @computesdk/kookabox         # KookaBox provider
 npm install @computesdk/kosa8            # kosa8 microVM sandboxes
 npm install @computesdk/lightning        # Lightning AI provider
 npm install @computesdk/lizard           # Lizard Sandboxes provider
@@ -383,6 +385,7 @@ See individual provider READMEs for details:
 - **[@computesdk/instabox](./packages/instabox)** - Firecracker Linux machines with pause/resume, disk snapshots, and public or private port URLs
 - **[@computesdk/isorun](./packages/isorun)** - Code execution with snapshot support
 - **[@computesdk/kedge](./packages/kedge)** - Sandbox VMs with port previews, templates, pause and resume, live snapshots and persistent volumes
+- **[@computesdk/kookabox](./packages/kookabox)** - Linux boxes with live output, pause and resume with memory kept, snapshots, and public or private port URLs
 - **[@computesdk/kosa8](./packages/kosa8)** - Sandboxes that each run in their own microVM with its own kernel, with sleep and wake
 - **[@computesdk/lightning](./packages/lightning)** - Lightning AI cloud sandboxes for command execution and filesystem access
 - **[@computesdk/lizard](./packages/lizard)** - Lizard Sandboxes with command streaming, files and authenticated port URLs
