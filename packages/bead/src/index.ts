@@ -332,7 +332,6 @@ function preconnect(config: BeadConfig): void {
     const options = connectionOptions(config);
     sandboxFor(options.domain).preconnect(options);
   } catch {
-    // Best-effort warm-up. The same checks run again and throw on the first operation.
   }
 }
 
