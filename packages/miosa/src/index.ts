@@ -1017,7 +1017,6 @@ export async function nodeHttp2BinaryRequest(
       let settled = false;
       let stopWriting = false;
       let responseReceived = false;
-      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
       let decompressStream: import("node:stream").Transform | undefined;
       const responseHeaders: Record<string, string> = {};
       const chunks: Buffer[] = [];
@@ -1035,16 +1034,10 @@ export async function nodeHttp2BinaryRequest(
         bodyBytes === undefined ? { endStream: true } : undefined,
       );
 
-      const clearDeadline = () => {
-        if (timeoutTimer !== undefined) {
-          clearTimeout(timeoutTimer);
-          timeoutTimer = undefined;
-        }
-      };
-
       const closeRequestQuietly = (code?: number) => {
         if (request.closed || request.destroyed) return;
         try {
+          request.setTimeout(0);
           if (code !== undefined) request.close(code);
           else request.close();
         } catch {
@@ -1056,7 +1049,6 @@ export async function nodeHttp2BinaryRequest(
         if (settled) return;
         settled = true;
         stopWriting = true;
-        clearDeadline();
         closeRequestQuietly();
         resolve(res);
       };
@@ -1064,7 +1056,6 @@ export async function nodeHttp2BinaryRequest(
         if (settled) return;
         settled = true;
         stopWriting = true;
-        clearDeadline();
         if (decompressStream && !decompressStream.destroyed) {
           decompressStream.destroy();
         }
@@ -1072,17 +1063,20 @@ export async function nodeHttp2BinaryRequest(
         reject(err);
       };
 
+      // Idle timeout resets automatically on stream activity so healthy large
+      // transfers on slower links are not cut off while stalled streams still
+      // cancel cleanly and fall back.
       if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
-        timeoutTimer = setTimeout(() => {
+        request.setTimeout(timeoutMs, () => {
           finishReject(
             Object.assign(
               new Error(
-                `MIOSA HTTP/2 binary request ${method} ${url.pathname} timed out after ${timeoutMs}ms`,
+                `MIOSA HTTP/2 binary request ${method} ${url.pathname} stalled for ${timeoutMs}ms`,
               ),
               { code: "ERR_HTTP2_STREAM_CANCEL" },
             ),
           );
-        }, timeoutMs);
+        });
       }
 
       request.on("response", (rawHeaders) => {

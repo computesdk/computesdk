@@ -661,7 +661,22 @@ describe("runner HTTP/2 zstd filesystem fast path", () => {
     server.on("stream", (stream, headers) => {
       const reqPath = String(headers[":path"] ?? "");
       if (reqPath.includes("stall")) {
-        // Never respond so the client deadline must cancel the stream.
+        // Never respond so the client idle timeout must cancel the stream.
+        return;
+      }
+      if (reqPath.includes("slow-active")) {
+        // Drip chunks faster than the idle timeout, exceeding it in total wall
+        // time, to prove healthy large transfers are not cut off.
+        stream.respond({ ":status": 200 });
+        let sent = 0;
+        const drip = () => {
+          if (stream.closed || stream.destroyed) return;
+          stream.write(`chunk-${sent};`);
+          sent += 1;
+          if (sent < 5) setTimeout(drip, 35);
+          else stream.end();
+        };
+        setTimeout(drip, 35);
         return;
       }
       if (reqPath.includes("early-415")) {
@@ -700,6 +715,17 @@ describe("runner HTTP/2 zstd filesystem fast path", () => {
           { timeoutMs: 80 },
         ),
       ).rejects.toMatchObject({ code: "ERR_HTTP2_STREAM_CANCEL" });
+
+      const active = await nodeHttp2BinaryRequest(
+        new URL(`${origin}/slow-active`),
+        "GET",
+        {},
+        { timeoutMs: 120 },
+      );
+      expect(active.status).toBe(200);
+      expect(active.body.toString("utf8")).toBe(
+        "chunk-0;chunk-1;chunk-2;chunk-3;chunk-4;",
+      );
 
       const early = await nodeHttp2BinaryRequest(
         new URL(`${origin}/early-415`),
