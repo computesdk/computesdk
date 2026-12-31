@@ -61,7 +61,7 @@ const apiKeyOf = (config: BeadConfig) => {
   return key;
 };
 const apiUrlOf = (config: BeadConfig) => `https://api.${config.domain || BEAD_DOMAIN}`;
-/** Key-free bead routing; credentials are resolved only for an operation. */
+/** Preconnect uses key-free routing at construction time. Credentials are resolved only for an operation. */
 const routingOptions = (config: BeadConfig) => {
   if (env('E2B_SANDBOX_URL')) throw new Error('E2B_SANDBOX_URL is set, and the e2b SDK would send bead command and file traffic there. Unset it to use bead.');
   return { domain: config.domain || BEAD_DOMAIN, apiUrl: apiUrlOf(config), debug: false };
@@ -314,8 +314,12 @@ const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
 });
 
 export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvider>[0]) => {
-  const routing = routingOptions(config ?? {});
-  sandboxFor(routing.domain).preconnect(routing);
+  try {
+    const routing = routingOptions(config ?? {});
+    sandboxFor(routing.domain).preconnect(routing);
+  } catch {
+    // Best-effort warm-up. The same checks run again and throw on the first operation.
+  }
   return beadProvider(config as Parameters<typeof beadProvider>[0]);
 }) as typeof beadProvider;
 
