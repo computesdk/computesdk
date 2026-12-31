@@ -61,17 +61,12 @@ const apiKeyOf = (config: BeadConfig) => {
   return key;
 };
 const apiUrlOf = (config: BeadConfig) => `https://api.${config.domain || BEAD_DOMAIN}`;
-/**
- * The connection options of every e2b SDK call, all of them bead's: the key, `api.bead.run` and bead's domain, and
- * debug off (E2B_DEBUG would send envd traffic to localhost). The SDK reads E2B_SANDBOX_URL whatever it is given,
- * so a set E2B_SANDBOX_URL is refused rather than sent bead's traffic.
- */
-const connectionOptions = (config: BeadConfig) => {
-  if (env('E2B_SANDBOX_URL')) {
-    throw new Error('E2B_SANDBOX_URL is set, and the e2b SDK would send bead command and file traffic there. Unset it to use bead.');
-  }
-  return { apiKey: apiKeyOf(config), domain: config.domain || BEAD_DOMAIN, apiUrl: apiUrlOf(config), debug: false };
+/** Key-free bead routing; credentials are resolved only for an operation. */
+const routingOptions = (config: BeadConfig) => {
+  if (env('E2B_SANDBOX_URL')) throw new Error('E2B_SANDBOX_URL is set, and the e2b SDK would send bead command and file traffic there. Unset it to use bead.');
+  return { domain: config.domain || BEAD_DOMAIN, apiUrl: apiUrlOf(config), debug: false };
 };
+const connectionOptions = (config: BeadConfig) => ({ apiKey: apiKeyOf(config), ...routingOptions(config) });
 
 /** A bead control-plane call the e2b SDK does not make (previews, snapshots). Returns null for a 404. */
 async function beadApi<T>(config: BeadConfig, method: string, path: string, body?: unknown): Promise<T | null> {
@@ -319,7 +314,8 @@ const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
 });
 
 export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvider>[0]) => {
-  sandboxFor(config?.domain).preconnect({ domain: config?.domain });
+  const routing = routingOptions(config ?? {});
+  sandboxFor(routing.domain).preconnect(routing);
   return beadProvider(config as Parameters<typeof beadProvider>[0]);
 }) as typeof beadProvider;
 
