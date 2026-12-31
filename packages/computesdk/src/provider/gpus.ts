@@ -3,7 +3,7 @@ import {
   type GpuCount, type GpuRequest, type InstanceGpuHost, type InstanceGpuManager, type InstanceGpuOffering,
   type InstanceGpuResolution,
 } from '../gpus';
-import type { InstanceSizeClass } from '../sizes';
+import { canonicalInstanceSizeClass } from '../sizes';
 import type { CreateInstanceOptions } from '../types/universal-instance';
 
 /** What a config (and, at create, these options) can boot. `reason` explains an empty list. */
@@ -75,7 +75,8 @@ export function createInstanceGpuManager<TConfig>(config: TConfig, resolver?: In
         reason: declared.reason ?? 'This provider declares no GPUs for this config.',
       } as const);
     }
-    const sizeClass = options?.sizeClass as InstanceSizeClass | undefined;
+    // Either spelling (`2xlarge` or `2xl`): the host check reads the size class.
+    const sizeClass = canonicalInstanceSizeClass(options?.sizeClass);
     const { matches, reason } = matchGpuOfferings(requested, declared.offerings, sizeClass);
     const offering = matches[0];
     if (offering === undefined) return Object.freeze({ ...base, status: 'unsupported', reason: reason! } as const);

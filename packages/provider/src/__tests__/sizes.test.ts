@@ -76,7 +76,8 @@ describe('provider standard size framework', () => {
   it('unknown by default; invalid/conflicting requests never reach create', async () => {
     const { provider, methods } = fixture();
     expect(provider.sizes.list().every(size => size.status === 'unknown')).toBe(true);
-    for (const [options, code] of [[{ sizeClass: 'sm' }, 'unknown'], [{ sizeClass: 'SM' }, 'invalid'], [{ sizeClass: 'sm', size: 'native' }, 'conflict']] as const) {
+    // `SM` is `sm` (sizes take either spelling, in any case); `huge` is no size.
+    for (const [options, code] of [[{ sizeClass: 'sm' }, 'unknown'], [{ sizeClass: 'SM' }, 'unknown'], [{ sizeClass: 'huge' }, 'invalid'], [{ sizeClass: 'sm', size: 'native' }, 'conflict']] as const) {
       await expect(provider.instances.create(options as any)).rejects.toMatchObject({ code });
     }
     expect(methods.create).not.toHaveBeenCalled();
