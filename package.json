@@ -1,5 +1,5 @@
 {
-  "name": "computesdk",
+  "name": "computesdk-monorepo",
   "version": "0.1.0",
   "private": true,
   "description": "ComputeSDK TypeScript SDK, CLI, and provider adapters for Sandbox Router and Actions.",
@@ -56,5 +56,5 @@
     "node": ">=22.19.0",
     "pnpm": ">=9.0.0"
   },
-  "packageManager": "pnpm@9.15.0"
+  "packageManager": "pnpm@11.29.1"
 }

@@ -3,3 +3,10 @@ packages:
   - 'examples/*'
   # Own lockfile: Flue's dependency tree re-resolves shared provider peers across the workspace.
   - '!examples/flue-sandbox'
+
+# Allow same-day releases pulled in by the daily provider SDK bump workflow.
+minimumReleaseAge: 0
+# Allow recursive runs across the daemond and @computesdk/docker devDependency cycle.
+ignoreWorkspaceCycles: true
+# Warn instead of failing local installs on unapproved dependency build scripts.
+strictDepBuilds: false
