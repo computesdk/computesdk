@@ -333,9 +333,13 @@ class MedoProcessHandle implements ProcessHandle {
         }
         return result;
       },
-      (err) => {
+      async (err) => {
         if (err instanceof EnvdRPCError && err.code === 'resource_exhausted') {
           this.truncated = true;
+        }
+        if (this.truncated) {
+          // Aborting the stream does not stop the remote process; kill it so it is not orphaned.
+          await this.envd.sendSignal(this.pid, 'SIGKILL').catch(() => {});
         }
         const msg = err instanceof Error ? err.message : String(err);
         const result: MedoExit = {

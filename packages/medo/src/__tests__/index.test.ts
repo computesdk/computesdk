@@ -395,13 +395,14 @@ describe('@computesdk/medo end-to-end (mocked control plane + envd)', () => {
     // Malicious Connect frame declaring 32 MiB payloadLen is rejected immediately
     await expect(sandbox.runCommand('OVERSIZED_FRAME')).rejects.toThrow(/frame/i);
 
-    // Interactive startProcess caps buffered output and marks status.truncated = true
+    // Interactive startProcess caps buffered output, SIGKILLs the remote process, and marks status.truncated = true
     const proc = await sandbox.startProcess('STREAM_LARGE');
     await proc.wait({ timeout: 2000 });
     const st = await proc.status();
     expect(st.truncated).toBe(true);
     expect(Buffer.byteLength(st.stdout, 'utf8')).toBeLessThanOrEqual(128);
     expect(mock.largeStreamChunksSent).toBeLessThan(20);
+    expect(mock.signalsSent.some((s) => s.pid === proc.pid && s.signal === 'SIGNAL_SIGKILL')).toBe(true);
 
     await sandbox.destroy();
 
