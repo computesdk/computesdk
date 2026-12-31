@@ -3041,9 +3041,12 @@ async function lifecycleVerb(
   verb: "pause" | "resume",
 ): Promise<MiosaSandboxRecord> {
   const sandboxId = await resolveSandboxId(sandbox.apiKey, sandbox.record.id);
+  const canUseRegional =
+    sandbox.runner !== undefined || sandbox.baseUrl === DEFAULT_BASE_URL;
   const isRegional =
-    sandbox.runner !== undefined ||
-    sandboxTransport.get(sandboxId) === "regional";
+    canUseRegional &&
+    (sandbox.runner !== undefined ||
+      sandboxTransport.get(sandboxId) === "regional");
 
   const runOnAccountApi = async (): Promise<MiosaSandboxRecord> => {
     const payload = await miosaRequest<unknown>(
@@ -5001,7 +5004,9 @@ const createMiosaProvider = defineProvider<
           return formatRunnerCheckpoint(checkpoint.checkpoint_id, usedClient);
         };
 
-        if (known === "regional") {
+        const canUseRegional =
+          auth.runner !== undefined || usesDefaultAccountApi(config);
+        if (known === "regional" && canUseRegional) {
           const rAuth = regionalAuth(config, auth);
           try {
             return await checkpointOnRunner(rAuth, true);

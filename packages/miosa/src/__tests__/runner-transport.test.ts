@@ -2412,6 +2412,80 @@ describe("regional sandbox endpoint", () => {
       );
     });
 
+    it("should never send a custom baseUrl provider's key to the public runner for snapshot.create, pause, or resume even when another provider recorded the ID as regional", async () => {
+      const sharedId = "41b2c3d4-0000-0000-0000-000000000095";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: sharedId,
+        runnerUrl: "https://4.run-us.miosa.ai",
+        data: sandboxRecord({ id: sharedId, state: "running" }),
+      });
+
+      // Public provider records `sharedId` as regional in the process-wide map.
+      const publicProvider = miosa({ apiKey: API_KEY });
+      await publicProvider.sandbox.create();
+      const constructedBefore = runnerSpies.constructed.length;
+
+      // Custom control-plane provider with its own key must never call the
+      // public regional runner for snapshot.create, pause, or resume.
+      const privateKey = "msk_private_plane_key_99999";
+      const privateProvider = miosa({
+        apiKey: privateKey,
+        baseUrl: "https://private.miosa.internal",
+      });
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/snapshots")) {
+          return jsonResponse(
+            {
+              data: {
+                id: "snap-private-1",
+                sandbox_id: sharedId,
+                status: "ready",
+                created_at: "2026-12-31T00:00:00Z",
+              },
+            },
+            201,
+          );
+        }
+        if (url.endsWith("/pause")) {
+          return jsonResponse({ data: { id: sharedId, state: "paused" } });
+        }
+        if (url.endsWith("/resume")) {
+          return jsonResponse({ data: { id: sharedId, state: "running" } });
+        }
+        return jsonResponse(sandboxRecord({ id: sharedId }));
+      });
+
+      const snap = await privateProvider.snapshot!.create(sharedId, {
+        name: "private-snap",
+      });
+      expect(snap.id).toBe("snap-private-1");
+
+      const found = await privateProvider.sandbox.getById(sharedId);
+      expect(found?.sandboxId).toBe(sharedId);
+      await found!.pause!();
+      await found!.resume!();
+
+      expect(runnerSpies.constructed).toHaveLength(constructedBefore);
+      expect(
+        runnerSpies.constructed.some((c) => c.apiKey === privateKey),
+      ).toBe(false);
+      expect(runnerSpies.checkpoint).not.toHaveBeenCalled();
+      expect(runnerSpies.pause).not.toHaveBeenCalled();
+      expect(runnerSpies.resume).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://private.miosa.internal/sandboxes/${sharedId}/snapshots`,
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://private.miosa.internal/sandboxes/${sharedId}/pause`,
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://private.miosa.internal/sandboxes/${sharedId}/resume`,
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
     it("should reject unsupported fork overrides and forward image without echoing unapplied fields on runner snapshot restore", async () => {
       const srcId = "41b2c3d4-0000-0000-0000-000000000091";
       const forkId = "41b2c3d4-0000-0000-0000-000000000092";
