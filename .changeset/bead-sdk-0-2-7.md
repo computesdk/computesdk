@@ -2,4 +2,4 @@
 "@computesdk/bead": patch
 ---
 
-Update @beadrun/sdk to 0.2.6.
+Update @beadrun/sdk to 0.2.7.
