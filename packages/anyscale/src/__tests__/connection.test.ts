@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExitReason, SandboxHandleSchema, SandboxSession } from '../gen/anyscale/sandbox/v1/sbxapi_pb';
 import { anyscale } from '../index';
+import type { AnyscaleConfig } from '../index';
 // The production client over real HTTP/2 connections: only TLS is left out.
 vi.mock('@connectrpc/connect-node', async (importActual) => {
   const actual = await importActual<typeof import('@connectrpc/connect-node')>();
@@ -40,7 +41,8 @@ function gateway(sessionEndpoint: string, started: Promise<unknown>): Promise<st
     stream.end(encodeEnvelope(0, handle));
   }));
 }
-const createSandbox = (endpoint: string) => anyscale({ token: 'caller-token', endpoint, createMaxWaitMs: 0 }).instances.create();
+const createSandbox = (endpoint: string, config: AnyscaleConfig = {}) =>
+  anyscale({ token: 'caller-token', endpoint, createMaxWaitMs: 0, ...config }).instances.create();
 afterEach(() => {
   for (const each of open.splice(0).reverse()) 'destroy' in each ? each.destroy() : each.close();
 });
@@ -61,5 +63,23 @@ describe('the session endpoint in the create headers', () => {
   it('fails no create when it refuses the connection: the first command reports it', async () => {
     const sandbox = await createSandbox(await gateway('127.0.0.1:1', Promise.resolve()));
     await expect(sandbox.runCommand('true')).rejects.toMatchObject({ reason: 'UNAVAILABLE' });
+  });
+});
+describe('maxResponseBytes', () => {
+  it('cancels a command whose output passes it', async () => {
+    const piece = new Uint8Array(64 * 1024);
+    let cancelled: Promise<unknown> | undefined;
+    const sessions = createServer(connectNodeAdapter({
+      routes: ({ service }) => service(SandboxSession, {
+        async *exec(_requests, { signal }) {
+          cancelled = once(signal, 'abort');
+          for (let sent = 0; sent <= 1024 * 1024; sent += piece.length) yield { output: { case: 'stdout', value: piece } };
+          await cancelled;
+        },
+      }),
+    }));
+    const sandbox = await createSandbox(await gateway(await listen(sessions), Promise.resolve()), { maxResponseBytes: 1024 * 1024 });
+    await expect(sandbox.runCommand('yes')).rejects.toMatchObject({ reason: 'RESOURCE_EXHAUSTED' });
+    await cancelled;
   });
 });

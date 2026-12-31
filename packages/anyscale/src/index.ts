@@ -39,6 +39,8 @@ export interface AnyscaleSandbox {
   readonly createdAt: Date;
   /** The create's `envs`, exported for every command; empty for one another process created. */
   readonly envs: Readonly<Record<string, string>>;
+  /** The config's, when this process created the sandbox or first reached it. */
+  readonly maxResponseBytes: number;
 }
 /** A failed call, with the contract's error reason (sdk-gateway §10), read today from the status and its message. */
 export class AnyscaleError extends Error {
@@ -55,6 +57,7 @@ const CALL_TIMEOUT_MS = 60_000;
 // Added to an exec's timeout for the call's deadline, so the sandbox's own timer fires first.
 const EXEC_GRACE_MS = 10_000;
 const WRITE_CHUNK_BYTES = 256 * 1024;
+const MAX_RESPONSE_BYTES = 256 * 1024 * 1024;
 const MAX_REMEMBERED = 10_000;
 const OOM_EXIT_CODE = 137;
 /** (status, message prefix, reason) as the gateway and session proxy report them today; the first match wins. */
@@ -112,6 +115,17 @@ const sessionTokens = new WeakMap<AnyscaleSandbox, string>();
 function session(sandbox: AnyscaleSandbox, timeoutMs?: number) {
   const call: CallOptions = { headers: bearer(sessionTokens.get(sandbox)!), timeoutMs };
   return { client: createClient(SandboxSession, transport(sandbox.sessionEndpoint)), call };
+}
+/** Counts what the sandbox sends in one call, throwing past its `maxResponseBytes`; leaving the call's stream cancels it. */
+function responseCap({ maxResponseBytes }: AnyscaleSandbox) {
+  let received = 0;
+  return (data: Uint8Array): Uint8Array => {
+    received += data.length;
+    if (received > maxResponseBytes) {
+      throw new ConnectError(`the sandbox sent more than ${maxResponseBytes} bytes (maxResponseBytes)`, Code.ResourceExhausted);
+    }
+    return data;
+  };
 }
 /** Sandboxes this process created or reached, by caller and ID: one it created keeps its create's envs and lifetime. */
 const sandboxes = new Map<string, AnyscaleSandbox>();
@@ -190,6 +204,7 @@ async function exec(sandbox: AnyscaleSandbox, command: string, options: RunComma
     if (text) listeners[kind]?.(text);
   };
   const { client, call } = session(sandbox, timeoutMs ? timeoutMs + EXEC_GRACE_MS : undefined);
+  const capped = responseCap(sandbox);
   const exit = await rpc('exec', async () => {
     const start = { sandboxId: sandbox.sandboxId, argv, timeoutMs: BigInt(timeoutMs) };
     const requests = (async function* () { yield { input: { case: 'start' as const, value: start } }; })();
@@ -197,7 +212,7 @@ async function exec(sandbox: AnyscaleSandbox, command: string, options: RunComma
     for await (const message of client.exec(requests, call)) {
       const out = message.output;
       if (out.case === 'exit') status = out.value;
-      else if (out.case) emit(out.case, decoders[out.case].decode(out.value, { stream: true }));
+      else if (out.case) emit(out.case, decoders[out.case].decode(capped(out.value), { stream: true }));
     }
     return status;
   });
@@ -274,6 +289,7 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
           lifetimeMs: lifetimeMs ?? 0,
           createdAt: new Date(),
           envs: { ...native.envs },
+          maxResponseBytes: config.maxResponseBytes ?? MAX_RESPONSE_BYTES,
         }, handle.token);
         return { instance: sandbox, instanceId: sandbox.sandboxId };
       },
@@ -297,6 +313,7 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
           lifetimeMs: 0,
           createdAt: status.createdAt ? timestampDate(status.createdAt) : new Date(),
           envs: {},
+          maxResponseBytes: config.maxResponseBytes ?? MAX_RESPONSE_BYTES,
         }, handle.token);
         return { instance: sandbox, instanceId: sandboxId };
       },
@@ -327,9 +344,10 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
           const clean = await rpcPath(sandbox, path, run);
           if (clean === undefined) return shell(sandbox, run).readFile(path);
           const { client, call } = session(sandbox, CALL_TIMEOUT_MS);
+          const capped = responseCap(sandbox);
           const chunks: Uint8Array[] = [];
           await rpc(`read of ${path}`, async () => {
-            for await (const chunk of client.readFile({ sandboxId: sandbox.sandboxId, path: clean }, call)) chunks.push(chunk.data);
+            for await (const chunk of client.readFile({ sandboxId: sandbox.sandboxId, path: clean }, call)) chunks.push(capped(chunk.data));
           });
           return Buffer.concat(chunks).toString('utf8');
         },

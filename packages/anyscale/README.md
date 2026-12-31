@@ -61,6 +61,8 @@ interface AnyscaleConfig {
   timeout?: number;
   /** How long a create retries quota, capacity and transport refusals, in ms (default 30 000) */
   createMaxWaitMs?: number;
+  /** The most bytes one command's output or one file read may send (default 256 MiB). Past it, the call fails and its command is killed */
+  maxResponseBytes?: number;
 }
 ```
 

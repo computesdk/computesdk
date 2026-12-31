@@ -246,6 +246,28 @@ describe('runCommand', () => {
     await expect(sandbox.runCommand('x')).rejects.toMatchObject({ reason: 'SANDBOX_NOT_FOUND' });
   });
 });
+describe('maxResponseBytes', () => {
+  it('fails a command or a file read that sends more, on a sandbox created or reached', async () => {
+    const provider = anyscale({ ...CALLER, maxResponseBytes: 10 });
+    for (const sandbox of [await provider.instances.create(), (await provider.instances.getById('sb-c1-0a000001-capped'))!]) {
+      cell.exec = async function* () { yield stdout(bytes('123456')); yield { output: { case: 'stderr' as const, value: bytes('7890') } }; yield exit(ExitReason.EXITED); };
+      cell.readFile = async function* () { yield { data: bytes('123456') }; yield { data: bytes('7890') }; };
+      expect(await sandbox.runCommand('x')).toMatchObject({ stdout: '123456', stderr: '7890' });
+      expect(await sandbox.filesystem.readFile('/a.txt')).toBe('1234567890');
+      cell.exec = async function* () { yield stdout(bytes('123456')); yield { output: { case: 'stderr' as const, value: bytes('78901') } }; yield exit(ExitReason.EXITED); };
+      cell.readFile = async function* () { yield { data: bytes('123456') }; yield { data: bytes('78901') }; };
+      const refusal = { reason: 'RESOURCE_EXHAUSTED', message: expect.stringContaining('more than 10 bytes (maxResponseBytes)') };
+      await expect(sandbox.runCommand('x')).rejects.toMatchObject(refusal);
+      await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toMatchObject(refusal);
+    }
+  });
+  it('is 256 MiB by default', async () => {
+    const provider = anyscale(CALLER);
+    for (const sandbox of [await provider.instances.create(), (await provider.instances.getById('sb-c1-0a000001-default'))!]) {
+      expect(sandbox.getInstance().maxResponseBytes).toBe(268_435_456);
+    }
+  });
+});
 describe('filesystem', () => {
   it('writes an absolute path in 256 KiB chunks after a start message', async () => {
     const sandbox = await anyscale(CALLER).instances.create();
