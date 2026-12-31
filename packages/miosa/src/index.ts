@@ -334,11 +334,128 @@ const HTTP2_SESSION_COUNT = (() => {
 const DEFAULT_HTTP2_CONNECT_TIMEOUT_MS = 10_000;
 
 // Widen HTTP/2 receive flow-control windows from Node's 64 KiB RFC 7540
-// default so large control-plane file transfers are not RTT-throttled: 4 MiB
-// per-stream initial window, 256 KiB max frame size, and 8 MiB session window.
-const HTTP2_INITIAL_WINDOW_SIZE = 4 * 1024 * 1024;
+// default so large file transfers are not RTT-throttled: 16 MiB per-stream
+// initial window, 256 KiB max frame size, and 32 MiB session window (matching
+// SOMA runner's 16 MiB / 32 MiB H2 windows).
+const HTTP2_INITIAL_WINDOW_SIZE = 16 * 1024 * 1024;
 const HTTP2_MAX_FRAME_SIZE = 256 * 1024;
-const HTTP2_LOCAL_WINDOW_SIZE = 8 * 1024 * 1024;
+const HTTP2_LOCAL_WINDOW_SIZE = 32 * 1024 * 1024;
+const HTTP2_BINARY_WRITE_CHUNK_BYTES = 256 * 1024;
+
+// Compress runner PUT /fs/raw uploads >= 256 KiB with native node:zlib zstd-1
+// when available (Node 22.15+ / 24+) so small files (e.g. 40 KiB) pay zero
+// compression overhead while large transfers get streaming zstd speedups.
+const ZSTD_COMPRESS_MIN_BYTES = 256 * 1024;
+const ZSTD_COMPRESSION_LEVEL = 1;
+const ZSTD_COMPRESSION_LEVEL_FALLBACK_PARAM = 100;
+const RUNNER_CAPABILITY_CACHE_LIMIT = 128;
+const RUNNER_FS_MAX_MISDIRECT_FOLLOWS = 2;
+
+export interface MiosaZstdCodec {
+  readonly compress: (data: Uint8Array, level?: number) => Promise<Buffer>;
+  readonly decompress: (data: Uint8Array) => Promise<Buffer>;
+  readonly createDecompressStream?: () => import("node:stream").Transform;
+}
+
+type NodeZstdCallback = (err: Error | null, result: Buffer) => void;
+interface NodeZlibWithZstd {
+  readonly zstdCompress?: (
+    buf: Uint8Array,
+    options: { params?: Record<number, number> },
+    callback: NodeZstdCallback,
+  ) => void;
+  readonly zstdDecompress?: (
+    buf: Uint8Array,
+    callback: NodeZstdCallback,
+  ) => void;
+  readonly createZstdDecompress?: () => import("node:stream").Transform;
+  readonly constants?: { readonly ZSTD_c_compressionLevel?: number };
+}
+
+let cachedNodeZstdCodec: Promise<MiosaZstdCodec | undefined> | undefined;
+
+/**
+ * Lazily feature-detects Node's built-in `node:zlib` zstd APIs (Node 22.15+ /
+ * Node 24+) with zero npm dependencies. Returns `undefined` on older Node
+ * versions and non-Node runtimes so transfers degrade cleanly to plain HTTP/2.
+ */
+export function getNodeZstdCodec(): Promise<MiosaZstdCodec | undefined> {
+  if (cachedNodeZstdCodec === undefined) {
+    cachedNodeZstdCodec = (async () => {
+      if (typeof process === "undefined" || !process.versions?.node) {
+        return undefined;
+      }
+      try {
+        const zlib = (await import("node:zlib")) as unknown as NodeZlibWithZstd;
+        const compressFn = zlib.zstdCompress;
+        const decompressFn = zlib.zstdDecompress;
+        if (
+          typeof compressFn !== "function" ||
+          typeof decompressFn !== "function"
+        ) {
+          return undefined;
+        }
+        const levelParam =
+          typeof zlib.constants?.ZSTD_c_compressionLevel === "number"
+            ? zlib.constants.ZSTD_c_compressionLevel
+            : ZSTD_COMPRESSION_LEVEL_FALLBACK_PARAM;
+        const createStreamFn =
+          typeof zlib.createZstdDecompress === "function"
+            ? zlib.createZstdDecompress
+            : undefined;
+        return {
+          compress: (
+            data: Uint8Array,
+            level = ZSTD_COMPRESSION_LEVEL,
+          ): Promise<Buffer> =>
+            new Promise((resolve, reject) => {
+              compressFn(
+                data,
+                { params: { [levelParam]: level } },
+                (err, out) => {
+                  if (err) reject(err);
+                  else resolve(out);
+                },
+              );
+            }),
+          decompress: (data: Uint8Array): Promise<Buffer> =>
+            new Promise((resolve, reject) => {
+              decompressFn(data, (err, out) => {
+                if (err) reject(err);
+                else resolve(out);
+              });
+            }),
+          ...(createStreamFn !== undefined
+            ? { createDecompressStream: () => createStreamFn() }
+            : {}),
+        };
+      } catch {
+        return undefined;
+      }
+    })();
+  }
+  return cachedNodeZstdCodec;
+}
+
+const runnerBinaryHttp2Origins = new Set<string>();
+const runnerZstdUploadUnsupported = new Set<string>();
+const runnerRawUploadUnsupported = new Set<string>();
+
+function rememberBounded(set: Set<string>, key: string): void {
+  if (set.has(key)) return;
+  if (set.size >= RUNNER_CAPABILITY_CACHE_LIMIT) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+}
+
+function hasZstdContentEncoding(value: string | undefined): boolean {
+  if (!value) return false;
+  return value
+    .split(",")
+    .some((token) => token.trim().toLowerCase() === "zstd");
+}
 
 // Node stores a timer delay as a signed 32-bit integer, so a larger value does
 // not buy a longer wait: it warns and fires after about a millisecond, which
@@ -811,6 +928,254 @@ export function closeMiosaConnections(): void {
   closeEpoch += 1;
   for (const [origin, pool] of [...http2SessionPools]) closePool(origin, pool);
   http2SessionPools.clear();
+  runnerBinaryHttp2Origins.clear();
+  runnerZstdUploadUnsupported.clear();
+  runnerRawUploadUnsupported.clear();
+}
+
+export interface MiosaHttp2BinaryResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  readonly body: Buffer;
+  readonly decompressed: boolean;
+}
+
+function waitForHttp2StreamDrain(
+  stream: import("node:http2").ClientHttp2Stream,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      stream.off("drain", done);
+      stream.off("close", done);
+      stream.off("error", done);
+      resolve();
+    };
+    stream.once("drain", done);
+    stream.once("close", done);
+    stream.once("error", done);
+  });
+}
+
+/**
+ * Pooled HTTP/2 binary transfer supporting chunked backpressure uploads
+ * (256 KiB slices so 64-128 MiB bodies never trigger NGHTTP2_ENHANCE_YOUR_CALM)
+ * and optional streaming zstd decompression on 2xx responses.
+ */
+export async function nodeHttp2BinaryRequest(
+  url: URL,
+  method: "GET" | "PUT",
+  headers: Record<string, string>,
+  options: {
+    body?: Uint8Array;
+    zstdCodec?: MiosaZstdCodec;
+    trackRunnerOrigin?: boolean;
+  } = {},
+): Promise<MiosaHttp2BinaryResponse> {
+  const origin = url.origin;
+  const pool = await ensureHttp2Sessions(origin);
+  pool.used = true;
+  if (options.trackRunnerOrigin) runnerBinaryHttp2Origins.add(origin);
+
+  if (pool.inFlight === 0) setPoolRef(pool, true);
+  pool.inFlight += 1;
+
+  if (pool.ready.size === 0) {
+    let firstReadyTimer: ReturnType<typeof setTimeout> | undefined;
+    let onChange: (() => void) | undefined;
+    await Promise.race([
+      pool.firstReady,
+      new Promise<void>((resolve) => {
+        firstReadyTimer = setTimeout(resolve, 1000);
+      }),
+      new Promise<void>((resolve) => {
+        onChange = () => {
+          if (pool.sessions.length === 0) resolve();
+        };
+        pool.capacityEvents.on("change", onChange);
+      }),
+    ]);
+    if (firstReadyTimer !== undefined) clearTimeout(firstReadyTimer);
+    if (onChange !== undefined) pool.capacityEvents.off("change", onChange);
+
+    await waitForPoolWarm(pool, COLD_START_WARMUP_MS);
+  }
+
+  let session: import("node:http2").ClientHttp2Session | undefined;
+  try {
+    session = await selectSession(
+      pool,
+      pool.ready.size === 0 ? 0 : CAPACITY_WAIT_BUDGET_MS,
+    );
+    const reserved = session;
+    const bodyBytes = options.body;
+    return await new Promise<MiosaHttp2BinaryResponse>((resolve, reject) => {
+      let status = 0;
+      let settled = false;
+      let stopWriting = false;
+      let responseReceived = false;
+      const responseHeaders: Record<string, string> = {};
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+
+      const finishResolve = (res: MiosaHttp2BinaryResponse) => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        resolve(res);
+      };
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        reject(err);
+      };
+
+      const request = reserved.request(
+        {
+          ":method": method,
+          ":path": `${url.pathname}${url.search}`,
+          ...headers,
+          ...(bodyBytes === undefined
+            ? {}
+            : { "content-length": String(bodyBytes.byteLength) }),
+        },
+        bodyBytes === undefined ? { endStream: true } : undefined,
+      );
+
+      let decompressStream: import("node:stream").Transform | undefined;
+
+      request.on("response", (rawHeaders) => {
+        responseReceived = true;
+        status = Number(rawHeaders[":status"] ?? 0);
+        if (status >= 400) stopWriting = true;
+        for (const [key, value] of Object.entries(rawHeaders)) {
+          if (key.startsWith(":") || value === undefined) continue;
+          responseHeaders[key.toLowerCase()] = Array.isArray(value)
+            ? value.join(", ")
+            : String(value);
+        }
+
+        const isZstd = hasZstdContentEncoding(
+          responseHeaders["content-encoding"],
+        );
+        if (
+          isZstd &&
+          status >= 200 &&
+          status < 300 &&
+          options.zstdCodec?.createDecompressStream
+        ) {
+          decompressStream = options.zstdCodec.createDecompressStream();
+          decompressStream.on("data", (chunk: Buffer | Uint8Array) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            chunks.push(buf);
+            totalBytes += buf.byteLength;
+          });
+          decompressStream.once("error", (err) => {
+            try {
+              request.close();
+            } catch {
+              // Stream already closed.
+            }
+            finishReject(err);
+          });
+          decompressStream.once("end", () => {
+            finishResolve({
+              ok: status >= 200 && status < 300,
+              status,
+              headers: responseHeaders,
+              body: Buffer.concat(chunks, totalBytes),
+              decompressed: true,
+            });
+          });
+          request.pipe(decompressStream);
+          return;
+        }
+
+        request.on("data", (chunk: Buffer | Uint8Array) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          chunks.push(buf);
+          totalBytes += buf.byteLength;
+        });
+        request.once("end", () => {
+          finishResolve({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: responseHeaders,
+            body: Buffer.concat(chunks, totalBytes),
+            decompressed: false,
+          });
+        });
+      });
+
+      request.once("error", (err) => {
+        if (decompressStream && !decompressStream.destroyed) {
+          decompressStream.destroy(err);
+        }
+        finishReject(err);
+      });
+      request.once("close", () => {
+        const rstCode = request.rstCode ?? 0;
+        if (!settled && (!responseReceived || !decompressStream || rstCode !== 0)) {
+          const closeErr = Object.assign(
+            new Error(
+              `MIOSA HTTP/2 stream closed before response completed (rstCode=${String(rstCode)})`,
+            ),
+            { code: "ERR_HTTP2_STREAM_ERROR", rstCode },
+          );
+          if (decompressStream && !decompressStream.destroyed) {
+            decompressStream.destroy(closeErr);
+          }
+          finishReject(closeErr);
+        }
+      });
+
+      if (bodyBytes !== undefined) {
+        void (async () => {
+          try {
+            for (
+              let offset = 0;
+              offset < bodyBytes.byteLength;
+              offset += HTTP2_BINARY_WRITE_CHUNK_BYTES
+            ) {
+              if (stopWriting || request.closed || request.destroyed) return;
+              const end = Math.min(
+                offset + HTTP2_BINARY_WRITE_CHUNK_BYTES,
+                bodyBytes.byteLength,
+              );
+              const slice = bodyBytes.subarray(offset, end);
+              let ok: boolean;
+              try {
+                ok = request.write(slice);
+              } catch {
+                return;
+              }
+              if (!ok) {
+                await waitForHttp2StreamDrain(request);
+              }
+            }
+            if (!stopWriting && !request.closed && !request.destroyed) {
+              request.end();
+            }
+          } catch (err) {
+            finishReject(err);
+          }
+        })();
+      }
+    });
+  } finally {
+    pool.inFlight -= 1;
+    if (pool.inFlight <= 0) {
+      pool.inFlight = 0;
+      setPoolRef(pool, false);
+    }
+    if (session !== undefined) {
+      const remaining = (pool.inFlightBySession.get(session) ?? 1) - 1;
+      if (remaining > 0) pool.inFlightBySession.set(session, remaining);
+      else pool.inFlightBySession.delete(session);
+    }
+    pool.capacityEvents.emit("change");
+  }
 }
 
 /**
@@ -1368,6 +1733,13 @@ export async function closeMiosaRunnerConnections(): Promise<void> {
   // These hold no connections of their own: fetch pools and closes them.
   runnerHostClients.clear();
   runnerReadySandboxes.clear();
+  for (const origin of [...runnerBinaryHttp2Origins]) {
+    const pool = http2SessionPools.get(origin);
+    if (pool) closePool(origin, pool);
+  }
+  runnerBinaryHttp2Origins.clear();
+  runnerZstdUploadUnsupported.clear();
+  runnerRawUploadUnsupported.clear();
   await Promise.all(
     pending.map(async (clientPromise) => {
       try {
@@ -2121,11 +2493,345 @@ function rememberStreamedPath(sandbox: MiosaSandbox, path: string): void {
   paths.add(path);
 }
 
+function parseRunnerMisdirectUrl(bodyText: string): string | undefined {
+  if (!bodyText) return undefined;
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    const errObj =
+      parsed["error"] && typeof parsed["error"] === "object"
+        ? (parsed["error"] as Record<string, unknown>)
+        : undefined;
+    const candidate =
+      parsed["runner_url"] ??
+      parsed["runnerUrl"] ??
+      errObj?.["runner_url"] ??
+      errObj?.["runnerUrl"];
+    return typeof candidate === "string" && candidate.trim() !== ""
+      ? candidate.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveValidatedMisdirectOrigin(
+  rawUrl: string | undefined,
+  regionHostname: string | undefined,
+  path: string,
+): URL | undefined {
+  if (!rawUrl || !regionHostname) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return undefined;
+    const validated = runnerHostUrl(regionHostname, parsed.host, path);
+    return new URL(validated.origin);
+  } catch {
+    return undefined;
+  }
+}
+
+function isRunnerRawRouteMissing(status: number, bodyText: string): boolean {
+  if (status === 405) return true;
+  if (status !== 404) return false;
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    const errObj =
+      parsed["error"] && typeof parsed["error"] === "object"
+        ? (parsed["error"] as Record<string, unknown>)
+        : undefined;
+    const code =
+      typeof errObj?.["code"] === "string"
+        ? errObj["code"]
+        : typeof parsed["code"] === "string"
+          ? parsed["code"]
+          : undefined;
+    return code === "not_found" || code === "http_404";
+  } catch {
+    return false;
+  }
+}
+
+function resolveRunnerFsTarget(
+  sandbox: MiosaSandbox,
+  client: MiosaRunnerClient,
+): { origin: URL; regionHostname: string } | undefined {
+  if (!sandbox.runner) return undefined;
+  const baseDomain = sandbox.runner.baseDomain ?? "miosa.ai";
+  const regionHostname = `run-us.${baseDomain}`;
+  const suffix = `.${regionHostname.toLowerCase()}`;
+
+  let tag: string | undefined;
+  const corrected = client.correctedTagFor?.(sandbox.record.id);
+  if (corrected && RUNNER_HOST_LABEL.test(corrected.toLowerCase())) {
+    tag = corrected.toLowerCase();
+  }
+  if (!tag) {
+    const knownUrl =
+      sandbox.runnerUrl ?? sandboxRunnerUrl.get(sandbox.record.id);
+    if (knownUrl) {
+      try {
+        const host = new URL(knownUrl).hostname.toLowerCase();
+        if (host.endsWith(suffix)) {
+          const label = host.slice(0, -suffix.length);
+          if (RUNNER_HOST_LABEL.test(label)) tag = label;
+        }
+      } catch {
+        // Fall through to sandboxId prefix.
+      }
+    }
+  }
+  if (!tag) {
+    const prefix = sandbox.record.id.charAt(0).toLowerCase();
+    if (RUNNER_HOST_LABEL.test(prefix)) tag = prefix;
+  }
+  if (!tag) return undefined;
+
+  try {
+    const validated = runnerHostUrl(
+      regionHostname,
+      `${tag}.${regionHostname}`,
+      "/",
+    );
+    if (!canUseNodeHttp2(validated)) return undefined;
+    return { origin: new URL(validated.origin), regionHostname };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Uploads raw file bytes to a SOMA runner's `PUT /api/v1/sandboxes/:id/fs/raw`
+ * over the widened pooled HTTP/2 transport, compressing payloads >= 256 KiB
+ * with built-in Node `zstd` level 1 when available and falling back cleanly to
+ * uncompressed bytes on `415 Unsupported Media Type` or older Node versions.
+ */
+export async function uploadRunnerRawWithZstd(params: {
+  origin: URL;
+  apiKey: string;
+  sandboxId: string;
+  path: string;
+  content: string | Uint8Array;
+  regionHostname?: string;
+  zstdCodec?: MiosaZstdCodec | null;
+  onRedirectOrigin?: (origin: string) => void;
+}): Promise<
+  { status: number; route: "raw" } | { status: number; route: "unsupported" }
+> {
+  const rawBytes =
+    typeof params.content === "string"
+      ? Buffer.from(params.content, "utf8")
+      : params.content;
+  const codec =
+    params.zstdCodec === undefined
+      ? await getNodeZstdCodec()
+      : (params.zstdCodec ?? undefined);
+  const rawPath = `/api/v1/sandboxes/${encodeURIComponent(params.sandboxId)}/fs/raw?path=${encodeURIComponent(params.path)}`;
+
+  let activeOrigin = params.origin;
+  let allowZstd = true;
+  let compressedCandidate: Buffer | undefined;
+  let compressionTried = false;
+
+  for (let follows = 0; ; ) {
+    let bodyToSend: Uint8Array = rawBytes;
+    let sentZstd = false;
+
+    if (
+      allowZstd &&
+      codec !== undefined &&
+      rawBytes.byteLength >= ZSTD_COMPRESS_MIN_BYTES &&
+      !runnerZstdUploadUnsupported.has(activeOrigin.origin)
+    ) {
+      if (!compressionTried) {
+        compressionTried = true;
+        const compressed = await codec.compress(
+          rawBytes,
+          ZSTD_COMPRESSION_LEVEL,
+        );
+        if (compressed.byteLength < rawBytes.byteLength) {
+          compressedCandidate = compressed;
+        }
+      }
+      if (compressedCandidate !== undefined) {
+        bodyToSend = compressedCandidate;
+        sentZstd = true;
+      }
+    }
+
+    const requestUrl = new URL(rawPath, activeOrigin);
+    const res = await nodeHttp2BinaryRequest(
+      requestUrl,
+      "PUT",
+      {
+        authorization: `Bearer ${params.apiKey}`,
+        "content-type": "application/octet-stream",
+        accept: "application/json",
+        ...(sentZstd ? { "content-encoding": "zstd" } : {}),
+      },
+      { body: bodyToSend, trackRunnerOrigin: true },
+    );
+
+    if (res.ok) {
+      return { status: res.status, route: "raw" };
+    }
+
+    if (res.status === 415 && sentZstd) {
+      rememberBounded(runnerZstdUploadUnsupported, activeOrigin.origin);
+      allowZstd = false;
+      continue;
+    }
+
+    const bodyText = res.body.toString("utf8");
+    if (res.status === 421) {
+      const redirectedRaw = parseRunnerMisdirectUrl(bodyText);
+      const redirectedOrigin =
+        follows < RUNNER_FS_MAX_MISDIRECT_FOLLOWS
+          ? resolveValidatedMisdirectOrigin(
+              redirectedRaw,
+              params.regionHostname,
+              rawPath,
+            )
+          : undefined;
+      if (redirectedOrigin) {
+        activeOrigin = redirectedOrigin;
+        params.onRedirectOrigin?.(redirectedOrigin.origin);
+        follows += 1;
+        continue;
+      }
+      throw Object.assign(
+        new Error(
+          `runner request failed with 421 misdirected on PUT ${rawPath}`,
+        ),
+        {
+          status: 421,
+          code: "misdirected",
+          ...(redirectedRaw ? { runnerUrl: redirectedRaw } : {}),
+        },
+      );
+    }
+
+    if (res.status === 404 || res.status === 405) {
+      if (isRunnerRawRouteMissing(res.status, bodyText)) {
+        rememberBounded(runnerRawUploadUnsupported, activeOrigin.origin);
+      }
+      return { status: res.status, route: "unsupported" };
+    }
+
+    throw buildMiosaApiError("PUT", rawPath, res.status, bodyText);
+  }
+}
+
+/**
+ * Downloads a file from a SOMA runner's `GET /api/v1/sandboxes/:id/fs/download`
+ * over the widened pooled HTTP/2 transport, advertising `Accept-Encoding: zstd`
+ * when built-in Node `zstd` is available and decompressing `content-encoding:
+ * zstd` responses transparently.
+ */
+export async function downloadRunnerWithZstd(params: {
+  origin: URL;
+  apiKey: string;
+  sandboxId: string;
+  path: string;
+  regionHostname?: string;
+  zstdCodec?: MiosaZstdCodec | null;
+  onRedirectOrigin?: (origin: string) => void;
+}): Promise<string | undefined> {
+  const codec =
+    params.zstdCodec === undefined
+      ? await getNodeZstdCodec()
+      : (params.zstdCodec ?? undefined);
+  const downloadPath = `/api/v1/sandboxes/${encodeURIComponent(params.sandboxId)}/fs/download?path=${encodeURIComponent(params.path)}`;
+
+  let activeOrigin = params.origin;
+  for (let follows = 0; ; ) {
+    const requestUrl = new URL(downloadPath, activeOrigin);
+    const res = await nodeHttp2BinaryRequest(
+      requestUrl,
+      "GET",
+      {
+        authorization: `Bearer ${params.apiKey}`,
+        accept: "application/octet-stream, application/json",
+        ...(codec !== undefined ? { "accept-encoding": "zstd" } : {}),
+      },
+      { zstdCodec: codec, trackRunnerOrigin: true },
+    );
+
+    if (res.ok) {
+      const encodedZstd = hasZstdContentEncoding(
+        res.headers["content-encoding"],
+      );
+      if (encodedZstd && !res.decompressed) {
+        if (!codec) {
+          throw new Error(
+            "MIOSA runner returned content-encoding: zstd, but node:zlib zstdDecompress is unavailable",
+          );
+        }
+        const decompressed = await codec.decompress(res.body);
+        return decompressed.toString("utf8");
+      }
+      return res.body.toString("utf8");
+    }
+
+    if (res.status === 404 || res.status === 405) {
+      return undefined;
+    }
+
+    const bodyText = res.body.toString("utf8");
+    if (res.status === 421) {
+      const redirectedRaw = parseRunnerMisdirectUrl(bodyText);
+      const redirectedOrigin =
+        follows < RUNNER_FS_MAX_MISDIRECT_FOLLOWS
+          ? resolveValidatedMisdirectOrigin(
+              redirectedRaw,
+              params.regionHostname,
+              downloadPath,
+            )
+          : undefined;
+      if (redirectedOrigin) {
+        activeOrigin = redirectedOrigin;
+        params.onRedirectOrigin?.(redirectedOrigin.origin);
+        follows += 1;
+        continue;
+      }
+      throw Object.assign(
+        new Error(
+          `runner request failed with 421 misdirected on GET ${downloadPath}`,
+        ),
+        {
+          status: 421,
+          code: "misdirected",
+          ...(redirectedRaw ? { runnerUrl: redirectedRaw } : {}),
+        },
+      );
+    }
+
+    throw buildMiosaApiError("GET", downloadPath, res.status, bodyText);
+  }
+}
+
 async function downloadFromRunner(
   sandbox: MiosaSandbox,
   client: MiosaRunnerClient,
   path: string,
 ): Promise<string | undefined> {
+  const directTarget = resolveRunnerFsTarget(sandbox, client);
+  if (directTarget) {
+    try {
+      return await downloadRunnerWithZstd({
+        origin: directTarget.origin,
+        regionHostname: directTarget.regionHostname,
+        apiKey: sandbox.apiKey,
+        sandboxId: sandbox.record.id,
+        path,
+        onRedirectOrigin: (newOrigin) => {
+          sandbox.runnerUrl = newOrigin;
+          sandboxRunnerUrl.set(sandbox.record.id, newOrigin);
+        },
+      });
+    } catch (error) {
+      if (!isHttp2TransportError(error)) throw error;
+    }
+  }
   try {
     const bytes = await client.filesystem.download(sandbox.record.id, path);
     return new TextDecoder().decode(bytes);
@@ -4530,7 +5236,10 @@ const createMiosaProvider = defineProvider<
           return miosaFs(
             sandbox,
             async (client) => {
-              const preferStreaming = sandbox.streamedPaths?.has(path) === true;
+              const directTarget = resolveRunnerFsTarget(sandbox, client);
+              const preferStreaming =
+                sandbox.streamedPaths?.has(path) === true ||
+                directTarget !== undefined;
               if (preferStreaming) {
                 const downloaded = await downloadFromRunner(
                   sandbox,
@@ -4667,6 +5376,32 @@ const createMiosaProvider = defineProvider<
           await miosaFs(
             sandbox,
             async (client) => {
+              const directTarget = resolveRunnerFsTarget(sandbox, client);
+              if (
+                directTarget &&
+                !runnerRawUploadUnsupported.has(directTarget.origin.origin)
+              ) {
+                try {
+                  const direct = await uploadRunnerRawWithZstd({
+                    origin: directTarget.origin,
+                    regionHostname: directTarget.regionHostname,
+                    apiKey: sandbox.apiKey,
+                    sandboxId: sandbox.record.id,
+                    path,
+                    content,
+                    onRedirectOrigin: (newOrigin) => {
+                      sandbox.runnerUrl = newOrigin;
+                      sandboxRunnerUrl.set(sandbox.record.id, newOrigin);
+                    },
+                  });
+                  if (direct.route === "raw") {
+                    rememberStreamedPath(sandbox, path);
+                    return;
+                  }
+                } catch (error) {
+                  if (!isHttp2TransportError(error)) throw error;
+                }
+              }
               if (byteLength > STREAMING_THRESHOLD_BYTES) {
                 const filename = path.split("/").pop() || "upload.bin";
                 try {

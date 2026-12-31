@@ -2,7 +2,14 @@ import * as http2 from "node:http2";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { closeMiosaConnections, nodeHttp2Request } from "../index";
+import {
+  closeMiosaConnections,
+  downloadRunnerWithZstd,
+  getNodeZstdCodec,
+  nodeHttp2Request,
+  uploadRunnerRawWithZstd,
+} from "../index";
+import type { MiosaZstdCodec } from "../index";
 
 // These tests exercise the real node:http2 transport against a local plaintext
 // HTTP/2 server, the same method used to gather the live A/B evidence this
@@ -269,15 +276,15 @@ describe("http2 pool dispatch", () => {
       // and connection-level WINDOW_UPDATE frames.
       await new Promise((resolve) => setTimeout(resolve, 25));
       for (const session of server.sessionsSeen) {
-        expect(session.remoteSettings.initialWindowSize).toBe(4 * 1024 * 1024);
+        expect(session.remoteSettings.initialWindowSize).toBe(16 * 1024 * 1024);
         expect(session.remoteSettings.maxFrameSize).toBe(256 * 1024);
         // The session that served the 2-byte "ok" response has consumed 2 bytes
-        // of its 8 MiB receive window; idle sessions stay at the full 8 MiB.
+        // of its 32 MiB receive window; idle sessions stay at the full 32 MiB.
         expect(session.state.remoteWindowSize).toBeGreaterThanOrEqual(
-          8 * 1024 * 1024 - 64,
+          32 * 1024 * 1024 - 64,
         );
         expect(session.state.remoteWindowSize).toBeLessThanOrEqual(
-          8 * 1024 * 1024,
+          32 * 1024 * 1024,
         );
       }
     } finally {
@@ -300,5 +307,348 @@ describe("http2 pool dispatch", () => {
     expect(
       process.getActiveResourcesInfo().filter((r) => r === "Timeout"),
     ).toHaveLength(timersBefore);
+  });
+});
+
+interface RecordedBinaryRequest {
+  method: string;
+  path: string;
+  headers: http2.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+function startBinaryServer(
+  handler: (
+    req: RecordedBinaryRequest,
+    stream: http2.ServerHttp2Stream,
+  ) => void | Promise<void>,
+): Promise<{
+  origin: string;
+  requests: RecordedBinaryRequest[];
+  close: () => Promise<void>;
+}> {
+  return new Promise((resolve, reject) => {
+    const sessions = new Set<http2.Http2Session>();
+    const requests: RecordedBinaryRequest[] = [];
+    const server = http2.createServer();
+    server.on("session", (s) => sessions.add(s));
+    server.on("stream", (stream, headers) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      stream.on("data", (chunk: Buffer | Uint8Array) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        chunks.push(buf);
+        total += buf.byteLength;
+      });
+      stream.once("end", () => {
+        const recorded: RecordedBinaryRequest = {
+          method: String(headers[":method"] ?? ""),
+          path: String(headers[":path"] ?? ""),
+          headers,
+          body: Buffer.concat(chunks, total),
+        };
+        requests.push(recorded);
+        void Promise.resolve(handler(recorded, stream)).catch(() => {
+          if (!stream.closed) {
+            stream.respond({ ":status": 500 });
+            stream.end("handler error");
+          }
+        });
+      });
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        reject(new Error("expected AddressInfo"));
+        return;
+      }
+      resolve({
+        origin: `http://127.0.0.1:${address.port}`,
+        requests,
+        close: () =>
+          new Promise((resolveClose) => {
+            for (const s of sessions) s.destroy();
+            server.close(() => resolveClose());
+          }),
+      });
+    });
+  });
+}
+
+describe("runner HTTP/2 zstd filesystem fast path", () => {
+  afterEach(() => {
+    closeMiosaConnections();
+  });
+
+  const makeMockCodec = (): MiosaZstdCodec => ({
+    compress: async (data) => {
+      // Deterministic shrink for compressible payloads: prefix + first 64 bytes + length
+      if (data.byteLength >= 1024 && data[0] === 65) {
+        return Buffer.from(`ZSTD_MOCK:${data.byteLength}:${data[0]}`);
+      }
+      // Incompressible: return slightly larger buffer
+      return Buffer.concat([Buffer.from("ZSTD_BIG:"), Buffer.from(data)]);
+    },
+    decompress: async (data) => {
+      const text = Buffer.from(data).toString("utf8");
+      if (text.startsWith("ZSTD_MOCK:")) {
+        const [, lenStr, byteStr] = text.split(":");
+        return Buffer.alloc(Number(lenStr), Number(byteStr));
+      }
+      throw new Error("corrupt mock zstd frame");
+    },
+  });
+
+  it("should compress runner PUT /fs/raw >= 256 KiB with zstd and keep < 256 KiB plain", async () => {
+    const nativeCodec = await getNodeZstdCodec();
+    const codec = nativeCodec ?? makeMockCodec();
+    const server = await startBinaryServer((_req, stream) => {
+      stream.respond({ ":status": 201, "content-type": "application/json" });
+      stream.end(JSON.stringify({ ok: true }));
+    });
+    try {
+      const smallPayload = "A".repeat(40 * 1024);
+      const smallRes = await uploadRunnerRawWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000001",
+        path: "/tmp/small.txt",
+        content: smallPayload,
+        zstdCodec: codec,
+      });
+      expect(smallRes).toEqual({ status: 201, route: "raw" });
+      expect(server.requests[0]?.headers["content-encoding"]).toBeUndefined();
+      expect(server.requests[0]?.body.toString("utf8")).toBe(smallPayload);
+
+      const largePayload = "A".repeat(512 * 1024);
+      const largeRes = await uploadRunnerRawWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000001",
+        path: "/tmp/large.txt",
+        content: largePayload,
+        zstdCodec: codec,
+      });
+      expect(largeRes).toEqual({ status: 201, route: "raw" });
+      expect(server.requests[1]?.headers["content-encoding"]).toBe("zstd");
+      expect(server.requests[1]!.body.byteLength).toBeLessThan(
+        Buffer.byteLength(largePayload, "utf8"),
+      );
+      const restored = await codec.decompress(server.requests[1]!.body);
+      expect(restored.toString("utf8")).toBe(largePayload);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("should fall back to plain uncompressed upload on 415 Unsupported Media Type and cache the host capability", async () => {
+    const codec = makeMockCodec();
+    const server = await startBinaryServer((req, stream) => {
+      if (req.headers["content-encoding"] === "zstd") {
+        stream.respond({ ":status": 415, "content-type": "application/json" });
+        stream.end(JSON.stringify({ error: { code: "UNSUPPORTED_MEDIA_TYPE" } }));
+        return;
+      }
+      stream.respond({ ":status": 201, "content-type": "application/json" });
+      stream.end(JSON.stringify({ ok: true }));
+    });
+    try {
+      const payload = "A".repeat(300 * 1024);
+      const first = await uploadRunnerRawWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000002",
+        path: "/tmp/fallback1.txt",
+        content: payload,
+        zstdCodec: codec,
+      });
+      expect(first).toEqual({ status: 201, route: "raw" });
+      expect(server.requests).toHaveLength(2);
+      expect(server.requests[0]?.headers["content-encoding"]).toBe("zstd");
+      expect(server.requests[1]?.headers["content-encoding"]).toBeUndefined();
+      expect(server.requests[1]?.body.toString("utf8")).toBe(payload);
+
+      // Second upload to the same origin skips zstd immediately (1 request).
+      const second = await uploadRunnerRawWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000002",
+        path: "/tmp/fallback2.txt",
+        content: payload,
+        zstdCodec: codec,
+      });
+      expect(second).toEqual({ status: 201, route: "raw" });
+      expect(server.requests).toHaveLength(3);
+      expect(server.requests[2]?.headers["content-encoding"]).toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("should skip Content-Encoding: zstd when compression does not shrink the payload", async () => {
+    const codec = makeMockCodec();
+    const server = await startBinaryServer((_req, stream) => {
+      stream.respond({ ":status": 201 });
+      stream.end("{}");
+    });
+    try {
+      const incompressible = "B".repeat(300 * 1024);
+      const res = await uploadRunnerRawWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000003",
+        path: "/tmp/random.bin",
+        content: incompressible,
+        zstdCodec: codec,
+      });
+      expect(res).toEqual({ status: 201, route: "raw" });
+      expect(server.requests[0]?.headers["content-encoding"]).toBeUndefined();
+      expect(server.requests[0]?.body.toString("utf8")).toBe(incompressible);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("should advertise Accept-Encoding: zstd on download, decompress zstd responses, and pass plain responses through untouched", async () => {
+    const nativeCodec = await getNodeZstdCodec();
+    const codec = nativeCodec ?? makeMockCodec();
+    const compressedSource = "A".repeat(300 * 1024);
+    const compressedWire = await codec.compress(
+      Buffer.from(compressedSource, "utf8"),
+      1,
+    );
+    const plainSource = "plain-uncompressed-body";
+
+    const server = await startBinaryServer((req, stream) => {
+      if (req.path.includes("compressed.txt")) {
+        stream.respond({
+          ":status": 200,
+          "content-type": "application/octet-stream",
+          "content-encoding": "zstd",
+          vary: "accept-encoding",
+        });
+        stream.end(compressedWire);
+        return;
+      }
+      stream.respond({
+        ":status": 200,
+        "content-type": "application/octet-stream",
+      });
+      stream.end(plainSource);
+    });
+    try {
+      // Streaming (if native createDecompressStream is present)
+      const gotCompressed = await downloadRunnerWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000004",
+        path: "/tmp/compressed.txt",
+        zstdCodec: codec,
+      });
+      expect(gotCompressed).toBe(compressedSource);
+      expect(server.requests[0]?.headers["accept-encoding"]).toBe("zstd");
+
+      // Callback-only decompress path (no createDecompressStream)
+      const callbackOnlyCodec: MiosaZstdCodec = {
+        compress: codec.compress,
+        decompress: codec.decompress,
+      };
+      const gotBuffered = await downloadRunnerWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000004",
+        path: "/tmp/compressed.txt",
+        zstdCodec: callbackOnlyCodec,
+      });
+      expect(gotBuffered).toBe(compressedSource);
+
+      // Plain response without Content-Encoding passes through untouched
+      const gotPlain = await downloadRunnerWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000004",
+        path: "/tmp/plain.txt",
+        zstdCodec: codec,
+      });
+      expect(gotPlain).toBe(plainSource);
+      expect(server.requests[2]?.headers["accept-encoding"]).toBe("zstd");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("should degrade cleanly to plain HTTP/2 when zstd is unavailable and refuse untrusted 421 redirects", async () => {
+    const server = await startBinaryServer((req, stream) => {
+      if (req.path.includes("misdirect")) {
+        stream.respond({ ":status": 421, "content-type": "application/json" });
+        stream.end(
+          JSON.stringify({
+            error: { code: "misdirected", runner_url: "https://evil.example.com" },
+          }),
+        );
+        return;
+      }
+      if (req.path.includes("unexpected-zstd")) {
+        stream.respond({ ":status": 200, "content-encoding": "zstd" });
+        stream.end(Buffer.from("not-plain"));
+        return;
+      }
+      if (req.method === "PUT") {
+        stream.respond({ ":status": 201 });
+        stream.end("{}");
+        return;
+      }
+      stream.respond({ ":status": 200 });
+      stream.end("plain-ok");
+    });
+    try {
+      const payload = "A".repeat(300 * 1024);
+      const up = await uploadRunnerRawWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000005",
+        path: "/tmp/no-zstd.txt",
+        content: payload,
+        zstdCodec: null,
+      });
+      expect(up).toEqual({ status: 201, route: "raw" });
+      expect(server.requests[0]?.headers["content-encoding"]).toBeUndefined();
+
+      const down = await downloadRunnerWithZstd({
+        origin: new URL(server.origin),
+        apiKey: "msk_test_zstd",
+        sandboxId: "41b2c3d4-0000-0000-0000-000000000005",
+        path: "/tmp/no-zstd.txt",
+        zstdCodec: null,
+      });
+      expect(down).toBe("plain-ok");
+      expect(server.requests[1]?.headers["accept-encoding"]).toBeUndefined();
+
+      await expect(
+        downloadRunnerWithZstd({
+          origin: new URL(server.origin),
+          apiKey: "msk_test_zstd",
+          sandboxId: "41b2c3d4-0000-0000-0000-000000000005",
+          path: "/tmp/unexpected-zstd.txt",
+          zstdCodec: null,
+        }),
+      ).rejects.toThrow(/zstdDecompress is unavailable/);
+
+      // 421 pointing outside regionHostname must NOT be followed.
+      await expect(
+        uploadRunnerRawWithZstd({
+          origin: new URL(server.origin),
+          regionHostname: "run-us.miosa.ai",
+          apiKey: "msk_test_zstd",
+          sandboxId: "41b2c3d4-0000-0000-0000-000000000005",
+          path: "/tmp/misdirect.txt",
+          content: "x",
+          zstdCodec: null,
+        }),
+      ).rejects.toMatchObject({ status: 421, code: "misdirected" });
+    } finally {
+      await server.close();
+    }
   });
 });
