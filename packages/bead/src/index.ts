@@ -317,13 +317,20 @@ const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
   },
 });
 
-export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvider>[0]) => {
+function preconnect(config?: BeadConfig): void {
+  if (env('BEAD_PRECONNECT') === '0') return;
   try {
-    const routing = routingOptions(config ?? {});
-    sandboxFor(routing.domain).preconnect(routing);
+    const options = config ? connectionOptions(config) : routingOptions({});
+    sandboxFor(options.domain).preconnect(options);
   } catch {
     // Best-effort warm-up. The same checks run again and throw on the first operation.
   }
+}
+
+if (env('BEAD_API_KEY')) preconnect();
+
+export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvider>[0]) => {
+  preconnect(config ?? {});
   return beadProvider(config as Parameters<typeof beadProvider>[0]);
 }) as typeof beadProvider;
 

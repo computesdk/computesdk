@@ -21,6 +21,10 @@ export BEAD_API_KEY="$(cat ~/.config/bead/org.key)"
 
 Pass your bead API key as `apiKey` or set `BEAD_API_KEY`.
 
+When `BEAD_API_KEY` is set, importing the provider can open a connection to
+`api.bead.run`. The provider uses your key only after `bead()` selects a deployment.
+Set `BEAD_PRECONNECT=0` before import to defer connections until the first operation.
+
 ## Quick Start
 
 ```typescript
