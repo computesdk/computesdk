@@ -600,6 +600,124 @@ describe("miosa provider", () => {
       expect(err.message).toContain("cannot read /etc/shadow");
     });
 
+    it("readFile should recover via HTTP/1.1 fetch with manual redirects when /fs/download resets with ERR_HTTP2_STREAM_ERROR", async () => {
+      const sandbox = await createSandbox();
+      fetchMock
+        .mockRejectedValueOnce(
+          Object.assign(
+            new Error("Stream closed with error code NGHTTP2_INTERNAL_ERROR"),
+            { code: "ERR_HTTP2_STREAM_ERROR" },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response("recovered-16m-payload", {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          }),
+        );
+
+      const content = await sandbox.filesystem.readFile("/workspace/large.bin");
+      expect(content).toBe("recovered-16m-payload");
+
+      const downloadCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes("/fs/download"),
+      );
+      expect(downloadCalls).toHaveLength(2);
+      const fallbackInit = downloadCalls[1]?.[1] as RequestInit;
+      expect(fallbackInit.redirect).toBe("manual");
+      expect(fallbackInit.method).toBe("GET");
+    });
+
+    it("readFile should preserve 307 host-transfer redirects after ERR_HTTP2_STREAM_ERROR fallback without leaking Bearer auth", async () => {
+      const sandbox = await createSandbox();
+      fetchMock
+        .mockRejectedValueOnce(
+          Object.assign(
+            new Error("Session closed with error code NGHTTP2_INTERNAL_ERROR"),
+            { code: "ERR_HTTP2_SESSION_ERROR" },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 307,
+            headers: { location: "https://host-edge.miosa.ai/dl?sig=abc" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response("from-host-edge", { status: 200 }),
+        );
+
+      const content = await sandbox.filesystem.readFile("/workspace/edge.bin");
+      expect(content).toBe("from-host-edge");
+      const [redirUrl, redirInit] = fetchMock.mock.calls.at(-1) as [
+        string,
+        RequestInit,
+      ];
+      expect(redirUrl).toBe("https://host-edge.miosa.ai/dl?sig=abc");
+      expect(redirInit.headers).toBeUndefined();
+    });
+
+    it("readFile and getById should fail fast on fresh account-API sandboxes when /fs/download returns a definitive file-not-found 404", async () => {
+      const freshRecord = sandboxRecord({
+        created_at: new Date().toISOString(),
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(freshRecord, 201))
+        .mockResolvedValueOnce(jsonResponse(freshRecord, 200))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { error: "file not found", code: "NOT_FOUND", retryable: false },
+            404,
+          ),
+        );
+
+      const provider = miosa({ apiKey: API_KEY, runnerMode: false });
+      const created = await provider.sandbox.create();
+      const reattached = await provider.sandbox.getById(created.sandboxId);
+
+      expect(reattached?.sandboxId).toBe(freshRecord.id);
+      const urls = fetchMock.mock.calls.map(([url]) => String(url));
+      expect(urls.filter((u) => u.includes("/fs/download"))).toHaveLength(1);
+      expect(urls.filter((u) => u.includes("/fs/read"))).toHaveLength(0);
+      expect(urls.filter((u) => u.endsWith("/exec"))).toHaveLength(0);
+    });
+
+    it("destroy should retry HTTP 429 on account API honoring Retry-After", async () => {
+      const sandbox = await createSandbox();
+      const attemptTimes: number[] = [];
+      fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "DELETE") {
+          attemptTimes.push(Date.now());
+          if (attemptTimes.length === 1) {
+            return new Response(
+              JSON.stringify({ error: { code: "rate_limited", message: "slow down" } }),
+              {
+                status: 429,
+                headers: {
+                  "content-type": "application/json",
+                  "retry-after": "0.2",
+                },
+              },
+            );
+          }
+          return jsonResponse({ data: { id: sandbox.sandboxId, state: "destroyed" } });
+        }
+        return jsonResponse(sandboxRecord());
+      });
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const destroying = sandbox.destroy();
+        await vi.advanceTimersByTimeAsync(200);
+        await destroying;
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(attemptTimes).toHaveLength(2);
+      expect(attemptTimes[1]! - attemptTimes[0]!).toBe(200);
+    });
+
     it("writeFile should POST /fs/write for small payloads (<=1 MiB)", async () => {
       const sandbox = await createSandbox();
       fetchMock.mockResolvedValueOnce(jsonResponse({ success: true }, 201));

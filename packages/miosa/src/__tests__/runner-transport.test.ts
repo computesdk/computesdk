@@ -746,6 +746,85 @@ describe("regional sandbox endpoint", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it("should retry a 429 rate-limited destroy with fast exponential backoff (50 -> 100 -> 250 -> 500ms)", async () => {
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: sandboxRecord().id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord(),
+      });
+      const attemptTimes: number[] = [];
+      runnerSpies.destroySandbox.mockImplementation(async () => {
+        attemptTimes.push(Date.now());
+        if (attemptTimes.length <= 5) {
+          throw Object.assign(
+            new Error("runner request failed with 429 rate_limited"),
+            { status: 429, code: "rate_limited", isRateLimited: true },
+          );
+        }
+        return undefined;
+      });
+      const provider = miosa({ apiKey: API_KEY, runnerMode: true });
+      const sandbox = await provider.sandbox.create();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const destroying = provider.sandbox.destroy(sandbox.sandboxId);
+        await vi.advanceTimersByTimeAsync(50 + 100 + 250 + 500 + 500);
+        await destroying;
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(attemptTimes).toHaveLength(6);
+      const gaps = attemptTimes
+        .slice(1)
+        .map((time, index) => time - attemptTimes[index]!);
+      expect(gaps).toEqual([50, 100, 250, 500, 500]);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("should honor Retry-After capped at 1000ms on a 429 destroy refusal", async () => {
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id: sandboxRecord().id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord(),
+      });
+      const attemptTimes: number[] = [];
+      runnerSpies.destroySandbox.mockImplementation(async () => {
+        attemptTimes.push(Date.now());
+        if (attemptTimes.length === 1) {
+          throw Object.assign(
+            new Error("runner request failed with 429 rate_limited"),
+            { status: 429, code: "rate_limited", headers: { "retry-after": "0.3" } },
+          );
+        }
+        if (attemptTimes.length === 2) {
+          throw Object.assign(
+            new Error("runner request failed with 429 rate_limited"),
+            { status: 429, code: "rate_limited", headers: { "retry-after": "5" } },
+          );
+        }
+        return undefined;
+      });
+      const provider = miosa({ apiKey: API_KEY, runnerMode: true });
+      const sandbox = await provider.sandbox.create();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const destroying = provider.sandbox.destroy(sandbox.sandboxId);
+        await vi.advanceTimersByTimeAsync(300 + 1_000);
+        await destroying;
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(attemptTimes).toHaveLength(3);
+      const gaps = attemptTimes
+        .slice(1)
+        .map((time, index) => time - attemptTimes[index]!);
+      expect(gaps).toEqual([300, 1_000]);
+    });
+
     it("should delete an untracked sandbox through the account API instead of trusting a regional 404", async () => {
       // The sandbox was created in another process, so there is no recorded
       // origin. The regional endpoint does not own it and answers 404 - which

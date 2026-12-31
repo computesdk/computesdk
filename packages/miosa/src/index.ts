@@ -295,6 +295,7 @@ export interface MiosaHttpResponse {
   readonly ok: boolean;
   readonly status: number;
   readonly location?: string;
+  readonly retryAfter?: string;
   text(): Promise<string>;
 }
 
@@ -494,6 +495,7 @@ class MiosaApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = "MiosaApiError";
@@ -879,6 +881,7 @@ export async function nodeHttp2Request(
     return await new Promise<MiosaHttpResponse>((resolve, reject) => {
       let status = 0;
       let location: string | undefined;
+      let retryAfter: string | undefined;
       const chunks: Buffer[] = [];
       const request = reserved.request({
         ":method": method,
@@ -897,6 +900,12 @@ export async function nodeHttp2Request(
         } else if (Array.isArray(rawLocation) && rawLocation[0]) {
           location = rawLocation[0];
         }
+        const rawRetryAfter = responseHeaders["retry-after"];
+        if (typeof rawRetryAfter === "string" && rawRetryAfter !== "") {
+          retryAfter = rawRetryAfter;
+        } else if (Array.isArray(rawRetryAfter) && rawRetryAfter[0]) {
+          retryAfter = rawRetryAfter[0];
+        }
       });
       request.on("data", (chunk: Buffer | Uint8Array) => {
         chunks.push(Buffer.from(chunk));
@@ -908,6 +917,7 @@ export async function nodeHttp2Request(
           ok: status >= 200 && status < 300,
           status,
           ...(location !== undefined ? { location } : {}),
+          ...(retryAfter !== undefined ? { retryAfter } : {}),
           text: async () => responseBody,
         });
       });
@@ -1845,12 +1855,67 @@ function isSandboxBusyError(error: unknown): boolean {
   );
 }
 
-// How long destroy waits for an in-flight lifecycle operation to release
-// the sandbox before reporting the refusal. SANDBOX_BUSY means the destroy
-// was refused, not attempted: a short bounded retry turns a drain window
-// into a clean teardown instead of a leaked sandbox.
+// How long destroy waits for an in-flight lifecycle operation or burst rate
+// limit to clear before reporting the refusal. SANDBOX_BUSY and HTTP 429
+// (rate_limited / runtime_busy) both mean the destroy was refused before
+// taking effect: fast exponential backoff turns burst teardown contention
+// into clean deletes instead of leaked sandboxes.
 const DESTROY_BUSY_BUDGET_MS = 60_000;
-const DESTROY_BUSY_INTERVAL_MS = 2_000;
+const DESTROY_RETRY_SCHEDULE_MS = [50, 100, 250, 500] as const;
+const DESTROY_RETRY_AFTER_CAP_MS = 1_000;
+
+function parseRetryAfterMs(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return raw;
+  }
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.ceil(seconds * 1_000);
+  }
+  const at = Date.parse(trimmed);
+  if (!Number.isNaN(at)) {
+    return Math.max(0, at - Date.now());
+  }
+  return undefined;
+}
+
+function retryAfterMsFromError(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const shaped = error as {
+    retryAfterMs?: unknown;
+    retryAfter?: unknown;
+    headers?: unknown;
+  };
+  const direct = parseRetryAfterMs(shaped.retryAfterMs);
+  if (direct !== undefined) return direct;
+  const rawRetryAfter = parseRetryAfterMs(shaped.retryAfter);
+  if (rawRetryAfter !== undefined) return rawRetryAfter;
+  const headers = shaped.headers;
+  if (headers && typeof headers === "object") {
+    const maybeHeaders = headers as { get?: (name: string) => string | null } & Record<string, unknown>;
+    const headerValue =
+      typeof maybeHeaders.get === "function"
+        ? maybeHeaders.get("retry-after")
+        : (maybeHeaders["retry-after"] ?? maybeHeaders["Retry-After"]);
+    return parseRetryAfterMs(headerValue);
+  }
+  return undefined;
+}
+
+function isRetryableDestroyError(error: unknown): boolean {
+  if (isSandboxBusyError(error)) return true;
+  if (typeof error !== "object" || error === null) return false;
+  const shaped = error as {
+    status?: unknown;
+    code?: unknown;
+    isRateLimited?: unknown;
+  };
+  if (shaped.status === 429 || shaped.isRateLimited === true) return true;
+  return shaped.code === "rate_limited" || shaped.code === "runtime_busy";
+}
 
 /** MIOSA refuses an exec that arrives while another command still holds the
  * sandbox: "another command is executing in this sandbox; retry shortly",
@@ -2125,12 +2190,85 @@ function isHostTransferRequiredError(error: unknown): boolean {
   );
 }
 
+const HTTP2_TRANSPORT_ERROR_CODES = new Set([
+  "ERR_HTTP2_STREAM_ERROR",
+  "ERR_HTTP2_SESSION_ERROR",
+  "ERR_HTTP2_GOAWAY_SESSION",
+  "ERR_HTTP2_INVALID_SESSION",
+  "ERR_HTTP2_STREAM_CANCEL",
+]);
+
+/**
+ * True when a pooled HTTP/2 request failed at the HTTP/2 stream/session layer
+ * (e.g. `ERR_HTTP2_STREAM_ERROR` / `NGHTTP2_INTERNAL_ERROR` from an edge proxy
+ * resetting a large streaming download), so an idempotent GET can cleanly retry
+ * over HTTP/1.1 `fetch`.
+ */
+function isHttp2TransportError(error: unknown): boolean {
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < 3 && typeof current === "object" && current !== null;
+    depth += 1
+  ) {
+    const shaped = current as {
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (
+      typeof shaped.code === "string" &&
+      HTTP2_TRANSPORT_ERROR_CODES.has(shaped.code)
+    ) {
+      return true;
+    }
+    if (
+      typeof shaped.message === "string" &&
+      /ERR_HTTP2_(?:STREAM|SESSION)_ERROR|NGHTTP2_INTERNAL_ERROR/i.test(
+        shaped.message,
+      )
+    ) {
+      return true;
+    }
+    current = shaped.cause;
+  }
+  return false;
+}
+
+/**
+ * True when a 404 explicitly reports a missing guest file or path (for example
+ * `{"error":"file not found","code":"NOT_FOUND","retryable":false}` from
+ * `/fs/download` or `/fs/read`) rather than a missing route or a still-booting
+ * sandbox. Letting `/fs/download` and `accountFs` fail fast on definitive
+ * missing-file answers eliminates the redundant `/fs/read` probe and avoids
+ * stalling `getById`'s egress-pointer probe in the 10s boot grace loop.
+ */
+function isMissingFileError(error: unknown): boolean {
+  if (!isNotFoundError(error)) return false;
+  if (typeof error !== "object" || error === null) return false;
+  const shaped = error as { code?: unknown; message?: unknown };
+  if (
+    typeof shaped.code === "string" &&
+    (shaped.code === "FILE_NOT_FOUND" || shaped.code === "ENOENT")
+  ) {
+    return true;
+  }
+  return (
+    typeof shaped.message === "string" &&
+    /\b(?:file|path)\s+not\s+found\b|no such file or directory|\bENOENT\b/i.test(
+      shaped.message,
+    )
+  );
+}
+
 /**
  * True for a transient boot/restore state on the account API's `/fs/*` routes:
  * a freshly created or snapshot-restored sandbox answers 404 or 409
  * `RESOURCE_NOT_RUNNING` until the guest attaches and reports ready.
+ * Definitive missing-file 404s from an already-running guest are excluded.
  */
 function isAccountFsBootTransientError(error: unknown): boolean {
+  if (isMissingFileError(error)) return false;
   if (isNotFoundError(error)) return true;
   return (
     error instanceof MiosaApiError &&
@@ -2326,6 +2464,7 @@ function buildMiosaApiError(
   status: number,
   text: string,
   parsed?: unknown,
+  retryAfter?: string,
 ): MiosaApiError {
   let body = parsed;
   if (body === undefined && text) {
@@ -2351,12 +2490,14 @@ function buildMiosaApiError(
     (typeof errorBody?.error === "string" ? errorBody.error : undefined) ??
     (body === undefined && text ? text : undefined);
   const details = nestedError?.details;
+  const retryAfterMs = parseRetryAfterMs(retryAfter);
   return new MiosaApiError(
     `MIOSA API ${method} ${path} failed with ${status}${code ? ` (${code})` : ""}${
       message ? `: ${message}` : ""
     }${details === undefined ? "" : `: ${JSON.stringify(details)}`}`,
     status,
     code,
+    retryAfterMs,
   );
 }
 
@@ -2410,7 +2551,20 @@ async function miosaRequest<T>(
   }
 
   if (!response.ok) {
-    throw buildMiosaApiError(method, path, response.status, text, parsed);
+    const retryAfter =
+      response.retryAfter ??
+      (response as unknown as { headers?: Headers }).headers?.get?.(
+        "retry-after",
+      ) ??
+      undefined;
+    throw buildMiosaApiError(
+      method,
+      path,
+      response.status,
+      text,
+      parsed,
+      retryAfter,
+    );
   }
 
   return parsed as T;
@@ -3862,11 +4016,13 @@ const createMiosaProvider = defineProvider<
           ).destroySandbox(sandboxId);
         };
         // Resolves true only when the endpoint answered 404, meaning it never
-        // had this sandbox - which says nothing about the other endpoint. A
-        // SANDBOX_BUSY refusal retries inside the shared busy budget: the
-        // busy window is sandbox-scoped, not endpoint-scoped, so the budget
+        // had this sandbox - which says nothing about the other endpoint.
+        // SANDBOX_BUSY and HTTP 429 (rate_limited / runtime_busy) refusals
+        // retry with fast exponential backoff inside the shared busy budget:
+        // the busy window is sandbox-scoped, not endpoint-scoped, so the budget
         // is wall-clock across whichever endpoints get tried.
         const busyDeadline = Date.now() + DESTROY_BUSY_BUDGET_MS;
+        let retryAttempt = 0;
         const missing = async (run: () => Promise<unknown>): Promise<boolean> => {
           for (;;) {
             try {
@@ -3879,11 +4035,22 @@ const createMiosaProvider = defineProvider<
               ) {
                 return true;
               }
-              if (!isSandboxBusyError(error) || Date.now() >= busyDeadline) {
+              const remaining = busyDeadline - Date.now();
+              if (!isRetryableDestroyError(error) || remaining <= 0) {
                 throw error;
               }
+              const baseDelay =
+                DESTROY_RETRY_SCHEDULE_MS[
+                  Math.min(retryAttempt, DESTROY_RETRY_SCHEDULE_MS.length - 1)
+                ]!;
+              const retryAfter = retryAfterMsFromError(error);
+              const delayMs =
+                retryAfter !== undefined && retryAfter > 0
+                  ? Math.min(retryAfter, DESTROY_RETRY_AFTER_CAP_MS)
+                  : baseDelay;
+              retryAttempt += 1;
               await new Promise((resolve) =>
-                setTimeout(resolve, DESTROY_BUSY_INTERVAL_MS),
+                setTimeout(resolve, Math.min(delayMs, remaining)),
               );
             }
           }
@@ -4133,52 +4300,84 @@ const createMiosaProvider = defineProvider<
             },
             async () => {
               const downloadPath = `/sandboxes/${sandbox.record.id}/fs/download?path=${encodeURIComponent(path)}`;
-              const response = await sendMiosaRequest(
-                `${sandbox.baseUrl}${downloadPath}`,
-                "GET",
-                { authorization: `Bearer ${sandbox.apiKey}` },
-              );
-              const redirectLocation =
-                response.location ??
-                (
-                  response as unknown as { headers?: Headers }
-                ).headers?.get?.("location") ??
-                undefined;
-              if (response.status === 307 && redirectLocation) {
-                const redirectUrl = new URL(
-                  redirectLocation,
-                  `${sandbox.baseUrl}${downloadPath}`,
-                ).toString();
-                const redirected = await fetch(redirectUrl, {
-                  method: "GET",
-                });
-                if (!redirected.ok) {
-                  const text = await redirected.text().catch(() => "");
-                  throw buildMiosaApiError(
+              const downloadUrl = `${sandbox.baseUrl}${downloadPath}`;
+              const headers = { authorization: `Bearer ${sandbox.apiKey}` };
+              const consumeDownloadResponse = async (
+                response: MiosaHttpResponse,
+              ): Promise<string> => {
+                const redirectLocation =
+                  response.location ??
+                  (
+                    response as unknown as { headers?: Headers }
+                  ).headers?.get?.("location") ??
+                  undefined;
+                if (response.status === 307 && redirectLocation) {
+                  const redirectUrl = new URL(
+                    redirectLocation,
+                    downloadUrl,
+                  ).toString();
+                  const redirected = await fetch(redirectUrl, {
+                    method: "GET",
+                  });
+                  if (!redirected.ok) {
+                    const text = await redirected.text().catch(() => "");
+                    throw buildMiosaApiError(
+                      "GET",
+                      downloadPath,
+                      redirected.status,
+                      text,
+                    );
+                  }
+                  return redirected.text();
+                }
+                if (!response.ok) {
+                  const text = await response.text().catch(() => "");
+                  const apiError = buildMiosaApiError(
                     "GET",
                     downloadPath,
-                    redirected.status,
+                    response.status,
                     text,
                   );
+                  if (
+                    (response.status === 404 || response.status === 405) &&
+                    !isMissingFileError(apiError)
+                  ) {
+                    // Fall back to legacy JSON GET /fs/read on older control planes
+                    // that do not route /fs/download (and preserve 404 semantics for
+                    // booting sandboxes).
+                    const fallback = await miosaRequest<{ content: string }>(
+                      sandbox,
+                      "GET",
+                      `/sandboxes/${sandbox.record.id}/fs/read?path=${encodeURIComponent(path)}`,
+                    );
+                    return fallback.content;
+                  }
+                  throw apiError;
                 }
-                return redirected.text();
+                return response.text();
+              };
+
+              try {
+                const response = await sendMiosaRequest(
+                  downloadUrl,
+                  "GET",
+                  headers,
+                );
+                return await consumeDownloadResponse(response);
+              } catch (error) {
+                if (!isHttp2TransportError(error)) throw error;
+                // Large streaming downloads over pooled HTTP/2 sessions can be
+                // reset by edge proxies (ERR_HTTP2_STREAM_ERROR /
+                // NGHTTP2_INTERNAL_ERROR). Retry the idempotent GET over
+                // HTTP/1.1 fetch with manual redirect handling so 307
+                // host-transfer URLs still work without leaking Bearer auth.
+                const fallbackResponse = await fetch(downloadUrl, {
+                  method: "GET",
+                  headers,
+                  redirect: "manual",
+                });
+                return await consumeDownloadResponse(fallbackResponse);
               }
-              if (!response.ok) {
-                if (response.status === 404 || response.status === 405) {
-                  // Fall back to legacy JSON GET /fs/read on older control planes
-                  // that do not route /fs/download (and preserve 404 semantics for
-                  // missing files / booting sandboxes).
-                  const fallback = await miosaRequest<{ content: string }>(
-                    sandbox,
-                    "GET",
-                    `/sandboxes/${sandbox.record.id}/fs/read?path=${encodeURIComponent(path)}`,
-                  );
-                  return fallback.content;
-                }
-                const text = await response.text().catch(() => "");
-                throw buildMiosaApiError("GET", downloadPath, response.status, text);
-              }
-              return response.text();
             },
           );
         },
