@@ -1,7 +1,7 @@
 import { create, toBinary } from '@bufbuild/protobuf';
 import { encodeEnvelope } from '@connectrpc/connect/protocol';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
-import type { GrpcTransportOptions } from '@connectrpc/connect-node';
+import type { GrpcTransportOptions, Http2SessionManager } from '@connectrpc/connect-node';
 import { once } from 'node:events';
 import { createServer } from 'node:http2';
 import type { Http2Server, ServerHttp2Session } from 'node:http2';
@@ -17,7 +17,7 @@ vi.mock('@connectrpc/connect-node', async (importActual) => {
   return {
     ...actual,
     Http2SessionManager: class extends actual.Http2SessionManager {
-      constructor(url: string) { super(withoutTls(url)); }
+      constructor(...[url, ...options]: ConstructorParameters<typeof Http2SessionManager>) { super(withoutTls(String(url)), ...options); }
     },
     createGrpcTransport: (options: GrpcTransportOptions) => actual.createGrpcTransport({ ...options, baseUrl: withoutTls(options.baseUrl) }),
   };
@@ -63,6 +63,27 @@ describe('the session endpoint in the create headers', () => {
   it('fails no create when it refuses the connection: the first command reports it', async () => {
     const sandbox = await createSandbox(await gateway('127.0.0.1:1', Promise.resolve()));
     await expect(sandbox.runCommand('true')).rejects.toMatchObject({ reason: 'UNAVAILABLE' });
+  });
+});
+describe('the HTTP/2 windows', () => {
+  it('let a server send megabytes before it hears back, on every connection', async () => {
+    const connections: ServerHttp2Session[] = [];
+    const sessions = createServer(connectNodeAdapter({
+      routes: ({ service }) => service(SandboxSession, {
+        async *exec() { yield { output: { case: 'exit', value: { reason: ExitReason.EXITED } } }; },
+      }),
+    })).on('session', (connection) => connections.push(connection));
+    const sandbox = await createSandbox(await gateway(await listen(sessions), Promise.resolve()));
+    for (const count of [1, 2]) {
+      // Repeated because the client may still be using the connection just closed.
+      await vi.waitFor(async () => expect((await sandbox.runCommand('true')).exitCode).toBe(0));
+      expect(connections).toHaveLength(count);
+      const connection = connections[count - 1];
+      expect(connection.remoteSettings.initialWindowSize).toBe(16 * 1024 * 1024);
+      await vi.waitFor(() => expect(connection.state.remoteWindowSize).toBeGreaterThan(8 * 1024 * 1024));
+      connection.close();
+      await once(connection, 'close');
+    }
   });
 });
 describe('maxResponseBytes', () => {

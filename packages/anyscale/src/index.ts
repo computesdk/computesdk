@@ -58,6 +58,8 @@ const CALL_TIMEOUT_MS = 60_000;
 const EXEC_GRACE_MS = 10_000;
 const WRITE_CHUNK_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024 * 1024;
+// How much a server may send before it hears back, per call and per connection: Node's 64 KB holds a read to 64 KB a round trip.
+const WINDOW_BYTES = 16 * 1024 * 1024;
 const MAX_REMEMBERED = 10_000;
 const OOM_EXIT_CODE = 137;
 /** (status, message prefix, reason) as the gateway and session proxy report them today; the first match wins. */
@@ -95,6 +97,17 @@ function caller(config: AnyscaleConfig): { endpoint: string; token: string } {
   }
   return { endpoint, token };
 }
+/** Raises both HTTP/2 windows. No option sets the connection's, so each request does, on a session that may be new. */
+class WideSessionManager extends Http2SessionManager {
+  constructor(origin: string) {
+    super(origin, undefined, { settings: { initialWindowSize: WINDOW_BYTES } });
+  }
+  override async request(...args: Parameters<Http2SessionManager['request']>) {
+    const stream = await super.request(...args);
+    stream.session?.setLocalWindowSize(WINDOW_BYTES);
+    return stream;
+  }
+}
 const channels = new Map<string, { connection: Http2SessionManager; transport: Transport }>();
 /** One HTTP/2 connection per endpoint, shared by every sandbox in the process. Endpoints are TLS only. */
 function channel(endpoint: string) {
@@ -102,7 +115,7 @@ function channel(endpoint: string) {
   if (!shared) {
     const url = new URL(endpoint.includes('://') ? endpoint : `https://${endpoint}`);
     if (url.protocol !== 'https:') throw new Error(`Anyscale endpoints take TLS only, not ${endpoint}`);
-    const connection = new Http2SessionManager(url.origin);
+    const connection = new WideSessionManager(url.origin);
     shared = { connection, transport: createGrpcTransport({ baseUrl: url.origin, sessionManager: connection }) };
     channels.set(endpoint, shared);
   }
