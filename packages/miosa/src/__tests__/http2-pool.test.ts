@@ -6,6 +6,7 @@ import {
   closeMiosaConnections,
   downloadRunnerWithZstd,
   getNodeZstdCodec,
+  nodeHttp2BinaryRequest,
   nodeHttp2Request,
   uploadRunnerRawWithZstd,
 } from "../index";
@@ -649,6 +650,69 @@ describe("runner HTTP/2 zstd filesystem fast path", () => {
       ).rejects.toMatchObject({ status: 421, code: "misdirected" });
     } finally {
       await server.close();
+    }
+  });
+
+  it("should cancel stalled binary HTTP/2 requests with ERR_HTTP2_STREAM_CANCEL and close early error streams cleanly", async () => {
+    const sessions = new Set<http2.Http2Session>();
+    let firstStreamClosed = false;
+    const server = http2.createServer();
+    server.on("session", (s) => sessions.add(s));
+    server.on("stream", (stream, headers) => {
+      const reqPath = String(headers[":path"] ?? "");
+      if (reqPath.includes("stall")) {
+        // Never respond so the client deadline must cancel the stream.
+        return;
+      }
+      if (reqPath.includes("early-415")) {
+        // Answer 415 immediately before reading the upload body; client must
+        // close the stream instead of leaving it half-open.
+        stream.once("close", () => {
+          firstStreamClosed = true;
+        });
+        stream.respond({ ":status": 415 });
+        stream.end("unsupported");
+        return;
+      }
+      stream.resume();
+      stream.once("end", () => {
+        stream.respond({ ":status": 201 });
+        stream.end("{}");
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("expected AddressInfo");
+    }
+    const origin = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      await expect(
+        nodeHttp2BinaryRequest(
+          new URL(`${origin}/stall`),
+          "GET",
+          {},
+          { timeoutMs: 80 },
+        ),
+      ).rejects.toMatchObject({ code: "ERR_HTTP2_STREAM_CANCEL" });
+
+      const early = await nodeHttp2BinaryRequest(
+        new URL(`${origin}/early-415`),
+        "PUT",
+        { "content-encoding": "zstd" },
+        { body: Buffer.alloc(1024 * 1024, 65), timeoutMs: 5_000 },
+      );
+      expect(early.status).toBe(415);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(firstStreamClosed).toBe(true);
+    } finally {
+      for (const s of sessions) s.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

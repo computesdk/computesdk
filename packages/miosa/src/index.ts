@@ -970,8 +970,10 @@ export async function nodeHttp2BinaryRequest(
     body?: Uint8Array;
     zstdCodec?: MiosaZstdCodec;
     trackRunnerOrigin?: boolean;
+    timeoutMs?: number;
   } = {},
 ): Promise<MiosaHttp2BinaryResponse> {
+  const [http2] = await loadNodeHttp2Modules();
   const origin = url.origin;
   const pool = await ensureHttp2Sessions(origin);
   pool.used = true;
@@ -1009,27 +1011,17 @@ export async function nodeHttp2BinaryRequest(
     );
     const reserved = session;
     const bodyBytes = options.body;
+    const timeoutMs = options.timeoutMs ?? RUNNER_HOST_REQUEST_TIMEOUT_MS;
     return await new Promise<MiosaHttp2BinaryResponse>((resolve, reject) => {
       let status = 0;
       let settled = false;
       let stopWriting = false;
       let responseReceived = false;
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let decompressStream: import("node:stream").Transform | undefined;
       const responseHeaders: Record<string, string> = {};
       const chunks: Buffer[] = [];
       let totalBytes = 0;
-
-      const finishResolve = (res: MiosaHttp2BinaryResponse) => {
-        if (settled) return;
-        settled = true;
-        stopWriting = true;
-        resolve(res);
-      };
-      const finishReject = (err: unknown) => {
-        if (settled) return;
-        settled = true;
-        stopWriting = true;
-        reject(err);
-      };
 
       const request = reserved.request(
         {
@@ -1043,7 +1035,55 @@ export async function nodeHttp2BinaryRequest(
         bodyBytes === undefined ? { endStream: true } : undefined,
       );
 
-      let decompressStream: import("node:stream").Transform | undefined;
+      const clearDeadline = () => {
+        if (timeoutTimer !== undefined) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = undefined;
+        }
+      };
+
+      const closeRequestQuietly = (code?: number) => {
+        if (request.closed || request.destroyed) return;
+        try {
+          if (code !== undefined) request.close(code);
+          else request.close();
+        } catch {
+          // Stream already closed.
+        }
+      };
+
+      const finishResolve = (res: MiosaHttp2BinaryResponse) => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        clearDeadline();
+        closeRequestQuietly();
+        resolve(res);
+      };
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        clearDeadline();
+        if (decompressStream && !decompressStream.destroyed) {
+          decompressStream.destroy();
+        }
+        closeRequestQuietly(http2.constants.NGHTTP2_CANCEL);
+        reject(err);
+      };
+
+      if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        timeoutTimer = setTimeout(() => {
+          finishReject(
+            Object.assign(
+              new Error(
+                `MIOSA HTTP/2 binary request ${method} ${url.pathname} timed out after ${timeoutMs}ms`,
+              ),
+              { code: "ERR_HTTP2_STREAM_CANCEL" },
+            ),
+          );
+        }, timeoutMs);
+      }
 
       request.on("response", (rawHeaders) => {
         responseReceived = true;
@@ -1072,11 +1112,6 @@ export async function nodeHttp2BinaryRequest(
             totalBytes += buf.byteLength;
           });
           decompressStream.once("error", (err) => {
-            try {
-              request.close();
-            } catch {
-              // Stream already closed.
-            }
             finishReject(err);
           });
           decompressStream.once("end", () => {
@@ -1109,9 +1144,6 @@ export async function nodeHttp2BinaryRequest(
       });
 
       request.once("error", (err) => {
-        if (decompressStream && !decompressStream.destroyed) {
-          decompressStream.destroy(err);
-        }
         finishReject(err);
       });
       request.once("close", () => {
@@ -1123,9 +1155,6 @@ export async function nodeHttp2BinaryRequest(
             ),
             { code: "ERR_HTTP2_STREAM_ERROR", rstCode },
           );
-          if (decompressStream && !decompressStream.destroyed) {
-            decompressStream.destroy(closeErr);
-          }
           finishReject(closeErr);
         }
       });
