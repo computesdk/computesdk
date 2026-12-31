@@ -20,7 +20,7 @@ import type {
 export interface BeadConfig {
   /** bead organization API key. If not provided, falls back to BEAD_API_KEY. */
   apiKey?: string;
-  /** bead deployment domain; the API is `https://api.<domain>`. Defaults to `bead.run`. */
+  /** bead deployment domain; the API is `https://api.<domain>`. Defaults to BEAD_DOMAIN or `bead.run`. */
   domain?: string;
   /** Machine lifetime in milliseconds (default 300000) */
   timeout?: number;
@@ -52,32 +52,41 @@ export const BEAD_SIZES: Readonly<Partial<Record<InstanceSizeClass, { cpuCount: 
 const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
 
-/** The bead key, from `apiKey` or BEAD_API_KEY only. */
-const apiKeyOf = (config: BeadConfig) => {
-  const key = config.apiKey || env('BEAD_API_KEY');
-  if (!key) {
-    throw new Error(`Missing bead API key. Provide 'apiKey' in config or set the BEAD_API_KEY environment variable (create one with \`bead enroll\`).`);
+const deploymentDomain = (domain = BEAD_DOMAIN) => {
+  sandboxFor(domain);
+  return domain.toLowerCase();
+};
+
+const boundKey = Symbol('boundKey');
+type BoundConfig = BeadConfig & { [boundKey]?: () => string | undefined };
+
+const keyFor = (config: BeadConfig) => {
+  if (config.apiKey) return config.apiKey;
+  const key = env('BEAD_API_KEY');
+  const pairedDomain = env('BEAD_DOMAIN');
+  if (key && pairedDomain && deploymentDomain(pairedDomain) !== deploymentDomain(config.domain)) {
+    throw new Error('Provide apiKey when using a domain other than BEAD_DOMAIN.');
   }
   return key;
 };
-const apiUrlOf = (config: BeadConfig) => `https://api.${config.domain || BEAD_DOMAIN}`;
-const routingOptions = (config: BeadConfig) => {
+
+const connectionOptions = (config: BoundConfig) => {
+  const apiKey = config[boundKey]?.() || keyFor(config);
+  if (!apiKey) {
+    throw new Error(`Missing bead API key. Provide 'apiKey' in config or set the BEAD_API_KEY environment variable (create one with \`bead enroll\`).`);
+  }
   if (env('E2B_SANDBOX_URL')) throw new Error('E2B_SANDBOX_URL is set, and the e2b SDK would send bead command and file traffic there. Unset it to use bead.');
-  return { domain: config.domain || BEAD_DOMAIN, apiUrl: apiUrlOf(config), debug: false };
+  const domain = deploymentDomain(config.domain);
+  return { apiKey, domain, apiUrl: `https://api.${domain}`, debug: false };
 };
-/**
- * The connection options of every e2b SDK call, all of them bead's: the key, `api.bead.run` and bead's domain, and
- * debug off (E2B_DEBUG would send envd traffic to localhost). The SDK reads E2B_SANDBOX_URL whatever it is given,
- * so a set E2B_SANDBOX_URL is refused rather than sent bead's traffic.
- */
-const connectionOptions = (config: BeadConfig) => ({ apiKey: apiKeyOf(config), ...routingOptions(config) });
 
 /** A bead control-plane call the e2b SDK does not make (previews, snapshots). Returns null for a 404. */
 async function beadApi<T>(config: BeadConfig, method: string, path: string, body?: unknown): Promise<T | null> {
-  const headers: Record<string, string> = { 'X-API-Key': apiKeyOf(config) };
+  const { apiKey, apiUrl } = connectionOptions(config);
+  const headers: Record<string, string> = { 'X-API-Key': apiKey };
   if (method !== 'GET') headers['Idempotency-Key'] = crypto.randomUUID();
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${apiUrlOf(config)}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(`${apiUrl}${path}`, { method, headers, redirect: 'error', body: body === undefined ? undefined : JSON.stringify(body) });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`bead ${method} ${path.split('?')[0]} failed: ${res.status} ${await res.text()}`);
   const text = await res.text();
@@ -317,21 +326,26 @@ const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
   },
 });
 
-function preconnect(config?: BeadConfig): void {
+function preconnect(config: BeadConfig): void {
   if (env('BEAD_PRECONNECT') === '0') return;
   try {
-    const options = config ? connectionOptions(config) : routingOptions({});
+    const options = connectionOptions(config);
     sandboxFor(options.domain).preconnect(options);
   } catch {
     // Best-effort warm-up. The same checks run again and throw on the first operation.
   }
 }
 
-if (env('BEAD_API_KEY')) preconnect();
+const importDomain = env('BEAD_DOMAIN');
+const importKey = env('BEAD_API_KEY');
+if (importDomain && importKey) preconnect({ domain: importDomain, apiKey: importKey });
 
 export const bead: typeof beadProvider = ((config?: Parameters<typeof beadProvider>[0]) => {
-  preconnect(config ?? {});
-  return beadProvider(config as Parameters<typeof beadProvider>[0]);
+  const bound = { ...config, domain: config?.domain || env('BEAD_DOMAIN') || BEAD_DOMAIN };
+  const apiKey = keyFor(bound);
+  const options = { ...bound, [boundKey]: () => apiKey };
+  preconnect(options);
+  return beadProvider(options);
 }) as typeof beadProvider;
 
 export type { E2BSandbox } from './sandbox';
