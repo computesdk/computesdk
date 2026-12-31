@@ -72,7 +72,7 @@ interface KookaboxConfig {
 
 Every port has an `https` URL. Your server must listen on `0.0.0.0`. In a browser, visitors first see a page that says a KookaBox user made the app; programs skip it with the header `X-Kookabox-Skip-Warning: 1`.
 
-Access belongs to the whole box, not to one port. `getUrl({ port, public: false })` makes all its URLs private and returns one with the key in it, and `public: true` opens them again. `newToken: true` replaces the key.
+Access belongs to the whole box, not to one port. `getUrl({ port, public: false })` makes all its URLs private and returns one with the key in it, and `public: true` opens them again. `newToken: true` replaces the key of a private box, and every URL with the old key stops working. On a public box it throws, unless you also pass `public: false`.
 
 ## Lifetime, sleep and pause
 

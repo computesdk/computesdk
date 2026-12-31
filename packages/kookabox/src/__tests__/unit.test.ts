@@ -229,9 +229,11 @@ describe('URLs', () => {
     expect(await instance.getUrl({ port: 3000, public: true })).toBe('https://3000-abc.kookabox.app');
   });
 
-  it('replaces the token of a private box, and makes a public one private', async () => {
+  it('replaces the token of a private box, and never makes a public one private unasked', async () => {
     const instance = await provider.instances.create();
-    await instance.getUrl({ port: 80, newToken: true });
+    await expect(instance.getUrl({ port: 80, newToken: true })).rejects.toThrow('public: false');
+    expect(box.setPrivatePreviews).not.toHaveBeenCalled();
+    await instance.getUrl({ port: 80, public: false, newToken: true });
     expect(box.setPrivatePreviews).toHaveBeenCalledWith(true);
     expect(box.newPreviewKey).not.toHaveBeenCalled();
     await instance.getUrl({ port: 80, newToken: true });

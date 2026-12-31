@@ -165,6 +165,10 @@ export const kookabox = defineProvider<KookaboxSandbox, KookaboxConfig, Image, S
         if (open && newToken) throw new Error('A public KookaBox URL has no token to replace.');
         await box.refresh();
         const wasPrivate = box.privatePreviews;
+        // Making the box private would break the URLs of its other ports, so that has to be asked for.
+        if (newToken && !wasPrivate && open === undefined) {
+          throw new Error('This KookaBox box has public URLs, so there is no token to replace. Pass public: false to make them all private.');
+        }
         const wanted = newToken ? true : open === undefined ? wasPrivate : !open;
         if (wanted !== wasPrivate) await box.setPrivatePreviews(wanted);
         else if (newToken) await box.newPreviewKey();
