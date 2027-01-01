@@ -1,5 +1,14 @@
 # @computesdk/provider
 
+## 2.1.57
+
+### Patch Changes
+
+- 37831bf: Windows sandboxes: `os: 'windows'` is a standard OS. AWS EC2 boots it from a Windows Server AMI and runs commands through SSM `AWS-RunPowerShellScript`; Namespace boots bare Windows Server machines on amd64 (`shape.os: "windows"`). Windows instances run PowerShell, with a PowerShell filesystem fallback (`PowerShellFileSystem`) and the new `InstanceMethods.shell` hook. The CLI takes `--os windows`.
+- Updated dependencies [11fef54]
+- Updated dependencies [37831bf]
+  - computesdk@4.2.10
+
 ## 2.1.56
 
 ### Patch Changes
