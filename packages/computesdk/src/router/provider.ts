@@ -89,7 +89,8 @@ export interface PlatformConfig {
      * default chosen for Linux never sizes an explicit Mac, which takes its own
      * `size` or boots each provider's smallest Mac. On an org whose Sandboxes OS rule
      * is macOS, a create that names no `os` carries this default onto the Mac, so set
-     * it to a size Macs come in (`large` and up) or leave it unset there.
+     * it to a size Macs come in (`large` and up) or leave it unset there. Windows is
+     * sized like Linux, so the default applies to it.
      */
     size?: PlatformSize;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };

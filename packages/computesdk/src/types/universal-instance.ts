@@ -581,8 +581,8 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    */
   gpuClass?: import('../gpus').GpuRequest;
   /**
-   * Standard operating system: `linux` or `macos`. Never aliases a provider-native
-   * selector (Tuist's `platform`, Namespace's `shape.os`). A requirement, not a
+   * Standard operating system: `linux`, `macos` or `windows`. Never aliases a provider-native
+   * selector (Tuist's `platform`, Namespace's `shape.os`, EC2's `platform`). A requirement, not a
    * preference: a provider that does not declare the OS fails before create, and
    * compute moves on to the next provider when it may select another. Omitted: the
    * provider's own default, which is Linux for every adapter that declares nothing.

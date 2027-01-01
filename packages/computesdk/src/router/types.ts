@@ -37,8 +37,8 @@ export interface SandboxSummary {
   /** The sandbox's configured timeout, when one was set at create. */
   timeoutMs: number | null;
   /**
-   * The OS the box boots: `macos` when the create (or the org's Sandboxes OS
-   * rule) asked for a Mac, else `linux`. Absent from servers that predate it,
+   * The OS the box boots: `macos` or `windows` when the create (or the org's
+   * Sandboxes OS rule) asked for one, else `linux`. Absent from servers that predate it,
    * which boot Linux unless the create named `os: 'macos'`.
    */
   os?: import('../os').InstanceOs;

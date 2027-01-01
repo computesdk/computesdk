@@ -328,8 +328,10 @@ describe('quiet and verbose output', () => {
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { os: 'macos' });
       await create('--os', ' MacOS ', '--provider', 'tuist');
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['tuist'], os: 'macos' });
+      await create('--os', 'Windows', '--provider', 'aws-ec2');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['aws-ec2'], os: 'windows' });
       post.mockClear();
-      for (const value of ['darwin', 'windows', 'mac']) await create('--os', value).catch(() => undefined);
+      for (const value of ['darwin', 'win32', 'mac']) await create('--os', value).catch(() => undefined);
       expect(post).not.toHaveBeenCalled();
     } finally {
       out.mockRestore();
@@ -549,9 +551,9 @@ describe('quiet and verbose output', () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     try {
       fakeClient.get.mockClear();
-      await buildProgram().parseAsync(['sandboxes', 'options', '--os', 'windows'], { from: 'user' }).catch(() => undefined);
+      await buildProgram().parseAsync(['sandboxes', 'options', '--os', 'beos'], { from: 'user' }).catch(() => undefined);
       expect(fakeClient.get).not.toHaveBeenCalled();
-      expect(err.mock.calls.map((c) => String(c[0])).join('\n')).toContain('--os must be linux or macos');
+      expect(err.mock.calls.map((c) => String(c[0])).join('\n')).toContain('--os must be linux, macos or windows');
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
       err.mockRestore();

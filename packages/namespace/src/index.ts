@@ -7,9 +7,9 @@
 
 import * as fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, TIMEOUT_EXIT_CODE, powershellScript, psEncodedCommand, psQuote } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, CreateSnapshotOptions, RunCommandOptions, ListSnapshotsOptions } from '@computesdk/provider';
-import { DEFAULT_SNAPSHOT_MOUNT_PATH, isNamespaceMacRequest, namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, NAMESPACE_MAC_ARCH, NAMESPACE_MAC_DEFAULT_SHAPE, namespaceMetadata, namespaceOs, namespaceSizes, namespaceSnapshotCapabilities, plainObject, namespaceConcurrentCommands, namespaceOciImages, namespaceDocker } from './metadata';
+import { DEFAULT_SNAPSHOT_MOUNT_PATH, isNamespaceMacRequest, isNamespaceWindowsRequest, NAMESPACE_WINDOWS_ARCH, NAMESPACE_WINDOWS_DEFAULT_SHAPE, namespaceCommandLimit, namespaceLifetime, NAMESPACE_DEFAULT_TIMEOUT_MS, NAMESPACE_MAC_ARCH, NAMESPACE_MAC_DEFAULT_SHAPE, namespaceMetadata, namespaceOs, namespaceSizes, namespaceSnapshotCapabilities, plainObject, namespaceConcurrentCommands, namespaceOciImages, namespaceDocker } from './metadata';
 import type { NamespaceConfig, NamespaceSnapshotVolumeOptions } from './metadata';
 
 export { namespaceMetadata };
@@ -34,12 +34,21 @@ export interface NamespaceSandbox {
   snapshotVolumeMountPoint?: string;
   /** Lifetime requested at create, in ms (unknown for an instance looked up by id). */
   timeoutMs?: number;
-  /** A bare Mac: no container, so commands run on the instance itself. */
-  os?: 'macos';
+  /** A bare Mac or Windows machine: no container, so commands run on the instance itself (Windows: as PowerShell). */
+  os?: 'macos' | 'windows';
 }
 
-/** Marks a Mac at create, so `getById` and `list` send its commands to the instance, not a container. */
+/** Marks a Mac or Windows machine at create, so `getById` and `list` send its commands to the instance, not a container. */
 const OS_LABEL = 'computesdk-os';
+
+/** Where a Windows machine keeps its create-time envs; every command dot-sources it first. */
+const WINDOWS_ENV_PRELUDE: readonly string[] = [
+  "$__csdk_envfile = Join-Path $env:USERPROFILE '.computesdk\\env.ps1'",
+  'if (Test-Path -LiteralPath $__csdk_envfile) { . $__csdk_envfile }',
+];
+
+/** A Windows command line stops at 32,767 characters, `-EncodedCommand` and all. */
+const WINDOWS_COMMAND_LINE_MAX = 32_767;
 
 /**
  * "On macOS, a shell's `PATH` is only `/opt/nsc/bin`. Use absolute paths, or set
@@ -56,13 +65,15 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function isMacInstance(metadata: { labels?: WireLabel[]; shape?: { os?: unknown } } | undefined): boolean {
-  if (metadata?.labels?.some((label) => label.name === OS_LABEL && label.value === 'macos')) return true;
-  return metadata?.shape?.os === 'macos';
+/** The bare OS an instance runs (no container), from its create label or its shape; undefined for Linux. */
+function bareInstanceOs(metadata: { labels?: WireLabel[]; shape?: { os?: unknown } } | undefined): 'macos' | 'windows' | undefined {
+  const labelled = metadata?.labels?.find((label) => label.name === OS_LABEL)?.value;
+  const os = labelled ?? metadata?.shape?.os;
+  return os === 'macos' || os === 'windows' ? os : undefined;
 }
 
-/** The create options a Mac can't take: everything here lives in the Linux container. */
-function refuseLinuxOnlyMacOptions(config: NamespaceConfig, options: CreateInstanceOptions | undefined): void {
+/** The create options a Mac or Windows machine can't take: everything here lives in the Linux container. */
+function refuseLinuxOnlyMacOptions(config: NamespaceConfig, options: CreateInstanceOptions | undefined, os: 'macos' | 'windows' = 'macos'): void {
   const native = (options ?? {}) as Record<string, unknown>;
   const refused = [
     ['image', options?.image !== undefined],
@@ -73,7 +84,9 @@ function refuseLinuxOnlyMacOptions(config: NamespaceConfig, options: CreateInsta
     ['containerOptions', Object.keys(plainObject(native.containerOptions)).length > 0],
   ].filter(([, set]) => set).map(([name]) => name);
   if (refused.length > 0) {
-    throw new Error(`Namespace macOS instances run no containers, so ${refused.join(', ')} ${refused.length === 1 ? 'is' : 'are'} not available on a Mac`);
+    throw new Error(os === 'windows'
+      ? `Namespace Windows instances run no containers, so ${refused.join(', ')} ${refused.length === 1 ? 'is' : 'are'} not available on Windows`
+      : `Namespace macOS instances run no containers, so ${refused.join(', ')} ${refused.length === 1 ? 'is' : 'are'} not available on a Mac`);
   }
 }
 
@@ -512,7 +525,9 @@ function macCommandExports(env: Record<string, string>): string {
  * On a Mac, which has no container env, the order is the Mac's default PATH
  * (process env), then its create-time envs, then the command's own.
  */
-function wireCommand(command: string, options?: RunCommandOptions, mac = false): WireCommand {
+function wireCommand(command: string, options?: RunCommandOptions, os?: 'macos' | 'windows'): WireCommand {
+  if (os === 'windows') return windowsWireCommand(command, options);
+  const mac = os === 'macos';
   const line = options?.background
     ? `nohup sh -c '${command.replace(/'/g, `'\\''`)}' > /dev/null 2>&1 &`
     : command;
@@ -527,11 +542,26 @@ function wireCommand(command: string, options?: RunCommandOptions, mac = false):
   };
 }
 
-/** The RunCommand request body: a Mac has no container to target. */
+/**
+ * `command` (PowerShell) as a CommandService `Command` on a Windows machine:
+ * Windows PowerShell 5.1 with the script as `-EncodedCommand`, so no argument
+ * quoting reaches the Windows command line. Env and cwd ride the script, after
+ * the create-time envs load, so the command's own env wins as on Linux.
+ */
+function windowsWireCommand(command: string, options?: RunCommandOptions): WireCommand {
+  const encoded = psEncodedCommand(powershellScript(command, options, WINDOWS_ENV_PRELUDE));
+  const argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
+  if (argv.join(' ').length > WINDOWS_COMMAND_LINE_MAX) {
+    throw new Error(`Namespace Windows: the command is too long for a Windows command line (${argv.join(' ').length} of ${WINDOWS_COMMAND_LINE_MAX} characters once encoded); write it to a file and run that instead`);
+  }
+  return { command: argv };
+}
+
+/** The RunCommand request body: a Mac or Windows machine has no container to target. */
 function commandRequest(sandbox: NamespaceSandbox, command: WireCommand): Record<string, unknown> {
   return {
     instanceId: sandbox.instanceId,
-    ...(sandbox.os === 'macos' ? {} : { targetContainerName: sandbox.targetContainerName }),
+    ...(sandbox.os ? {} : { targetContainerName: sandbox.targetContainerName }),
     command,
   };
 }
@@ -693,6 +723,20 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
 /** How long a new Mac may take to answer its first command, for writing create-time envs. */
 const MAC_ENV_WRITE_BUDGET_MS = 180_000;
 
+/** Env names a bare Mac (`export NAME=`) or Windows machine (`$env:NAME =`) can take. */
+const BARE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Refuse create-time env names the machine's env file can't hold, before
+ * CreateInstance: a name refused after it would leave a billed machine behind.
+ * `writeMacEnvs` and `writeWindowsEnvs` keep the same check as a backstop.
+ */
+function assertBareEnvNames(envs: Record<string, string> | undefined, label: string): void {
+  for (const name of Object.keys(envs ?? {})) {
+    if (!BARE_ENV_NAME.test(name)) throw new Error(`Namespace ${label} env names must be identifiers, not ${JSON.stringify(name)}`);
+  }
+}
+
 /**
  * Write create-time envs where every command on the Mac loads them
  * (`MAC_ENV_PRELUDE`): a Mac has no container environment to hold them. The
@@ -702,7 +746,7 @@ const MAC_ENV_WRITE_BUDGET_MS = 180_000;
  */
 async function writeMacEnvs(sandbox: NamespaceSandbox, envs: Record<string, string>, destroyReason: string): Promise<void> {
   const lines = Object.entries(envs).map(([name, value]) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Namespace macOS env names must be shell identifiers, not ${JSON.stringify(name)}`);
+    if (!BARE_ENV_NAME.test(name)) throw new Error(`Namespace macOS env names must be shell identifiers, not ${JSON.stringify(name)}`);
     return `export ${name}=${shellQuote(String(value))}`;
   });
   const delimiter = `COMPUTESDK_ENV_${randomUUID().replace(/-/g, '')}`;
@@ -743,6 +787,7 @@ async function createMacInstance(config: NamespaceConfig, options?: CreateInstan
   // The config's CPU/RAM are Linux defaults unless the config itself is a Mac one.
   const macConfig = config.os === 'macos';
   try {
+    assertBareEnvNames(options?.envs, 'macOS');
     const requestBody = {
       ...instanceOptions,
       shape: {
@@ -778,6 +823,99 @@ async function createMacInstance(config: NamespaceConfig, options?: CreateInstan
   }
 }
 
+/** How long a new Windows machine may take to answer its first command, for writing create-time envs. */
+const WINDOWS_ENV_WRITE_BUDGET_MS = 300_000;
+
+/**
+ * Write create-time envs where every command on the Windows machine loads them
+ * (`WINDOWS_ENV_PRELUDE`), as `writeMacEnvs` does on a Mac: retried until the
+ * machine answers, and a machine that never takes them is destroyed.
+ */
+async function writeWindowsEnvs(sandbox: NamespaceSandbox, envs: Record<string, string>, destroyReason: string): Promise<void> {
+  const lines = Object.entries(envs).map(([name, value]) => {
+    if (!BARE_ENV_NAME.test(name)) throw new Error(`Namespace Windows env names must be identifiers, not ${JSON.stringify(name)}`);
+    return `$env:${name} = ${psQuote(String(value))}`;
+  });
+  const body = Buffer.from(lines.join('\r\n'), 'utf8').toString('base64');
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$d = Join-Path $env:USERPROFILE '.computesdk'",
+    '[IO.Directory]::CreateDirectory($d) | Out-Null',
+    // UTF-8 with a BOM, so Windows PowerShell 5.1 dot-sources non-ASCII values intact.
+    `[IO.File]::WriteAllText((Join-Path $d 'env.ps1'), [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${body}')), [Text.UTF8Encoding]::new($true))`,
+  ].join('\n');
+  const command: WireCommand = { command: ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', psEncodedCommand(script)] };
+  const deadline = Date.now() + WINDOWS_ENV_WRITE_BUDGET_MS;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const result = await fetchNamespace(sandbox.token, COMMAND_SERVICE.RUN_COMMAND_SYNC, {
+        method: 'POST',
+        body: JSON.stringify(commandRequest(sandbox, command)),
+      }, sandbox.commandServiceEndpoint) as { exitCode?: number; stderr?: string };
+      if ((result.exitCode ?? 0) === 0) return;
+      lastError = new Error(`exit ${result.exitCode}: ${result.stderr ? Buffer.from(result.stderr, 'base64').toString() : ''}`);
+      break;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
+  await fetchNamespace(sandbox.token, API_ENDPOINTS.DESTROY_INSTANCE, {
+    method: 'POST',
+    body: JSON.stringify({ instance_id: sandbox.instanceId, reason: destroyReason }),
+  }).catch(() => {});
+  throw Object.assign(new Error(`Failed to write create-time envs to the Namespace Windows machine ${sandbox.instanceId}: ${lastError instanceof Error ? lastError.message : String(lastError)}`), { cause: lastError });
+}
+
+/**
+ * A bare Windows Server machine: CreateInstance with a Windows shape on amd64
+ * and no container (Namespace's containers are Linux only), labelled so a
+ * later `getById` knows to run its commands on the instance as PowerShell.
+ */
+async function createWindowsInstance(config: NamespaceConfig, options?: CreateInstanceOptions): Promise<{ instance: NamespaceSandbox; instanceId: string }> {
+  const { token } = await getAndValidateCredentials(config);
+  const instanceOptions = plainObject(options?.instanceOptions) as Record<string, any>;
+  const lifetimeMs = options?.timeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : NAMESPACE_DEFAULT_TIMEOUT_MS);
+  // The config's CPU/RAM are Linux defaults unless the config itself is a Windows one.
+  const windowsConfig = config.os === 'windows';
+  try {
+    assertBareEnvNames(options?.envs, 'Windows');
+    const requestBody = {
+      ...instanceOptions,
+      shape: {
+        virtual_cpu: (windowsConfig && config.virtualCpu) || NAMESPACE_WINDOWS_DEFAULT_SHAPE.vcpus,
+        memory_megabytes: (windowsConfig && config.memoryMegabytes) || NAMESPACE_WINDOWS_DEFAULT_SHAPE.memoryGiB * 1024,
+        machine_arch: NAMESPACE_WINDOWS_ARCH,
+        os: 'windows',
+        ...plainObject(instanceOptions.shape),
+      },
+      labels: [...(Array.isArray(instanceOptions.labels) ? instanceOptions.labels : []), { name: OS_LABEL, value: 'windows' }],
+      documented_purpose: config.documentedPurpose || 'ComputeSDK sandbox',
+      deadline: new Date(Date.now() + Math.ceil(lifetimeMs)).toISOString(),
+    };
+    const responseData = await fetchNamespace(token, API_ENDPOINTS.CREATE_INSTANCE, { method: 'POST', body: JSON.stringify(requestBody) });
+    const instanceId = responseData.metadata?.instanceId;
+    if (!instanceId) throw new Error(`Instance ID is undefined. Full response object: ${JSON.stringify(responseData, null, 2)}`);
+    const sandbox: NamespaceSandbox = {
+      instanceId,
+      name: `instance-${instanceId}`,
+      commandServiceEndpoint: responseData.extendedMetadata?.commandServiceEndpoint,
+      token,
+      targetContainerName: '',
+      createdAt: new Date(),
+      timeoutMs: lifetimeMs,
+      os: 'windows',
+    };
+    if (options?.envs && Object.keys(options.envs).length > 0) {
+      await writeWindowsEnvs(sandbox, options.envs, config.destroyReason || 'ComputeSDK cleanup');
+    }
+    return { instance: sandbox, instanceId };
+  } catch (error) {
+    throw Object.assign(new Error(`Failed to create Namespace Windows machine: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
+  }
+}
+
 /**
  * Namespace provider
  *
@@ -801,6 +939,11 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         if (mac) {
           refuseLinuxOnlyMacOptions(config, options);
           return createMacInstance(config, options);
+        }
+        // A bare Windows machine (`os: 'windows'`, or `shape.os`): no container, PowerShell commands.
+        if (isNamespaceWindowsRequest(config, options as { instanceOptions?: unknown })) {
+          refuseLinuxOnlyMacOptions(config, options, 'windows');
+          return createWindowsInstance(config, options);
         }
         const { token } = await getAndValidateCredentials(config);
         const containerName = config.targetContainerName || 'main-container';
@@ -980,7 +1123,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
             targetContainerName: config.targetContainerName || 'main-container',
             createdAt: responseData.metadata?.createdAt ? new Date(responseData.metadata.createdAt) : new Date(0),
             status: instanceStatus(responseData.metadata),
-            ...(isMacInstance(responseData.metadata) && { os: 'macos' as const }),
+            ...(bareInstanceOs(responseData.metadata) && { os: bareInstanceOs(responseData.metadata) }),
           };
           const mountPoint = snapshotMountFromLabels(responseData.metadata?.labels);
           if (mountPoint) sandbox.snapshotVolumeMountPoint = mountPoint;
@@ -1021,7 +1164,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
                 targetContainerName: config.targetContainerName || 'main-container',
                 createdAt: instanceData.metadata?.createdAt ? new Date(instanceData.metadata.createdAt) : new Date(0),
                 status: instanceStatus(instanceData.metadata),
-                ...(isMacInstance(instanceData.metadata) && { os: 'macos' as const }),
+                ...(bareInstanceOs(instanceData.metadata) && { os: bareInstanceOs(instanceData.metadata) }),
               };
               const mountPoint = snapshotMountFromLabels(instanceData.metadata?.labels);
               if (mountPoint) sandbox.snapshotVolumeMountPoint = mountPoint;
@@ -1052,6 +1195,9 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         }
       },
 
+      // A Windows machine runs PowerShell, so the framework's fallback filesystem is its PowerShell one.
+      shell: (sandbox: NamespaceSandbox) => (sandbox.os === 'windows' ? 'powershell' : 'posix'),
+
       runCommand: async (sandbox: NamespaceSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         if (!sandbox.commandServiceEndpoint) {
           throw new Error('Command service endpoint not available. The instance may not support command execution.');
@@ -1079,7 +1225,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
                 timeoutMs !== undefined
                   ? AbortSignal.timeout(timeoutMs + 10_000)
                   : undefined,
-              body: JSON.stringify(commandRequest(sandbox, wireCommand(command, withDefaultCwd(sandbox, options), sandbox.os === 'macos')))
+              body: JSON.stringify(commandRequest(sandbox, wireCommand(command, withDefaultCwd(sandbox, options), sandbox.os)))
             },
             sandbox.commandServiceEndpoint
           ) as {
@@ -1109,7 +1255,7 @@ export const namespace = defineProvider<NamespaceSandbox, NamespaceConfig>({
         if (!sandbox.commandServiceEndpoint) {
           throw new Error('Command service endpoint not available. The instance may not support command execution.');
         }
-        return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options), sandbox.os === 'macos'), options);
+        return streamNamespaceCommand(sandbox, wireCommand(command, withDefaultCwd(sandbox, options), sandbox.os), options);
       },
 
       // "Every instance has a deadline, returned in `metadata.deadline`"; ExtendInstance `new_deadline` "Sets a

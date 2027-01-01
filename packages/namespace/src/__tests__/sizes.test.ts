@@ -120,13 +120,16 @@ describe('Namespace standard size mapping (mock-only)', () => {
     await expect(namespace({ tokenFile: '/must-not-read' }).instances.create({ sizeClass: 'sm', instanceOptions: { shape } })).rejects.toMatchObject({ code: 'invalid' });
     expect(fetch).not.toHaveBeenCalled();
   });
-  it('refuses small sizes on a Mac and Windows outright, and leaves ambiguous Linux ARM64 shapes unknown', async () => {
+  it('refuses small sizes on a Mac outright, and leaves ambiguous Linux ARM64 shapes unknown', async () => {
     const fetch = mockFetch();
-    for (const os of ['macos', 'windows']) {
-      const provider = namespace({ os });
-      expect(provider.sizes.resolve('sm').status).toBe('unsupported');
-      await expect(provider.instances.create({ sizeClass: 'sm' })).rejects.toMatchObject({ code: 'unsupported' });
-    }
+    const mac = namespace({ os: 'macos' });
+    expect(mac.sizes.resolve('sm').status).toBe('unsupported');
+    await expect(mac.instances.create({ sizeClass: 'sm' })).rejects.toMatchObject({ code: 'unsupported' });
+    // Windows sells small shapes (1x2): sm is a Windows size, with an amd64 Windows shape.
+    expect(namespace({ os: 'windows' }).sizes.resolve('sm')).toMatchObject({
+      status: 'supported',
+      nativeOptions: { instanceOptions: { shape: { virtual_cpu: 1, memory_megabytes: 2048, os: 'windows', machine_arch: 'amd64' } } },
+    });
     const arm = namespace({ machineArch: 'arm64' });
     expect(arm.sizes.resolve('sm').status).toBe('unknown');
     await expect(arm.instances.create({ sizeClass: 'sm' })).rejects.toMatchObject({ code: 'unknown' });

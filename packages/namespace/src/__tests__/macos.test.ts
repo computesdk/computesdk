@@ -43,9 +43,9 @@ const commandCalls = (calls: Array<{ url: string; body: any }>) => calls.filter(
 describe('namespace macOS', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it('declares Linux and macOS, the same in metadata and the adapter', () => {
-    expect(namespace({ token: 't' }).os.list()).toEqual(['linux', 'macos']);
-    expect(namespaceMetadata().os.list()).toEqual(['linux', 'macos']);
+  it('declares Linux, macOS and Windows, the same in metadata and the adapter', () => {
+    expect(namespace({ token: 't' }).os.list()).toEqual(['linux', 'macos', 'windows']);
+    expect(namespaceMetadata().os.list()).toEqual(['linux', 'macos', 'windows']);
   });
 
   it('creates a bare Mac: no container, Apple silicon, the 6x14 default shape, labelled macOS', async () => {
@@ -138,6 +138,13 @@ describe('namespace macOS', () => {
     const line = commandCalls(calls).at(-1)!.body.command.command[2];
     expect(line).toMatch(/\. "\$HOME\/\.computesdk\/env"/);
     expect(line.endsWith('echo $API_URL')).toBe(true);
+  });
+
+  it('refuses a create-time env name a shell can\'t export before creating the Mac', async () => {
+    const calls = mockFetch();
+    await expect(namespace({ token: 't' }).instances.create({ os: 'macos', envs: { 'MY-VAR': 'x' } }))
+      .rejects.toThrow(/env names must be identifiers, not "MY-VAR"/);
+    expect(calls.filter((c) => c.url.endsWith('/CreateInstance'))).toHaveLength(0);
   });
 
   it('treats an instance looked up by id as a Mac when it is labelled one', async () => {

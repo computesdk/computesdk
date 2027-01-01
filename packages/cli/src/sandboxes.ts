@@ -124,7 +124,7 @@ function formatLocalTime(iso: string): string {
 function printSandbox(s: SandboxSummary, verbose = false): void {
   const p = s.placement;
   console.log(
-    `${pc.cyan(s.id)}  ${s.status}  ${p?.box?.provider ?? s.provider ?? '—'} · ${placementLane(p?.source)}${s.os === 'macos' ? ' · macOS' : ''}  ${p?.size ?? '—'}  ${p ? shortRate(p.rate) : '—'}`,
+    `${pc.cyan(s.id)}  ${s.status}  ${p?.box?.provider ?? s.provider ?? '—'} · ${placementLane(p?.source)}${s.os === 'macos' ? ' · macOS' : s.os === 'windows' ? ' · Windows' : ''}  ${p?.size ?? '—'}  ${p ? shortRate(p.rate) : '—'}`,
   );
   if (s.label) {
     console.log(`  label: ${s.label}   created: ${formatLocalTime(s.createdAt)}`);
@@ -1153,7 +1153,7 @@ function registerSandboxOperations(cmd: Command): void {
   cmd
     .command('options')
     .description('List what you can create sandboxes on: managed accounts with prices per size, and your BYOK providers, in router order')
-    .option('--os <os>', 'only providers that boot this OS: linux (the default) or macos, whose managed accounts list Mac sizes at Mac prices')
+    .option('--os <os>', 'only providers that boot this OS: linux (the default), macos, whose managed accounts list Mac sizes at Mac prices, or windows')
     .option('--api-key <key>', 'platform API key (or COMPUTE_API_KEY)')
     .option('--base-url <url>', 'platform base URL')
     .option('--allow-untrusted-host', 'allow non-computesdk.com base URLs')

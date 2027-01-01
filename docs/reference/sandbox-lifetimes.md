@@ -17,7 +17,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [amber](../../packages/amber/src/metadata.ts#L104) | No cap | 1 h | Yes | Yes | Eligible | No cap |
 | [archil](../../packages/archil/src/metadata.ts#L143) | 30 min | — | — | Yes | Excluded | Unknown |
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
-| [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
+| [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L101) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |
 | [bead](../../packages/bead/src/index.ts#L266) | Unknown | 5 min | Yes | Yes | Excluded | Unknown |
 | [beam](../../packages/beam/src/metadata.ts#L93) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
@@ -72,7 +72,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [modal](../../packages/modal/src/metadata.ts#L48) | 1 d | 5 min | — | — | Excluded | Unknown |
 | [mosaic](../../packages/mosaic/src/metadata.ts#L164) | Unknown | — | — | Yes | Excluded | Unknown (untimed 2 min) |
 | [munito](../../packages/munito/src/metadata.ts#L214) | 2 h | 1 h | Yes | Yes | Excluded | 30 min (untimed 5 min) |
-| [namespace](../../packages/namespace/src/metadata.ts#L220) | Unknown | 1 h | Yes | — | Excluded | 5 min |
+| [namespace](../../packages/namespace/src/metadata.ts#L292) | Unknown | 1 h | Yes | — | Excluded | 5 min |
 | [neevcloud](../../packages/neevcloud/src/index.ts#L48) | No cap | — | Yes | Yes | Eligible | Unknown |
 | [northflank](../../packages/northflank/src/index.ts#L177) | No cap | — | — | Yes | Eligible | Unknown |
 | [novita](../../packages/novita/src/metadata.ts#L101) | 1 h | 5 min | Yes | Yes | Excluded | Unknown (untimed 1 min) |

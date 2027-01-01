@@ -138,7 +138,24 @@ ec2({ launchTemplate: 'my-template', credentials: awsCredentialsProvider({ roleA
   `pending`/`running` instances. `destroy` is idempotent and refuses to terminate untagged instances.
 - `getInstance()` / `getInfo().metadata` expose instance type, AZ, subnet, lifecycle (`spot`/`on-demand`), and launch time.
 - **Lifetime**: no limit. An instance runs until `destroy()` terminates it (AWS can still reclaim a Spot instance).
-- Not supported: `getUrl` (no inbound traffic) and the filesystem API.
+- Not supported: `getUrl` (no inbound traffic) and a native filesystem API (files go through commands).
+
+## Windows
+
+`os: 'windows'` (or the native `platform: 'windows'`) launches a Windows Server instance. By default it is AWS's latest Windows Server 2022 Base AMI (`resolve:ssm:/aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base`, which has the SSM agent) over the config's launch template. Set `windows` to use your own:
+
+```typescript
+ec2({
+  launchTemplate: 'my-linux-template',
+  windows: { launchTemplate: 'my-windows-template', imageId: 'ami-0123456789abcdef0', readyTimeoutMs: 900_000 },
+});
+```
+
+- A launch template made for Windows is the safe choice: a Linux template's root volume is often smaller than a Windows AMI needs (30 GiB), and its user data is ignored on Windows. The instance profile still needs `AmazonSSMManagedInstanceCore`.
+- Commands are Windows PowerShell 5.1 scripts run through `AWS-RunPowerShellScript` as SYSTEM. A command's exit code is its last native program's, else 1 when its last statement failed. Large output spills to `C:\ProgramData\computesdk-ssm\` (SYSTEM and Administrators only) and is read back as on Linux. S3 output keys use the `awsrunPowerShellScript` plugin path.
+- `background: true` starts the command through `Win32_Process.Create`, so it outlives the SSM command.
+- `filesystem` works through PowerShell. Streaming callbacks and `startProcess` need a POSIX shell and throw on Windows.
+- `getById` and `list` know a Windows instance from EC2's `Platform`. Windows boots take minutes: `windows.readyTimeoutMs` defaults to 15 minutes. AWS bills the Windows license per second, one-minute minimum.
 
 ## Testing
 

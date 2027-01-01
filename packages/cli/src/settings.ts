@@ -220,7 +220,7 @@ export interface LaneRouting {
     inherits?: boolean;
   };
   /** The routing rules; only the fields the CLI reads. Absent from older servers. */
-  rules?: { minLifetimeMs?: number | null; requirePause?: PauseMode | null; defaultOs?: 'linux' | 'macos' | null };
+  rules?: { minLifetimeMs?: number | null; requirePause?: PauseMode | null; defaultOs?: 'linux' | 'macos' | 'windows' | null };
 }
 
 const PROVIDER_MODE_HELP: Record<ProviderByokMode, string> = {
@@ -246,7 +246,9 @@ function printOsRule(r: LaneRouting): void {
   if (os === undefined) return;
   const what = os === 'macos'
     ? `macos  ${pc.dim('(sandboxes that name no OS run on a Mac; --os linux on a create still boots Linux)')}`
-    : `linux  ${pc.dim('(sandboxes that name no OS run on Linux)')}`;
+    : os === 'windows'
+      ? `windows  ${pc.dim('(sandboxes that name no OS run on Windows; --os linux on a create still boots Linux)')}`
+      : `linux  ${pc.dim('(sandboxes that name no OS run on Linux)')}`;
   console.log(`${'OS'.padEnd(12)} ${what}`);
 }
 
@@ -510,8 +512,8 @@ export function registerSettingsCommands(
     );
   if (lane === 'sandboxes') {
     set.option(
-      '--os <linux|macos|none>',
-      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (Tuist, Offstage, Daytona, Namespace; your own key or a ComputeSDK managed account); a create can still pass --os linux unless routing is locked; none (or linux) clears it',
+      '--os <linux|macos|windows|none>',
+      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (Tuist, Offstage, Daytona, Namespace), windows only on providers that boot Windows (AWS EC2, Namespace), on your own key or a ComputeSDK managed account; a create can still pass --os linux unless routing is locked; none (or linux) clears it',
     );
   }
   if (lane === 'actions') {

@@ -688,6 +688,9 @@ describe('the Sandboxes OS rule', () => {
     await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'linux'], { from: 'user' });
     expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: 'linux' } });
     patch.mockClear();
+    await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'Windows'], { from: 'user' });
+    expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: 'windows' } });
+    patch.mockClear();
     // none clears the rule, like --pause none.
     await buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'none'], { from: 'user' });
     expect(patch).toHaveBeenCalledWith('/api/v1/sandboxes/routing', { rules: { defaultOs: null } });
@@ -715,8 +718,8 @@ describe('the Sandboxes OS rule', () => {
   }
 
   it('refuses an unknown --os before any request, and Actions has no --os', async () => {
-    expect(await refused(() => buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'windows'], { from: 'user' })))
-      .toMatch(/--os must be linux or macos/);
+    expect(await refused(() => buildSandboxes().parseAsync(['sandboxes', 'settings', 'set', '--os', 'win32'], { from: 'user' })))
+      .toMatch(/--os must be linux, macos or windows/);
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       await expect(buildActions().parseAsync(['actions', 'settings', 'set', '--os', 'macos'], { from: 'user' }))
