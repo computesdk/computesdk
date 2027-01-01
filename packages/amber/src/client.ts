@@ -23,6 +23,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { Worker } from 'node:worker_threads';
 import * as zlib from 'node:zlib';
 
 const DEFAULT_SITE_URL = 'https://sandbox.agent.cloud';
@@ -34,6 +35,9 @@ const PLACEMENT_ISSUER = 'https://sandbox.agent.cloud';
 const MAX_TOKEN_BYTES = 8 * 1024;
 const MAX_FRAME_BYTES = 64 * 1024;
 const WRITE_BATCH_BYTES = 8 * (5 + MAX_FRAME_BYTES);
+const DOOR_SOCKET_HIGH_WATER_MARK = 2 * 1024 * 1024;
+/** Keep chunked `application/x-amber-frames` POST streams comfortably under amber-door's 512 MiB ceiling (PLC-22). */
+const MAX_CHUNKED_COPY_IN_BYTES = 500 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_DOOR_FILE_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -1131,7 +1135,8 @@ export function connectPinnedDoor(
       ALPNProtocols: ['http/1.1'],
       rejectUnauthorized: false,
       session: ticket?.session,
-    });
+      highWaterMark: DOOR_SOCKET_HIGH_WATER_MARK,
+    } as tls.ConnectionOptions);
     socket.on('session', (session: Buffer) => {
       if (!verifiedCertificate) return;
       doorTlsTickets.delete(ticketKey);
@@ -1208,6 +1213,27 @@ function validHeaderValue(value: string): boolean {
   return /^[\x20-\x7e]+$/.test(value) && !value.includes('\r') && !value.includes('\n');
 }
 
+function encodeHttpChunk(payload: Buffer, finalChunk = false): Buffer {
+  if (!payload.length) {
+    return finalChunk ? Buffer.from('0\r\n\r\n', 'ascii') : Buffer.alloc(0);
+  }
+  const head = `${payload.length.toString(16)}\r\n`;
+  const tail = finalChunk ? '\r\n0\r\n\r\n' : '\r\n';
+  const out = Buffer.allocUnsafe(head.length + payload.length + tail.length);
+  out.write(head, 0, 'ascii');
+  payload.copy(out, head.length);
+  out.write(tail, head.length + payload.length, 'ascii');
+  return out;
+}
+
+function encodeStartFrame(start: Buffer): Buffer {
+  const out = Buffer.allocUnsafe(5 + start.length);
+  out[0] = 1;
+  out.writeUInt32BE(start.length, 1);
+  start.copy(out, 5);
+  return out;
+}
+
 function buildRawRequest(options: {
   method: string;
   target: string;
@@ -1218,6 +1244,7 @@ function buildRawRequest(options: {
   sessionPass?: string;
   upgrade?: boolean;
   contentType?: string;
+  chunked?: boolean;
 }): Buffer {
   const body = options.body ?? Buffer.alloc(0);
   if (
@@ -1236,9 +1263,9 @@ function buildRawRequest(options: {
     `Host: ${options.host}`,
     'Accept: application/json',
     'Accept-Encoding: identity',
-    `Content-Length: ${body.length}`,
+    options.chunked ? 'Transfer-Encoding: chunked' : `Content-Length: ${body.length}`,
   ];
-  if (body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) {
+  if (options.chunked || body.length || ['POST', 'PUT', 'PATCH'].includes(options.method)) {
     lines.push(`Content-Type: ${options.contentType ?? 'application/json'}`);
   }
   if (options.upgrade) {
@@ -1249,7 +1276,8 @@ function buildRawRequest(options: {
     if (options.sessionPass) lines.push(`X-Amber-Session-Pass: ${options.sessionPass}`);
   }
   if (options.authorization) lines.push(`Authorization: ${options.authorization}`);
-  return Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'ascii'), body]);
+  const payload = options.chunked ? encodeHttpChunk(body) : body;
+  return Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'ascii'), payload]);
 }
 
 function parseResponseHead(raw: Buffer): Pick<HttpReply, 'httpVersion' | 'status' | 'headers'> {
@@ -1620,10 +1648,123 @@ function zstdFrameSize(bytes: Buffer): number | undefined {
 /** The zstd of the Node that runs, when it has one. */
 const NODE_ZSTD = zstdCodec(zlib);
 
+const ZSTD_WORKER_COUNT = 2;
+const ZSTD_BATCH_SLICES = 8;
+const ZSTD_PIPELINE_BATCHES = 4;
+
+const ZSTD_WORKER_SCRIPT = `
+Promise.all([import('node:worker_threads'), import('node:zlib')]).then(([{ parentPort }, zlib]) => {
+  if (!parentPort) return;
+  const SLICE = ${MAX_ZSTD_PLAIN};
+  const params = {
+    [zlib.constants.ZSTD_c_compressionLevel]: 1,
+    [zlib.constants.ZSTD_c_windowLog]: 16,
+  };
+  parentPort.on('message', ({ id, ab }) => {
+    const buf = Buffer.from(ab);
+    const slices = Math.ceil(buf.length / SLICE);
+    const outAb = new ArrayBuffer(slices * (6 + SLICE));
+    const out = Buffer.from(outAb);
+    let pos = 0;
+    for (let i = 0; i < slices; i += 1) {
+      const plain = buf.subarray(i * SLICE, (i + 1) * SLICE);
+      let packed = null;
+      if (plain.length >= 3) {
+        try {
+          const sq = zlib.zstdCompressSync(plain, { params, maxOutputLength: plain.length - 2 });
+          if (1 + sq.length < plain.length) packed = sq;
+        } catch {}
+      }
+      const payloadLen = 1 + (packed ? packed.length : plain.length);
+      out[pos] = 2;
+      out.writeUInt32BE(payloadLen, pos + 1);
+      out[pos + 5] = packed ? 1 : 0;
+      if (packed) packed.copy(out, pos + 6);
+      else plain.copy(out, pos + 6);
+      pos += 5 + payloadLen;
+    }
+    parentPort.postMessage({ id, ab: outAb, len: pos }, [outAb]);
+  });
+});
+`;
+
+interface ZstdWorkerSlot {
+  worker: Worker;
+  pending: Map<number, { resolve: (framed: Buffer) => void; reject: (error: Error) => void }>;
+  alive: boolean;
+}
+
+class ZstdWorkerPool {
+  #slots: ZstdWorkerSlot[] | undefined;
+  #disabled = false;
+  #nextId = 1;
+  #turn = 0;
+
+  private ensureSlots(): ZstdWorkerSlot[] | undefined {
+    if (this.#disabled || !NODE_ZSTD) return undefined;
+    if (this.#slots && this.#slots.every((slot) => slot.alive)) return this.#slots;
+    try {
+      const created: ZstdWorkerSlot[] = [];
+      for (let i = 0; i < ZSTD_WORKER_COUNT; i += 1) {
+        const existing = this.#slots?.[i];
+        if (existing?.alive) {
+          created.push(existing);
+          continue;
+        }
+        const worker = new Worker(ZSTD_WORKER_SCRIPT, { eval: true });
+        const slot: ZstdWorkerSlot = { worker, pending: new Map(), alive: true };
+        const failAll = (reason: Error) => {
+          slot.alive = false;
+          const entries = [...slot.pending.values()];
+          slot.pending.clear();
+          worker.unref();
+          for (const entry of entries) entry.reject(reason);
+        };
+        worker.on('message', ({ id, ab, len }: { id: number; ab: ArrayBuffer; len: number }) => {
+          const waiter = slot.pending.get(id);
+          if (!waiter) return;
+          slot.pending.delete(id);
+          if (slot.pending.size === 0) worker.unref();
+          waiter.resolve(Buffer.from(ab, 0, len));
+        });
+        worker.on('error', (err) => failAll(err instanceof Error ? err : new Error(String(err))));
+        worker.on('exit', () => failAll(new Error('zstd worker exited')));
+        worker.unref();
+        created.push(slot);
+      }
+      this.#slots = created;
+      return created;
+    } catch {
+      this.#disabled = true;
+      return undefined;
+    }
+  }
+
+  packBatch(ab: ArrayBuffer): Promise<Buffer> | undefined {
+    const slots = this.ensureSlots();
+    if (!slots) return undefined;
+    const slot = slots[this.#turn++ % slots.length]!;
+    const id = this.#nextId++;
+    return new Promise<Buffer>((resolve, reject) => {
+      if (slot.pending.size === 0) slot.worker.ref();
+      slot.pending.set(id, { resolve, reject });
+      try {
+        slot.worker.postMessage({ id, ab }, [ab]);
+      } catch (error) {
+        slot.pending.delete(id);
+        if (slot.pending.size === 0) slot.worker.unref();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+}
+
+const ZSTD_POOL = new ZstdWorkerPool();
+
 /**
  * A copy's input packed for a Door that takes zstd (copy_zstd), in slices of 65,535 bytes. The first slices are packed
- * as it is made, up to the Door's body limit: an input that packs that small goes in one request body (PLC-22). The rest
- * are packed as they are sent, so that packing runs while the network carries what went before.
+ * as it is made, up to the Door's body limit: an input that packs that small goes in one request body (PLC-22). Larger
+ * inputs pipeline multi-slice batches across the 2-worker zstd thread pool while the network carries prior batches.
  */
 class PackedInput {
   readonly data: Buffer;
@@ -1631,16 +1772,20 @@ class PackedInput {
   readonly slices: number;
   /** The size of the stream's frames in one request body, or `undefined` when they do not fit in the Door's body limit. */
   readonly bodySize: number | undefined;
+  readonly usesWorkerPool: boolean;
   readonly #codec: ZstdCodec;
   readonly #early: Buffer[] = [];
   readonly #hash = createHash('sha256');
+  readonly #earlyHash: ReturnType<typeof createHash>;
   #last: { index: number; payload: Buffer } | undefined;
   #sent = 0;
+  #streamDigest: string | undefined;
 
   constructor(data: Buffer, codec: ZstdCodec, start: Buffer) {
     this.data = data;
     this.start = start;
     this.#codec = codec;
+    this.usesWorkerPool = codec === NODE_ZSTD;
     this.slices = Math.ceil(data.length / MAX_ZSTD_PLAIN);
     let size = 5 + start.length + INPUT_END.length;
     while (this.#early.length < this.slices && size <= DOOR_BODY_BYTES) {
@@ -1648,9 +1793,14 @@ class PackedInput {
       this.#early.push(payload);
       size += 5 + payload.length;
     }
+    this.#earlyHash = this.#hash.copy();
     this.bodySize = this.#early.length === this.slices && size <= DOOR_BODY_BYTES && start.length <= MAX_FRAME_BYTES
       ? size
       : undefined;
+  }
+
+  get earlyCount(): number {
+    return this.#early.length;
   }
 
   private pack(index: number): Buffer {
@@ -1667,6 +1817,54 @@ class PackedInput {
     if (early) return early;
     if (this.#last?.index !== index) this.#last = { index, payload: this.pack(index) };
     return this.#last.payload;
+  }
+
+  /** Packs a snapshotted multi-slice buffer into framed `Frame::Input` bytes on the main thread as a fallback. */
+  packFramedFallback(snapshot: Buffer): Buffer {
+    const count = Math.ceil(snapshot.length / MAX_ZSTD_PLAIN);
+    const pieces: Buffer[] = [];
+    let total = 0;
+    for (let i = 0; i < count; i += 1) {
+      const plain = snapshot.subarray(i * MAX_ZSTD_PLAIN, (i + 1) * MAX_ZSTD_PLAIN);
+      const payload = this.#codec.pack(plain);
+      pieces.push(payload);
+      total += 5 + payload.length;
+    }
+    const out = Buffer.allocUnsafe(total);
+    let pos = 0;
+    for (const payload of pieces) {
+      out[pos] = 2;
+      out.writeUInt32BE(payload.length, pos + 1);
+      payload.copy(out, pos + 5);
+      pos += 5 + payload.length;
+    }
+    return out;
+  }
+
+  /** Encodes the slices already packed in `#early` as `Frame::Input` frames. */
+  earlyFramed(): Buffer {
+    let bytes = 0;
+    for (const payload of this.#early) bytes += 5 + payload.length;
+    const out = Buffer.allocUnsafe(bytes);
+    let pos = 0;
+    for (const payload of this.#early) {
+      out[pos] = 2;
+      out.writeUInt32BE(payload.length, pos + 1);
+      payload.copy(out, pos + 5);
+      pos += 5 + payload.length;
+    }
+    return out;
+  }
+
+  beginStreamHash(): ReturnType<typeof createHash> {
+    this.#streamDigest = undefined;
+    this.#sent = 0;
+    return this.#earlyHash.copy();
+  }
+
+  commitStreamDigest(digest: string): void {
+    this.#streamDigest = digest;
+    this.#sent = this.slices;
   }
 
   /** The stream's frames as one request body: the start, the packed input, and the end of the input. */
@@ -1693,6 +1891,7 @@ class PackedInput {
 
   /** A packed slice can be staged ahead of a write. Expose the digest only once every slice was sent. */
   sentSha256(): string | undefined {
+    if (this.#streamDigest !== undefined) return this.#streamDigest;
     return this.#sent === this.slices ? this.#hash.digest('hex') : undefined;
   }
 }
@@ -1748,6 +1947,23 @@ function asksForSwitch(reply: HttpReply): boolean {
   if (reply.status !== 400 || responseCode(reply) !== 'usage') return false;
   const error = jsonObject(reply.body, 'Amber Door').error as Record<string, unknown>;
   return typeof error.message === 'string' && error.message.includes('streams frames');
+}
+
+/**
+ * Whether a Door refused a chunked or >64 KiB `Content-Type: application/x-amber-frames` POST before starting the
+ * stream (a pre-HOST-F Door rejecting `Transfer-Encoding` with 400 or body size with 413, or a pre-PLC-22 Door).
+ */
+function refusesChunkedFrames(reply: HttpReply): boolean {
+  if (reply.status === 413 || reply.status === 501) return true;
+  if (asksForSwitch(reply)) return true;
+  if (reply.status !== 400 || responseCode(reply) !== 'usage') return false;
+  const error = jsonObject(reply.body, 'Amber Door').error as Record<string, unknown>;
+  return typeof error.message === 'string'
+    && (
+      error.message.includes('Transfer-Encoding')
+      || error.message.includes('Content-Length')
+      || /body is over \d+ bytes/i.test(error.message)
+    );
 }
 
 /** Takes a chunked body as it arrives and gives back its bytes. `done` once the last chunk and its trailers came. */
@@ -1946,9 +2162,30 @@ interface FrameStreamResult {
   reusable: boolean;
 }
 
+function wrapRequestFrames(frames: Buffer, isFinal: boolean, chunkedRequest: boolean): Buffer {
+  if (!chunkedRequest) {
+    if (!isFinal) return frames;
+    const out = Buffer.allocUnsafe(frames.length + INPUT_END.length);
+    frames.copy(out, 0);
+    INPUT_END.copy(out, frames.length);
+    return out;
+  }
+  const payloadLen = frames.length + (isFinal ? INPUT_END.length : 0);
+  if (payloadLen === 0) return Buffer.from('0\r\n\r\n', 'ascii');
+  const head = `${payloadLen.toString(16)}\r\n`;
+  const tail = isFinal ? '\r\n0\r\n\r\n' : '\r\n';
+  const out = Buffer.allocUnsafe(head.length + payloadLen + tail.length);
+  out.write(head, 0, 'ascii');
+  frames.copy(out, head.length);
+  if (isFinal) INPUT_END.copy(out, head.length + frames.length);
+  out.write(tail, head.length + payloadLen, 'ascii');
+  return out;
+}
+
 /**
- * Reads a stream's frames from `socket`. With `answer`, they come in the chunked body of a `200` (PLC-22), the input
- * already went in the request, and the stream ends with its End frame and the answer's last chunk.
+ * Reads a stream's frames from `socket`. With `answer`, they come in the chunked body of a `200` (PLC-22); when
+ * `answer.chunkedRequest` is true, the caller's input frames stream out in the chunked request body on the same
+ * keep-alive connection.
  */
 function runFrameStream(
   socket: tls.TLSSocket,
@@ -1956,14 +2193,16 @@ function runFrameStream(
   input: Buffer | PackedInput | undefined,
   timeoutMs: number | null,
   callbacks: FrameStreamOptions = {},
-  answer?: { keep: boolean },
+  answer?: { keep: boolean; chunkedRequest?: boolean },
 ): Promise<FrameStreamResult> {
   return new Promise((resolve, reject) => {
     const decoder = new FrameDecoder();
     const chunked = answer ? new ChunkedReader() : undefined;
+    const chunkedRequest = answer?.chunkedRequest === true;
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
+    let requestDone = !chunkedRequest;
     let ended: Record<string, unknown> | undefined;
     let endWait: ReturnType<typeof setTimeout> | undefined;
     let onDrain: (() => void) | undefined;
@@ -1998,7 +2237,7 @@ function runFrameStream(
       if (settled) return;
       settled = true;
       cleanup();
-      const reusable = answer?.keep === true && chunked!.done && chunked!.extra === 0;
+      const reusable = requestDone && answer?.keep === true && chunked!.done && chunked!.extra === 0;
       if (error) reject(error);
       else resolve({
         end: end!,
@@ -2105,8 +2344,12 @@ function runFrameStream(
             batchEnd += frameLen;
           }
           const isFinal = batchEnd >= data.length;
-          const out = Buffer.allocUnsafe(batchBytes + (isFinal ? INPUT_END.length : 0));
-          let pos = 0;
+          const payloadBytes = batchBytes + (isFinal ? INPUT_END.length : 0);
+          const chunkHead = chunkedRequest ? `${payloadBytes.toString(16)}\r\n` : '';
+          const chunkTail = chunkedRequest ? (isFinal ? '\r\n0\r\n\r\n' : '\r\n') : '';
+          const out = Buffer.allocUnsafe(chunkHead.length + payloadBytes + chunkTail.length);
+          if (chunkHead) out.write(chunkHead, 0, 'ascii');
+          let pos = chunkHead.length;
           for (let at = offset; at < batchEnd; at += MAX_FRAME_BYTES) {
             const frameLen = Math.min(MAX_FRAME_BYTES, batchEnd - at);
             out[pos] = 2;
@@ -2115,11 +2358,13 @@ function runFrameStream(
             pos += 5 + frameLen;
           }
           if (isFinal) INPUT_END.copy(out, pos);
+          if (chunkTail) out.write(chunkTail, chunkHead.length + payloadBytes, 'ascii');
           const batchStart = offset;
           offset = batchEnd;
+          if (isFinal) requestDone = true;
           const ok = socket.write(out);
           // The pieces are read from `out`, which nothing changes after the write: so they are the bytes that went.
-          if (callbacks.onInputSent) eachInputPiece(out, 0, batchStart, callbacks.onInputSent);
+          if (callbacks.onInputSent) eachInputPiece(out, chunkHead.length, batchStart, callbacks.onInputSent);
           if (!ok && !isFinal) {
             onDrain = pump;
             socket.once('drain', pump);
@@ -2129,9 +2374,7 @@ function runFrameStream(
       };
       pump();
     };
-    // As writeBatchedInput, for input packed with zstd: each slice is packed as its batch is made, after the batch
-    // before it went to the socket, so packing runs while the network carries it.
-    const writePackedInput = (packed: PackedInput) => {
+    const writePackedInputSync = (packed: PackedInput) => {
       let index = 0;
       const pump = () => {
         onDrain = undefined;
@@ -2146,8 +2389,12 @@ function runFrameStream(
             index += 1;
           }
           const isFinal = index >= packed.slices;
-          const out = Buffer.allocUnsafe(batchBytes + (isFinal ? INPUT_END.length : 0));
-          let pos = 0;
+          const payloadBytes = batchBytes + (isFinal ? INPUT_END.length : 0);
+          const chunkHead = chunkedRequest ? `${payloadBytes.toString(16)}\r\n` : '';
+          const chunkTail = chunkedRequest ? (isFinal ? '\r\n0\r\n\r\n' : '\r\n') : '';
+          const out = Buffer.allocUnsafe(chunkHead.length + payloadBytes + chunkTail.length);
+          if (chunkHead) out.write(chunkHead, 0, 'ascii');
+          let pos = chunkHead.length;
           for (const payload of batch) {
             out[pos] = 2;
             out.writeUInt32BE(payload.length, pos + 1);
@@ -2155,6 +2402,8 @@ function runFrameStream(
             pos += 5 + payload.length;
           }
           if (isFinal) INPUT_END.copy(out, pos);
+          if (chunkTail) out.write(chunkTail, chunkHead.length + payloadBytes, 'ascii');
+          if (isFinal) requestDone = true;
           const ok = socket.write(out);
           packed.markSent(index);
           if (!ok && !isFinal) {
@@ -2165,6 +2414,94 @@ function runFrameStream(
         }
       };
       pump();
+    };
+    // Pipelines multi-slice batches across the 2-worker zstd thread pool while keeping `#early` moving on the socket
+    // at t=0 and bounding in-flight batches to ZSTD_PIPELINE_BATCHES behind TLS backpressure.
+    const writePackedInput = (packed: PackedInput) => {
+      if (!packed.usesWorkerPool || packed.slices <= packed.earlyCount) {
+        writePackedInputSync(packed);
+        return;
+      }
+      const runHash = packed.beginStreamHash();
+      let nextSlice = packed.earlyCount;
+      let sentSlices = 0;
+      let waitingDrain = false;
+      let pumping = false;
+      const inflight: Array<{ endSlice: number; promise: Promise<Buffer> }> = [];
+      const launchNext = () => {
+        if (nextSlice >= packed.slices) return;
+        const startSlice = nextSlice;
+        const endSlice = Math.min(packed.slices, startSlice + ZSTD_BATCH_SLICES);
+        nextSlice = endSlice;
+        const plainSlice = packed.data.subarray(startSlice * MAX_ZSTD_PLAIN, endSlice * MAX_ZSTD_PLAIN);
+        const ab = new ArrayBuffer(plainSlice.length);
+        const copy = Buffer.from(ab);
+        plainSlice.copy(copy);
+        runHash.update(copy);
+        const fallbackSnapshot = Buffer.from(copy);
+        const workerJob = ZSTD_POOL.packBatch(ab);
+        const promise = workerJob
+          ? workerJob.catch(() => packed.packFramedFallback(fallbackSnapshot))
+          : Promise.resolve(packed.packFramedFallback(fallbackSnapshot));
+        inflight.push({ endSlice, promise });
+      };
+      while (inflight.length < ZSTD_PIPELINE_BATCHES && nextSlice < packed.slices) {
+        launchNext();
+      }
+      if (packed.earlyCount > 0) {
+        const earlyFrames = packed.earlyFramed();
+        const isFinal = packed.earlyCount >= packed.slices;
+        if (isFinal) requestDone = true;
+        const ok = socket.write(wrapRequestFrames(earlyFrames, isFinal, chunkedRequest));
+        sentSlices = packed.earlyCount;
+        if (isFinal) {
+          packed.commitStreamDigest(runHash.digest('hex'));
+          return;
+        }
+        if (!ok) {
+          waitingDrain = true;
+          onDrain = () => {
+            onDrain = undefined;
+            waitingDrain = false;
+            void drainQueue();
+          };
+          socket.once('drain', onDrain);
+        }
+      }
+      const drainQueue = async () => {
+        if (pumping || waitingDrain || settled || socket.destroyed) return;
+        pumping = true;
+        try {
+          while (!settled && !socket.destroyed && !waitingDrain && inflight.length > 0) {
+            const head = inflight[0]!;
+            const framed = await head.promise;
+            if (settled || socket.destroyed) return;
+            inflight.shift();
+            if (nextSlice < packed.slices) launchNext();
+            const isFinal = head.endSlice >= packed.slices;
+            if (isFinal) requestDone = true;
+            const ok = socket.write(wrapRequestFrames(framed, isFinal, chunkedRequest));
+            sentSlices = head.endSlice;
+            if (isFinal && sentSlices === packed.slices) {
+              packed.commitStreamDigest(runHash.digest('hex'));
+              return;
+            }
+            if (!ok) {
+              waitingDrain = true;
+              onDrain = () => {
+                onDrain = undefined;
+                waitingDrain = false;
+                void drainQueue();
+              };
+              socket.once('drain', onDrain);
+              return;
+            }
+          }
+        } finally {
+          pumping = false;
+        }
+      };
+      void drainQueue();
     };
     const afterEnd = () => {
       if (!chunked?.done || settled) return;
@@ -2194,14 +2531,19 @@ function runFrameStream(
     afterEnd();
     if (settled) return;
     socket.resume();
-    if (answer) return;
+    if (answer && !chunkedRequest) return;
     if (input instanceof PackedInput && input.slices) writePackedInput(input);
     else if (Buffer.isBuffer(input) && input.length) writeBatchedInput(input);
-    else if (!socket.destroyed) socket.write(INPUT_END);
+    else if (!socket.destroyed) {
+      requestDone = true;
+      socket.write(chunkedRequest ? encodeHttpChunk(INPUT_END, true) : INPUT_END);
+    }
   });
 }
 
 class RefreshSessionError extends Error {}
+/** A pre-HOST-F Door rejected a chunked frame POST and closed the probe socket: bind a fresh session and use 101 Upgrade. */
+class FallbackUpgradeError extends Error {}
 /** A Door that said copy_zstd refused `compression` and its connection went with it: the copy goes again, as it is. */
 class RetryPlainCopy extends Error {}
 
@@ -2809,10 +3151,10 @@ function siteRefusal(status: number, parsed: Record<string, unknown>, plain: boo
 /** The path of a batch of creates on the site, `{ creates: [body, ...] }` answered `{ results: [{ status, body }] }`. */
 const CREATE_BATCH_PATH = '/api/v1/sandboxes/batch';
 /**
- * The most creates in one batch call. The site takes up to 128; 50 keeps each answer small, so the creates of one
- * turn go as parallel calls of about equal size: 100 creates as two calls of 50.
+ * The most creates in one batch call. The site takes up to 128 and coalesces up to 100; 100 sends a 100-sandbox
+ * burst in one HTTP/2 call, and splits larger bursts into parallel calls of about equal size.
  */
-const CREATE_BATCH_MOST = 50;
+const CREATE_BATCH_MOST = 100;
 /** Batch refusals that come before the site read any create of it: its creates go alone. */
 const BATCH_REFUSED_UNREAD = new Set([400, 404, 405, 413, 415, 422]);
 
@@ -3017,6 +3359,12 @@ export class AmberClient {
   readonly #knownSnapshots = new Set<string>();
   /** Doors, by machine, that answered frames in a body by asking for a switch: they are older than PLC-22. */
   readonly #switchOnlyDoors = new Set<string>();
+  /** Doors, by machine, confirmed to accept keep-alive chunked `application/x-amber-frames` POST streams (HOST-F). */
+  readonly #chunkedFrameDoors = new Set<string>();
+  /** Doors, by machine, that refused chunked `application/x-amber-frames` POST streams (pre-HOST-F). */
+  readonly #noChunkedFrameDoors = new Set<string>();
+  /** Single-flight first chunked-frame POST probe per machine so concurrent uploads do not probe redundantly. */
+  readonly #chunkedFrameProbes = new Map<string, Promise<void>>();
   /**
    * Doors, by machine, whose last answer to a create, a fork or a session said `copy_zstd: true`: their copies go packed
    * with zstd. A Door that never said it, as a host from before it, is never sent `compression`.
@@ -3096,9 +3444,17 @@ export class AmberClient {
     activeBoxOps: number;
     epoch: number | undefined;
     copyZstdDoors: number;
+    chunkedFrameDoors: number;
+    noChunkedFrameDoors: number;
+    idleDoors: number;
   } {
+    let idleDoors = 0;
+    for (const list of this.#idleDoors.values()) idleDoors += list.length;
     return {
       copyZstdDoors: this.#copyZstdDoors.size,
+      chunkedFrameDoors: this.#chunkedFrameDoors.size,
+      noChunkedFrameDoors: this.#noChunkedFrameDoors.size,
+      idleDoors,
       boxEpochs: this.#boxEpochs.size,
       sessionSeeds: this.#sessions.size,
       boxHomes: this.#boxHomes.size,
@@ -3142,6 +3498,9 @@ export class AmberClient {
     this.#boxCommand.clear();
     this.#boxVolumes.clear();
     this.#switchOnlyDoors.clear();
+    this.#chunkedFrameDoors.clear();
+    this.#noChunkedFrameDoors.clear();
+    this.#chunkedFrameProbes.clear();
     this.#copyZstdDoors.clear();
     for (const id of new Set([...this.#readySessions.keys(), ...this.#prewarmJobs.keys(), ...this.#sessions.keys()])) {
       this.evictSandbox(id);
@@ -3545,9 +3904,15 @@ export class AmberClient {
     }
   }
 
-  /** Puts a socket that has just had a whole keep-alive reply into the idle pool for its box's Door. */
+  /** Puts a socket that has just had a whole keep-alive reply into the idle pool for its Door `(sname, host, port, pin)`. */
   private keepDoor(placement: PlacementAnswer, socket: tls.TLSSocket): void {
-    if (socket.destroyed || !socket.writable || socket.readableLength > 0) {
+    if (
+      this.#closed
+      || socket.destroyed
+      || !socket.writable
+      || socket.readableEnded
+      || socket.readableLength > 0
+    ) {
       socket.destroy();
       return;
     }
@@ -3599,24 +3964,19 @@ export class AmberClient {
     capIdleDoorsOnHost(doorHost);
   }
 
-  /** Closes every idle socket to one box's Door, so a destroyed box holds none of the Door's per-address slots. */
-  private dropIdleDoors(placement: PlacementAnswer): void {
-    const key = doorKey(placement);
-    const idle = this.#idleDoors.get(key);
-    this.#idleDoors.delete(key);
-    for (const entry of idle ?? []) {
-      entry.detach();
-      entry.socket.destroy();
-    }
-  }
-
   private takeIdleDoor(placement: PlacementAnswer): tls.TLSSocket | undefined {
     const key = doorKey(placement);
     const idle = this.#idleDoors.get(key);
     while (idle?.length) {
       const entry = idle.pop()!;
       entry.detach();
-      if (!entry.socket.destroyed && entry.socket.writable && Date.now() - entry.since < DOOR_IDLE_TTL_MS) {
+      if (
+        !entry.socket.destroyed
+        && entry.socket.writable
+        && !entry.socket.readableEnded
+        && entry.socket.readableLength === 0
+        && Date.now() - entry.since < DOOR_IDLE_TTL_MS
+      ) {
         if (!idle.length) this.#idleDoors.delete(key);
         return entry.socket;
       }
@@ -3718,8 +4078,9 @@ export class AmberClient {
   ): Promise<{ reply: HttpReply; sessionParked: boolean }> {
     const raw = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
     const seed = keepIdle ? options.bindSession?.seed : undefined;
-    // Create, fork and delete passes are single-use, so they go on a fresh socket and are never replayed.
-    const { reply, socket } = await this.doorRequest(
+    // Unbound Door sockets keyed by `(sname, host, port, pin, nextPin)` can carry the next create, fork or delete on
+    // the same host without a fresh TCP + TLS handshake.
+    const { reply, socket, retriedFromPool } = await this.doorRequest(
       placement,
       buildRawRequest({
         method,
@@ -3730,7 +4091,7 @@ export class AmberClient {
         idempotencyKey,
         sessionPass: seed && !seed.used ? seed.pass : undefined,
       }),
-      false,
+      true,
       options.timeoutMs ?? this.#config.timeoutMs,
       options.signal,
       options.unrefSocket ?? false,
@@ -3743,7 +4104,8 @@ export class AmberClient {
       && boundValues?.length === 1
       && boundValues[0] === '1',
     );
-    if (sessionBound && seed) seed.used = true;
+    // A pooled redial after `no_reply` may have spent `seed.pass` on the first socket, so we never reuse that seed.
+    if ((sessionBound || retriedFromPool) && seed) seed.used = true;
     const reusable = keepIdle
       && canKeepHttpReply(reply)
       && !socket.destroyed
@@ -3806,7 +4168,7 @@ export class AmberClient {
     };
   }
 
-  /** Drops cached credentials, idle Doors, and prewarmed sessions for one sandbox. */
+  /** Drops cached credentials and prewarmed sessions for one sandbox while keeping unbound host-keyed `#idleDoors`. */
   private evictSandbox(id: string): void {
     this.bumpEpoch(id);
     this.#prewarmJobs.delete(id);
@@ -3815,9 +4177,6 @@ export class AmberClient {
       this.#prewarmControllers.delete(id);
       for (const controller of controllers) controller.abort();
     }
-    const placements: PlacementAnswer[] = [];
-    const known = this.#sessions.get(id)?.placement;
-    if (known) placements.push(known);
     this.#sessions.delete(id);
     // Short operations that wait for a lane bind sessions of their own, as the sandbox's state starts again.
     const lanes = this.#lanes.get(id);
@@ -3826,11 +4185,9 @@ export class AmberClient {
     const ready = this.#readySessions.get(id);
     this.#readySessions.delete(id);
     for (const parked of ready ?? []) {
-      placements.push(parked.placement);
       parked.idleEntry.detach();
       parked.socket.destroy();
     }
-    for (const placement of placements) this.dropIdleDoors(placement);
     this.pruneBoxEpochs();
   }
 
@@ -4415,7 +4772,8 @@ export class AmberClient {
     boxId(id);
     const endBoxOp = this.beginBoxOp(id);
     try {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      let fallbackRetried = false;
+      for (let attempt = 0; attempt < 2;) {
         const epoch = this.epochOf(id);
         const lanes = short ? this.lanesOf(id, epoch) : undefined;
         let bound: BoundSession | undefined;
@@ -4443,9 +4801,14 @@ export class AmberClient {
           if (!handed && this.epochOf(id) === epoch) this.schedulePrewarm(id);
           return result;
         } catch (error) {
+          if (error instanceof FallbackUpgradeError && !fallbackRetried) {
+            fallbackRetried = true;
+            continue;
+          }
           // A second stale session ends the loop, with an error that says so.
           if (error instanceof RefreshSessionError) {
             this.evictSandbox(id);
+            attempt += 1;
             continue;
           }
           throw error;
@@ -4498,6 +4861,7 @@ export class AmberClient {
     const known = packs(this.#sessions.get(id)?.placement) ? packed() : undefined;
     const short = (known ? known.bodySize !== undefined : framedSize(plainStart, input) !== undefined)
       && !this.switchesOnly(id);
+    let forceUpgrade = false;
     return this.withSession(id, async (socket, placement, fromCache) => {
       let zstd = packs(placement);
       for (;;) {
@@ -4505,7 +4869,7 @@ export class AmberClient {
         const packedInput = zstd ? packed() : undefined;
         const streamOptions = zstd && codec && options.copyZstd === 'out' ? { ...options, unpackStdout: codec.unpack } : options;
         // A stream that fits in one request body goes in it, so the connection and its session serve the next request.
-        const framed = this.#switchOnlyDoors.has(placement.mid)
+        const framed = this.#switchOnlyDoors.has(placement.mid) || forceUpgrade
           ? undefined
           : packedInput ? packedInput.body() : framesInBody(start, input);
         if (framed) {
@@ -4535,6 +4899,81 @@ export class AmberClient {
           // A Door older than PLC-22: this stream and the next ones to it switch to frames.
           this.#switchOnlyDoors.add(placement.mid);
           if (!keepsConnection(reply) || reply.earlyBytes.length) throw new RefreshSessionError();
+        }
+        const canTryChunked = !forceUpgrade
+          && !this.#switchOnlyDoors.has(placement.mid)
+          && !this.#noChunkedFrameDoors.has(placement.mid)
+          && Boolean(input?.length)
+          && (input?.length ?? 0) <= MAX_CHUNKED_COPY_IN_BYTES
+          && start.length <= MAX_FRAME_BYTES;
+        if (canTryChunked) {
+          const inFlightProbe = !this.#chunkedFrameDoors.has(placement.mid)
+            ? this.#chunkedFrameProbes.get(placement.mid)
+            : undefined;
+          if (inFlightProbe) await inFlightProbe;
+        }
+        if (
+          !forceUpgrade
+          && !this.#switchOnlyDoors.has(placement.mid)
+          && !this.#noChunkedFrameDoors.has(placement.mid)
+          && Boolean(input?.length)
+          && (input?.length ?? 0) <= MAX_CHUNKED_COPY_IN_BYTES
+          && start.length <= MAX_FRAME_BYTES
+        ) {
+          let finishProbe: (() => void) | undefined;
+          if (!this.#chunkedFrameDoors.has(placement.mid) && !this.#chunkedFrameProbes.has(placement.mid)) {
+            const probe = new Promise<void>((resolve) => {
+              finishProbe = () => {
+                if (this.#chunkedFrameProbes.get(placement.mid) === probe) {
+                  this.#chunkedFrameProbes.delete(placement.mid);
+                }
+                resolve();
+              };
+            });
+            this.#chunkedFrameProbes.set(placement.mid, probe);
+          }
+          let reply: HttpReply;
+          try {
+            reply = await rawExchange(socket, buildRawRequest({
+              method: 'POST',
+              target,
+              host: placement.sname,
+              body: encodeStartFrame(start),
+              contentType: FRAMES_TYPE,
+              chunked: true,
+            }), this.#config.timeoutMs, undefined, true);
+          } finally {
+            finishProbe?.();
+          }
+          if (reply.status === 200 && hasFramesType(reply.headers)) {
+            if (!isChunked(reply.headers)) throw safeError('Amber Door answered a stream without chunked encoding');
+            if (!this.#closed) this.#chunkedFrameDoors.add(placement.mid);
+            return runFrameStream(
+              socket,
+              reply.earlyBytes,
+              packedInput ?? input,
+              timeoutMs,
+              streamOptions,
+              { keep: keepsConnection(reply), chunkedRequest: true },
+            );
+          }
+          if (isMoved(reply) || (fromCache && reply.status === 401)) throw new RefreshSessionError();
+          if (zstd && refusesCompression(reply)) {
+            this.#copyZstdDoors.delete(placement.mid);
+            throw new RetryPlainCopy();
+          }
+          if (refusesChunkedFrames(reply)) {
+            if (!this.#closed) {
+              if (asksForSwitch(reply)) this.#switchOnlyDoors.add(placement.mid);
+              if (!this.#chunkedFrameDoors.has(placement.mid) || reply.status !== 413) {
+                this.#chunkedFrameDoors.delete(placement.mid);
+                this.#noChunkedFrameDoors.add(placement.mid);
+              }
+            }
+            forceUpgrade = true;
+            throw new FallbackUpgradeError();
+          }
+          throw doorReplyError(reply);
         }
         const reply = await rawExchange(socket, buildRawRequest({
           method: 'POST',
@@ -5453,13 +5892,13 @@ export class AmberClient {
     } catch {
       return;
     }
-    this.dropIdleDoors(placement);
     const cleanupTimeoutMs = Math.min(this.#config.timeoutMs, 5_000);
     const deadlineMs = Date.now() + cleanupTimeoutMs;
     const controller = new AbortController();
     this.#deleteControllers.add(controller);
     // Fleet-manager deletion is authoritative; Door teardown runs asynchronously behind a 2-slot per-Door
-    // cap so foreground creates/execs are never starved of unproven Door slots, and never keeps Node alive.
+    // cap so foreground creates/execs are never starved of unproven Door slots, and parks the unbound Door
+    // socket unref'd in `#idleDoors` so sequential creates on the same host reuse it without hanging Node.
     // A box that held a volume waits for it, within the same bound.
     const doorDelete = (async () => {
       const releaseBgSlot = await doorBgDeleteSlots(placement).acquire(cleanupTimeoutMs, controller.signal);
@@ -5473,7 +5912,7 @@ export class AmberClient {
           `/v1/boxes/${encodeURIComponent(id)}`,
           undefined,
           undefined,
-          false,
+          true,
           {
             timeoutMs: remMs,
             signal: controller.signal,
@@ -5488,7 +5927,6 @@ export class AmberClient {
       .catch(() => undefined)
       .finally(() => {
         this.#deleteControllers.delete(controller);
-        this.dropIdleDoors(placement);
       });
     if (!hadVolume) return;
     // The wait for a Door slot has an unref'd timer: this one keeps Node running for the same bound.
