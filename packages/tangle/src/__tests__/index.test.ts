@@ -53,6 +53,41 @@ it('sends explicit agent and runtime choices on create and preserves the server 
   }
 });
 
+it('asks for a root sandbox only when user is root, and refuses any other user before the create', async () => {
+  const requests: Record<string, unknown>[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/sandboxes') {
+      res.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 'VALIDATION_ERROR', message: 'Test receiver recorded the create request.' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const defaults = tangle({ apiKey: 'test-only', baseUrl });
+    const root = tangle({ apiKey: 'test-only', baseUrl, user: 'root' });
+    const refusal = { status: 400, code: 'VALIDATION_ERROR' };
+    await expect(defaults.instances.create({})).rejects.toMatchObject(refusal);
+    await expect(defaults.instances.create({ user: 'root' })).rejects.toMatchObject(refusal);
+    await expect(root.instances.create({})).rejects.toMatchObject(refusal);
+    await expect(defaults.instances.create({ user: 'postgres' })).rejects.toThrow(/user must be 'root'/);
+    await expect(root.instances.create({ user: '' })).rejects.toThrow(/user must be 'root'/);
+    expect(requests).toHaveLength(3);
+    expect(requests[0]).not.toHaveProperty('privilege');
+    expect(requests.slice(1).map(request => request.privilege)).toEqual(['rootless', 'rootless']);
+    for (const request of requests) expect(request).not.toHaveProperty('user');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 it('sends a timeout as both the lifetime and the idle window, so an idle box lives to its timeout', async () => {
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {

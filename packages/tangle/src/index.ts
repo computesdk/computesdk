@@ -32,6 +32,11 @@ export interface TangleConfig {
   agent?: boolean;
   /** Tangle isolation runtime. Omit to let the platform place the sandbox. */
   runtimeBackend?: CreateSandboxOptions['runtime'];
+  /**
+   * Set `'root'` to run every command as root inside the sandbox. Omit to keep the default user.
+   * Root sandboxes run on the Firecracker runtime.
+   */
+  user?: 'root';
   /** Default CPU cores. */
   cpu?: number;
   /** Default memory in MB. */
@@ -150,6 +155,10 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
   if (agent !== undefined && typeof agent !== 'boolean') {
     throw new TypeError('Tangle agent must be a boolean.');
   }
+  const user: unknown = options.user === undefined ? config.user : options.user;
+  if (user !== undefined && user !== 'root') {
+    throw new TypeError("Tangle user must be 'root'; omit it to run commands as the default user.");
+  }
   if (options.ownerContext !== undefined && options.ownerContext !== 'inherit' && options.ownerContext !== 'isolated') {
     throw new TypeError('Tangle ownerContext must be inherit or isolated.');
   }
@@ -170,6 +179,9 @@ function createOptions(config: TangleConfig, options: TangleCreateOptions): Crea
     ownerContext: options.ownerContext,
     ...(agent !== undefined ? { agent } : {}),
     ...(runtimeBackend !== undefined ? { runtime: runtimeBackend } : {}),
+    // Root of the sandbox's own user namespace. The API refuses a create it cannot give root,
+    // so a sandbox never falls back to the default user.
+    ...(user === 'root' ? { privilege: 'rootless' as const } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
     ...(cpuCores !== undefined || memoryMB !== undefined || diskGB !== undefined
