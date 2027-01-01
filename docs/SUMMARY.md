@@ -83,6 +83,7 @@
   * [Groundbox](providers/groundbox.md)
   * [Heaven](providers/heaven.md)
   * [HopX](providers/hopx.md)
+  * [House](providers/house.md)
   * [inis.run](providers/inis.md)
   * [InstaBox](providers/instabox.md)
   * [Isorun](providers/isorun.md)
