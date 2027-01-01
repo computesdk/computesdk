@@ -15,6 +15,7 @@ vi.mock('../actions.js', async (importOriginal) => {
 
 const { registerSandboxesCommands } = await import('../sandboxes.js');
 const { polling } = await import('../conversation.js');
+const { client } = await import('../actions.js');
 
 const ID = '6f1c0e2a-1111-4222-8333-944455556666';
 
@@ -90,6 +91,34 @@ describe('compute sandboxes prompt / replies', () => {
     expect(printed()).toContain('agent pi');
   });
 
+  it('takes --org on prompt and replies and hands it to the client', async () => {
+    post.mockResolvedValueOnce({ turn: turn('queued'), sandbox: { sandboxId: ID, pageUrl: 'x' } });
+    await run(['sandboxes', 'prompt', ID, 'hi', '--org', 'acme']);
+    expect(post).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/messages`, { message: 'hi' });
+    expect(vi.mocked(client).mock.calls.at(-1)?.[0]).toMatchObject({ org: 'acme' });
+    get.mockResolvedValueOnce(conversation(turn('done')));
+    await run(['instances', 'replies', ID, '--org', 'other-org']);
+    expect(get).toHaveBeenCalledWith(`/api/v1/sandboxes/${ID}/messages`, { limit: undefined, turnId: undefined });
+    expect(vi.mocked(client).mock.calls.at(-1)?.[0]).toMatchObject({ org: 'other-org' });
+  });
+
+  it('replies --wait gives up at --wait-timeout with exit 1', async () => {
+    get.mockResolvedValue(conversation(turn('running')));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + get.mock.calls.length * 60_000);
+    await run(['sandboxes', 'replies', ID, '--wait', '--wait-timeout', '2m']);
+    clock.mockRestore();
+    expect(get.mock.calls.length).toBeLessThan(6);
+    expect(process.exitCode).toBe(1);
+    expect(err.mock.calls.flat().join('\n')).toContain('Still running after --wait-timeout');
+  });
+
+  it('replies refuses a bad --wait-timeout before calling the platform', async () => {
+    await run(['sandboxes', 'replies', ID, '--wait', '--wait-timeout', 'soon']);
+    expect(get).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it('a 409 (no harness module, AgentBox, paused) surfaces as an error', async () => {
     const { ActionsApiError } = await import('../actions-client.js');
     post.mockRejectedValueOnce(new ActionsApiError(409, 'This sandbox has no agent harness module'));
@@ -115,6 +144,14 @@ describe('compute sandboxes fleet', () => {
     expect(printed()).toContain('fleet fl-1  pi  2/2 created');
     expect(printed()).toContain('turn t-1 queued');
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it('takes --org and hands it to the client', async () => {
+    post.mockResolvedValueOnce({ fleet: { id: 'fl-3', count: 1, harness: 'pi', created: 1, failed: 0 }, sandboxes: [{ index: 0, sandbox: fleetBox(0), turn: null }], errors: [] });
+    await run(['sandboxes', 'fleet', '--count', '1', '--module', 'pi', '--org', 'acme']);
+    expect(post).toHaveBeenCalledWith('/api/v1/sandboxes/fleet', expect.objectContaining({ count: 1, modules: ['pi'] }));
+    expect(post.mock.calls[0][1]).not.toHaveProperty('org');
+    expect(vi.mocked(client).mock.calls.at(-1)?.[0]).toMatchObject({ org: 'acme' });
   });
 
   it('takes one prompt per sandbox from --prompts-file, and exits 1 on a partial fleet', async () => {

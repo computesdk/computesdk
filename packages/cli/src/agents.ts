@@ -389,7 +389,8 @@ export function registerAgentsCommands(program: Command): void {
       .description('An agent\'s conversation, newest turn first: prompts, state, what it is doing, replies')
       .option('--limit <n>', 'how many turns (default 5)')
       .option('--turn <turnId>', 'one turn, with its whole reply')
-      .option('--wait', 'hold while the newest (or --turn) turn is queued or running'),
+      .option('--wait', 'hold while the newest (or --turn) turn is queued or running')
+      .option('--wait-timeout <duration>', 'with --wait: give up after this long (default 30m)'),
   ).action(async (id: string, opts: RepliesOpts) => {
     await repliesCommand(agentPath(id), opts);
   });
@@ -422,7 +423,7 @@ export function registerAgentsCommands(program: Command): void {
 // ─── prompt / replies, shared with `compute sandboxes prompt|replies` ────────
 
 export type PromptOpts = CommonOpts & { file?: string; new?: boolean; wait?: boolean; waitTimeout?: string };
-export type RepliesOpts = CommonOpts & { limit?: string; turn?: string; wait?: boolean };
+export type RepliesOpts = CommonOpts & { limit?: string; turn?: string; wait?: boolean; waitTimeout?: string };
 
 /** POST `<base>/messages`, then (`--wait`) poll the turn until it ends. */
 export async function promptCommand(base: string, noun: 'agents' | 'sandboxes', id: string, message: string | undefined, opts: PromptOpts): Promise<void> {
@@ -454,13 +455,17 @@ export async function promptCommand(base: string, noun: 'agents' | 'sandboxes', 
 export async function repliesCommand(base: string, opts: RepliesOpts): Promise<void> {
   try {
     if (opts.limit !== undefined && !/^\d+$/.test(opts.limit)) throw new Error('--limit must be a whole number');
+    const budgetMs = opts.waitTimeout ? parseDuration(opts.waitTimeout, '--wait-timeout') : TURN_WAIT_MS;
     const c = await client(opts);
     if (!opts.wait) {
       output(opts, await readConversation(c, base, { limit: opts.limit, turnId: opts.turn }), (r) => printConversation(r.conversation));
       return;
     }
-    const { conversation, turn, timedOut } = await waitForTurn(c, base, { turnId: opts.turn, limit: opts.limit, budgetMs: TURN_WAIT_MS, quiet: opts.json });
-    output(opts, { conversation }, (r) => printConversation(r.conversation));
+    const { conversation, turn, timedOut } = await waitForTurn(c, base, { turnId: opts.turn, limit: opts.limit, budgetMs, quiet: opts.json });
+    output(opts, { conversation }, (r) => {
+      printConversation(r.conversation);
+      if (timedOut && turn) console.error(pc.yellow(`Still ${safeTerm(turn.state)} after --wait-timeout`));
+    });
     process.exitCode = turn ? turnExitCode(turn, timedOut) : undefined;
   } catch (e) {
     fail(e, opts);

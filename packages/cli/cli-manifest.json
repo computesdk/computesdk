@@ -3685,6 +3685,7 @@
         "--wait-timeout",
         "--api-key",
         "--base-url",
+        "--org",
         "--allow-untrusted-host",
         "--json",
         "--help"
@@ -3725,8 +3726,10 @@
         "--limit",
         "--turn",
         "--wait",
+        "--wait-timeout",
         "--api-key",
         "--base-url",
+        "--org",
         "--allow-untrusted-host",
         "--json",
         "--help"
@@ -3780,6 +3783,7 @@
         "--idempotency-key",
         "--api-key",
         "--base-url",
+        "--org",
         "--allow-untrusted-host",
         "--json",
         "--help"
@@ -4877,6 +4881,7 @@
         "--limit",
         "--turn",
         "--wait",
+        "--wait-timeout",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",

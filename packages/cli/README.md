@@ -430,8 +430,8 @@ compute agents destroy $ID -y
 compute agents model-sources                      # subscriptions and gateways: --subscription claude|chatgpt, --gateway <id> --model <id>
 ```
 
-`prompt --wait` exits 1 unless the turn ends `done` (failed, interrupted, or
-still running at `--wait-timeout`, default 30m). One turn runs at a time: a
+`prompt --wait` and `replies --wait` exit 1 unless the turn ends `done` (failed,
+interrupted, or still running at `--wait-timeout`, default 30m). One turn runs at a time: a
 prompt sent while one runs is refused (409).
 
 Any sandbox created with a harness module (`claudecode`, `opencode`, `pi`,

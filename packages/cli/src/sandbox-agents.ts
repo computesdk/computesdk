@@ -39,6 +39,7 @@ const sandboxPath = (id: string) => `/api/v1/sandboxes/${encodeURIComponent(id)}
 const authFlags = (c: Command) =>
   c.option('--api-key <key>', 'platform API key (or COMPUTE_API_KEY)')
     .option('--base-url <url>', 'platform base URL')
+    .option('--org <slug>', 'organization slug for this command (or $COMPUTE_ORG)')
     .option('--allow-untrusted-host', 'allow non-computesdk.com base URLs')
     .option('--json', 'print the raw response');
 
@@ -105,7 +106,8 @@ export function registerSandboxAgentCommands(cmd: Command, deps: SandboxAgentDep
       .description('A sandbox agent harness\'s conversation, newest turn first: prompts, state, what it is doing, replies')
       .option('--limit <n>', 'how many turns (default 5)')
       .option('--turn <turnId>', 'one turn, with its whole reply')
-      .option('--wait', 'hold while the newest (or --turn) turn is queued or running'),
+      .option('--wait', 'hold while the newest (or --turn) turn is queued or running')
+      .option('--wait-timeout <duration>', 'with --wait: give up after this long (default 30m)'),
   ).action(async (argId: string | undefined, opts: RepliesOpts) => {
     let id: string;
     try {

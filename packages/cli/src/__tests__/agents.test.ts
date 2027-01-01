@@ -299,6 +299,24 @@ describe('compute agents prompt / replies', () => {
     expect(printed()).toContain('Fixed it.');
   });
 
+  it('replies --wait gives up at --wait-timeout with exit 1, as prompt --wait does', async () => {
+    get.mockResolvedValue(conversation(turn('running')));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + get.mock.calls.length * 60_000);
+    await run(['agents', 'replies', ID, '--turn', 't-1', '--wait', '--wait-timeout', '2m']);
+    clock.mockRestore();
+    expect(get).toHaveBeenCalledWith(`/api/v1/agents/${ID}/messages`, { limit: undefined, turnId: 't-1' });
+    expect(get.mock.calls.length).toBeLessThan(6);
+    expect(process.exitCode).toBe(1);
+    expect(err.mock.calls.flat().join('\n')).toContain('Still running after --wait-timeout');
+  });
+
+  it('replies refuses a bad --wait-timeout before calling the platform', async () => {
+    await run(['agents', 'replies', ID, '--wait', '--wait-timeout', 'soon']);
+    expect(get).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it('replies refuses a non-numeric --limit', async () => {
     await run(['agents', 'replies', ID, '--limit', 'all']);
     expect(get).not.toHaveBeenCalled();
