@@ -44,6 +44,7 @@ import { registerBillingCommands } from './sandbox-billing.js';
 import { syncOnce, sourceFilter, type SyncPlan } from './sync.js';
 import { localTree } from './sync-fs.js';
 import { creationClient } from './onboarding.js';
+import { registerSandboxAgentCommands } from './sandbox-agents.js';
 import { addGroupFlags, createGroup, groupFields, printGroup, printGroupNextSteps, registerGroupCommands, type GroupFlagOpts } from './groups.js';
 import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
@@ -1134,6 +1135,11 @@ export function registerSandboxesCommands(program: Command): void {
 
   registerSandboxOperations(cmd);
   registerGroupCommands(cmd);
+  registerSandboxAgentCommands(cmd, {
+    addCreateFlags,
+    buildCreateBody: (opts) => buildCreateBody(opts as CreateFlagOpts),
+    resolveId: (argId, opts) => requireUuidOrImplicit(argId, opts).id,
+  });
 
   // Each spelling needs its own Command (Commander stores parser state and
   // its parent on the object); both sets use the registrations below.

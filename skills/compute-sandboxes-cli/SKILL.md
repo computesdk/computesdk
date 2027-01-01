@@ -126,7 +126,17 @@ compute sandboxes create --template claude-code --prompt "Fix the failing test i
 compute templates list --json        # the harness and org templates you can start from
 ```
 
-Over MCP the same is `create_sandbox` with `template` and `prompt`, then `prompt_agentbox` / `get_agentbox_replies` to talk to it (the tool names keep the older `agentbox` spelling). `compute agents …` is a separate product: managed agent configs whose sessions run on routed sandboxes. Shortcuts: `run` does create→spawn→stream→destroy in one command; `serve` does spawn→wait-for-port→print-URL.
+Talk to it afterwards, and fan out:
+
+```bash
+compute sandboxes prompt $ID "Now run the tests" --wait        # a follow-up continues the session; --new starts another
+compute sandboxes replies $ID --limit 3 --json
+compute sandboxes fleet --count 10 --module pi --prompt "Review one package each" --json   # up to 50 promptable sandboxes
+compute agents create pi --prompt "…" --wait --json               # a persistent agent: prompt, replies, pause, resume, destroy
+compute tasks start --repo owner/repo --brief "…" --deliver pr --wait   # a coding task on its own sandbox (or a fleet: --tasks-file)
+```
+
+Over MCP the same are `prompt_sandbox` / `get_sandbox_replies` / `create_sandbox_fleet`, `create_agent` / `prompt_agent` / `get_agent_replies`, and `start_coding_tasks`. `--wait` exits 1 unless the turn (or task) ends done. Shortcuts: `run` does create→spawn→stream→destroy in one command; `serve` does spawn→wait-for-port→print-URL.
 
 ## Current instance
 

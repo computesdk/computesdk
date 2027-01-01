@@ -202,6 +202,29 @@ sets the org's routing rule. See the [CLI README](../../packages/cli/README.md#p
 
 See [command execution](../cli/execution.md) for argv handling, timeouts, streaming and detached jobs.
 
+## Agents and coding tasks
+
+`compute agents` (alias `ag`) drives `/api/v1/agents`: an agent is a
+persistent sandbox running an agent harness (Claude Code, OpenCode, Pi,
+Hermes, …) you keep talking to. `compute sandboxes prompt|replies|fleet` does
+the same for any sandbox created with a harness module (`--module pi`), and up
+to 50 at once. `compute tasks` drives `/api/v1/tasks`: a coding agent works a
+GitHub repo on its own sandbox and hands back a reply, files or a pull request.
+
+```sh
+compute agents create pi --prompt "Summarize the repo" --repo acme/app --wait
+compute agents prompt <agentId> "Now fix the failing test" --wait
+compute agents replies <agentId> --limit 3
+compute agents pause|resume|destroy <agentId>
+compute sandboxes fleet --count 10 --module pi --prompt "Review one package each"
+compute tasks start --repo acme/app --brief "Fix the flaky test" --deliver pr --wait
+compute tasks list --fleet nightly --state needs_input
+compute tasks answer|revise|cancel|files <taskId>
+```
+
+`--wait` exits 1 unless the turn or task ends done. Every command takes
+`--json`.
+
 ## Project creation and sync
 
 See [project sync](../cli/project-sync.md) for provider-first project creation, endpoint syntax, ignore rules, watch mode and retained captures.

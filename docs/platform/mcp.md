@@ -84,9 +84,10 @@ Settings changes, provider keys and repo controls also need you to be an org own
 
 **Agents on sandboxes**
 
-- Start a sandbox with an agent harness (Claude Code, Codex, OpenCode, Pi, Hermes, …) and a first prompt: `create_sandbox` with `template` and `prompt`, or `create_agentbox`. Then talk to it (`prompt_agentbox`, `get_agentbox_replies`).
+- Create an agent (a persistent sandbox running Claude Code, OpenCode, Pi, Hermes, …), prompt it and read its replies (`create_agent`, `prompt_agent`, `get_agent_replies`); list, pause, resume and destroy agents (`list_agents`, `get_agent`, `pause_agent`, `resume_agent`, `destroy_agent`).
+- Any sandbox created with a harness module (`claudecode`, `opencode`, `pi`, `codex`) takes prompts too (`prompt_sandbox`, `get_sandbox_replies`), and `create_sandbox_fleet` creates up to 50 of them at once, each with its own first prompt.
 - Hand a coding task to an agent on its own sandbox and follow it (`start_coding_tasks`, `get_coding_task`, `answer_coding_task`, `revise_coding_task`, `get_coding_task_files`, `cancel_coding_task`).
-- The `agentbox` in these tool names is an older spelling; the sandbox is a normal sandbox, listed and destroyed like any other.
+- An agent is a normal sandbox: its id is its sandbox id, listed and destroyed like any other. The CLI twin is `compute agents`, `compute sandboxes prompt|replies|fleet` and `compute tasks`.
 
 **GPUs**
 
@@ -118,14 +119,14 @@ This list is generated from the server's own tool definitions (`lib/mcp/tools.ts
 
 <!-- mcp-tools:start — generated from benchmarks-platform lib/mcp/tools.ts by scripts/mcp-docs.mjs; do not edit by hand -->
 
-135 tools in total: an assistant connected with OAuth sees 117; an org API key sees all 135 (the other 18 in Actions (CI), Benchmarks, Billing, Organization need first-party scopes). Each tool is a **Read** (changes nothing), a **Write** (changes something you can undo) or a **Sensitive write** (`destructiveHint: true`: it can't be undone, spends money or compute, runs code, makes something public or reaches org-wide access, so a client should ask first). Every tool publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` annotations, its scopes and its full input schema in `tools/list`.
+141 tools in total: an assistant connected with OAuth sees 123; an org API key sees all 141 (the other 18 in Actions (CI), Benchmarks, Billing, Organization need first-party scopes). Each tool is a **Read** (changes nothing), a **Write** (changes something you can undo) or a **Sensitive write** (`destructiveHint: true`: it can't be undone, spends money or compute, runs code, makes something public or reaches org-wide access, so a client should ask first). Every tool publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` annotations, its scopes and its full input schema in `tools/list`.
 
 ### Permissions (scopes)
 
 | Scope | Who can hold it | Allows | Tools |
 |---|---|---|---|
-| `sandboxes:read` | OAuth assistants and API keys | List and inspect your sandboxes, files, processes, and URLs | 27 |
-| `sandboxes:write` | OAuth assistants and API keys | Create and destroy sandboxes, run commands, write files and processes | 32 |
+| `sandboxes:read` | OAuth assistants and API keys | List and inspect your sandboxes, files, processes, and URLs | 29 |
+| `sandboxes:write` | OAuth assistants and API keys | Create and destroy sandboxes, run commands, write files and processes | 36 |
 | `actions:read` | OAuth assistants and API keys | Read Actions runs, jobs, logs, and settings | 17 |
 | `actions:write` | OAuth assistants and API keys | Dispatch and manage Actions runs and settings | 10 |
 | `providers:read` | OAuth assistants and API keys | List your BYOK providers, their key status, and rates | 2 |
@@ -179,15 +180,16 @@ Price, plan, create and drive sandboxes: commands, processes, files, preview URL
 | `wait_process` | Read | `sandboxes:read` | Wait up to 20 seconds for a process to finish. |
 | `kill_process` | Sensitive write | `sandboxes:write` | Kill a daemon process inside the sandbox. |
 
-### Sandbox settings (4)
+### Sandbox settings (5)
 
-The org's sandbox placement settings, options and spend.
+The org's sandbox placement settings, options (and the GPU catalog) and spend.
 
 | Tool | Type | Permission | What it does |
 |---|---|---|---|
 | `sandboxes_get_settings` | Read | `sandboxes:read` | The org's sandbox placement settings, as GET /api/v1/sandboxes/settings answers them: `providerOrder` (empty inherits `actionsProviderOrder`) and `warmPool` (pre-warmed boxes per provider[:region] entry on the org's own key). |
 | `sandboxes_update_settings` | Sensitive write | `sandboxes:write` | Change the org's sandbox placement settings; send at least one field. |
 | `sandboxes_get_options` | Read | `sandboxes:read` | What the org can create sandboxes on, in the order its router tries them, as GET /api/v1/sandboxes/options answers it: `byok` (the org's BYOK routing: `only` means never use ComputeSDK's managed accounts; `modes` maps a provider to first (its key, then the managed account),… |
+| `gpus_get_options` | Read | `sandboxes:read` | Pre-GA, for organizations on the GPU access list (403 gpu_not_enabled otherwise): the GPU catalog, as GET /api/v1/gpus/options answers it. |
 | `sandboxes_get_costs` | Read | `sandboxes:read` | The org's sandbox spend, as GET /api/v1/sandboxes/costs answers it: `running` and `settled` counts and USD, `totalUsd`, and `byProvider` (each with its own `running` and `settled`). |
 
 ### Sandbox groups (3)
@@ -222,20 +224,25 @@ Reusable sandbox templates, their builds and warm pools.
 | `build_sandbox_template` | Write | `sandboxes:write` | Trigger an asynchronous Stage-2 secret-free OCI cache build for a sandbox template (org-shared templates require org admin/owner; members may build their own private templates). |
 | `set_template_warm_pool` | Sensitive write | `sandboxes:write` | Configure or disable a template's warm pool (org admin/owner only). |
 
-### Agents on Sandboxes (8)
+### Agents on Sandboxes (13)
 
-Run an agent harness (Claude Code, Codex, Hermes, …) on a sandbox, prompt it and read its replies. The tool names keep the older `agentbox` spelling.
+Run an agent harness (Claude Code, OpenCode, Pi, Codex, Hermes, …) on a sandbox, prompt it and read its replies: an agent on its own persistent sandbox (create_agent, prompt_agent, get_agent_replies, …), or any sandbox with a harness module, and fleets of them (prompt_sandbox, get_sandbox_replies, create_sandbox_fleet).
 
 | Tool | Type | Permission | What it does |
 |---|---|---|---|
-| `list_agentbox_model_sources` | Read | `sandboxes:read` | The model sources you may pick for a new agent sandbox's own agent and for the sub-boxes it starts: your saved Claude and ChatGPT subscriptions (yours only) and the org's gateways, each with the create_agentbox arguments that pick it. |
-| `create_agentbox` | Write | `sandboxes:write` | Create an agent sandbox: a persistent sandbox running an agent (Claude Code, OpenCode, Hermes, …) you can hand work to and keep talking to, by the same rules as creating one on the dashboard. |
-| `create_agentbox_with_access` | Sensitive write | `sandboxes:write` | create_agentbox, plus GitHub repositories (on the org's ComputeSDK GitHub App) cloned for the box's agent with tokens for just those repos. |
-| `list_agentboxes` | Read | `sandboxes:read` | The agent sandboxes you may use, newest first (yours, your teams', the org's), each with its page link and whether its agent takes prompts. |
-| `get_agentbox` | Read | `sandboxes:read` | One agent sandbox: status, setup progress (running, ready, failed), public URLs and its page link. |
-| `prompt_agentbox` | Write | `sandboxes:write` | Send a prompt to an agent sandbox's agent (Claude Code): a turn starts on the sandbox and keeps running after this returns, with the box's own credentials and tools (it can start sub-boxes). |
-| `get_agentbox_replies` | Read | `sandboxes:read` | An agent sandbox's conversation with its agent, newest turn first: each prompt, its state (queued, running, done, failed, interrupted), what the agent is doing while it runs, and its reply. |
-| `delete_agentbox` | Sensitive write | `sandboxes:write` | Delete an agent sandbox: its VM, its disk and every agent's data on it. |
+| `list_agent_model_sources` | Read | `sandboxes:read` | The model sources you may pick for a new agent sandbox's own agent and for the sub-boxes it starts: your saved Claude and ChatGPT subscriptions (yours only) and the org's gateways, each with the create_agent arguments that pick it. |
+| `create_agent` | Write | `sandboxes:write` | Create an agent sandbox: a persistent sandbox running an agent (Claude Code, OpenCode, Pi, Hermes, …) you can hand work to and keep talking to, by the same rules as creating one on the dashboard. |
+| `create_agent_with_access` | Sensitive write | `sandboxes:write` | create_agent, plus GitHub repositories (on the org's ComputeSDK GitHub App) cloned for the box's agent with tokens for just those repos. |
+| `list_agents` | Read | `sandboxes:read` | The agent sandboxes you may use, newest first (yours, your teams', the org's), each with its page link and whether its agent takes prompts. |
+| `get_agent` | Read | `sandboxes:read` | One agent sandbox: status, setup progress (running, ready, failed), public URLs and its page link. |
+| `prompt_agent` | Write | `sandboxes:write` | Send a prompt to an agent sandbox's agent (Claude Code, OpenCode or Pi, each through its harness adapter): a turn starts on the sandbox and keeps running after this returns, with the box's own credentials and tools (it can start sub-boxes). |
+| `get_agent_replies` | Read | `sandboxes:read` | An agent sandbox's conversation with its agent, newest turn first: each prompt, its state (queued, running, done, failed, interrupted), what the agent is doing while it runs, and its reply. |
+| `destroy_agent` | Sensitive write | `sandboxes:write` | Destroy an agent: its sandbox's VM, its disk and every agent's data on it. |
+| `pause_agent` | Write | `sandboxes:write` | Pause an agent's sandbox at its provider: files and apps are kept and compute stops until resume_agent (pause_sandbox refuses agents). |
+| `resume_agent` | Write | `sandboxes:write` | Resume a paused agent: its apps start again with their files, and its compute bills again. |
+| `prompt_sandbox` | Write | `sandboxes:write` | Send a prompt to the agent harness on a plain sandbox created with one of the modules claudecode, opencode, pi or codex (Claude Code, OpenCode, Pi or Codex): a turn starts on the sandbox and keeps running after this returns, with the sandbox's own credentials and tools. |
+| `get_sandbox_replies` | Read | `sandboxes:read` | A plain sandbox's conversation with its agent harness, newest turn first: each prompt, its state (queued, running, done, failed, interrupted), what the agent is doing while it runs, and its reply. |
+| `create_sandbox_fleet` | Write | `sandboxes:write` | Create a fleet of up to 50 promptable sandboxes in one call: `count` sandboxes from the same create_sandbox arguments, whose `modules` include an agent harness (claudecode, opencode, pi or codex), each with its own conversation. |
 
 ### Agent tasks (7)
 
@@ -243,7 +250,7 @@ Hand a coding task to an agent on a sandbox, follow it, answer it and collect it
 
 | Tool | Type | Permission | What it does |
 |---|---|---|---|
-| `start_coding_tasks` | Write | `sandboxes:write` | Start coding tasks: each runs a coding agent (Claude Code, OpenCode, Codex or Antigravity) on its own fresh box against a GitHub repo and reports back; keys never leave the platform. |
+| `start_coding_tasks` | Write | `sandboxes:write` | Start coding tasks: each runs a coding agent (Claude Code, OpenCode, Codex, Antigravity or Pi) on its own fresh box against a GitHub repo and reports back; keys never leave the platform. |
 | `list_coding_tasks` | Read | `sandboxes:read` | Coding tasks, newest first (started here, and by the agent sandboxes you may edit), with a count per state. |
 | `get_coding_task` | Read | `sandboxes:read` | One coding task: state (queued, starting, running, then done, failed, canceled, needs_input = it asked a question, pr_open = its PR waits for review), its reply or question, and its PR. |
 | `answer_coding_task` | Write | `sandboxes:write` | Answer a task's question (state needs_input): it resumes where it stopped, on a new box. |
@@ -261,8 +268,8 @@ Each lane's router (Sandboxes, Agents, GPUs, Actions): strategy, custom order an
 | `sandboxes_update_routing` | Sensitive write | `sandboxes:write` | Change the org's Sandboxes router; send at least one field. |
 | `actions_get_routing` | Read | `actions:read` | The org's Actions router, as GET /api/v1/actions/routing answers it: `strategy` (auto, cheapest, custom, free), `custom` (saved order, traffic split, fallback strategy), `order` (the providers it walks for `size`), `managed`, `available`, `byok` (org-wide: BYOK-only and each… |
 | `actions_update_routing` | Sensitive write | `actions:write` | Change the org's Actions router; send at least one field. |
-| `agentbox_get_routing` | Read | `sandboxes:read` | The org's AgentBoxes router, as GET /api/v1/agentbox/routing answers it: `strategy` (cheapest, custom), `custom` (saved order, traffic split, fallback strategy), `order` (the providers it walks for `size`), `managed`, `available`, `byok` (org-wide: BYOK-only and each provider's… |
-| `agentbox_update_routing` | Sensitive write | `sandboxes:write` | Change the org's AgentBoxes router; send at least one field. |
+| `agents_get_routing` | Read | `sandboxes:read` | The org's Agents router, as GET /api/v1/agents/routing answers it: `strategy` (cheapest, custom), `custom` (saved order, traffic split, fallback strategy), `order` (the providers it walks for `size`), `managed`, `available`, `byok` (org-wide: BYOK-only and each provider's first… |
+| `agents_update_routing` | Sensitive write | `sandboxes:write` | Change the org's Agents router; send at least one field. |
 | `gpus_get_routing` | Read | `sandboxes:read` | The org's GPUs router, as GET /api/v1/gpus/routing answers it: `strategy` (cheapest, custom), `custom` (saved order, traffic split, fallback strategy), `order` (the providers it walks for `size`), `managed`, `available`, `byok` (org-wide: BYOK-only and each provider's first \|… |
 | `gpus_update_routing` | Sensitive write | `sandboxes:write` | Change the org's GPUs router; send at least one field. |
 
