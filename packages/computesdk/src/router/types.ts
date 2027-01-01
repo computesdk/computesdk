@@ -36,6 +36,12 @@ export interface SandboxSummary {
   destroyError: string | null;
   /** The sandbox's configured timeout, when one was set at create. */
   timeoutMs: number | null;
+  /**
+   * The OS the box boots: `macos` when the create (or the org's Sandboxes OS
+   * rule) asked for a Mac, else `linux`. Absent from servers that predate it,
+   * which boot Linux unless the create named `os: 'macos'`.
+   */
+  os?: import('../os').InstanceOs;
   /** When the current pause began; null unless paused. Absent from older servers. */
   pausedAt?: string | null;
   /** Time spent in completed pauses, in ms. Paused time is billed as storage,

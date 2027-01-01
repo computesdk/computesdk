@@ -51,7 +51,7 @@ import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUn
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
 import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
 import { OS_HELP, parseOs } from './os.js';
-import { canonicalPlatformSize, parsePlatformSize, PLATFORM_SIZE_SPELLINGS } from './sizes.js';
+import { canonicalPlatformSize, parsePlatformSize, PLATFORM_SIZE_SPELLINGS, PLATFORM_SIZES } from './sizes.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -124,7 +124,7 @@ function formatLocalTime(iso: string): string {
 function printSandbox(s: SandboxSummary, verbose = false): void {
   const p = s.placement;
   console.log(
-    `${pc.cyan(s.id)}  ${s.status}  ${p?.box?.provider ?? s.provider ?? '—'} · ${placementLane(p?.source)}  ${p?.size ?? '—'}  ${p ? shortRate(p.rate) : '—'}`,
+    `${pc.cyan(s.id)}  ${s.status}  ${p?.box?.provider ?? s.provider ?? '—'} · ${placementLane(p?.source)}${s.os === 'macos' ? ' · macOS' : ''}  ${p?.size ?? '—'}  ${p ? shortRate(p.rate) : '—'}`,
   );
   if (s.label) {
     console.log(`  label: ${s.label}   created: ${formatLocalTime(s.createdAt)}`);
@@ -132,7 +132,7 @@ function printSandbox(s: SandboxSummary, verbose = false): void {
   if (s.destroyError) console.log(`  destroyError: ${pc.red(s.destroyError)}`);
   for (const line of pauseLines(s, formatLocalTime)) console.log(line);
   if (!verbose) return;
-  console.log(`  providerSandboxId: ${s.providerSandboxId ?? '—'}   commands: ${s.commandCount}`);
+  console.log(`  providerSandboxId: ${s.providerSandboxId ?? '—'}   commands: ${s.commandCount}${s.os === undefined ? '' : `   os: ${s.os}`}`);
   if (s.image !== undefined) {
     console.log(`  image: ${s.image ?? '—'}${s.requestedImage !== null && s.requestedImage !== s.image ? `  ${pc.dim(`(requested: ${s.requestedImage})`)}` : ''}`);
   }
@@ -865,8 +865,11 @@ function printSandboxOptions(o: SandboxOptionsWire): void {
   }
   const sizeNames = [...new Set(o.options.flatMap((row) => (row.account === 'managed' ? row.sizes.map((size) => size.name) : [])))]
     .filter((name) => name !== 'default');
-  const order = ['small', 'medium', 'large', 'xlarge'];
-  sizeNames.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  // Smallest first, every platform size (a Mac comes in large, xlarge and 2xlarge); a size this
+  // CLI doesn't know yet (one the platform added later) goes after them, never ahead of xsmall.
+  const order: readonly string[] = PLATFORM_SIZES;
+  const rank = (name: string) => (order.includes(name) ? order.indexOf(name) : order.length);
+  sizeNames.sort((a, b) => rank(a) - rank(b));
   const providerWidth = Math.max(8, ...o.options.map((row) => (row.account === 'byok' && row.region ? `${row.provider}:${row.region}` : row.provider).length));
   const cell = (text: string) => text.padEnd(11);
   console.log(pc.dim(`${'Provider'.padEnd(providerWidth)}  ${'Account'.padEnd(8)}  ${sizeNames.map(cell).join(' ')}`.trimEnd()));
@@ -900,9 +903,14 @@ function printSandboxOptions(o: SandboxOptionsWire): void {
   if (first !== null) console.log(pc.dim(`A plain \`compute new\` lands on ${first}. Pick one: compute new --${first} --size <size>`));
 }
 
-async function showSandboxOptions(opts: CommonOpts): Promise<void> {
+async function showSandboxOptions(opts: CommonOpts & { os?: string }): Promise<void> {
+  // Parsed before the client, so a bad --os fails without a request.
+  const os = parseOs(opts.os);
   const c = await client(opts);
-  output(opts, await c.get<SandboxOptionsWire>('/api/v1/sandboxes/options'), printSandboxOptions);
+  const options = os === undefined
+    ? await c.get<SandboxOptionsWire>('/api/v1/sandboxes/options')
+    : await c.get<SandboxOptionsWire>('/api/v1/sandboxes/options', { os });
+  output(opts, options, printSandboxOptions);
 }
 
 /**
@@ -1145,11 +1153,12 @@ function registerSandboxOperations(cmd: Command): void {
   cmd
     .command('options')
     .description('List what you can create sandboxes on: managed accounts with prices per size, and your BYOK providers, in router order')
+    .option('--os <os>', 'only providers that boot this OS: linux (the default) or macos, whose managed accounts list Mac sizes at Mac prices')
     .option('--api-key <key>', 'platform API key (or COMPUTE_API_KEY)')
     .option('--base-url <url>', 'platform base URL')
     .option('--allow-untrusted-host', 'allow non-computesdk.com base URLs')
     .option('--json', 'print the raw response')
-    .action(async (opts: CommonOpts) => {
+    .action(async (opts: CommonOpts & { os?: string }) => {
       try {
         await showSandboxOptions(opts);
       } catch (e) {

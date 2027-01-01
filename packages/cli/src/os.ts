@@ -1,5 +1,5 @@
 /**
- * The operating system on the command line: `--os` on create, run and quote,
+ * The operating system on the command line: `--os` on create, run, quote and options,
  * and the Sandboxes routing rule's `settings set --os` (the OS a create that
  * names none boots). macOS places only on providers that boot it; `--size`
  * picks a Mac size, and none boots each provider's smallest Mac (docs/reference/os.md).
