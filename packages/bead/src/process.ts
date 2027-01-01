@@ -1,10 +1,5 @@
 /**
  * Commands and background processes over E2B's own process API (envd).
- *
- * envd starts every command in the process group it runs in itself, so killing
- * a command's pid leaves its children running. Each command is therefore
- * re-exec'd under `setsid`, keeping its pid but making it a group leader, and
- * deadlines and kills signal the whole group.
  */
 
 import { CommandExitError, type CommandHandle } from '@beadrun/sdk/sandbox';
@@ -130,9 +125,11 @@ function launch(
     onStdout?: (data: string) => void;
     onStderr?: (data: string) => void;
   },
-  user?: string
+  user?: string,
+  plainShell = false
 ): Promise<CommandHandle> {
-  return sandbox.commands.run(inProcessGroup(command), {
+  return sandbox.commands.run(plainShell ? command : inProcessGroup(command), {
+    shell: plainShell ? ['/bin/bash', '-c'] : undefined,
     background: true,
     user,
     // 0 disables the SDK's 60s default; deadlines are enforced here instead.
@@ -165,7 +162,7 @@ export async function runE2BCommand(
       env: options.env,
       onStdout: options.onStdout,
       onStderr: options.onStderr,
-    }, user);
+    }, user, options.timeout === undefined && !options.background);
   } catch (error) {
     // The provider couldn't start it: an API failure, which throws (docs/sdk/errors.md).
     throw Object.assign(new Error(`Could not start the command: ${error instanceof Error ? error.message : String(error)}`), { cause: error });

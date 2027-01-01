@@ -77,6 +77,7 @@ interface BeadConfig {
 ## Features
 
 - **Command execution**: exit codes, env and cwd per command; a non-zero exit is returned, not thrown; `background: true` starts a command and returns at once
+  Foreground commands without a timeout run in a non-login Bash shell that does not read login profile files.
 - **Streaming**: `onStdout` / `onStderr` receive output as envd delivers it
 - **Processes**: `startProcess` returns a handle with stdin, status, wait and kill; a timeout or kill signals the whole process group
 - **Filesystem**: read, write, list, mkdir, exists, remove
