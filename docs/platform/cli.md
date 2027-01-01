@@ -1,8 +1,8 @@
 ---
 description: >-
   Install and use the `compute` CLI (@computesdk/cli) to drive the ComputeSDK
-  router — run commands, work with files, sync projects, preview applications,
-  and run Actions workflows.
+  router — set up your agents, run commands, work with files, sync projects,
+  preview applications, and run Actions workflows.
 ---
 
 # CLI reference
@@ -24,6 +24,36 @@ The binary is `compute`. Pass `--json` on almost any platform command for machin
 ```
 
 `code` is one of `bad_request`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `payload_too_large`, `rate_limited`, `server_error`, `http_error` (API responses — `httpStatus` is set), or `no_credentials`, `untrusted_host`, `untrusted_host_stored_auth`, `insecure_transport`, `invalid_argument`, `workflow_not_found`, `network`, `unknown` (raised locally — no `httpStatus`). `retryable` is `true` for 429/502/503/504 and network failures. `details` is present only when the API returned a `details` object.
+
+## `compute init`
+
+Set ComputeSDK up for the agents on this machine in one command:
+
+```bash
+compute init                  # sign in, pick agent clients, confirm, write, install skills
+compute init --dry-run        # print the plan; change nothing
+compute init --yes --json     # agents: never prompts, prints one JSON result
+```
+
+It does four things, and running it again changes only what differs:
+
+1. **Sign in.** Reuses a stored `compute login` or `COMPUTE_API_KEY`; otherwise starts the device flow. With `--json`, without a TTY, or under `CI` it doesn't block waiting for a person: it answers `auth.status: "pending"` with `auth.login.verificationUrl` and `auth.login.code` (and `auth.resume`, the command to finish) and carries on with the MCP and skills steps — show the URL and code to the user, and once they approve run `compute init --json --wait` (or `compute init --wait` without `--json`). `--no-login` skips this step; MCP clients sign in on their own with OAuth either way.
+2. **Detect agent clients:** Claude Code, Codex, Cursor and Factory Droid, by their binary on `PATH` or their config directory.
+3. **Add the ComputeSDK MCP server** (`https://platform.computesdk.com/mcp`, or `--base-url`'s) to each. Claude Code and Droid go through `claude mcp add` / `droid mcp add`; Cursor's `mcp.json` and Codex's `config.toml` get a merge that touches only the `computesdk` entry. A config file that doesn't parse is never overwritten — init prints the exact change to make by hand instead.
+4. **Install the skills** `sandbox-router`, `compute-sandboxes-cli` and `compute-actions-cli` with `npx skills add computesdk/computesdk … -y` (`-g` at user scope).
+
+| Flag | Effect |
+| --- | --- |
+| `-y, --yes` | Accept every step without asking (implied by `--json` and by no TTY) |
+| `--client <ids>` | `claude-code`, `codex`, `cursor`, `droid` (comma-separated), `all` or `none`; default: the ones found |
+| `--scope user\|project` | User config (default), or this directory's `.mcp.json`, `.cursor/mcp.json`, `.factory/mcp.json` (Codex is user-only) |
+| `--auth oauth\|api-key` | OAuth (default: each client signs in), or send `Bearer $COMPUTE_API_KEY` — the variable, never the key — where the client expands it (Codex, Cursor, Claude Code at project scope) |
+| `--no-login`, `--no-mcp`, `--no-skills` | Skip a step |
+| `--wait` | Without a TTY or with `--json`: wait for the pending sign-in to be approved |
+| `--dry-run` | Change nothing; every step reports `planned` |
+| `--json` | One JSON object: `ok`, `auth`, `clients[]` (each `status`: `added`, `updated`, `unchanged`, `planned`, `manual`, `unsupported` or `failed`, with `configPath` and the `manual` command), `skills`, `nextSteps[]` |
+
+Exit status is 1 when any step failed; `manual` and `unsupported` steps aren't failures, and their exact commands are in `nextSteps`.
 
 ## Your first sandbox
 

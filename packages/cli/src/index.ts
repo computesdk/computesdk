@@ -4,6 +4,7 @@
  * ComputeSDK CLI — platform commands and the benchmarks CLI.
  *
  * Usage:
+ *   compute init                         # set up agents: sign in, MCP config, skills
  *   compute login                        # OAuth device login (benchsdk-cli)
  *   compute logout                       # clear stored credentials
  *   compute providers                    # SDK provider credentials in this environment
@@ -37,6 +38,7 @@ import { registerAgentsCommands } from './agents.js';
 import { fail } from './actions.js';
 import { registerSyncCommand } from './sync.js';
 import { registerStatusCommand } from './status.js';
+import { registerInitCommand } from './init.js';
 import { login, clearPendingLogins, type LoginOptions } from './login.js';
 import { parseBenchDispatch, runBench } from './bench.js';
 import { registerManifestCommand } from './manifest.js';
@@ -82,7 +84,7 @@ program
 // Keep the previous uppercase shorthand compatible as well.
 program.addOption(new Option('-V', 'print the CLI version').hideHelp());
 program.on('option:V', () => { console.log(VERSION); process.exit(0); });
-program.addHelpText('before', 'Run code on a cloud sandbox:\n  compute new\n  compute exec echo hello\n  compute destroy\n');
+program.addHelpText('before', 'Set up your agents (sign in, MCP, skills):\n  compute init\n\nRun code on a cloud sandbox:\n  compute new\n  compute exec echo hello\n  compute destroy\n');
 
 // Reports the OAuth login just made, so it reads the stored login rather
 // than COMPUTE_API_KEY.
@@ -176,6 +178,13 @@ program
     }
     console.log();
   });
+
+// ─── init ────────────────────────────────────────────────────────────────────
+// `compute init` signs in, adds the ComputeSDK MCP server to the agent clients
+// on this machine and installs the skills (src/init.ts). Non-interactive with
+// --yes / --json, so an agent can run it too.
+
+registerInitCommand(program);
 
 // ─── login / logout ──────────────────────────────────────────────────────────
 

@@ -1,6 +1,6 @@
 ---
 name: compute-actions-cli
-description: Drive ComputeSDK Actions — the platform's CI engine that runs GitHub-style workflow YAML in sandboxes on your org's compute providers — from a shell with `compute actions` from @computesdk/cli 2.x. Use when dispatching or inspecting ComputeSDK Actions CI runs, streaming logs, checking flakiness, managing vault secrets/variables, or configuring repos and provider credentials.
+description: Drive ComputeSDK Actions — CI that runs GitHub-style workflow YAML in ComputeSDK Sandboxes, placed by the same router across your org's providers — from a shell with `compute actions` from @computesdk/cli 2.x. Use when dispatching or inspecting ComputeSDK Actions CI runs, streaming logs, checking flakiness, managing vault secrets/variables, or configuring repos and provider keys.
 ---
 
 # `compute actions` — CI runs on hosted sandboxes
@@ -16,6 +16,7 @@ compute --version               # must show 2.x
 
 If `--version` shows 1.0.x, an old standalone binary (`~/.local/bin/compute`) is shadowing the npm install — remove it.
 
+- **First time on a machine:** `npx @computesdk/cli@latest init` signs in, adds the ComputeSDK MCP server to Claude Code, Codex, Cursor and Factory Droid, and installs these skills (`--yes --json` for agents; `--dry-run` to preview).
 - **Interactive:** `compute login` — OAuth device flow (open the URL, enter the code). `compute logout` clears it. One login covers `compute actions`, `compute sandboxes`, and `compute bench`.
 - **Non-interactive (CI, agents):** prefer an org API key (Settings → API keys). Resolution order: `--api-key <key>` → `COMPUTE_API_KEY` → `BENCHMARKS_PLATFORM_API_KEY` (legacy) → stored `compute login` session.
 - **Another platform host:** `--base-url <url>` or `COMPUTE_PLATFORM_URL`. Non-`computesdk.com` hosts also need `--allow-untrusted-host` (explicit keys only — stored logins are never sent there).
@@ -63,17 +64,22 @@ Connect via the platform GitHub App (repo access + push/PR triggers) or a generi
 
 `--token <t>` puts the credential in the process arguments (visible in `ps` and shell history). Prefer `--ssh-key-file` for private repos, or an ssh remote; use `--token` only on single-user machines.
 
-## Provider credentials
+## Provider keys
+
+Actions and Sandboxes share the org's provider keys (bring your own key). Manage them with `compute byok`:
 
 ```bash
-compute actions providers                                     # regions, act/usable status
-compute actions providers configure <provider> --key <key> [--verify]
-compute actions providers configure <provider> --field name=value ...   # multi-field
-compute actions providers verify <provider>                   # probe with a real sandbox
-compute actions providers remove <provider>                   # refused while live boxes need it
+compute actions providers                                     # where Actions can place: order, regions, act/usable status
+compute byok list                                             # every provider the org may bring a key for, with key state
+compute byok configure <provider> --key <key> [--verify]      # owner/admin; pass the key from an env var ("$E2B_API_KEY"), never a literal
+compute byok configure <provider> --field name=value ...      # multi-field credentials
+compute byok verify <provider>                                # probe with a real (billed) sandbox
+compute byok remove <provider> [--yes]                        # refused while live sandboxes need it
 ```
 
-Credentials are bring-your-own, stored encrypted and never readable again. Jobs walk the org's provider order (`provider[:region]` entries) and every refusal lands on the job's `placementAttempts`. Providers without built-in dockerd need `verify` to prove act-capability before jobs will place on them.
+Keys are stored encrypted and never readable again. Jobs walk the org's provider order (`provider[:region]` entries) and every refusal lands on the job's `placementAttempts`. Providers without built-in dockerd need `verify` to prove act-capability before jobs will place on them.
+
+`compute actions providers configure|verify|remove` are deprecated aliases of the `compute byok` commands; don't use them in new scripts.
 
 ## Vault — secrets and variables
 
@@ -102,7 +108,7 @@ compute actions settings set --min-lifetime 24h|none    # routing rule: only pro
 compute actions settings set --pause files|memory|none  # routing rule: only providers that can pause (memory: processes survive)
 ```
 
-Routing (`GET/PATCH /api/v1/actions/routing`): `--routing` picks the lane's strategy, or saves a custom provider order and switches to it. `--weights` splits a custom order's traffic by provider (whole percents adding up to 100), and `--fallback-strategy auto|cheapest` follows the custom order with every other provider in that order (`none` stops there). BYOK routing is org-wide (the same for Sandboxes): `--byok-only` drops ComputeSDK's house accounts, and `--byok-provider <provider>=first|fallback|only` puts a provider's key before its house account, after it, or alone. `--byok <mode>` is deprecated and sets every keyed provider at once.
+Routing (`GET/PATCH /api/v1/actions/routing`): `--routing` picks the lane's strategy, or saves a custom provider order and switches to it. `--weights` splits a custom order's traffic by provider (whole percents adding up to 100), and `--fallback-strategy auto|cheapest` follows the custom order with every other provider in that order (`none` stops there). BYOK routing is org-wide (the same for Sandboxes): `--byok-only` drops ComputeSDK's managed accounts (billed from prepaid credit), and `--byok-provider <provider>=first|fallback|only` puts a provider's key before its managed account, after it, or alone. `--byok <mode>` is deprecated and sets every keyed provider at once.
 
 `settings` prints the Actions lane's routing policy — provider order, sizes, warm pool, snapshot pool. `settings set` PATCHes `GET/PATCH /api/v1/actions/settings`; owner/admin only (non-admin → "Only org owners/admins can change actions settings"). `--order default` restores the platform default order. The sandbox lane (`compute sandboxes settings`) inherits these values where its own are unset.
 
