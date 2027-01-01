@@ -140,6 +140,13 @@ describe('namespace macOS', () => {
     expect(line.endsWith('echo $API_URL')).toBe(true);
   });
 
+  it('refuses a create-time env name a shell can\'t export before creating the Mac', async () => {
+    const calls = mockFetch();
+    await expect(namespace({ token: 't' }).instances.create({ os: 'macos', envs: { 'MY-VAR': 'x' } }))
+      .rejects.toThrow(/env names must be identifiers, not "MY-VAR"/);
+    expect(calls.filter((c) => c.url.endsWith('/CreateInstance'))).toHaveLength(0);
+  });
+
   it('treats an instance looked up by id as a Mac when it is labelled one', async () => {
     const calls = mockFetch({ labels: [{ name: 'computesdk-os', value: 'macos' }] });
     const provider = namespace({ token: 't' });

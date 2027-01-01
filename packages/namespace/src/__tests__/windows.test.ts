@@ -92,7 +92,10 @@ describe('namespace Windows', () => {
 
   it('writes create-time envs to a PowerShell file every command dot-sources', async () => {
     const calls = mockFetch();
-    await namespace({ token: 't' }).instances.create({ os: 'windows', envs: { API_KEY: "s3cr'et", 'bad-name': 'x' } }).catch((e) => e);
+    // A bad name is refused before CreateInstance, so no billed machine is left behind.
+    await expect(namespace({ token: 't' }).instances.create({ os: 'windows', envs: { API_KEY: "s3cr'et", 'bad-name': 'x' } }))
+      .rejects.toThrow(/env names must be identifiers, not "bad-name"/);
+    expect(calls.filter((c) => c.url.endsWith('/CreateInstance'))).toHaveLength(0);
     expect(commandCalls(calls)).toHaveLength(0);
 
     const ok = mockFetch();

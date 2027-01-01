@@ -47,7 +47,8 @@ function psSetup(options?: Pick<RunCommandOptions, 'env' | 'cwd'>): string[] {
  */
 export function powershellScript(command: string, options?: RunCommandOptions, prelude: readonly string[] = []): string {
   const setup = [...prelude, ...psSetup(options)];
-  const lines = ["$ProgressPreference = 'SilentlyContinue'", ...setup];
+  // Windows PowerShell 5.1 writes redirected stdout in the OEM code page; callers decode UTF-8.
+  const lines = ["$ProgressPreference = 'SilentlyContinue'", '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)', ...setup];
   if (options?.background) {
     const child = [...setup, command].join('\n');
     const commandLine = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ${psEncodedCommand(child)}`;

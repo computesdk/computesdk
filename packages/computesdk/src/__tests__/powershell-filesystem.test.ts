@@ -39,6 +39,9 @@ describe('powershellScript', () => {
     expect(script).toContain("$env:TOKEN = 'it''s $secret'");
     expect(script).toContain("Set-Location -LiteralPath 'C:\\work\\o''dir' -ErrorAction Stop");
     expect(script.indexOf('env.ps1')).toBeLessThan(script.indexOf('$env:TOKEN'));
+    // PowerShell 5.1 writes redirected stdout in the OEM code page unless told UTF-8.
+    expect(script.split('\n').indexOf('[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)')).toBeGreaterThanOrEqual(0);
+    expect(script.indexOf('OutputEncoding')).toBeLessThan(script.indexOf('& {'));
     expect(script).toContain('& {\ngit --version\n}');
     expect(script).toContain('if ($global:LASTEXITCODE) { exit $global:LASTEXITCODE }');
     expect(script).toContain('if (-not $__csdk_ok) { exit 1 }');

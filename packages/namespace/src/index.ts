@@ -723,6 +723,20 @@ async function streamNamespaceCommand(sandbox: NamespaceSandbox, command: WireCo
 /** How long a new Mac may take to answer its first command, for writing create-time envs. */
 const MAC_ENV_WRITE_BUDGET_MS = 180_000;
 
+/** Env names a bare Mac (`export NAME=`) or Windows machine (`$env:NAME =`) can take. */
+const BARE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Refuse create-time env names the machine's env file can't hold, before
+ * CreateInstance: a name refused after it would leave a billed machine behind.
+ * `writeMacEnvs` and `writeWindowsEnvs` keep the same check as a backstop.
+ */
+function assertBareEnvNames(envs: Record<string, string> | undefined, label: string): void {
+  for (const name of Object.keys(envs ?? {})) {
+    if (!BARE_ENV_NAME.test(name)) throw new Error(`Namespace ${label} env names must be identifiers, not ${JSON.stringify(name)}`);
+  }
+}
+
 /**
  * Write create-time envs where every command on the Mac loads them
  * (`MAC_ENV_PRELUDE`): a Mac has no container environment to hold them. The
@@ -732,7 +746,7 @@ const MAC_ENV_WRITE_BUDGET_MS = 180_000;
  */
 async function writeMacEnvs(sandbox: NamespaceSandbox, envs: Record<string, string>, destroyReason: string): Promise<void> {
   const lines = Object.entries(envs).map(([name, value]) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Namespace macOS env names must be shell identifiers, not ${JSON.stringify(name)}`);
+    if (!BARE_ENV_NAME.test(name)) throw new Error(`Namespace macOS env names must be shell identifiers, not ${JSON.stringify(name)}`);
     return `export ${name}=${shellQuote(String(value))}`;
   });
   const delimiter = `COMPUTESDK_ENV_${randomUUID().replace(/-/g, '')}`;
@@ -773,6 +787,7 @@ async function createMacInstance(config: NamespaceConfig, options?: CreateInstan
   // The config's CPU/RAM are Linux defaults unless the config itself is a Mac one.
   const macConfig = config.os === 'macos';
   try {
+    assertBareEnvNames(options?.envs, 'macOS');
     const requestBody = {
       ...instanceOptions,
       shape: {
@@ -818,7 +833,7 @@ const WINDOWS_ENV_WRITE_BUDGET_MS = 300_000;
  */
 async function writeWindowsEnvs(sandbox: NamespaceSandbox, envs: Record<string, string>, destroyReason: string): Promise<void> {
   const lines = Object.entries(envs).map(([name, value]) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Namespace Windows env names must be identifiers, not ${JSON.stringify(name)}`);
+    if (!BARE_ENV_NAME.test(name)) throw new Error(`Namespace Windows env names must be identifiers, not ${JSON.stringify(name)}`);
     return `$env:${name} = ${psQuote(String(value))}`;
   });
   const body = Buffer.from(lines.join('\r\n'), 'utf8').toString('base64');
@@ -865,6 +880,7 @@ async function createWindowsInstance(config: NamespaceConfig, options?: CreateIn
   // The config's CPU/RAM are Linux defaults unless the config itself is a Windows one.
   const windowsConfig = config.os === 'windows';
   try {
+    assertBareEnvNames(options?.envs, 'Windows');
     const requestBody = {
       ...instanceOptions,
       shape: {
