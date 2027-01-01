@@ -33,7 +33,7 @@ import type { MosaicConfig } from './metadata';
 export { MOSAIC_SIZE_TEMPLATES, mosaicMetadata };
 export type { MosaicConfig };
 const DEFAULT_TIMEOUT_MS = 120_000;
-const DEFAULT_MAX_CONCURRENT_REQUESTS = 32;
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 128;
 const COMMAND_HTTP_TIMEOUT_BUFFER_MS = 5_000;
 // Commands with a timeout at or above this threshold run as durable processes
 // and are polled with transient-error retries so a dropped HTTP connection
