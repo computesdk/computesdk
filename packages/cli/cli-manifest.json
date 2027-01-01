@@ -1920,6 +1920,7 @@
       ],
       "args": [],
       "flags": [
+        "--os",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
