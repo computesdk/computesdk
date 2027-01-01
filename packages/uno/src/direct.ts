@@ -78,7 +78,11 @@ const SERVER_FRESH_MS = 5 * 60_000
 const SEND_CHUNK_BYTES = 256 * 1024
 /** After the channel failed on a machine, go through the API for this long. */
 const PAUSE_AFTER_FAILURE_MS = 60_000
+/** The same for a failure that is the first in a while: often one lost connection, so look again soon. */
+const PAUSE_AFTER_FIRST_FAILURE_MS = 5_000
 const PART_ATTEMPTS = 3
+/** A small file is worth another try only if its connection was lost this soon. */
+const ONCE_MORE_WITHIN_MS = 2_000
 
 interface Grant {
   /** `https://<server>/direct/v1` */
@@ -98,6 +102,8 @@ interface Channel {
   offUntil: number
   /** The channel failed here and has not answered since: ask again, but nobody waits for it. */
   shaky?: boolean
+  /** The end of the last rest after a failure. */
+  restedAt?: number
   /** Sizes of files written or read here: a hint for which way to read them. */
   sizes: Map<string, number>
 }
@@ -360,7 +366,7 @@ export class DirectChannel {
     if (!grant) return null
     const done = await this.attempt(id, 'PUT', path, async () => {
       if (data.length <= WHOLE_MAX_BYTES) {
-        await this.send(grant, 'PUT', `/files?path=${encodeURIComponent(path)}`, { body: data }, wrote(data.length))
+        await this.onceMore(() => this.send(grant, 'PUT', `/files?path=${encodeURIComponent(path)}`, { body: data }, wrote(data.length)))
         return true as const
       }
       const t = await this.open(grant, { op: 'write', path, size: data.length })
@@ -404,7 +410,9 @@ export class DirectChannel {
     const bytes = await this.attempt(id, 'GET', path, async () => {
       if (known === undefined || known <= WHOLE_MAX_BYTES) {
         try {
-          return await this.send(grant, 'GET', `/files?path=${encodeURIComponent(path)}&max_bytes=${WHOLE_MAX_BYTES}`, {}, async res => Buffer.from(await res.arrayBuffer()))
+          return await this.onceMore(() =>
+            this.send(grant, 'GET', `/files?path=${encodeURIComponent(path)}&max_bytes=${WHOLE_MAX_BYTES}`, {}, async res => Buffer.from(await res.arrayBuffer())),
+          )
         } catch (err) {
           if (!(err instanceof Refused) || err.code !== 'FILE_TOO_LARGE') throw err
         }
@@ -499,6 +507,18 @@ export class DirectChannel {
     void this.send(this.current(id, grant), method, path, { timeoutMs: TIDY_TIMEOUT_MS }, discard).catch(() => {})
   }
 
+  /** A whole file in one request: a connection lost on the way is worth one more try, any answer is not. */
+  private async onceMore<T>(fn: () => Promise<T>): Promise<T> {
+    const began = Date.now()
+    try {
+      return await fn()
+    } catch (err) {
+      // `fetch` reports a lost connection as a TypeError, before the answer and in the middle of it.
+      if (!(err instanceof TypeError) || neverConnected(err) || Date.now() - began > ONCE_MORE_WITHIN_MS) throw err
+      return fn()
+    }
+  }
+
   /**
    * Send one part, again if it broke: parts go by offset, so repeating one is
    * harmless. A token that ran out on the way is replaced once.
@@ -542,7 +562,10 @@ export class DirectChannel {
   private pause(ch: Channel): void {
     ch.grant = undefined
     ch.shaky = true
-    ch.offUntil = Date.now() + PAUSE_AFTER_FAILURE_MS
+    const now = Date.now()
+    if (now < ch.offUntil) return // several requests may bring the same bad news
+    ch.offUntil = now + (now - (ch.restedAt ?? -Infinity) < PAUSE_AFTER_FAILURE_MS ? PAUSE_AFTER_FAILURE_MS : PAUSE_AFTER_FIRST_FAILURE_MS)
+    ch.restedAt = ch.offUntil
   }
 
   private async renew(id: string, ch: Channel): Promise<Grant | null> {

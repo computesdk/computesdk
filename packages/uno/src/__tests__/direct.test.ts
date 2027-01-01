@@ -101,6 +101,9 @@ function world(on: (r: Request, init: RequestInit) => Response | Promise<Respons
   return { files, requests, count, sandbox: () => uno({ apiKey: 'secret', baseUrl: api }).instances.create() }
 }
 
+/** What `fetch` throws when the server closes the connection under a request. */
+const lost = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) })
+
 /** The clock moves 10 ms and stops: whatever waits longer never ends and fails the test. Real work may take its time. */
 async function withClockStopped(job: Promise<unknown>) {
   let done = false
@@ -278,6 +281,95 @@ describe('files straight to the machine’s server', () => {
     await sandbox.filesystem.writeFile('a', content)
     expect(w.count(/^PUT node:/)).toBe(0)
     expect(w.files.get('a')!.toString() === content).toBe(true)
+  })
+
+  it.each(['PUT', 'GET'])('tries a small file once more when its connection is lost: %s', async method => {
+    let lose = 0
+    const w = world(r => {
+      if (lose > 0 && r.method === method && r.path.startsWith('node:/files?')) return lose--, Promise.reject(lost())
+    })
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    lose = 1
+    await sandbox.filesystem.writeFile('a', 'x')
+    expect(await sandbox.filesystem.readFile('a')).toBe('x')
+    expect(w.count(/ api:.*\/files\?/)).toBe(0)
+  })
+
+  it('comes back to the channel soon after one failure, and rests longer after another', async () => {
+    let broken = false
+    const w = world(r => {
+      if (broken && r.path.startsWith('node:/files')) return Promise.reject(lost())
+    })
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    const now = vi.spyOn(Date, 'now')
+    const start = performance.timeOrigin + performance.now()
+    const at = async (seconds: number) => {
+      now.mockReturnValue(start + seconds * 1000)
+      await sandbox.filesystem.writeFile('a', 'x') // asks for the token in the background
+      for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+      const before = w.count(/^PUT node:\/files\?/)
+      await sandbox.filesystem.writeFile('a', 'x')
+      return w.count(/^PUT node:\/files\?/) > before
+    }
+    try {
+      broken = true
+      await at(1)
+      broken = false
+      expect(await at(3)).toBe(false)
+      broken = true
+      expect(await at(7)).toBe(true) // fails again
+      broken = false
+      expect(await at(20)).toBe(false)
+      expect(await at(70)).toBe(true)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('does not send a file twice when the server stored less than was sent', async () => {
+    let short = false
+    const w = world(undefined, (r, res) => (short && /^PUT node:\/files\?/.test(`${r.method} ${r.path}`) ? json(200, { size: 7 }) : res))
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    short = true
+    await sandbox.filesystem.writeFile('a', 'x')
+    expect(w.count(/^PUT node:\/files\?/)).toBe(1)
+  })
+
+  it('counts one lost server once, and rests longer while large files keep failing', async () => {
+    let broken: RegExp | undefined
+    const w = world(r => {
+      if (broken?.test(r.path)) return Promise.reject(lost())
+    })
+    const sandbox = await w.sandbox()
+    await sandbox.filesystem.writeFile('open', text(8 * MiB))
+    const now = vi.spyOn(Date, 'now')
+    const start = performance.timeOrigin + performance.now()
+    const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)) }
+    const small = async (seconds: number) => {
+      now.mockReturnValue(start + seconds * 1000)
+      await sandbox.filesystem.writeFile('s', 'x')
+      await flush()
+      const before = w.count(/^PUT node:\/files\?/)
+      await sandbox.filesystem.writeFile('s', 'x')
+      return w.count(/^PUT node:\/files\?/) > before
+    }
+    try {
+      now.mockReturnValue(start)
+      broken = /^node:\/files/
+      await Promise.all(['a', 'b', 'c'].map(name => sandbox.filesystem.writeFile(name, 'x')))
+      broken = /^node:\/files\/open/
+      expect(await small(6)).toBe(true) // three at once: still the short rest
+      await sandbox.filesystem.writeFile('big', text(8 * MiB))
+      expect(await small(12)).toBe(false) // small ones worked in between, and yet
+      expect(await small(67)).toBe(true)
+      await sandbox.filesystem.writeFile('big', text(8 * MiB)) // still broken after the long rest: another long one
+      expect(await small(80)).toBe(false)
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it('keeps the channel when several files find the old token refused at once', async () => {
