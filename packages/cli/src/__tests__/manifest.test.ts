@@ -66,7 +66,7 @@ describe('compute __manifest', () => {
   it('lists nested commands by canonical path, with every alias spelling', () => {
     const manifest = JSON.parse(computeManifest()) as CliManifest;
     expect(paths(manifest)).toEqual(
-      expect.arrayContaining(['actions providers configure', 'agents run', 'instances settings set', 'org current']),
+      expect.arrayContaining(['actions providers configure', 'agents prompt', 'tasks start', 'instances fleet', 'instances settings set', 'org current']),
     );
     const byPath = new Map(manifest.commands.map((c) => [c.path.join(' '), c]));
     expect(byPath.get('instances')?.aliases).toEqual([['sandboxes'], ['sbx']]);
@@ -80,7 +80,7 @@ describe('compute __manifest', () => {
       ['ag', 'list'],
       ['ag', 'ls'],
     ]);
-    expect(byPath.get('agents run')?.args).toEqual(['<ref>', '[message]']);
+    expect(byPath.get('agents prompt')?.args).toEqual(['<agentId>', '[message]']);
   });
 
   it('gives root sandbox commands the same arguments and flags as the existing paths', () => {

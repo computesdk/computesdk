@@ -15,6 +15,8 @@
  *   compute credits [ledger | topup <usd>] # prepaid credit, which managed accounts bill from
  *   compute market …                     # not generally available (hidden from help)
  *   compute new [vercel | --vercel]      # create a sandbox (short for `compute sandboxes create`)
+ *   compute agents …                     # agents on sandboxes: create, prompt, replies, destroy
+ *   compute tasks …                      # coding tasks on sandboxes, one or a fleet
  *   compute instances …                  # platform compute-instance control plane
  *     (alias: compute sandboxes, compute sbx)
  *   compute bench …                      # benchmarks platform CLI (runs, results, fork, …)
@@ -35,6 +37,7 @@ import { registerCreditsCommands } from './credits.js';
 import { inheritParentOptions } from './option-inheritance.js';
 import { registerSandboxesCommands } from './sandboxes.js';
 import { registerAgentsCommands } from './agents.js';
+import { registerTasksCommands } from './tasks.js';
 import { fail } from './actions.js';
 import { registerSyncCommand } from './sync.js';
 import { registerStatusCommand } from './status.js';
@@ -341,11 +344,14 @@ registerStatusCommand(program);
 registerSandboxesCommands(program);
 registerSyncCommand(program);
 
-// ─── agents ──────────────────────────────────────────────────────────────────
-// `compute agents` (alias `ag`) drives /api/v1/agents — managed agents:
-// durable configs whose sessions run inside routed sandboxes. Same auth.
+// ─── agents and tasks ────────────────────────────────────────────────────────
+// `compute agents` (alias `ag`) drives /api/v1/agents — agents on sandboxes:
+// create, prompt, replies, pause/resume, destroy (src/agents.ts). `compute
+// tasks` drives /api/v1/tasks — coding tasks and fleets of them
+// (src/tasks.ts). Same auth as sandboxes.
 
 registerAgentsCommands(program);
+registerTasksCommands(program);
 
 // ─── bench ───────────────────────────────────────────────────────────────────
 // `compute bench` is the benchmarks-platform CLI (@benchsdk/runner's `bench`

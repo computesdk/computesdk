@@ -3661,6 +3661,133 @@
     },
     {
       "path": [
+        "instances",
+        "prompt"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "prompt"
+        ],
+        [
+          "sbx",
+          "prompt"
+        ]
+      ],
+      "args": [
+        "[sandboxId]",
+        "[message]"
+      ],
+      "flags": [
+        "--file",
+        "--new",
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Prompt the agent harness on a sandbox (claudecode, opencode, pi or codex module): a turn starts and runs on; a follow-up continues the session"
+    },
+    {
+      "path": [
+        "instances",
+        "replies"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "messages"
+        ],
+        [
+          "sandboxes",
+          "replies"
+        ],
+        [
+          "sandboxes",
+          "messages"
+        ],
+        [
+          "sbx",
+          "replies"
+        ],
+        [
+          "sbx",
+          "messages"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--limit",
+        "--turn",
+        "--wait",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "A sandbox agent harness's conversation, newest turn first: prompts, state, what it is doing, replies"
+    },
+    {
+      "path": [
+        "instances",
+        "fleet"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "fleet"
+        ],
+        [
+          "sbx",
+          "fleet"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--count",
+        "--provider",
+        "--byok",
+        "--managed",
+        "--strategy",
+        "--ignore",
+        "--size",
+        "--os",
+        "--region",
+        "--region-prefer",
+        "--label",
+        "--image",
+        "--snapshot-id",
+        "--cpus",
+        "--memory-mb",
+        "--disk-mb",
+        "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
+        "--template",
+        "--module",
+        "--connection",
+        "--repo",
+        "--prompt",
+        "--setup-script",
+        "--secret",
+        "--prompts-file",
+        "--idempotency-key",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Create up to 50 promptable sandboxes with an agent harness module from one create body, each with its own conversation and first prompt"
+    },
+    {
+      "path": [
         "new"
       ],
       "aliases": [],
@@ -4492,7 +4619,7 @@
       "flags": [
         "--help"
       ],
-      "summary": "Managed agents: durable agent configs running sessions in routed sandboxes"
+      "summary": "Agents on sandboxes: create, prompt, read replies, pause, resume and destroy (Claude Code, OpenCode, Pi, Hermes, …)"
     },
     {
       "path": [
@@ -4522,7 +4649,7 @@
         "--json",
         "--help"
       ],
-      "summary": "List agents"
+      "summary": "List the agents you may use, newest first"
     },
     {
       "path": [
@@ -4536,17 +4663,25 @@
         ]
       ],
       "args": [
-        "<name>"
+        "<kind>"
       ],
       "flags": [
+        "--name",
+        "--visibility",
+        "--team",
+        "--provider",
+        "--size",
+        "--timeout",
         "--prompt",
         "--prompt-file",
-        "--harness",
+        "--subscription",
+        "--gateway",
         "--model",
-        "--secret",
-        "--order",
-        "--volume-disk",
-        "--volume-path",
+        "--repo",
+        "--env",
+        "--body",
+        "--wait",
+        "--wait-timeout",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -4554,65 +4689,33 @@
         "--json",
         "--help"
       ],
-      "summary": "Create an agent (prompt via --prompt or --prompt-file)"
+      "summary": "Create an agent: a persistent sandbox running <kind> (claudecode, opencode, pi, hermes, openclaw, full, nanobot, orca, n8n, …); bills until destroyed"
     },
     {
       "path": [
         "agents",
-        "describe"
+        "get"
       ],
       "aliases": [
         [
           "agents",
-          "get"
-        ],
-        [
-          "ag",
           "describe"
         ],
         [
           "ag",
           "get"
-        ]
-      ],
-      "args": [
-        "<ref>"
-      ],
-      "flags": [
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--org",
-        "--json",
-        "--help"
-      ],
-      "summary": "Show one agent (id or name)"
-    },
-    {
-      "path": [
-        "agents",
-        "update"
-      ],
-      "aliases": [
+        ],
         [
           "ag",
-          "update"
+          "describe"
         ]
       ],
       "args": [
-        "<ref>"
+        "<agentId>"
       ],
       "flags": [
-        "--name",
-        "--prompt",
-        "--prompt-file",
-        "--harness",
-        "--model",
-        "--secret",
-        "--clear-secrets",
-        "--order",
-        "--volume-disk",
-        "--volume-path",
+        "--wait",
+        "--wait-timeout",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -4620,17 +4723,25 @@
         "--json",
         "--help"
       ],
-      "summary": "Update an agent's config"
+      "summary": "Show one agent: status, setup progress, public URLs and its page"
     },
     {
       "path": [
         "agents",
-        "delete"
+        "destroy"
       ],
       "aliases": [
         [
           "agents",
+          "delete"
+        ],
+        [
+          "agents",
           "rm"
+        ],
+        [
+          "ag",
+          "destroy"
         ],
         [
           "ag",
@@ -4642,7 +4753,7 @@
         ]
       ],
       "args": [
-        "<ref>"
+        "<agentId>"
       ],
       "flags": [
         "--yes",
@@ -4653,21 +4764,21 @@
         "--json",
         "--help"
       ],
-      "summary": "Delete an agent and stop its live sessions"
+      "summary": "Destroy an agent: its VM, its disk and every agent's data on it"
     },
     {
       "path": [
         "agents",
-        "sessions"
+        "pause"
       ],
       "aliases": [
         [
           "ag",
-          "sessions"
+          "pause"
         ]
       ],
       "args": [
-        "<ref>"
+        "<agentId>"
       ],
       "flags": [
         "--api-key",
@@ -4677,48 +4788,21 @@
         "--json",
         "--help"
       ],
-      "summary": "List an agent's sessions"
+      "summary": "Pause an agent: files and apps are kept, compute stops (a managed agent pays for its disk instead)"
     },
     {
       "path": [
         "agents",
-        "run"
+        "resume"
       ],
       "aliases": [
         [
           "ag",
-          "run"
+          "resume"
         ]
       ],
       "args": [
-        "<ref>",
-        "[message]"
-      ],
-      "flags": [
-        "--resume",
-        "--size",
-        "--api-key",
-        "--base-url",
-        "--allow-untrusted-host",
-        "--org",
-        "--json",
-        "--help"
-      ],
-      "summary": "Start a session on a routed sandbox and optionally send a first message"
-    },
-    {
-      "path": [
-        "agents",
-        "session"
-      ],
-      "aliases": [
-        [
-          "ag",
-          "session"
-        ]
-      ],
-      "args": [
-        "<sessionId>"
+        "<agentId>"
       ],
       "flags": [
         "--api-key",
@@ -4728,24 +4812,36 @@
         "--json",
         "--help"
       ],
-      "summary": "Show one session"
+      "summary": "Resume a paused agent: its apps start again with their files"
     },
     {
       "path": [
         "agents",
-        "send"
+        "prompt"
       ],
       "aliases": [
+        [
+          "agents",
+          "send"
+        ],
+        [
+          "ag",
+          "prompt"
+        ],
         [
           "ag",
           "send"
         ]
       ],
       "args": [
-        "<sessionId>",
-        "<message>"
+        "<agentId>",
+        "[message]"
       ],
       "flags": [
+        "--file",
+        "--new",
+        "--wait",
+        "--wait-timeout",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -4753,25 +4849,34 @@
         "--json",
         "--help"
       ],
-      "summary": "Send a message; the agent runs a turn"
+      "summary": "Prompt an agent: a turn starts on its sandbox and runs on after this returns; a follow-up continues the session"
     },
     {
       "path": [
         "agents",
-        "events"
+        "replies"
       ],
       "aliases": [
         [
+          "agents",
+          "messages"
+        ],
+        [
           "ag",
-          "events"
+          "replies"
+        ],
+        [
+          "ag",
+          "messages"
         ]
       ],
       "args": [
-        "<sessionId>"
+        "<agentId>"
       ],
       "flags": [
-        "--after",
-        "--follow",
+        "--limit",
+        "--turn",
+        "--wait",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -4779,22 +4884,20 @@
         "--json",
         "--help"
       ],
-      "summary": "Show the session event journal; --follow polls for new events"
+      "summary": "An agent's conversation, newest turn first: prompts, state, what it is doing, replies"
     },
     {
       "path": [
         "agents",
-        "stop"
+        "model-sources"
       ],
       "aliases": [
         [
           "ag",
-          "stop"
+          "model-sources"
         ]
       ],
-      "args": [
-        "<sessionId>"
-      ],
+      "args": [],
       "flags": [
         "--api-key",
         "--base-url",
@@ -4803,7 +4906,215 @@
         "--json",
         "--help"
       ],
-      "summary": "Stop a session and release its sandbox"
+      "summary": "The model sources you may pick for a new agent and its sub-boxes (no keys are returned)"
+    },
+    {
+      "path": [
+        "agents",
+        "routing"
+      ],
+      "aliases": [
+        [
+          "ag",
+          "routing"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show the org's Agents router: strategy, provider order and BYOK routing (change it on the dashboard or over MCP)"
+    },
+    {
+      "path": [
+        "tasks"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--help"
+      ],
+      "summary": "Coding tasks: a coding agent works a GitHub repo on its own sandbox and reports back (one, or a fleet of up to 50)"
+    },
+    {
+      "path": [
+        "tasks",
+        "start"
+      ],
+      "aliases": [
+        [
+          "tasks",
+          "create"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--repo",
+        "--brief",
+        "--brief-file",
+        "--agent",
+        "--model",
+        "--deliver",
+        "--base-branch",
+        "--branch",
+        "--pr",
+        "--web-search",
+        "--no-web-search",
+        "--fleet",
+        "--gateway",
+        "--size",
+        "--provider",
+        "--timeout",
+        "--tasks-file",
+        "--body",
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "Start a coding task (--repo and --brief), or a fleet (--tasks-file); their sandboxes start after this returns"
+    },
+    {
+      "path": [
+        "tasks",
+        "list"
+      ],
+      "aliases": [
+        [
+          "tasks",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--fleet",
+        "--state",
+        "--limit",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "Coding tasks, newest first: the API's, and those of the agents you may edit"
+    },
+    {
+      "path": [
+        "tasks",
+        "get"
+      ],
+      "aliases": [
+        [
+          "tasks",
+          "status"
+        ]
+      ],
+      "args": [
+        "<taskId>"
+      ],
+      "flags": [
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "One coding task: its state, reply or question, pull request and model usage"
+    },
+    {
+      "path": [
+        "tasks",
+        "answer"
+      ],
+      "aliases": [],
+      "args": [
+        "<taskId>",
+        "[answer]"
+      ],
+      "flags": [
+        "--file",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "Answer a task's question (state needs_input): it resumes its saved session on a new sandbox"
+    },
+    {
+      "path": [
+        "tasks",
+        "revise"
+      ],
+      "aliases": [],
+      "args": [
+        "<taskId>",
+        "[feedback]"
+      ],
+      "flags": [
+        "--file",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "Ask for changes on a task's open pull request (state pr_open): the same task pushes more commits"
+    },
+    {
+      "path": [
+        "tasks",
+        "cancel"
+      ],
+      "aliases": [],
+      "args": [
+        "<taskId>"
+      ],
+      "flags": [
+        "--yes",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "Stop a task and delete its sandbox; one that already ended stays as it is"
+    },
+    {
+      "path": [
+        "tasks",
+        "files"
+      ],
+      "aliases": [],
+      "args": [
+        "<taskId>"
+      ],
+      "flags": [
+        "--output",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--org",
+        "--json",
+        "--help"
+      ],
+      "summary": "A 10-minute link to the files a task handed back (a .tar.gz); -o downloads it"
     }
   ],
   "passthrough": {

@@ -205,7 +205,8 @@ compute new / run / exec / destroy   # create, run in, and destroy sandboxes (ev
 compute sandboxes …             # Sandboxes: create, route, files, processes, URLs, settings, snapshots (alias: instances, sbx)
 compute templates …             # sandbox templates: list, get, create, build, update, delete
 compute sync                    # sync a local project into the selected sandbox
-compute agents …                # managed agents: configs whose sessions run on routed sandboxes
+compute agents …                # agents on sandboxes: create, prompt, replies, pause/resume, destroy (alias: ag)
+compute tasks …                 # coding tasks: an agent works a GitHub repo on its own sandbox (one, or a fleet of 50)
 compute actions …               # Actions API — repos, workflows, dispatch, runs, schedule, logs, vault (see below)
 compute credits [ledger | topup <usd>]   # prepaid credit for managed accounts
 compute providers               # SDK provider credentials in this environment
@@ -411,22 +412,56 @@ same API-key environment or supply the same `--api-key` separately.
 `--json` returns the complete API response, including `days`, `runs`, `upcoming`,
 `nextCursor`, and truncation/count flags, without human headings or hints.
 
-## Managed-agent persistence
+## Agents and coding tasks
 
-`compute agents run <agent>` starts a conversation. On platforms with managed
-Archil storage, the first run provisions the agent's disk automatically.
-After its turn finishes, `compute agents stop <sessionId>` flushes storage and
-releases compute. Resume that conversation, including Pi history and workspace:
+An agent is a persistent sandbox running an agent harness (Claude Code,
+OpenCode, Pi, Hermes, OpenClaw, …) that you keep talking to, over
+`/api/v1/agents`. Its id is its sandbox id, so `compute sandboxes …` reaches
+the same box. Agents are private to you unless created with
+`--visibility team|org`, and bill until destroyed (or `--timeout`).
 
 ```sh
-compute agents run my-agent --resume <sessionId>
-compute agents run my-agent "Continue the task" --resume <sessionId>
+ID=$(compute agents create pi --name fixer --prompt "Read the repo and summarize it" --repo acme/app --wait --json | jq -r .agent.sandboxId)
+compute agents replies $ID --wait                 # hold until the first turn ends, print its reply
+compute agents prompt $ID "Now fix the failing test" --wait   # a follow-up continues the session; --new starts another
+compute agents list                               # yours, your teams', the org's
+compute agents pause $ID && compute agents resume $ID
+compute agents destroy $ID -y
+compute agents model-sources                      # subscriptions and gateways: --subscription claude|chatgpt, --gateway <id> --model <id>
 ```
 
-Resume preserves the session ID and event journal but acquires a new sandbox.
-Only one session per agent can be active at a time. Legacy sessions without
-persistent state cannot be recovered retroactively. Requires the platform's
-managed-volume/resume API; no account storage credentials are needed in the CLI.
+`prompt --wait` exits 1 unless the turn ends `done` (failed, interrupted, or
+still running at `--wait-timeout`, default 30m). One turn runs at a time: a
+prompt sent while one runs is refused (409).
+
+Any sandbox created with a harness module (`claudecode`, `opencode`, `pi`,
+`codex`) takes prompts the same way, and `fleet` creates up to 50 of them from
+one create body:
+
+```sh
+compute sandboxes fleet --count 10 --module pi --size small --prompt "Review one file each" --json
+compute sandboxes fleet --count 3 --module codex --prompts-file prompts.json --idempotency-key nightly-1
+compute sandboxes prompt <sandboxId> "Keep going" --wait
+compute sandboxes replies <sandboxId> --limit 3
+```
+
+A coding task runs a coding agent (claude, opencode, codex, antigravity, pi)
+on its own sandbox against a repository the org's ComputeSDK GitHub App is on,
+and reports back a reply, files or a pull request, over `/api/v1/tasks`:
+
+```sh
+compute tasks start --repo acme/app --brief "Fix the flaky login test" --deliver pr --wait
+compute tasks start --repo acme/app --fleet nightly --tasks-file tasks.json   # up to 50; each item over the flags
+compute tasks list --fleet nightly --state needs_input
+compute tasks answer <taskId> "Use the staging database"    # state needs_input
+compute tasks revise <taskId> "Rename the helper"           # state pr_open
+compute tasks files <taskId> -o out.tar.gz
+compute tasks cancel <taskId> -y
+```
+
+Every command takes `--json`. The older managed-agents commands (`compute
+agents run|session|send|events|stop|sessions|update`) and their
+`/api/v1/agent-sessions` API are gone: create an agent and prompt it instead.
 
 ## compute instances list
 
