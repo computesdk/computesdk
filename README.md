@@ -37,6 +37,14 @@
 
 [Open the dashboard](https://platform.computesdk.com) · [Read the docs](https://docs.computesdk.com)
 
+## Set up your agents
+
+```bash
+npx @computesdk/cli@latest init
+```
+
+Signs you in, adds the ComputeSDK MCP server to Claude Code, Codex, Cursor and Factory Droid, and installs the agent skills below. Agents can run it too: `--yes --json` never prompts, and `--dry-run` shows the plan first. Agents can also start from [platform.computesdk.com/llms.txt](https://platform.computesdk.com/llms.txt) or connect the [MCP server](docs/platform/mcp.md) by hand.
+
 ## Install agent skills
 
 ```bash

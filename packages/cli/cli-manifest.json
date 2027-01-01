@@ -28,6 +28,32 @@
     },
     {
       "path": [
+        "init"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--yes",
+        "--client",
+        "--scope",
+        "--auth",
+        "--no-login",
+        "--no-mcp",
+        "--no-skills",
+        "--wait",
+        "--no-browser",
+        "--dry-run",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Set up ComputeSDK for your agents: sign in, add the MCP server to Claude Code, Codex, Cursor and Factory Droid, install the skills"
+    },
+    {
+      "path": [
         "login"
       ],
       "aliases": [],
@@ -1920,6 +1946,7 @@
       ],
       "args": [],
       "flags": [
+        "--os",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
