@@ -99,17 +99,28 @@ async function fetchWithConnectRetry(url: string, init: RequestInit, what: strin
   }
 }
 
-/** Retry on 429 using the body's retry_after_seconds, within a bounded window. */
+/**
+ * How long a 429 asks callers to wait. S2 sends `error.details.retry_ms` and a
+ * `Retry-After` header; v1 sends `retry_after_seconds` in the body.
+ */
+async function rateLimitWaitMs(res: Response): Promise<number> {
+  const MAX_WAIT_MS = 65_000;
+  const body = await res.clone().json().catch(() => null) as { retry_after_seconds?: unknown; error?: { details?: { retry_ms?: unknown } } } | null;
+  const retryMs = body?.error?.details?.retry_ms;
+  if (typeof retryMs === 'number' && retryMs >= 0) return Math.min(retryMs + 250, MAX_WAIT_MS);
+  if (typeof body?.retry_after_seconds === 'number') return Math.min((body.retry_after_seconds + 1) * 1000, MAX_WAIT_MS);
+  const header = res.headers.get('retry-after')?.trim();
+  if (header && /^\d+$/.test(header)) return Math.min((Number(header) + 1) * 1000, MAX_WAIT_MS);
+  return 10_000;
+}
+
+/** Retry on 429 after the wait the server asks for, within a bounded window. */
 async function fetchWithRateLimit(url: string, init: RequestInit, what: string, windowMs = 180_000): Promise<Response> {
   const deadline = Date.now() + windowMs;
   for (;;) {
     const res = await fetchWithConnectRetry(url, init, what);
     if (res.status !== 429 || Date.now() >= deadline) return res;
-    let waitMs = 10_000;
-    try {
-      const body = await res.clone().json() as { retry_after_seconds?: number };
-      if (typeof body.retry_after_seconds === 'number') waitMs = Math.min((body.retry_after_seconds + 1) * 1000, 65_000);
-    } catch { /* non-JSON 429 body — use the default wait */ }
+    const waitMs = await rateLimitWaitMs(res);
     await new Promise((resolve) => setTimeout(resolve, Math.min(waitMs, Math.max(0, deadline - Date.now()))));
   }
 }
@@ -133,6 +144,28 @@ async function postNdjson(token: string, url: string, body: unknown, what: strin
     body: JSON.stringify(body ?? {}),
   }, what);
   return readNdjson(res, what);
+}
+
+const DESTROY_ATTEMPTS = 4;
+
+/** Deletes a sprite, repeating a dropped, throttled or 5xx request; throws if it may still exist, since it would keep billing. */
+async function destroySprite(token: string, baseUrl: string, name: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    let failure: string;
+    let retryable = true;
+    let waitMs = 250 * attempt;
+    try {
+      const res = await fetch(spriteUrl(baseUrl, name), { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
+      if (res.ok || res.status === 404) return;
+      retryable = res.status === 429 || res.status >= 500;
+      if (res.status === 429) waitMs = await rateLimitWaitMs(res);
+      failure = `(${res.status}): ${(await res.text()).slice(0, 500)}`;
+    } catch (error) {
+      failure = `(${error instanceof Error ? error.message : String(error)})`;
+    }
+    if (!retryable || attempt >= DESTROY_ATTEMPTS) throw new Error(`Failed to destroy sprite ${name} ${failure}`);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
 }
 
 async function getSprite(token: string, baseUrl: string, name: string): Promise<SpritesSandbox | null> {
@@ -290,7 +323,17 @@ async function s2Exec(sandbox: SpritesSandbox, script: string, options: RunComma
 // S2 doesn't apply its 30 s silent-exec limit to it. Opening one costs a
 // handshake (~50 ms), so short internal calls (file operations, staging,
 // background launches) stay on HTTP exec.
+//
+// A command outlives its socket: S2 keeps the session for 30 s after the last
+// socket closes, so a dropped connection re-attaches by session id. The
+// `output_offset` it sends counts stdout and stderr payload bytes together,
+// and S2 replays everything after it, so no output is lost or repeated.
 // ---------------------------------------------------------------------------
+/** How long to keep re-attaching after a drop; S2 ends the command 30 s after its last socket closes. */
+const S2_REATTACH_WINDOW_MS = 28_000;
+/** Close codes that end a session for good: normal, token expired, and session failed or not found. */
+const S2_FINAL_CLOSE_CODES = new Set([1000, 1008, 1011]);
+
 /** Thrown when the socket never opened, so the command never started and HTTP exec can run it instead. */
 class WsUnavailable extends Error {}
 
@@ -307,79 +350,121 @@ function s2WsUrl(sandbox: SpritesSandbox, argv: string[], options?: RunCommandOp
   return url.toString();
 }
 
+function s2WsAttachUrl(sandbox: SpritesSandbox, sessionId: string, outputOffset: number): string {
+  const url = new URL(spriteUrl(sandbox._baseUrl, sandbox.name, `/exec/${encodeURIComponent(sessionId)}`));
+  url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+  url.searchParams.set('output_offset', String(outputOffset));
+  return url.toString();
+}
+
 function s2WsRun(sandbox: SpritesSandbox, argv: string[], options: RunCommandOptions | undefined, callbacks: Callbacks): Promise<ExecResult> {
   const WS = (globalThis as { WebSocket?: any }).WebSocket;
   if (typeof WS !== 'function') return Promise.reject(new WsUnavailable('no global WebSocket'));
   return new Promise((resolve, reject) => {
     let ws: any;
-    try {
-      // Node's WebSocket (undici) accepts headers; browsers would ignore them and fail the upgrade, which falls back.
-      ws = new WS(s2WsUrl(sandbox, argv, options), { headers: { Authorization: `Bearer ${sandbox._token}` } });
-    } catch (error) {
-      reject(new WsUnavailable(error instanceof Error ? error.message : String(error)));
-      return;
-    }
-    ws.binaryType = 'arraybuffer';
     const outDecoder = new TextDecoder();
     const errDecoder = new TextDecoder();
     let stdout = '';
     let stderr = '';
     let exitCode: number | null = null;
-    let opened = false;
+    let sessionId: string | undefined;
+    /** Output payload bytes received so far, both streams: where a re-attach resumes. */
+    let received = 0;
     let settled = false;
     let timedOut = false;
-    // The command's own deadline (withDeadline) normally ends it; this only
-    // ends a socket that outlives it, like the HTTP path's abort timer.
-    const timer = options?.timeout ? setTimeout(() => { timedOut = true; ws.close(1000); }, options.timeout + 15_000) : undefined;
-    const finish = (fn: () => void) => { if (settled) return; settled = true; clearTimeout(timer); fn(); };
-    const flush = () => {
+    /** When the current outage began; unset while attached. */
+    let droppedAt: number | undefined;
+    let attempts = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (fn: () => void) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(retryTimer); fn(); };
+    const complete = () => {
       const out = outDecoder.decode();
       const err = errDecoder.decode();
       if (out) { stdout += out; callbacks.onStdout?.(out); }
       if (err) { stderr += err; callbacks.onStderr?.(err); }
+      finish(() => resolve({ stdout, stderr, exitCode: timedOut ? 124 : exitCode }));
+    };
+    // The command's own deadline (withDeadline) normally ends it; this only
+    // ends a socket that outlives it, like the HTTP path's abort timer.
+    const timer = options?.timeout ? setTimeout(() => {
+      timedOut = true;
+      if (retryTimer) complete(); else ws.close(1000);
+    }, options.timeout + 15_000) : undefined;
+
+    const connect = (url: string, attaching: boolean) => {
+      retryTimer = undefined;
+      let opened = false;
+      let ended = false;
+      // Node's WebSocket (undici) accepts headers; browsers would ignore them and fail the upgrade, which falls back.
+      const socket = new WS(url, { headers: { Authorization: `Bearer ${sandbox._token}` } });
+      ws = socket;
+      socket.binaryType = 'arraybuffer';
+      socket.addEventListener('open', () => { opened = true; });
+      socket.addEventListener('message', (event: { data: unknown }) => {
+        if (ended) return;
+        if (typeof event.data === 'string') {
+          const text = event.data;
+          let notice: any;
+          try { notice = JSON.parse(text); } catch { return; }
+          if (notice?.type === 'session_info') {
+            if (typeof notice.session_id === 'string') sessionId = notice.session_id;
+            droppedAt = undefined;
+            attempts = 0;
+          } else if (notice?.type === 'error') {
+            finish(() => reject(new Error(`Sprites exec failed: ${text.slice(0, 500)}`)));
+            socket.close(1000);
+          }
+          return;
+        }
+        const bytes = new Uint8Array(event.data as ArrayBuffer);
+        if (!bytes.length) return;
+        const stream = bytes[0];
+        if (stream === FRAME_EXIT) {
+          exitCode = bytes.length > 1 ? bytes[1] : 0;
+          socket.close(1000);
+          return;
+        }
+        if (stream !== FRAME_STDOUT && stream !== FRAME_STDERR) return;
+        received += bytes.length - 1;
+        const text = (stream === FRAME_STDOUT ? outDecoder : errDecoder).decode(bytes.subarray(1), { stream: true });
+        if (!text) return;
+        if (stream === FRAME_STDOUT) { stdout += text; callbacks.onStdout?.(text); } else { stderr += text; callbacks.onStderr?.(text); }
+      });
+      const closed = (code: number, reason = '') => {
+        if (ended || settled) return;
+        ended = true;
+        if (!opened && !attaching) { finish(() => reject(new WsUnavailable(`WebSocket exec closed before opening (${code})`))); return; }
+        if (exitCode !== null || timedOut) { complete(); return; }
+        droppedAt ??= Date.now();
+        const waitMs = Math.min(100 * 2 ** attempts++, 2_000);
+        if (sessionId && !S2_FINAL_CLOSE_CODES.has(code) && Date.now() + waitMs - droppedAt < S2_REATTACH_WINDOW_MS) {
+          const attachUrl = s2WsAttachUrl(sandbox, sessionId, received);
+          retryTimer = setTimeout(() => connect(attachUrl, true), waitMs);
+          return;
+        }
+        if (!stderr) stderr = `Sprites exec connection closed without an exit status (${code}${reason ? ` ${reason}` : ''})`;
+        complete();
+      };
+      // A socket that fails to open may report only an error, so treat that as a close too.
+      socket.addEventListener('error', () => { if (!opened) closed(1006); });
+      socket.addEventListener('close', (event: { code: number; reason?: string }) => closed(event.code, event.reason));
     };
 
-    ws.addEventListener('open', () => { opened = true; });
-    ws.addEventListener('message', (event: { data: unknown }) => {
-      if (typeof event.data === 'string') {
-        const text = event.data;
-        let notice: any;
-        try { notice = JSON.parse(text); } catch { return; }
-        if (notice?.type === 'error') {
-          finish(() => reject(new Error(`Sprites exec failed: ${text.slice(0, 500)}`)));
-          ws.close(1000);
-        }
-        return;
-      }
-      const bytes = new Uint8Array(event.data as ArrayBuffer);
-      if (!bytes.length) return;
-      const stream = bytes[0];
-      if (stream === FRAME_EXIT) {
-        exitCode = bytes.length > 1 ? bytes[1] : 0;
-        ws.close(1000);
-        return;
-      }
-      if (stream !== FRAME_STDOUT && stream !== FRAME_STDERR) return;
-      const text = (stream === FRAME_STDOUT ? outDecoder : errDecoder).decode(bytes.subarray(1), { stream: true });
-      if (!text) return;
-      if (stream === FRAME_STDOUT) { stdout += text; callbacks.onStdout?.(text); } else { stderr += text; callbacks.onStderr?.(text); }
-    });
-    ws.addEventListener('error', () => {
-      if (!opened) finish(() => reject(new WsUnavailable('WebSocket exec failed to open')));
-    });
-    ws.addEventListener('close', (event: { code: number; reason?: string }) => {
-      if (!opened) { finish(() => reject(new WsUnavailable(`WebSocket exec closed before opening (${event.code})`))); return; }
-      flush();
-      if (timedOut) { finish(() => resolve({ stdout, stderr, exitCode: 124 })); return; }
-      if (exitCode === null && !stderr) stderr = `Sprites exec connection closed without an exit status (${event.code}${event.reason ? ` ${event.reason}` : ''})`;
-      finish(() => resolve({ stdout, stderr, exitCode }));
-    });
+    try {
+      connect(s2WsUrl(sandbox, argv, options), false);
+    } catch (error) {
+      finish(() => reject(new WsUnavailable(error instanceof Error ? error.message : String(error))));
+    }
   });
 }
 
 /** Runs a command over WebSocket exec, or over HTTP exec if the socket can't be opened (the command never started then). */
 async function s2WsExec(sandbox: SpritesSandbox, script: string, options: RunCommandOptions | undefined, callbacks: Callbacks = {}): Promise<ExecResult> {
   const argv = await s2Argv(sandbox, script);
+  // Node returns an HTTP connection to its pool one tick after the response
+  // body is read. Without this wait, a command run straight after create()
+  // misses that connection and pays for a new TCP and TLS handshake.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   try {
     return await s2WsRun(sandbox, argv, options, callbacks);
   } catch (error) {
@@ -953,7 +1038,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
 
       destroy: async (config: SpritesConfig, sandboxId: string) => {
         const { token, baseUrl } = credentials(config);
-        try { await fetch(spriteUrl(baseUrl, sandboxId), { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } }); } catch { /* ignore */ }
+        await destroySprite(token, baseUrl, sandboxId);
       },
 
       runCommand: async (sandbox: SpritesSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
