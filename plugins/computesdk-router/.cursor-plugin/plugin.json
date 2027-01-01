@@ -1,7 +1,7 @@
 {
   "name": "computesdk-router",
   "displayName": "ComputeSDK Router",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Run code in cloud sandboxes across providers, manage CI workflows, check provider key status, and read benchmark results.",
   "author": {
     "name": "ComputeSDK",

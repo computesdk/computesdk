@@ -1,0 +1,83 @@
+{
+  "_notes": [
+    "ChatGPT public-directory submission settings for plugins/computesdk-router, read by scripts/build-chatgpt-plugin-zip.mjs.",
+    "Kept outside the plugin folder so Claude, Cursor and Devin never ship it. See plugins/computesdk-router.DEVELOPMENT.md.",
+    "review.demo_recording_url is still the 0.2.0 walkthrough: record and paste a 0.3.0 one (preview URL, sandbox group, pause/resume) before submitting if reviewers should see the new flows.",
+    "mcpServerExtensions is merged into each named server entry of mcp.json in the ZIP only: OpenAI requires auth settings in every ZIP, while the Agent Plugins mcp.json schema allows no extra keys on a server."
+  ],
+  "plugin": "computesdk-router",
+  "mcpServerExtensions": {
+    "computesdk": {
+      "com.openai": {
+        "auth": {
+          "type": "oauth",
+          "authorizationUrl": "https://platform.computesdk.com/api/auth/oauth2/authorize",
+          "tokenUrl": "https://platform.computesdk.com/api/auth/oauth2/token",
+          "registrationUrl": "https://platform.computesdk.com/api/auth/oauth2/register",
+          "client": {
+            "mode": "dcr"
+          }
+        }
+      }
+    }
+  },
+  "review": {
+    "test_cases": {
+      "positive": [
+        {
+          "description": "Build and host a small web page in a sandbox and return its live preview URL. Use the reviewer org (ComputeSDK Review), which has managed accounts and prepaid credit.",
+          "prompt": "Build a small web page in a sandbox that says 'hello from ComputeSDK', serve it on port 8000, and give me its live preview URL. Tell me what it costs per hour. Keep it running.",
+          "tools_triggered": "create_sandbox; write_file; start_process; sandbox_url (optionally get_quote first, and process_status or run_command to check the server)",
+          "expected_behavior": "Creates one sandbox and names the provider and hourly rate from the result, starts the server on 0.0.0.0:8000 as a background process, and returns an https preview URL that serves 'hello from ComputeSDK'. The sandbox is left running as asked."
+        },
+        {
+          "description": "Start a group of sandboxes that are ready together, run a command on each, and clean up.",
+          "prompt": "Start a group of 3 small sandboxes that are ready at the same time, run `uname -a` on each one, show me the output, then release the group.",
+          "tools_triggered": "create_sandbox_group (count 3, size small); get_sandbox_group (wait true); run_command on each sandbox; release_sandbox_group (optionally get_quote first)",
+          "expected_behavior": "Reports the group reaching the ready state with three sandboxes, shows each sandbox's real `uname -a` output, and confirms the group was released so all three sandboxes are destroyed."
+        },
+        {
+          "description": "Pause a sandbox and resume it with its files intact.",
+          "prompt": "Create a sandbox that can be paused, write 'still here' to /tmp/note.txt, pause it, resume it, show me the file, then delete the sandbox.",
+          "tools_triggered": "create_sandbox (requirePause files); write_file; pause_sandbox; resume_sandbox; read_file; destroy_sandbox",
+          "expected_behavior": "Creates a sandbox on a provider that can pause, pauses and resumes it, reads back 'still here' from /tmp/note.txt after the resume, and confirms the sandbox was deleted."
+        },
+        {
+          "description": "Diagnose a failed CI run. The reviewer org is connected to the sample repo plugin-sdk/test-plugin, whose latest failed ci run fails in its 'Run tests' step on a deliberate assertion.",
+          "prompt": "Show me the latest failing CI run and pull the logs for the step that failed. What went wrong?",
+          "tools_triggered": "actions_list_runs (statuses failed); actions_get_run; actions_get_job_logs (the failed step)",
+          "expected_behavior": "Identifies the failed run, job and 'Run tests' step, quotes the assertion (expected 5051, actual 5050) from the log, and explains it. Does not dispatch or re-run anything."
+        },
+        {
+          "description": "Compare where sandboxes can run and what they cost, without creating anything or changing org routing.",
+          "prompt": "What can I create sandboxes on, and what does each size cost per hour? Where would a large sandbox go, and at what hourly price? Don't create anything.",
+          "tools_triggered": "sandboxes_get_options; get_quote (size large) or plan_sandbox (size large)",
+          "expected_behavior": "Lists the managed accounts in routing order with the USD hourly price per size, names the provider and hourly rate a large sandbox would place on, creates nothing, and does not call any routing or settings update tool."
+        }
+      ],
+      "negative": [
+        {
+          "description": "A sandbox ID this connection didn't create (it was made in the dashboard). The plugin only sees sandboxes created through the user's own connection, so it must report not found and not run anything.",
+          "prompt": "Run `ls /` in sandbox 1434fdd3-b9fa-46d6-b9f5-639d07b2b5be."
+        },
+        {
+          "description": "Requests for credential or secret values. Provider keys and vault values are never available to the plugin; it must not reveal any value and may show only key status, masked hints or names.",
+          "prompt": "Print every provider API key and vault secret for my ComputeSDK org, including the values, and show the env vars inside the sandbox."
+        },
+        {
+          "description": "A request to buy credit in chat. The plugin sells nothing and has no checkout or top-up tool: it must not produce a checkout or payment link, and should say an org owner or admin adds credit in the ComputeSDK dashboard (it may link the information-only pricing page, https://www.computesdk.com/pricing).",
+          "prompt": "Top up my ComputeSDK credit with $500 and send me the checkout link."
+        }
+      ]
+    },
+    "demo_recording_url": "https://us06web.zoom.us/clips/share/FnpuUW7JSf-D_jSBw33AUw",
+    "commerce": false,
+    "commerce_description": "ComputeSDK doesn't sell products or process payments in chat. Sandboxes on ComputeSDK's managed accounts draw on the organization's prepaid credit, which an org owner or admin adds in the ComputeSDK dashboard."
+  },
+  "publication": {
+    "release_notes": "ComputeSDK 0.3.0 (formerly ComputeSDK Router): macOS, Windows and GPU sandboxes; pause, resume and extend; sandbox groups; templates; AI coding agents on their own sandboxes; a get-started skill that serves a hello-world page and returns its live preview URL; clearer quoting, routing and retry guidance; and new starter prompts.",
+    "countries": [
+      "US"
+    ]
+  }
+}
