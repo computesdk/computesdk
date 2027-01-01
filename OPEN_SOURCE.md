@@ -67,6 +67,7 @@ Install provider packages and pass instances into `compute.setConfig`:
 | **MIOSA** | `MIOSA_API_KEY` | Snapshot-backed Firecracker microVM sandboxes with native filesystem and preview URLs |
 | **Mosaic** | `MOSAIC_API_URL`, `MOSAIC_API_TOKEN` | Firecracker microVMs with preview URLs, snapshots, and container-image environments |
 | **NeevCloud** | `NEEV_API_KEY`, `NEEV_ORG_ID`, `NEEV_PROJECT_ID` | Cloud sandboxes with snapshots, streaming exec and preview URLs |
+| **Nodus** | `NODUS_API_KEY` | E2B-compatible sandboxes on Google Cloud with Docker, concurrent commands, preview URLs, pause/resume and memory snapshots, 24 h lifetime |
 | **Northflank** | `NORTHFLANK_TOKEN`, `NORTHFLANK_PROJECT_ID` | Cloud sandboxes with preview URLs |
 | **Novita** | `NOVITA_API_KEY` | Cloud sandboxes with native command streaming, filesystem access, snapshots, and template builds |
 | **Offbox** | `OFFBOX_API_KEY` | Sandboxes that sleep with their memory and wake on the next command, with streamed commands, files, share links and disk snapshots |
