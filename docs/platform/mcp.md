@@ -119,13 +119,13 @@ This list is generated from the server's own tool definitions (`lib/mcp/tools.ts
 
 <!-- mcp-tools:start — generated from benchmarks-platform lib/mcp/tools.ts by scripts/mcp-docs.mjs; do not edit by hand -->
 
-140 tools in total: an assistant connected with OAuth sees 122; an org API key sees all 140 (the other 18 in Actions (CI), Benchmarks, Billing, Organization need first-party scopes). Each tool is a **Read** (changes nothing), a **Write** (changes something you can undo) or a **Sensitive write** (`destructiveHint: true`: it can't be undone, spends money or compute, runs code, makes something public or reaches org-wide access, so a client should ask first). Every tool publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` annotations, its scopes and its full input schema in `tools/list`.
+141 tools in total: an assistant connected with OAuth sees 123; an org API key sees all 141 (the other 18 in Actions (CI), Benchmarks, Billing, Organization need first-party scopes). Each tool is a **Read** (changes nothing), a **Write** (changes something you can undo) or a **Sensitive write** (`destructiveHint: true`: it can't be undone, spends money or compute, runs code, makes something public or reaches org-wide access, so a client should ask first). Every tool publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` annotations, its scopes and its full input schema in `tools/list`.
 
 ### Permissions (scopes)
 
 | Scope | Who can hold it | Allows | Tools |
 |---|---|---|---|
-| `sandboxes:read` | OAuth assistants and API keys | List and inspect your sandboxes, files, processes, and URLs | 28 |
+| `sandboxes:read` | OAuth assistants and API keys | List and inspect your sandboxes, files, processes, and URLs | 29 |
 | `sandboxes:write` | OAuth assistants and API keys | Create and destroy sandboxes, run commands, write files and processes | 36 |
 | `actions:read` | OAuth assistants and API keys | Read Actions runs, jobs, logs, and settings | 17 |
 | `actions:write` | OAuth assistants and API keys | Dispatch and manage Actions runs and settings | 10 |
@@ -180,15 +180,16 @@ Price, plan, create and drive sandboxes: commands, processes, files, preview URL
 | `wait_process` | Read | `sandboxes:read` | Wait up to 20 seconds for a process to finish. |
 | `kill_process` | Sensitive write | `sandboxes:write` | Kill a daemon process inside the sandbox. |
 
-### Sandbox settings (4)
+### Sandbox settings (5)
 
-The org's sandbox placement settings, options and spend.
+The org's sandbox placement settings, options (and the GPU catalog) and spend.
 
 | Tool | Type | Permission | What it does |
 |---|---|---|---|
 | `sandboxes_get_settings` | Read | `sandboxes:read` | The org's sandbox placement settings, as GET /api/v1/sandboxes/settings answers them: `providerOrder` (empty inherits `actionsProviderOrder`) and `warmPool` (pre-warmed boxes per provider[:region] entry on the org's own key). |
 | `sandboxes_update_settings` | Sensitive write | `sandboxes:write` | Change the org's sandbox placement settings; send at least one field. |
 | `sandboxes_get_options` | Read | `sandboxes:read` | What the org can create sandboxes on, in the order its router tries them, as GET /api/v1/sandboxes/options answers it: `byok` (the org's BYOK routing: `only` means never use ComputeSDK's managed accounts; `modes` maps a provider to first (its key, then the managed account),… |
+| `gpus_get_options` | Read | `sandboxes:read` | Pre-GA, for organizations on the GPU access list (403 gpu_not_enabled otherwise): the GPU catalog, as GET /api/v1/gpus/options answers it. |
 | `sandboxes_get_costs` | Read | `sandboxes:read` | The org's sandbox spend, as GET /api/v1/sandboxes/costs answers it: `running` and `settled` counts and USD, `totalUsd`, and `byProvider` (each with its own `running` and `settled`). |
 
 ### Sandbox groups (3)
